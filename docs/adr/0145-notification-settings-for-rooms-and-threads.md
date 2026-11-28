@@ -196,7 +196,8 @@ Each of the four steps below can ship alone without leaving a badge that a shipp
    An independently distributed older TUI, any thread-unaware client, and ADR 0096's room-view receipt all send unthreaded receipts.
    Under today's `ThreadReadReceiptEventFilter`, none of them would ever clear a thread's count.
    The fix belongs upstream, because the SDK is not following the spec here.
-   Axon proposes it there.
+   Upstream already tracks it in matrix-rust-sdk issue [7480](https://github.com/matrix-org/matrix-rust-sdk/issues/7480), which names unthreaded receipts not reaching thread caches as an open problem and sketches a fix.
+   Axon adds its case there.
    Until it lands, step 4 does not ship.
 4. **Server: threading support on.**
    Clients are built with `ThreadingSupport::Enabled { with_subscriptions: true }`.
@@ -355,7 +356,8 @@ These must be answered, by reading the code or by testing, before the phase that
    If not, Axon needs a way to keep the active threads' caches warm, and that cost has to be measured on the production accounts.
 2. **(Phase 2)** Does the sum stay correct across limited syncs and the ADR 0140 gap filler, which insert events out of arrival order?
 3. **(Phase 3)** The SDK's automatic subscriber treats any notifying thread event as a reason to subscribe, although its own comment says it means mentions.
-   Ask upstream to test `is_highlight` instead, or to add an opt-out.
+   Upstream tracks the all-messages case in matrix-rust-sdk issue [6735](https://github.com/matrix-org/matrix-rust-sdk/issues/6735), and has raised it on the MSC4306 PR.
+   Axon adds the code-versus-comment mismatch there, and asks for either an `is_highlight` test or an opt-out.
    Either would remove § 3's `underride` rules and the all-messages exception.
    § 3's account of the subscriber comes from reading the 0.20.0 source.
    A test on the SDK's mock server should confirm it before phase 3.
