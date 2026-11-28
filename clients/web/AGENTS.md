@@ -22,6 +22,7 @@ before starting a milestone.
   `clients/tui/src/html.rs`. When behavior is ambiguous, read the TUI
   source and match it — and leave a comment pointing at the Rust original.
   Web intentionally uses Favs as an independent favorites-first toggle rather than a favorites-only category.
+  Ctrl+Alt+F (Command+Option+F on macOS) toggles it, leaving the category and name filters alone.
   Sort, category, Favs, name query, and account narrowing persist in the local settings envelope.
   `spaces.accountFilter` shares `settings.roomAccountFilter`; `effectiveAccountFilter` falls back to All while account availability is unknown or the saved account is unavailable, without erasing the saved choice.
   Settings writes merge only fields changed in this tab into the latest local envelope.
@@ -225,8 +226,9 @@ before starting a milestone.
   Non-emoji images in formatted text and collapsed captions become alt text before media acquisition.
   Keep composer previews independent of this timeline-only choice.
   Leave AltGraph key events uncanceled; they can present as Ctrl+Alt on international keyboards.
-  On macOS, these two exact Command+Option chords match physical `KeyC`/`KeyE`; all unrelated chords retain `event.key`, and active IME composition is ignored.
-  Native Safari 27.2 on macOS 26.7.3 with the US layout reports `ç`/`KeyC` and `´`/`KeyE`, so character-only matching misses both commands.
+  On macOS, these two Command+Option chords and the Favs toggle's Command+Option+F take their letter from `keyCode`; all unrelated chords retain `event.key`, and active IME composition is ignored.
+  Safari 18.5 and Chrome 158 on macOS 15.5 report an Option-composed `event.key` (`ç`, `ƒ`, `´` or `Dead`) with the layout's `keyCode` under both U.S. and Dvorak, so character-only matching misses these commands.
+  Do not match `event.code`: it names the physical key, and on Dvorak `KeyF` types `u`.
   Collapsed gallery event IDs and highlight styling belong to the inner attachment items; shared captions remain deduplicated.
   Collapsed media reply quotes render text excerpts because their jump overlay covers embedded attachment controls.
   While timeline media is hidden, grouped galleries intentionally offer metadata and downloads; use Ungroup images for each message's reply/react controls and configured row gestures without showing the images.

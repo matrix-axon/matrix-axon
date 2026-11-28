@@ -80,6 +80,7 @@ import {
 import {
   hint,
   isApplePlatform,
+  isComposingOrAltGraph,
   isPrimaryModifier,
   keyAria,
   keyLabel,
@@ -1326,9 +1327,7 @@ function ShellChrome() {
   const native = isTauriRuntime()
   const setTimelineMediaVisibility =
     (expanded: boolean) => (event: KeyboardEvent) => {
-      // AltGr also presents as Ctrl+Alt on international keyboards. It must
-      // keep reaching the text field, even when its key matches this command.
-      if (event.isComposing || event.getModifierState('AltGraph')) return
+      if (isComposingOrAltGraph(event)) return
       event.preventDefault()
       timelineMediaExpanded.value = expanded
     }

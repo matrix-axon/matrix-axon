@@ -18,6 +18,7 @@ import {
   hasModifier,
   hint,
   isApplePlatform,
+  isComposingOrAltGraph,
   keyAria,
   keyLabel,
   KEYS,
@@ -717,6 +718,13 @@ export function RoomList() {
         event.preventDefault()
         settings.roomSort.value = nextIn(ROOM_SORTS, settings.roomSort.value)
       },
+      // Independent of the category cycle and the name filter, so neither is
+      // touched here.
+      'mod+alt+f': (event) => {
+        if (isComposingOrAltGraph(event)) return
+        event.preventDefault()
+        settings.favoritesFirst.value = !settings.favoritesFirst.value
+      },
       'mod+arrowup': (event) => {
         if (isApplePlatform()) {
           return
@@ -856,7 +864,8 @@ export function RoomList() {
           <button
             type="button"
             aria-pressed={favoritesFirst}
-            title="Keep favs at top"
+            title={hint('Keep favs at top', KEYS.toggleFavorites)}
+            aria-keyshortcuts={keyAria(KEYS.toggleFavorites)}
             class="favorites-toggle"
             onClick={() => (settings.favoritesFirst.value = !favoritesFirst)}
           >

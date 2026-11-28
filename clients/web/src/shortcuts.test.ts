@@ -31,21 +31,47 @@ describe('chordOf (ADR 0078)', () => {
     expect(chordOf(key({ key: '?', shiftKey: true }))).toBe('?')
   })
 
+  // Readings from Safari and Chrome on macOS. `code` names the physical key, so
+  // it differs between the U.S. and Dvorak rows while `keyCode` does not.
   it.each([
-    ['ç', 'KeyC', 'mod+alt+c'],
-    ['´', 'KeyE', 'mod+alt+e'],
-    ['Dead', 'KeyE', 'mod+alt+e'],
-    ['c', 'KeyC', 'mod+alt+c'],
-    ['e', 'KeyE', 'mod+alt+e'],
+    ['ç', 67, 'KeyC', 'mod+alt+c'],
+    ['´', 69, 'KeyE', 'mod+alt+e'],
+    ['Dead', 69, 'KeyE', 'mod+alt+e'],
+    ['ƒ', 70, 'KeyF', 'mod+alt+f'],
+    ['ç', 67, 'KeyI', 'mod+alt+c'],
+    ['´', 69, 'KeyD', 'mod+alt+e'],
+    ['Dead', 69, 'KeyD', 'mod+alt+e'],
+    ['ƒ', 70, 'KeyY', 'mod+alt+f'],
   ])(
-    'matches the Mac media chord for key=%s code=%s',
-    (value, code, expected) => {
+    'matches the Mac Command+Option chord for key=%s keyCode=%s code=%s',
+    (value, keyCode, code, expected) => {
       vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
         'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
       )
       expect(
-        chordOf(key({ key: value, code, metaKey: true, altKey: true })),
+        chordOf(
+          key({ key: value, keyCode, code, metaKey: true, altKey: true }),
+        ),
       ).toBe(expected)
+    },
+  )
+
+  it.each([
+    ['¨', 85, 'KeyF'],
+    ['Dead', 85, 'KeyF'],
+    ['∆', 74, 'KeyC'],
+    ['≥', 190, 'KeyE'],
+  ])(
+    'ignores the physical key under Dvorak for key=%s keyCode=%s code=%s',
+    (value, keyCode, code) => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      )
+      expect(
+        chordOf(
+          key({ key: value, keyCode, code, metaKey: true, altKey: true }),
+        ),
+      ).toBe(`mod+alt+${value.toLowerCase()}`)
     },
   )
 
@@ -53,28 +79,17 @@ describe('chordOf (ADR 0078)', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
     )
+    const reading = { key: 'ç', keyCode: 67 }
     for (const init of [
-      { key: 'ß', code: 'KeyS', metaKey: true, altKey: true },
-      { key: 'ç', code: '', metaKey: true, altKey: true },
-      { key: 'ç', code: 'KeyC', ctrlKey: true, altKey: true },
-      { key: 'ç', code: 'KeyC', metaKey: true },
-      { key: 'ç', code: 'KeyC', metaKey: true, altKey: true, shiftKey: true },
-      {
-        key: 'ç',
-        code: 'KeyC',
-        metaKey: true,
-        altKey: true,
-        isComposing: true,
-      },
+      { key: 'ß', keyCode: 83, metaKey: true, altKey: true },
+      { ...reading, ctrlKey: true, altKey: true },
+      { ...reading, metaKey: true },
+      { ...reading, metaKey: true, altKey: true, shiftKey: true },
+      { ...reading, metaKey: true, altKey: true, isComposing: true },
     ]) {
       expect(chordOf(key(init))).toContain(init.key)
     }
-    const altGraph = key({
-      key: 'ç',
-      code: 'KeyC',
-      metaKey: true,
-      altKey: true,
-    })
+    const altGraph = key({ ...reading, metaKey: true, altKey: true })
     Object.defineProperty(altGraph, 'getModifierState', {
       value: (modifier: string) => modifier === 'AltGraph',
     })
@@ -82,9 +97,9 @@ describe('chordOf (ADR 0078)', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
       'Mozilla/5.0 (X11; Linux x86_64)',
     )
-    expect(
-      chordOf(key({ key: 'ç', code: 'KeyC', metaKey: true, altKey: true })),
-    ).toBe('mod+alt+ç')
+    expect(chordOf(key({ ...reading, metaKey: true, altKey: true }))).toBe(
+      'mod+alt+ç',
+    )
   })
 
   it('normalizes modified keys, lowercasing the key', () => {
@@ -158,6 +173,15 @@ describe('SHORTCUTS', () => {
     expect(rooms?.rows.map((row) => row.description)).toContain(
       'Move the focused room in the favorite list (Favs on)',
     )
+  })
+
+  it('documents the Favs toggle on the room list', () => {
+    const rooms = SHORTCUTS.find((group) => group.group === 'Rooms')
+    expect(rooms?.rows.map((row) => row.keys)).toContain(KEYS.toggleFavorites)
+    expect(keyLabel(KEYS.toggleFavorites, 'Win32')).toBe('Ctrl-Alt-F')
+    expect(keyAria(KEYS.toggleFavorites, 'Win32')).toBe('Control+Alt+F')
+    expect(keyLabel(KEYS.toggleFavorites, 'MacIntel')).toBe('⌘-Option-F')
+    expect(keyAria(KEYS.toggleFavorites, 'MacIntel')).toBe('Meta+Alt+F')
   })
 
   it('groups all space actions under Spaces', () => {

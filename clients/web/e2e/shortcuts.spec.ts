@@ -128,6 +128,31 @@ test('Ctrl-Shift-Y cycles categories independently of Favs', async ({
   }
 })
 
+test('Ctrl-Alt-F toggles Favs without touching the filters', async ({
+  page,
+}) => {
+  await openRoom(page)
+  const favs = page.getByRole('button', { name: 'Favs', exact: true })
+  await page.getByRole('button', { name: 'Groups', exact: true }).click()
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+
+  // From the composer, where focus usually is.
+  const composer = page.getByRole('textbox', { name: /^Message/ })
+  await composer.focus()
+  await page.keyboard.press('Control+Alt+f')
+  await expect(favs).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.press('Control+Alt+f')
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+
+  await expect(
+    page.getByRole('button', { name: 'Groups', exact: true }),
+  ).toHaveClass(/active/)
+  await expect(composer).toHaveValue('')
+
+  // This serial suite shares a page; later tests expect every room listed.
+  await page.locator('.filter-group [aria-label="All rooms"]').click()
+})
+
 test('Ctrl-Shift-S cycles the sort, and it persists', async ({ page }) => {
   await openRoom(page)
 

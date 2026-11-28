@@ -522,13 +522,13 @@ test('recorded Mac Option characters activate media shortcuts on Apple profiles'
   await setup(page)
   const composer = roomComposer(page)
   await composer.fill('Keep this Mac draft')
-  for (const [key, code, expanded] of [
-    ['ç', 'KeyC', false],
-    ['´', 'KeyE', true],
-    ['ç', 'KeyC', false],
-    ['Dead', 'KeyE', true],
+  for (const [key, keyCode, code, expanded] of [
+    ['ç', 67, 'KeyC', false],
+    ['´', 69, 'KeyE', true],
+    ['ç', 67, 'KeyI', false],
+    ['Dead', 69, 'KeyD', true],
   ] as const) {
-    // Event readings measured through macOS System Events on a real Mac;
+    // Event readings measured on macOS with the U.S. and Dvorak layouts;
     // synthetic dispatch here is regression coverage, not the measurement.
     await composer.evaluate(
       (input, reading) =>
@@ -541,7 +541,7 @@ test('recorded Mac Option characters activate media shortcuts on Apple profiles'
             cancelable: true,
           }),
         ),
-      { key, code },
+      { key, keyCode, code },
     )
     await expect(page.locator('.room-stream .gallery-grid')).toHaveCount(
       expanded ? 1 : 0,

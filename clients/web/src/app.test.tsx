@@ -1906,15 +1906,15 @@ describe('shell keyboard shortcuts (ADR 0078)', () => {
         await findByRole('heading', { name: 'Add a Room' })
         document.body.append(input)
         input.value = 'Keep the draft'
-        for (const [key, code, expanded] of [
-          ['ç', 'KeyC', false],
-          ['´', 'KeyE', true],
-          ['ç', 'KeyC', false],
-          ['Dead', 'KeyE', true],
+        for (const [key, keyCode, expanded] of [
+          ['ç', 67, false],
+          ['´', 69, true],
+          ['ç', 67, false],
+          ['Dead', 69, true],
         ] as const) {
           const event = new KeyboardEvent('keydown', {
             key,
-            code,
+            keyCode,
             metaKey: true,
             altKey: true,
             bubbles: true,
@@ -1927,7 +1927,7 @@ describe('shell keyboard shortcuts (ADR 0078)', () => {
         }
         const composing = new KeyboardEvent('keydown', {
           key: 'c',
-          code: 'KeyC',
+          keyCode: 67,
           metaKey: true,
           altKey: true,
           isComposing: true,
