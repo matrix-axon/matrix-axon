@@ -46,10 +46,10 @@ export function chordOf(event: KeyboardEvent): Chord {
   // can read `Dead`), so these chords take the letter from `keyCode`, which
   // follows the keyboard layout. `event.code` does not: it names the physical
   // key, so on Dvorak `KeyF` is the key that types `u`. Measured in Safari and
-  // Chrome on macOS with the U.S. and Dvorak layouts. A plain Latin letter in
-  // `event.key` is already the answer, so `keyCode` never overrides one. Keep
-  // this exception confined to these chords; ordinary shortcuts read
-  // `event.key`.
+  // Chrome on macOS with Latin and non-Latin layouts (listed in AGENTS.md). A
+  // plain Latin letter in `event.key` is already the answer, so `keyCode` never
+  // overrides one. Keep this exception confined to these chords; ordinary
+  // shortcuts read `event.key`.
   const key = event.key.toLowerCase()
   const composed =
     !/^[a-z]$/.test(key) &&

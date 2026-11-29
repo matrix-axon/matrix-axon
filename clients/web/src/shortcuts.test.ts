@@ -31,8 +31,10 @@ describe('chordOf (ADR 0078)', () => {
     expect(chordOf(key({ key: '?', shiftKey: true }))).toBe('?')
   })
 
-  // Readings from Safari and Chrome on macOS. `code` names the physical key, so
-  // it differs between the U.S. and Dvorak rows while `keyCode` does not.
+  // Readings from Safari and Chrome on macOS, in order: U.S., Dvorak, Russian,
+  // Greek, and Chrome's Command+Option+F under "Dvorak - QWERTY ⌘". `code` names
+  // the physical key, so it differs between the U.S. and Dvorak rows while
+  // `keyCode` does not.
   it.each([
     ['ç', 67, 'KeyC', 'mod+alt+c'],
     ['´', 69, 'KeyE', 'mod+alt+e'],
@@ -42,6 +44,12 @@ describe('chordOf (ADR 0078)', () => {
     ['´', 69, 'KeyD', 'mod+alt+e'],
     ['Dead', 69, 'KeyD', 'mod+alt+e'],
     ['ƒ', 70, 'KeyY', 'mod+alt+f'],
+    ['c', 67, 'KeyC', 'mod+alt+c'],
+    ['e', 69, 'KeyE', 'mod+alt+e'],
+    ['f', 70, 'KeyF', 'mod+alt+f'],
+    ['Ϊ', 69, 'KeyE', 'mod+alt+e'],
+    ['Ρ', 70, 'KeyF', 'mod+alt+f'],
+    ['Dead', 70, 'KeyF', 'mod+alt+f'],
   ])(
     'matches the Mac Command+Option chord for key=%s keyCode=%s code=%s',
     (value, keyCode, code, expected) => {
@@ -61,8 +69,10 @@ describe('chordOf (ADR 0078)', () => {
     ['Dead', 85, 'KeyF'],
     ['∆', 74, 'KeyC'],
     ['≥', 190, 'KeyE'],
+    ['§', 85, 'KeyU'],
+    ['y', 89, 'KeyY'],
   ])(
-    'ignores the physical key under Dvorak for key=%s keyCode=%s code=%s',
+    'leaves another Mac key alone for key=%s keyCode=%s code=%s',
     (value, keyCode, code) => {
       vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
         'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
@@ -75,6 +85,8 @@ describe('chordOf (ADR 0078)', () => {
     },
   )
 
+  // No measured reading disagrees like this. A letter the browser does report
+  // is believed over `keyCode`.
   it.each(['u', 'U'])(
     'lets the plain Latin letter %s win over a Mac keyCode',
     (value) => {
@@ -84,25 +96,6 @@ describe('chordOf (ADR 0078)', () => {
       expect(
         chordOf(key({ key: value, keyCode: 70, metaKey: true, altKey: true })),
       ).toBe('mod+alt+u')
-    },
-  )
-
-  // Constructed, not measured on a Mac. A letter outside a-z cannot name one of
-  // these chords, so `keyCode` is all there is to match on.
-  it.each([
-    ['а', 70, 'mod+alt+f'],
-    ['с', 67, 'mod+alt+c'],
-    ['у', 69, 'mod+alt+e'],
-    ['а', 65, 'mod+alt+а'],
-  ])(
-    'matches a non-Latin Mac key=%s by keyCode=%s',
-    (value, keyCode, expected) => {
-      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
-        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
-      )
-      expect(
-        chordOf(key({ key: value, keyCode, metaKey: true, altKey: true })),
-      ).toBe(expected)
     },
   )
 
