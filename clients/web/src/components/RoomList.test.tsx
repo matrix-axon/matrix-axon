@@ -1057,6 +1057,51 @@ describe('RoomList keyboard shortcuts (ADR 0078)', () => {
     )
   })
 
+  it('Ctrl-Alt-F toggles Favs without touching the category or name query', async () => {
+    const { services, findByText, getByRole, getByLabelText } = renderPage()
+    await findByText('Ops')
+    services.settings.roomFilter.value = 'groups'
+    const input = getByLabelText('Filter by name') as HTMLInputElement
+    fireEvent.input(input, { target: { value: 'ops' } })
+    const favs = getByRole('button', { name: 'Favs', exact: true })
+    expect(favs.getAttribute('aria-keyshortcuts')).toBe('Control+Alt+F')
+    expect(favs.getAttribute('title')).toBe('Keep favs at top (Ctrl-Alt-F)')
+
+    // From the name filter, where the user may well be typing; twice, so a
+    // handler closed over stale state would fail the second press.
+    for (const expected of [false, true]) {
+      expect(
+        fireEvent.keyDown(input, { key: 'f', ctrlKey: true, altKey: true }),
+      ).toBe(false)
+      expect(services.settings.favoritesFirst.value).toBe(expected)
+      await waitFor(() =>
+        expect(favs.getAttribute('aria-pressed')).toBe(String(expected)),
+      )
+    }
+    expect(services.settings.roomFilter.value).toBe('groups')
+    expect(services.settings.roomNameFilter.value).toBe('ops')
+    expect(input.value).toBe('ops')
+  })
+
+  it('Ctrl-Alt-F leaves AltGr and IME composition to the text field', async () => {
+    const { services, findByText, getByLabelText } = renderPage()
+    await findByText('Ops')
+    const input = getByLabelText('Filter by name')
+    const chord = { key: 'f', ctrlKey: true, altKey: true }
+    const altGraph = new KeyboardEvent('keydown', {
+      ...chord,
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(altGraph, 'getModifierState', {
+      value: (modifier: string) => modifier === 'AltGraph',
+    })
+
+    expect(fireEvent(input, altGraph)).toBe(true)
+    expect(fireEvent.keyDown(input, { ...chord, isComposing: true })).toBe(true)
+    expect(services.settings.favoritesFirst.value).toBe(true)
+  })
+
   it('Ctrl-Shift-S cycles the sort in the TUI’s order', async () => {
     const { services, findByText } = renderPage()
     await findByText('Ops')

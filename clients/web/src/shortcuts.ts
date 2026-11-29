@@ -42,22 +42,44 @@ export function chordOf(event: KeyboardEvent): Chord {
   if (event.shiftKey) {
     parts.push('shift')
   }
-  // Measured on macOS with a US keyboard: Safari reports ç/KeyC and
-  // ´/KeyE for the two Command+Option media commands. Keep this physical-key
-  // exception confined to those chords; ordinary shortcuts stay logical.
-  const appleMediaKey =
+  // macOS composes Option into `event.key` (⌘-Option-F reads `ƒ`, ⌘-Option-E
+  // can read `Dead`), so these chords take the letter from `keyCode`, which
+  // follows the keyboard layout. `event.code` does not: it names the physical
+  // key, so on Dvorak `KeyF` is the key that types `u`. Measured in Safari and
+  // Chrome on macOS with Latin and non-Latin layouts (listed in AGENTS.md). A
+  // plain Latin letter in `event.key` is already the answer, so `keyCode` never
+  // overrides one. Keep this exception confined to these chords; ordinary
+  // shortcuts read `event.key`.
+  const key = event.key.toLowerCase()
+  const composed =
+    !/^[a-z]$/.test(key) &&
     isApplePlatform() &&
     event.metaKey &&
     event.altKey &&
     !event.ctrlKey &&
     !event.shiftKey &&
-    !event.isComposing &&
-    !event.getModifierState('AltGraph') &&
-    (event.code === 'KeyC' || event.code === 'KeyE')
-  parts.push(
-    appleMediaKey ? event.code.slice(3).toLowerCase() : event.key.toLowerCase(),
-  )
+    !isComposingOrAltGraph(event)
+      ? APPLE_COMPOSED_LETTERS.get(event.keyCode)
+      : undefined
+  parts.push(composed ?? key)
   return parts.join('+')
+}
+
+/** The macOS Command+Option letters matched by `keyCode`. */
+const APPLE_COMPOSED_LETTERS = new Map([
+  [67, 'c'],
+  [69, 'e'],
+  [70, 'f'],
+])
+
+/**
+ * Is this keydown part of text entry despite looking like a chord? AltGr also
+ * presents as Ctrl+Alt on international keyboards, and it and an active IME
+ * composition must keep reaching the text field, so a `mod+alt` handler checks
+ * this before claiming the event.
+ */
+export function isComposingOrAltGraph(event: KeyboardEvent): boolean {
+  return event.isComposing || event.getModifierState('AltGraph')
 }
 
 /**
@@ -205,6 +227,12 @@ export const KEYS = {
   filterRooms: { label: 'Ctrl-K', aria: 'Control+K' },
   cycleFilter: { label: 'Ctrl-Shift-Y', aria: 'Control+Shift+Y' },
   cycleSort: { label: 'Ctrl-Shift-S', aria: 'Control+Shift+S' },
+  toggleFavorites: {
+    label: 'Ctrl-Alt-F',
+    aria: 'Control+Alt+F',
+    appleLabel: '⌘-Option-F',
+    appleAria: 'Meta+Alt+F',
+  },
   /**
    * `Ctrl-N`/`⌘-N` is the platform's "new" and what chat apps use for a new
    * conversation, but a browser will not let a page have it (new window). The
@@ -440,6 +468,10 @@ export const SHORTCUTS: { group: string; rows: ShortcutHelp[] }[] = [
       {
         keys: KEYS.cycleSort,
         description: 'Cycle sort: recent, oldest, A–Z, Z–A',
+      },
+      {
+        keys: KEYS.toggleFavorites,
+        description: 'Turn Favs (favorites at top) on or off',
       },
       {
         keys: KEYS.toggleSidebarAnywhere,

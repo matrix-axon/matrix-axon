@@ -128,6 +128,85 @@ test('Ctrl-Shift-Y cycles categories independently of Favs', async ({
   }
 })
 
+test('Ctrl-Alt-F toggles Favs without touching the filters', async ({
+  page,
+}) => {
+  await openRoom(page)
+  const favs = page.getByRole('button', { name: 'Favs', exact: true })
+  await page.getByRole('button', { name: 'Groups', exact: true }).click()
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+
+  // From the composer, where focus usually is.
+  const composer = page.getByRole('textbox', { name: /^Message/ })
+  await composer.focus()
+  await page.keyboard.press('Control+Alt+f')
+  await expect(favs).toHaveAttribute('aria-pressed', 'false')
+  await page.keyboard.press('Control+Alt+f')
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+
+  await expect(
+    page.getByRole('button', { name: 'Groups', exact: true }),
+  ).toHaveClass(/active/)
+  await expect(composer).toHaveValue('')
+})
+
+test('Ctrl-Alt-F toggles Favs while the room list is hidden', async ({
+  page,
+}) => {
+  await openRoom(page)
+  // CSS hides the list; it stays mounted, so its chords stay bound.
+  const favs = page.locator('.favorites-toggle')
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Hide rooms' }).click()
+  await expect(page.locator('.sidebar')).toBeHidden()
+
+  await page.keyboard.press('Control+Alt+f')
+  await expect(favs).toHaveAttribute('aria-pressed', 'false')
+
+  // The single-pane layout shows the room instead of the list.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.locator('.sidebar')).toBeHidden()
+  await page.keyboard.press('Control+Alt+f')
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('recorded Mac Option character toggles Favs on Apple profiles', async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    !testInfo.project.name.startsWith('webkit'),
+    'Apple platform mapping',
+  )
+  await openRoom(page)
+  const favs = page.locator('.favorites-toggle')
+  await expect(favs).toHaveAttribute('aria-pressed', 'true')
+  const composer = page.getByRole('textbox', { name: /^Message/ })
+
+  // Event readings measured on macOS with the U.S. and Dvorak layouts;
+  // synthetic dispatch here is regression coverage, not the measurement.
+  for (const [code, pressed] of [
+    ['KeyF', 'false'],
+    ['KeyY', 'true'],
+  ] as const) {
+    await composer.evaluate(
+      (input, code) =>
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'ƒ',
+            keyCode: 70,
+            code,
+            metaKey: true,
+            altKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      code,
+    )
+    await expect(favs).toHaveAttribute('aria-pressed', pressed)
+  }
+})
+
 test('Ctrl-Shift-S cycles the sort, and it persists', async ({ page }) => {
   await openRoom(page)
 
