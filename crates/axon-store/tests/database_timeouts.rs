@@ -73,36 +73,37 @@ async fn jit(pool: &PgPool) -> String {
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn every_pool_and_connection_replacement_turns_jit_off() {
-    // Control: without the server's own default left on, this test proves nothing.
+    // Ask for `jit = on` at connection startup. That outranks postgresql.conf,
+    // ALTER DATABASE and ALTER ROLE, so the test means the same thing whatever
+    // the server's own setting is.
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let url = format!("{url}{separator}options[jit]=on");
+    // Control: a connection without Axon's session setup really has JIT on.
+    let raw = PgPool::connect(&url).await.expect("raw pool connect");
     assert_eq!(
-        jit(&raw_pool().await).await,
+        jit(&raw).await,
         "on",
-        "the test database must leave jit at its default"
+        "startup option jit=on was not applied"
     );
-    let store = bounded_store(DatabaseTimeouts::default()).await;
+    raw.close().await;
+
     let config = DatabaseConfig {
-        url: std::env::var("DATABASE_URL").expect("DATABASE_URL"),
+        url,
         max_connections: 1,
         timeouts: DatabaseTimeouts::default(),
     };
+    let store = Store::connect_with_config(&config)
+        .await
+        .expect("bounded store");
     let migration = Store::migration_pool(&config).expect("migration pool");
-    for pool in [
-        store.pool(),
-        store.read_pool(),
-        store.status_pool(),
-        &migration,
-    ] {
+    for pool in store.pools().into_iter().chain([&migration]) {
         assert_eq!(jit(pool).await, "off");
     }
-    store
-        .read_pool()
-        .acquire()
-        .await
-        .unwrap()
-        .close()
-        .await
-        .unwrap();
-    assert_eq!(jit(store.read_pool()).await, "off");
+    for pool in store.pools() {
+        pool.acquire().await.unwrap().close().await.unwrap();
+        assert_eq!(jit(pool).await, "off");
+    }
 }
 
 #[tokio::test]

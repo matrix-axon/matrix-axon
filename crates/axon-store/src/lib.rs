@@ -363,6 +363,26 @@ impl Store {
     pub fn read_pool(&self) -> &PgPool {
         &self.read_pool
     }
+
+    /// Every pool this store owns, for tests that check a session setting on
+    /// all of them (#1294). The pattern is exhaustive, so a new field does not
+    /// compile until it is listed here or marked as not a pool.
+    #[doc(hidden)]
+    pub fn pools(&self) -> [&PgPool; 5] {
+        let Store {
+            pool,
+            read_pool,
+            status_pool,
+            index_pool,
+            maintenance_pool,
+            refresh_sweep: _,
+            purge_retry_cursor: _,
+            purge_wakeup: _,
+            device_state_overlap: _,
+            room_list_overlap: _,
+        } = self;
+        [pool, read_pool, status_pool, index_pool, maintenance_pool]
+    }
 }
 
 // Axon writes UTF-8 and its SQL uses `U&'…'` literals above U+007F, which
