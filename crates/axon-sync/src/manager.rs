@@ -17,6 +17,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,7 +55,29 @@ struct ClientSlot {
 /// including when a gateway resolves a room from the client.
 pub(crate) struct ClientRequest<T> {
     inner: T,
+    generation: ClientGeneration,
     _guard: OwnedRwLockReadGuard<()>,
+}
+
+/// Which installed client a [`ClientRequest`] came from. Every client the
+/// manager puts in a slot gets the next one, so a rebuilt client is told
+/// apart from the one it replaced even when it restores the same device, and
+/// a later client always has the higher one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct ClientGeneration(pub(crate) u64);
+
+impl ClientGeneration {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl<T> ClientRequest<T> {
+    /// The installed client this request uses.
+    pub(crate) fn generation(&self) -> ClientGeneration {
+        self.generation
+    }
 }
 
 impl<T> Deref for ClientRequest<T> {
@@ -69,6 +92,7 @@ impl ClientRequest<Client> {
     pub(crate) fn room(self, room_id: &RoomId) -> Option<ClientRequest<Room>> {
         Some(ClientRequest {
             inner: self.inner.get_room(room_id)?,
+            generation: self.generation,
             _guard: self._guard,
         })
     }
@@ -85,6 +109,7 @@ struct ClientLifetime {
 
 struct ManagedClient {
     client: Client,
+    generation: ClientGeneration,
     dropped: CancellationToken,
 }
 
@@ -95,16 +120,24 @@ struct ClientState {
 }
 
 impl ClientState {
-    fn put(&mut self, client: Client) {
+    fn put(&mut self, client: Client) -> ClientGeneration {
         let dropped = CancellationToken::new();
         client.add_event_handler_context(ClientLifetime {
             _signal: Arc::new(dropped.clone().drop_guard()),
         });
-        self.live = Some(ManagedClient { client, dropped });
+        let generation = ClientGeneration::next();
+        self.live = Some(ManagedClient {
+            client,
+            generation,
+            dropped,
+        });
+        generation
     }
 
     fn take(&mut self) -> Option<Client> {
-        let ManagedClient { client, dropped } = self.live.take()?;
+        let ManagedClient {
+            client, dropped, ..
+        } = self.live.take()?;
         self.retired.retain(|token| !token.is_cancelled());
         self.retired.push(dropped);
         Some(client)
@@ -302,9 +335,11 @@ impl ClientManager {
     pub(crate) fn cached(&self, account_id: Uuid) -> Option<ClientRequest<Client>> {
         let slot = self.slot(account_id);
         let request = slot.requests.clone().try_read_owned().ok()?;
-        let client = slot.client.try_lock().ok()?.live.as_ref()?.client.clone();
+        let state = slot.client.try_lock().ok()?;
+        let managed = state.live.as_ref()?;
         Some(ClientRequest {
-            inner: client,
+            inner: managed.client.clone(),
+            generation: managed.generation,
             _guard: request,
         })
     }
@@ -317,9 +352,10 @@ impl ClientManager {
     ) -> Result<ClientRequest<Client>, GatewayError> {
         let slot = self.slot(account_id);
         let request = slot.requests.clone().read_owned().await;
-        let client = self.get_or_connect_unleased(account_id).await?;
+        let (client, generation) = self.connect(account_id).await?;
         Ok(ClientRequest {
             inner: client,
+            generation,
             _guard: request,
         })
     }
@@ -332,13 +368,19 @@ impl ClientManager {
         &self,
         account_id: Uuid,
     ) -> Result<Client, GatewayError> {
+        Ok(self.connect(account_id).await?.0)
+    }
+
+    /// The cached client, or a new one, and which installed client it is.
+    async fn connect(&self, account_id: Uuid) -> Result<(Client, ClientGeneration), GatewayError> {
         let slot = self.slot(account_id);
         let mut guard = slot.client.lock().await;
         if let Some(managed) = guard.live.as_ref() {
             let client = managed.client.clone();
+            let generation = managed.generation;
             drop(guard);
             self.retry_pending_adoption_cleanup(account_id).await;
-            return Ok(client);
+            return Ok((client, generation));
         }
         let account = self
             .store
@@ -363,8 +405,8 @@ impl ClientManager {
         guard.check_retired()?;
         let client = connect_account(&self.store, &account, &self.config).await?;
         self.finish_adoption_cleanup(account_id).await;
-        guard.put(client.clone());
-        Ok(client)
+        let generation = guard.put(client.clone());
+        Ok((client, generation))
     }
 
     /// Log `account` in as a fresh device and cache the resulting live client in
@@ -500,8 +542,11 @@ impl ClientManager {
     pub async fn take(&self, account_id: Uuid) -> Option<Client> {
         let slot = self.slot(account_id);
         let mut guard = slot.client.lock().await;
+        let client = guard.take();
+        // Only tidies the map: a rebuilt client has a new generation, so it
+        // never inherits this entry either way.
         self.upload_limits.forget(account_id);
-        guard.take()
+        client
     }
 
     /// Put a client straight into an account's slot, standing in for a connect.
@@ -538,9 +583,6 @@ impl ClientManager {
             drop(slot.client.lock().await.take());
         }
         self.clear_dead_rooms(account_id);
-        // The rebuilt client has an empty SDK upload-size cache, so a limit
-        // learned from this one's refusals no longer applies.
-        self.upload_limits.forget(account_id);
     }
 
     fn clear_dead_rooms(&self, account_id: Uuid) {

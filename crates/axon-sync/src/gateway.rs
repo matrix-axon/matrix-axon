@@ -1818,9 +1818,10 @@ impl SdkGateway {
         map.entry(key).or_default().clone()
     }
 
-    /// Where `account_id`'s media uploads report a refusal as too large.
-    fn upload_refusals(&self, account_id: Uuid) -> UploadRefusals {
-        UploadRefusals::for_account(self.manager.upload_limit_cache(), account_id)
+    /// Where `account_id`'s media uploads through `client` report a refusal
+    /// as too large.
+    fn upload_refusals<T>(&self, account_id: Uuid, client: &ClientRequest<T>) -> UploadRefusals {
+        UploadRefusals::for_client(self.manager.upload_limit_cache(), account_id, client)
     }
 
     /// Resolve the joined [`Room`] for `(account_id, room_id)`, connecting the
@@ -1856,8 +1857,9 @@ impl SdkGateway {
         use futures_util::FutureExt;
         // The upload step's bound starts before the room is resolved, as the
         // adapter's single timeout did.
-        let clock = MediaClock::start(bounds).recording(self.upload_refusals(account_id));
+        let clock = MediaClock::start(bounds);
         let room = clock.run(self.room(account_id, room_id)).await?;
+        let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed as a trait object: the send future is deep enough that,
         // nested once more inside the server's adapter, proving it `Send`
         // overflows the compiler's recursion limit.
@@ -1948,8 +1950,9 @@ impl SdkGateway {
         bounds: MediaSendBounds,
     ) -> Result<String, GatewayError> {
         use futures_util::FutureExt;
-        let clock = MediaClock::start(bounds).recording(self.upload_refusals(account_id));
+        let clock = MediaClock::start(bounds);
         let room = clock.run(self.room(account_id, room_id)).await?;
+        let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed for the same reason as `send_with_previews`.
         send_media_in_room(
             (&room, account_id),
@@ -2080,7 +2083,7 @@ impl SdkGateway {
         let has_uploads = planned
             .iter()
             .any(|p| matches!(p, Planned::New(preview) if preview.image.is_some()));
-        let refusals = self.upload_refusals(account_id);
+        let refusals = self.upload_refusals(account_id, &room);
         let entries = futures_util::stream::iter(planned)
             .map(|p| {
                 let room = &room;
@@ -2616,14 +2619,18 @@ impl SdkGateway {
             GatewayError::Invalid("avatar upload must declare a content type".to_owned())
         })?;
         let content_type = effective_mime(MediaSendKind::Image, Some(content_type))?;
-        // `Room::upload_avatar`'s two steps, so the upload's refusal as too
-        // large is told apart from the state event's.
+        // matrix-sdk 0.19.1's `Room::upload_avatar`, in its two steps, so the
+        // upload's refusal as too large is told apart from the state event's:
+        // the same `Media::upload` (default request config, no thumbnail),
+        // then `set_avatar_url` with an `ImageInfo` carrying only the
+        // blurhash and mimetype, as the helper builds from the `None` Axon
+        // always passed. Recheck against the helper on an SDK upgrade.
         let upload = room
             .client()
             .media()
             .upload(&content_type, attachment.bytes, None)
             .await
-            .map_err(|err| map_upload_err(err, &self.upload_refusals(account_id)))?;
+            .map_err(|err| map_upload_err(err, &self.upload_refusals(account_id, &room)))?;
         let mut info = matrix_sdk::ruma::events::room::avatar::ImageInfo::new();
         info.blurhash = upload.blurhash;
         info.mimetype = Some(content_type.to_string());
@@ -2817,12 +2824,13 @@ impl SdkGateway {
             GatewayError::Invalid("avatar upload must declare a content type".to_owned())
         })?;
         let content_type = effective_mime(MediaSendKind::Image, Some(content_type))?;
-        // `Account::upload_avatar`'s two steps, as for a room avatar.
+        // matrix-sdk 0.19.1's `Account::upload_avatar`, in its two steps, as
+        // for a room avatar: `Media::upload`, then `set_avatar_url`.
         let upload = client
             .media()
             .upload(&content_type, attachment.bytes, None)
             .await
-            .map_err(|err| map_upload_err(err, &self.upload_refusals(account_id)))?;
+            .map_err(|err| map_upload_err(err, &self.upload_refusals(account_id, &client)))?;
         client
             .account()
             .set_avatar_url(Some(&upload.content_uri))
@@ -3710,9 +3718,7 @@ mod tests {
     /// nothing. A thumbnail's refusal is recorded before it is dropped.
     #[tokio::test]
     async fn an_upload_refused_as_too_large_is_its_own_error_and_is_recorded() {
-        use crate::upload_limits::{
-            HomeserverUploadLimitCache, Identity, Lookup, Read, UploadRefusals,
-        };
+        use crate::upload_limits::{HomeserverUploadLimitCache, Lookup, Read, UploadRefusals};
         use axum::{http::StatusCode, response::IntoResponse, Json, Router};
         use tokio::time::Instant;
         use uuid::Uuid;
@@ -3765,10 +3771,10 @@ mod tests {
             // The account's limit is known and fresh.
             let cache = HomeserverUploadLimitCache::default();
             let account = Uuid::new_v4();
-            let identity = Identity::of(&room.client());
-            assert!(cache.read(account, &identity, Instant::now()).start_refresh);
-            cache.finish(account, &identity, Lookup::Answered(GIB), Instant::now());
-            let refusals = UploadRefusals::for_account(cache.clone(), account);
+            let identity = crate::manager::ClientGeneration(1);
+            assert!(cache.read(account, identity, Instant::now()).start_refresh);
+            cache.finish(account, identity, Lookup::Answered(GIB), Instant::now());
+            let refusals = UploadRefusals::for_identity(cache.clone(), account, identity);
 
             if thumbnail {
                 let dropped = super::upload_thumbnail(
@@ -3802,7 +3808,7 @@ mod tests {
                 );
             }
             assert_eq!(
-                &cache.read(account, &identity, Instant::now()),
+                &cache.read(account, identity, Instant::now()),
                 expected,
                 "{case}"
             );
@@ -6009,7 +6015,20 @@ mod disowned_room_tests {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
         let store = Store::connect(&url, 5).await.expect("connect + migrate");
         let manager = ClientManager::new(store.clone(), axon_core::SyncConfig::default());
+        manager
+            .inject_for_test(account_id, restored_client(addr, request_config).await)
+            .await;
 
+        let (live_tx, _rx) = broadcast::channel(16);
+        (SdkGateway::new(manager.clone(), store, live_tx), manager)
+    }
+
+    /// A client against `addr` with a restored session, always the same
+    /// device.
+    async fn restored_client(
+        addr: SocketAddr,
+        request_config: matrix_sdk::config::RequestConfig,
+    ) -> Client {
         let client = Client::builder()
             .homeserver_url(format!("http://{addr}"))
             .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
@@ -6035,47 +6054,30 @@ mod disowned_room_tests {
             )
             .await
             .expect("restore a session so the leave is actually sent");
-        manager.inject_for_test(account_id, client).await;
-
-        let (live_tx, _rx) = broadcast::channel(16);
-        (SdkGateway::new(manager.clone(), store, live_tx), manager)
+        client
     }
 
-    /// Review of #1210: a profile avatar uploads outside the media send, and
-    /// its `413` must still ask for a fresh look at the homeserver's limit.
-    /// Evicting the client then drops the account's entry, since its
-    /// replacement starts with an empty SDK upload-size cache.
+    /// Review of #1210 and #1292: a profile avatar uploads outside the media
+    /// send, and its refusal is recorded even before the account was ever
+    /// read. Here the SDK refuses against the `m.upload.size` it cached (2
+    /// bytes), which caps what the account advertises. The cap belongs to that
+    /// client: a rebuilt one restoring the same device starts clean, even
+    /// after a read through the old client re-created its entry.
     #[tokio::test]
     #[ignore = "requires Postgres"]
-    async fn an_avatar_refused_as_too_large_refreshes_the_upload_limit() {
-        use crate::upload_limits::{Identity, Lookup, Read};
+    async fn an_avatar_refused_as_too_large_caps_the_limit_for_that_client_only() {
+        use crate::upload_limits::Read;
         use tokio::time::Instant;
 
-        const GIB: u64 = 1024 * 1024 * 1024;
         let account_id = Uuid::new_v4();
-        let router = Router::new()
-            .route(
-                "/_matrix/client/v1/media/config",
-                axum::routing::get(|| async { Json(json!({"m.upload.size": GIB})) }),
-            )
-            .route(
-                "/_matrix/media/v3/upload",
-                post(|| async {
-                    (
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "<html><body>413 Request Entity Too Large</body></html>",
-                    )
-                }),
-            );
-        let (gateway, manager) = gateway_for(serve(router).await, account_id).await;
-        let cache = manager.upload_limit_cache();
-        let identity = Identity::of(&manager.cached(account_id).expect("injected client"));
-        assert!(
-            cache
-                .read(account_id, &identity, Instant::now())
-                .start_refresh
+        let router = Router::new().route(
+            "/_matrix/client/v1/media/config",
+            axum::routing::get(|| async { Json(json!({"m.upload.size": 2})) }),
         );
-        cache.finish(account_id, &identity, Lookup::Answered(GIB), Instant::now());
+        let addr = serve(router).await;
+        let (gateway, manager) = gateway_for(addr, account_id).await;
+        let cache = manager.upload_limit_cache();
+        let old = manager.cached(account_id).expect("injected client");
 
         let error = gateway
             .set_account_avatar(
@@ -6099,20 +6101,38 @@ mod disowned_room_tests {
             "{error:?}"
         );
         assert_eq!(
-            cache.read(account_id, &identity, Instant::now()),
+            cache.read(account_id, old.generation(), Instant::now()),
             Read {
-                max_bytes: Some(GIB),
+                max_bytes: Some(2),
                 start_refresh: true
-            }
+            },
+            "the refusal before any read is kept"
         );
 
-        cache.finish(account_id, &identity, Lookup::Answered(GIB), Instant::now());
-        manager.evict(account_id).await;
-        assert!(
-            cache
-                .read(account_id, &identity, Instant::now())
-                .start_refresh,
-            "the evicted client's entry is gone"
+        // Logout takes the client; a read through the old lease re-creates
+        // its entry. A rebuilt client with the same device does not inherit it.
+        let old_generation = old.generation();
+        drop(old);
+        drop(manager.take(account_id).await);
+        cache.read(account_id, old_generation, Instant::now());
+        manager
+            .inject_for_test(
+                account_id,
+                restored_client(
+                    addr,
+                    matrix_sdk::config::RequestConfig::new().disable_retry(),
+                )
+                .await,
+            )
+            .await;
+        let new = manager.cached(account_id).expect("rebuilt client");
+        assert!(new.generation() > old_generation);
+        assert_eq!(
+            cache.read(account_id, new.generation(), Instant::now()),
+            Read {
+                max_bytes: None,
+                start_refresh: true
+            }
         );
     }
 

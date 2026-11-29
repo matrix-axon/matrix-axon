@@ -744,7 +744,7 @@ impl StagedUploadService for FilesystemStagedUploads {
         // missing or inactive account still answers as such first.
         if let Some(declared) = request.declared_bytes.filter(|declared| *declared > cap) {
             self.check_account(account_id).await?;
-            tracing::info!(
+            tracing::debug!(
                 account_id = %account_id,
                 declared_bytes = declared,
                 max_bytes = cap,
@@ -1771,10 +1771,26 @@ mod tests {
     }
 
     /// The account's staged files, ignoring in-progress temporaries.
-    fn staged_files(root: &Path, account_id: Uuid) -> usize {
-        std::fs::read_dir(root.join(account_id.to_string()))
-            .map(|dir| dir.count())
-            .unwrap_or(0)
+    /// How many files the account's staging directory holds once the refused
+    /// bodies' temp files are gone. Their removal runs on the blocking pool
+    /// after the refusal returns, so wait up to a second for it.
+    async fn staged_files(root: &Path, account_id: Uuid) -> usize {
+        let names = || -> Vec<String> {
+            std::fs::read_dir(root.join(account_id.to_string()))
+                .map(|dir| {
+                    dir.filter_map(Result::ok)
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for _ in 0..100 {
+            if !names().iter().any(|name| name.ends_with(".tmp")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        names().len()
     }
 
     /// ADR 0143 section 6: staging refuses above the effective limit, which
@@ -1836,7 +1852,7 @@ mod tests {
         );
 
         assert_eq!(
-            staged_files(dir.path(), account_id),
+            staged_files(dir.path(), account_id).await,
             3,
             "refused bodies leave no file"
         );
@@ -1887,7 +1903,7 @@ mod tests {
             .await
             .expect("a body within the limit");
 
-        assert_eq!(staged_files(dir.path(), account_id), 1);
+        assert_eq!(staged_files(dir.path(), account_id).await, 1);
         store.delete_account_row(account_id).await.expect("cleanup");
     }
 
