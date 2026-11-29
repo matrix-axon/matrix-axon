@@ -374,6 +374,13 @@ for usage_key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
     problems=1
   fi
 done
+# Not a crash this time: without the add-only Photos string iOS silently drops
+# "Save Image" from the media viewer's share sheet.
+if ! plutil -extract NSPhotoLibraryAddUsageDescription raw -o - "$shipped_plist" >/dev/null 2>&1; then
+  echo "error: the .ipa lacks NSPhotoLibraryAddUsageDescription — the share sheet would offer no way to save media to Photos" >&2
+  echo "       the merged Info.plist is $tauri_dir/gen/apple/axon_iOS/Info.plist; its source is Info.ios.plist" >&2
+  problems=1
+fi
 if codesign -d --entitlements - --xml "$shipped_app" 2>/dev/null | grep -q com.apple.developer.applesignin; then
   echo "    apple sign-in: entitled"
 else

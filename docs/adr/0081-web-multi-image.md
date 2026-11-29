@@ -269,6 +269,21 @@ AirDrop; everywhere else — desktop, and the Tauri shell — it falls back to t
 anchor. Capability-detected rather than user-agent sniffed, and the fallback
 path is the one that must keep working.
 
+*Amended 2026-11-29:* the packaged shell writes files through the OS save
+dialog rather than the anchor (ADR 0102), and on iOS and iPadOS that dialog is
+the same Files picker. The iOS shell now offers the share sheet first too, with
+the dialog behind it only if the sheet cannot be shown; macOS keeps the dialog,
+since its sheet cannot save to disk.
+
+The shell's sheet is native (`share_file` in the `native-auth` plugin), not
+`navigator.share`. That was tried first and failed on a device: WebKit gives
+the page no way to anchor its sheet and pins it to the middle of the screen,
+which floated it far from the button on iPad and hung it half off-screen on an
+iOS 26 iPhone. The native sheet is anchored to the button, and needs no
+transient activation, which a slow media fetch could outlast. "Save Image"
+also needs `NSPhotoLibraryAddUsageDescription` in `Info.ios.plist`: iOS
+leaves the action out entirely for an app without it.
+
 ### Paging spans the timeline; only the label knows about runs
 
 The viewer pages across **every** image in the loaded timeline, not just the

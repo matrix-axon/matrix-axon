@@ -62,6 +62,12 @@ export interface SaveRequest {
   filename: string
   /** Falls back to the blob's own type, then to a generic binary type. */
   mimetype?: string | null
+  /**
+   * The control that asked for the save. A share sheet that presents as a
+   * popover (iPad, and iPhone on iOS 26) points at it; measured when the sheet
+   * opens rather than when the button was tapped, since a fetch sits between.
+   */
+  anchor?: Element | null
 }
 
 /**

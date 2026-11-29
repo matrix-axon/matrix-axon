@@ -146,7 +146,7 @@ export function Lightbox({
    * opening it in another application is the one thing left that helps, and
    * ADR 0101's narrower gate (identifiable formats only) is withdrawn (#359).
    */
-  onSave?: () => void
+  onSave?: (button: HTMLButtonElement) => void
   saving?: boolean
   /** Message from a save that failed, announced assertively. */
   saveError?: string | null

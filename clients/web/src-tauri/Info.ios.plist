@@ -102,5 +102,17 @@
   -->
   <key>NSMicrophoneUsageDescription</key>
   <string>Axon uses the microphone to record audio when you capture a video to send.</string>
+
+  <!--
+    For "Save Image" / "Save Video" in the share sheet the media viewer's
+    download button opens. iOS leaves that action out of the sheet entirely
+    when the presenting app has no add-only Photos purpose string, so without
+    it the sheet offered Messages and Files but never Photos. Add-only, not
+    NSPhotoLibraryUsageDescription: the app never reads the library.
+
+    package-ios.sh refuses an .ipa that lacks it.
+  -->
+  <key>NSPhotoLibraryAddUsageDescription</key>
+  <string>Axon saves the photos and videos you choose to your photo library.</string>
 </dict>
 </plist>

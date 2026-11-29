@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { basename } from './filename'
+import { basename, withMediaExtension } from './filename'
 
 describe('basename', () => {
   it('takes the last segment of a posix path', () => {
@@ -32,5 +32,19 @@ describe('basename', () => {
     expect(basename('..')).toBe('download')
     expect(basename('   ')).toBe('download')
     expect(basename('', 'untitled')).toBe('untitled')
+  })
+})
+
+describe('withMediaExtension', () => {
+  it('names an extensionless photo so the share sheet offers Save Image', () => {
+    // Bridges often put a bare `image` in `body`.
+    expect(withMediaExtension('image', 'image/jpeg')).toBe('image.jpg')
+    expect(withMediaExtension('clip', 'video/quicktime')).toBe('clip.mov')
+  })
+
+  it('leaves a name with an extension, or an unknown type, alone', () => {
+    expect(withMediaExtension('holiday.png', 'image/jpeg')).toBe('holiday.png')
+    expect(withMediaExtension('notes', 'text/plain')).toBe('notes')
+    expect(withMediaExtension('notes', undefined)).toBe('notes')
   })
 })

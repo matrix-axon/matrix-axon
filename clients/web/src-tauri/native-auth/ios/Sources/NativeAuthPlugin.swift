@@ -10,6 +10,18 @@ struct AppleSignInArgs: Decodable {
   let nonce: String
 }
 
+struct ShareAnchorArgs: Decodable {
+  let x: Double
+  let y: Double
+  let width: Double
+  let height: Double
+}
+
+struct ShareFileArgs: Decodable {
+  let path: String
+  let anchor: ShareAnchorArgs?
+}
+
 struct SecretKeyArgs: Decodable {
   let key: String
 }
@@ -64,6 +76,71 @@ class NativeAuthPlugin: Plugin {
   /// holds its delegate weakly, so without this the delegate is released as
   /// soon as `appleSignIn` returns and the result is never delivered.
   private var pending: AppleSignInRequest?
+
+  /// The page's web view, for anchoring the share sheet in page coordinates.
+  private weak var webView: WKWebView?
+  /// The share sheet on screen, if any; a second request while it is up is
+  /// refused rather than stacked.
+  private weak var shareSheet: UIActivityViewController?
+
+  override func load(webview: WKWebView) {
+    self.webView = webview
+  }
+
+  /// Offer a staged file to the share sheet, anchored to the button that asked.
+  ///
+  /// `navigator.share` cannot be anchored: WebKit pins its sheet to the middle
+  /// of the screen. The anchor arrives in document CSS pixels; the web view's
+  /// content view sits at the scroll view's content origin, scaled by
+  /// `zoomScale`, so the rect maps into the scroll view without any safe-area
+  /// or inset arithmetic. Resolves `completed: false` when dismissed.
+  @objc public func shareFile(_ invoke: Invoke) throws {
+    let args = try invoke.parseArgs(ShareFileArgs.self)
+    let url = URL(fileURLWithPath: args.path)
+    DispatchQueue.main.async {
+      guard var presenter = self.manager.viewController else {
+        invoke.reject("Share sheet: no view to present from", code: "unavailable")
+        return
+      }
+      while let presented = presenter.presentedViewController {
+        presenter = presented
+      }
+      if self.shareSheet != nil {
+        invoke.reject("Share sheet: already open", code: "busy")
+        return
+      }
+      let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      var settled = false
+      sheet.completionWithItemsHandler = { _, completed, _, error in
+        // Called again if an activity finishes after the sheet has gone, so
+        // only the first call answers the page.
+        guard !settled else { return }
+        settled = true
+        if let error {
+          invoke.reject("Share sheet: \((error as NSError).domain) \((error as NSError).code)", code: "failed")
+        } else {
+          invoke.resolve(["completed": completed])
+        }
+      }
+      if let popover = sheet.popoverPresentationController {
+        if let anchor = args.anchor, let webView = self.webView {
+          let scroll = webView.scrollView
+          let zoom = scroll.zoomScale
+          popover.sourceView = scroll
+          popover.sourceRect = CGRect(
+            x: anchor.x * zoom, y: anchor.y * zoom,
+            width: max(anchor.width * zoom, 1), height: max(anchor.height * zoom, 1))
+        } else {
+          let view = self.webView ?? presenter.view!
+          popover.sourceView = view
+          popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)
+          popover.permittedArrowDirections = []
+        }
+      }
+      self.shareSheet = sheet
+      presenter.present(sheet, animated: true)
+    }
+  }
 
   @objc public func appleSignIn(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(AppleSignInArgs.self)

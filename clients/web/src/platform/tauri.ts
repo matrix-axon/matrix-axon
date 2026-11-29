@@ -14,7 +14,7 @@ import { openUrl } from '@tauri-apps/plugin-opener'
 import WebSocketClient from '@tauri-apps/plugin-websocket'
 import { fileFromPath } from '../media/dropped-file'
 import { MAX_UPLOAD_BYTES } from '../media/media-service'
-import { basename } from '../media/filename'
+import { basename, withMediaExtension } from '../media/filename'
 import {
   iconBadgeSupportFor,
   isMenuCommand,
@@ -233,6 +233,45 @@ async function saveViaDialog(file: SaveRequest): Promise<SaveOutcome> {
   }
 }
 
+/**
+ * iOS and iPadOS: the native share sheet, with the save dialog behind it.
+ *
+ * The dialog there is the Files picker, so a saved photo lands in Files and
+ * never appears in Photos, and there is no way to hand it to Messages. The
+ * sheet offers "Save Image", Messages and AirDrop, and "Save to Files" too, so
+ * nothing the dialog did is lost.
+ *
+ * Native (`native-auth`'s `share_file`) rather than `navigator.share`, which
+ * was tried first: WebKit gives the page no way to anchor its sheet and pins
+ * it to the middle of the screen — floating on iPad, half off-screen on an
+ * iOS 26 iPhone — and it needs transient activation a slow fetch outlasts.
+ * The dialog runs only when the sheet could not be shown at all.
+ *
+ * The name is reduced to a basename for the sheet's own "Save to Files", for
+ * the reason `saveViaDialog` gives, and given an extension if it lacks one:
+ * the sheet offers "Save Image" only for a file it can tell is an image, and
+ * only when Info.ios.plist carries `NSPhotoLibraryAddUsageDescription`.
+ */
+async function shareThenSave(
+  file: SaveRequest,
+  share: (file: SaveRequest) => Promise<SaveOutcome>,
+): Promise<SaveOutcome> {
+  const outcome = await share({
+    ...file,
+    filename: withMediaExtension(
+      basename(file.filename),
+      file.mimetype ?? file.blob.type,
+    ),
+  })
+  return outcome === 'failed' ? saveViaDialog(file) : outcome
+}
+
+function saveWith(
+  share: ((file: SaveRequest) => Promise<SaveOutcome>) | null,
+): (file: SaveRequest) => Promise<SaveOutcome> {
+  return share === null ? saveViaDialog : (file) => shareThenSave(file, share)
+}
+
 /** `https://host:port` for logging, or a placeholder if it will not parse. */
 function originOf(url: string): string {
   try {
@@ -422,7 +461,10 @@ export function tauriPlatform(
           headers: { Authorization: `Bearer ${token}` },
         }),
       ),
-    saveFile: saveViaDialog,
+    // Only the iOS plugin has the sheet. macOS keeps the dialog: its share
+    // sheet has no "save to disk" option, so a file attachment would have
+    // nowhere to go.
+    saveFile: saveWith(native.shareFile),
     // Hand the link to the user's real browser. Left to itself, an external
     // anchor navigates the *app window* to that page, and the shell has no
     // back button to return with — the app is simply gone until restarted.

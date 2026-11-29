@@ -39,6 +39,8 @@ export async function downloadMedia(
   // a call site that simply forgot the argument compiled, ran, and saved
   // nothing at all with no error anywhere. `MediaImage` was that call site.
   platform: Pick<Platform, 'saveFile'>,
+  /** The button that asked, for anchoring a share sheet (`SaveRequest`). */
+  anchor?: Element | null,
 ): Promise<DownloadOutcome> {
   if (media.url === null) {
     return 'failed'
@@ -52,5 +54,6 @@ export async function downloadMedia(
     blob: blob.blob,
     filename: media.filename,
     mimetype: media.mimetype,
+    anchor,
   })
 }

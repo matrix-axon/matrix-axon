@@ -270,7 +270,7 @@ export function MediaViewerProvider({
    * the fetch is still running.
    */
   const save = useCallback(
-    async (target: LightboxItem) => {
+    async (target: LightboxItem, anchor?: Element) => {
       setSaving(true)
       setSaveError(null)
       const outcome = await downloadMedia(
@@ -278,6 +278,7 @@ export function MediaViewerProvider({
         target.accountId ?? accountId,
         target.media,
         platform,
+        anchor,
       )
       if (!mounted.current) {
         return
@@ -600,7 +601,7 @@ export function MediaViewerProvider({
           actionError={deleteError}
           onSave={
             saveable && isDownloadable(item.media)
-              ? () => void save(item)
+              ? (button) => void save(item, button)
               : undefined
           }
         >
