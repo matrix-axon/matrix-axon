@@ -61,6 +61,51 @@ async fn ordinary_statements_and_connection_replacements_inherit_deadlines() {
     assert_eq!(settings(store.pool()).await, (1000, 2000, 3000));
 }
 
+async fn jit(pool: &PgPool) -> String {
+    sqlx_core::query_scalar::query_scalar("SELECT current_setting('jit')")
+        .fetch_one(pool)
+        .await
+        .expect("jit setting")
+}
+
+/// JIT compiled the media lookup for about 2.4 s on a large store, a statement
+/// that runs in about 50 ms (#1294), so no Axon pool may leave it on.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn every_pool_and_connection_replacement_turns_jit_off() {
+    // Ask for `jit = on` at connection startup. That outranks postgresql.conf,
+    // ALTER DATABASE and ALTER ROLE, so the test means the same thing whatever
+    // the server's own setting is.
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let url = format!("{url}{separator}options[jit]=on");
+    // Control: a connection without Axon's session setup really has JIT on.
+    let raw = PgPool::connect(&url).await.expect("raw pool connect");
+    assert_eq!(
+        jit(&raw).await,
+        "on",
+        "startup option jit=on was not applied"
+    );
+    raw.close().await;
+
+    let config = DatabaseConfig {
+        url,
+        max_connections: 1,
+        timeouts: DatabaseTimeouts::default(),
+    };
+    let store = Store::connect_with_config(&config)
+        .await
+        .expect("bounded store");
+    let migration = Store::migration_pool(&config).expect("migration pool");
+    for pool in store.pools().into_iter().chain([&migration]) {
+        assert_eq!(jit(pool).await, "off");
+    }
+    for pool in store.pools() {
+        pool.acquire().await.unwrap().close().await.unwrap();
+        assert_eq!(jit(pool).await, "off");
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn pool_waits_and_bootstrap_lock_waits_are_bounded() {
