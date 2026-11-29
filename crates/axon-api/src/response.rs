@@ -361,7 +361,7 @@ impl From<crate::sender::SendError> for ApiError {
             SendError::Invalid(msg) => ApiError::bad_request(msg),
             SendError::Upstream(msg) => ApiError::bad_gateway(msg),
             SendError::Timeout(msg) => ApiError::gateway_timeout(msg),
-            SendError::TrustRefused(refusal) => ApiError::send_trust_refused(&refusal),
+            SendError::TrustRefused(refusal) => ApiError::send_trust_refused(refusal),
         }
     }
 }
@@ -369,9 +369,9 @@ impl From<crate::sender::SendError> for ApiError {
 impl ApiError {
     /// `409 Conflict` for a send the account's insecure-device exclusion
     /// refused (ADR 0136 decision 7). See [`SendConflictResponse`].
-    fn send_trust_refused(refusal: &axon_core::insecure_devices::SendTrustRefusal) -> Self {
+    fn send_trust_refused(refusal: axon_core::insecure_devices::SendTrustRefusal) -> Self {
         use axon_core::insecure_devices::SendTrustRefusal;
-        let message = match refusal {
+        let message = match &refusal {
             SendTrustRefusal::CrossSigningNotSetUp => {
                 "This account has no cross-signing identity, which excluding insecure devices requires. Set up cross-signing in another client, then retry. Nothing was sent."
             }
@@ -384,7 +384,7 @@ impl ApiError {
         };
         let mut error = Self::new(StatusCode::CONFLICT, refusal.code(), message);
         if let SendTrustRefusal::VerifiedUserChangedIdentity(users) = refusal {
-            error.user_ids = Some(users.clone());
+            error.user_ids = Some(users);
         }
         error
     }

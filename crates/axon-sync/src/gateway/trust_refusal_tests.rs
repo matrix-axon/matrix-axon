@@ -14,9 +14,10 @@ use axum::{
 use matrix_sdk::{
     authentication::matrix::MatrixSession,
     ruma::{
-        api::MatrixVersion, device_id, events::room::encryption::RoomEncryptionEventContent,
-        events::room::message::RoomMessageEventContent, owned_device_id, owned_user_id, room_id,
-        serde::Raw, UserId,
+        api::MatrixVersion, device_id, events::reaction::ReactionEventContent,
+        events::relation::Annotation, events::room::encryption::RoomEncryptionEventContent,
+        events::room::message::RoomMessageEventContent, owned_device_id, owned_event_id,
+        owned_user_id, room_id, serde::Raw, UserId,
     },
     store::RoomLoadSettings,
     Client, RoomInfo, RoomState, SessionMeta, SessionTokens, StateChanges,
@@ -162,7 +163,16 @@ enum OwnTrust {
     UnverifiedIdentity,
 }
 
-async fn refused_send(trust: OwnTrust) -> GatewayError {
+/// What the fixture sends into its encrypted room.
+enum Send {
+    Message,
+    Reaction,
+}
+
+/// Sends into an encrypted room under `CollectStrategy::IdentityBasedStrategy`
+/// and returns the SDK's result, mapped as the gateway maps an event send,
+/// and whether the event reached the homeserver.
+async fn send_in_encrypted_room(trust: OwnTrust, send: Send) -> (Result<(), GatewayError>, bool) {
     let own = UserId::parse(format!("@send-{}:localhost", Uuid::new_v4().simple())).unwrap();
     let mut keys = json!({"device_keys": {}, "failures": {}});
     if let OwnTrust::UnverifiedIdentity = trust {
@@ -260,20 +270,32 @@ async fn refused_send(trust: OwnTrust) -> GatewayError {
 
     let room = client.get_room(room_id).expect("fixture room");
 
-    let error = tokio::time::timeout(
-        Duration::from_secs(10),
-        room.send(RoomMessageEventContent::text_plain("hello")),
-    )
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        match send {
+            Send::Message => room
+                .send(RoomMessageEventContent::text_plain("hello"))
+                .await
+                .map(drop),
+            Send::Reaction => room
+                .send(ReactionEventContent::new(Annotation::new(
+                    owned_event_id!("$target:localhost"),
+                    "👍".to_owned(),
+                )))
+                .await
+                .map(drop),
+        }
+    })
     .await
-    .expect("the refusal is local, so it answers promptly")
-    .map_err(map_send_err(Uuid::new_v4(), &room))
-    .expect_err("the identity-based strategy refuses this send");
+    .expect("the stub answers promptly")
+    .map_err(map_send_err(Uuid::new_v4(), &room));
     server.abort();
-    assert!(
-        !sent.load(Ordering::SeqCst),
-        "a refused send never reaches the homeserver"
-    );
-    error
+    (result, sent.load(Ordering::SeqCst))
+}
+
+async fn refused_send(trust: OwnTrust) -> GatewayError {
+    let (result, sent) = send_in_encrypted_room(trust, Send::Message).await;
+    assert!(!sent, "a refused send never reaches the homeserver");
+    result.expect_err("the identity-based strategy refuses this send")
 }
 
 #[tokio::test]
@@ -290,4 +312,15 @@ async fn a_real_sdk_send_from_an_unverified_identity_is_typed() {
         refused_send(OwnTrust::UnverifiedIdentity).await,
         GatewayError::TrustRefused(SendTrustRefusal::OwnDeviceNotCrossSigned)
     ));
+}
+
+/// matrix-sdk 0.19 sends `m.reaction` in plaintext even in an encrypted room,
+/// so the setting never refuses a reaction and its route documents no trust
+/// 409. If an SDK upgrade starts encrypting reactions, this fails and the
+/// reaction route needs the refusal mapping and its 409 back.
+#[tokio::test]
+async fn a_reaction_is_not_refused_because_the_sdk_sends_it_unencrypted() {
+    let (result, sent) = send_in_encrypted_room(OwnTrust::NoCrossSigning, Send::Reaction).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(sent, "the reaction reached the homeserver");
 }

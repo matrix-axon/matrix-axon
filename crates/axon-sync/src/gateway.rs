@@ -136,8 +136,10 @@ fn trust_refusal(err: &matrix_sdk::Error) -> Option<SendTrustRefusal> {
 }
 
 /// [`map_sdk_err`] for an event send in `room`, which also logs a trust
-/// refusal at info (ADR 0136 decision 13). Only event sends share a room key,
-/// so only they can be refused this way.
+/// refusal at info (ADR 0136 decision 13). Only encrypted event sends share a
+/// room key, so only they can be refused this way. Reactions are not among
+/// them: matrix-sdk 0.19 sends `m.reaction` in plaintext even in an encrypted
+/// room, so the reaction path keeps plain [`map_sdk_err`].
 fn map_send_err(account_id: Uuid, room: &Room) -> impl FnOnce(matrix_sdk::Error) -> GatewayError {
     let room_id = room.room_id().to_owned();
     move |err| log_trust_refusal(account_id, &room_id, map_sdk_err(err))
@@ -2099,11 +2101,9 @@ impl SdkGateway {
             content["shortcode"] = serde_json::Value::String(name.to_owned());
             room.send_raw("m.reaction", content)
                 .await
-                .map_err(map_send_err(account_id, &room))?
+                .map_err(map_sdk_err)?
         } else {
-            room.send(content)
-                .await
-                .map_err(map_send_err(account_id, &room))?
+            room.send(content).await.map_err(map_sdk_err)?
         };
         Ok(resp.response.event_id.to_string())
     }

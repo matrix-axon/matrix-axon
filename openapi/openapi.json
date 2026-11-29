@@ -4741,16 +4741,6 @@
               }
             }
           },
-          "409": {
-            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SendConflictResponse"
-                }
-              }
-            }
-          },
           "502": {
             "description": "Upstream homeserver error",
             "content": {
@@ -6188,7 +6178,7 @@
             }
           },
           "409": {
-            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A request with media and a txn_id may also answer conflict, as send-media does.",
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
             "content": {
               "application/json": {
                 "schema": {
