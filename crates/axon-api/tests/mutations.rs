@@ -208,6 +208,7 @@ async fn http_cancellation_does_not_abandon_preview_claim_bookkeeping() {
 use std::sync::Arc;
 
 use axon_api::{AppState, MediaAttachment, MediaSendKind, MessageSender, StagedUploadService};
+use axon_core::insecure_devices::SendTrustRefusal;
 use axon_store::Store;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -705,6 +706,37 @@ async fn send_media_releases_upload_after_sender_failure() {
 
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(body["error"]["code"], "bad_gateway");
+    assert_eq!(uploads.claims(), vec![(account_id, upload_id)]);
+    assert!(uploads.completes().is_empty());
+    assert_eq!(uploads.releases(), vec![(account_id, upload_id)]);
+}
+
+/// The send-media 409 contract: a trust refusal sent nothing, so the
+/// request's uploads are released for a retry, unlike a `txn_id` conflict,
+/// which keeps them (ADR 0136).
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn send_media_releases_upload_after_a_trust_refusal() {
+    let store = store().await;
+    let sender = Arc::new(StubSender::failing(Outcome::TrustRefused(
+        SendTrustRefusal::VerifiedUserChangedIdentity(vec!["@amy:localhost".into()]),
+    )));
+    let uploads = Arc::new(StubUploads::ok());
+    let app = app_with_uploads(store, sender, uploads.clone());
+
+    let account_id = Uuid::new_v4();
+    let upload_id = Uuid::new_v4();
+    let (status, body) = send(
+        &app,
+        "POST",
+        &format!("/v1/accounts/{account_id}/rooms/!room:localhost/send-media"),
+        Some(json!({ "upload_id": upload_id })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "verified_user_changed_identity");
+    assert_eq!(body["user_ids"], json!(["@amy:localhost"]));
     assert_eq!(uploads.claims(), vec![(account_id, upload_id)]);
     assert!(uploads.completes().is_empty());
     assert_eq!(uploads.releases(), vec![(account_id, upload_id)]);

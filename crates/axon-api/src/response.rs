@@ -62,6 +62,25 @@ pub struct ErrorResponse {
     pub error: ErrorBody,
 }
 
+/// The `409` body of an event send (ADR 0136 decision 7): the error envelope,
+/// plus the users whose identity changed for `verified_user_changed_identity`.
+///
+/// Codes: `cross_signing_not_set_up` (the account has no cross-signing
+/// identity; set it up in another client) and `own_device_not_cross_signed`
+/// (verify Axon's device or enter the recovery key) can only occur while the
+/// account excludes insecure devices, as can `verified_user_changed_identity`
+/// (withdraw verification of `user_ids`, or verify them again, then retry).
+/// A route may document other `409` codes that carry no `user_ids`.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SendConflictResponse {
+    /// The error detail.
+    pub error: ErrorBody,
+    /// Present only for `verified_user_changed_identity`: the previously
+    /// verified users whose identity changed, sorted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_ids: Option<Vec<String>>,
+}
+
 /// An API error: the wire body plus the HTTP status to send it with. Construct
 /// via the helpers; a bare [`StoreError`](axon_store::StoreError) converts into a
 /// logged `500`.
@@ -72,6 +91,8 @@ pub struct ApiError {
     /// Seconds for a `Retry-After` header, on a retryable error that names a
     /// wait.
     retry_after: Option<u32>,
+    /// Beside `error` in the body, as [`SendConflictResponse::user_ids`].
+    user_ids: Option<Vec<String>>,
 }
 
 impl ApiError {
@@ -94,6 +115,7 @@ impl ApiError {
                 },
             },
             retry_after: None,
+            user_ids: None,
         }
     }
 
@@ -291,7 +313,17 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let mut response = (self.status, Json(self.body)).into_response();
+        let mut response = match self.user_ids {
+            Some(user_ids) => (
+                self.status,
+                Json(SendConflictResponse {
+                    error: self.body.error,
+                    user_ids: Some(user_ids),
+                }),
+            )
+                .into_response(),
+            None => (self.status, Json(self.body)).into_response(),
+        };
         if let Some(seconds) = self.retry_after {
             response
                 .headers_mut()
@@ -329,7 +361,32 @@ impl From<crate::sender::SendError> for ApiError {
             SendError::Invalid(msg) => ApiError::bad_request(msg),
             SendError::Upstream(msg) => ApiError::bad_gateway(msg),
             SendError::Timeout(msg) => ApiError::gateway_timeout(msg),
+            SendError::TrustRefused(refusal) => ApiError::send_trust_refused(refusal),
         }
+    }
+}
+
+impl ApiError {
+    /// `409 Conflict` for a send the account's insecure-device exclusion
+    /// refused (ADR 0136 decision 7). See [`SendConflictResponse`].
+    fn send_trust_refused(refusal: axon_core::insecure_devices::SendTrustRefusal) -> Self {
+        use axon_core::insecure_devices::SendTrustRefusal;
+        let message = match &refusal {
+            SendTrustRefusal::CrossSigningNotSetUp => {
+                "This account has no cross-signing identity, which excluding insecure devices requires. Set up cross-signing in another client, then retry. Nothing was sent."
+            }
+            SendTrustRefusal::OwnDeviceNotCrossSigned => {
+                "Axon's device is not cross-signed, which excluding insecure devices requires. Verify Axon or enter the recovery key, then retry. Nothing was sent."
+            }
+            SendTrustRefusal::VerifiedUserChangedIdentity(_) => {
+                "Users you verified have a new identity. Withdraw their verification or verify them again, then retry. Nothing was sent."
+            }
+        };
+        let mut error = Self::new(StatusCode::CONFLICT, refusal.code(), message);
+        if let SendTrustRefusal::VerifiedUserChangedIdentity(users) = refusal {
+            error.user_ids = Some(users);
+        }
+        error
     }
 }
 
@@ -501,5 +558,76 @@ impl From<crate::devices::DeviceListError> for ApiError {
             // The real cause is logged at the adapter/store boundary; return generic.
             DeviceListError::Internal => ApiError::internal(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axon_core::insecure_devices::SendTrustRefusal;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use serde_json::{json, Value};
+
+    use super::ApiError;
+    use crate::sender::SendError;
+
+    async fn body(refusal: SendTrustRefusal) -> (StatusCode, Value) {
+        let response = ApiError::from(SendError::TrustRefused(refusal)).into_response();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// ADR 0136 decision 7: each refusal is a 409 with its stable code, and
+    /// only a changed verified identity names users.
+    #[tokio::test]
+    async fn trust_refusals_are_409s_with_stable_codes() {
+        for (refusal, code) in [
+            (
+                SendTrustRefusal::CrossSigningNotSetUp,
+                "cross_signing_not_set_up",
+            ),
+            (
+                SendTrustRefusal::OwnDeviceNotCrossSigned,
+                "own_device_not_cross_signed",
+            ),
+        ] {
+            let (status, body) = body(refusal).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body["error"]["code"], code);
+            assert!(body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was sent"));
+            assert!(body.get("user_ids").is_none(), "{body}");
+        }
+
+        let (status, body) = body(SendTrustRefusal::VerifiedUserChangedIdentity(vec![
+            "@amy:localhost".into(),
+            "@zed:localhost".into(),
+        ]))
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "verified_user_changed_identity");
+        assert_eq!(
+            body["user_ids"],
+            json!(["@amy:localhost", "@zed:localhost"])
+        );
+    }
+
+    /// Every other error keeps the plain `{ "error": … }` envelope.
+    #[tokio::test]
+    async fn other_errors_keep_the_plain_envelope() {
+        let response = ApiError::conflict("busy").into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({"error": {"code": "conflict", "message": "busy"}})
+        );
     }
 }

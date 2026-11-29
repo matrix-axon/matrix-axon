@@ -6977,6 +6977,26 @@ export interface components {
          */
         SearchSort: "relevance" | "newest" | "oldest";
         /**
+         * @description The `409` body of an event send (ADR 0136 decision 7): the error envelope,
+         *     plus the users whose identity changed for `verified_user_changed_identity`.
+         *
+         *     Codes: `cross_signing_not_set_up` (the account has no cross-signing
+         *     identity; set it up in another client) and `own_device_not_cross_signed`
+         *     (verify Axon's device or enter the recovery key) can only occur while the
+         *     account excludes insecure devices, as can `verified_user_changed_identity`
+         *     (withdraw verification of `user_ids`, or verify them again, then retry).
+         *     A route may document other `409` codes that carry no `user_ids`.
+         */
+        SendConflictResponse: {
+            /** @description The error detail. */
+            error: components["schemas"]["ErrorBody"];
+            /**
+             * @description Present only for `verified_user_changed_identity`: the previously
+             *     verified users whose identity changed, sorted.
+             */
+            user_ids?: string[] | null;
+        };
+        /**
          * @description `info` of a [`SendMediaRequest`] (ADR 0142 section 4). Each field is
          *     optional, and each value must be at least 1 and at most 2^53 − 1.
          *     `width` and `height` come together, and are accepted for `image` and
@@ -10874,13 +10894,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description previews_changed: a `keep` entry names a link the message has no preview for, because another device's edit removed it. Nothing was sent; reload the message and edit again. */
+            /** @description previews_changed: a `keep` entry names a link the message has no preview for, because another device's edit removed it. Nothing was sent; reload the message and edit again. Or cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
+                    "application/json": components["schemas"]["SendConflictResponse"];
                 };
             };
             /** @description An edit that sets url_previews: event_too_large (40960-byte budget for the whole replacement), preview_too_large (32768-byte preview budget), or payload_too_large (thumbnail bytes). Nothing was sent. */
@@ -12075,6 +12095,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendConflictResponse"];
+                };
+            };
             /** @description Definite validation rejection: event_too_large (40960-byte content budget), preview_too_large (32768-byte preview budget), or payload_too_large (thumbnail bytes). No event dispatched by preflight; preserve the draft. An explicit homeserver M_TOO_LARGE is also event_too_large. */
             413: {
                 headers: {
@@ -12178,13 +12207,13 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description txn_id was already used for a different send in this room. Nothing was sent and the request's uploads are kept. */
+            /** @description conflict: txn_id was already used for a different send in this room; nothing was sent and the request's uploads are kept. Or cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. The request's uploads are released for a retry. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorResponse"];
+                    "application/json": components["schemas"]["SendConflictResponse"];
                 };
             };
             /** @description Definite event_too_large, preview_too_large or payload_too_large validation rejection; preview-aware content uses a 40960-byte budget including 12288 bytes reserved for media fields. No preflight upload claims or event dispatch. */
@@ -12284,6 +12313,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendConflictResponse"];
                 };
             };
             /** @description Upstream failure */

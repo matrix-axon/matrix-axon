@@ -944,7 +944,8 @@ impl GateError for GatewayError {
             | GatewayError::AccountNotActive(_)
             | GatewayError::NotConnected(_)
             | GatewayError::RoomNotFound(_)
-            | GatewayError::Undecryptable(_) => Outcome::Local,
+            | GatewayError::Undecryptable(_)
+            | GatewayError::TrustRefused(_) => Outcome::Local,
         }
     }
 }

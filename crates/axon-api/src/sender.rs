@@ -46,6 +46,10 @@ pub enum SendError {
     /// able to tell "the homeserver answered with an error" apart from "we
     /// gave up waiting" — the homeserver may still complete the call. → `504`.
     Timeout(String),
+    /// The account excludes insecure devices and a trust requirement refused
+    /// the send (ADR 0136 decision 7). Nothing was sent. → `409` with the
+    /// refusal's code.
+    TrustRefused(axon_core::insecure_devices::SendTrustRefusal),
 }
 
 /// Sends message-like events (message / edit / redact / react) on behalf of an

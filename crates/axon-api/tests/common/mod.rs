@@ -250,6 +250,8 @@ pub enum Outcome {
     Upstream(String),
     Timeout(String),
     PreviewsChanged,
+    /// An insecure-device exclusion refusal (ADR 0136).
+    TrustRefused(axon_core::insecure_devices::SendTrustRefusal),
     /// Panic inside the send, as a bug in the SDK path would.
     Panic,
 }
@@ -266,6 +268,7 @@ impl Outcome {
             Outcome::Upstream(m) => Err(SendError::Upstream(m.clone())),
             Outcome::Timeout(m) => Err(SendError::Timeout(m.clone())),
             Outcome::PreviewsChanged => Err(SendError::PreviewsChanged),
+            Outcome::TrustRefused(refusal) => Err(SendError::TrustRefused(refusal.clone())),
         }
     }
 }
