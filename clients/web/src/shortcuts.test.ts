@@ -75,6 +75,37 @@ describe('chordOf (ADR 0078)', () => {
     },
   )
 
+  it.each(['u', 'U'])(
+    'lets the plain Latin letter %s win over a Mac keyCode',
+    (value) => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      )
+      expect(
+        chordOf(key({ key: value, keyCode: 70, metaKey: true, altKey: true })),
+      ).toBe('mod+alt+u')
+    },
+  )
+
+  // Constructed, not measured on a Mac. A letter outside a-z cannot name one of
+  // these chords, so `keyCode` is all there is to match on.
+  it.each([
+    ['а', 70, 'mod+alt+f'],
+    ['с', 67, 'mod+alt+c'],
+    ['у', 69, 'mod+alt+e'],
+    ['а', 65, 'mod+alt+а'],
+  ])(
+    'matches a non-Latin Mac key=%s by keyCode=%s',
+    (value, keyCode, expected) => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      )
+      expect(
+        chordOf(key({ key: value, keyCode, metaKey: true, altKey: true })),
+      ).toBe(expected)
+    },
+  )
+
   it('keeps other chords, platforms, and composition on event.key', () => {
     vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',

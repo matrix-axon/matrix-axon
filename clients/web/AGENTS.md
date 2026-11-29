@@ -226,9 +226,11 @@ before starting a milestone.
   Non-emoji images in formatted text and collapsed captions become alt text before media acquisition.
   Keep composer previews independent of this timeline-only choice.
   Leave AltGraph key events uncanceled; they can present as Ctrl+Alt on international keyboards.
-  On macOS, these two Command+Option chords and the Favs toggle's Command+Option+F take their letter from `keyCode`; all unrelated chords retain `event.key`, and active IME composition is ignored.
+  On macOS, these two Command+Option chords and the Favs toggle's Command+Option+F take their letter from `keyCode` unless `event.key` is already a plain Latin letter; all unrelated chords retain `event.key`, and active IME composition is ignored.
   Safari 18.5 and Chrome 158 on macOS 15.5 report an Option-composed `event.key` (`ç`, `ƒ`, `´` or `Dead`) with the layout's `keyCode` under both U.S. and Dvorak, so character-only matching misses these commands.
   Do not match `event.code`: it names the physical key, and on Dvorak `KeyF` types `u`.
+  An earlier reading from native Safari 27.2 on macOS 26.7.3 (U.S. layout), `ç`/`KeyC` and `´`/`KeyE`, agrees on `event.key`.
+  The matching it supported, by `event.code`, was replaced because of the Dvorak result; `keyCode` was not recorded there, and neither that release nor a non-Latin layout has been checked with the current matching (#1303).
   Collapsed gallery event IDs and highlight styling belong to the inner attachment items; shared captions remain deduplicated.
   Collapsed media reply quotes render text excerpts because their jump overlay covers embedded attachment controls.
   While timeline media is hidden, grouped galleries intentionally offer metadata and downloads; use Ungroup images for each message's reply/react controls and configured row gestures without showing the images.
