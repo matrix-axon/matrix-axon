@@ -64,6 +64,10 @@ use tokio::sync::broadcast;
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
+use axon_core::insecure_devices::SendTrustRefusal;
+use matrix_sdk::encryption::OlmError;
+use matrix_sdk_base::crypto::SessionRecipientCollectionError;
+
 use crate::error::GatewayError;
 use crate::homeserver_gate::{GateError, InteractiveCall, Outcome};
 use crate::manager::{ClientManager, ClientRequest};
@@ -79,7 +83,13 @@ use crate::manager::{ClientManager, ClientRequest};
 /// 0121 decision 5): the homeserver never answered, so it may still complete
 /// the call. Everything else is an upstream failure, and one the homeserver
 /// gate counts as load is [`GatewayError::Overloaded`] (ADR 0122).
+///
+/// A refusal to collect the room key's recipients under insecure-device
+/// exclusion becomes [`GatewayError::TrustRefused`] (ADR 0136 decision 7).
 fn map_sdk_err(err: matrix_sdk::Error) -> GatewayError {
+    if let Some(refusal) = trust_refusal(&err) {
+        return GatewayError::TrustRefused(refusal);
+    }
     // The homeserver gate's classification (ADR 0122), so the two cannot
     // disagree about what counts as a timeout or as load.
     let outcome = err.outcome();
@@ -92,6 +102,67 @@ fn map_sdk_err(err: matrix_sdk::Error) -> GatewayError {
         _ if outcome == Outcome::Overloaded => GatewayError::Overloaded(err.to_string()),
         _ => GatewayError::Upstream(err.to_string()),
     }
+}
+
+/// The insecure-device refusal inside an SDK error, if it is one.
+///
+/// `CollectStrategy::IdentityBasedStrategy` refuses with
+/// [`SessionRecipientCollectionError`] while sharing the room key, before the
+/// event is sent; the SDK carries it as `OlmError` through `Room::send` and
+/// `send_raw`. `VerifiedUserHasUnsignedDevice` is not mapped: only
+/// `ErrorOnVerifiedUserProblem`, which Axon never sets, raises it.
+fn trust_refusal(err: &matrix_sdk::Error) -> Option<SendTrustRefusal> {
+    let matrix_sdk::Error::OlmError(olm) = err else {
+        return None;
+    };
+    let OlmError::SessionRecipientCollectionError(collection) = olm.as_ref() else {
+        return None;
+    };
+    match collection {
+        SessionRecipientCollectionError::CrossSigningNotSetup => {
+            Some(SendTrustRefusal::CrossSigningNotSetUp)
+        }
+        SessionRecipientCollectionError::SendingFromUnverifiedDevice => {
+            Some(SendTrustRefusal::OwnDeviceNotCrossSigned)
+        }
+        SessionRecipientCollectionError::VerifiedUserChangedIdentity(users) => {
+            let mut users: Vec<String> = users.iter().map(ToString::to_string).collect();
+            users.sort_unstable();
+            users.dedup();
+            Some(SendTrustRefusal::VerifiedUserChangedIdentity(users))
+        }
+        SessionRecipientCollectionError::VerifiedUserHasUnsignedDevice(_) => None,
+    }
+}
+
+/// [`map_sdk_err`] for an event send in `room`, which also logs a trust
+/// refusal at info (ADR 0136 decision 13). Only event sends share a room key,
+/// so only they can be refused this way.
+fn map_send_err(account_id: Uuid, room: &Room) -> impl FnOnce(matrix_sdk::Error) -> GatewayError {
+    let room_id = room.room_id().to_owned();
+    move |err| log_trust_refusal(account_id, &room_id, map_sdk_err(err))
+}
+
+/// [`map_preview_send_error`] with [`map_send_err`]'s logging.
+fn map_preview_send_err(
+    account_id: Uuid,
+    room: &Room,
+) -> impl FnOnce(matrix_sdk::Error) -> GatewayError {
+    let room_id = room.room_id().to_owned();
+    move |err| log_trust_refusal(account_id, &room_id, map_preview_send_error(err))
+}
+
+fn log_trust_refusal(account_id: Uuid, room_id: &RoomId, err: GatewayError) -> GatewayError {
+    if let GatewayError::TrustRefused(refusal) = &err {
+        tracing::info!(
+            %account_id,
+            %room_id,
+            code = refusal.code(),
+            affected_user_ids = ?refusal.user_ids(),
+            "send refused: insecure device exclusion",
+        );
+    }
+    err
 }
 
 /// Only an explicit rejection of the preview-aware EVENT send proves its
@@ -1072,7 +1143,7 @@ async fn send_with_previews_in_room(
             if let Some(txn_id) = &txn_id {
                 send = send.with_transaction_id(txn_id);
             }
-            let response = send.await.map_err(map_preview_send_error)?;
+            let response = send.await.map_err(map_preview_send_err(account_id, room))?;
             Ok(response.response.event_id.to_string())
         })
         .await
@@ -1399,7 +1470,7 @@ async fn send_media_in_room(
             if let Some(txn_id) = txn_id {
                 send = send.with_transaction_id(media_transaction_id(room.room_id(), txn_id));
             }
-            let resp = send.await.map_err(map_sdk_err)?;
+            let resp = send.await.map_err(map_send_err(account_id, room))?;
             Ok(resp.response.event_id.to_string())
         })
         .await
@@ -1753,7 +1824,10 @@ impl SdkGateway {
                 None => RoomMessageEventContent::text_plain(body),
                 Some(f) => RoomMessageEventContent::text_html(body, f.body),
             };
-            let resp = room.send(content).await.map_err(map_sdk_err)?;
+            let resp = room
+                .send(content)
+                .await
+                .map_err(map_send_err(account_id, &room))?;
             return Ok(resp.response.event_id.to_string());
         }
 
@@ -1765,7 +1839,7 @@ impl SdkGateway {
         let resp = room
             .send_raw("m.room.message", content)
             .await
-            .map_err(map_sdk_err)?;
+            .map_err(map_send_err(account_id, &room))?;
         Ok(resp.response.event_id.to_string())
     }
 
@@ -1782,7 +1856,7 @@ impl SdkGateway {
         let response = room
             .send_raw("m.sticker", content)
             .await
-            .map_err(map_sdk_err)?;
+            .map_err(map_send_err(account_id, &room))?;
         Ok(response.response.event_id.to_string())
     }
 
@@ -1900,7 +1974,7 @@ impl SdkGateway {
             let response = room
                 .send_raw("m.room.message", content)
                 .await
-                .map_err(map_sdk_err)?;
+                .map_err(map_send_err(account_id, &room))?;
             return Ok(response.response.event_id.to_string());
         };
 
@@ -1970,7 +2044,7 @@ impl SdkGateway {
         let response = room
             .send_raw("m.room.message", content)
             .await
-            .map_err(map_preview_send_error)?;
+            .map_err(map_preview_send_err(account_id, &room))?;
         Ok(response.response.event_id.to_string())
     }
 
@@ -2025,9 +2099,11 @@ impl SdkGateway {
             content["shortcode"] = serde_json::Value::String(name.to_owned());
             room.send_raw("m.reaction", content)
                 .await
-                .map_err(map_sdk_err)?
+                .map_err(map_send_err(account_id, &room))?
         } else {
-            room.send(content).await.map_err(map_sdk_err)?
+            room.send(content)
+                .await
+                .map_err(map_send_err(account_id, &room))?
         };
         Ok(resp.response.event_id.to_string())
     }
@@ -2794,6 +2870,9 @@ impl SdkGateway {
         })
     }
 }
+
+#[cfg(test)]
+mod trust_refusal_tests;
 
 #[cfg(test)]
 mod tests {

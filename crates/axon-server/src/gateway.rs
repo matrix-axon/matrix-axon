@@ -220,6 +220,7 @@ fn map_err(err: GatewayError) -> SendError {
         GatewayError::Invalid(msg) => SendError::Invalid(msg),
         GatewayError::Upstream(msg) | GatewayError::Overloaded(msg) => SendError::Upstream(msg),
         GatewayError::Timeout(msg) => SendError::Timeout(msg),
+        GatewayError::TrustRefused(refusal) => SendError::TrustRefused(refusal),
         // Unreachable on this path: mutations upload attachments, they never
         // download and decrypt one, so only the media proxy can produce this.
         // Folded onto `Upstream` rather than asserted away, so a future caller
@@ -894,5 +895,17 @@ mod tests {
         .await;
         assert!(matches!(result, Err(SendError::Upstream(_))), "{result:?}");
         assert_eq!(gates.snapshot()[0].limit, 2);
+    }
+
+    /// ADR 0136 decision 7: the refusal crosses the adapter intact, so the
+    /// API answers its own 409 code instead of the generic 502.
+    #[test]
+    fn a_trust_refusal_keeps_its_code_across_the_adapter() {
+        use axon_core::insecure_devices::SendTrustRefusal;
+        let refusal = SendTrustRefusal::VerifiedUserChangedIdentity(vec!["@amy:localhost".into()]);
+        match super::map_err(GatewayError::TrustRefused(refusal.clone())) {
+            SendError::TrustRefused(mapped) => assert_eq!(mapped, refusal),
+            other => panic!("expected a trust refusal, got {other:?}"),
+        }
     }
 }

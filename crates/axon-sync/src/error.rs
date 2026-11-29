@@ -82,6 +82,13 @@ pub enum GatewayError {
     /// (issue #359).
     #[error("media could not be decrypted: {0}")]
     Undecryptable(String),
+
+    /// The SDK refused to encrypt a send because the account excludes
+    /// insecure devices and a trust requirement failed (ADR 0136 decision 7).
+    /// Nothing reached the homeserver: the refusal happens while collecting
+    /// the room key's recipients, before the event is sent.
+    #[error("send refused by insecure device exclusion: {}", .0.code())]
+    TrustRefused(axon_core::insecure_devices::SendTrustRefusal),
 }
 
 impl From<SyncError> for GatewayError {

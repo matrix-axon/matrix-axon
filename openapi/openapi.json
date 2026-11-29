@@ -4465,11 +4465,11 @@
             }
           },
           "409": {
-            "description": "previews_changed: a `keep` entry names a link the message has no preview for, because another device's edit removed it. Nothing was sent; reload the message and edit again.",
+            "description": "previews_changed: a `keep` entry names a link the message has no preview for, because another device's edit removed it. Nothing was sent; reload the message and edit again. Or cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/SendConflictResponse"
                 }
               }
             }
@@ -4737,6 +4737,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
                 }
               }
             }
@@ -6177,6 +6187,16 @@
               }
             }
           },
+          "409": {
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A request with media and a txn_id may also answer conflict, as send-media does.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Definite validation rejection: event_too_large (40960-byte content budget), preview_too_large (32768-byte preview budget), or payload_too_large (thumbnail bytes). No event dispatched by preflight; preserve the draft. An explicit homeserver M_TOO_LARGE is also event_too_large.",
             "content": {
@@ -6319,11 +6339,11 @@
             }
           },
           "409": {
-            "description": "txn_id was already used for a different send in this room. Nothing was sent and the request's uploads are kept.",
+            "description": "conflict: txn_id was already used for a different send in this room; nothing was sent and the request's uploads are kept. Or cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. The request's uploads are released for a retry.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
+                  "$ref": "#/components/schemas/SendConflictResponse"
                 }
               }
             }
@@ -6455,6 +6475,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
                 }
               }
             }
@@ -19411,6 +19441,29 @@
           "newest",
           "oldest"
         ]
+      },
+      "SendConflictResponse": {
+        "type": "object",
+        "description": "The `409` body of an event send (ADR 0136 decision 7): the error envelope,\nplus the users whose identity changed for `verified_user_changed_identity`.\n\nCodes: `cross_signing_not_set_up` (the account has no cross-signing\nidentity; set it up in another client) and `own_device_not_cross_signed`\n(verify Axon's device or enter the recovery key) can only occur while the\naccount excludes insecure devices, as can `verified_user_changed_identity`\n(withdraw verification of `user_ids`, or verify them again, then retry).\nA route may document other `409` codes that carry no `user_ids`.",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody",
+            "description": "The error detail."
+          },
+          "user_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Present only for `verified_user_changed_identity`: the previously\nverified users whose identity changed, sorted."
+          }
+        }
       },
       "SendMediaInfo": {
         "type": "object",

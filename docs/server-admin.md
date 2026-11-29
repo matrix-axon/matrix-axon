@@ -158,6 +158,14 @@ If Axon keeps reporting that the previous Matrix client is still closing, restar
 Signing in with a fresh device resets the setting to off, including when Axon reuses the account's archived history.
 Read `exclude_insecure_devices` on the account to check the persisted setting.
 
+With the setting on, an encrypted send (a message, media, sticker, edit or reaction) that the trust rules refuse returns 409 and nothing is sent:
+
+- `cross_signing_not_set_up`: the account has no cross-signing identity. Set one up in another client.
+- `own_device_not_cross_signed`: Axon's device is not cross-signed, or its own identity is not verified locally. Verify Axon or enter the recovery key.
+- `verified_user_changed_identity`: users the account had verified have a new identity. The response lists them in `user_ids`. Withdraw their verification or verify them again, then retry.
+
+Each refused send is logged at info as `send refused: insecure device exclusion`, with `account_id`, `room_id`, `code` and `affected_user_ids`.
+
 ## Managing the server from a client
 
 A signed-in client can administer the server through the management API under `/v1/management/` (ADR 0109), so the common jobs do not need a shell on the machine.

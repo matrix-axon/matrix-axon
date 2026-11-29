@@ -410,6 +410,7 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::dto::StartedBindDto,
         crate::response::ErrorBody,
         crate::response::ErrorResponse,
+        crate::response::SendConflictResponse,
     )),
     tags(
         (name = "accounts", description = "The Matrix accounts this Axon manages"),
