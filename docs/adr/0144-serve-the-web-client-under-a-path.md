@@ -58,13 +58,41 @@ It names the whole server, not only the web client.
 The bundle and the API must share an origin (ADR 0116 § Context), and the client finds the API at its own base, so a web client at `/axon/` means an API at `/axon/v1/`.
 A separate `web_base_path` would describe a layout that cannot work.
 
-The value is validated at startup:
+The value is validated and normalised at startup.
+The same rules apply wherever Axon accepts a base: the server, the relocation script and the development server (section 7).
 
 - It must begin with `/`, and it may have several segments (`/apps/axon`).
-- A trailing slash is accepted and stored without it; `/` stays `/`.
+- A trailing slash is accepted and removed; `/` stays `/`.
 - It must not contain `.` or `..` segments, `?`, `#`, `%`, or empty segments.
-- Its first segment must not be one the server owns at the root: `v1`, `healthz`, `bootstrap`, `assets`.
-  Section 2 explains why a collision there would misroute real requests.
+- Its first segment must not be a name the server answers at the root.
+  Because both forms are accepted (section 2), a request whose first segment equals the base is always treated as prefixed, so a base of `/v1` or `/version.json` would swallow the real resources.
+
+That last set is derived, not written out by hand, because a hand-written list goes stale the first time someone adds a route.
+It is the union of:
+
+- the root segments of every path in the OpenAPI document, which is already the source of truth for routes (`AGENTS.md`);
+- the root routes the document does not describe (`/healthz`, `/bootstrap`), registered from a constant kept beside the code that registers them;
+- the top-level names in the embedded bundle's table (`assets`, `version.json`, `manifest.webmanifest`, the icons, the emoji data).
+
+A test fails if a path in the OpenAPI document has a root segment outside the set.
+Client route roots (`rooms`, `settings`, `oauth`) are not reserved.
+The client only ever produces prefixed URLs, its OAuth `redirect_uri` included (section 3).
+A base equal to a client route root could only misroute an unprefixed visit typed by hand, which then shows the client's own "not found" page.
+
+**One canonical form.**
+The normalised value has no trailing slash, except at the root: `/`, `/axon`, `/apps/axon`.
+Every other spelling is derived from it by one rule, identically on the server and in the client:
+
+| Use                                  | Base `/`     | Base `/axon`       |
+| ------------------------------------ | ------------ | ------------------ |
+| `base_path`, and the stripped prefix | `/`          | `/axon`            |
+| `<base href>` and `web_client_url`   | `/`          | `/axon/`           |
+| storage key suffix (section 5)       | none         | `@/axon`           |
+| IndexedDB database (section 5)       | `axon-cache` | `axon-cache@/axon` |
+
+The client recovers the canonical form from `new URL(document.baseURI).pathname` by removing the trailing slash.
+A single fixture, `tests/fixtures/base-path.json`, lists inputs (`/`, `/axon`, `/axon/`, `/apps/axon/`, and invalid ones such as `axon`, `/a//b`, `/a/../b` and `/%61`) with the canonical form and each derived spelling, or the rejection.
+Every implementation is tested against it (section 8).
 
 ### 2. The server accepts requests with and without the prefix
 
@@ -134,17 +162,29 @@ preact-iso is kept.
 Its router reads the location from `LocationProvider.ctx`, so a small `BaseLocationProvider` sits inside the stock `LocationProvider` and re-provides that context:
 
 - `path` and `url` with the base removed, so every `<Route path="/settings">` stays as it is;
-- `route(url, replace)` with the base added;
-- `scope` set to the base, so preact-iso does not intercept a click on a same-origin link outside this instance.
+- `route(path, replace)`, which takes an app path and adds the base: `route('/privacy')` goes to `/axon/privacy` from any page, nested routes included.
+  An app path begins with `/` and never contains the base.
+  Anything else is refused: it throws in development, and in production it is logged and ignored, rather than guessed at;
+- `scope` set to the `<base href>` form (`/axon/`), so preact-iso does not intercept a click on a same-origin link outside this instance.
 
-In-app links are written relative to the base (`href="settings"`), which `<base>` resolves to `/axon/settings` and preact-iso then intercepts as before.
-If the page loads at an address outside the base (the server itself, browsed at `http://127.0.0.1:8080/` with `base_path = "/axon"`), the client replaces the address with the base, without navigating.
+**In-app links are absolute, built with `appUrl`** (`href={appUrl('/settings')}`, which is `/axon/settings`).
+They are not written relative to `<base>`, because of how preact-iso 2.12 handles a click (`src/router.js`, `handleNav`).
+It tests `scope` against the raw `href` attribute, but pushes the resolved `link.href`.
+A relative `href="settings"` would fail the scope test, since `'settings'` does not begin with `/axon/`.
+The click would then fall through to a full document load, which works but reloads the app on every click.
+An absolute href passes the scope test, and its resolved form is the same string.
+A click therefore reaches preact-iso's reducer as `/axon/settings` and never passes through the adapter's `route`; the adapter's `path` removes the base as for any other location.
+
+If the page loads at an address outside the base, the client adds the base in front of the current path and keeps the query and fragment, with `history.replaceState`.
+This happens when someone browses the server directly with `base_path = "/axon"`.
+For example, `/rooms/!x:y?via=example.org` becomes `/axon/rooms/!x:y?via=example.org`, and `/?matrixLink=…` keeps its payload.
 
 A new ESLint rule (`no-restricted-syntax` and `no-restricted-properties`) rejects, outside `app-base.ts`:
 
 - reads of `location.pathname`;
-- a string beginning with `/` passed to `route(...)` or `href`, other than `/v1/...` API paths, which the API client already joins onto its base;
-- `href` values beginning with `#`;
+- an `href` given as a string literal or template that is not an absolute URL with a scheme (`https:`, `mailto:`, `matrix:`).
+  In-app links use `appUrl(...)`; a relative, root-absolute or `#` literal is exactly the bug class above;
+- a root-absolute string passed to `fetch`, other than `/v1/...` API paths, which the API client already joins onto its base;
 - direct use of `localStorage`, `sessionStorage` and `indexedDB` (section 5).
 
 The audit that this rule enforces is part of the client change, not a follow-up, because a single missed absolute link is a broken page only under a prefix, and the root deployments that all tests run today would never see it.
@@ -156,14 +196,16 @@ Each instance's state is therefore kept apart:
 
 - At base `/`, every key and database name stays exactly as it is.
   No existing deployment migrates anything, and nobody is signed out.
-- Under any other base, `localStorage` and `sessionStorage` keys get the suffix `@<base>` (`axon.token@/axon/`), and the IndexedDB database becomes `axon-cache@/axon/`.
+- Under any other base, `localStorage` and `sessionStorage` keys get the suffix `@` followed by the canonical base from section 1 (`axon.token@/axon`), and the IndexedDB database becomes `axon-cache@/axon`.
+  The suffix never has a trailing slash, whether the base came from configuration (`/axon/` or `/axon`) or from `document.baseURI` (always `/axon/`).
 
 The namespacing is one `Storage` adapter and one database-name function in `app-base.ts`, used at the few places the service graph obtains its stores.
 Every module already takes its `Storage` as a parameter, so no call site changes; the ESLint rule keeps it that way.
 
 The bootstrap handoff (ADR 0052, ADR 0116 § First sign-in) writes the token into `localStorage` from a server-rendered page, and its key is hard-coded on both sides today (`WEB_CLIENT_TOKEN_STORAGE_KEY`).
-The server computes the same suffix from `base_path`.
-Both sides gain a test against one shared fixture listing the root and prefixed key for a few bases, so the two implementations cannot drift.
+The server computes the same suffix from the canonical `base_path`.
+Both sides are tested against the fixture from section 1, which covers `/axon`, `/axon/` and a nested base, so the two implementations cannot drift.
+Without it, a server writing `axon.token@/axon` and a client reading `axon.token@/axon/` would complete the handoff and leave the browser signed out, and only prefixed deployments would show it.
 
 **This is collision avoidance, not isolation.**
 Two instances on one origin are one security principal to the browser: script from either can read the other's storage, and they share notification permission.
@@ -174,10 +216,10 @@ The documentation says plainly that separate hostnames are the way to give diffe
 - The bootstrap page's form `action` and SSO links are built from `base_path`.
 - The bootstrap URL that the server logs, and that the packages print at install, includes the base: `http://127.0.0.1:8080/axon/bootstrap/<code>`.
   Because the server accepts both forms, it works both on the server and through the proxy.
-- When the server serves the web client, an unset `web_client_url` defaults to `base_path` with a trailing slash, instead of `/`.
+- When the server serves the web client, an unset `web_client_url` defaults to the `<base href>` form of `base_path` (`/axon/`), instead of `/`.
   This removes the manual step that ADR 0116 § First sign-in asks of an operator behind a prefix.
   An explicit `web_client_url` still wins.
-- The embedded `index.html` is rewritten once at startup: `<base href="/">` becomes `<base href="{base_path}/">`, and its ETag is recomputed from the new bytes.
+- The embedded `index.html` is rewritten once at startup: `<base href="/">` becomes the `<base href>` form (`<base href="/axon/">`), and its ETag is recomputed from the new bytes.
   Nothing else in the bundle changes, so the hashed assets keep their immutable caching and their ETags.
   If `base_path` is not `/`, the server serves the web client, and the embedded `index.html` has no marker, startup fails with an error naming the cause and `web_client = false` as the way out.
   It cannot happen with a bundle built from the same commit; it guards a hand-built `AXON_WEB_DIST`.
@@ -189,30 +231,61 @@ The documentation says plainly that separate hostnames are the way to give diffe
 
 The separately served bundle (the Docker `web` container, or any static host) is the same bundle and is relocated the same way.
 
-- `scripts/relocate-web.sh <dist> <base>` replaces the marker, and refuses a `dist` without exactly one.
-  It is for any static host, and it documents the contract in twenty lines of shell.
+- `clients/web/scripts/relocate-web.sh <dist> <base>` relocates a built bundle for any static host.
+  It normalises `<base>` by the rules of section 1, with or without a trailing slash, and rejects what they reject.
+  The reserved-name check covers only the names it can see, the top-level entries of `dist`; the server performs the full check for itself.
+  It replaces the marker with the `<base href>` form, then checks that the result holds exactly one `<base href>` with exactly that value.
+  It refuses a `dist` whose `index.html` has no marker or more than one.
+  At `/` it changes nothing but still checks the marker.
+  `AXON_BASE_PATH=/axon` and `AXON_BASE_PATH=/axon/` therefore produce the same `<base href="/axon/">`, and neither can produce `<base href="/axon">`.
+  That tag resolves `./assets/app.js` to `/assets/app.js`, which gives a blank page.
 - The `deploy/web` image takes `AXON_WEB_BASE_PATH` at container start.
-  Its entrypoint runs the same substitution on its copy of `index.html` and the Caddyfile adds `uri strip_prefix {$AXON_WEB_BASE_PATH}` ahead of its existing handlers, which is a no-op for requests without the prefix.
-  The container therefore accepts both forms too, for the same reasons as section 2, and it needs no rebuild to move.
-- The compose stack passes one variable, `AXON_BASE_PATH`, to both containers (`AXON_WEB_BASE_PATH` and `AXON_SERVER__BASE_PATH`), so the two cannot disagree.
+  Its entrypoint runs `relocate-web.sh` on its copy of the bundle, then writes a Caddy snippet that the Caddyfile imports ahead of its existing handlers.
+  For an unset or `/` value the snippet is empty, so a root container behaves exactly as today.
+  For `/axon` it is segment-aware, like section 2:
 
-Two relocators exist, one in Rust and one in shell, for one exact-string substitution.
-They are kept honest by sharing the build-time marker check's contract and by the prefixed smoke and e2e lanes below exercising each, not by sharing code across a process boundary that would cost more than it saves.
+  ```caddyfile
+  @axon_base_bare path /axon
+  rewrite @axon_base_bare /
+  @axon_base_sub path /axon/*
+  uri @axon_base_sub strip_prefix /axon
+  ```
 
-Development gets the same choice: `AXON_WEB_BASE_PATH=/axon/ pnpm dev` sets Vite's development `base` and moves the `/v1` proxy under it.
+  `/axon` and `/axon/x` become `/` and `/x`.
+  `/axonx/y` matches neither matcher and is left alone, as the server leaves it.
+  Caddy's plain `uri strip_prefix` would turn it into `x/y`.
+  The container therefore accepts both forms by the same boundary rule as the server, and it needs no rebuild to move.
+
+- The compose stack passes one variable, `AXON_BASE_PATH`, to both containers (`AXON_WEB_BASE_PATH` and `AXON_SERVER__BASE_PATH`), and both normalise it identically, so the two cannot disagree.
+
+Normalisation is implemented three times: in Rust for the server, in the shell script, and in `app-base.ts`, whose normaliser is a pure function so that `vite.config.ts` can import it for the development server.
+The marker substitution is implemented twice, in Rust and in the shell script.
+They are not shared across those process boundaries, which would cost more than it saves.
+The fixture from section 1 keeps them honest instead: every implementation is tested against every case in it (section 8).
+
+Development gets the same choice: `AXON_WEB_BASE_PATH=/axon pnpm dev` sets Vite's development `base` to the `<base href>` form and moves the `/v1` proxy under it.
 
 ### 8. Tests
 
+- **The fixture** (`tests/fixtures/base-path.json`, section 1) drives every implementation of normalisation and every derived spelling.
+  cargo tests read it for `base_path`, the `<base href>` rewrite and the handoff key.
+  Vitest reads it for `app-base.ts`, for the storage adapter, and for `relocate-web.sh`, which it runs once per case against a scratch `dist`.
 - **Server.**
-  Unit tests for `base_path` validation and normalisation.
+  A test that every OpenAPI path's root segment is reserved (section 1).
   Router tests for each row of the table in section 2, for `/axon` without a trailing slash, for `/axonx` (not a prefix match), for `/healthz` at both paths, for the rewritten `index.html` and its ETag, and for ticket redaction under a prefix.
   Bootstrap page tests for prefixed form actions, links and the handoff key.
 - **Web.**
-  Vitest for `app-base.ts`, the location adapter, and the storage adapter against the shared key fixture.
-  A Playwright project that serves the built bundle under `/axon/` from the e2e mock, relocated by `relocate-web.sh`, and runs the existing navigation, deep-link reload, OAuth callback, update-check and emoji picker specs.
-  An e2e test that asserts the manifest's resolved `id` at the root is unchanged.
+  Vitest for the location adapter.
+  It covers `route('/privacy')` from a nested route such as `/axon/rooms/!x:y/`, `route('privacy')` being refused, and the out-of-base `replaceState` keeping path, query and fragment.
+  A Playwright project serves the built bundle under `/axon/` from the e2e mock, relocated by `relocate-web.sh` given `/axon` with no trailing slash.
+  It runs the existing navigation, deep-link reload, OAuth callback, update-check and emoji picker specs.
+  It adds a click on an in-app link from `/axon/rooms/!x:y/` that must reach `/axon/settings` without a document load.
+  An e2e test asserts that the manifest's resolved `id` at the root is unchanged.
 - **Embedded.**
-  `scripts/embed-web-smoke.sh` gains a run with `AXON_SERVER__BASE_PATH=/axon` that fetches the index, an asset and `/axon/healthz` from the binary, in the existing `embed-web.yml` job.
+  `scripts/embed-web-smoke.sh` gains a run with `AXON_SERVER__BASE_PATH=/axon/`, trailing slash included, in the existing `embed-web.yml` job.
+  It fetches the index (and checks its `<base href="/axon/">`), an asset, and `/axon/healthz` from the binary.
+- **The `deploy/web` container.**
+  The deploy PR's verification guide requests `/`, `/axon`, `/axon/`, `/axon/assets/<file>` and `/axonx/` against the container with `AXON_WEB_BASE_PATH` unset, `/axon` and `/axon/`, and records the results.
 - **Proxies.**
   A CI job is not worth a container per proxy.
   Each shipped site file's prefixed variant is checked by hand once, with both stripping and pass-through forms, and the PR's verification guide records the result.
@@ -226,31 +299,34 @@ One silo per pull request (`AGENTS.md`), server first.
 1. **This record**, docs only.
 2. **Server** (`crates/`).
    `base_path`, the stripping layer, the `index.html` rewrite and its startup error, the bootstrap URLs, the `web_client_url` default, the `external_base_url` warning, and their tests.
-   In the same PR: `axon.toml.example` and the configuration table in `docs/technical-reference.md`.
-   Until step 3 lands, a `base_path` other than `/` with the web client on fails at startup with the error from section 6, because the bundle has no marker yet; the setting is not documented for operators until then.
+   Until step 3 lands, a `base_path` other than `/` works for the API and the TUI, and fails at startup with the error from section 6 if the web client is on, because the bundle has no marker yet.
+   The PR adds the setting to `docs/technical-reference.md`, because reference documentation tracks code (`AGENTS.md`), and that entry states the interim limitation.
+   It does not touch `axon.toml.example` or the operator guides, which an operator would follow into that startup error; those wait for step 4.
 3. **Web client** (`clients/web`).
    The relative build and the marker check, `app-base.ts`, the location adapter and the link audit, the ESLint rule, the manifest, storage namespacing, `relocate-web.sh`, the dev-server variable, the prefixed Playwright project, and `clients/web/README.md`.
 4. **Deployment and packaging docs.**
-   `deploy/web` entrypoint and Caddyfile, the compose variable, the prefixed embed smoke run, the proxy site files, and the operator-facing documentation below.
-   The operator documentation lands here, when the whole path works end to end.
+   `deploy/web` entrypoint and Caddyfile, the compose variable, the prefixed embed smoke run, the proxy site files, `axon.toml.example`, and the operator-facing documentation below.
+   They land here, when the whole path works end to end, and the technical-reference entry drops its interim limitation.
 5. **TUI**, test only, at any point after step 2.
+
+The table below gives the step for each documentation file, so the two lists cannot disagree.
 
 ## Documentation and example configuration
 
-| File                                                                                          | Change                                                                                                                                                                                                                       |
-| --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `axon.toml.example`                                                                           | `base_path` under `[server]`, commented, with the `/axon` example; the `web_client_url` comment updated for the new default; an `[[oauth.clients]]` example for `axon-web` showing `https://example.com/axon/oauth/callback` |
-| `docs/technical-reference.md`                                                                 | `server.base_path` / `AXON_SERVER__BASE_PATH` in the configuration and environment tables                                                                                                                                    |
-| `docs/server-admin.md`                                                                        | A new section, "Serving Axon under a path": the setting, both proxy styles, `external_base_url` and OAuth `redirect_uris`, storage per path, and "use a hostname to separate people"                                         |
-| `packaging/proxy/axon-server.{caddy,nginx.conf,apache.conf}`                                  | A commented prefixed variant beside the root one, including the WebSocket upgrade under the prefix and the stream-ticket log redaction rewritten to match `/axon/v1/media-stream/` as well                                   |
-| `packaging/README.md`, `packaging/README.Debian`, `packaging/axon-server.1`, Homebrew caveats | One paragraph each pointing at the server-admin section; the man page lists the setting                                                                                                                                      |
-| `deploy/README.md`, `docker-compose.yml`, `deploy/docker-compose.yml`                         | `AXON_BASE_PATH`, commented, and how it reaches both containers                                                                                                                                                              |
-| `deploy/web/Caddyfile`, `deploy/web/Dockerfile`                                               | The entrypoint and `strip_prefix` from section 7                                                                                                                                                                             |
-| `docs/install.md`                                                                             | A sentence in the remote-access part linking to the new section                                                                                                                                                              |
-| `clients/web/README.md`                                                                       | The `<base>` contract, `relocate-web.sh`, `AXON_WEB_BASE_PATH` for `pnpm dev`, and the rule against root-absolute paths                                                                                                      |
-| `clients/web/AGENTS.md`                                                                       | The same rule, stated for agents, naming the ESLint guard                                                                                                                                                                    |
-| `AGENTS.md`                                                                                   | One sentence on `base_path` in the "Embedded web client (ADR 0116)" bullet                                                                                                                                                   |
-| `docs/adr/0116-web-client-in-the-server-binary.md`                                            | A note under § First sign-in that ADR 0144 makes the base the default `web_client_url`                                                                                                                                       |
+| File                                                                                          | Step            | Change                                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `docs/technical-reference.md`                                                                 | 2, revised in 4 | `server.base_path` / `AXON_SERVER__BASE_PATH` in the configuration and environment tables; step 2 states that the web client cannot yet be served under a base, and step 4 removes that sentence                             |
+| `AGENTS.md`                                                                                   | 2               | One sentence on `base_path` in the "Embedded web client (ADR 0116)" bullet, naming the fixture                                                                                                                               |
+| `docs/adr/0116-web-client-in-the-server-binary.md`                                            | 2               | A note under § First sign-in that ADR 0144 makes the base the default `web_client_url`                                                                                                                                       |
+| `clients/web/README.md`                                                                       | 3               | The `<base>` contract, `relocate-web.sh`, `AXON_WEB_BASE_PATH` for `pnpm dev`, and the rule that in-app links use `appUrl`                                                                                                   |
+| `clients/web/AGENTS.md`                                                                       | 3               | The same rule, stated for agents, naming the ESLint guard                                                                                                                                                                    |
+| `axon.toml.example`                                                                           | 4               | `base_path` under `[server]`, commented, with the `/axon` example; the `web_client_url` comment updated for the new default; an `[[oauth.clients]]` example for `axon-web` showing `https://example.com/axon/oauth/callback` |
+| `docs/server-admin.md`                                                                        | 4               | A new section, "Serving Axon under a path": the setting, both proxy styles, `external_base_url` and OAuth `redirect_uris`, storage per path, and "use a hostname to separate people"                                         |
+| `packaging/proxy/axon-server.{caddy,nginx.conf,apache.conf}`                                  | 4               | A commented prefixed variant beside the root one, including the WebSocket upgrade under the prefix and the stream-ticket log redaction rewritten to match `/axon/v1/media-stream/` as well                                   |
+| `packaging/README.md`, `packaging/README.Debian`, `packaging/axon-server.1`, Homebrew caveats | 4               | One paragraph each pointing at the server-admin section; the man page lists the setting                                                                                                                                      |
+| `deploy/README.md`, `docker-compose.yml`, `deploy/docker-compose.yml`                         | 4               | `AXON_BASE_PATH`, commented, and how it reaches both containers                                                                                                                                                              |
+| `deploy/web/Caddyfile`, `deploy/web/Dockerfile`                                               | 4               | The entrypoint and the segment-aware snippet from section 7                                                                                                                                                                  |
+| `docs/install.md`                                                                             | 4               | A sentence in the remote-access part linking to the new section                                                                                                                                                              |
 
 The stream-ticket redaction in the proxy site files deserves its own mention.
 Those files exist partly to keep tickets out of proxy logs (ADR 0139 § 5).
