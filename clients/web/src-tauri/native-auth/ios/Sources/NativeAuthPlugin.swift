@@ -22,6 +22,31 @@ struct ShareFileArgs: Decodable {
   let anchor: ShareAnchorArgs?
 }
 
+/// The share sheet, with its requested width capped to the window on iPhone.
+///
+/// On a portrait iPhone Pro Max the share sheet inside this app asks for a
+/// landscape-sized 938x440 (the screen's height less margins, by its width),
+/// and iOS honours the request: its form sheet came out 164x440, jammed into
+/// the bottom-right corner and mostly off-screen. Measured on the device
+/// (telemetry, 2026-11-29); an iPhone Pro, the same phone in landscape, and a
+/// Pro Max simulator never asked for more than the window. The form sheet sizes
+/// itself from this getter, so capping the width to the window less its 9pt
+/// margins gives the ordinary full-width sheet. Only ever narrows a request:
+/// one that already fits is returned untouched.
+final class WindowFittedActivityViewController: UIActivityViewController {
+  override var preferredContentSize: CGSize {
+    get {
+      let size = super.preferredContentSize
+      guard traitCollection.userInterfaceIdiom == .phone,
+            let bounds = (presentingViewController?.view.window ?? view.window)?.bounds,
+            size.width > bounds.width - 18
+      else { return size }
+      return CGSize(width: bounds.width - 18, height: size.height)
+    }
+    set { super.preferredContentSize = newValue }
+  }
+}
+
 struct SecretKeyArgs: Decodable {
   let key: String
 }
@@ -109,7 +134,7 @@ class NativeAuthPlugin: Plugin {
         invoke.reject("Share sheet: already open", code: "busy")
         return
       }
-      let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+      let sheet = WindowFittedActivityViewController(activityItems: [url], applicationActivities: nil)
       var settled = false
       sheet.completionWithItemsHandler = { _, completed, _, error in
         // Called again if an activity finishes after the sheet has gone, so
