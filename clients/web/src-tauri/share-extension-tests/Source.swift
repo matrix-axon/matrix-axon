@@ -94,6 +94,7 @@ private final class SourceController: UIViewController {
       ("source-photo-size-single", #selector(singlePhotoSize)),
       ("source-photo-message", #selector(photoMessage)),
       ("source-pocket-casts", #selector(pocketCasts)),
+      ("source-photo-link", #selector(photoLink)),
     ] {
       let button = UIButton(type: .system)
       button.setTitle(name, for: .normal)
@@ -131,6 +132,7 @@ private final class SourceController: UIViewController {
     show(UIActivityViewController(activityItems: [Self.image()], applicationActivities: nil))
   }
   @objc private func photoMessage() { showPhotoComposer(count: 2, message: "Source message https://example.org") }
+  @objc private func photoLink() { showPhotoComposer(count: 1, message: "https://example.org") }
   @objc private func photoSize() { showPhotoComposer(count: 2) }
   @objc private func singlePhotoSize() { showPhotoComposer(count: 1) }
   private func showPhotoComposer(count: Int, message: String = "") {

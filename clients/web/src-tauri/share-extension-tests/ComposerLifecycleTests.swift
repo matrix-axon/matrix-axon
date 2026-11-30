@@ -375,6 +375,80 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(recovered.files[1].name, "First coast.heic")
   }
 
+  func testMessageMovedIntoSinglePhotoCaptionSendsOneEvent() throws {
+    let fixture = try ComposerFixture(started: XCTestExpectation(description: "rooms"))
+    let lock = NSLock()
+    var sends: [[String: Any]] = []
+    fixture.respond { request in
+      if request.url!.path.hasSuffix("/media/uploads") {
+        return (200, Data("{\"data\":{\"upload_id\":\"\(UUID().uuidString)\"}}".utf8))
+      }
+      let body = request.httpBody ?? request.httpBodyStream.map { stream in
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+          data.append(buffer, count: count)
+        }
+        return data
+      } ?? Data()
+      lock.lock()
+      var entry = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+      entry["path"] = request.url!.path
+      sends.append(entry)
+      lock.unlock()
+      return (200, Data("{\"data\":{\"event_id\":\"$sent\"}}".utf8))
+    }
+    let model = fixture.composer()
+    let item = fixture.photos()
+    item.attachments = [item.attachments![0], fixture.item.attachments![0]]
+    load(model) { model.start([item]) }
+    let photo = try XCTUnwrap(model.record?.files.first(where: { !$0.thumbnail }))
+    XCTAssertEqual(model.text, "https://example.org/")
+    XCTAssertTrue(model.canUseMessageAsCaption)
+    model.setPhotoCaption("Listen", file: photo.id)
+    model.useMessageAsCaption()
+    XCTAssertEqual(model.text, "")
+    XCTAssertEqual(model.photoCaption(photo.id), "Listen\nhttps://example.org/")
+    XCTAssertFalse(model.canUseMessageAsCaption)
+    model.chooseRoom("!first:example.org")
+    XCTAssertTrue(model.canSend)
+    model.send()
+    wait(for: [fixture.closed], timeout: 5)
+    lock.lock()
+    defer { lock.unlock() }
+    let events = sends.filter {
+      let path = $0["path"] as? String ?? ""
+      return path.hasSuffix("/send") || path.hasSuffix("/send-media")
+    }
+    XCTAssertEqual(events.count, 1, "\(sends)")
+    XCTAssertTrue((events.first?["path"] as? String)?.hasSuffix("/send-media") == true)
+    XCTAssertEqual(events.first?["caption"] as? String, "Listen\nhttps://example.org/")
+  }
+
+  func testMessageAsCaptionNeedsExactlyOnePhotoAndNoIncludedCard() throws {
+    let fixture = try ComposerFixture(started: XCTestExpectation(description: "rooms"))
+    let model = fixture.composer()
+    load(model) { model.start([fixture.photos()]) }
+    model.text = "https://example.org/"
+    XCTAssertFalse(model.canUseMessageAsCaption, "two photos")
+    let files = try XCTUnwrap(model.record?.files.filter { !$0.thumbnail })
+    load(model) { model.removePhoto(files[1].id) }
+    XCTAssertTrue(model.canUseMessageAsCaption)
+    model.text = "  \n"
+    XCTAssertFalse(model.canUseMessageAsCaption, "blank message")
+    model.text = "https://example.org/"
+    var carded = try XCTUnwrap(model.record)
+    carded.previews = [SharePreview(matched_url: "https://example.org/", title: "Card")]
+    model.record = carded
+    XCTAssertFalse(model.canUseMessageAsCaption, "included card")
+    model.useMessageAsCaption()
+    XCTAssertEqual(model.text, "https://example.org/")
+    model.cancel()
+    wait(for: [fixture.closed], timeout: 3)
+  }
+
   func testPhotoCaptionsSaveWithTheirPhotoAndSurviveRemovalAndImmediateClose() throws {
     let fixture = try ComposerFixture(started: XCTestExpectation(description: "rooms"))
     let model = fixture.composer()

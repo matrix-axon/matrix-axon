@@ -22,6 +22,7 @@ Each photo has its own optional caption field inside its photo box, directly bel
 An empty field shows **Caption**; tapping it opens a compact editor that is one line tall, scrolls multiline content, and accepts line breaks.
 **Done** dismisses the keyboard.
 Imported source text and links stay in a separate **Shared message** editor; every photo has its own independent caption.
+With exactly one photo and a message that has no included card, **Use as photo caption** moves the message into that photo's caption, so the photo and the text arrive as one message; it is never done automatically, and the emptied message editor stays available.
 Edit each caption independently or use the trash icon at the top right of each photo block to remove that photo before sending.
 Each photo has a native **Photo size** menu: **Original**, **Large (2048 px)**, **Medium (1280 px)**, or **Small (640 px)**.
 Reduced sizes cap the longest edge without upscaling; Original is the default.
@@ -533,4 +534,5 @@ Its file representation is UIKit's keyed archive (`bplist00`), which ImageIO rej
 The older public item reader returns the `UIImage` itself.
 When the file representation is undecodable, the importer now asks that reader for a `UIImage`, bounds its pixel size, bakes in its orientation, and stages it as a PNG through the normal photo import; it never inspects the archive.
 The link is kept as message text and the card stages as an ordinary photo the user can remove; it is not reclassified as the link's thumbnail.
+To send the link and the card as one message, use **Use as photo caption**.
 The extension UI tests never reached this path, because their extension has no shared Keychain and stops before importing; the regression tests in `ShareIntakeTests` reproduce the measured provider shape instead.

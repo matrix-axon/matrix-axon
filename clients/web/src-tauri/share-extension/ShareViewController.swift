@@ -199,6 +199,30 @@ final class ShareComposer: ObservableObject {
     photoCaptions[file] = caption
     edited()
   }
+  /// One photo plus a message can travel as a single event when the user
+  /// asks: the message becomes that photo's caption. The message and its cards
+  /// otherwise stay a separate event (photo-share review, Nov 7), so this is
+  /// never automatic, and it is not offered while the message has an included
+  /// card, which a caption cannot carry and moving the text would drop.
+  var canUseMessageAsCaption: Bool {
+    guard editable, record?.files.filter({ !$0.thumbnail }).count == 1,
+      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else { return false }
+    let links = Set(TextShare.links(text))
+    return record?.previews?.contains {
+      links.contains($0.matched_url) && !TextShare.isMatrixLink($0.matched_url)
+    } != true
+  }
+  func useMessageAsCaption() {
+    guard canUseMessageAsCaption,
+      let photo = record?.files.first(where: { !$0.thumbnail })
+    else { return }
+    let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let existing = photoCaption(photo.id).trimmingCharacters(in: .whitespacesAndNewlines)
+    photoCaptions[photo.id] = existing.isEmpty ? message : existing + "\n" + message
+    text = ""
+    edited()
+  }
   var masterCaption: String {
     let captions = record?.files.filter { !$0.thumbnail }.map { photoCaption($0.id) } ?? []
     return Set(captions).count == 1 ? captions.first! : ""
@@ -1103,6 +1127,12 @@ struct ShareComposeView: View {
           Section(header: Text(model.record?.files.contains(where: { !$0.thumbnail }) == true ? "Shared message" : "Message")) {
             TextEditor(text: $model.text).frame(minHeight: 140).accessibilityLabel("Message text")
               .disabled(!model.editable).onChange(of: model.text) { _ in model.edited() }
+            if model.canUseMessageAsCaption {
+              Button("Use as photo caption") { model.useMessageAsCaption() }
+                .frame(minHeight: 44)
+                .accessibilityHint("Sends the photo and this text as one message.")
+                .accessibilityIdentifier("share-message-as-caption")
+            }
           }
         }
         if let message = model.validationMessage, model.record != nil {
