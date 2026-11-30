@@ -41,6 +41,11 @@ export interface RoomPreview {
 export interface RoomUnreadCounts {
   notificationCount: number
   highlightCount: number
+  /**
+   * Unread messages whether or not they notify (issue #1310). A muted room
+   * with new messages has this above `0` while `notificationCount` stays `0`.
+   */
+  messageCount: number
 }
 
 /**
@@ -105,6 +110,12 @@ export interface RoomsStore {
   rooms: ReadonlySignal<RoomDto[]>
   /** Rooms whose server-derived notification count is nonzero. */
   unreadKeys: ReadonlySignal<ReadonlySet<string>>
+  /**
+   * Rooms with unread messages but no unread notifications, such as a muted
+   * room with new messages (issue #1310). Disjoint from `unreadKeys`, so a
+   * room is in at most one of the two.
+   */
+  activityKeys: ReadonlySignal<ReadonlySet<string>>
   /**
    * Sum of every room's notification count (ADR 0080) — a message-volume
    * total, unlike `unreadKeys.size`'s room-volume total. Used for the app
@@ -257,6 +268,11 @@ export interface RoomsStore {
   /** Server-derived unread notification count for one room. */
   unreadCount(key: string): number
   /**
+   * Server-derived unread message count for one room, notifying or not
+   * (issue #1310). `0` from a server that does not report it.
+   */
+  unreadMessageCount(key: string): number
+  /**
    * Display name for a sender when this room's roster is already loaded.
    * `@localpart` until then, the same fallback `memberDisplay` uses.
    */
@@ -282,12 +298,17 @@ export interface RoomsStore {
   noteActivity(accountId: string, roomId: string, ts: number): void
   /** Apply a live timeline event to room activity and preview state. */
   noteTimelineEvent(event: EventDto): void
-  /** Apply a live or optimistic unread-count update for one room. */
+  /**
+   * Apply a live or optimistic unread-count update for one room. An omitted
+   * `messageCount` is `0`: that is what marking a room read means, and what
+   * a server without the count implies.
+   */
   noteUnreadCounts(
     accountId: string,
     roomId: string,
     notificationCount: number,
     highlightCount: number,
+    messageCount?: number,
   ): void
   /** Apply a live `room_display_name.changed` value for one room (ADR 0118). */
   noteDisplayName(accountId: string, roomId: string, displayName: string): void
@@ -385,6 +406,7 @@ export function createRoomsStore(
     options.previewRetryDelaysMs ?? PREVIEW_RETRY_DELAYS_MS
   const rooms = signal<RoomDto[]>([])
   const unreadKeys = signal<ReadonlySet<string>>(new Set())
+  const activityKeys = signal<ReadonlySet<string>>(new Set())
   /** Sum of every room's `notificationCount` (ADR 0080's app-icon badge). */
   const unreadTotal = signal(0)
   const loading = signal(true)
@@ -761,64 +783,73 @@ export function createRoomsStore(
     const created = signal<RoomUnreadCounts>({
       notificationCount: 0,
       highlightCount: 0,
+      messageCount: 0,
     })
     unreadSlots.set(key, created)
     return created
   }
 
+  /** The two room sets a full sync rebuilds rather than patches. */
+  interface NextKeySets {
+    unread: Set<string>
+    activity: Set<string>
+  }
+
   function setUnreadCounts(
     key: string,
-    notificationCount: number,
-    highlightCount: number,
-    nextUnreadKeys?: Set<string>,
+    counts: RoomUnreadCounts,
+    next?: NextKeySets,
   ): void {
     const slot = unreadSlot(key)
     const current = slot.value
     if (
-      current.notificationCount !== notificationCount ||
-      current.highlightCount !== highlightCount
+      current.notificationCount !== counts.notificationCount ||
+      current.highlightCount !== counts.highlightCount ||
+      current.messageCount !== counts.messageCount
     ) {
-      unreadTotal.value += notificationCount - current.notificationCount
-      slot.value = { notificationCount, highlightCount }
+      unreadTotal.value += counts.notificationCount - current.notificationCount
+      slot.value = counts
     }
-    if (nextUnreadKeys !== undefined) {
-      if (notificationCount > 0) {
-        nextUnreadKeys.add(key)
+    const notifying = counts.notificationCount > 0
+    // Activity is unread messages with nothing to badge, so a room is never
+    // in both sets.
+    const active = !notifying && counts.messageCount > 0
+    if (next !== undefined) {
+      if (notifying) {
+        next.unread.add(key)
+      }
+      if (active) {
+        next.activity.add(key)
       }
       return
     }
-    const isUnread = unreadKeys.value.has(key)
-    if (notificationCount > 0 === isUnread) {
-      return
-    }
-    const next = new Set(unreadKeys.value)
-    if (notificationCount > 0) {
-      next.add(key)
-    } else {
-      next.delete(key)
-    }
-    unreadKeys.value = next
+    unreadKeys.value = withMember(unreadKeys.value, key, notifying)
+    activityKeys.value = withMember(activityKeys.value, key, active)
   }
 
   function syncUnreadCounts(current: RoomDto[]): void {
-    const nextUnreadKeys = new Set<string>()
+    const next: NextKeySets = { unread: new Set(), activity: new Set() }
     const liveKeys = new Set<string>()
     for (const room of current) {
       const key = roomKey(room)
       liveKeys.add(key)
       setUnreadCounts(
         key,
-        countFromRoom(room.notification_count),
-        countFromRoom(room.highlight_count),
-        nextUnreadKeys,
+        {
+          notificationCount: countFromRoom(room.notification_count),
+          highlightCount: countFromRoom(room.highlight_count),
+          messageCount: countFromRoom(room.unread_message_count),
+        },
+        next,
       )
     }
     for (const key of unreadSlots.keys()) {
       if (!liveKeys.has(key)) {
-        setUnreadCounts(key, 0, 0, nextUnreadKeys)
+        setUnreadCounts(key, NO_UNREAD, next)
       }
     }
-    unreadKeys.value = nextUnreadKeys
+    unreadKeys.value = next.unread
+    activityKeys.value = next.activity
   }
 
   function setPreview(key: string, preview: RoomPreview): void {
@@ -2353,6 +2384,7 @@ export function createRoomsStore(
     roomId: string,
     notificationCount: number,
     highlightCount: number,
+    messageCount = 0,
   ): void {
     const key = roomKey({ account_id: accountId, room_id: roomId })
     const known = rooms.value.some(
@@ -2361,11 +2393,11 @@ export function createRoomsStore(
     if (!known) {
       void refresh()
     }
-    setUnreadCounts(
-      key,
-      countFromRoom(notificationCount),
-      countFromRoom(highlightCount),
-    )
+    setUnreadCounts(key, {
+      notificationCount: countFromRoom(notificationCount),
+      highlightCount: countFromRoom(highlightCount),
+      messageCount: countFromRoom(messageCount),
+    })
   }
 
   function peekRooms(): readonly RoomDto[] {
@@ -2454,6 +2486,7 @@ export function createRoomsStore(
   return {
     rooms: computed(() => rooms.value),
     unreadKeys: computed(() => unreadKeys.value),
+    activityKeys: computed(() => activityKeys.value),
     unreadTotal: computed(() => unreadTotal.value),
     loading: computed(() => loading.value),
     stale: computed(() => stale.value),
@@ -2477,6 +2510,7 @@ export function createRoomsStore(
     createDm,
     preview: (key) => previewSlot(key).value,
     unreadCount: (key) => unreadSlot(key).value.notificationCount,
+    unreadMessageCount: (key) => unreadSlot(key).value.messageCount,
     senderDisplay(accountId, roomId, userId) {
       return (
         knownSenderDisplay(
@@ -2500,6 +2534,33 @@ export function createRoomsStore(
 }
 
 /** A room-list count, or 0 when the field is missing or not a positive integer. */
+const NO_UNREAD: RoomUnreadCounts = {
+  notificationCount: 0,
+  highlightCount: 0,
+  messageCount: 0,
+}
+
+/**
+ * `set` with `key` present or absent as `member` says, or `set` itself when
+ * it already is, so a signal holding it is not written for nothing.
+ */
+function withMember(
+  set: ReadonlySet<string>,
+  key: string,
+  member: boolean,
+): ReadonlySet<string> {
+  if (set.has(key) === member) {
+    return set
+  }
+  const next = new Set(set)
+  if (member) {
+    next.add(key)
+  } else {
+    next.delete(key)
+  }
+  return next
+}
+
 export function countFromRoom(value: number | null | undefined): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
     ? value

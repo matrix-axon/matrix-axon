@@ -117,6 +117,11 @@ export interface UnreadCountsChange {
   roomId: string
   notificationCount: number
   highlightCount: number
+  /**
+   * Unread messages whether or not they notify (issue #1310). `0` from a
+   * server that does not send it, or sends something other than a count.
+   */
+  messageCount: number
 }
 
 /**
@@ -334,6 +339,7 @@ export function unreadCountsChange(
     room_id: roomId,
     notification_count: notificationCount,
     highlight_count: highlightCount,
+    unread_message_count: messageCount,
   } = frame.payload as Record<string, unknown>
   if (
     typeof roomId !== 'string' ||
@@ -342,7 +348,14 @@ export function unreadCountsChange(
   ) {
     return null
   }
-  return { roomId, notificationCount, highlightCount }
+  // Optional: an older server omits it, and a bad value must not cost the
+  // frame its badge counts.
+  return {
+    roomId,
+    notificationCount,
+    highlightCount,
+    messageCount: isCount(messageCount) ? messageCount : 0,
+  }
 }
 
 /**

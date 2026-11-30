@@ -1424,6 +1424,84 @@ describe('createRoomsStore', () => {
     store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0)
     expect(store.unreadTotal.value).toBe(2)
   })
+
+  it('hydrates activity from a room with unread messages but no notifications (issue #1310)', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            { ...NAMED, notification_count: 0, unread_message_count: 5 },
+            { ...UNNAMED, notification_count: 2, unread_message_count: 2 },
+          ],
+        }),
+      ),
+      http.get(`${BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`, () =>
+        HttpResponse.json({ data: [] }),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+
+    const muted = roomKey(NAMED)
+    const notifying = roomKey(UNNAMED)
+    expect(store.unreadMessageCount(muted)).toBe(5)
+    expect([...store.activityKeys.value]).toEqual([muted])
+    // A notifying room is unread, not activity: the two sets never overlap.
+    expect([...store.unreadKeys.value]).toEqual([notifying])
+    // Activity never reaches the app-icon total.
+    expect(store.unreadTotal.value).toBe(2)
+  })
+
+  it('applies live and optimistic activity per room (issue #1310)', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [NAMED, UNNAMED] }),
+      ),
+      http.get(`${BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`, () =>
+        HttpResponse.json({ data: [] }),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const key = roomKey(NAMED)
+
+    store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0, 3)
+    expect(store.unreadMessageCount(key)).toBe(3)
+    expect(store.activityKeys.value.has(key)).toBe(true)
+    expect(store.unreadKeys.value.has(key)).toBe(false)
+
+    // The room starts notifying: it moves from activity to unread.
+    store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 1, 0, 4)
+    expect(store.activityKeys.value.has(key)).toBe(false)
+    expect(store.unreadKeys.value.has(key)).toBe(true)
+
+    // Back to activity only, then read. An optimistic read passes no message
+    // count, and that clears it.
+    store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0, 4)
+    expect(store.activityKeys.value.has(key)).toBe(true)
+    store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0)
+    expect(store.unreadMessageCount(key)).toBe(0)
+    expect(store.activityKeys.value.has(key)).toBe(false)
+  })
+
+  it('leaves the activity set alone when a count change keeps its membership', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [NAMED] }),
+      ),
+      http.get(`${BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`, () =>
+        HttpResponse.json({ data: [] }),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0, 1)
+    const before = store.activityKeys.value
+    // The room list filters on this set, so a write that changes nothing
+    // must not hand it a new set and re-run the filter.
+    store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0, 2)
+    expect(store.activityKeys.value).toBe(before)
+  })
 })
 
 /**

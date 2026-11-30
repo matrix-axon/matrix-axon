@@ -680,6 +680,18 @@ body {
   line-height: 0.9rem;
   text-align: center;
 }
+/* The rail's form of the room list's activity dot (issue #1310): new messages
+   in a space, none of which notify. The ring keeps it legible over an avatar. */
+.space-activity-dot {
+  position: absolute;
+  top: -0.1rem;
+  right: -0.1rem;
+  width: 0.6rem;
+  height: 0.6rem;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--muted);
+}
 /* Touch targets and thumbs want the larger figure; the rail is denser on desktop. */
 @media (max-width: 47.99rem) {
   .badge.space-unread {
@@ -779,7 +791,8 @@ body {
     white-space: nowrap;
   }
 
-  .show-space-names .badge.space-unread {
+  .show-space-names .badge.space-unread,
+  .show-space-names .space-activity-dot {
     inset-inline: 1.75rem auto;
   }
 }
@@ -2311,6 +2324,26 @@ select option {
   background: var(--accent);
   border-color: var(--accent);
   font-weight: 600;
+}
+
+/* A room with unread messages (issue #1310). The name takes the weight; the
+   preview line drops its dimming, since it is now news. */
+.room-link.room-unread .room-name {
+  font-weight: 600;
+}
+
+.room-link.room-unread .room-preview {
+  color: var(--fg);
+}
+
+/* New messages with nothing to badge, such as in a muted room. Neutral, not
+   the accent: the accent badge means "this wants you", and this does not. */
+.room-activity-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--muted);
 }
 
 /* Out of flow (`top` is set inline from the measured pitch), so it marks the
