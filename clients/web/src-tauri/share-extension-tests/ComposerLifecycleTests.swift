@@ -449,6 +449,27 @@ final class ComposerLifecycleTests: XCTestCase {
     wait(for: [fixture.closed], timeout: 3)
   }
 
+  func testMessageThatFitsAloneButNotAsACaptionIsNotMoved() throws {
+    let fixture = try ComposerFixture(started: XCTestExpectation(description: "rooms"))
+    let model = fixture.composer()
+    let item = fixture.photos()
+    item.attachments = Array(item.attachments!.prefix(1))
+    load(model) { model.start([item]) }
+    // A media event reserves 12 KiB of its 40 KiB, so 30 KiB fits only alone.
+    let long = String(repeating: "a", count: 30 * 1024)
+    model.text = long
+    XCTAssertNil(model.validation)
+    XCTAssertTrue(model.offersMessageAsCaption)
+    XCTAssertEqual(model.messageAsCaptionProblem, "event_too_large")
+    XCTAssertFalse(model.canUseMessageAsCaption)
+    model.useMessageAsCaption()
+    XCTAssertEqual(model.text, long)
+    let photo = try XCTUnwrap(model.record?.files.first(where: { !$0.thumbnail }))
+    XCTAssertEqual(model.photoCaption(photo.id), "")
+    model.cancel()
+    wait(for: [fixture.closed], timeout: 3)
+  }
+
   func testPhotoCaptionsSaveWithTheirPhotoAndSurviveRemovalAndImmediateClose() throws {
     let fixture = try ComposerFixture(started: XCTestExpectation(description: "rooms"))
     let model = fixture.composer()

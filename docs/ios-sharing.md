@@ -23,6 +23,7 @@ An empty field shows **Caption**; tapping it opens a compact editor that is one 
 **Done** dismisses the keyboard.
 Imported source text and links stay in a separate **Shared message** editor; every photo has its own independent caption.
 With exactly one photo and a message that has no included card, **Use as photo caption** moves the message into that photo's caption, so the photo and the text arrive as one message; it is never done automatically, and the emptied message editor stays available.
+A message that fits as its own event but not as a caption, which must leave room for the media fields, is not moved; the composer asks for a shorter message instead.
 Edit each caption independently or use the trash icon at the top right of each photo block to remove that photo before sending.
 Each photo has a native **Photo size** menu: **Original**, **Large (2048 px)**, **Medium (1280 px)**, or **Small (640 px)**.
 Reduced sizes cap the longest edge without upscaling; Original is the default.

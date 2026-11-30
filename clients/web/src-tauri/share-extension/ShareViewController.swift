@@ -199,12 +199,9 @@ final class ShareComposer: ObservableObject {
     photoCaptions[file] = caption
     edited()
   }
-  /// One photo plus a message can travel as a single event when the user
-  /// asks: the message becomes that photo's caption. The message and its cards
-  /// otherwise stay a separate event (photo-share review, Nov 7), so this is
-  /// never automatic, and it is not offered while the message has an included
-  /// card, which a caption cannot carry and moving the text would drop.
-  var canUseMessageAsCaption: Bool {
+  /// Only on request: a caption cannot carry an included card, so moving a
+  /// message that has one would drop it, and the button is hidden then.
+  var offersMessageAsCaption: Bool {
     guard editable, record?.files.filter({ !$0.thumbnail }).count == 1,
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return false }
@@ -213,13 +210,29 @@ final class ShareComposer: ObservableObject {
       links.contains($0.matched_url) && !TextShare.isMatrixLink($0.matched_url)
     } != true
   }
+  /// Why the moved caption could not be sent, checked as send would check it:
+  /// a media event reserves room, so a message that fits on its own may not.
+  var messageAsCaptionProblem: String? {
+    guard offersMessageAsCaption, var draft = record,
+      let photo = draft.files.first(where: { !$0.thumbnail })
+    else { return nil }
+    Self.applyCaptions(photoCaptions, to: &draft)
+    Self.applyCaptions([photo.id: movedCaption(photo.id)], to: &draft)
+    draft.text = ""
+    draft.previews = []
+    return TextShare.validation(draft)
+  }
+  var canUseMessageAsCaption: Bool { offersMessageAsCaption && messageAsCaptionProblem == nil }
+  private func movedCaption(_ file: String) -> String {
+    let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let existing = photoCaption(file).trimmingCharacters(in: .whitespacesAndNewlines)
+    return existing.isEmpty ? message : existing + "\n" + message
+  }
   func useMessageAsCaption() {
     guard canUseMessageAsCaption,
       let photo = record?.files.first(where: { !$0.thumbnail })
     else { return }
-    let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    let existing = photoCaption(photo.id).trimmingCharacters(in: .whitespacesAndNewlines)
-    photoCaptions[photo.id] = existing.isEmpty ? message : existing + "\n" + message
+    photoCaptions[photo.id] = movedCaption(photo.id)
     text = ""
     edited()
   }
@@ -1127,7 +1140,11 @@ struct ShareComposeView: View {
           Section(header: Text(model.record?.files.contains(where: { !$0.thumbnail }) == true ? "Shared message" : "Message")) {
             TextEditor(text: $model.text).frame(minHeight: 140).accessibilityLabel("Message text")
               .disabled(!model.editable).onChange(of: model.text) { _ in model.edited() }
-            if model.canUseMessageAsCaption {
+            if let problem = model.messageAsCaptionProblem {
+              Text("Too long for a photo caption (\(problem)). Shorten the message to send it as one.")
+                .font(.caption).foregroundColor(.secondary)
+                .accessibilityIdentifier("share-message-as-caption-problem")
+            } else if model.canUseMessageAsCaption {
               Button("Use as photo caption") { model.useMessageAsCaption() }
                 .frame(minHeight: 44)
                 .accessibilityHint("Sends the photo and this text as one message.")
