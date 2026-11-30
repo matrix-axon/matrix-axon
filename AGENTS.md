@@ -84,6 +84,13 @@ See `docs/mvp/prd.md` for the full product description.
   Typically, changes to the `web` and `tui` clients should be separate PRs except where a global change impacts both clients.
   If a behavioral server change breaks client compatibility, ship the server change on its own; don't bundle a client-side fix into the same PR even to keep `main` working, even temporarily — open a separate, immediate follow-up PR for the client side.
   Exception for generated sync artifacts: a PR may cross the `crates/` ↔ `clients/web` boundary only to keep a generated file in sync with its source of truth (e.g. regenerating `clients/web/src/api/schema.d.ts` from `openapi/openapi.json` via `pnpm check:api`) — this is mechanical, not behavioral, and does not violate this rule.
+  The same exception covers the web edit a regenerated type forces to compile, plus a test that pins it, and nothing more.
+  The case today is `persistable()` in `clients/web/src/stores/room-list-cache.ts`: it is checked with `satisfies` against every `RoomDto` field, so a new field fails `tsc -b` until it is listed.
+  List the field there, normalized like its neighbors.
+  That projection is also the room-list delta merge's equality test, so a field left out (or named in `UnpersistedRoomField`) makes a change to it alone invisible to the merge.
+  Opting a field out is a client decision for a client PR.
+  `pnpm check:api` does not typecheck; run `pnpm --dir clients/web build` (the pre-push `web-build` hook) whenever `openapi/openapi.json` changes.
+  Using the new field (rendering, stores, filters) stays in a separate client PR.
   Server-first sequencing: for a large feature spanning server and client (e.g. QR sign-in, encryption key backup), do not touch client code until the server-side implementation is settled; land and stabilize the server piece first.
   If a bug in another silo is discovered mid-task, do not fix it inline — stop, return to the appropriate silo, and address it as its own separate change.
   Files can be added to `docs/` combined with other silos where they are directly related to the change in that silo.
