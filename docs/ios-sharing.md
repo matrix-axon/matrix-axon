@@ -532,7 +532,9 @@ Every such share failed with “A source item is invalid or could not be decoded
 A diagnostic receiver on the iOS 26 simulator showed the image provider registers only abstract `public.image`.
 Its file representation is UIKit's keyed archive (`bplist00`), which ImageIO rejects, and `canLoadObject(ofClass: UIImage.self)` is false because `public.image` is not one of `UIImage`'s readable types.
 The older public item reader returns the `UIImage` itself.
-When the file representation is undecodable, the importer now asks that reader for a `UIImage`, bounds its pixel size, bakes in its orientation, and stages it as a PNG through the normal photo import; it never inspects the archive.
+When ImageIO does not recognise the file representation's container at all, the importer now asks that reader for a `UIImage` and stages it as an upright PNG through the normal photo import; it never inspects the archive.
+A recognised image that fails a photo check (dimensions, type, thumbnail) fails as before and is never decoded through the item reader.
+The decoded image must fit in 12 Mi pixels, counted twice when it has to be redrawn upright, or the share fails with the storage-limit message; the PNG is streamed to a staging file rather than held in memory.
 The link is kept as message text and the card stages as an ordinary photo the user can remove; it is not reclassified as the link's thumbnail.
 To send the link and the card as one message, use **Use as photo caption**.
 The extension UI tests never reached this path, because their extension has no shared Keychain and stops before importing; the regression tests in `ShareIntakeTests` reproduce the measured provider shape instead.
