@@ -92,6 +92,81 @@
       _ provider: NSItemProvider, type: String, manifest: ShareManifest,
       store: ShareStore, deadline: Date, cancellation: ShareCancellation
     ) throws -> ShareManifest {
+      do {
+        return try photoFile(
+          provider, type: type, manifest: manifest, store: store, deadline: deadline,
+          cancellation: cancellation)
+      } catch let failure as ShareFailure where failure == .invalid {
+        // A sender that shares an in-memory UIImage (Pocket Casts' episode
+        // card, any UIActivityViewController given a UIImage) registers only
+        // abstract public.image, and its file representation is UIKit's
+        // keyed archive, which ImageIO rejects. That provider cannot vend a
+        // typed UIImage either (public.image is not one of UIImage's readable
+        // types), but the older public item reader returns the UIImage
+        // itself. Let Foundation decode it; never inspect the archive.
+        try cancellation.check()
+        log.info("share_photo_object_fallback")
+        return try photoObject(
+          provider, type: type, manifest: manifest, store: store, deadline: deadline,
+          cancellation: cancellation)
+      }
+    }
+
+    private static func photoObject(
+      _ provider: NSItemProvider, type: String, manifest: ShareManifest,
+      store: ShareStore, deadline: Date, cancellation: ShareCancellation
+    ) throws -> ShareManifest {
+      let box = ResultBox<Data>()
+      provider.loadItem(forTypeIdentifier: type, options: nil) { value, _ in
+        box.finish(
+          Result {
+            // Only a decoded UIImage; an archive or file URL stays invalid.
+            guard let image = value as? UIImage else { throw ShareFailure.invalid }
+            return try png(image)
+          })
+      }
+      let data = try box.wait(
+        timeout: min(60, max(0, deadline.timeIntervalSinceNow)), cancellation: cancellation)
+      // importFile streams from a file and applies every photo bound; stage
+      // the encoded bytes privately for the length of that call.
+      let staging = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString + ".png")
+      defer { try? FileManager.default.removeItem(at: staging) }
+      try data.write(to: staging, options: [.withoutOverwriting, .completeFileProtection])
+      return try store.importFile(
+        manifest.id, owner: manifest.owner!, source: staging,
+        name: provider.suggestedName ?? "image", mime: "image/png", photo: true,
+        check: {
+          try cancellation.check()
+          guard Date() < deadline else { throw ShareFailure.expired }
+        })
+    }
+
+    /// Lossless and upright: pngData() drops imageOrientation, so draw a
+    /// rotated or CGImage-less image once before encoding it.
+    static func png(_ image: UIImage) throws -> Data {
+      let width = Int((image.size.width * image.scale).rounded())
+      let height = Int((image.size.height * image.scale).rounded())
+      guard width > 0, height > 0, width <= 65535, height <= 65535,
+        width <= 200_000_000 / height
+      else { throw ShareFailure.invalid }
+      var upright = image
+      if image.imageOrientation != .up || image.cgImage == nil {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+          image.draw(at: .zero)
+        }
+      }
+      guard let data = upright.pngData(), !data.isEmpty else { throw ShareFailure.invalid }
+      guard data.count <= ShareLimits.batchBytes else { throw ShareFailure.quota }
+      return data
+    }
+
+    private static func photoFile(
+      _ provider: NSItemProvider, type: String, manifest: ShareManifest,
+      store: ShareStore, deadline: Date, cancellation: ShareCancellation
+    ) throws -> ShareManifest {
       let box = ResultBox<ShareManifest>()
       let stopped = ShareCancellation()
       let progress = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in

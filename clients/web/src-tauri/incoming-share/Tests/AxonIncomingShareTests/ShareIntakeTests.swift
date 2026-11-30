@@ -1,5 +1,6 @@
 #if os(iOS)
   import Foundation
+  import ImageIO
   import LinkPresentation
   import Network
   import UIKit
@@ -43,6 +44,77 @@
       let imported = try ShareIntake.importItems([single], store: store)
       XCTAssertEqual(imported.files.first?.name, "IMG_1234.png")
       XCTAssertEqual(untouched.loads, 1)
+    }
+
+    /// What a share extension receives for a UIImage activity item, as
+    /// measured on the iOS 26 simulator: only abstract public.image, whose file
+    /// representation is UIKit's keyed archive (bplist00), while the older
+    /// public item reader returns the UIImage itself.
+    private final class InMemoryImage: NSItemProvider {
+      let image: UIImage
+      init(_ image: UIImage, archive: URL) throws {
+        self.image = image
+        super.init()
+        try NSKeyedArchiver.archivedData(withRootObject: image, requiringSecureCoding: true)
+          .write(to: archive)
+        registerFileRepresentation(
+          forTypeIdentifier: UTType.image.identifier, fileOptions: [], visibility: .all
+        ) { complete in
+          complete(archive, false, nil)
+          return nil
+        }
+      }
+      override func loadItem(
+        forTypeIdentifier typeIdentifier: String, options: [AnyHashable: Any]? = nil,
+        completionHandler: NSItemProvider.CompletionHandler? = nil
+      ) {
+        completionHandler?(typeIdentifier == UTType.image.identifier ? image : nil, nil)
+      }
+    }
+    private func inMemoryImageProvider(_ image: UIImage) throws -> NSItemProvider {
+      try InMemoryImage(image, archive: root.appendingPathComponent(UUID().uuidString))
+    }
+    private func card(width: Int, height: Int) -> UIImage {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      return UIGraphicsImageRenderer(
+        size: CGSize(width: width, height: height), format: format
+      ).image { context in
+        UIColor.systemPurple.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+      }
+    }
+    func testInMemoryUIImageStagesAsPNGPhoto() throws {
+      let item = NSExtensionItem()
+      item.attachments = [try inMemoryImageProvider(card(width: 37, height: 61))]
+      let draft = try ShareIntake.importItems([item], store: store)
+      XCTAssertEqual(draft.importFailures, [])
+      XCTAssertEqual(draft.files.count, 1)
+      XCTAssertEqual(draft.files.first?.mime, "image/png")
+      XCTAssertEqual(draft.files.first?.name, "image.png")
+    }
+    func testPocketCastsLinkAndCardImportTogether() throws {
+      // Pocket Casts shares an NSURL and a rendered UIImage, each behind a
+      // pass-through UIActivityItemSource: two providers on one item.
+      let link = NSItemProvider(
+        object: URL(string: "https://pca.st/episode/00000000-0000-0000-0000-000000000000")!
+          as NSURL)
+      let item = NSExtensionItem()
+      item.attachments = [try inMemoryImageProvider(card(width: 37, height: 61)), link]
+      let draft = try ShareIntake.importItems([item], store: store)
+      XCTAssertEqual(draft.importFailures, [])
+      XCTAssertEqual(draft.text, "https://pca.st/episode/00000000-0000-0000-0000-000000000000")
+      XCTAssertEqual(draft.files.filter { !$0.thumbnail }.map(\.mime), ["image/png"])
+    }
+    func testInMemoryImagePNGKeepsOrientationAndPixelSize() throws {
+      let base = card(width: 40, height: 10)
+      let rotated = UIImage(cgImage: base.cgImage!, scale: 2, orientation: .right)
+      let data = try ShareIntake.png(rotated)
+      let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+      let properties = try XCTUnwrap(
+        CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+      XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 10)
+      XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 40)
     }
 
     private final class OversizedAttributedText: NSAttributedString {

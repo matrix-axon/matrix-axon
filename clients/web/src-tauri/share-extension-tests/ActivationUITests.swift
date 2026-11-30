@@ -74,7 +74,7 @@ final class ActivationUITests: XCTestCase {
     let app = XCUIApplication()
     for name in [
       "source-text", "source-url", "source-decoration", "source-image", "source-image-alternative",
-      "source-multiple-images",
+      "source-multiple-images", "source-pocket-casts",
     ] {
       chooseSource(name, app: app)
       let target = receiver(in: app)

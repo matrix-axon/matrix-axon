@@ -523,3 +523,14 @@ Batch resizing reports the filenames left at Original, and each photo's size con
 Unchanged upload estimates are checked before processing, and the running byte cap is checked after each encoded result so an over-limit batch does not resize its remaining items.
 The final manifest update remains atomic; compressed output sizes cannot be predicted exactly before encoding.
 Whitespace-only legacy source text uses the same message predicate during migration and delivery in both Swift and TypeScript.
+
+## In-memory image providers (Pocket Casts), recorded on 2026-11-30
+
+Pocket Casts shares an episode as two activity items, an `NSURL` and a SwiftUI-rendered `UIImage`, each behind a pass-through `UIActivityItemSource`; it supplies no `LPLinkMetadata`.
+Every such share failed with “A source item is invalid or could not be decoded”, and so did any sender that hands `UIActivityViewController` a bare `UIImage`.
+A diagnostic receiver on the iOS 26 simulator showed the image provider registers only abstract `public.image`.
+Its file representation is UIKit's keyed archive (`bplist00`), which ImageIO rejects, and `canLoadObject(ofClass: UIImage.self)` is false because `public.image` is not one of `UIImage`'s readable types.
+The older public item reader returns the `UIImage` itself.
+When the file representation is undecodable, the importer now asks that reader for a `UIImage`, bounds its pixel size, bakes in its orientation, and stages it as a PNG through the normal photo import; it never inspects the archive.
+The link is kept as message text and the card stages as an ordinary photo the user can remove; it is not reclassified as the link's thumbnail.
+The extension UI tests never reached this path, because their extension has no shared Keychain and stops before importing; the regression tests in `ShareIntakeTests` reproduce the measured provider shape instead.

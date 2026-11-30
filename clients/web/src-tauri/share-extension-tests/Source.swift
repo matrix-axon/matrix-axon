@@ -56,6 +56,16 @@ private final class DecoratedURL: NSObject, UIActivityItemSource {
   }
 }
 
+private final class PassThroughSource: NSObject, UIActivityItemSource {
+  let item: Any
+  init(_ item: Any) { self.item = item }
+  func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any { item }
+  func activityViewController(
+    _ controller: UIActivityViewController,
+    itemForActivityType type: UIActivity.ActivityType?
+  ) -> Any? { item }
+}
+
 private final class SourceController: UIViewController {
   static func image(size: CGSize = CGSize(width: 16, height: 16)) -> UIImage {
     // The fixture dimensions are pixels, independent of simulator display scale.
@@ -83,6 +93,7 @@ private final class SourceController: UIViewController {
       ("source-photo-size", #selector(photoSize)),
       ("source-photo-size-single", #selector(singlePhotoSize)),
       ("source-photo-message", #selector(photoMessage)),
+      ("source-pocket-casts", #selector(pocketCasts)),
     ] {
       let button = UIButton(type: .system)
       button.setTitle(name, for: .normal)
@@ -169,6 +180,24 @@ private final class SourceController: UIViewController {
   }
   @objc private func file() { unsupported(.pdf) }
   @objc private func video() { unsupported(.mpeg4Movie) }
+  /// Pocket Casts' episode share (SharingModal.shareData): an NSURL and a
+  /// SwiftUI-rendered UIImage, each behind a pass-through UIActivityItemSource.
+  @objc private func pocketCasts() {
+    guard #available(iOS 16, *) else { return }
+    let card = ZStack {
+      LinearGradient(colors: [.purple, .black], startPoint: .top, endPoint: .bottom)
+      Text("Episode title").font(.title).foregroundColor(.white)
+    }.frame(width: 370, height: 618)
+    let renderer = ImageRenderer(content: card)
+    renderer.scale = 3
+    let image = renderer.uiImage ?? UIImage()
+    show(
+      UIActivityViewController(
+        activityItems: [
+          PassThroughSource(URL(string: "https://pca.st/episode/00000000-0000-0000-0000-000000000000")! as NSURL),
+          PassThroughSource(image),
+        ], applicationActivities: nil))
+  }
   @objc private func imageAlternative() {
     // The image is an alternative on the URL provider, not a second photo.
     let provider = NSItemProvider(object: URL(string: "https://example.org/")! as NSURL)
