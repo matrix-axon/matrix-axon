@@ -179,6 +179,10 @@ pub struct RoomSummary {
     /// SDK-derived highlight count (issue #313, ADR 0070), from matrix-sdk's
     /// `Room::num_unread_mentions()` counter.
     pub highlight_count: i64,
+    /// Unread messages whether or not they notify, from matrix-sdk's
+    /// `Room::num_unread_messages()` counter. A muted room's new messages
+    /// count here while `notification_count` stays `0`.
+    pub unread_message_count: i64,
     /// This account's `m.tag` entries on the room (ADR 0103). Empty when the
     /// account has no `m.tag` row for the room.
     pub tags: Vec<RoomTag>,
@@ -203,6 +207,7 @@ impl FromRow<'_, PgRow> for RoomSummary {
             last_event_id: row.try_get("last_event_id")?,
             notification_count: row.try_get("notification_count")?,
             highlight_count: row.try_get("highlight_count")?,
+            unread_message_count: row.try_get("unread_message_count")?,
             tags: parse_room_tags(row.try_get("tag_content")?),
             // Filled in after the query from global `m.direct` (ADR 0103).
             is_direct: false,
@@ -306,6 +311,7 @@ impl Store {
                     a.display_name, \
                     COALESCE(ruc.notification_count, 0) AS notification_count, \
                     COALESCE(ruc.highlight_count, 0) AS highlight_count, \
+                    COALESCE(ruc.unread_message_count, 0) AS unread_message_count, \
                     ad_tag.content AS tag_content \
              {LISTED_ROOMS_FROM} \
              LEFT JOIN account_data ad_tag \
@@ -394,6 +400,7 @@ impl Store {
                         a.display_name, \
                         COALESCE(ruc.notification_count, 0) AS notification_count, \
                         COALESCE(ruc.highlight_count, 0) AS highlight_count, \
+                        COALESCE(ruc.unread_message_count, 0) AS unread_message_count, \
                         ad_tag.content AS tag_content, \
                         ({listed}) AS listed \
                  {LISTED_ROOMS_FROM} \

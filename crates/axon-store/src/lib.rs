@@ -114,6 +114,7 @@ pub use timeline_gaps::{
 pub use tokens::{
     IssuedOAuthTokenPair, IssuedToken, OAuthSession, Token, TokenRevocation, VerifiedToken,
 };
+pub use unread::RoomUnreadCounts;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

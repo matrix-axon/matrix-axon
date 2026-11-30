@@ -18973,6 +18973,11 @@
               "null"
             ],
             "description": "Room topic (`m.room.topic`), if set."
+          },
+          "unread_message_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "SDK-derived unread message count, from matrix-sdk's client-side,\nread-receipt-derived `Room::num_unread_messages()`: messages, stickers,\npolls and still-encrypted events from others after the account's read\nreceipt (not reactions, edits or redacted events), counted whether or\nnot the push rules let them notify. A muted room with new messages has\nthis above `0` while `notification_count` stays `0`, so a client can\nmark the room as having new activity without badging it. `0` until the\nsync engine has captured a value for this room. Always sent, but\noptional in the schema because a server older than this field omits\nit (issue #1310)."
           }
         }
       },

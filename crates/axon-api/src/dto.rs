@@ -220,6 +220,18 @@ pub struct RoomDto {
     /// SDK-derived highlight count (issue #313, ADR 0070), from
     /// `Room::num_unread_mentions()`.
     pub highlight_count: i64,
+    /// SDK-derived unread message count, from matrix-sdk's client-side,
+    /// read-receipt-derived `Room::num_unread_messages()`: messages, stickers,
+    /// polls and still-encrypted events from others after the account's read
+    /// receipt (not reactions, edits or redacted events), counted whether or
+    /// not the push rules let them notify. A muted room with new messages has
+    /// this above `0` while `notification_count` stays `0`, so a client can
+    /// mark the room as having new activity without badging it. `0` until the
+    /// sync engine has captured a value for this room. Always sent, but
+    /// optional in the schema because a server older than this field omits
+    /// it (issue #1310).
+    #[schema(required = false)]
+    pub unread_message_count: i64,
     /// This account's `m.tag` entries on the room (ADR 0103). Omitted when
     /// empty so untagged rooms do not grow the already-large list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -365,6 +377,7 @@ impl From<RoomSummary> for RoomDto {
             last_event_id: r.last_event_id,
             notification_count: r.notification_count,
             highlight_count: r.highlight_count,
+            unread_message_count: r.unread_message_count,
             tags: r.tags.into_iter().map(RoomTag::from).collect(),
             is_direct: r.is_direct,
         }

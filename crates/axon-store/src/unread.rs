@@ -12,6 +12,34 @@ use uuid::Uuid;
 
 use crate::{Store, StoreError};
 
+/// One room's cached unread counts, as the `axon-sync` watcher writes them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RoomUnreadCounts {
+    /// matrix-sdk's `Room::num_unread_notifications()`.
+    pub notification_count: i64,
+    /// matrix-sdk's `Room::num_unread_mentions()`.
+    pub highlight_count: i64,
+    /// matrix-sdk's `Room::num_unread_messages()`: unread messages whether or
+    /// not the push rules let them notify, so a muted room's new messages
+    /// still count here.
+    pub unread_message_count: i64,
+}
+
+impl RoomUnreadCounts {
+    /// The notification, highlight and unread-message counts, in that order.
+    pub const fn new(
+        notification_count: i64,
+        highlight_count: i64,
+        unread_message_count: i64,
+    ) -> Self {
+        Self {
+            notification_count,
+            highlight_count,
+            unread_message_count,
+        }
+    }
+}
+
 impl Store {
     /// Upsert one room's cached unread counts. A single `INSERT ... ON
     /// CONFLICT DO UPDATE` — one round trip, no read-modify-write — since the
@@ -21,20 +49,22 @@ impl Store {
         &self,
         account_id: Uuid,
         room_id: &str,
-        notification_count: i64,
-        highlight_count: i64,
+        counts: RoomUnreadCounts,
     ) -> Result<(), StoreError> {
         sqlx_core::query::query(
-            "INSERT INTO room_unread_counts (account_id, room_id, notification_count, highlight_count) \
-             VALUES ($1, $2, $3, $4) \
+            "INSERT INTO room_unread_counts \
+               (account_id, room_id, notification_count, highlight_count, unread_message_count) \
+             VALUES ($1, $2, $3, $4, $5) \
              ON CONFLICT (account_id, room_id) DO UPDATE SET \
                notification_count = EXCLUDED.notification_count, \
-               highlight_count = EXCLUDED.highlight_count",
+               highlight_count = EXCLUDED.highlight_count, \
+               unread_message_count = EXCLUDED.unread_message_count",
         )
         .bind(account_id)
         .bind(room_id)
-        .bind(notification_count)
-        .bind(highlight_count)
+        .bind(counts.notification_count)
+        .bind(counts.highlight_count)
+        .bind(counts.unread_message_count)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -48,20 +78,29 @@ impl Store {
     pub async fn room_unread_counts(
         &self,
         account_id: Uuid,
-    ) -> Result<HashMap<String, (i64, i64)>, StoreError> {
-        let rows: Vec<(String, i64, i64)> =
-            sqlx_core::query_as::query_as::<Postgres, (String, i64, i64)>(
-                "SELECT room_id, notification_count, highlight_count FROM room_unread_counts \
-             WHERE account_id = $1",
+    ) -> Result<HashMap<String, RoomUnreadCounts>, StoreError> {
+        let rows: Vec<(String, i64, i64, i64)> =
+            sqlx_core::query_as::query_as::<Postgres, (String, i64, i64, i64)>(
+                "SELECT room_id, notification_count, highlight_count, unread_message_count \
+             FROM room_unread_counts WHERE account_id = $1",
             )
             .bind(account_id)
             .fetch_all(&self.pool)
             .await?;
         Ok(rows
             .into_iter()
-            .map(|(room_id, notification_count, highlight_count)| {
-                (room_id, (notification_count, highlight_count))
-            })
+            .map(
+                |(room_id, notification_count, highlight_count, unread_message_count)| {
+                    (
+                        room_id,
+                        RoomUnreadCounts {
+                            notification_count,
+                            highlight_count,
+                            unread_message_count,
+                        },
+                    )
+                },
+            )
             .collect())
     }
 

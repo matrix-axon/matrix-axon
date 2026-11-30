@@ -6749,6 +6749,20 @@ export interface components {
             tags?: components["schemas"]["RoomTag"][];
             /** @description Room topic (`m.room.topic`), if set. */
             topic?: string | null;
+            /**
+             * Format: int64
+             * @description SDK-derived unread message count, from matrix-sdk's client-side,
+             *     read-receipt-derived `Room::num_unread_messages()`: messages, stickers,
+             *     polls and still-encrypted events from others after the account's read
+             *     receipt (not reactions, edits or redacted events), counted whether or
+             *     not the push rules let them notify. A muted room with new messages has
+             *     this above `0` while `notification_count` stays `0`, so a client can
+             *     mark the room as having new activity without badging it. `0` until the
+             *     sync engine has captured a value for this room. Always sent, but
+             *     optional in the schema because a server older than this field omits
+             *     it (issue #1310).
+             */
+            unread_message_count?: number;
         };
         /**
          * @description Current-room, canonical ancestor, and personal image packs, as known to Axon's sync cache.
