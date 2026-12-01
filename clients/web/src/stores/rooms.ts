@@ -2533,7 +2533,7 @@ export function createRoomsStore(
   }
 }
 
-/** A room-list count, or 0 when the field is missing or not a positive integer. */
+/** The counts of a room with nothing unread. */
 const NO_UNREAD: RoomUnreadCounts = {
   notificationCount: 0,
   highlightCount: 0,
@@ -2561,6 +2561,7 @@ function withMember(
   return next
 }
 
+/** A room-list count, or 0 when the field is missing or not a positive integer. */
 export function countFromRoom(value: number | null | undefined): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
     ? value
