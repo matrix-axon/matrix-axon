@@ -71,10 +71,18 @@ That last set is derived, not written out by hand, because a hand-written list g
 It is the union of:
 
 - the root segments of every path in the OpenAPI document, which is already the source of truth for routes (`AGENTS.md`);
-- the root routes the document does not describe (`/healthz`, `/bootstrap`), registered from a constant kept beside the code that registers them;
+- the root routes the document does not describe (`/healthz`, `/bootstrap`), held in one constant that is also what registers them;
 - the top-level names in the embedded bundle's table (`assets`, `version.json`, `manifest.webmanifest`, the icons, the emoji data).
 
-A test fails if a path in the OpenAPI document has a root segment outside the set.
+The OpenAPI half is the easy one: every documented path begins with `/v1`, so a test there could only ever check `v1`.
+The real risk is a new undocumented root route, such as a `/metrics` added beside `/healthz`, that an operator's base could then shadow.
+The router therefore registers its undocumented root routes by iterating that constant, not by separate `.route` calls, so a route registered that way cannot be missing from the reserved set.
+A test compares the constant with the router in both directions:
+
+- every listed path reaches a handler rather than the browser fallback;
+- the router assembly has no other root-level route.
+
+The server PR (step 2) chooses how the second check is made.
 Client route roots (`rooms`, `settings`, `oauth`) are not reserved.
 The client only ever produces prefixed URLs, its OAuth `redirect_uri` included (section 3).
 A base equal to a client route root could only misroute an unprefixed visit typed by hand, which then shows the client's own "not found" page.
@@ -179,15 +187,45 @@ If the page loads at an address outside the base, the client adds the base in fr
 This happens when someone browses the server directly with `base_path = "/axon"`.
 For example, `/rooms/!x:y?via=example.org` becomes `/axon/rooms/!x:y?via=example.org`, and `/?matrixLink=…` keeps its payload.
 
-A new ESLint rule (`no-restricted-syntax` and `no-restricted-properties`) rejects, outside `app-base.ts`:
+**App paths and URLs are kept apart.**
+An _app path_ is base-less (`/rooms/dm?user=…`), and only `route()`, `navigate()` and `appUrl()` accept one.
+A _URL_ carries the base (`/axon/rooms/dm?user=…`), and only an `href`, `history` and the address bar use one.
+Navigation from outside a component (a click handler, the OAuth return) goes through `navigate(appPath, { replace })` in `app-base.ts`.
+`navigate` replaces today's `history.pushState` followed by a synthetic `popstate`.
+Reading the current location goes through `appPathOf(url)`, which returns the app path, or `null` for a URL outside this instance.
+The helpers that build in-app destinations today return root-absolute strings and are named as hrefs (`localRoomHref`, `localThreadEventHref`, `localDmHref`).
+They are renamed to `local…Path` and return app paths.
+A link wraps one in `appUrl(...)`, and a navigation passes it to `route()` or `navigate()`.
+The rename makes every caller show up in the diff, which is the point.
 
-- reads of `location.pathname`;
+A new ESLint rule (`no-restricted-syntax` and `no-restricted-properties`) rejects the following outside `app-base.ts`:
+
+- reads of `.pathname` on any object: `location`, a `URL` or an anchor element.
+  `HTMLAnchorElement.pathname` and `new URL(…).pathname` are resolved paths that include the base, so a comparison with `'/rooms/dm'` silently stops matching under a prefix.
+  The one other exception is `server-url.ts`, which owns the API base and gives `perf.ts` the API path with that base removed;
+- calls to `history.pushState` and `history.replaceState`, through `window.history` or bare;
 - an `href` given as a string literal or template that is not an absolute URL with a scheme (`https:`, `mailto:`, `matrix:`).
   In-app links use `appUrl(...)`; a relative, root-absolute or `#` literal is exactly the bug class above;
 - a root-absolute string passed to `fetch`, other than `/v1/...` API paths, which the API client already joins onto its base;
 - direct use of `localStorage`, `sessionStorage` and `indexedDB` (section 5).
 
+A lint rule cannot see that a non-literal `href` was built with `appUrl`, so the rule is the floor, not the proof.
+The prefixed Playwright project in section 8 is the proof.
+
 The audit that this rule enforces is part of the client change, not a follow-up, because a single missed absolute link is a broken page only under a prefix, and the root deployments that all tests run today would never see it.
+Rule-shaped sites in today's client are in scope for that audit, including at least these:
+
+- `components/FormattedBody.tsx`: the mention-pill click handler compares `anchor.pathname` with `'/rooms/dm'`.
+  Under a prefix it never matches, so the click falls through to preact-iso and opens `/rooms/dm` before `createDm` can select an existing room.
+  Its three `pushState` calls, here and in the matrix-link join, become `navigate(...)`;
+- `auth/oauth.tsx`: the OAuth return calls `replaceState(pending.returnTo ?? '/')`.
+  `returnTo` is stored as an app path, which its existing `^/(?![/\\])` check already requires, and is restored with `navigate(returnTo, { replace: true })`;
+- `pages/accounts/MatrixOAuthQrAcquisition.tsx`: `pushState(null, '', '/')` becomes `navigate('/')`;
+- `pages/RoomPage.tsx`: clearing the `event` query param passes `window.location.pathname` to `route()`, which would add the base twice;
+- `services.ts`: `isRoomRoute(window.location.pathname)` becomes `isRoomRoute(appPathOf(location.href))`;
+- `perf.ts`: route collapsing and the open-timeline check read a request's `pathname` and expect it to begin with `/v1/`.
+  Under a prefix that test fails and the `route` field is dropped from telemetry;
+- `matrix-to.ts` and their callers: the three `local…Href` helpers above.
 
 ### 5. Browser storage is namespaced by base
 
@@ -271,15 +309,20 @@ Development gets the same choice: `AXON_WEB_BASE_PATH=/axon pnpm dev` sets Vite'
   cargo tests read it for `base_path`, the `<base href>` rewrite and the handoff key.
   Vitest reads it for `app-base.ts`, for the storage adapter, and for `relocate-web.sh`, which it runs once per case against a scratch `dist`.
 - **Server.**
-  A test that every OpenAPI path's root segment is reserved (section 1).
+  A test that every OpenAPI path's root segment is reserved, and the two-way comparison of the root-route constant with the router (section 1).
   Router tests for each row of the table in section 2, for `/axon` without a trailing slash, for `/axonx` (not a prefix match), for `/healthz` at both paths, for the rewritten `index.html` and its ETag, and for ticket redaction under a prefix.
   Bootstrap page tests for prefixed form actions, links and the handoff key.
 - **Web.**
   Vitest for the location adapter.
   It covers `route('/privacy')` from a nested route such as `/axon/rooms/!x:y/`, `route('privacy')` being refused, and the out-of-base `replaceState` keeping path, query and fragment.
+  It also covers `navigate` and `appPathOf` under a prefix, `appPathOf` returning `null` outside the base, and the `local…Path` helpers returning base-less paths.
   A Playwright project serves the built bundle under `/axon/` from the e2e mock, relocated by `relocate-web.sh` given `/axon` with no trailing slash.
   It runs the existing navigation, deep-link reload, OAuth callback, update-check and emoji picker specs.
   It adds a click on an in-app link from `/axon/rooms/!x:y/` that must reach `/axon/settings` without a document load.
+  It adds a mention-pill click for a user with an existing DM, which must call `createDm` and land on that room under `/axon/` without `/axon/rooms/dm` ever being shown.
+  It adds an OAuth return to a stored `returnTo`, which must land at `/axon/<returnTo>`.
+  Because the server accepts unprefixed paths (section 2), each case asserts the final URL keeps the base, and that no document load happened.
+  A load or a URL without the base would otherwise pass quietly.
   An e2e test asserts that the manifest's resolved `id` at the root is unchanged.
 - **Embedded.**
   `scripts/embed-web-smoke.sh` gains a run with `AXON_SERVER__BASE_PATH=/axon/`, trailing slash included, in the existing `embed-web.yml` job.
@@ -318,7 +361,7 @@ The table below gives the step for each documentation file, so the two lists can
 | `docs/technical-reference.md`                                                                 | 2, revised in 4 | `server.base_path` / `AXON_SERVER__BASE_PATH` in the configuration and environment tables; step 2 states that the web client cannot yet be served under a base, and step 4 removes that sentence                             |
 | `AGENTS.md`                                                                                   | 2               | One sentence on `base_path` in the "Embedded web client (ADR 0116)" bullet, naming the fixture                                                                                                                               |
 | `docs/adr/0116-web-client-in-the-server-binary.md`                                            | 2               | A note under § First sign-in that ADR 0144 makes the base the default `web_client_url`                                                                                                                                       |
-| `clients/web/README.md`                                                                       | 3               | The `<base>` contract, `relocate-web.sh`, `AXON_WEB_BASE_PATH` for `pnpm dev`, and the rule that in-app links use `appUrl`                                                                                                   |
+| `clients/web/README.md`                                                                       | 3               | The `<base>` contract, `relocate-web.sh`, `AXON_WEB_BASE_PATH` for `pnpm dev`, and the app-path/URL split (`appUrl`, `navigate`, `appPathOf`)                                                                                |
 | `clients/web/AGENTS.md`                                                                       | 3               | The same rule, stated for agents, naming the ESLint guard                                                                                                                                                                    |
 | `axon.toml.example`                                                                           | 4               | `base_path` under `[server]`, commented, with the `/axon` example; the `web_client_url` comment updated for the new default; an `[[oauth.clients]]` example for `axon-web` showing `https://example.com/axon/oauth/callback` |
 | `docs/server-admin.md`                                                                        | 4               | A new section, "Serving Axon under a path": the setting, both proxy styles, `external_base_url` and OAuth `redirect_uris`, storage per path, and "use a hostname to separate people"                                         |
