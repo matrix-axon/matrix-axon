@@ -3473,7 +3473,7 @@ pub(crate) async fn unread_after(
     let (sdk_snapshot, receipts) = UnreadCountsSnapshot::from_room(room);
     let room_id = room.room_id();
     let suppression = unread_suppression_reason(gone_upstream, room.is_tombstoned());
-    let mut snapshot = if suppression.is_some() {
+    let snapshot = if suppression.is_some() {
         UnreadCountsSnapshot::default()
     } else {
         sdk_snapshot
@@ -3505,11 +3505,12 @@ pub(crate) async fn unread_after(
                 pending = ?receipts.pending,
                 "holding unread-count increase: matrix-sdk has unmatched read receipts for this room"
             );
-            if badge_rise {
-                return UnreadAfter::Held { cached };
-            }
-            snapshot.messages = cached.unwrap_or_default().messages;
-        } else {
+            return hold_unread_increase(cached, snapshot);
+        }
+        // A badge release is rare and worth seeing at the default level. A
+        // message-only release happens on every new message in a muted room
+        // whose receipts are unsettled, so it stays at debug.
+        if badge_rise {
             tracing::info!(
                 %account_id,
                 %room_id,
@@ -3519,8 +3520,33 @@ pub(crate) async fn unread_after(
                 pending = ?receipts.pending,
                 "releasing unread-count increase: every unmatched read receipt precedes the active one"
             );
+        } else {
+            tracing::debug!(
+                %account_id,
+                %room_id,
+                unread_message_count = snapshot.messages,
+                active = ?receipts.active,
+                pending = ?receipts.pending,
+                "releasing unread-message increase: every unmatched read receipt precedes the active one"
+            );
         }
     }
+    UnreadAfter::Ready { counts: snapshot }
+}
+
+/// What [`unread_after`] returns when it holds an increase under unmatched
+/// receipts. A badge-count rise holds the whole capture. A rise in the
+/// unread-message count alone keeps the cached message count and lets the
+/// rest of `snapshot` through, so a badge count that fell in the same capture
+/// still lands.
+fn hold_unread_increase(
+    cached: Option<UnreadCountsSnapshot>,
+    mut snapshot: UnreadCountsSnapshot,
+) -> UnreadAfter {
+    if unread_counts_increased(cached, snapshot) {
+        return UnreadAfter::Held { cached };
+    }
+    snapshot.messages = cached.unwrap_or_default().messages;
     UnreadAfter::Ready { counts: snapshot }
 }
 
@@ -4468,8 +4494,8 @@ async fn sweep_invites(
 #[cfg(test)]
 mod unread_counts_tests {
     use super::{
-        badge_counts_changed, cached_unread_counts_match, saturating_i64, unread_counts_increased,
-        unread_messages_increased, UnreadCountsSnapshot,
+        badge_counts_changed, cached_unread_counts_match, hold_unread_increase, saturating_i64,
+        unread_counts_increased, unread_messages_increased, UnreadAfter, UnreadCountsSnapshot,
     };
     use axon_store::RoomUnreadCounts;
 
@@ -4596,6 +4622,50 @@ mod unread_counts_tests {
         // The first capture of a room is one, as it was before the message
         // count existed.
         assert!(badge_counts_changed(None, counts(0, 0, 0)));
+    }
+
+    #[test]
+    fn a_held_message_rise_keeps_the_cached_message_count() {
+        let cached = Some(counts(0, 0, 2));
+
+        assert_eq!(
+            hold_unread_increase(cached, counts(0, 0, 5)),
+            UnreadAfter::Ready {
+                counts: counts(0, 0, 2)
+            }
+        );
+        // Nothing cached reads as zero, so the first capture of a muted room
+        // under unmatched receipts writes no message count yet.
+        assert_eq!(
+            hold_unread_increase(None, counts(0, 0, 5)),
+            UnreadAfter::Ready {
+                counts: counts(0, 0, 0)
+            }
+        );
+    }
+
+    #[test]
+    fn a_held_message_rise_lets_a_badge_fall_land() {
+        assert_eq!(
+            hold_unread_increase(Some(counts(4, 1, 6)), counts(2, 0, 9)),
+            UnreadAfter::Ready {
+                counts: counts(2, 0, 6)
+            }
+        );
+    }
+
+    #[test]
+    fn a_held_badge_rise_holds_the_whole_capture() {
+        let cached = Some(counts(1, 0, 3));
+
+        assert_eq!(
+            hold_unread_increase(cached, counts(2, 0, 4)),
+            UnreadAfter::Held { cached }
+        );
+        assert_eq!(
+            hold_unread_increase(cached, counts(1, 1, 3)),
+            UnreadAfter::Held { cached }
+        );
     }
 }
 
