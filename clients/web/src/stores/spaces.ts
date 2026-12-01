@@ -40,6 +40,12 @@ export interface SpacesStore {
   setExpanded(path: string, isExpanded: boolean): void
   /** Total unread notifications across distinct reachable joined chat rooms. */
   unread: ReadonlySignal<ReadonlyMap<string, number>>
+  /**
+   * Spaces that reach a joined chat room with unread messages but no unread
+   * notifications, such as a muted room (issue #1310). A space can be in
+   * this set and also have an `unread` total; the rail shows the total then.
+   */
+  activity: ReadonlySignal<ReadonlySet<string>>
   /** Joined chat room keys in the selected space, once its graph is known. */
   selectedRooms: ReadonlySignal<ReadonlySet<string> | null>
   parents: ReadonlySignal<
@@ -360,6 +366,18 @@ export function createSpacesStore(
     }
     return totals
   })
+  // Driven by the rooms store's activity set rather than per-room counts, so
+  // it recomputes only when a room starts or stops having activity.
+  const activity = computed(() => {
+    const active = new Set<string>()
+    const { ancestors } = projection.value
+    for (const key of rooms.activityKeys.value) {
+      if (!ancestors.has(key)) continue
+      if (catalog.value.get(key)?.room_type === 'm.space') continue
+      for (const space of reachableKeys(key, ancestors)) active.add(space)
+    }
+    return active
+  })
 
   function runQueued(): void {
     for (const [id, read] of queued) {
@@ -608,6 +626,7 @@ export function createSpacesStore(
         : paths.filter((candidate) => candidate !== path)
     },
     unread,
+    activity,
     selectedRooms,
     parents: computed(() => projection.value.parents),
     errors,

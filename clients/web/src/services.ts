@@ -364,6 +364,7 @@ export function connectUnreadCounts(
       counts.roomId,
       counts.notificationCount,
       counts.highlightCount,
+      counts.messageCount,
     )
   })
 }

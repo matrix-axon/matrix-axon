@@ -270,7 +270,30 @@ describe('unreadCountsChange', () => {
       roomId: '!r:hs',
       notificationCount: 3,
       highlightCount: 1,
+      messageCount: 0,
     })
+  })
+
+  it('reads the unread message count, and a missing or bad one as zero (issue #1310)', () => {
+    const counts = (extra: Record<string, unknown>) =>
+      unreadCountsChange(
+        unreadFrame({
+          room_id: '!r:hs',
+          notification_count: 0,
+          highlight_count: 0,
+          ...extra,
+        }),
+      )
+    expect(counts({ unread_message_count: 7 })?.messageCount).toBe(7)
+    expect(counts({})?.messageCount).toBe(0)
+    // A bad message count costs only itself, not the frame's badge counts.
+    expect(counts({ unread_message_count: -2 })).toEqual({
+      roomId: '!r:hs',
+      notificationCount: 0,
+      highlightCount: 0,
+      messageCount: 0,
+    })
+    expect(counts({ unread_message_count: '3' })?.messageCount).toBe(0)
   })
 
   it('returns null for other tags and malformed payloads', () => {
