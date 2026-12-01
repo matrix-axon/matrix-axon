@@ -43,10 +43,10 @@ export function chordOf(event: KeyboardEvent): Chord {
     parts.push('shift')
   }
   // macOS composes Option into `event.key` (⌘-Option-F reads `ƒ`, ⌘-Option-E
-  // can read `Dead`). For the affected chords, `keyCode` identifies the key
-  // in the active layout. For example, the Dvorak left bracket reports 219
-  // with physical `code: 'Minus'`. Prefer a plain Latin letter or bracket
-  // when the browser already reports one.
+  // can read `Dead`). Use the measured `keyCode` mappings for those chords.
+  // Avoid matching `event.code` because it identifies the physical key.
+  // Dvorak's left bracket reports `Minus`. Prefer a plain Latin letter or
+  // bracket when the browser already reports one.
   const key = event.key.toLowerCase()
   const composed =
     !/^[a-z]$/.test(key) &&
