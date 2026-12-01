@@ -80,7 +80,6 @@ import {
 import {
   hint,
   isApplePlatform,
-  isComposingOrAltGraph,
   isPrimaryModifier,
   keyAria,
   keyLabel,
@@ -1327,7 +1326,6 @@ function ShellChrome() {
   const native = isTauriRuntime()
   const setTimelineMediaVisibility =
     (expanded: boolean) => (event: KeyboardEvent) => {
-      if (isComposingOrAltGraph(event)) return
       event.preventDefault()
       timelineMediaExpanded.value = expanded
     }
@@ -1384,10 +1382,14 @@ function ShellChrome() {
         event.preventDefault()
         toggleSpacesPane()
       },
-      'mod+alt+r': (event) => {
+      // Safari reserves Command+Option+R for reload.
+      [isApplePlatform() ? 'mod+alt+shift+s' : 'mod+alt+r']: (event) => {
+        // Require the platform's primary modifier because `mod` folds
+        // Command and Control together.
         // Unlike the other space chords this one is useful in single-pane mode,
         // where the picker is a horizontal strip and drag-and-drop is absent.
-        if (mode === 'utility' || !hasSpaces) return
+        if (!isPrimaryModifier(event) || mode === 'utility' || !hasSpaces)
+          return
         event.preventDefault()
         spaces.reordering.value = !spaces.reordering.value
       },

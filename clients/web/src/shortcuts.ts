@@ -43,43 +43,54 @@ export function chordOf(event: KeyboardEvent): Chord {
     parts.push('shift')
   }
   // macOS composes Option into `event.key` (⌘-Option-F reads `ƒ`, ⌘-Option-E
-  // can read `Dead`), so these chords take the letter from `keyCode`, which
-  // follows the keyboard layout. `event.code` does not: it names the physical
-  // key, so on Dvorak `KeyF` is the key that types `u`. Measured in Safari and
-  // Chrome on macOS with Latin and non-Latin layouts (listed in AGENTS.md). A
-  // plain Latin letter in `event.key` is already the answer, so `keyCode` never
-  // overrides one. Keep this exception confined to these chords; ordinary
-  // shortcuts read `event.key`.
+  // can read `Dead`). Use the measured `keyCode` mappings for those chords.
+  // Avoid matching `event.code` because it identifies the physical key.
+  // Dvorak's left bracket reports `Minus`. Prefer a plain Latin letter or
+  // bracket when the browser already reports one.
   const key = event.key.toLowerCase()
   const composed =
     !/^[a-z]$/.test(key) &&
-    isApplePlatform() &&
+    key !== '[' &&
+    key !== ']' &&
     event.metaKey &&
     event.altKey &&
     !event.ctrlKey &&
-    !event.shiftKey &&
+    isApplePlatform() &&
     !isComposingOrAltGraph(event)
-      ? APPLE_COMPOSED_LETTERS.get(event.keyCode)
+      ? (event.shiftKey ? APPLE_SHIFTED_OPTION_KEYS : APPLE_OPTION_KEYS).get(
+          event.keyCode,
+        )
       : undefined
   parts.push(composed ?? key)
   return parts.join('+')
 }
 
-/** The macOS Command+Option letters matched by `keyCode`. */
-const APPLE_COMPOSED_LETTERS = new Map([
+/** Keys used by the macOS Command+Option shortcuts, indexed by keyCode. */
+const APPLE_OPTION_KEYS = new Map([
   [67, 'c'],
   [69, 'e'],
   [70, 'f'],
+  [77, 'm'],
+  [83, 's'],
+  [219, '['],
+  [221, ']'],
+])
+
+const APPLE_SHIFTED_OPTION_KEYS = new Map([
+  [82, 'r'],
+  [83, 's'],
 ])
 
 /**
- * Is this keydown part of text entry despite looking like a chord? AltGr also
- * presents as Ctrl+Alt on international keyboards, and it and an active IME
- * composition must keep reaching the text field, so a `mod+alt` handler checks
- * this before claiming the event.
+ * AltGr can present as Ctrl+Alt on international keyboards. Leave its keydowns
+ * and active IME composition available to text fields.
  */
-export function isComposingOrAltGraph(event: KeyboardEvent): boolean {
-  return event.isComposing || event.getModifierState('AltGraph')
+function isComposingOrAltGraph(event: KeyboardEvent): boolean {
+  return (
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.getModifierState('AltGraph')
+  )
 }
 
 /**
@@ -187,7 +198,12 @@ export function useShortcuts(
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) {
+      if (
+        event.defaultPrevented ||
+        (event.altKey &&
+          (event.ctrlKey || event.metaKey) &&
+          isComposingOrAltGraph(event))
+      ) {
         return
       }
       const handler = latest.current[chordOf(event)]
@@ -292,8 +308,8 @@ export const KEYS = {
   reorderSpaces: {
     label: 'Ctrl-Alt-R',
     aria: 'Control+Alt+R',
-    appleLabel: '⌘-Option-R',
-    appleAria: 'Meta+Alt+R',
+    appleLabel: '⌘-Option-Shift-S',
+    appleAria: 'Meta+Alt+Shift+S',
   },
   /**
    * Favourite reorder is a separate chord from `reorderSpaces`. The room list

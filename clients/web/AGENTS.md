@@ -225,17 +225,25 @@ before starting a milestone.
   `EventBody` controls ordinary media and URL cards; `MediaGalleryRow` swaps its grid for compact attachment metadata while retaining the outer row for scroll anchoring.
   Non-emoji images in formatted text and collapsed captions become alt text before media acquisition.
   Keep composer previews independent of this timeline-only choice.
-  Leave AltGraph key events uncanceled; they can present as Ctrl+Alt on international keyboards.
-  On macOS, these two Command+Option chords and the Favs toggle's Command+Option+F take their letter from `keyCode` unless `event.key` is already a plain Latin letter; all unrelated chords retain `event.key`, and active IME composition is ignored.
-  Safari 18.5 and Chrome 158 on macOS 15.5 were measured with the U.S., Dvorak, Russian, Greek and Dvorak - QWERTY ⌘ layouts.
-  `keyCode` was 67, 69 or 70 for the chord's Latin letter every time, while `event.key` was Option-composed (`ç`, `ƒ`, `´`, `Ρ`, `Ϊ`), `Dead`, or the plain letter, so character-only matching misses these commands.
-  Do not match `event.code`: it names the physical key, and on Dvorak `KeyF` types `u`.
-  An earlier reading from native Safari 27.2 on macOS 26.7.3 (U.S. layout), `ç`/`KeyC` and `´`/`KeyE`, agrees on `event.key`.
-  The matching it supported, by `event.code`, was replaced because of the Dvorak result; `keyCode` was not recorded there, and that release has not been checked with the current matching (#1303).
   Collapsed gallery event IDs and highlight styling belong to the inner attachment items; shared captions remain deduplicated.
   Collapsed media reply quotes render text excerpts because their jump overlay covers embedded attachment controls.
   While timeline media is hidden, grouped galleries intentionally offer metadata and downloads; use Ungroup images for each message's reply/react controls and configured row gestures without showing the images.
   Image viewing and gallery-grid keyboard/gesture interactions return with `/expand`.
+- **Command+Option shortcuts** (`shortcuts.ts`): use `event.key` when it reports a plain Latin letter or bracket, with a `keyCode` fallback for the bound keys whose reported character can be composed by Option.
+  Avoid matching `event.code` for these shortcuts because it identifies the physical key. For example, `KeyF` types `u` on Dvorak.
+  Unshifted mappings cover C, E, F, M, S, and the brackets. Shifted mappings cover R for reordering favorites and S for reordering spaces.
+  Safari handles Command+Option+R as reload before the page receives a keydown. Use Command+Option+Shift+S for reordering spaces on Apple platforms and Ctrl+Alt+R elsewhere.
+  AltGraph can present as Ctrl+Alt on international keyboards.
+  `useShortcuts` leaves AltGraph and active IME composition to text entry for every Control+Alt or Command+Option chord, including the room-step arrows.
+  The shared guard also recognizes IME keydowns reported as `keyCode === 229`.
+  Safari 18.5 and Chrome 158 on macOS 15.5 reported 67, 69, or 70 for C, E, or F across U.S., Dvorak, Russian, Greek, and Dvorak - QWERTY ⌘ layouts.
+  Their reported characters included `ç`, `ƒ`, `´`, `Ρ`, `Ϊ`, `Dead`, and plain letters.
+  An earlier U.S. layout probe in Safari 27.2 on macOS 26.7.3 recorded `ç`/`KeyC` and `´`/`KeyE`. Follow-up for C, E, and F on current Safari and the native shell is tracked in #1303.
+  Safari 27.2 and a clean Chrome 158 profile on macOS 26.7.3 ran the spaces, reorder, and direct message chords with both U.S. and Dvorak layouts.
+  Other Latin layouts for those chords are tracked in #1322.
+  Safari delivers Command+Option+M to the page before the Minimize All menu action. Axon cancels the keydown when it opens the direct message form.
+  Dvorak reported 219 and 221 for the brackets with physical codes `Minus` and `Equal`.
+  The physical bracket keys reported 191 for `÷` and 187 for `≠` under Dvorak.
 - **Attachment cards** (`components/MediaAttachment.tsx`, `MediaTile.tsx`): captions span the card width and the shared `MediaDownloadButton` occupies the top-right header/tile corner.
   `openMediaCard` delegates clicks once from `data-media-preview-card`, excluding nested controls except the real filename/tile opener.
   The message touch recognizer resolves the card to that opener, preserving configured double-tap, hold, and swipe actions while leaving nested links and download controls independent.

@@ -71,6 +71,8 @@ describe('chordOf (ADR 0078)', () => {
     ['≥', 190, 'KeyE'],
     ['§', 85, 'KeyU'],
     ['y', 89, 'KeyY'],
+    ['÷', 191, 'BracketLeft'],
+    ['≠', 187, 'BracketRight'],
   ])(
     'leaves another Mac key alone for key=%s keyCode=%s code=%s',
     (value, keyCode, code) => {
@@ -85,17 +87,55 @@ describe('chordOf (ADR 0078)', () => {
     },
   )
 
-  // No measured reading disagrees like this. A letter the browser does report
-  // is believed over `keyCode`.
-  it.each(['u', 'U'])(
-    'lets the plain Latin letter %s win over a Mac keyCode',
-    (value) => {
+  // In Dvorak the brackets move to the Minus and Equal keys, S to Semicolon,
+  // and R to KeyO. The keyCode follows the layout in the measured events.
+  it.each([
+    ['ß', 83, 'KeyS', false, 'mod+alt+s'],
+    ['ß', 83, 'Semicolon', false, 'mod+alt+s'],
+    ['µ', 77, 'KeyM', false, 'mod+alt+m'],
+    ['“', 219, 'BracketLeft', false, 'mod+alt+['],
+    ['“', 219, 'Minus', false, 'mod+alt+['],
+    ['‘', 221, 'BracketRight', false, 'mod+alt+]'],
+    ['‘', 221, 'Equal', false, 'mod+alt+]'],
+    ['‰', 82, 'KeyR', true, 'mod+alt+shift+r'],
+    ['‰', 82, 'KeyO', true, 'mod+alt+shift+r'],
+    ['Í', 83, 'KeyS', true, 'mod+alt+shift+s'],
+    ['Í', 83, 'Semicolon', true, 'mod+alt+shift+s'],
+  ])(
+    'matches the Mac chord for key=%s keyCode=%s code=%s shift=%s',
+    (value, keyCode, code, shiftKey, expected) => {
       vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
         'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
       )
       expect(
-        chordOf(key({ key: value, keyCode: 70, metaKey: true, altKey: true })),
-      ).toBe('mod+alt+u')
+        chordOf(
+          key({
+            key: value,
+            keyCode,
+            code,
+            metaKey: true,
+            altKey: true,
+            shiftKey,
+          }),
+        ),
+      ).toBe(expected)
+    },
+  )
+
+  it.each([
+    ['u', 70],
+    ['U', 70],
+    ['[', 221],
+    [']', 219],
+  ])(
+    'lets the plain letter or bracket %s win over a Mac keyCode',
+    (value, keyCode) => {
+      vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      )
+      expect(
+        chordOf(key({ key: value, keyCode, metaKey: true, altKey: true })),
+      ).toBe(`mod+alt+${value.toLowerCase()}`)
     },
   )
 
@@ -105,7 +145,7 @@ describe('chordOf (ADR 0078)', () => {
     )
     const reading = { key: 'ç', keyCode: 67 }
     for (const init of [
-      { key: 'ß', keyCode: 83, metaKey: true, altKey: true },
+      { key: '®', keyCode: 82, metaKey: true, altKey: true },
       { ...reading, ctrlKey: true, altKey: true },
       { ...reading, metaKey: true },
       { ...reading, metaKey: true, altKey: true, shiftKey: true },
@@ -216,6 +256,13 @@ describe('SHORTCUTS', () => {
       KEYS.reorderSpaces,
       'Alt-↑ / Alt-↓',
     ])
+  })
+
+  it('advertises the platform-specific chord for reordering spaces', () => {
+    expect(keyLabel(KEYS.reorderSpaces, 'Win32')).toBe('Ctrl-Alt-R')
+    expect(keyAria(KEYS.reorderSpaces, 'Win32')).toBe('Control+Alt+R')
+    expect(keyLabel(KEYS.reorderSpaces, 'MacIntel')).toBe('⌘-Option-Shift-S')
+    expect(keyAria(KEYS.reorderSpaces, 'MacIntel')).toBe('Meta+Alt+Shift+S')
   })
 })
 
