@@ -34,6 +34,12 @@ overrides:
   # default version has a CVE, so this pin most zod past the vulnerable version,
   # allowing the build to pass pnpm audit.
   'zod': '^4.6.7'
+  # CVE-2026-137197: applications running on Windows that pass untrusted arguments
+  # can be vulnerable when a command sent through cmd.exe is not written as a plain
+  # program name or path. The default version has a CVE, so this pin pins
+  # cross-spawn past the vulenrable version. This is unlikely to impact Axon,
+  # but will allow the code to pass pnpm audit.
+  'cross-spawn': '^7.1.0'
 
 # audit warnings to ignore (at least temporarily)
 audit:
