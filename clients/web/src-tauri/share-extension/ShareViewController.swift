@@ -223,6 +223,16 @@ final class ShareComposer: ObservableObject {
     return TextShare.validation(draft)
   }
   var canUseMessageAsCaption: Bool { offersMessageAsCaption && messageAsCaptionProblem == nil }
+  /// Prose for `messageAsCaptionProblem`; the moved draft has no message or
+  /// cards, so only the caption or the media event it builds can fail.
+  var messageAsCaptionProblemMessage: String? {
+    switch messageAsCaptionProblem {
+    case nil: return nil
+    case "text_too_large", "event_too_large":
+      return "Too long for a photo caption. Shorten the message to send it as one."
+    default: return "This message can't be sent as a photo caption."
+    }
+  }
   private func movedCaption(_ file: String) -> String {
     let message = text.trimmingCharacters(in: .whitespacesAndNewlines)
     let existing = photoCaption(file).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1140,8 +1150,8 @@ struct ShareComposeView: View {
           Section(header: Text(model.record?.files.contains(where: { !$0.thumbnail }) == true ? "Shared message" : "Message")) {
             TextEditor(text: $model.text).frame(minHeight: 140).accessibilityLabel("Message text")
               .disabled(!model.editable).onChange(of: model.text) { _ in model.edited() }
-            if let problem = model.messageAsCaptionProblem {
-              Text("Too long for a photo caption (\(problem)). Shorten the message to send it as one.")
+            if let problem = model.messageAsCaptionProblemMessage {
+              Text(problem)
                 .font(.caption).foregroundColor(.secondary)
                 .accessibilityIdentifier("share-message-as-caption-problem")
             } else if model.canUseMessageAsCaption {

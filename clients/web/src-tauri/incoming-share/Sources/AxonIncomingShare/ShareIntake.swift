@@ -138,6 +138,10 @@
       store: ShareStore, deadline: Date, cancellation: ShareCancellation
     ) throws -> ShareManifest {
       let box = ResultBox<UIImage>()
+      // loadItem returns no Progress, so a stalled provider can't be
+      // cancelled. The wait still ends at the deadline or on cancellation; a
+      // late completion finds the box finished and its UIImage is dropped.
+      // The text and URL legacy fallbacks behave the same way.
       provider.loadItem(forTypeIdentifier: type, options: nil) { value, _ in
         // Only a decoded UIImage; an archive or file URL stays invalid. Any
         // encoding happens on the caller, after cancellation and deadline.
@@ -151,19 +155,20 @@
         timeout: min(60, max(0, deadline.timeIntervalSinceNow)), cancellation: cancellation)
       try cancellation.check()
       guard Date() < deadline else { throw ShareFailure.expired }
-      // importFile streams from a file and applies every photo bound; stage
-      // the encoded image privately for the length of that call.
-      let staging = FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString + ".png")
-      defer { try? FileManager.default.removeItem(at: staging) }
-      try writePNG(image, to: staging)
-      return try store.importFile(
-        manifest.id, owner: manifest.owner!, source: staging,
-        name: provider.suggestedName ?? "image", mime: "image/png", photo: true,
-        check: {
-          try cancellation.check()
-          guard Date() < deadline else { throw ShareFailure.expired }
-        })
+      // importFile streams from a file and applies every photo bound. Encode
+      // into the share's own protected directory, never the plain temporary
+      // directory: a kill before cleanup leaves a file reconciliation removes.
+      return try store.withScratchFile(manifest.id, owner: manifest.owner!, pathExtension: "png") {
+        staging in
+        try writePNG(image, to: staging)
+        return try store.importFile(
+          manifest.id, owner: manifest.owner!, source: staging,
+          name: provider.suggestedName ?? "image", mime: "image/png", photo: true,
+          check: {
+            try cancellation.check()
+            guard Date() < deadline else { throw ShareFailure.expired }
+          })
+      }
     }
 
     /// Lossless and upright, streamed by ImageIO to `url` so the compressed

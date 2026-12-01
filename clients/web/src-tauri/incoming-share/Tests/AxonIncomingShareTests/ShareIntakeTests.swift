@@ -121,6 +121,11 @@
       XCTAssertEqual(draft.files.count, 1)
       XCTAssertEqual(draft.files.first?.mime, "image/png")
       XCTAssertEqual(draft.files.first?.name, "image.png")
+      // The encoded PNG was staged in the share's protected directory and
+      // removed after the copy; only the manifest's own files remain.
+      let staged = try FileManager.default.contentsOfDirectory(
+        atPath: root.appendingPathComponent(draft.id).path)
+      XCTAssertEqual(staged.filter { $0.hasPrefix("scratch-") }, [])
     }
     func testPocketCastsLinkAndCardImportTogether() throws {
       // Pocket Casts shares an NSURL and a rendered UIImage, each behind a

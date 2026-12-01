@@ -461,6 +461,9 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertNil(model.validation)
     XCTAssertTrue(model.offersMessageAsCaption)
     XCTAssertEqual(model.messageAsCaptionProblem, "event_too_large")
+    XCTAssertEqual(
+      model.messageAsCaptionProblemMessage,
+      "Too long for a photo caption. Shorten the message to send it as one.")
     XCTAssertFalse(model.canUseMessageAsCaption)
     model.useMessageAsCaption()
     XCTAssertEqual(model.text, long)
