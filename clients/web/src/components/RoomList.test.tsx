@@ -285,6 +285,32 @@ it('badges a space with the unread total of its rooms, capped at 99+', async () 
   expect(button.querySelector('.space-unread')?.textContent).toBe('99+')
 })
 
+it('dots a space whose rooms have new messages that do not notify (issue #1310)', async () => {
+  const space = makeRoom({
+    room_id: '!whatsapp:hs',
+    name: 'WhatsApp',
+    room_type: 'm.space',
+  })
+  const { findByRole } = renderPage(
+    [
+      space,
+      makeRoom({ room_id: '!a:hs', name: 'Alpha', unread_message_count: 3 }),
+    ],
+    undefined,
+    {
+      withSpaces: true,
+      spaceChildren: {
+        '!whatsapp:hs': [{ room_id: '!a:hs', via: ['hs'], suggested: false }],
+      },
+    },
+  )
+  const button = await findByRole('button', {
+    name: 'WhatsApp, new messages',
+  })
+  expect(button.querySelector('.space-activity-dot')).not.toBeNull()
+  expect(button.querySelector('.space-unread')).toBeNull()
+})
+
 it('keeps joined spaces in the picker rather than the all-rooms list', async () => {
   const space = makeRoom({
     room_id: '!whatsapp:hs',
@@ -942,6 +968,53 @@ describe('RoomList', () => {
 
     expect(await findByText('Ops')).toBeTruthy()
     expect(await findByText('3')).toBeTruthy()
+  })
+
+  it('marks a muted room with new messages: bold name, neutral dot, no badge (issue #1310)', async () => {
+    const mutedOps = { ...OPS, notification_count: 0, unread_message_count: 4 }
+    const { findByText, findByRole, queryByLabelText } = renderPage([
+      mutedOps,
+      DM,
+    ])
+    const name = await findByText('Ops')
+    const row = name.closest('a')!
+    expect(row.classList.contains('room-unread')).toBe(true)
+    expect(await findByRole('img', { name: 'new messages' })).toBeTruthy()
+    expect(queryByLabelText(/unread$/)).toBeNull()
+    // A read room is neither bold nor dotted.
+    const bob = (await findByText('Bob')).closest('a')!
+    expect(bob.classList.contains('room-unread')).toBe(false)
+    expect(bob.querySelector('.room-activity-dot')).toBeNull()
+  })
+
+  it('badges a notifying room without the activity dot, and bolds it too', async () => {
+    const unreadOps = { ...OPS, notification_count: 2, unread_message_count: 2 }
+    const { findByText, container } = renderPage([unreadOps])
+    const row = (await findByText('Ops')).closest('a')!
+    expect(row.classList.contains('room-unread')).toBe(true)
+    expect(row.querySelector('.badge.unread-count')?.textContent).toBe('2')
+    expect(container.querySelector('.room-activity-dot')).toBeNull()
+  })
+
+  it('clears the activity mark live when the room is read elsewhere', async () => {
+    const mutedOps = { ...OPS, notification_count: 0, unread_message_count: 1 }
+    const { services, findByText, container } = renderPage([mutedOps])
+    await findByText('Ops')
+    expect(container.querySelector('.room-activity-dot')).not.toBeNull()
+    services.rooms.noteUnreadCounts(ACCOUNT, '!ops:hs', 0, 0, 0)
+    await vi.waitFor(() =>
+      expect(container.querySelector('.room-activity-dot')).toBeNull(),
+    )
+  })
+
+  it('unread filter includes a room with activity but no notifications (issue #1310)', async () => {
+    const mutedOps = { ...OPS, notification_count: 0, unread_message_count: 3 }
+    const { findByText, getByRole, queryByText } = renderPage([mutedOps, DM])
+    await findByText('Ops')
+
+    fireEvent.click(getByRole('button', { name: 'Unread' }))
+    expect(await findByText('Ops')).toBeTruthy()
+    expect(queryByText('Bob')).toBeNull()
   })
 
   it('pinning floats a room to the top with a separator, persisted', async () => {

@@ -12,7 +12,9 @@
 
 mod common;
 
-use axon_store::{AccountDataUpsert, AccountState, RoomListRead, RoomStateUpsert, Store};
+use axon_store::{
+    AccountDataUpsert, AccountState, RoomListRead, RoomStateUpsert, RoomUnreadCounts, Store,
+};
 use chrono::{DateTime, Utc};
 use common::{insert_message, test_account};
 use serde_json::{json, Value};
@@ -33,24 +35,26 @@ fn room(prefix: &str) -> String {
 /// are backdated last.
 async fn backdate(pool: &PgPool, account_id: Uuid) {
     let mut tx = pool.begin().await.expect("begin");
-    let unread: Vec<(String, i64, i64)> = sqlx_core::query_as::query_as(
+    let unread: Vec<(String, i64, i64, i64)> = sqlx_core::query_as::query_as(
         "DELETE FROM room_unread_counts WHERE account_id = $1 \
-         RETURNING room_id, notification_count, highlight_count",
+         RETURNING room_id, notification_count, highlight_count, unread_message_count",
     )
     .bind(account_id)
     .fetch_all(&mut *tx)
     .await
     .expect("take unread");
-    for (room_id, notification_count, highlight_count) in unread {
+    for (room_id, notification_count, highlight_count, unread_message_count) in unread {
         sqlx_core::query::query(
             "INSERT INTO room_unread_counts \
-               (account_id, room_id, notification_count, highlight_count, updated_at) \
-             VALUES ($1, $2, $3, $4, now() - interval '1 day')",
+               (account_id, room_id, notification_count, highlight_count, \
+                unread_message_count, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, now() - interval '1 day')",
         )
         .bind(account_id)
         .bind(room_id)
         .bind(notification_count)
         .bind(highlight_count)
+        .bind(unread_message_count)
         .execute(&mut *tx)
         .await
         .expect("restore unread");
@@ -378,23 +382,37 @@ async fn unread_and_tag_changes_reach_the_delta() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
     let account_id = test_account(&store, "rl-unread").await;
-    let (unread, tagged, stale, quiet) =
-        (room("unread"), room("tagged"), room("stale"), room("quiet"));
-    for r in [&unread, &tagged, &stale, &quiet] {
+    let (unread, tagged, stale, quiet, muted) = (
+        room("unread"),
+        room("tagged"),
+        room("stale"),
+        room("quiet"),
+        room("muted"),
+    );
+    for r in [&unread, &tagged, &stale, &quiet, &muted] {
         insert_message(&store, account_id, r, 1_000, "hi").await;
     }
     store
-        .upsert_room_unread_counts(account_id, &stale, 4, 1)
+        .upsert_room_unread_counts(account_id, &stale, RoomUnreadCounts::new(4, 1, 0))
         .await
         .unwrap();
     store
-        .upsert_room_unread_counts(account_id, &quiet, 2, 0)
+        .upsert_room_unread_counts(account_id, &quiet, RoomUnreadCounts::new(2, 0, 4))
+        .await
+        .unwrap();
+    store
+        .upsert_room_unread_counts(account_id, &muted, RoomUnreadCounts::new(0, 0, 1))
         .await
         .unwrap();
     let since = settled_cursor(&store, &pool, account_id).await;
 
     store
-        .upsert_room_unread_counts(account_id, &unread, 3, 1)
+        .upsert_room_unread_counts(account_id, &unread, RoomUnreadCounts::new(3, 1, 0))
+        .await
+        .unwrap();
+    // A muted room's new message moves only the unread-message count.
+    store
+        .upsert_room_unread_counts(account_id, &muted, RoomUnreadCounts::new(0, 0, 2))
         .await
         .unwrap();
     store
@@ -405,7 +423,7 @@ async fn unread_and_tag_changes_reach_the_delta() {
     store
         .delete_stale_room_unread_counts(
             account_id,
-            &[unread.clone(), tagged.clone(), quiet.clone()],
+            &[unread.clone(), tagged.clone(), quiet.clone(), muted.clone()],
         )
         .await
         .unwrap();
@@ -413,13 +431,29 @@ async fn unread_and_tag_changes_reach_the_delta() {
     let read = delta(&store, account_id, since).await;
     assert_eq!(
         changed_ids(&read),
-        sorted(vec![unread.as_str(), tagged.as_str(), stale.as_str()])
+        sorted(vec![
+            unread.as_str(),
+            tagged.as_str(),
+            stale.as_str(),
+            muted.as_str()
+        ])
     );
     let by_id = |id: &str| read.rooms.iter().find(|r| r.room_id == id).unwrap();
     assert_eq!(by_id(&unread).notification_count, 3);
+    assert_eq!(by_id(&muted).notification_count, 0);
+    assert_eq!(by_id(&muted).unread_message_count, 2);
     assert_eq!(by_id(&tagged).tags.len(), 1);
     assert_eq!(by_id(&stale).notification_count, 0);
     assert_eq!(by_id(&stale).highlight_count, 0);
+
+    // `quiet` was not touched after the cursor, so it is not in the delta,
+    // but a full read still shows the message count set before it.
+    let rooms = store.list_rooms(Some(account_id)).await.unwrap();
+    let quiet_row = rooms.iter().find(|r| r.room_id == quiet).unwrap();
+    assert_eq!(
+        (quiet_row.notification_count, quiet_row.unread_message_count),
+        (2, 4)
+    );
 
     common::cleanup_account(&pool, account_id).await;
 }
@@ -479,7 +513,7 @@ async fn writes_to_a_left_room_do_not_report_it_removed_again() {
     let since = settled_cursor(&store, &pool, account_id).await;
 
     store
-        .upsert_room_unread_counts(account_id, &left, 5, 1)
+        .upsert_room_unread_counts(account_id, &left, RoomUnreadCounts::new(5, 1, 0))
         .await
         .unwrap();
     store
@@ -768,7 +802,7 @@ async fn deleting_an_account_still_cascades() {
     let r = room("r");
     insert_message(&store, account_id, &r, 1_000, "hi").await;
     store
-        .upsert_room_unread_counts(account_id, &r, 1, 0)
+        .upsert_room_unread_counts(account_id, &r, RoomUnreadCounts::new(1, 0, 0))
         .await
         .unwrap();
     set_direct(&store, account_id, json!({ "@bob:localhost": [r] })).await;

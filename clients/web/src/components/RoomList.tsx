@@ -222,10 +222,15 @@ export function RoomList() {
   const reordering = favourites.reordering.value
   const pinnedRooms = settings.pinnedRooms.value
   const roomTitles = rooms.titles.value
-  const unreadKeys =
-    nameQuery === null && roomFilter === 'unread'
-      ? rooms.unreadKeys.value
-      : EMPTY_UNREAD_KEYS
+  const filteringUnread = nameQuery === null && roomFilter === 'unread'
+  const unreadKeys = filteringUnread
+    ? rooms.unreadKeys.value
+    : EMPTY_UNREAD_KEYS
+  // The Unread filter also shows rooms with new messages that do not notify,
+  // such as muted ones (issue #1310): the user asked what is unread.
+  const activityKeys = filteringUnread
+    ? rooms.activityKeys.value
+    : EMPTY_UNREAD_KEYS
   const navigateToRoom = useCallback(
     (room: RoomDto, href: string) => {
       const key = roomKey(room)
@@ -242,7 +247,7 @@ export function RoomList() {
       sort: roomSort,
       favoritesFirst,
       name: nameQuery !== null,
-      unreadRooms: unreadKeys.size,
+      unreadRooms: unreadKeys.size + activityKeys.size,
     })
     const next = visibleRooms(scopedRooms, {
       accountFilter: selectedSpaceAccount ?? accountFilter,
@@ -252,7 +257,10 @@ export function RoomList() {
       favoritesFirst,
       pinnedRooms,
       roomTitles,
-      hasUnread: (room) => unreadKeys.has(roomKey(room)),
+      hasUnread: (room) => {
+        const key = roomKey(room)
+        return unreadKeys.has(key) || activityKeys.has(key)
+      },
     })
     if (selectedRooms === null) {
       const visible = spaceScope === 'none' ? next : []
@@ -272,6 +280,7 @@ export function RoomList() {
     pinnedRooms,
     roomTitles,
     unreadKeys,
+    activityKeys,
     selectedSpaceAccount,
     selectedRooms,
     spaceScope,
@@ -1326,6 +1335,11 @@ function RoomRow({
   // Reads this room's own count signal, so a count update elsewhere leaves
   // this row alone.
   const count = rooms.unreadCount(key)
+  const messages = rooms.unreadMessageCount(key)
+  // Any unread message bolds the row. Only a room with nothing to badge, such
+  // as a muted one, gets the activity dot in the badge's place (issue #1310).
+  const unread = count > 0 || messages > 0
+  const activity = count === 0 && messages > 0
   const title = roomTitle(room, rooms.titles.value)
   const href = `/${room.account_id}/rooms/${encodeURIComponent(room.room_id)}`
   const setRoomLink = useCallback(
@@ -1413,7 +1427,7 @@ function RoomRow({
     >
       <a
         href={href}
-        class="room-link"
+        class={unread ? 'room-link room-unread' : 'room-link'}
         draggable={canReorder || undefined}
         ref={setRoomLink}
         data-index={index}
@@ -1531,6 +1545,13 @@ function RoomRow({
                 <span class="badge unread-count" aria-label={`${count} unread`}>
                   {count}
                 </span>
+              )}
+              {activity && (
+                <span
+                  class="room-activity-dot"
+                  role="img"
+                  aria-label="new messages"
+                />
               )}
             </span>
             {showPreview && (

@@ -12,7 +12,9 @@
 
 mod common;
 
-use axon_store::{AccountDataUpsert, AccountState, NewEvent, RoomStateUpsert, RoomTag, Store};
+use axon_store::{
+    AccountDataUpsert, AccountState, NewEvent, RoomStateUpsert, RoomTag, RoomUnreadCounts, Store,
+};
 use common::{insert_message, test_account};
 use serde_json::{json, Value};
 use sqlx_postgres::Postgres;
@@ -130,7 +132,7 @@ async fn list_rooms_orders_by_activity_with_summary_fields() {
 
     // Room A has a seeded unread-counts row (issue #313); room B has none yet.
     store
-        .upsert_room_unread_counts(account_id, &room_a, 4, 1)
+        .upsert_room_unread_counts(account_id, &room_a, RoomUnreadCounts::new(4, 1, 6))
         .await
         .expect("seed unread counts");
 
@@ -149,6 +151,7 @@ async fn list_rooms_orders_by_activity_with_summary_fields() {
         "room B has no unread-counts row yet — reads as 0, not NULL"
     );
     assert_eq!(rooms[0].highlight_count, 0);
+    assert_eq!(rooms[0].unread_message_count, 0);
     assert!(rooms[0].tags.is_empty(), "untagged rooms carry no tags");
     assert!(!rooms[0].is_direct);
 
@@ -166,6 +169,7 @@ async fn list_rooms_orders_by_activity_with_summary_fields() {
     assert_eq!(rooms[1].room_type.as_deref(), Some("m.space"));
     assert_eq!(rooms[1].notification_count, 4);
     assert_eq!(rooms[1].highlight_count, 1);
+    assert_eq!(rooms[1].unread_message_count, 6);
     assert!(rooms[1].tags.is_empty());
     assert!(!rooms[1].is_direct);
 
@@ -233,38 +237,38 @@ async fn upsert_room_unread_counts_inserts_then_overwrites() {
     let room_id = format!("!u-{}:localhost", Uuid::new_v4());
 
     store
-        .upsert_room_unread_counts(account_id, &room_id, 2, 0)
+        .upsert_room_unread_counts(account_id, &room_id, RoomUnreadCounts::new(2, 0, 4))
         .await
         .expect("insert");
     let rooms = store.list_rooms(Some(account_id)).await.expect("list");
     // No events for this room, so it doesn't appear in the room list itself —
     // read the row directly to confirm the insert landed.
     assert!(rooms.is_empty(), "no events yet, so no room-list entry");
-    let (n, h): (i64, i64) = sqlx_core::query_as::query_as(
-        "SELECT notification_count, highlight_count FROM room_unread_counts \
-         WHERE account_id = $1 AND room_id = $2",
+    let (n, h, m): (i64, i64, i64) = sqlx_core::query_as::query_as(
+        "SELECT notification_count, highlight_count, unread_message_count \
+         FROM room_unread_counts WHERE account_id = $1 AND room_id = $2",
     )
     .bind(account_id)
     .bind(&room_id)
     .fetch_one(&pool)
     .await
     .expect("read seeded row");
-    assert_eq!((n, h), (2, 0));
+    assert_eq!((n, h, m), (2, 0, 4));
 
     store
-        .upsert_room_unread_counts(account_id, &room_id, 5, 3)
+        .upsert_room_unread_counts(account_id, &room_id, RoomUnreadCounts::new(5, 3, 9))
         .await
         .expect("overwrite");
-    let (n, h): (i64, i64) = sqlx_core::query_as::query_as(
-        "SELECT notification_count, highlight_count FROM room_unread_counts \
-         WHERE account_id = $1 AND room_id = $2",
+    let (n, h, m): (i64, i64, i64) = sqlx_core::query_as::query_as(
+        "SELECT notification_count, highlight_count, unread_message_count \
+         FROM room_unread_counts WHERE account_id = $1 AND room_id = $2",
     )
     .bind(account_id)
     .bind(&room_id)
     .fetch_one(&pool)
     .await
     .expect("read overwritten row");
-    assert_eq!((n, h), (5, 3), "overwrites rather than accumulating");
+    assert_eq!((n, h, m), (5, 3, 9), "overwrites rather than accumulating");
 
     common::cleanup_account(&pool, account_id).await;
 }

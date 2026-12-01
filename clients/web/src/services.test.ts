@@ -143,7 +143,9 @@ describe('connectReadMarkers', () => {
 
 function roomsStub() {
   const noted: [string, string, number][] = []
-  const unreadCounts: [string, string, number, number][] = []
+  const unreadCounts: (
+    [string, string, number, number] | [string, string, number, number, number]
+  )[] = []
   const displayNames: [string, string, string][] = []
   const liveEvents: unknown[] = []
   let refreshes = 0
@@ -151,6 +153,7 @@ function roomsStub() {
   const stub = {
     rooms: computed(() => empty.value),
     unreadKeys: computed(() => new Set<string>()),
+    activityKeys: computed(() => new Set<string>()),
     unreadTotal: computed(() => 0),
     loading: computed(() => false),
     stale: computed(() => false),
@@ -180,6 +183,7 @@ function roomsStub() {
     createDm: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     preview: () => undefined,
     unreadCount: () => 0,
+    unreadMessageCount: () => 0,
     senderDisplay: (...ids: string[]) => ids[2] ?? '',
     hydratePreview: () => {},
     holdPreviews: () => () => {},
@@ -207,8 +211,20 @@ function roomsStub() {
       roomId: string,
       notificationCount: number,
       highlightCount: number,
+      messageCount?: number,
     ) => {
-      unreadCounts.push([accountId, roomId, notificationCount, highlightCount])
+      // Recorded only when passed, so a mark-read call stays a 4-tuple.
+      unreadCounts.push(
+        messageCount === undefined
+          ? [accountId, roomId, notificationCount, highlightCount]
+          : [
+              accountId,
+              roomId,
+              notificationCount,
+              highlightCount,
+              messageCount,
+            ],
+      )
     },
     noteDisplayName: (accountId: string, roomId: string, name: string) => {
       displayNames.push([accountId, roomId, name])
@@ -253,7 +269,22 @@ describe('connectUnreadCounts', () => {
         },
       }),
     )
-    expect(unreadCounts).toEqual([[ACCT, ROOM, 3, 1]])
+    // A server without the message count (issue #1310) reads as zero.
+    expect(unreadCounts).toEqual([[ACCT, ROOM, 3, 1, 0]])
+
+    socket!.emitMessage(
+      JSON.stringify({
+        type: UNREAD_COUNTS_CHANGED,
+        account_id: ACCT,
+        payload: {
+          room_id: ROOM,
+          notification_count: 0,
+          highlight_count: 0,
+          unread_message_count: 5,
+        },
+      }),
+    )
+    expect(unreadCounts.at(-1)).toEqual([ACCT, ROOM, 0, 0, 5])
 
     socket!.emitMessage(
       JSON.stringify({
@@ -262,7 +293,7 @@ describe('connectUnreadCounts', () => {
         payload: { room_id: ROOM, notification_count: -1, highlight_count: 0 },
       }),
     )
-    expect(unreadCounts).toHaveLength(1)
+    expect(unreadCounts).toHaveLength(2)
   })
 })
 

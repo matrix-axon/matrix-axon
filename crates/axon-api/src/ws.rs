@@ -249,13 +249,14 @@ impl From<EphemeralFrame> for EphemeralFramePayload {
 const UNREAD_COUNTS_CHANGED: &str = "unread_counts.changed";
 
 /// The wire payload for an `unread_counts.changed` frame: a room's
-/// SDK-derived notification/highlight counts, sourced from matrix-sdk's
-/// read-receipt-based unread counters. See [`UnreadCountsFrame`].
+/// SDK-derived notification/highlight/unread-message counts, sourced from
+/// matrix-sdk's read-receipt-based unread counters. See [`UnreadCountsFrame`].
 #[derive(Debug, Serialize)]
 struct UnreadCountsFramePayload {
     room_id: String,
     notification_count: u64,
     highlight_count: u64,
+    unread_message_count: u64,
 }
 
 impl From<UnreadCountsFrame> for UnreadCountsFramePayload {
@@ -264,6 +265,7 @@ impl From<UnreadCountsFrame> for UnreadCountsFramePayload {
             room_id: frame.room_id,
             notification_count: frame.notification_count,
             highlight_count: frame.highlight_count,
+            unread_message_count: frame.unread_message_count,
         }
     }
 }
@@ -1044,12 +1046,14 @@ mod tests {
             room_id: "!r:localhost".to_owned(),
             notification_count: 3,
             highlight_count: 1,
+            unread_message_count: 5,
         }));
         assert_eq!(v["type"], "unread_counts.changed");
         assert_eq!(v["account_id"], account_id.to_string());
         assert_eq!(v["payload"]["room_id"], "!r:localhost");
         assert_eq!(v["payload"]["notification_count"], 3);
         assert_eq!(v["payload"]["highlight_count"], 1);
+        assert_eq!(v["payload"]["unread_message_count"], 5);
     }
 
     #[test]

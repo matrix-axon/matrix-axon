@@ -69,6 +69,9 @@ export function SpaceList() {
         const children = renderBranches(path)
         const title = roomTitle(space, rooms.titles.value)
         const unread = spaces.unread.value.get(key) ?? 0
+        // The count wins; the neutral dot marks only a space whose new
+        // messages do not notify (issue #1310).
+        const activity = unread === 0 && spaces.activity.value.has(key)
         const move = (toIndex: number) => {
           if (toIndex < 0 || toIndex >= order.length) return
           spaceOrder.move(key, toIndex, order)
@@ -137,7 +140,13 @@ export function SpaceList() {
                     ? title
                     : `${title} (Alt-${horizontal ? '←/→' : '↑/↓'} to move)`
                 }
-                aria-label={unread > 0 ? `${title}, ${unread} unread` : title}
+                aria-label={
+                  unread > 0
+                    ? `${title}, ${unread} unread`
+                    : activity
+                      ? `${title}, new messages`
+                      : title
+                }
                 aria-keyshortcuts={
                   index === undefined
                     ? undefined
@@ -159,6 +168,9 @@ export function SpaceList() {
                   >
                     {unread > 99 ? '99+' : unread}
                   </span>
+                )}
+                {activity && (
+                  <span class="space-activity-dot" aria-hidden="true" />
                 )}
               </button>
               {expandable && (

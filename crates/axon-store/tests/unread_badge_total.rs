@@ -11,7 +11,7 @@
 
 mod common;
 
-use axon_store::{AccountState, RoomStateUpsert, Store};
+use axon_store::{AccountState, RoomStateUpsert, RoomUnreadCounts, Store};
 use common::{insert_message, test_account};
 use serde_json::json;
 use uuid::Uuid;
@@ -118,7 +118,7 @@ async fn the_badge_total_is_the_sum_of_the_listed_rooms() {
         (gone, &deactivated, 17),
     ] {
         store
-            .upsert_room_unread_counts(account_id, room_id, count, 0)
+            .upsert_room_unread_counts(account_id, room_id, RoomUnreadCounts::new(count, 0, 0))
             .await
             .expect("unread counts");
     }

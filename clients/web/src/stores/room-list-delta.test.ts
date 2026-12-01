@@ -39,6 +39,12 @@ describe('mergeRoomListDelta', () => {
     expect(ids(base)).toEqual(['!a', '!b', '!c'])
   })
 
+  it('reads a missing unread message count as zero, as an older server sends it', () => {
+    const held = room('!a', 300, { unread_message_count: 0 })
+    const merged = mergeRoomListDelta([held], [room('!a', 300)], [])
+    expect(merged.changed).toBe(false)
+  })
+
   it('reports no change when a delta only repeats rows already held', () => {
     // The server's overlap resends recent rows. A row read back from disk has
     // `null` for absent fields and `[]` for no tags, and must still compare
@@ -77,6 +83,8 @@ describe('mergeRoomListDelta', () => {
     const base = [room('!a', 300)]
     for (const changed of [
       room('!a', 300, { notification_count: 2 }),
+      // A muted room: only the unread message count moves (issue #1310).
+      room('!a', 300, { unread_message_count: 3 }),
       room('!a', 300, { tags: [{ name: 'm.favourite' }] }),
       room('!a', 300, { is_direct: true }),
     ]) {

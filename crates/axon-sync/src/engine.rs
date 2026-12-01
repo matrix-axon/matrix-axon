@@ -23,8 +23,8 @@ use axon_media::MediaCacheHandle;
 use axon_search::IndexHandle;
 use axon_store::{
     Account, AccountAuthKind, AccountDataUpsert, EventCiphertext, EventCrypto, NewEvent,
-    PendingUtd, RoomInviteSnapshot, RoomStateRedaction, RoomStateUpsert, Store, StoreError,
-    UpsertedEvent,
+    PendingUtd, RoomInviteSnapshot, RoomStateRedaction, RoomStateUpsert, RoomUnreadCounts, Store,
+    StoreError, UpsertedEvent,
 };
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::EncryptionInfo;
@@ -1952,17 +1952,26 @@ impl ReceiptEvidence for RoomReceiptEvidence<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct UnreadCountsSnapshot {
+/// One room's unread counts as matrix-sdk computes them, and the value the
+/// watcher's dedup cache holds per room.
+///
+/// `notification` and `highlight` are the badge counts: they follow the push
+/// rules, so a muted room keeps them at zero. `messages` counts unread messages
+/// whatever the push rules say, which is what lets a client mark a muted room
+/// that has new messages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct UnreadCountsSnapshot {
     notification: u64,
     highlight: u64,
+    messages: u64,
 }
 
 impl UnreadCountsSnapshot {
-    fn new(notification: u64, highlight: u64) -> Self {
+    fn new(notification: u64, highlight: u64, messages: u64) -> Self {
         Self {
             notification,
             highlight,
+            messages,
         }
     }
 
@@ -1986,7 +1995,11 @@ impl UnreadCountsSnapshot {
     fn from_room(room: &Room) -> (Self, ReceiptState) {
         let read_receipts = room.read_receipts();
         (
-            Self::new(read_receipts.num_notifications, read_receipts.num_mentions),
+            Self::new(
+                read_receipts.num_notifications,
+                read_receipts.num_mentions,
+                read_receipts.num_unread,
+            ),
             ReceiptState {
                 active: read_receipts
                     .latest_active
@@ -2001,20 +2014,36 @@ impl UnreadCountsSnapshot {
         )
     }
 
+    /// The badge counts alone, which is all push routing reads.
     fn pair(self) -> (u64, u64) {
         (self.notification, self.highlight)
     }
 
-    fn clamped(self) -> (i64, i64) {
-        (
-            saturating_i64(self.notification),
-            saturating_i64(self.highlight),
+    fn clamped(self) -> RoomUnreadCounts {
+        RoomUnreadCounts {
+            notification_count: saturating_i64(self.notification),
+            highlight_count: saturating_i64(self.highlight),
+            unread_message_count: saturating_i64(self.messages),
+        }
+    }
+
+    /// The cache's value for a persisted row. A negative count (never
+    /// written by this watcher) reads as zero.
+    fn from_persisted(counts: RoomUnreadCounts) -> Self {
+        let unsigned = |count: i64| u64::try_from(count).unwrap_or(0);
+        Self::new(
+            unsigned(counts.notification_count),
+            unsigned(counts.highlight_count),
+            unsigned(counts.unread_message_count),
         )
     }
 }
 
-fn cached_unread_counts_match(cached: Option<(u64, u64)>, snapshot: UnreadCountsSnapshot) -> bool {
-    cached == Some(snapshot.pair())
+fn cached_unread_counts_match(
+    cached: Option<UnreadCountsSnapshot>,
+    snapshot: UnreadCountsSnapshot,
+) -> bool {
+    cached == Some(snapshot)
 }
 
 /// Whether `snapshot` raises either count above what was last captured. An
@@ -2022,9 +2051,23 @@ fn cached_unread_counts_match(cached: Option<(u64, u64)>, snapshot: UnreadCounts
 /// value is an increase — that is the case the phantom-count guard in
 /// [`capture_unread_counts`] most needs to catch, since a restart that lost the
 /// persisted row arrives here with nothing cached.
-fn unread_counts_increased(cached: Option<(u64, u64)>, snapshot: UnreadCountsSnapshot) -> bool {
-    let (cached_notification, cached_highlight) = cached.unwrap_or((0, 0));
-    snapshot.notification > cached_notification || snapshot.highlight > cached_highlight
+fn unread_counts_increased(
+    cached: Option<UnreadCountsSnapshot>,
+    snapshot: UnreadCountsSnapshot,
+) -> bool {
+    let cached = cached.unwrap_or_default();
+    snapshot.notification > cached.notification || snapshot.highlight > cached.highlight
+}
+
+/// Whether `snapshot` raises the unread-message count above what was last
+/// captured, with an absent cache entry counting as zero. Kept apart from
+/// [`unread_counts_increased`] because [`unread_after`] holds this rise on its
+/// own: it must not stop a fall in the badge counts from landing.
+fn unread_messages_increased(
+    cached: Option<UnreadCountsSnapshot>,
+    snapshot: UnreadCountsSnapshot,
+) -> bool {
+    snapshot.messages > cached.unwrap_or_default().messages
 }
 
 /// Cap on candidate invites auto-joined per [`VERIFICATION_POLL`]. A backlog of
@@ -3390,28 +3433,38 @@ mod sender_trust_watch_tests {
     }
 }
 
-/// The pair a push observation should treat as `after`.
+/// The counts a capture should treat as `after`.
 ///
-/// `Held` means an increase was not persisted because matrix-sdk still has an
-/// unmatched receipt. `cached` is the pair already stored, when there is one.
-/// `Ready` is the pair [`capture_unread_counts`] would write.
+/// `Held` means a badge-count increase was not persisted because matrix-sdk
+/// still has an unmatched receipt. `cached` is the value already stored, when
+/// there is one. `Ready` is the value [`capture_unread_counts`] would write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnreadAfter {
     NotJoined,
-    Held { cached: Option<(u64, u64)> },
-    Ready { pair: (u64, u64) },
+    Held {
+        cached: Option<UnreadCountsSnapshot>,
+    },
+    Ready {
+        counts: UnreadCountsSnapshot,
+    },
 }
 
-/// The unread pair the watcher would persist for `room` right now.
+/// The unread counts the watcher would persist for `room` right now.
 ///
 /// This does not write. A not-joined room is [`UnreadAfter::NotJoined`].
 /// [`capture_unread_counts`] is the only caller, and it publishes a count
 /// only for [`UnreadAfter::Ready`]. A held increase is not a push observation.
+///
+/// The unmatched-receipt hold covers the unread-message count too, since
+/// matrix-sdk counts it from the same fallback anchor as the badge counts. A
+/// rise in it alone is held by keeping the cached message count, not by
+/// holding the whole capture, so a badge count that falls in the same capture
+/// still lands.
 pub(crate) async fn unread_after(
     room: &Room,
     store: &Store,
     account_id: Uuid,
-    cached: Option<(u64, u64)>,
+    cached: Option<UnreadCountsSnapshot>,
     gone_upstream: bool,
 ) -> UnreadAfter {
     if room.state() != RoomState::Joined {
@@ -3421,11 +3474,11 @@ pub(crate) async fn unread_after(
     let room_id = room.room_id();
     let suppression = unread_suppression_reason(gone_upstream, room.is_tombstoned());
     let snapshot = if suppression.is_some() {
-        UnreadCountsSnapshot::new(0, 0)
+        UnreadCountsSnapshot::default()
     } else {
         sdk_snapshot
     };
-    if suppression.is_some() && cached != Some(snapshot.pair()) {
+    if suppression.is_some() && cached != Some(snapshot) {
         tracing::debug!(
             %account_id,
             %room_id,
@@ -3434,7 +3487,9 @@ pub(crate) async fn unread_after(
             "pinning unread counts to zero"
         );
     }
-    if suppression.is_none() && !receipts.settled() && unread_counts_increased(cached, snapshot) {
+    let badge_rise = unread_counts_increased(cached, snapshot);
+    let message_rise = unread_messages_increased(cached, snapshot);
+    if suppression.is_none() && !receipts.settled() && (badge_rise || message_rise) {
         let evidence = RoomReceiptEvidence {
             room,
             store,
@@ -3446,23 +3501,53 @@ pub(crate) async fn unread_after(
                 %room_id,
                 notification_count = snapshot.notification,
                 highlight_count = snapshot.highlight,
+                unread_message_count = snapshot.messages,
                 pending = ?receipts.pending,
                 "holding unread-count increase: matrix-sdk has unmatched read receipts for this room"
             );
-            return UnreadAfter::Held { cached };
+            return hold_unread_increase(cached, snapshot);
         }
-        tracing::info!(
-            %account_id,
-            %room_id,
-            notification_count = snapshot.notification,
-            active = ?receipts.active,
-            pending = ?receipts.pending,
-            "releasing unread-count increase: every unmatched read receipt precedes the active one"
-        );
+        // A badge release is rare and worth seeing at the default level. A
+        // message-only release happens on every new message in a muted room
+        // whose receipts are unsettled, so it stays at debug.
+        if badge_rise {
+            tracing::info!(
+                %account_id,
+                %room_id,
+                notification_count = snapshot.notification,
+                unread_message_count = snapshot.messages,
+                active = ?receipts.active,
+                pending = ?receipts.pending,
+                "releasing unread-count increase: every unmatched read receipt precedes the active one"
+            );
+        } else {
+            tracing::debug!(
+                %account_id,
+                %room_id,
+                unread_message_count = snapshot.messages,
+                active = ?receipts.active,
+                pending = ?receipts.pending,
+                "releasing unread-message increase: every unmatched read receipt precedes the active one"
+            );
+        }
     }
-    UnreadAfter::Ready {
-        pair: snapshot.pair(),
+    UnreadAfter::Ready { counts: snapshot }
+}
+
+/// What [`unread_after`] returns when it holds an increase under unmatched
+/// receipts. A badge-count rise holds the whole capture. A rise in the
+/// unread-message count alone keeps the cached message count and lets the
+/// rest of `snapshot` through, so a badge count that fell in the same capture
+/// still lands.
+fn hold_unread_increase(
+    cached: Option<UnreadCountsSnapshot>,
+    mut snapshot: UnreadCountsSnapshot,
+) -> UnreadAfter {
+    if unread_counts_increased(cached, snapshot) {
+        return UnreadAfter::Held { cached };
     }
+    snapshot.messages = cached.unwrap_or_default().messages;
+    UnreadAfter::Ready { counts: snapshot }
 }
 
 /// Capture `room`'s current SDK-derived unread counts and persist them if
@@ -3485,7 +3570,7 @@ async fn capture_unread_counts(
     store: &Store,
     account_id: Uuid,
     live_tx: &broadcast::Sender<LiveFrame>,
-    last: &Mutex<HashMap<OwnedRoomId, (u64, u64)>>,
+    last: &Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>,
     gone_upstream: &Mutex<HashSet<OwnedRoomId>>,
 ) -> Option<(u64, u64)> {
     let room_id = room.room_id();
@@ -3500,22 +3585,16 @@ async fn capture_unread_counts(
         .contains(room_id);
     // Holdback, tombstone zeroing, and the gone-upstream pin live in
     // `unread_after`. A held increase returns here without a publish.
-    let UnreadAfter::Ready { pair } = unread_after(room, store, account_id, cached, gone).await
+    let UnreadAfter::Ready { counts: snapshot } =
+        unread_after(room, store, account_id, cached, gone).await
     else {
         return None;
     };
-    let snapshot = UnreadCountsSnapshot::new(pair.0, pair.1);
     if cached_unread_counts_match(cached, snapshot) {
         return None;
     }
-    let (notification_count, highlight_count) = snapshot.clamped();
     if let Err(err) = store
-        .upsert_room_unread_counts(
-            account_id,
-            room_id.as_str(),
-            notification_count,
-            highlight_count,
-        )
+        .upsert_room_unread_counts(account_id, room_id.as_str(), snapshot.clamped())
         .await
     {
         tracing::warn!(%account_id, %room_id, error = %err, "failed to persist unread counts");
@@ -3523,19 +3602,30 @@ async fn capture_unread_counts(
     }
     last.lock()
         .expect("unread-counts cache lock")
-        .insert(room_id.to_owned(), pair);
+        .insert(room_id.to_owned(), snapshot);
     let _ = live_tx.send(LiveFrame::UnreadCountsChanged(UnreadCountsFrame {
         account_id,
         room_id: room_id.as_str().to_owned(),
-        notification_count: pair.0,
-        highlight_count: pair.1,
+        notification_count: snapshot.notification,
+        highlight_count: snapshot.highlight,
+        unread_message_count: snapshot.messages,
     }));
-    Some(pair)
+    badge_counts_changed(cached, snapshot).then_some(snapshot.pair())
+}
+
+/// Whether a capture moved the badge counts push routing reads. A capture
+/// that only moved the unread-message count is not a push observation: push
+/// saw these badge counts already.
+fn badge_counts_changed(
+    cached: Option<UnreadCountsSnapshot>,
+    snapshot: UnreadCountsSnapshot,
+) -> bool {
+    cached.map(UnreadCountsSnapshot::pair) != Some(snapshot.pair())
 }
 
 /// Cache, gone-upstream set, and push ingress shared by the unread sweeps.
 struct UnreadPush {
-    last: Arc<Mutex<HashMap<OwnedRoomId, (u64, u64)>>>,
+    last: Arc<Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>>,
     gone: Arc<Mutex<HashSet<OwnedRoomId>>>,
     push: crate::push::PushIngress,
 }
@@ -3648,7 +3738,7 @@ async fn sweep_unread_counts(
 async fn seed_unread_counts_cache(
     store: &Store,
     account_id: Uuid,
-) -> HashMap<OwnedRoomId, (u64, u64)> {
+) -> HashMap<OwnedRoomId, UnreadCountsSnapshot> {
     let rows = match store.room_unread_counts(account_id).await {
         Ok(rows) => rows,
         Err(err) => {
@@ -3660,14 +3750,12 @@ async fn seed_unread_counts_cache(
         }
     };
     let mut cache = HashMap::with_capacity(rows.len());
-    for (room_id, (notification_count, highlight_count)) in rows {
+    for (room_id, counts) in rows {
         let Ok(parsed_room_id) = RoomId::parse(&room_id) else {
             tracing::warn!(%account_id, %room_id, "skipping malformed persisted room id");
             continue;
         };
-        let notification_count = u64::try_from(notification_count).unwrap_or(0);
-        let highlight_count = u64::try_from(highlight_count).unwrap_or(0);
-        cache.insert(parsed_room_id, (notification_count, highlight_count));
+        cache.insert(parsed_room_id, UnreadCountsSnapshot::from_persisted(counts));
     }
     cache
 }
@@ -4406,75 +4494,97 @@ async fn sweep_invites(
 #[cfg(test)]
 mod unread_counts_tests {
     use super::{
-        cached_unread_counts_match, saturating_i64, unread_counts_increased, UnreadCountsSnapshot,
+        badge_counts_changed, cached_unread_counts_match, hold_unread_increase, saturating_i64,
+        unread_counts_increased, unread_messages_increased, UnreadAfter, UnreadCountsSnapshot,
     };
+    use axon_store::RoomUnreadCounts;
+
+    fn counts(notification: u64, highlight: u64, messages: u64) -> UnreadCountsSnapshot {
+        UnreadCountsSnapshot::new(notification, highlight, messages)
+    }
 
     #[test]
-    fn unread_snapshot_keeps_notification_and_highlight_together() {
-        let snapshot = UnreadCountsSnapshot::new(14, 2);
-
+    fn unread_snapshot_keeps_all_three_counts_together() {
         assert_eq!(
-            snapshot,
+            counts(14, 2, 20),
             UnreadCountsSnapshot {
                 notification: 14,
                 highlight: 2,
+                messages: 20,
             }
         );
     }
 
     #[test]
-    fn unread_snapshot_pair_is_the_watchers_dedup_value() {
-        let snapshot = UnreadCountsSnapshot::new(3, 1);
-
-        assert_eq!(snapshot.pair(), (3, 1));
+    fn unread_snapshot_pair_is_the_badge_counts_push_reads() {
+        assert_eq!(counts(3, 1, 9).pair(), (3, 1));
     }
 
     #[test]
     fn unread_snapshot_clamps_the_persisted_values() {
-        let snapshot = UnreadCountsSnapshot::new(u64::MAX, 7);
-
-        assert_eq!(snapshot.clamped(), (i64::MAX, 7));
+        assert_eq!(
+            counts(u64::MAX, 7, u64::MAX).clamped(),
+            RoomUnreadCounts {
+                notification_count: i64::MAX,
+                highlight_count: 7,
+                unread_message_count: i64::MAX,
+            }
+        );
         assert_eq!(saturating_i64(8), 8);
     }
 
     #[test]
-    fn cached_unread_counts_match_only_when_both_counts_match() {
-        let cached = Some((3, 1));
-
-        assert!(cached_unread_counts_match(
-            cached,
-            UnreadCountsSnapshot::new(3, 1)
-        ));
-        assert!(!cached_unread_counts_match(
-            cached,
-            UnreadCountsSnapshot::new(4, 1)
-        ));
-        assert!(!cached_unread_counts_match(
-            cached,
-            UnreadCountsSnapshot::new(3, 2)
-        ));
-        assert!(!cached_unread_counts_match(
-            None,
-            UnreadCountsSnapshot::new(0, 0)
-        ));
+    fn unread_snapshot_round_trips_a_persisted_row() {
+        let snapshot = counts(4, 1, 12);
+        assert_eq!(
+            UnreadCountsSnapshot::from_persisted(snapshot.clamped()),
+            snapshot
+        );
+        // Never written by the watcher, but a negative count must not wrap.
+        assert_eq!(
+            UnreadCountsSnapshot::from_persisted(RoomUnreadCounts {
+                notification_count: -1,
+                highlight_count: 0,
+                unread_message_count: -5,
+            }),
+            counts(0, 0, 0)
+        );
     }
 
     #[test]
-    fn unread_counts_increased_when_either_count_rises() {
-        let cached = Some((3, 1));
+    fn cached_unread_counts_match_only_when_every_count_matches() {
+        let cached = Some(counts(3, 1, 5));
 
-        assert!(unread_counts_increased(
-            cached,
-            UnreadCountsSnapshot::new(4, 1)
-        ));
-        assert!(unread_counts_increased(
-            cached,
-            UnreadCountsSnapshot::new(3, 2)
-        ));
-        assert!(!unread_counts_increased(
-            cached,
-            UnreadCountsSnapshot::new(3, 1)
-        ));
+        assert!(cached_unread_counts_match(cached, counts(3, 1, 5)));
+        assert!(!cached_unread_counts_match(cached, counts(4, 1, 5)));
+        assert!(!cached_unread_counts_match(cached, counts(3, 2, 5)));
+        // A muted room: only the message count moves, and that alone must
+        // reach the store and the live frame.
+        assert!(!cached_unread_counts_match(cached, counts(3, 1, 6)));
+        assert!(!cached_unread_counts_match(None, counts(0, 0, 0)));
+    }
+
+    #[test]
+    fn unread_counts_increased_when_either_badge_count_rises() {
+        let cached = Some(counts(3, 1, 5));
+
+        assert!(unread_counts_increased(cached, counts(4, 1, 5)));
+        assert!(unread_counts_increased(cached, counts(3, 2, 5)));
+        assert!(!unread_counts_increased(cached, counts(3, 1, 5)));
+        // The message count has its own hold; it is not a badge increase.
+        assert!(!unread_counts_increased(cached, counts(3, 1, 9)));
+    }
+
+    #[test]
+    fn unread_messages_increased_only_when_the_message_count_rises() {
+        let cached = Some(counts(3, 1, 5));
+
+        assert!(unread_messages_increased(cached, counts(3, 1, 6)));
+        assert!(!unread_messages_increased(cached, counts(9, 9, 5)));
+        assert!(!unread_messages_increased(cached, counts(0, 0, 0)));
+        // The restart case, as for the badge counts below.
+        assert!(unread_messages_increased(None, counts(0, 0, 32)));
+        assert!(!unread_messages_increased(None, counts(0, 0, 0)));
     }
 
     #[test]
@@ -4482,22 +4592,14 @@ mod unread_counts_tests {
         // The phantom guard must still let a room self-correct downwards while
         // matrix-sdk holds an unmatched receipt, so a count that only falls is
         // never treated as an increase — including all the way to zero.
-        let cached = Some((32, 4));
+        let cached = Some(counts(32, 4, 40));
 
-        assert!(!unread_counts_increased(
-            cached,
-            UnreadCountsSnapshot::new(0, 0)
-        ));
-        assert!(!unread_counts_increased(
-            cached,
-            UnreadCountsSnapshot::new(5, 4)
-        ));
+        assert!(!unread_counts_increased(cached, counts(0, 0, 0)));
+        assert!(!unread_counts_increased(cached, counts(5, 4, 40)));
+        assert!(!unread_messages_increased(cached, counts(5, 4, 6)));
         // A mixed move still counts as an increase: the risen count is the one
         // that would surface a phantom badge.
-        assert!(unread_counts_increased(
-            cached,
-            UnreadCountsSnapshot::new(5, 9)
-        ));
+        assert!(unread_counts_increased(cached, counts(5, 9, 40)));
     }
 
     #[test]
@@ -4506,14 +4608,64 @@ mod unread_counts_tests {
         // so the first nonzero value the SDK reports must read as an increase —
         // otherwise a fallback-anchor count of 32 in a silent room would be
         // written as if it were the room's true state.
-        assert!(unread_counts_increased(
-            None,
-            UnreadCountsSnapshot::new(32, 0)
-        ));
-        assert!(!unread_counts_increased(
-            None,
-            UnreadCountsSnapshot::new(0, 0)
-        ));
+        assert!(unread_counts_increased(None, counts(32, 0, 0)));
+        assert!(!unread_counts_increased(None, counts(0, 0, 0)));
+    }
+
+    #[test]
+    fn a_message_only_change_is_not_a_push_observation() {
+        let cached = Some(counts(3, 1, 5));
+
+        assert!(!badge_counts_changed(cached, counts(3, 1, 6)));
+        assert!(badge_counts_changed(cached, counts(2, 1, 6)));
+        assert!(badge_counts_changed(cached, counts(3, 0, 5)));
+        // The first capture of a room is one, as it was before the message
+        // count existed.
+        assert!(badge_counts_changed(None, counts(0, 0, 0)));
+    }
+
+    #[test]
+    fn a_held_message_rise_keeps_the_cached_message_count() {
+        let cached = Some(counts(0, 0, 2));
+
+        assert_eq!(
+            hold_unread_increase(cached, counts(0, 0, 5)),
+            UnreadAfter::Ready {
+                counts: counts(0, 0, 2)
+            }
+        );
+        // Nothing cached reads as zero, so the first capture of a muted room
+        // under unmatched receipts writes no message count yet.
+        assert_eq!(
+            hold_unread_increase(None, counts(0, 0, 5)),
+            UnreadAfter::Ready {
+                counts: counts(0, 0, 0)
+            }
+        );
+    }
+
+    #[test]
+    fn a_held_message_rise_lets_a_badge_fall_land() {
+        assert_eq!(
+            hold_unread_increase(Some(counts(4, 1, 6)), counts(2, 0, 9)),
+            UnreadAfter::Ready {
+                counts: counts(2, 0, 6)
+            }
+        );
+    }
+
+    #[test]
+    fn a_held_badge_rise_holds_the_whole_capture() {
+        let cached = Some(counts(1, 0, 3));
+
+        assert_eq!(
+            hold_unread_increase(cached, counts(2, 0, 4)),
+            UnreadAfter::Held { cached }
+        );
+        assert_eq!(
+            hold_unread_increase(cached, counts(1, 1, 3)),
+            UnreadAfter::Held { cached }
+        );
     }
 }
 

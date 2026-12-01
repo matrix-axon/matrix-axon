@@ -124,7 +124,9 @@ and the bitflags include a `NONE` sentinel described upstream as a temporary
 hack. Filtering on specific reasons would be a bet on an implementation
 detail; reacting to every update and dedup-ing on the actual value diff
 (`capture_unread_counts`'s in-memory `HashMap<OwnedRoomId, (u64, u64)>`) is
-correct regardless of how upstream's reason bits evolve.
+correct regardless of how upstream's reason bits evolve. *(Amended by issue
+#1310: the cache now holds all three counts, `UnreadCountsSnapshot`, and
+dedups on all three.)*
 
 A lagged broadcast receiver is not specially recovered: the watcher always
 re-derives the *current* value from `Room::num_unread_notifications()` and
@@ -141,6 +143,14 @@ updated_at)`, upserted via `Store::upsert_room_unread_counts`. `list_rooms`
 reads it via two more correlated sub-selects, in the same style as the four
 existing display-field sub-selects (`name`/`topic`/`avatar_url`/
 `canonical_alias`) — a single-row PK lookup, not an aggregate.
+
+*(Amended by issue #1310.)* The row also carries `unread_message_count`
+(migration `20261130120000`), matrix-sdk's `Room::num_unread_messages()`:
+messages from others after the read receipt, counted whatever the push rules
+say. A muted room keeps `notification_count` at `0`, so this is the only signal
+that it has new messages. It shares the unmatched-receipt hold: a rise in it
+alone keeps the cached value rather than holding the whole capture, so a
+falling badge count still lands.
 
 This directly **supersedes one sentence of ADR 0055**: that ADR deferred
 member/unread counts from the Tier 1 `RoomDto` projection as "the expensive
@@ -160,6 +170,11 @@ Tier 1. The rest of ADR 0055 (the Tier 1/Tier 2 split, `is_direct`/
   `UnreadCountsFramePayload`) — live updates to an already-connected client,
   following the `SenderTrustFrame`/`sender_trust.violation` pattern exactly.
   Not built on ADR 0056's ephemeral passthrough (see Context).
+- *(Amended by issue #1310.)* `RoomDto.unread_message_count` (`i64`) and the
+  same field on the `unread_counts.changed` payload. This server always sends
+  it, but the schema marks it optional because an older server omits it. A
+  capture that moves only this count publishes a frame but is not a push
+  observation: push routing reads only the badge pair, which has not changed.
 
 ## Consequences
 

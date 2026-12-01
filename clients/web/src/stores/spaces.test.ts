@@ -58,6 +58,7 @@ function harness() {
   const error = signal<string | null>(null)
   const reconnects = signal(0)
   const counts = signal<ReadonlyMap<string, number>>(new Map())
+  const activity = signal<ReadonlySet<string>>(new Set())
   const listeners = new Set<(frame: LiveFrame) => void>()
   const api = createApiClient(
     {
@@ -82,6 +83,7 @@ function harness() {
       stale,
       error,
       unreadCount: (key: string) => counts.value.get(key) ?? 0,
+      activityKeys: activity,
     } as unknown as RoomsStore,
     live,
   )
@@ -92,6 +94,7 @@ function harness() {
     stale,
     error,
     counts,
+    activity,
     reconnects,
     emit: (frame: LiveFrame) => listeners.forEach((listen) => listen(frame)),
   }
@@ -390,6 +393,38 @@ it('sums unread over joined direct children only', async () => {
   expect(store.unread.value.get(key)).toBe(7)
   counts.value = new Map()
   expect(store.unread.value.has(key)).toBe(false)
+})
+
+it('marks a space whose joined children have activity but no unread notifications', async () => {
+  server.use(
+    http.get(childrenUrl, () =>
+      HttpResponse.json({
+        data: [
+          { room_id: '!a:hs', via: ['hs'], suggested: false },
+          { room_id: '!unjoined:hs', via: ['hs'], suggested: false },
+        ],
+      }),
+    ),
+  )
+  const { store, rooms, counts, activity } = harness()
+  rooms.value = [space(), plainRoom('!a:hs')]
+  await vi.waitFor(() => expect(store.loading.value.size).toBe(0))
+  const key = `${ACCOUNT}/${SPACE}`
+  expect(store.activity.value.has(key)).toBe(false)
+  // Neither a room outside the space nor an unjoined child counts.
+  activity.value = new Set([
+    `${ACCOUNT}/!unjoined:hs`,
+    `${ACCOUNT}/!elsewhere:hs`,
+  ])
+  expect(store.activity.value.has(key)).toBe(false)
+  activity.value = new Set([`${ACCOUNT}/!a:hs`])
+  expect(store.activity.value.has(key)).toBe(true)
+  // Activity is not a notification: the unread total stays empty.
+  expect(store.unread.value.has(key)).toBe(false)
+  counts.value = new Map([[`${ACCOUNT}/!a:hs`, 1]])
+  expect(store.unread.value.get(key)).toBe(1)
+  activity.value = new Set()
+  expect(store.activity.value.has(key)).toBe(false)
 })
 
 it('keeps the account filter when the room catalog is stale or failed', async () => {

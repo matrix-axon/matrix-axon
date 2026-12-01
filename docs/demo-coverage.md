@@ -81,6 +81,7 @@ shows it.
 | Unjoined space children and join preview (ADR 0133)     | **not covered**       | `discovery` — the watershed space's info panel names `salmon-count` from the space directory, and the join dialog previews it | `discovery`     |
 | User information panel                                  | **n/a**               | **not covered** — no demo scene opens a timeline sender                                                                       | **not covered** |
 | Unread thread picker (Alt-T)                            | **not covered**       | **not covered**                                                                                                               | **not covered** |
+| Muted-room activity dot (#1310)                         | **n/a**               | **not covered**                                                                                                               | **not covered** |
 | Search result sort / group / edit toggles               | **not covered**       | **not covered**                                                                                                               | **not covered** |
 | Sending media                                           | **not covered**       | **not covered**                                                                                                               | **not covered** |
 | Message actions: edit, redact, reply                    | **not covered**       | **not covered**                                                                                                               | **not covered** |
@@ -109,6 +110,9 @@ shows it.
   corpus makes the viewer a member of every room from before its first message,
   so nothing is unread and the picker is empty. Covering it means teaching the
   corpus to leave a room unread, not writing a longer scene.
+- **Muted-room activity dot.** The same gap, plus a push rule: the room needs
+  unread messages that do not notify, so the corpus would have to mute a room
+  for the viewer and post into it after the viewer's last read.
 - **Web search result date sorting.** The `search` scenes exercise relevance ordering only.
   Server-wide newest/oldest ordering and restarting pagination when changing sort remain **not covered** by the recordings.
 - **Search result sort / group / edit toggles.** These remain uncovered.
