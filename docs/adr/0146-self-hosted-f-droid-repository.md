@@ -43,8 +43,8 @@ Submitting to f-droid.org is left for later, if users ask for it.
 
 Directly distributed APKs are signed with a new key used for nothing else.
 It is made as ADR 0110 makes the upload key: RSA 4096, PKCS12, valid 25 years, outside the repository, and backed up away from the machine that made it.
-It was generated on 2026-12-01.
-Its certificate's SHA-256 fingerprint is committed to the release workflow (decision 3) and to the index repository (decision 5) when they are written.
+It was generated on 2026-12-01, as the single entry `axon-dist` of a PKCS12 keystore, and its certificate's SHA-256 fingerprint is `a876c2356563fcdd40e82ffacbf04524dbab48f0e0ce74ae9af1a9e0c68ffa15`.
+That fingerprint is committed to the release workflow (decision 3) and to the index repository (decision 5) when they are written, so that neither will publish an APK signed by anything else.
 
 The upload key stays the key for bundles sent to Play.
 Reusing it would tie a key we can never replace to one whose replacement is routine, and would put the same secret to two uses.
