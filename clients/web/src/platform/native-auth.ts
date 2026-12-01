@@ -18,8 +18,12 @@ import {
 export interface NativeAuth {
   secureStorage: SecureStorage | null
   appleSignIn: ((nonce: string) => Promise<string>) | null
-  /** The iOS share sheet, anchored to `file.anchor` (ADR 0081, amended). */
-  shareFile: ((file: SaveRequest) => Promise<SaveOutcome>) | null
+  /**
+   * The iOS share sheet, anchored to `file.anchor` (ADR 0081, amended).
+   * Resolves `null` when the sheet could not be shown at all, the one case the
+   * caller should fall back to the save dialog.
+   */
+  shareFile: ((file: SaveRequest) => Promise<SaveOutcome | null>) | null
 }
 
 export const NO_NATIVE_AUTH: NativeAuth = {
@@ -141,7 +145,7 @@ export function anchorRect(
 async function shareFile(
   file: SaveRequest,
   send: RawInvoke,
-): Promise<SaveOutcome> {
+): Promise<SaveOutcome | null> {
   try {
     const bytes = new Uint8Array(await file.blob.arrayBuffer())
     // Measured now, after the fetch: the sheet opens where the button is, not
@@ -152,16 +156,21 @@ async function shareFile(
         anchor: anchorRect(file.anchor),
       }),
     )
-    const { completed } = await send<{ completed: boolean }>(
-      'share_file',
-      bytes,
-      { [SHARE_FILE_HEADER]: line },
-    )
+    const { completed, error } = await send<{
+      completed: boolean
+      error?: string
+    }>('share_file', bytes, { [SHARE_FILE_HEADER]: line })
+    if (error !== undefined) {
+      // The sheet was shown and the user picked an activity that failed:
+      // report it, rather than open the save dialog after the sheet.
+      console.warn('share sheet activity failed', error)
+      return 'failed'
+    }
     // Dismissing the sheet is a change of mind, not a failure to report.
     return completed ? 'shared' : 'cancelled'
   } catch (error) {
-    console.warn('share sheet failed', describe(error))
-    return 'failed'
+    console.warn('share sheet could not be shown', describe(error))
+    return null
   }
 }
 

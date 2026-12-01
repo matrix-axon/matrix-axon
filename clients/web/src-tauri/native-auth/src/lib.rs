@@ -28,7 +28,9 @@
 //! the page never calls them.
 
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     ipc::{InvokeBody, Request},
     plugin::{Builder, TauriPlugin},
@@ -294,10 +296,41 @@ struct ShareFileRequest {
     anchor: Option<ShareAnchor>,
 }
 
-/// How the sheet ended: `completed` is false when it was dismissed.
+/// How the sheet ended: `completed` is false when it was dismissed, and also
+/// when it was never shown because another one is already up. `error` is set
+/// when the sheet was shown but the activity the user chose failed (a Photos
+/// permission refused, say): the page reports that, rather than falling back
+/// to the save dialog over a sheet the user has already used.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ShareFileResponse {
     completed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Whether a share is between staging and its sheet closing.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+static SHARE_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// The one share in flight, released when dropped. Claimed before staging,
+/// because staging removes the previous share's file: a second request while
+/// a sheet is up must not delete the file that sheet is still offering.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+struct ShareInFlight(&'static AtomicBool);
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+impl ShareInFlight {
+    fn claim(flag: &'static AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for ShareInFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 fn invalid_share() -> Error {
@@ -331,15 +364,16 @@ fn share_filename(name: &str) -> String {
     }
 }
 
-/// The bytes, from either IPC path: raw, or a JSON array of numbers where the
-/// platform's IPC cannot carry raw bytes.
-fn share_bytes(body: &InvokeBody) -> Result<Vec<u8>> {
+/// The bytes, from either IPC path: raw (borrowed, so a large video is not
+/// copied again), or a JSON array of numbers where the platform's IPC cannot
+/// carry raw bytes.
+fn share_bytes(body: &InvokeBody) -> Result<Cow<'_, [u8]>> {
     let bytes = match body {
-        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Raw(bytes) => Cow::Borrowed(bytes.as_slice()),
         InvokeBody::Json(value @ serde_json::Value::Array(_)) => {
-            Vec::<u8>::deserialize(value).map_err(|_| invalid_share())?
+            Cow::Owned(Vec::<u8>::deserialize(value).map_err(|_| invalid_share())?)
         }
-        InvokeBody::Json(_) => Vec::new(),
+        InvokeBody::Json(_) => Cow::Borrowed(&[][..]),
     };
     if bytes.is_empty() {
         return Err(invalid_share());
@@ -347,18 +381,28 @@ fn share_bytes(body: &InvokeBody) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// Write the file where the sheet can read it, under a directory of its own.
-///
-/// One sheet is up at a time, so every earlier share's directory is removed
-/// first rather than after the sheet closes: "Save to Files" and AirDrop may
-/// still be reading when the completion handler runs, and the OS clears `tmp`
-/// on its own as well.
+/// Remove every staged share under `root`. Called at launch, when no sheet
+/// can be up, so a file shared from an encrypted room does not sit in `tmp`
+/// until the next share or until iOS gets round to clearing it.
 #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
-fn stage_share(root: &std::path::Path, filename: &str, bytes: &[u8]) -> std::io::Result<String> {
+fn clear_staged_shares(root: &std::path::Path) -> std::io::Result<()> {
     let shares = root.join("axon-share");
     if shares.exists() {
         std::fs::remove_dir_all(&shares)?;
     }
+    Ok(())
+}
+
+/// Write the file where the sheet can read it, under a directory of its own.
+///
+/// One sheet is up at a time ([`ShareInFlight`]), so every earlier share's
+/// directory is removed first rather than after the sheet closes: "Save to
+/// Files" and AirDrop may still be reading when the completion handler runs.
+/// Launch clears them too ([`clear_staged_shares`]).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+fn stage_share(root: &std::path::Path, filename: &str, bytes: &[u8]) -> std::io::Result<String> {
+    clear_staged_shares(root)?;
+    let shares = root.join("axon-share");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
@@ -382,6 +426,16 @@ async fn share_file<R: Runtime>(
     let filename = share_filename(&line.filename);
     #[cfg(target_os = "ios")]
     {
+        let Some(_in_flight) = ShareInFlight::claim(&SHARE_OPEN) else {
+            // A sheet is already up. The page keeps its button disabled while
+            // a save is pending and the sheet is modal, so this is a stray
+            // request; ignore it like a dismissal rather than report a failure
+            // the page would answer with the save dialog over the open sheet.
+            return Ok(ShareFileResponse {
+                completed: false,
+                error: None,
+            });
+        };
         let path =
             stage_share(&std::env::temp_dir(), &filename, &bytes).map_err(|error| Error {
                 kind: ErrorKind::Failed,
@@ -422,6 +476,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                 use tauri::Manager as _;
                 let handle = _api.register_ios_plugin(init_plugin_native_auth)?;
                 _app.manage(Native(handle));
+                // Best effort: a leftover file is still removed by the next
+                // share, or by iOS.
+                let _ = clear_staged_shares(&std::env::temp_dir());
             }
             Ok(())
         })
@@ -499,6 +556,36 @@ mod tests {
         );
         assert!(share_bytes(&InvokeBody::Raw(Vec::new())).is_err());
         assert!(share_bytes(&InvokeBody::Json(serde_json::json!({}))).is_err());
+    }
+
+    #[test]
+    fn share_bytes_borrows_a_raw_body() {
+        // A raw body is already in memory twice (page and IPC); a third copy
+        // of a large video is the one to avoid.
+        let body = InvokeBody::Raw(vec![1, 2]);
+        assert!(matches!(share_bytes(&body).unwrap(), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_second_share_is_refused_until_the_first_closes() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let first = ShareInFlight::claim(&FLAG).unwrap();
+        // Refused before staging, so the open sheet's file survives.
+        assert!(ShareInFlight::claim(&FLAG).is_none());
+        drop(first);
+        assert!(ShareInFlight::claim(&FLAG).is_some());
+    }
+
+    #[test]
+    fn launch_clears_staged_shares() {
+        let root =
+            std::env::temp_dir().join(format!("native-auth-launch-test-{}", std::process::id()));
+        let staged = stage_share(&root, "a.jpg", b"one").unwrap();
+        clear_staged_shares(&root).unwrap();
+        assert!(!std::path::Path::new(&staged).exists());
+        // Nothing staged is not an error.
+        clear_staged_shares(&root).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

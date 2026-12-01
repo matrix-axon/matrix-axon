@@ -118,7 +118,12 @@ class NativeAuthPlugin: Plugin {
   /// of the screen. The anchor arrives in document CSS pixels; the web view's
   /// content view sits at the scroll view's content origin, scaled by
   /// `zoomScale`, so the rect maps into the scroll view without any safe-area
-  /// or inset arithmetic. Resolves `completed: false` when dismissed.
+  /// or inset arithmetic.
+  ///
+  /// Rejects only when the sheet cannot be shown, which is the page's cue to
+  /// fall back to the save dialog. Once a sheet is up, everything resolves:
+  /// `completed: false` when dismissed, plus `error` when the chosen activity
+  /// failed, so the page never opens the dialog over a sheet the user has used.
   @objc public func shareFile(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(ShareFileArgs.self)
     let url = URL(fileURLWithPath: args.path)
@@ -131,7 +136,9 @@ class NativeAuthPlugin: Plugin {
         presenter = presented
       }
       if self.shareSheet != nil {
-        invoke.reject("Share sheet: already open", code: "busy")
+        // Rust refuses a second share before staging; this is the backstop.
+        // A sheet is up, so answer like a dismissal, not a failure.
+        invoke.resolve(["completed": false])
         return
       }
       let sheet = WindowFittedActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -142,7 +149,8 @@ class NativeAuthPlugin: Plugin {
         guard !settled else { return }
         settled = true
         if let error {
-          invoke.reject("Share sheet: \((error as NSError).domain) \((error as NSError).code)", code: "failed")
+          let error = error as NSError
+          invoke.resolve(["completed": false, "error": "\(error.domain) \(error.code)"])
         } else {
           invoke.resolve(["completed": completed])
         }

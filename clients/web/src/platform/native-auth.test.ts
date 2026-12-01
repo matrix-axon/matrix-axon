@@ -253,21 +253,35 @@ describe('the native share sheet', () => {
     expect(sent[0]?.line).toEqual({ filename: 'a.jpg', anchor: null })
   })
 
-  it('reports a dismissed sheet as cancelled and a broken one as failed', async () => {
-    const dismissed = bridge(() => Promise.resolve({ completed: false }))
-    const broken = bridge(() =>
-      Promise.reject({ kind: 'failed', message: 'Share sheet: already open' }),
-    )
+  it('tells a dismissed sheet, a failed activity and no sheet apart', async () => {
     const file = { blob: new Blob(['x']), filename: 'a.jpg' }
+    const outcome = async (answer: () => Promise<unknown>) => {
+      const native = await loadNativeAuth(
+        memoryStorage(),
+        plugin().call,
+        bridge(answer).send,
+      )
+      return native.shareFile!(file)
+    }
 
-    const a = await loadNativeAuth(
-      memoryStorage(),
-      plugin().call,
-      dismissed.send,
-    )
-    const b = await loadNativeAuth(memoryStorage(), plugin().call, broken.send)
-
-    await expect(a.shareFile!(file)).resolves.toBe('cancelled')
-    await expect(b.shareFile!(file)).resolves.toBe('failed')
+    // Dismissed, or a second request while a sheet is already up.
+    await expect(
+      outcome(() => Promise.resolve({ completed: false })),
+    ).resolves.toBe('cancelled')
+    // Shown, but the chosen activity failed: no fallback dialog.
+    await expect(
+      outcome(() =>
+        Promise.resolve({
+          completed: false,
+          error: 'ALAssetsLibraryErrorDomain -3311',
+        }),
+      ),
+    ).resolves.toBe('failed')
+    // Never shown: the caller falls back to the dialog.
+    await expect(
+      outcome(() =>
+        Promise.reject({ kind: 'failed', message: 'Share sheet: no view' }),
+      ),
+    ).resolves.toBeNull()
   })
 })

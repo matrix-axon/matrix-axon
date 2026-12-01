@@ -295,9 +295,9 @@ describe('the iOS shell save', () => {
     mimetype: 'image/jpeg',
   })
   /** A shell whose plugin has the native sheet, answering `outcome`. */
-  const ios = (outcome: SaveOutcome = 'shared') => {
-    const shareFile = vi.fn<(file: SaveRequest) => Promise<SaveOutcome>>(() =>
-      Promise.resolve(outcome),
+  const ios = (outcome: SaveOutcome | null = 'shared') => {
+    const shareFile = vi.fn<(file: SaveRequest) => Promise<SaveOutcome | null>>(
+      () => Promise.resolve(outcome),
     )
     return {
       shareFile,
@@ -343,10 +343,19 @@ describe('the iOS shell save', () => {
   })
 
   it('falls back to the dialog when the sheet cannot be shown', async () => {
-    await expect(ios('failed').platform.saveFile(request())).resolves.toBe(
+    await expect(ios(null).platform.saveFile(request())).resolves.toBe(
       'cancelled',
     )
     expect(save).toHaveBeenCalledOnce()
+  })
+
+  it('reports a failure from a sheet the user used, without the dialog', async () => {
+    // Save Image refused Photos access, say: the user has already answered
+    // the sheet, and a Files dialog on top of it would ask again.
+    await expect(ios('failed').platform.saveFile(request())).resolves.toBe(
+      'failed',
+    )
+    expect(save).not.toHaveBeenCalled()
   })
 
   it('keeps the dialog in a shell without the native sheet', async () => {

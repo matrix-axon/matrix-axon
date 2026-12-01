@@ -254,7 +254,7 @@ async function saveViaDialog(file: SaveRequest): Promise<SaveOutcome> {
  */
 async function shareThenSave(
   file: SaveRequest,
-  share: (file: SaveRequest) => Promise<SaveOutcome>,
+  share: (file: SaveRequest) => Promise<SaveOutcome | null>,
 ): Promise<SaveOutcome> {
   const outcome = await share({
     ...file,
@@ -263,11 +263,13 @@ async function shareThenSave(
       file.mimetype ?? file.blob.type,
     ),
   })
-  return outcome === 'failed' ? saveViaDialog(file) : outcome
+  // `null` only when the sheet never appeared. A `failed` came from a sheet the
+  // user already used, and the dialog on top of it would be a second ask.
+  return outcome ?? saveViaDialog(file)
 }
 
 function saveWith(
-  share: ((file: SaveRequest) => Promise<SaveOutcome>) | null,
+  share: ((file: SaveRequest) => Promise<SaveOutcome | null>) | null,
 ): (file: SaveRequest) => Promise<SaveOutcome> {
   return share === null ? saveViaDialog : (file) => shareThenSave(file, share)
 }
