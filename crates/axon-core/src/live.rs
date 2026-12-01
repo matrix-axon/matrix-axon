@@ -230,6 +230,10 @@ pub struct UnreadCountsFrame {
     pub notification_count: u64,
     /// The subset of `notification_count` that is an unread mention.
     pub highlight_count: u64,
+    /// Unread messages whether or not they notify, from matrix-sdk's
+    /// `Room::num_unread_messages()`. Nonzero in a muted room with new
+    /// messages, where `notification_count` stays `0`.
+    pub unread_message_count: u64,
 }
 
 /// A room's display name as matrix-rust-sdk calculates it (ADR 0118), ready

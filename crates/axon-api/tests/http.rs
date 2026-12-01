@@ -40,7 +40,7 @@ use axon_api::{
 };
 use axon_store::{
     AccountDataUpsert, AccountState, NewEvent, RoomInviteSnapshot, RoomStateRedaction,
-    RoomStateUpsert, Store,
+    RoomStateUpsert, RoomUnreadCounts, Store,
 };
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -1557,7 +1557,7 @@ async fn read_api_end_to_end() {
         .await
         .expect("create state");
     store
-        .upsert_room_unread_counts(account_id, &room_id, 3, 1)
+        .upsert_room_unread_counts(account_id, &room_id, RoomUnreadCounts::new(3, 1, 8))
         .await
         .expect("seed unread counts");
     store
@@ -1618,6 +1618,7 @@ async fn read_api_end_to_end() {
     assert_eq!(room["room_type"], "m.space");
     assert_eq!(room["notification_count"], 3);
     assert_eq!(room["highlight_count"], 1);
+    assert_eq!(room["unread_message_count"], 8);
     assert_eq!(room["is_direct"], true);
     assert_eq!(
         room["tags"],

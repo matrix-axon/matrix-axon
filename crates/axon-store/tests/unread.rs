@@ -10,6 +10,7 @@
 
 mod common;
 
+use axon_store::RoomUnreadCounts;
 use common::test_account;
 use uuid::Uuid;
 
@@ -26,15 +27,15 @@ async fn room_unread_counts_reads_back_upserted_rows() {
     let room_b = format!("!b-{}:localhost", Uuid::new_v4());
 
     store
-        .upsert_room_unread_counts(account_id, &room_a, 3, 1)
+        .upsert_room_unread_counts(account_id, &room_a, RoomUnreadCounts::new(3, 1, 7))
         .await
         .expect("seed room a");
     store
-        .upsert_room_unread_counts(account_id, &room_b, 0, 0)
+        .upsert_room_unread_counts(account_id, &room_b, RoomUnreadCounts::new(0, 0, 0))
         .await
         .expect("seed room b");
     store
-        .upsert_room_unread_counts(other_account_id, &room_a, 99, 99)
+        .upsert_room_unread_counts(other_account_id, &room_a, RoomUnreadCounts::new(99, 99, 0))
         .await
         .expect("seed other account, same room id");
 
@@ -43,8 +44,8 @@ async fn room_unread_counts_reads_back_upserted_rows() {
         .await
         .expect("read counts");
     assert_eq!(counts.len(), 2);
-    assert_eq!(counts.get(&room_a), Some(&(3, 1)));
-    assert_eq!(counts.get(&room_b), Some(&(0, 0)));
+    assert_eq!(counts.get(&room_a), Some(&RoomUnreadCounts::new(3, 1, 7)));
+    assert_eq!(counts.get(&room_b), Some(&RoomUnreadCounts::new(0, 0, 0)));
 
     common::cleanup_account(&pool, account_id).await;
     common::cleanup_account(&pool, other_account_id).await;
@@ -81,15 +82,15 @@ async fn delete_stale_room_unread_counts_prunes_only_non_joined_rooms() {
     let left = format!("!left-{}:localhost", Uuid::new_v4());
 
     store
-        .upsert_room_unread_counts(account_id, &joined, 5, 2)
+        .upsert_room_unread_counts(account_id, &joined, RoomUnreadCounts::new(5, 2, 0))
         .await
         .expect("seed joined room");
     store
-        .upsert_room_unread_counts(account_id, &left, 7, 3)
+        .upsert_room_unread_counts(account_id, &left, RoomUnreadCounts::new(7, 3, 0))
         .await
         .expect("seed left room");
     store
-        .upsert_room_unread_counts(other_account_id, &left, 11, 4)
+        .upsert_room_unread_counts(other_account_id, &left, RoomUnreadCounts::new(11, 4, 0))
         .await
         .expect("seed other account's row for the same room id");
 
@@ -103,7 +104,7 @@ async fn delete_stale_room_unread_counts_prunes_only_non_joined_rooms() {
         .await
         .expect("read counts");
     assert_eq!(counts.len(), 1, "only the joined room's row survives");
-    assert_eq!(counts.get(&joined), Some(&(5, 2)));
+    assert_eq!(counts.get(&joined), Some(&RoomUnreadCounts::new(5, 2, 0)));
     assert!(!counts.contains_key(&left));
 
     let other_counts = store
@@ -112,7 +113,7 @@ async fn delete_stale_room_unread_counts_prunes_only_non_joined_rooms() {
         .expect("read other account's counts");
     assert_eq!(
         other_counts.get(&left),
-        Some(&(11, 4)),
+        Some(&RoomUnreadCounts::new(11, 4, 0)),
         "pruning one account's stale rows must not touch another account's row \
          for the same room id"
     );
@@ -132,7 +133,7 @@ async fn delete_stale_room_unread_counts_with_empty_joined_set_deletes_everythin
     let room_id = format!("!r-{}:localhost", Uuid::new_v4());
 
     store
-        .upsert_room_unread_counts(account_id, &room_id, 1, 0)
+        .upsert_room_unread_counts(account_id, &room_id, RoomUnreadCounts::new(1, 0, 0))
         .await
         .expect("seed row");
 
