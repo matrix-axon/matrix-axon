@@ -22,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 # Native draft timestamps are immutable f64 fences and cross this JSON bridge.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tauri = { version = "2", features = [] }
+# Decodes the share sheet's metadata header (`SHARE_FILE_HEADER`).
+percent-encoding = "2"
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }

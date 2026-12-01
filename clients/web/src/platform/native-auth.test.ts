@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { memoryStorage } from '../test/memory-storage'
 import { NativeSignInCancelled } from './index'
-import { KeychainStorage, loadNativeAuth } from './native-auth'
+import {
+  KeychainStorage,
+  NO_NATIVE_AUTH,
+  SHARE_FILE_HEADER,
+  loadNativeAuth,
+  type RawInvoke,
+} from './native-auth'
 
 type Call = (command: string, args?: Record<string, unknown>) => Promise<never>
 
@@ -17,7 +23,11 @@ function plugin({
   const call = vi.fn((command: string, args?: Record<string, unknown>) => {
     switch (command) {
       case 'capabilities':
-        return Promise.resolve({ appleSignIn: ios, secureStorage: ios })
+        return Promise.resolve({
+          appleSignIn: ios,
+          secureStorage: ios,
+          shareSheet: ios,
+        })
       case 'secret_load':
         if (failLoad) {
           return Promise.reject({ kind: 'failed', message: 'OSStatus -25308' })
@@ -47,7 +57,7 @@ describe('loadNativeAuth', () => {
   it('reports nothing native off iOS', async () => {
     const { call } = plugin({ ios: false })
     const native = await loadNativeAuth(memoryStorage(), call)
-    expect(native).toEqual({ secureStorage: null, appleSignIn: null })
+    expect(native).toEqual(NO_NATIVE_AUTH)
   })
 
   it('falls back to the browser behaviour when the plugin cannot answer', async () => {
@@ -55,7 +65,7 @@ describe('loadNativeAuth', () => {
       Promise.reject(new Error('no plugin')),
     ) as unknown as Call
     const native = await loadNativeAuth(memoryStorage(), call)
-    expect(native).toEqual({ secureStorage: null, appleSignIn: null })
+    expect(native).toEqual(NO_NATIVE_AUTH)
   })
 
   it('serves what the Keychain holds', async () => {
@@ -175,5 +185,103 @@ describe('KeychainStorage', () => {
     storage.removeItem('a')
     await expect(storage.settled()).rejects.toThrow('a Keychain write failed')
     await expect(storage.settled()).resolves.toBeUndefined()
+  })
+})
+
+describe('the native share sheet', () => {
+  /** A raw-invoke double that records what crossed the bridge. */
+  function bridge(answer: () => Promise<unknown>) {
+    const sent: { command: string; body: Uint8Array; line: unknown }[] = []
+    const send = (async (command, body, headers) => {
+      sent.push({
+        command,
+        body,
+        line: JSON.parse(decodeURIComponent(headers[SHARE_FILE_HEADER])),
+      })
+      return answer()
+    }) as RawInvoke
+    return { send, sent }
+  }
+
+  it('is absent where the plugin has no sheet', async () => {
+    const native = await loadNativeAuth(
+      memoryStorage(),
+      plugin({ ios: false }).call,
+    )
+    expect(native.shareFile).toBeNull()
+  })
+
+  it('sends the bytes raw, with the name and the anchor in a header', async () => {
+    const { send, sent } = bridge(() => Promise.resolve({ completed: true }))
+    const native = await loadNativeAuth(memoryStorage(), plugin().call, send)
+    const button = document.createElement('button')
+    document.body.appendChild(button)
+    button.getBoundingClientRect = () =>
+      ({ left: 10, top: 20, width: 44, height: 44 }) as DOMRect
+
+    try {
+      const outcome = await native.shareFile!({
+        blob: new Blob([new Uint8Array([1, 2, 3])]),
+        filename: 'café.jpg',
+        anchor: button,
+      })
+
+      expect(outcome).toBe('shared')
+      expect(sent[0]?.command).toBe('share_file')
+      expect(Array.from(sent[0]?.body ?? [])).toEqual([1, 2, 3])
+      expect(sent[0]?.line).toEqual({
+        filename: 'café.jpg',
+        anchor: { x: 10, y: 20, width: 44, height: 44 },
+      })
+    } finally {
+      button.remove()
+    }
+  })
+
+  it('sends no anchor for a button the viewer has already unmounted', async () => {
+    // A detached element measures as a zero rect at the origin, which would
+    // aim the popover at the top-left corner.
+    const { send, sent } = bridge(() => Promise.resolve({ completed: true }))
+    const native = await loadNativeAuth(memoryStorage(), plugin().call, send)
+
+    await native.shareFile!({
+      blob: new Blob(['x']),
+      filename: 'a.jpg',
+      anchor: document.createElement('button'),
+    })
+
+    expect(sent[0]?.line).toEqual({ filename: 'a.jpg', anchor: null })
+  })
+
+  it('tells a dismissed sheet, a failed activity and no sheet apart', async () => {
+    const file = { blob: new Blob(['x']), filename: 'a.jpg' }
+    const outcome = async (answer: () => Promise<unknown>) => {
+      const native = await loadNativeAuth(
+        memoryStorage(),
+        plugin().call,
+        bridge(answer).send,
+      )
+      return native.shareFile!(file)
+    }
+
+    // Dismissed, or a second request while a sheet is already up.
+    await expect(
+      outcome(() => Promise.resolve({ completed: false })),
+    ).resolves.toBe('cancelled')
+    // Shown, but the chosen activity failed: no fallback dialog.
+    await expect(
+      outcome(() =>
+        Promise.resolve({
+          completed: false,
+          error: 'ALAssetsLibraryErrorDomain -3311',
+        }),
+      ),
+    ).resolves.toBe('failed')
+    // Never shown: the caller falls back to the dialog.
+    await expect(
+      outcome(() =>
+        Promise.reject({ kind: 'failed', message: 'Share sheet: no view' }),
+      ),
+    ).resolves.toBeNull()
   })
 })

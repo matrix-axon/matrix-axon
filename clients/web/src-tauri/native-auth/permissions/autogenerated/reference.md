@@ -1,6 +1,6 @@
 ## Default Permission
 
-Everything the shell's sign-in needs: ask what this platform supports, run Sign in with Apple, and keep Axon's own tokens in the Keychain.
+Everything the shell's sign-in needs: ask what this platform supports, run Sign in with Apple, keep Axon's own tokens in the Keychain, and offer saved media to the share sheet.
 
 #### This default permission set includes the following:
 
@@ -10,6 +10,7 @@ Everything the shell's sign-in needs: ask what this platform supports, run Sign 
 - `allow-secret-set`
 - `allow-secret-delete`
 - `allow-share`
+- `allow-share-file`
 
 ## Permission Table
 
@@ -172,6 +173,32 @@ Enables the share command without any pre-configured scope.
 <td>
 
 Denies the share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`native-auth:allow-share-file`
+
+</td>
+<td>
+
+Enables the share_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`native-auth:deny-share-file`
+
+</td>
+<td>
+
+Denies the share_file command without any pre-configured scope.
 
 </td>
 </tr>

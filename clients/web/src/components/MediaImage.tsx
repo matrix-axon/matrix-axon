@@ -128,10 +128,16 @@ export function MediaImage({
     setAttempt((previous) => previous + 1)
   }
 
-  const saveUndisplayable = async () => {
+  const saveUndisplayable = async (anchor?: Element) => {
     setDownloading(true)
     setDownloadError(null)
-    const outcome = await downloadMedia(service, accountId, media, platform)
+    const outcome = await downloadMedia(
+      service,
+      accountId,
+      media,
+      platform,
+      anchor,
+    )
     setDownloading(false)
     if (outcome === 'failed') {
       setDownloadError('Download failed')
@@ -228,7 +234,9 @@ export function MediaImage({
                     type="button"
                     class="ghost"
                     disabled={downloading}
-                    onClick={() => void saveUndisplayable()}
+                    onClick={(event) =>
+                      void saveUndisplayable(event.currentTarget)
+                    }
                   >
                     {downloading ? 'Downloading…' : 'Download'}
                   </button>

@@ -49,10 +49,16 @@ export function MediaAttachment({
     setExpanded(true)
   }
 
-  const download = async () => {
+  const download = async (anchor?: Element) => {
     setDownloading(true)
     setError(null)
-    const outcome = await downloadMedia(service, accountId, media, platform)
+    const outcome = await downloadMedia(
+      service,
+      accountId,
+      media,
+      platform,
+      anchor,
+    )
     setDownloading(false)
     if (outcome === 'failed') {
       setError('Download failed')
@@ -64,7 +70,7 @@ export function MediaAttachment({
       className="media-attachment-download"
       label={`Download ${media.filename}`}
       downloading={downloading}
-      onClick={() => void download()}
+      onClick={(button) => void download(button)}
     />
   ) : null
 

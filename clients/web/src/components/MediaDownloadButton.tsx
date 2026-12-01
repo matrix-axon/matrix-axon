@@ -5,7 +5,8 @@ export function MediaDownloadButton({
   label,
   className = '',
 }: {
-  onClick: () => void
+  /** Handed the button itself, so a share sheet can be anchored to it. */
+  onClick: (button: HTMLButtonElement) => void
   downloading?: boolean
   label: string
   className?: string
@@ -18,7 +19,7 @@ export function MediaDownloadButton({
       aria-busy={downloading}
       title={label}
       disabled={downloading}
-      onClick={onClick}
+      onClick={(event) => onClick(event.currentTarget)}
     >
       <span aria-hidden="true">{downloading ? '…' : '⤓'}</span>
     </button>

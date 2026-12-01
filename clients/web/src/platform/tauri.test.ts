@@ -67,6 +67,8 @@ import {
   tauriPlatform,
 } from './tauri'
 import { setPerfEnabled, setTelemetrySink } from '../perf'
+import type { SaveOutcome, SaveRequest } from './index'
+import { NO_NATIVE_AUTH } from './native-auth'
 
 /**
  * A stand-in for the websocket plugin's client. Only `addListener` and
@@ -283,6 +285,85 @@ describe('the shell save dialog', () => {
       mimetype: 'text/plain',
     })
     expect(saved.mock.calls[2]?.[0]).toEqual({ defaultPath: 'download' })
+  })
+})
+
+describe('the iOS shell save', () => {
+  const request = (): SaveRequest => ({
+    blob: new Blob(['bytes'], { type: 'image/jpeg' }),
+    filename: '../photos/IMG_0001.jpg',
+    mimetype: 'image/jpeg',
+  })
+  /** A shell whose plugin has the native sheet, answering `outcome`. */
+  const ios = (outcome: SaveOutcome | null = 'shared') => {
+    const shareFile = vi.fn<(file: SaveRequest) => Promise<SaveOutcome | null>>(
+      () => Promise.resolve(outcome),
+    )
+    return {
+      shareFile,
+      platform: tauriPlatform({ ...NO_NATIVE_AUTH, shareFile }, 'ios'),
+    }
+  }
+
+  beforeEach(() => {
+    vi.mocked(save).mockReset()
+    vi.mocked(save).mockResolvedValue(null)
+  })
+
+  it('offers the share sheet, not the Files picker', async () => {
+    // The dialog on iOS is the Files picker: a photo saved there never shows
+    // up in Photos, and cannot be sent to Messages.
+    const { shareFile, platform } = ios()
+    const button = document.createElement('button')
+
+    const outcome = await platform.saveFile({ ...request(), anchor: button })
+
+    expect(outcome).toBe('shared')
+    expect(save).not.toHaveBeenCalled()
+    const shared = shareFile.mock.calls[0]?.[0]
+    // The sheet's own "Save to Files" uses this name; a room chose it.
+    expect(shared?.filename).toBe('IMG_0001.jpg')
+    // The sheet is anchored to the button that asked.
+    expect(shared?.anchor).toBe(button)
+  })
+
+  it('gives an extensionless photo a name the sheet reads as an image', async () => {
+    const { shareFile, platform } = ios()
+
+    await platform.saveFile({ ...request(), filename: 'image' })
+
+    expect(shareFile.mock.calls[0]?.[0].filename).toBe('image.jpg')
+  })
+
+  it('treats a dismissed sheet as a cancel, without opening the dialog', async () => {
+    await expect(ios('cancelled').platform.saveFile(request())).resolves.toBe(
+      'cancelled',
+    )
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('falls back to the dialog when the sheet cannot be shown', async () => {
+    await expect(ios(null).platform.saveFile(request())).resolves.toBe(
+      'cancelled',
+    )
+    expect(save).toHaveBeenCalledOnce()
+  })
+
+  it('reports a failure from a sheet the user used, without the dialog', async () => {
+    // Save Image refused Photos access, say: the user has already answered
+    // the sheet, and a Files dialog on top of it would ask again.
+    await expect(ios('failed').platform.saveFile(request())).resolves.toBe(
+      'failed',
+    )
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('keeps the dialog in a shell without the native sheet', async () => {
+    // macOS (whose sheet cannot save to disk), and an iOS shell built
+    // before the plugin had the command.
+    await tauriPlatform(undefined, 'darwin').saveFile(request())
+    await tauriPlatform(undefined, 'ios').saveFile(request())
+    expect(save).toHaveBeenCalledTimes(2)
   })
 })
 

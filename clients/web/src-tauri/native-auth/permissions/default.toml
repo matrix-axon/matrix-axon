@@ -1,7 +1,7 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "Everything the shell's sign-in needs: ask what this platform supports, run Sign in with Apple, and keep Axon's own tokens in the Keychain."
+description = "Everything the shell's sign-in needs: ask what this platform supports, run Sign in with Apple, keep Axon's own tokens in the Keychain, and offer saved media to the share sheet."
 permissions = [
   "allow-capabilities",
   "allow-apple-sign-in",
@@ -9,4 +9,5 @@ permissions = [
   "allow-secret-set",
   "allow-secret-delete",
   "allow-share",
+  "allow-share-file",
 ]

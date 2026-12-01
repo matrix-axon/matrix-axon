@@ -26,3 +26,38 @@ export function basename(path: string, fallback = 'download'): string {
     ? fallback
     : trimmed
 }
+
+/** The extension iOS needs to see a shared file as a photo or video. */
+const MEDIA_EXTENSIONS: Record<string, string> = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+}
+
+/**
+ * `name` with an extension for `mimetype` when it has none.
+ *
+ * The share sheet types a file by its extension, not by the MIME type handed
+ * to `File`. A name off a room event is often extensionless — a bridge puts
+ * `image` in `body` — and an extensionless JPEG reaches the sheet as generic
+ * data, which gets Files and Messages but no "Save Image". A name that already
+ * has an extension is left alone, right or wrong: the sender chose it.
+ */
+export function withMediaExtension(
+  name: string,
+  mimetype: string | null | undefined,
+): string {
+  if (/\.[A-Za-z0-9]{1,5}$/.test(name)) {
+    return name
+  }
+  const extension =
+    mimetype === null || mimetype === undefined
+      ? undefined
+      : MEDIA_EXTENSIONS[mimetype.toLowerCase()]
+  return extension === undefined ? name : `${name}.${extension}`
+}

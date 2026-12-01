@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "secret_set",
     "secret_delete",
     "share",
+    "share_file",
 ];
 
 fn main() {
