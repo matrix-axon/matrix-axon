@@ -112,6 +112,7 @@ Each row is that Synapse's own `/notifications` answer.
 | `override` written with `after` another user rule                           | placed directly below it                                   |
 | Thread-`all` `override` for a room, then an SDK-shaped mute written unpositioned | silent: the mute lands above it                        |
 | SDK-shaped mute, then a thread-`all` `override` written unpositioned        | **notifies**: the thread rule lands above the mute         |
+| Thread-`all` `override` with `thread_subscription { subscribed: false }`, mentions-only room | unwatched reply notifies; watched reply notifies through `.subscribed_thread`; main-timeline message silent |
 
 So MSC4306's defaults already give one consistent thread behavior whatever the room's mode.
 A user's own rules can only sit above them (`override`) or below them (`underride`).
@@ -234,9 +235,21 @@ Each of the four steps below can ship alone without leaving a badge that a shipp
    On a homeserver that does not advertise MSC4306, every thread reply notifies under the ordinary rules, and the count assembly is the same.
    Axon writes none of § 3's subscription-dependent rules there.
 
-Step 4 supersedes ADR 0096 § 1, § 2, § 2b and § 3.
-Together these are the unthreaded receipt that spans thread replies, its gate, and the room view's close-out over read threads.
-That ADR's § 6 named the conditions for taking this step, and steps 1-3 are those conditions.
+Step 4 supersedes ADR 0096 § 1, § 2, § 2b and § 3, and the last paragraph of its § 6.
+The four sections are the unthreaded receipt that spans thread replies, its gate, and the room view's close-out over read threads.
+ADR 0096 § 6 set two conditions for this step:
+- **A per-room thread-unread signal for the room list.**
+  This is step 4's sum of `ThreadInfo` counts, and steps 1-3 make it safe to ship.
+- **No reliance on unstable endpoints.**
+  The last paragraph of § 6 said MSC4306 and MSC4308 were no shortcut, because Axon's unread accounting should not rest on an unstable endpoint.
+  Step 4 reverses that.
+  With subscriptions on, an unsubscribed thread's replies get no notifying action, so badge counts depend on MSC4306.
+
+The reversal is acceptable because MSC4306 fails toward noise, not toward stuck badges:
+- If the homeserver stops advertising it, or renames the condition the SDK knows, neither MSC4306 rule matches in the SDK.
+- Thread replies then count under the ordinary rules, as they do today.
+- This holds only while Axon removes its `quiet` rules once the capability goes away (§ 3); otherwise those rules would silence every thread reply instead.
+
 Step 4 must also wait for a spike on § Open questions 1-2.
 It is the one change here that can break badges that work today.
 
@@ -267,7 +280,7 @@ An `override` also outranks the server's mention rule.
 So `none` is strict: it silences mentions and keyword matches in that room's threads too, and a watched thread there stays silent.
 A softer `none` would need a copy of the mention rule above it.
 That copy would match `m.mentions`, which the homeserver cannot see in an encrypted room, so Synapse's pushers and Axon would disagree about it.
-For the same reason, `all` lets a bot's thread notices through, because the user override outranks `.m.rule.suppress_notices`.
+For the same reason, `all` lets a bot's notices in unwatched threads through, because the user override outranks `.m.rule.suppress_notices`.
 
 Every Axon rule names its room with `event_match` on `room_id`, with a pattern that replaces the room ID's leading `!` by `?`, the one-character glob.
 Every room ID starts with `!`, so the pattern matches that room and no other.
@@ -297,10 +310,19 @@ While a room's effective mode is `mute`, its effective thread policy reads as `n
 
 | Policy    | Rule                                                                                                                             |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `all`     | `org.matrixaxon.thread.all.<room_id>`: room, `rel_type == m.thread` → `notify`                                                   |
+| `all`     | `org.matrixaxon.thread.all.<room_id>`: room, `rel_type == m.thread`, `thread_subscription { subscribed: false }` → `notify`; under a `none` default, also the `watched.<room_id>` rule below |
 | `none`    | `org.matrixaxon.thread.none.<room_id>`: room, `rel_type == m.thread` → no actions                                                |
 | `watched` | none on the homeserver while the account default is `watched`; under a `none` default, `org.matrixaxon.thread.watched.<room_id>`: room, `thread_subscription { subscribed: true }` → `notify` |
 | `default` | none                                                                                                                             |
+
+`all` matches only unwatched threads.
+Watched ones already notify through `.io.element.msc4306.rule.subscribed_thread`, or, under a `none` default, through `watched.<room_id>`.
+The condition exists for the SDK's subscriber.
+It evaluates with the subscription conditions forced off, and Ruma then answers `false` for either value of `subscribed` (§ Context).
+So the subscriber never sees `all` notify, and it does not watch every thread that is active while the room is `all`.
+An unconditional `all` rule would let it.
+After a switch back to `watched`, every one of those threads would then stay watched, and nothing could tell those subscriptions from deliberate ones.
+Synapse evaluates the rule as intended (tested, § Context).
 
 **Account default**: `watched` or `none`.
 - `watched` writes no `override`.
@@ -320,16 +342,21 @@ An account-wide `all` is left out, because a `watched` exception beneath it woul
 - `org.matrixaxon.thread.quiet.<room_id>` for an explicit `watched` room.
 
 They exist for the SDK's automatic subscriber, which evaluates with the MSC4306 conditions forced off (§ Context).
+Without them, a thread reply falls through to `.m.rule.message`, so the subscriber would watch every active thread in an all-messages room.
+With them, it watches only on a mention or keyword match.
+They cannot outrank a room's own all-messages `room` rule.
+In a room explicitly set to all messages, the SDK still watches every thread that reaches the account (§ Open questions 3).
+Policy `all` is not such an exception, because of its subscription condition.
+The cost to clients that do not evaluate MSC4306 is under § Consequences.
+
 They are written only while the account's `thread_subscriptions` is true (§ 4).
 On a homeserver without MSC4306, no subscription rule outranks them.
 They would then silence every thread reply, both in the SDK and on the homeserver.
 An account without the capability therefore gets no `quiet` rule and no `watched.<room_id>` rule, and Axon deletes any it finds there.
 On such an account, a per-room `watched` is refused with `409` `thread_subscriptions_unsupported`.
-`all` and `none` still work, since they name no subscription.
-Without them, a thread reply falls through to `.m.rule.message`, so the subscriber would watch every active thread in an all-messages room.
-With them, it watches only on a mention or keyword match.
-They cannot outrank a room's own all-messages `room` rule.
-In a room explicitly set to all messages, the SDK still watches every thread that reaches the account (§ Open questions 3).
+`none` still works.
+`all` is written without its subscription condition, since no subscriber runs there.
+Axon rewrites both forms when the capability changes.
 
 Automatic and manual subscriptions match the same `thread_subscription` condition, and nothing in a push rule can tell them apart.
 So an automatic subscription notifies wherever a manual one would.
@@ -347,10 +374,12 @@ The account route gains `threads_default` (`watched` or `none`).
 - **Auto-watch on mention or keyword is the SDK's, and it is not optional.**
   `thread_subscriber_task` runs whenever `with_subscriptions` is on.
   § 3's `underride` rules confine it to mentions and keyword matches, except in a room explicitly set to all messages.
+  Thread policy `all` does not trigger it, because of that rule's subscription condition.
   There is no `on_mention` setting, because Axon cannot switch the SDK's behavior off.
 - **Auto-watch on reply is Axon's, and it is a setting.**
   The SDK's own path never sees Axon's sends (§ Context).
-  `axon-sync` calls `subscribe_thread_if_needed(root, Some(event_id))` for each in-thread event the account itself sends through Axon, unless the room's effective policy is `none` or `all`, where a subscription changes nothing.
+  `axon-sync` calls `subscribe_thread_if_needed(root, Some(event_id))` for each in-thread event the account itself sends through Axon, unless the room's effective policy is `none` or `all`.
+  A subscription changes nothing there, and in an `all` room it would outlive a later switch to `watched`.
   It does not act on the user's replies from other clients: Element X subscribes for its own sends, and a reply from a thread-unaware client stays unwatched.
   Subscribing when the user's own in-thread events arrive from sync is issue [1306](https://github.com/matrix-axon/matrix-axon/issues/1306).
   The setting is `on_reply`, on by default, stored in account data as `org.matrixaxon.thread_auto_watch`.
@@ -386,6 +415,10 @@ Each phase lands as separate server, web and TUI PRs, per the one-silo rule:
 3. **Thread policy and watching (§ 3-§ 4).** After phase 2, behind the per-account capability.
    The server PR runs each rule shape through Ruma's `Ruleset::get_match` on a synced-shape event (no `room_id`).
    It also covers Axon's rule order next to an SDK mute rule.
+   It settles the order-keeping procedure that § 3 states only as an outcome:
+   - what triggers the check: every change seen through `subscribe_to_changes`, or only Axon's own writes;
+   - the window between deleting a rule and writing it again, when a room's threads follow the ordinary rules;
+   - how two Axon processes, or another client that keeps writing unpositioned rules, avoid a rewrite loop.
 
 ## Consequences
 
@@ -399,12 +432,23 @@ Each phase lands as separate server, web and TUI PRs, per the one-silo rule:
   Axon treats the rules on the homeserver as the truth and recomputes the effective policy from them, so a deleted rule reads back as `default` rather than as a stale setting.
   Axon's own mode routes never delete them (§ 3).
   Their position matters as much as their content: every write must name its place below other writers' overrides.
+- The `quiet` rules, and `all`'s subscription condition, change what clients that do not evaluate MSC4306 compute locally.
+  Two kinds of client are affected:
+  - matrix-js-sdk's `PushProcessor` (`develop`, last changed 2026-11-10) evaluates only `override`, `content`, `room`, `sender` and `underride` rules, and an unknown condition never matches;
+  - a matrix-rust-sdk client built without `with_subscriptions` gets `false` from both MSC4306 rules (§ Context).
+
+  For those clients a thread reply used to reach `.m.rule.message`.
+  Now it stops at `org.matrixaxon.thread.quiet` and is silent in their own badges and notifications.
+  That includes watched threads, and in an `all` room it includes every thread.
+  The homeserver's pushers are unaffected, because `postcontent` matches first there.
+  Before, those clients notified for every thread reply, which disagreed with the homeserver in the other direction.
+  An upstream fix for § Open questions 3 would remove the `quiet` rules and this effect.
 - Phase 2 retires the most intricate part of ADR 0096, the gated cross-thread receipt.
   In exchange it depends on matrix-sdk's per-thread receipt bookkeeping, which Axon has not exercised yet, and on an upstream fix.
   The stuck-badge history (issues 207, 337, 1273) says to treat that dependency with suspicion and to test it on production data before shipping.
 - MSC4306 can still change before it is merged.
   A rename of the unstable prefix, the `postcontent` kind or the condition shape would have to be followed, both in the SDK and in Axon's rules.
-  Only `org.matrixaxon.thread.watched.<room_id>` names the MSC4306 condition.
+  Only the `watched.<room_id>` and `all.<room_id>` rules name the MSC4306 condition.
 
 ## Open questions
 
