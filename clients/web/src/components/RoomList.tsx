@@ -18,7 +18,6 @@ import {
   hasModifier,
   hint,
   isApplePlatform,
-  isComposingOrAltGraph,
   keyAria,
   keyLabel,
   KEYS,
@@ -730,7 +729,6 @@ export function RoomList() {
       // Independent of the category cycle and the name filter, so neither is
       // touched here.
       'mod+alt+f': (event) => {
-        if (isComposingOrAltGraph(event)) return
         event.preventDefault()
         settings.favoritesFirst.value = !settings.favoritesFirst.value
       },

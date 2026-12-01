@@ -88,6 +88,95 @@ test('space shortcuts toggle the rail and cycle the visible space order', async 
   await expect(allSpaces).toHaveAttribute('aria-pressed', 'true')
 })
 
+test('Ctrl-Alt-R reorders spaces on non-Apple profiles', async ({
+  page,
+}, testInfo) => {
+  test.skip(testInfo.project.name.startsWith('webkit'), 'Non-Apple mapping')
+  await openRoom(page)
+  const reorder = page.locator('.space-picker-reorder-toggle')
+  await expect(reorder).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+R')
+  await page.keyboard.press('Control+Alt+r')
+  await expect(reorder).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('recorded Mac Option characters run the space, reorder, and DM shortcuts', async ({
+  page,
+}, testInfo) => {
+  test.skip(
+    !testInfo.project.name.startsWith('webkit'),
+    'Apple platform mapping',
+  )
+  await openRoom(page)
+  const rail = page.locator('.space-picker')
+  const space = rail.getByRole('button', { name: 'E2E Space One' })
+  const reorderSpaces = rail.locator('.space-picker-reorder-toggle')
+  const reorderFavorites = page.locator('.room-reorder-toggle')
+  const composer = page.getByRole('textbox', { name: /^Message/ })
+  await composer.focus()
+
+  // Replay macOS Dvorak readings through the app from the focused composer.
+  const press = (init: KeyboardEventInit) =>
+    composer.evaluate(
+      (input, init) =>
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            metaKey: true,
+            altKey: true,
+            bubbles: true,
+            cancelable: true,
+            ...init,
+          }),
+        ),
+      init,
+    )
+
+  await expect(rail).toBeVisible()
+  await press({ key: 'ß', keyCode: 83, code: 'Semicolon' })
+  await expect(rail).toBeHidden()
+  await press({ key: 'ß', keyCode: 83, code: 'Semicolon' })
+  await expect(rail).toBeVisible()
+
+  const all = rail.getByRole('button', { name: 'All rooms' })
+  await expect(all).toHaveAttribute('aria-pressed', 'true')
+  await press({ key: '“', keyCode: 219, code: 'Minus' })
+  await expect(space).toHaveAttribute('aria-pressed', 'true')
+  await all.click()
+  await composer.focus()
+  await press({ key: '‘', keyCode: 221, code: 'Equal' })
+  await expect(space).toHaveAttribute('aria-pressed', 'true')
+
+  await expect(reorderSpaces).toHaveAttribute(
+    'aria-keyshortcuts',
+    'Meta+Alt+Shift+S',
+  )
+  // The old chord is left available for Safari's reload.
+  expect(await press({ key: 'r', keyCode: 82, code: 'KeyO' })).toBe(true)
+  await expect(reorderSpaces).toHaveAttribute('aria-pressed', 'false')
+  await press({ key: 'Í', keyCode: 83, code: 'Semicolon', shiftKey: true })
+  await expect(reorderSpaces).toHaveAttribute('aria-pressed', 'true')
+  await expect(reorderFavorites).toHaveAttribute('aria-pressed', 'false')
+  await press({ key: '‰', keyCode: 82, code: 'KeyO', shiftKey: true })
+  await expect(reorderFavorites).toHaveAttribute('aria-pressed', 'true')
+  await expect(reorderSpaces).toHaveAttribute('aria-pressed', 'true')
+
+  expect(await press({ key: 'm', isComposing: true })).toBe(true)
+  expect(await press({ key: 'm', keyCode: 229 })).toBe(true)
+  expect(
+    await press({
+      key: 'm',
+      metaKey: false,
+      ctrlKey: true,
+      modifierAltGraph: true,
+    }),
+  ).toBe(true)
+  await expect(page).toHaveURL(ROOM_URL)
+  await press({ key: 'µ', keyCode: 77, code: 'KeyM' })
+  await expect(page).toHaveURL('/rooms/dm')
+  await expect(
+    page.getByRole('heading', { name: 'Start Direct Message' }),
+  ).toBeVisible()
+})
+
 test('arrows rove the room list; Enter opens; Escape returns to the composer', async ({
   page,
 }) => {
