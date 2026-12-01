@@ -767,7 +767,8 @@ USED BY:
       - brotli 9.1.0
   - Copyright (c) 2016-2021 isis agora lovecruft. All rights reserved.
     Copyright (c) 2016-2021 Henry de Valence. All rights reserved.
-      - curve25519-dalek 5.0.0
+    Copyright (c) 2025-2026 The Beneficial AI Foundation. All rights reserved.
+      - curve25519-dalek 5.1.0
   - Copyright (c) 2017-2019 isis agora lovecruft. All rights reserved.
       - ed25519-dalek 3.0.0
   - Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
