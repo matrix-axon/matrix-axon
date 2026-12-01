@@ -3,6 +3,34 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.2.3 - 2026-12-01
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* feat: typed 409 send errors for insecure-device exclusion refusals by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1301
+* update curve25519-dalek to mitigate RUSTSEC-2026-0620 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1305
+* chore(web): upgrade cross-spawn to avoid CVE-2026-137197 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1317
+#### Features
+* feat(web): add a keyboard shortcut for the Favs toggle by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1297
+* feat: advertise the effective media upload limit by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1292
+* feat(web): save media through the share sheet in the iOS shell by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1304
+#### Bug Fixes
+* fix(ios): import in-memory UIImage shares such as Pocket Casts' episode card by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1309
+#### Performance
+* perf(store): turn off PostgreSQL JIT on Axon's connections by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1295
+#### Documentation
+* docs(agents): let a server PR carry the web projection its schema change forces by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1312
+* docs(adr): ADR 0144 — serve the web client and the API under a configurable path by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1293
+* docs(adr): ADR 0145 — notification settings for rooms and threads by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1299
+#### Other Changes
+* feat(server): expose each room's unread message count by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1311
+* feat(web): mark rooms with unread messages that do not notify by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1314
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.2.2...v0.2.3
+
 ## v0.2.2 - 2026-11-28
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
