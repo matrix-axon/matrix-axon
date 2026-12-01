@@ -487,6 +487,12 @@ impl SyncEngine {
         crate::backup::BackupHealth::new(self.store.clone(), self.manager.clone())
     }
 
+    /// Each account's homeserver upload limit (ADR 0143 section 6), for the
+    /// account reads and upload staging.
+    pub fn upload_limits(&self) -> crate::upload_limits::UploadLimits {
+        crate::upload_limits::UploadLimits::new(self.manager.clone())
+    }
+
     /// The runtime device-verification port, for the API layer's verify routes.
     /// `axon-server` wraps this in an adapter implementing its `VerificationService`
     /// port. Shares this engine's flow registry, task tracker, and cancel token, so
