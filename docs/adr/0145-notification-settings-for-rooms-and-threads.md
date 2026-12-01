@@ -84,6 +84,17 @@ The engine keeps raw `m.push_rules` off the live bus on purpose.
     A client subscribes on the user's behalf, naming the event that caused it.
     The homeserver refuses an automatic subscription older than the user's last manual unsubscribe.
 
+  It also prescribes two client behaviors (proposal text as of 2026-07-15):
+  - **Subscribe when sending in a thread.**
+    The client SHOULD make a *manual* subscription when the user sends a message in a thread, concurrently with the send.
+    It MUST do so only for messages that client sends, at the time it sends them, never for existing messages or messages from other devices.
+    It MAY let the user turn this off.
+  - **Subscribe on mention.**
+    The client makes an *automatic* subscription, naming the event as the cause, when another user mentions the user in a thread.
+    It skips this when the sender is banned or ignored.
+    A "mention" here is any event for which the push rules produce `notify`, so keyword matches and `@room` count.
+    The MSC orders `.unsubscribed_thread` before `room` rules so that, among other things, an all-messages room does not cause a subscription to every thread.
+
   MSC4306 is unstable (`io.element.msc4306` prefix).
   Synapse supports it behind `experimental_features.msc4306_enabled`, which is being enabled on the production homeserver.
   matrix-sdk has `Room::subscribe_thread`, `subscribe_thread_if_needed`, `unsubscribe_thread` and `fetch_thread_subscription` in both 0.19.1 and 0.20.0, with unchanged signatures.
@@ -152,9 +163,10 @@ Turning the flag on has two further effects.
    In 0.20.0, `EventCache` spawns `thread_subscriber_task` (`event_cache/tasks.rs`) whenever `enabled_thread_subscriptions()` is true, and nothing turns it off.
    For each new event in a thread's linked chunk, it computes push actions with the subscription conditions forced off.
    If any action notifies, it calls `subscribe_thread_if_needed` with that event as the automatic cause.
-   Its comment says it is looking for mentions.
-   Its test is `should_notify`, so in a room where an ordinary message notifies, every thread reply qualifies.
-   It also subscribes when the user sends an in-thread event through `RoomSendQueue`.
+   Its comment says it is looking for mentions, and its `should_notify` test is the MSC's own definition of one.
+   What departs from the MSC is forcing the subscription conditions off.
+   With them off, `.unsubscribed_thread` never matches, so in a room where an ordinary message notifies, every thread reply qualifies.
+   It also subscribes when the user sends an in-thread event through `RoomSendQueue`, but automatically, with the sent event as the cause, where the MSC asks for a manual subscription.
    Axon sends with `Room::send_raw`, not the send queue, and Ruma never computes notifying actions for the user's own events (`Ruleset::get_match` returns no rule for an event whose `sender` is the user).
    So this subscriber never fires for the user's own replies through Axon.
 
@@ -262,7 +274,7 @@ The six requested behaviors reduce to one per-room policy, per-thread watching, 
 | 1. Never notify for thread posts        | policy `none`                                                                                 |
 | 2. Always notify for thread posts       | policy `all`                                                                                  |
 | 3. / 4. Watch / unwatch a thread        | MSC4306 manual subscribe / unsubscribe                                                        |
-| 5. Threads the user has participated in | policy `watched` + auto-watch on reply (§ 4); a reply from another client is watched only if that client subscribes (issue [1306](https://github.com/matrix-axon/matrix-axon/issues/1306)) |
+| 5. Threads the user has participated in | policy `watched` + auto-watch on reply (§ 4); a reply from another client is watched only if that client subscribes, as MSC4306 requires |
 | 6. Threads where the user is mentioned  | policy `watched`; a mention notifies, and the SDK then watches the thread itself (§ 4); not under a `none` account default (below) |
 
 Policy `watched` is MSC4306's own model, and the table in § Context shows it is already consistent whatever the room's mode.
@@ -323,6 +335,8 @@ So the subscriber never sees `all` notify, and it does not watch every thread th
 An unconditional `all` rule would let it.
 After a switch back to `watched`, every one of those threads would then stay watched, and nothing could tell those subscriptions from deliberate ones.
 Synapse evaluates the rule as intended (tested, § Context).
+This depends on the SDK's departure from the MSC.
+If the SDK evaluates with the conditions on, the `all` rule counts as a mention, which is § Open questions 3.
 
 **Account default**: `watched` or `none`.
 - `watched` writes no `override`.
@@ -378,14 +392,20 @@ The account route gains `threads_default` (`watched` or `none`).
   There is no `on_mention` setting, because Axon cannot switch the SDK's behavior off.
 - **Auto-watch on reply is Axon's, and it is a setting.**
   The SDK's own path never sees Axon's sends (§ Context).
-  `axon-sync` calls `subscribe_thread_if_needed(root, Some(event_id))` for each in-thread event the account itself sends through Axon, unless the room's effective policy is `none` or `all`.
+  As MSC4306 prescribes, `axon-sync` makes a *manual* subscription, `subscribe_thread_if_needed(root, None)`, alongside each in-thread send through Axon.
+  It does not wait for the send to finish.
+  A reply is the user's own action, so it re-subscribes even after a manual unwatch, which is what the MSC intends.
+  It skips rooms whose effective policy is `none` or `all`.
   A subscription changes nothing there, and in an `all` room it would outlive a later switch to `watched`.
-  It does not act on the user's replies from other clients: Element X subscribes for its own sends, and a reply from a thread-unaware client stays unwatched.
-  Subscribing when the user's own in-thread events arrive from sync is issue [1306](https://github.com/matrix-axon/matrix-axon/issues/1306).
+  The MSC's SHOULD allows that, as it allows the setting below.
+  It does not act on the user's replies from other clients, because the MSC forbids subscribing for other devices' messages or existing ones.
+  Element X subscribes for its own sends, and a reply from a thread-unaware client stays unwatched.
   The setting is `on_reply`, on by default, stored in account data as `org.matrixaxon.thread_auto_watch`.
   That type joins `account_data_type_is_live`'s allowlist, and a change to it fans out the same `notification_settings.changed` frame.
   It is read and written through the `notification-settings` route.
-- A refused automatic subscription (`409` `M_CONFLICTING_UNSUBSCRIPTION`) is the expected answer after a manual unwatch, and is logged at `debug`.
+- After a manual unwatch, the SDK's automatic subscriptions on mention can be refused with `409` `M_CONFLICTING_UNSUBSCRIPTION`.
+  That is expected, and it is logged at `debug`.
+  Axon's own subscriptions are manual and never get this answer.
 - Every thread-subscription route answers `409` with `thread_subscriptions_unsupported` when `enabled_thread_subscriptions()` is `false` for that account.
   `AccountDto` gains `thread_subscriptions: bool`, so clients hide watch controls per account.
   Two accounts on different homeservers can differ.
@@ -457,10 +477,13 @@ These must be answered, by reading the code or by testing, before the phase that
 1. **(Phase 2)** Does the SDK maintain `ThreadInfo.read_receipts` for a thread whose thread event cache was never opened, from sync alone?
    If not, Axon needs a way to keep the active threads' caches warm, and that cost has to be measured on the production accounts.
 2. **(Phase 2)** Does the sum stay correct across limited syncs and the ADR 0140 gap filler, which insert events out of arrival order?
-3. **(Phase 3)** The SDK's automatic subscriber treats any notifying thread event as a reason to subscribe, although its own comment says it means mentions.
+3. **(Phase 3)** The SDK's automatic subscriber evaluates push rules with the subscription conditions forced off, which departs from MSC4306 (§ Context).
    Upstream tracks the all-messages case in matrix-rust-sdk issue [6735](https://github.com/matrix-org/matrix-rust-sdk/issues/6735), and has raised it on the MSC4306 PR.
-   Axon adds the code-versus-comment mismatch there, and asks for either an `is_highlight` test or an opt-out.
-   Either would remove § 3's `underride` rules and the all-messages exception.
+   Axon asks there for evaluation with the conditions on, as the MSC describes, or for an opt-out.
+   Evaluation with the conditions on would remove § 3's `underride` rules and the all-messages exception.
+   It would also make policy `all` a mention under the MSC's definition, because the `all` rule notifies for unwatched threads.
+   The subscriber would then watch every thread active while a room is `all`, and those threads would stay watched after a switch back.
+   That follows from the MSC, and Axon accepts it rather than work around it; § 3's subscription condition on `all` would then no longer matter.
    § 3's account of the subscriber comes from reading the 0.20.0 source.
    A test on the SDK's mock server should confirm it before phase 3.
 
