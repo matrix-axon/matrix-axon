@@ -17,6 +17,10 @@ public enum ShareLimits {
   public static let metadataReservation = 2 * manifestBytes
   public static let resizedPhotoBytes = 20 * 1024 * 1024
   public static let thumbnailBytes = 2 * 1024 * 1024
+  /// Pixels the share extension may decode from an in-memory UIImage, about
+  /// 48 MiB of RGBA, well inside the extension's memory limit. A redraw needs a
+  /// second raster and counts twice.
+  public static let decodedImagePixels = 12 * 1024 * 1024
   // Room lists include topics and other fields the native picker does not use.
   public static let roomListBytes = 8 * 1024 * 1024
   public static let responseBytes = max(roomListBytes, thumbnailBytes)

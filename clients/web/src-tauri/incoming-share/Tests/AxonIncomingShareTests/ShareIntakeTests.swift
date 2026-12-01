@@ -1,5 +1,7 @@
 #if os(iOS)
+  import CoreImage
   import Foundation
+  import ImageIO
   import LinkPresentation
   import Network
   import UIKit
@@ -43,6 +45,165 @@
       let imported = try ShareIntake.importItems([single], store: store)
       XCTAssertEqual(imported.files.first?.name, "IMG_1234.png")
       XCTAssertEqual(untouched.loads, 1)
+    }
+
+    /// What a share extension receives for a UIImage activity item, as
+    /// measured on the iOS 26 simulator: only abstract public.image, whose file
+    /// representation is UIKit's keyed archive (bplist00), while the older
+    /// public item reader returns the UIImage itself.
+    private final class InMemoryImage: NSItemProvider {
+      let image: UIImage
+      private(set) var itemLoads = 0
+      init(_ image: UIImage, archive: URL, archiving archived: UIImage? = nil) throws {
+        self.image = image
+        super.init()
+        try NSKeyedArchiver.archivedData(
+          withRootObject: archived ?? image, requiringSecureCoding: true
+        ).write(to: archive)
+        registerFileRepresentation(
+          forTypeIdentifier: UTType.image.identifier, fileOptions: [], visibility: .all
+        ) { complete in
+          complete(archive, false, nil)
+          return nil
+        }
+      }
+      override func loadItem(
+        forTypeIdentifier typeIdentifier: String, options: [AnyHashable: Any]? = nil,
+        completionHandler: NSItemProvider.CompletionHandler? = nil
+      ) {
+        itemLoads += 1
+        completionHandler?(typeIdentifier == UTType.image.identifier ? image : nil, nil)
+      }
+    }
+    /// A file-backed photo that offers the older item reader too, and counts it.
+    private final class FilePhotoWithItemReader: NSItemProvider {
+      private(set) var itemLoads = 0
+      init(_ source: URL) {
+        super.init()
+        registerFileRepresentation(
+          forTypeIdentifier: UTType.png.identifier, fileOptions: [], visibility: .all
+        ) { complete in
+          complete(source, false, nil)
+          return nil
+        }
+      }
+      override func loadItem(
+        forTypeIdentifier typeIdentifier: String, options: [AnyHashable: Any]? = nil,
+        completionHandler: NSItemProvider.CompletionHandler? = nil
+      ) {
+        itemLoads += 1
+        completionHandler?(UIImage(), nil)
+      }
+    }
+    private func inMemoryImageProvider(_ image: UIImage) throws -> NSItemProvider {
+      try InMemoryImage(image, archive: root.appendingPathComponent(UUID().uuidString))
+    }
+    private func stagedPNGs() throws -> Set<String> {
+      Set(
+        try FileManager.default.contentsOfDirectory(atPath: NSTemporaryDirectory())
+          .filter { $0.hasSuffix(".png") })
+    }
+    private func card(width: Int, height: Int) -> UIImage {
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      return UIGraphicsImageRenderer(
+        size: CGSize(width: width, height: height), format: format
+      ).image { context in
+        UIColor.systemPurple.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+      }
+    }
+    func testInMemoryUIImageStagesAsPNGPhoto() throws {
+      let item = NSExtensionItem()
+      item.attachments = [try inMemoryImageProvider(card(width: 37, height: 61))]
+      let draft = try ShareIntake.importItems([item], store: store)
+      XCTAssertEqual(draft.importFailures, [])
+      XCTAssertEqual(draft.files.count, 1)
+      XCTAssertEqual(draft.files.first?.mime, "image/png")
+      XCTAssertEqual(draft.files.first?.name, "image.png")
+      // The encoded PNG was staged in the share's protected directory and
+      // removed after the copy; only the manifest's own files remain.
+      let staged = try FileManager.default.contentsOfDirectory(
+        atPath: root.appendingPathComponent(draft.id).path)
+      XCTAssertEqual(staged.filter { $0.hasPrefix("scratch-") }, [])
+    }
+    func testPocketCastsLinkAndCardImportTogether() throws {
+      // Pocket Casts shares an NSURL and a rendered UIImage, each behind a
+      // pass-through UIActivityItemSource: two providers on one item.
+      let link = NSItemProvider(
+        object: URL(string: "https://pca.st/episode/00000000-0000-0000-0000-000000000000")!
+          as NSURL)
+      let item = NSExtensionItem()
+      item.attachments = [try inMemoryImageProvider(card(width: 37, height: 61)), link]
+      let draft = try ShareIntake.importItems([item], store: store)
+      XCTAssertEqual(draft.importFailures, [])
+      XCTAssertEqual(draft.text, "https://pca.st/episode/00000000-0000-0000-0000-000000000000")
+      XCTAssertEqual(draft.files.filter { !$0.thumbnail }.map(\.mime), ["image/png"])
+    }
+    func testInMemoryImagePNGKeepsOrientationAndPixelSize() throws {
+      let base = card(width: 40, height: 10)
+      let rotated = UIImage(cgImage: base.cgImage!, scale: 2, orientation: .right)
+      let target = root.appendingPathComponent("rotated.png")
+      try ShareIntake.writePNG(rotated, to: target)
+      let source = try XCTUnwrap(CGImageSourceCreateWithURL(target as CFURL, nil))
+      XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+      let properties = try XCTUnwrap(
+        CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+      XCTAssertEqual(properties[kCGImagePropertyPixelWidth] as? Int, 10)
+      XCTAssertEqual(properties[kCGImagePropertyPixelHeight] as? Int, 40)
+    }
+    func testOversizedInMemoryImageIsAQuotaFailureAndStagesNothing() throws {
+      // CIImage-backed, so nothing is rasterised unless the budget allows it;
+      // it has no CGImage, so the draw counts a second raster.
+      let side = 4000
+      XCTAssertGreaterThan(side * side * 2, ShareLimits.decodedImagePixels)
+      let huge = UIImage(
+        ciImage: CIImage(color: .red).cropped(to: CGRect(x: 0, y: 0, width: side, height: side)))
+      let target = root.appendingPathComponent("huge.png")
+      XCTAssertThrowsError(try ShareIntake.writePNG(huge, to: target)) {
+        XCTAssertEqual($0 as? ShareFailure, .quota)
+      }
+      XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+      let before = try stagedPNGs()
+      let provider = try InMemoryImage(
+        huge, archive: root.appendingPathComponent(UUID().uuidString),
+        archiving: card(width: 4, height: 4))
+      let item = NSExtensionItem()
+      item.attachments = [provider]
+      let draft = try ShareIntake.importItems([item], store: store)
+      XCTAssertEqual(provider.itemLoads, 1)
+      XCTAssertEqual(draft.importFailures, ["quota"])
+      XCTAssertTrue(draft.files.isEmpty)
+      XCTAssertEqual(try stagedPNGs(), before)
+    }
+    /// A sender's image reporting a size no raster could have.
+    private final class ReportedSize: UIImage {
+      var reported = CGSize.zero
+      override var size: CGSize { reported }
+    }
+    func testNonFiniteOrHugeInMemoryImageIsInvalidRatherThanATrap() {
+      for size in [
+        CGSize(width: CGFloat.infinity, height: 1), CGSize(width: 1, height: CGFloat.nan),
+        CGSize(width: CGFloat(1e300), height: 1),
+      ] {
+        let image = ReportedSize()
+        image.reported = size
+        XCTAssertThrowsError(
+          try ShareIntake.writePNG(image, to: root.appendingPathComponent("size.png")), "\(size)"
+        ) { XCTAssertEqual($0 as? ShareFailure, .invalid) }
+      }
+    }
+    func testRecognisedImageThatFailsAPhotoCheckNeverUsesTheItemReader() throws {
+      // ImageIO recognises this PNG, but it is wider than a photo may be.
+      let wide = root.appendingPathComponent("wide.png")
+      try PhotoFixture.write(wide, width: 70_000, height: 1)
+      let provider = FilePhotoWithItemReader(wide)
+      let item = NSExtensionItem()
+      item.attachments = [provider]
+      let draft = try ShareIntake.importItems([item], store: store)
+      XCTAssertEqual(draft.importFailures, ["invalid"])
+      XCTAssertTrue(draft.files.isEmpty)
+      XCTAssertEqual(provider.itemLoads, 0)
     }
 
     private final class OversizedAttributedText: NSAttributedString {

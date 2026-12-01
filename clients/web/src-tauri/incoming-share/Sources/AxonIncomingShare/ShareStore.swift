@@ -491,6 +491,37 @@ public final class ShareStore {
     }
   }
 
+  /// A private file, inside the owned share's protected directory, for bytes
+  /// that intake derives itself rather than receives from a provider (an
+  /// in-memory image encoded as PNG). The file is created and protected before
+  /// `body` writes it, and removed afterwards. If the extension dies first,
+  /// the file is not in the manifest, so reconciliation removes it once the
+  /// lease lapses, like any other unreferenced staged file; until then it is
+  /// charged to the pending budget.
+  public func withScratchFile<T>(
+    _ id: String, owner: String, pathExtension: String, _ body: (URL) throws -> T
+  ) throws -> T {
+    guard pathExtension.range(of: "^[a-z0-9]{1,8}$", options: .regularExpression) != nil else {
+      throw ShareFailure.invalid
+    }
+    let scratch = try coordinated { () throws -> URL in
+      let manifest = try load(id)
+      try validateOwner(manifest, owner)
+      let url = try directory(id).appendingPathComponent("scratch-" + UUID().uuidString)
+        .appendingPathExtension(pathExtension)
+      let descriptor = open(url.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+      guard descriptor >= 0 else { throw ShareFailure.unavailable }
+      close(descriptor)
+      do { try protect(url) } catch {
+        try? fm.removeItem(at: url)
+        throw error
+      }
+      return url
+    }
+    defer { try? fm.removeItem(at: scratch) }
+    return try body(scratch)
+  }
+
   /// Copies temporary provider files while their access grant is still valid.
   /// Reserve the maximum accepted size first; a killed writer's reservation is
   /// kept until its fenced lease expires. No full-file allocation is needed.

@@ -22,6 +22,8 @@ Each photo has its own optional caption field inside its photo box, directly bel
 An empty field shows **Caption**; tapping it opens a compact editor that is one line tall, scrolls multiline content, and accepts line breaks.
 **Done** dismisses the keyboard.
 Imported source text and links stay in a separate **Shared message** editor; every photo has its own independent caption.
+With exactly one photo and a message that has no included card, **Use as photo caption** moves the message into that photo's caption, so the photo and the text arrive as one message; it is never done automatically, and the emptied message editor stays available.
+A message that fits as its own event but not as a caption, which must leave room for the media fields, is not moved; the composer asks for a shorter message instead.
 Edit each caption independently or use the trash icon at the top right of each photo block to remove that photo before sending.
 Each photo has a native **Photo size** menu: **Original**, **Large (2048 px)**, **Medium (1280 px)**, or **Small (640 px)**.
 Reduced sizes cap the longest edge without upscaling; Original is the default.
@@ -523,3 +525,17 @@ Batch resizing reports the filenames left at Original, and each photo's size con
 Unchanged upload estimates are checked before processing, and the running byte cap is checked after each encoded result so an over-limit batch does not resize its remaining items.
 The final manifest update remains atomic; compressed output sizes cannot be predicted exactly before encoding.
 Whitespace-only legacy source text uses the same message predicate during migration and delivery in both Swift and TypeScript.
+
+## In-memory image providers (Pocket Casts), recorded on 2026-11-30
+
+Pocket Casts shares an episode as two activity items, an `NSURL` and a SwiftUI-rendered `UIImage`, each behind a pass-through `UIActivityItemSource`; it supplies no `LPLinkMetadata`.
+Every such share failed with “A source item is invalid or could not be decoded”, and so did any sender that hands `UIActivityViewController` a bare `UIImage`.
+A diagnostic receiver on the iOS 26 simulator showed the image provider registers only abstract `public.image`.
+Its file representation is UIKit's keyed archive (`bplist00`), which ImageIO rejects, and `canLoadObject(ofClass: UIImage.self)` is false because `public.image` is not one of `UIImage`'s readable types.
+The older public item reader returns the `UIImage` itself.
+When ImageIO does not recognise the file representation's container at all, the importer now asks that reader for a `UIImage` and stages it as an upright PNG through the normal photo import; it never inspects the archive.
+A recognised image that fails a photo check (dimensions, type, thumbnail) fails as before and is never decoded through the item reader.
+The decoded image must fit in 12 Mi pixels, counted twice when it has to be redrawn upright, or the share fails with the storage-limit message; the PNG is streamed to a scratch file inside the share's own protected staging directory rather than held in memory, so a file left by a killed extension is removed by reconciliation once the share's lease lapses.
+The link is kept as message text and the card stages as an ordinary photo the user can remove; it is not reclassified as the link's thumbnail.
+To send the link and the card as one message, use **Use as photo caption**.
+The extension UI tests never reached this path, because their extension has no shared Keychain and stops before importing; the regression tests in `ShareIntakeTests` reproduce the measured provider shape instead.

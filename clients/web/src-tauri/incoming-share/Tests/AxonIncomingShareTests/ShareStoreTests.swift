@@ -475,6 +475,34 @@ final class ShareStoreTests: XCTestCase {
     XCTAssertEqual(try store.list().first?.files.count, 0)
     XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
   }
+  func testScratchFileLivesInTheOwnedShareAndAKilledLeftoverIsReclaimed() throws {
+    let item = try store.claim(store.create(text: "draft").id)
+    let directory = root.appendingPathComponent(item.id)
+    let seen = try store.withScratchFile(item.id, owner: item.owner!, pathExtension: "png") {
+      url -> URL in
+      XCTAssertEqual(url.deletingLastPathComponent().standardizedFileURL, directory.standardizedFileURL)
+      XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+      let values = try url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+      XCTAssertEqual(values.isExcludedFromBackup, true)
+      return url
+    }
+    XCTAssertFalse(FileManager.default.fileExists(atPath: seen.path))
+    XCTAssertThrowsError(
+      try store.withScratchFile(item.id, owner: "someone-else", pathExtension: "png") { _ in })
+    XCTAssertThrowsError(
+      try store.withScratchFile(item.id, owner: item.owner!, pathExtension: "../x") { _ in })
+
+    // A kill between the encode and its cleanup leaves an unreferenced file.
+    // An active import keeps it; reconciliation removes it once the lease lapses.
+    let leftover = directory.appendingPathComponent("scratch-\(UUID().uuidString).png")
+    try Data(repeating: 1, count: 1024).write(to: leftover)
+    _ = try store.list()
+    XCTAssertTrue(FileManager.default.fileExists(atPath: leftover.path))
+    time += ShareLimits.lease + 1
+    XCTAssertEqual(try store.list().first?.files.count, 0)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
+  }
+
   func testListingUnchangedDraftDoesNotRewriteManifest() throws {
     let item = try store.create(text: "draft")
     let path = root.appendingPathComponent(item.id).appendingPathComponent("manifest.json").path

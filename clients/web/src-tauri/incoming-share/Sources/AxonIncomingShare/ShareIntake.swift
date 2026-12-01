@@ -1,6 +1,7 @@
 #if os(iOS)
   import Darwin
   import Foundation
+  import ImageIO
   import LinkPresentation
   import UIKit
   import UniformTypeIdentifiers
@@ -88,7 +89,129 @@
       }
     }
 
+    /// The file representation is not an image container ImageIO recognises.
+    private struct UnrecognisedContainer: Error {}
+
     private static func photo(
+      _ provider: NSItemProvider, type: String, manifest: ShareManifest,
+      store: ShareStore, deadline: Date, cancellation: ShareCancellation
+    ) throws -> ShareManifest {
+      do {
+        return try photoFile(
+          provider, type: type, manifest: manifest, store: store, deadline: deadline,
+          cancellation: cancellation)
+      } catch is UnrecognisedContainer {
+        // A sender that shares an in-memory UIImage (Pocket Casts' episode
+        // card, any UIActivityViewController given a UIImage) registers only
+        // abstract public.image, and its file representation is UIKit's
+        // keyed archive, which ImageIO does not recognise. That provider
+        // cannot vend a typed UIImage either (public.image is not one of
+        // UIImage's readable types), but the older public item reader returns
+        // the UIImage itself. Let Foundation decode it; never inspect the
+        // archive. A recognised image that fails a photo check never gets here.
+        try cancellation.check()
+        log.info("share_photo_object_fallback")
+        return try photoObject(
+          provider, type: type, manifest: manifest, store: store, deadline: deadline,
+          cancellation: cancellation)
+      }
+    }
+
+    /// Whether ImageIO recognises the container from a bounded prefix, read
+    /// without following links, as importFile reads the whole file.
+    private static func recognisedImage(_ url: URL) throws -> Bool {
+      let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+      guard descriptor >= 0 else { throw ShareFailure.missingFile }
+      let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+      defer { try? handle.close() }
+      var info = stat()
+      guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+        throw ShareFailure.invalid
+      }
+      let prefix = try handle.read(upToCount: 64 * 1024) ?? Data()
+      guard let source = CGImageSourceCreateWithData(prefix as CFData, nil) else { return false }
+      return CGImageSourceGetType(source) != nil
+    }
+
+    private static func photoObject(
+      _ provider: NSItemProvider, type: String, manifest: ShareManifest,
+      store: ShareStore, deadline: Date, cancellation: ShareCancellation
+    ) throws -> ShareManifest {
+      let box = ResultBox<UIImage>()
+      // loadItem returns no Progress, so a stalled provider can't be
+      // cancelled. The wait still ends at the deadline or on cancellation; a
+      // late completion finds the box finished and its UIImage is dropped.
+      // The text and URL legacy fallbacks behave the same way.
+      provider.loadItem(forTypeIdentifier: type, options: nil) { value, _ in
+        // Only a decoded UIImage; an archive or file URL stays invalid. Any
+        // encoding happens on the caller, after cancellation and deadline.
+        if let image = value as? UIImage {
+          box.finish(.success(image))
+        } else {
+          box.finish(.failure(ShareFailure.invalid))
+        }
+      }
+      let image = try box.wait(
+        timeout: min(60, max(0, deadline.timeIntervalSinceNow)), cancellation: cancellation)
+      try cancellation.check()
+      guard Date() < deadline else { throw ShareFailure.expired }
+      // importFile streams from a file and applies every photo bound. Encode
+      // into the share's own protected directory, never the plain temporary
+      // directory: a kill before cleanup leaves a file reconciliation removes.
+      return try store.withScratchFile(manifest.id, owner: manifest.owner!, pathExtension: "png") {
+        staging in
+        try writePNG(image, to: staging)
+        return try store.importFile(
+          manifest.id, owner: manifest.owner!, source: staging,
+          name: provider.suggestedName ?? "image", mime: "image/png", photo: true,
+          check: {
+            try cancellation.check()
+            guard Date() < deadline else { throw ShareFailure.expired }
+          })
+      }
+    }
+
+    /// Lossless and upright, streamed by ImageIO to `url` so the compressed
+    /// bytes are never resident beside the raster. pngData() would drop
+    /// imageOrientation, so a rotated or CGImage-less image is drawn once
+    /// first, which needs a second raster. Both count against the extension's
+    /// memory, so the pixel budget is checked before any drawing or encoding.
+    static func writePNG(_ image: UIImage, to url: URL) throws {
+      let size = image.size
+      let scale = image.scale
+      guard size.width.isFinite, size.height.isFinite, scale.isFinite, scale > 0,
+        size.width > 0, size.height > 0,
+        size.width * scale < 65536, size.height * scale < 65536
+      else { throw ShareFailure.invalid }
+      let width = Int((size.width * scale).rounded())
+      let height = Int((size.height * scale).rounded())
+      guard width > 0, height > 0 else { throw ShareFailure.invalid }
+      let redraw = image.imageOrientation != .up || image.cgImage == nil
+      guard width * height * (redraw ? 2 : 1) <= ShareLimits.decodedImagePixels else {
+        throw ShareFailure.quota
+      }
+      let raster: CGImage
+      if redraw {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.preferredRange = .standard
+        let drawn = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+          image.draw(at: .zero)
+        }
+        guard let cgImage = drawn.cgImage else { throw ShareFailure.invalid }
+        raster = cgImage
+      } else {
+        raster = image.cgImage!
+      }
+      guard
+        let destination = CGImageDestinationCreateWithURL(
+          url as CFURL, UTType.png.identifier as CFString, 1, nil)
+      else { throw ShareFailure.unavailable }
+      CGImageDestinationAddImage(destination, raster, nil)
+      guard CGImageDestinationFinalize(destination) else { throw ShareFailure.invalid }
+    }
+
+    private static func photoFile(
       _ provider: NSItemProvider, type: String, manifest: ShareManifest,
       store: ShareStore, deadline: Date, cancellation: ShareCancellation
     ) throws -> ShareManifest {
@@ -97,6 +220,9 @@
       let progress = provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
         do {
           guard let url, url.isFileURL else { throw ShareFailure.unavailable }
+          // Only now, while the provider's file exists, can an unrecognised
+          // container be told apart from an image that fails a photo check.
+          guard try recognisedImage(url) else { throw UnrecognisedContainer() }
           // Apple's temporary file expires when this callback returns. Stream
           // directly into protected staging while provider access is valid.
           let imported = try store.importFile(

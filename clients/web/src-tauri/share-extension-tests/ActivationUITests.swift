@@ -74,7 +74,7 @@ final class ActivationUITests: XCTestCase {
     let app = XCUIApplication()
     for name in [
       "source-text", "source-url", "source-decoration", "source-image", "source-image-alternative",
-      "source-multiple-images",
+      "source-multiple-images", "source-pocket-casts",
     ] {
       chooseSource(name, app: app)
       let target = receiver(in: app)
@@ -355,6 +355,27 @@ final class ActivationUITests: XCTestCase {
       reveal(message, app: app)
       XCTAssertEqual(message.value as? String, "Source message https://example.org")
     }
+    cancel(app)
+    app.terminate()
+  }
+
+  func testSinglePhotoCanCarryTheMessageAsItsCaption() {
+    let app = XCUIApplication()
+    chooseSource("source-photo-link", app: app)
+    let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS 'No active Matrix accounts'"), object: app.staticTexts["share-status"])
+    XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 15), .completed)
+    let move = app.buttons["share-message-as-caption"]
+    reveal(move, app: app)
+    move.tap()
+    XCTAssertTrue(waitFor(move, "exists == false"), "The action stays offered after moving the message")
+    let caption = app.textViews.matching(
+      NSPredicate(format: "identifier BEGINSWITH 'share-photo-caption-'")
+    ).firstMatch
+    reveal(caption, app: app, down: true)
+    XCTAssertEqual(caption.value as? String, "https://example.org")
+    let message = app.textViews["Message text"]
+    reveal(message, app: app)
+    XCTAssertEqual(message.value as? String ?? "", "")
     cancel(app)
     app.terminate()
   }
