@@ -20,7 +20,7 @@ Listing there needs a second build flavour without Firebase, which would have no
 It also needs a `versionCode` that can be read from the source, where ours is derived at build time, and a build recipe that survives a generated `gen/android`.
 
 **IzzyOnDroid** takes the developer's APK, but its [inclusion policy](https://izzyondroid.org/docs/general/AppInclusionPolicy/) rejects apps created in part by generative AI tools.
-AI co-author trailers are on 77 of the last 300 commits to `main`.
+AI co-author trailers are on a large share of the recent commits to `main`.
 
 **A repository of our own** is static files and a signed index, made by `fdroid update` from APKs we supply.
 A user adds its URL to their F-Droid client once.
@@ -60,6 +60,12 @@ A new workflow, `android-release.yml`, runs on `v*` tags, the tags release-plz m
 
 It runs `scripts/package-android.sh --target aarch64 --sign` and attaches the result to the GitHub Release as `app-universal-release-signed.apk`.
 The name is the one `docs/install.md` already links to, although the file holds arm64 code only.
+
+The workflow does not manage the Release, only the file on it.
+It attaches the file with `softprops/action-gh-release`, in the `github-release-<ref>` concurrency group that `cross-build.yml` and `package.yml` use, because ADR 0106 leaves the Release to the tag workflows.
+It tolerates either order.
+If the Release is already there, the draft or the one `release-notes.yml` has published, the file is added to it.
+If this job finishes first, the action creates the Release, and `release-notes.yml` later finds it and fills in its notes if the body is empty (ADR 0108).
 
 - The keystore, its password and its alias are secrets of the `release-signing` environment, which only a `v*` tag may enter.
   `google-services.json` is kept there too, base64-encoded, and written into `clients/web/src-tauri/` at build time.
