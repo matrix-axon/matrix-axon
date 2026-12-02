@@ -6178,7 +6178,6 @@ input[type='checkbox'] {
   background: transparent;
 }
 
-/* No sender dimensions: reserve a modest fixed height instead of a ratio. */
 .media-open {
   display: block;
   width: 100%;
@@ -6239,10 +6238,30 @@ input[type='checkbox'] {
   justify-content: center;
 }
 
+.media-thumbnail-unsized > .media-open,
+.body-html .media-open {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+}
+
+.body-html .media-open {
+  display: inline-block;
+}
+
 .media-thumbnail-unsized > .media-open > img,
 .media-thumbnail-unsized > .media-preview {
+  width: auto;
   height: auto;
+}
+
+/* Original bytes can reach either surface without a thumbnail or dimensions. */
+.media-thumbnail-unsized > .media-open > img,
+.media-thumbnail-unsized > .media-preview,
+.body-html img[data-mxc]:not([data-mx-emoticon]) {
+  max-width: min(100%, 320px);
   max-height: 320px;
+  object-fit: contain;
 }
 
 .media-caption {

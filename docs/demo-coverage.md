@@ -326,6 +326,8 @@ Bundled link images are covered by `clients/web/e2e/link-preview-images.spec.ts`
 Run the `chromium` and `webkit-iphone` projects for desktop and phone geometry evidence.
 The recorded demo remains uncovered because the corpus has no bundled-preview events; image cards do not imply preview authoring, automatic generation, or native sharing support.
 
+`clients/web/e2e/media.spec.ts` checks thumbnail sizing and lightbox activation for full-size images without dimensions, both as an attachment and in formatted text.
+
 Attachment card layout and activation are covered by `clients/web/e2e/attachment-cards.spec.ts` in room and thread timelines on desktop Chromium and iPhone/WebKit.
 The checks cover full-width caption geometry, top-right 44-pixel download targets, on-demand preview dialogs, keyboard dismissal/focus restoration, independent caption links/downloads/spoilers, desktop text selection without message actions, and swipe/hold arbitration for file, audio, video, and PDF cards.
 Viewer download errors remaining visible on the card after close have component-test coverage; native image/gallery taps with double-tap disabled are covered by `clients/web/e2e/message-gestures.spec.ts` on iPhone/WebKit.

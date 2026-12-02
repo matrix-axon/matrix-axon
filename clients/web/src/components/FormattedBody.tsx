@@ -22,9 +22,11 @@ import {
 } from '../matrix-to'
 import { renderMatrixHtml, SPOILER_CLASS } from '../html/sanitize'
 import type { MediaHandle } from '../media/media-service'
+import type { ParsedMedia } from '../media/parse-media'
 import { useServices } from '../services'
 import type { RoomDto } from '../stores/room-list'
 import type { RoomsStore } from '../stores/rooms'
+import { Lightbox, LightboxImage } from './Lightbox'
 
 const EMPTY_EMOJI_NAMES: ReadonlyMap<string, string> = new Map()
 
@@ -351,6 +353,10 @@ export function FormattedBody({
   const { media, rooms } = useServices()
   const rootRef = useRef<HTMLSpanElement>(null)
   const [roomLinkError, setRoomLinkError] = useState<string | null>(null)
+  const [openImage, setOpenImage] = useState<{
+    accountId: string
+    media: ParsedMedia
+  } | null>(null)
   const roomList = rooms.rooms.value
   const roomTitles = rooms.titles.value
   const formattedBody = (
@@ -434,6 +440,9 @@ export function FormattedBody({
       return
     }
     const handles: MediaHandle[] = []
+    const imageButtons: HTMLButtonElement[] = []
+    // Captions can also render inside a viewer that already owns focus.
+    const canOpenImages = root.closest('[role="dialog"]') === null
     let cancelled = false
     for (const img of root.querySelectorAll<HTMLImageElement>(
       'img[data-mxc]',
@@ -448,13 +457,50 @@ export function FormattedBody({
           return
         }
         handles.push(handle)
-        if (handle.result.ok) {
-          img.src = handle.result.url
+        if (!handle.result.ok) {
+          return
         }
+        img.src = handle.result.url
+        // The HTML owns links and spoilers. Give standalone pictures a
+        // native button so they can also open the viewer from the keyboard.
+        if (
+          !canOpenImages ||
+          img.matches(`[data-mx-emoticon], a *, .${SPOILER_CLASS} *`)
+        ) {
+          return
+        }
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'media-open'
+        button.setAttribute(
+          'aria-label',
+          img.alt ? `Open image: ${img.alt}` : 'Open image',
+        )
+        button.onclick = () =>
+          setOpenImage({
+            accountId,
+            media: {
+              kind: 'image',
+              url: mxc,
+              thumbnailUrl: null,
+              filename: img.alt || 'Image',
+              caption: null,
+              encrypted: false,
+            },
+          })
+        img.replaceWith(button)
+        button.append(img)
+        imageButtons.push(button)
       })
     }
     return () => {
       cancelled = true
+      for (const button of imageButtons) {
+        button.replaceWith(...button.childNodes)
+      }
+      if (imageButtons.length > 0) {
+        setOpenImage(null)
+      }
       for (const handle of handles) {
         handle.release()
       }
@@ -557,6 +603,15 @@ export function FormattedBody({
         <span class="event-copy-status error" role="alert">
           {roomLinkError}
         </span>
+      )}
+      {openImage?.accountId === accountId && (
+        <Lightbox
+          label={openImage.media.filename}
+          caption={null}
+          onClose={() => setOpenImage(null)}
+        >
+          <LightboxImage accountId={accountId} media={openImage.media} />
+        </Lightbox>
       )}
     </>
   )
