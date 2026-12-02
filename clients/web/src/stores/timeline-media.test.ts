@@ -13,6 +13,8 @@ import {
 import { signal } from '@preact/signals'
 import { createApiClient } from '../api/client'
 import { probeAudio, probeVideo } from '../media/media-probe'
+import { probeImage } from '../media/image-probe'
+import { probePdf } from '../media/pdf-probe'
 import { createMediaService } from '../media/media-service'
 import type { MediaSendSupport, MediaUploadKind } from './capabilities'
 import { createTimelineStore, type EventDto } from './timeline'
@@ -21,6 +23,15 @@ import { createTimelineStore, type EventDto } from './timeline'
 vi.mock('../media/media-probe', () => ({
   probeVideo: vi.fn(),
   probeAudio: vi.fn(),
+}))
+// The same for images and PDFs; which files they apply to stays real.
+vi.mock('../media/image-probe', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../media/image-probe')>()),
+  probeImage: vi.fn(),
+}))
+vi.mock('../media/pdf-probe', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../media/pdf-probe')>()),
+  probePdf: vi.fn(),
 }))
 
 /**
@@ -572,7 +583,7 @@ describe('video and audio sends', () => {
         const url = new URL(request.url)
         const kind = url.searchParams.get('kind')
         staged.push({ kind, type: request.headers.get('content-type') })
-        if (url.searchParams.get('filename') === 'poster.jpg') {
+        if (url.searchParams.get('filename')?.startsWith('thumbnail.')) {
           return options.posterStatus === undefined
             ? HttpResponse.json({ data: { upload_id: POSTER_ID } })
             : HttpResponse.json(
@@ -817,5 +828,139 @@ describe('video and audio sends', () => {
 
     expect(seen.sends).toHaveLength(2)
     expect(seen.sends[0].txn_id).not.toBe(seen.sends[1].txn_id)
+  })
+
+  /**
+   * Images the server cannot decode and PDFs (ADR 0142 § 7, issue 1209):
+   * the same probe-and-stage path as a video's poster.
+   */
+  describe('client thumbnails for HEIC and PDF', () => {
+    const heic = () =>
+      new File(['ftypheic'], 'IMG_0001.HEIC', { type: 'image/heic' })
+    const pdf = (type = 'application/pdf') =>
+      new File(['%PDF-1.7'], 'report.pdf', { type })
+
+    beforeEach(() => {
+      vi.mocked(probeImage).mockReset()
+      vi.mocked(probePdf).mockReset()
+      vi.mocked(probeImage).mockResolvedValue({
+        info: { width: 3024, height: 4032 },
+        poster: poster(),
+      })
+      vi.mocked(probePdf).mockResolvedValue({
+        info: null,
+        poster: new Blob(['jpeg'], { type: 'image/jpeg' }),
+      })
+    })
+
+    it('sends a HEIC photo with its dimensions and a thumbnail', async () => {
+      const seen = serve()
+      const store = makeStore(undefined, supporting())
+
+      expect(await store.sendMedia(heic())).toBe(true)
+
+      expect(probeImage).toHaveBeenCalledTimes(1)
+      expect(seen.staged).toEqual(
+        expect.arrayContaining([
+          { kind: 'image', type: 'image/heic' },
+          { kind: 'image', type: 'image/jpeg' },
+        ]),
+      )
+      expect(seen.sends[0]).toMatchObject({
+        info: { width: 3024, height: 4032 },
+        thumbnail_upload_id: POSTER_ID,
+      })
+    })
+
+    it('stages a thumbnail with transparency as a PNG', async () => {
+      vi.mocked(probeImage).mockResolvedValue({
+        info: { width: 64, height: 64 },
+        poster: new Blob(['png'], { type: 'image/png' }),
+      })
+      const seen = serve()
+      const store = makeStore(undefined, supporting())
+
+      await store.sendMedia(
+        new File(['avif'], 'logo.avif', { type: 'image/avif' }),
+      )
+
+      expect(seen.staged).toContainEqual({ kind: 'image', type: 'image/png' })
+      expect(seen.sends[0]).toMatchObject({ thumbnail_upload_id: POSTER_ID })
+    })
+
+    it('leaves the images the server decodes to the server', async () => {
+      const seen = serve()
+      const store = makeStore(undefined, supporting())
+
+      expect(await store.sendMedia(png())).toBe(true)
+
+      expect(probeImage).not.toHaveBeenCalled()
+      expect(seen.staged).toEqual([{ kind: 'image', type: 'image/png' }])
+      expect(seen.sends[0]).not.toHaveProperty('info')
+      expect(seen.sends[0]).not.toHaveProperty('thumbnail_upload_id')
+    })
+
+    it('sends a PDF as a file with its first page and no info', async () => {
+      const seen = serve()
+      const store = makeStore(undefined, supporting())
+
+      expect(await store.sendMedia(pdf())).toBe(true)
+
+      expect(probePdf).toHaveBeenCalledTimes(1)
+      expect(seen.staged).toEqual(
+        expect.arrayContaining([
+          { kind: 'file', type: 'application/pdf' },
+          { kind: 'image', type: 'image/jpeg' },
+        ]),
+      )
+      expect(seen.sends[0]).toMatchObject({ thumbnail_upload_id: POSTER_ID })
+      expect(seen.sends[0]).not.toHaveProperty('info')
+    })
+
+    it('recognises an untyped PDF by its name', async () => {
+      serve()
+      const store = makeStore(undefined, supporting())
+
+      await store.sendMedia(pdf(''))
+
+      expect(probePdf).toHaveBeenCalledTimes(1)
+    })
+
+    it('probes no other file', async () => {
+      const seen = serve()
+      const store = makeStore(undefined, supporting())
+
+      await store.sendMedia(
+        new File(['PK'], 'notes.docx', { type: 'application/msword' }),
+      )
+
+      expect(probePdf).not.toHaveBeenCalled()
+      expect(seen.sends[0]).not.toHaveProperty('thumbnail_upload_id')
+    })
+
+    it('sends the PDF bare when no thumbnail could be made', async () => {
+      vi.mocked(probePdf).mockResolvedValue(null)
+      const seen = serve()
+      const store = makeStore(undefined, supporting())
+
+      expect(await store.sendMedia(pdf())).toBe(true)
+
+      expect(seen.staged).toEqual([{ kind: 'file', type: 'application/pdf' }])
+      expect(seen.sends[0]).not.toHaveProperty('thumbnail_upload_id')
+    })
+
+    it('probes nothing against a server without send_media_thumbnails', async () => {
+      const seen = serve()
+      const store = makeStore(undefined, supporting(['image', 'file'], false))
+
+      await store.sendMedia(heic())
+      await store.sendMedia(pdf())
+
+      expect(probeImage).not.toHaveBeenCalled()
+      expect(probePdf).not.toHaveBeenCalled()
+      expect(seen.sends.every((send) => !('thumbnail_upload_id' in send))).toBe(
+        true,
+      )
+    })
   })
 })

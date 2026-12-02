@@ -20,8 +20,12 @@ export type SendMediaInfo = components['schemas']['SendMediaInfo']
 
 /** What a probe learned, ready for `send-media`. */
 export interface MediaProbe {
-  info: SendMediaInfo
-  /** A JPEG poster frame, for a video. */
+  /** `null` for a kind that carries none, such as a PDF's `file`. */
+  info: SendMediaInfo | null
+  /**
+   * The thumbnail to stage: a video's poster frame, an image's downscale or
+   * a PDF's first page (ADR 0142 § 7).
+   */
   poster: Blob | null
 }
 
@@ -105,7 +109,7 @@ export function durationMs(durationSeconds: number): number | undefined {
 }
 
 /** A dimension `info` can carry: a positive Matrix integer. */
-function dimension(value: number): boolean {
+export function dimension(value: number): boolean {
   return Number.isInteger(value) && value > 0 && value <= MAX_MATRIX_INT
 }
 
@@ -147,7 +151,10 @@ function once(
 }
 
 /** `promise`, or a rejection once `signal` aborts. */
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+export function abortable<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     if (signal.aborted) {
       reject(new Error('aborted'))
@@ -381,9 +388,33 @@ async function encodePoster(
     !(await drawFrame(video, context, size.width, size.height, signal, waitMs))
   )
     return null
+  return encodeThumbnail(canvas, signal)
+}
+
+/**
+ * Whether any pixel is not fully opaque (ADR 0142 § 2): JPEG would paint it
+ * black, so such a thumbnail is a PNG.
+ */
+export function hasTransparency(data: ArrayLike<number>): boolean {
+  for (let i = 3; i < data.length; i += 4) if (data[i]! < 255) return true
+  return false
+}
+
+/**
+ * Encode a drawn canvas as § 2's thumbnail: a quality-78 JPEG, or a PNG when
+ * `alpha` says the picture has transparency. `null` when it will not encode,
+ * or comes out larger than `send-media` takes.
+ */
+export async function encodeThumbnail(
+  canvas: HTMLCanvasElement,
+  signal: AbortSignal,
+  alpha = false,
+): Promise<Blob | null> {
   const blob = await abortable(
     new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', POSTER_JPEG_QUALITY),
+      alpha
+        ? canvas.toBlob(resolve, 'image/png')
+        : canvas.toBlob(resolve, 'image/jpeg', POSTER_JPEG_QUALITY),
     ),
     signal,
   )

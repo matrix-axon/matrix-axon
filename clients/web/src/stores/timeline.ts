@@ -22,6 +22,8 @@ import {
   type MediaProbe,
   type SendMediaInfo,
 } from '../media/media-probe'
+import { needsClientThumbnail, probeImage } from '../media/image-probe'
+import { isPdf, probePdf } from '../media/pdf-probe'
 import type { MediaSendSupport } from './capabilities'
 import { perfMark } from '../perf'
 import type { PreviewInput } from '../incoming-share/contract'
@@ -60,12 +62,36 @@ export interface MediaSendPlan {
   /** One per send the user sees, kept across its retries. */
   txnId: string
   /**
-   * The video or audio probe (ADR 0142 § 7), started when the upload first
-   * started; absent when none applies or none has started.
+   * The probe for `info` and a thumbnail (ADR 0142 § 7, [`sendProbe`]),
+   * started when the upload first started; absent when none applies or none
+   * has started.
    */
   probe?: Promise<MediaProbe | null>
   /** What the last `send-media` request carried, once one went out. */
   sent?: { info: SendMediaInfo | null; thumbnail: boolean }
+}
+
+/**
+ * The send-time probe for `file` (ADR 0142 § 3 and § 7): whatever the server
+ * cannot work out for itself, read in the browser. A video's dimensions,
+ * duration and poster; an audio file's duration; the dimensions and a
+ * thumbnail of an image the server cannot decode (HEIC, AVIF); a PDF's first
+ * page. `null` for anything else, which the server covers or nobody can.
+ */
+export function sendProbe(
+  file: File,
+  kind: UploadKind,
+): Promise<MediaProbe | null> | null {
+  switch (kind) {
+    case 'video':
+      return probeVideo(file)
+    case 'audio':
+      return probeAudio(file)
+    case 'image':
+      return needsClientThumbnail(file) ? probeImage(file) : null
+    case 'file':
+      return isPdf(file) ? probePdf(file) : null
+  }
 }
 
 type SendOptions = {
@@ -1701,7 +1727,7 @@ export function createTimelineStore(
   }
 
   /**
-   * Stage a video's poster as an `image` upload (ADR 0142 § 7), or `null`
+   * Stage a probe's thumbnail as an `image` upload (ADR 0142 § 7), or `null`
    * when the probe made none.
    */
   async function stagePoster(
@@ -1709,9 +1735,14 @@ export function createTimelineStore(
   ): Promise<UploadResult | null> {
     const poster = (await probe)?.poster ?? null
     if (poster === null) return null
+    const type = poster.type || 'image/jpeg'
     return media.upload(
       accountId,
-      new File([poster], 'poster.jpg', { type: poster.type || 'image/jpeg' }),
+      new File(
+        [poster],
+        type === 'image/png' ? 'thumbnail.png' : 'thumbnail.jpg',
+        { type },
+      ),
       'image',
     )
   }
@@ -1780,11 +1811,11 @@ export function createTimelineStore(
   /**
    * Upload the bytes for an echo already in the slice, and send the event.
    *
-   * A video or audio file is probed for its `info` and poster (ADR 0142 § 7)
-   * while its bytes upload, so on any upload of more than a few seconds the
-   * probe adds no time. Only against a server that applies what it finds
-   * (`send_media_thumbnails`); a failed probe or poster upload sends the
-   * media without them.
+   * A file the server cannot inspect itself is probed for its `info` and a
+   * thumbnail ([`sendProbe`], ADR 0142 § 7) while its bytes upload, so on
+   * any upload of more than a few seconds the probe adds no time. Only
+   * against a server that applies what it finds (`send_media_thumbnails`); a
+   * failed probe or thumbnail upload sends the media without them.
    */
   async function completeMediaSend(
     localId: string,
@@ -1796,17 +1827,12 @@ export function createTimelineStore(
     let plan = echoMedia?.plan ?? { txnId: randomId() }
     const sent = plan.sent
     const enriched = support?.sendMediaThumbnails.peek() === true
-    if (
-      plan.probe === undefined &&
-      sent === undefined &&
-      enriched &&
-      (kind === 'video' || kind === 'audio')
-    ) {
-      plan = {
-        ...plan,
-        probe: kind === 'video' ? probeVideo(file) : probeAudio(file),
+    if (plan.probe === undefined && sent === undefined && enriched) {
+      const probe = sendProbe(file, kind)
+      if (probe !== null) {
+        plan = { ...plan, probe }
+        patchMediaPlan(localId, { probe })
       }
-      patchMediaPlan(localId, { probe: plan.probe })
     }
     const probe = plan.probe ?? Promise.resolve(null)
     // A retry after a request went out sends what that request sent, so the

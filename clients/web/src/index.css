@@ -6538,6 +6538,12 @@ input[type='checkbox'] {
   object-fit: cover;
 }
 
+/* A PDF's first page is portrait and the tile is not: crop from the top, so
+   the tile shows the page's heading rather than its middle. */
+.media-tile-pdf .media-tile-poster img {
+  object-position: top center;
+}
+
 .media-tile-glyph {
   position: absolute;
   top: 50%;

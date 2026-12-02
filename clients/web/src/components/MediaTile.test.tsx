@@ -105,6 +105,57 @@ describe('MediaTile', () => {
     )
   })
 
+  it("shows a PDF's first-page thumbnail in place of the paper glyph", async () => {
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/media/:account/:server/:media`,
+        () =>
+          new HttpResponse(new Uint8Array([1, 2, 3]), {
+            headers: { 'content-type': 'image/jpeg' },
+          }),
+      ),
+    )
+    const pdf = (thumbnailUrl: string | null) =>
+      video({
+        kind: 'file',
+        filename: 'report.pdf',
+        mimetype: 'application/pdf',
+        thumbnailUrl,
+        encrypted: true,
+      })
+
+    const bare = renderAttachment(pdf(null))
+    expect(bare.container.querySelector('.media-tile-glyph')).toBeTruthy()
+    cleanup()
+
+    const { container, getByText } = renderAttachment(pdf('mxc://hs/page1'))
+    await waitFor(() =>
+      expect(container.querySelector('.media-tile-pdf img')).toBeTruthy(),
+    )
+    expect(container.querySelector('.media-tile-glyph')).toBeNull()
+    // The kind badge stays: the page alone does not say it is a PDF.
+    expect(getByText('PDF')).toBeTruthy()
+  })
+
+  it('keeps the play glyph over a video poster', async () => {
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/media/:account/:server/:media/thumbnail`,
+        () =>
+          new HttpResponse(new Uint8Array([1, 2, 3]), {
+            headers: { 'content-type': 'image/jpeg' },
+          }),
+      ),
+    )
+    const { container } = renderAttachment(
+      video({ thumbnailUrl: 'mxc://hs/poster' }),
+    )
+    await waitFor(() =>
+      expect(container.querySelector('.media-tile-poster img')).toBeTruthy(),
+    )
+    expect(container.querySelector('.media-tile-glyph')).toBeTruthy()
+  })
+
   it('fetches an encrypted poster whole, since the server cannot thumbnail it', async () => {
     // No `/thumbnail` handler: the server answers that with a 400 for
     // encrypted media, and an unhandled request fails this test.
