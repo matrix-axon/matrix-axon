@@ -99,6 +99,9 @@ A failed download remains visible on the card after closing the viewer; opening 
 A single tap opens the preview; configured double-tap, touch-and-hold, and swipe actions still work over the card, while links and the download icon keep their own actions.
 Unsupported or oversized attachments remain download-only, and preview bytes load only after opening the card.
 
+Timeline images fit within 320 × 320 CSS pixels, including images with no sender thumbnail or dimensions.
+Select an image attachment or a standalone image in formatted text to view the original in the lightbox.
+
 Use `/collapse` or **Ctrl+Alt+C** (**⌘+Option+C** on macOS) to hide timeline images, stickers, and preview cards, including grouped images and video/file cards.
 Use `/expand` or **Ctrl+Alt+E** (**⌘+Option+E** on macOS) to show them again.
 Captions, filenames, download controls, and message links remain available; avatars and inline emoji stay visible.
