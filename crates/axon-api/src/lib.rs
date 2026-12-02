@@ -241,11 +241,22 @@ fn serve_under(app: Router, base_path: BasePath) -> Router {
 
 async fn strip_base_path(State(base_path): State<BasePath>, mut request: Request) -> Request {
     let uri = request.uri();
-    if let Some(uri) = base_path
-        .strip(uri.path())
-        .and_then(|path| with_path(uri, path))
-    {
-        *request.uri_mut() = uri;
+    let Some(path) = base_path.strip(uri.path()) else {
+        return request;
+    };
+    match with_path(uri, path) {
+        Some(uri) => *request.uri_mut() = uri,
+        // Not expected: the path is a suffix of one already parsed, and the
+        // base is unreserved characters only. If it happens the request goes
+        // on unstripped and 404s, so say why. Not the path itself, which may
+        // carry a media ticket.
+        None => {
+            debug_assert!(false, "a stripped request URI did not rebuild");
+            tracing::warn!(
+                base_path = base_path.as_str(),
+                "could not rebuild a request URI without the base path; serving it as received"
+            );
+        }
     }
     request
 }

@@ -75,6 +75,12 @@ pub enum RelocateError {
          be served under a base path; set server.web_client = false to serve the API only"
     )]
     SeveralMarkers,
+    #[error(
+        "the web client's index.html is not valid UTF-8, so it cannot be served under a base \
+         path; serve a bundle built from the same commit as this server, or set \
+         server.web_client = false to serve the API only"
+    )]
+    NotUtf8,
 }
 
 /// A built web client, keyed by URL path (`/index.html`, `/assets/app-1a2b.js`).
@@ -114,7 +120,8 @@ impl Bundle {
             return Ok(self.clone());
         }
         let index = &self.files["/index.html"];
-        let html = String::from_utf8_lossy(&index.bytes);
+        // Refused rather than read lossily, which would serve changed bytes.
+        let html = std::str::from_utf8(&index.bytes).map_err(|_| RelocateError::NotUtf8)?;
         match html.matches(BASE_MARKER).count() {
             0 => return Err(RelocateError::NoMarker),
             1 => {}
@@ -455,6 +462,21 @@ mod tests {
         );
         // The root serves what it serves today, marker or not.
         assert!(bundle().relocate(&BasePath::root()).is_ok());
+    }
+
+    #[test]
+    fn relocation_refuses_an_index_that_is_not_utf8() {
+        let invalid = Bundle::new(&[(
+            "/index.html",
+            b"<base href=\"/\"><title>\xff</title>".as_slice(),
+        )])
+        .unwrap();
+        assert_eq!(
+            invalid.relocate(&BasePath::parse("/axon").unwrap()).err(),
+            Some(RelocateError::NotUtf8)
+        );
+        // The root serves the bytes as they are.
+        assert!(invalid.relocate(&BasePath::root()).is_ok());
     }
 
     #[test]
