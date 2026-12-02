@@ -15,7 +15,10 @@ allowBuilds:
 overrides:
   # CVE-2026-118764: minimatch < 11.0.1 contains an attacker-controlled pattern
   # amplification in firstPhasePreProcess() when optimizationLevel >= 2.
-  'minimatch': '^11.0.1'
+  # CVE-2026-140006 and CVE-2026-140008: two more minimatch vulnerabilities
+  # impacting minimatch < 11.0.8. Pinning to 11.0.10 since that also fixes
+  # some minor nits from 11.0.8.
+  'minimatch': '^11.0.10'
   # GHSA-2883-xcg3-v3hh: js-yaml's `maxTotalMergeKeys` did not bound CPU use on
   # a merge-key bomb. Our own dependency is already 4.3.2, and so is the copy
   # `@redocly/openapi-core` currently pins; this floor covers an older pin in a
