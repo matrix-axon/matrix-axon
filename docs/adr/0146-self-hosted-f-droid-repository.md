@@ -77,6 +77,8 @@ The workflow can also be run by hand to build without signing or attaching, so a
 
 The key inside `google-services.json` is restricted in Google Cloud Console to the package name `org.matrixaxon.axon` and the SHA-1 of each certificate that signs the app.
 A key restricted by certificate rejects requests from an app signed by a key it has not been told about, so the distribution key's SHA-1 is added next to Play's before the first release.
+The SHA-1 that counts for Play is the one of its app signing certificate, shown in Play Console under App integrity, and not the upload key's: Play re-signs what it delivers.
+That one was missing from the restriction when it was first checked, and Firebase refused a request carrying it (HTTP 403) until it was added.
 
 ### 5. A separate repository publishes the F-Droid index
 
