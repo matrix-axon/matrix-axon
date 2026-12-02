@@ -38,7 +38,7 @@ Do not paste access tokens, passwords, or recovery keys into an issue, a discuss
 
 ## Email
 
-If you cannot use Matrix or GitHub, write to [matrix@bostoncoop.net](mailto:matrix@bostoncoop.net).
+If you cannot use Matrix or GitHub, write to [info@matrixaxon.org](mailto:info@matrixaxon.org).
 
 ## Whose server is it?
 
