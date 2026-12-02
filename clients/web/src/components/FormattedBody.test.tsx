@@ -2,7 +2,15 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { LocationProvider } from 'preact-iso'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+} from 'vitest'
 import { ServicesContext } from '../services'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { FormattedBody } from './FormattedBody'
@@ -652,7 +660,7 @@ describe('FormattedBody plain-text linkification', () => {
 })
 
 describe('FormattedBody inline media (ADR 0064)', () => {
-  it('resolves an inline data-mxc image to a blob src after mount', async () => {
+  beforeEach(() => {
     server.use(
       http.get(
         `${TEST_BASE_URL}/v1/media/:account/:server/:media`,
@@ -660,6 +668,9 @@ describe('FormattedBody inline media (ADR 0064)', () => {
           new HttpResponse(PNG, { headers: { 'content-type': 'image/png' } }),
       ),
     )
+  })
+
+  it('resolves an inline data-mxc image to a blob src after mount', async () => {
     const { container } = renderBody({
       body: 'a picture',
       content: {
@@ -671,5 +682,47 @@ describe('FormattedBody inline media (ADR 0064)', () => {
     // The sanitizer stashed the mxc in data-mxc and dropped src.
     expect(img.getAttribute('data-mxc')).toBe('mxc://hs/inline')
     await waitFor(() => expect(img.getAttribute('src')).toMatch(/^blob:/))
+  })
+
+  it('keeps the lightbox open across an edit and restores focus to the updated opener', async () => {
+    const services = testServices()
+    const view = (alt: string, hideImages = false) => (
+      <ServicesContext.Provider value={services}>
+        <FormattedBody
+          accountId={ACCOUNT}
+          body={alt}
+          content={{
+            format: 'org.matrix.custom.html',
+            formatted_body: `<img src="mxc://hs/inline" alt="${alt}">`,
+          }}
+          hideImages={hideImages}
+        />
+      </ServicesContext.Provider>
+    )
+    const { findByRole, getByRole, queryByRole, rerender } = render(
+      view('Photo'),
+    )
+    const opener = await findByRole('button', { name: 'Open image: Photo' })
+    opener.focus()
+    fireEvent.click(opener)
+    await findByRole('dialog', { name: 'Photo' })
+
+    rerender(view('Edited photo'))
+    const updatedOpener = await findByRole('button', {
+      name: 'Open image: Edited photo',
+    })
+    expect(opener.isConnected).toBe(false)
+    expect(getByRole('dialog', { name: 'Photo' })).toBeTruthy()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(queryByRole('dialog')).toBeNull())
+    expect(document.activeElement).toBe(updatedOpener)
+
+    fireEvent.click(updatedOpener)
+    await findByRole('dialog', { name: 'Edited photo' })
+    rerender(view('Edited photo', true))
+    expect(queryByRole('dialog')).toBeNull()
+    rerender(view('Edited photo'))
+    await findByRole('button', { name: 'Open image: Edited photo' })
+    expect(queryByRole('dialog')).toBeNull()
   })
 })

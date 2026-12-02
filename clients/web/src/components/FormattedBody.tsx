@@ -356,6 +356,7 @@ export function FormattedBody({
   const [openImage, setOpenImage] = useState<{
     accountId: string
     media: ParsedMedia
+    opener: HTMLButtonElement
   } | null>(null)
   const roomList = rooms.rooms.value
   const roomTitles = rooms.titles.value
@@ -429,6 +430,16 @@ export function FormattedBody({
     hideImages,
   ])
 
+  // An edit can replace the thumbnail DOM while the reader is viewing the
+  // original. Clear the selection when formatted images leave this surface.
+  const selectedImage =
+    html !== null && !hideImages && openImage?.accountId === accountId
+      ? openImage
+      : null
+  if (selectedImage !== openImage) {
+    setOpenImage(null)
+  }
+
   // Resolve inline `<img data-mxc>` (the sanitizer moved a safe `mxc://` src
   // here) to authenticated blob URLs after mount. This is imperative DOM
   // because the subtree came from `dangerouslySetInnerHTML`; each handle is
@@ -479,6 +490,7 @@ export function FormattedBody({
         button.onclick = () =>
           setOpenImage({
             accountId,
+            opener: button,
             media: {
               kind: 'image',
               url: mxc,
@@ -497,9 +509,6 @@ export function FormattedBody({
       cancelled = true
       for (const button of imageButtons) {
         button.replaceWith(...button.childNodes)
-      }
-      if (imageButtons.length > 0) {
-        setOpenImage(null)
       }
       for (const handle of handles) {
         handle.release()
@@ -604,13 +613,27 @@ export function FormattedBody({
           {roomLinkError}
         </span>
       )}
-      {openImage?.accountId === accountId && (
+      {selectedImage !== null && (
         <Lightbox
-          label={openImage.media.filename}
+          label={selectedImage.media.filename}
           caption={null}
           onClose={() => setOpenImage(null)}
+          restoreTo={() => {
+            if (selectedImage.opener.isConnected) return selectedImage.opener
+            const buttons =
+              rootRef.current?.querySelectorAll<HTMLButtonElement>(
+                '.media-open',
+              )
+            return (
+              Array.from(buttons ?? []).find(
+                (button) =>
+                  button.firstElementChild?.getAttribute('data-mxc') ===
+                  selectedImage.media.url,
+              ) ?? null
+            )
+          }}
         >
-          <LightboxImage accountId={accountId} media={openImage.media} />
+          <LightboxImage accountId={accountId} media={selectedImage.media} />
         </Lightbox>
       )}
     </>
