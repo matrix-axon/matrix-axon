@@ -1,4 +1,5 @@
 import { signal, type Signal } from '@preact/signals'
+import { appLocalStorage, appSessionStorage } from '../app-base'
 
 export type AuthStorageMode = 'persistent' | 'session'
 
@@ -21,8 +22,8 @@ export interface AuthPersistenceOptions {
 }
 
 export function createAuthPersistence({
-  persistentStorage = window.localStorage,
-  sessionStorage = window.sessionStorage,
+  persistentStorage = appLocalStorage(),
+  sessionStorage = appSessionStorage(),
   rememberMeDefault = true,
 }: AuthPersistenceOptions = {}): AuthPersistence {
   const rememberMe = signal(rememberMeDefault)

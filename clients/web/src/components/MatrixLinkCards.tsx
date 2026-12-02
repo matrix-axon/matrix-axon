@@ -8,8 +8,8 @@ import {
   type LinkedEventResult,
 } from '../linked-events'
 import {
-  localRoomHref,
-  localThreadEventHref,
+  localRoomPath,
+  localThreadEventPath,
   matrixToEventLink,
   type LinkedEventTarget,
 } from '../matrix-to'
@@ -22,6 +22,7 @@ import { roomTitle } from '../stores/room-list'
 import type { EventDto, TimelineEvent } from '../stores/timeline'
 import { formatEventTime } from './EventStatus'
 import { routeRoomPillClick } from './FormattedBody'
+import { appUrl } from '../app-base'
 
 /**
  * What a card says when its `sender_trust` does not support the sender's
@@ -282,14 +283,16 @@ function cardHref(
     relation?.rel_type === 'm.thread' &&
     typeof relation.event_id === 'string'
   ) {
-    return localThreadEventHref(
-      accountId,
-      event.room_id,
-      relation.event_id,
-      event.event_id,
+    return appUrl(
+      localThreadEventPath(
+        accountId,
+        event.room_id,
+        relation.event_id,
+        event.event_id,
+      ),
     )
   }
-  return localRoomHref(accountId, event.room_id, event.event_id)
+  return appUrl(localRoomPath(accountId, event.room_id, event.event_id))
 }
 
 /**

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'preact/hooks'
 import PRIVACY_POLICY_HTML from 'virtual:privacy-policy'
+import { appUrl } from '../app-base'
 
 /**
  * App-wide event asking whatever screen is up to show the privacy policy. The
@@ -37,7 +38,7 @@ export function PrivacyPage({ onBack }: { onBack?: () => void }) {
       <div dangerouslySetInnerHTML={{ __html: PRIVACY_POLICY_HTML }} />
       <p>
         {onBack === undefined ? (
-          <a href="/settings">← Back to settings</a>
+          <a href={appUrl('/settings')}>← Back to settings</a>
         ) : (
           <button type="button" class="link-button" onClick={onBack}>
             ← Back

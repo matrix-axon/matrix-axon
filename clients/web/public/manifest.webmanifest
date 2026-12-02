@@ -1,36 +1,36 @@
 {
-  "id": "/",
+  "id": "./",
   "name": "Axon",
   "short_name": "Axon",
-  "start_url": "/",
-  "scope": "/",
+  "start_url": "./",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#ffffff",
   "protocol_handlers": [
     {
       "protocol": "matrix",
-      "url": "/?matrixLink=%s"
+      "url": "./?matrixLink=%s"
     }
   ],
   "icons": [
     {
-      "src": "/icon-152.png",
+      "src": "icon-152.png",
       "sizes": "152x152",
       "type": "image/png"
     },
     {
-      "src": "/icon-167.png",
+      "src": "icon-167.png",
       "sizes": "167x167",
       "type": "image/png"
     },
     {
-      "src": "/icon-180.png",
+      "src": "icon-180.png",
       "sizes": "180x180",
       "type": "image/png"
     },
     {
-      "src": "/favicon.png",
+      "src": "favicon.png",
       "sizes": "406x406",
       "type": "image/png"
     }

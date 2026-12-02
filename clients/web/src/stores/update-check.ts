@@ -1,4 +1,5 @@
 import { signal, type ReadonlySignal } from '@preact/signals'
+import { appUrl } from '../app-base'
 import { settleWithin } from '../settle-within'
 
 /**
@@ -13,8 +14,13 @@ export interface VersionManifest {
   builtAt: string
 }
 
-/** Where the manifest lives, relative to the origin serving the SPA. */
-export const VERSION_MANIFEST_PATH = '/version.json'
+/**
+ * Where the manifest lives: beside the bundle, so under this instance's base
+ * (ADR 0144 § 3) on the origin serving the SPA.
+ */
+export function versionManifestPath(): string {
+  return appUrl('/version.json')
+}
 
 export type UpdateStatus =
   | 'idle'
@@ -148,7 +154,7 @@ export function parseVersionManifest(value: unknown): VersionManifest | null {
  * de-duplication forever, which is the whole of update detection.
  */
 export async function fetchVersionManifest(
-  path: string = VERSION_MANIFEST_PATH,
+  path: string = versionManifestPath(),
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = MANIFEST_TIMEOUT_MS,
 ): Promise<VersionManifest | null> {

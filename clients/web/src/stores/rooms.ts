@@ -25,6 +25,7 @@ import type { RoomListCache, RoomListServerView } from './room-list-cache'
 import { mergeRoomListDelta } from './room-list-delta'
 import type { EventDto } from './timeline'
 import type { MemberDirectory } from './member-directory'
+import { appLocalStorage } from '../app-base'
 
 export interface RoomPreview {
   /**
@@ -391,7 +392,7 @@ export interface RoomsStoreOptions {
  */
 export function createRoomsStore(
   api: ApiClient,
-  storage: Storage = window.localStorage,
+  storage: Storage = appLocalStorage(),
   cache: RoomListCache | null = null,
   options: RoomsStoreOptions = {},
 ): RoomsStore {

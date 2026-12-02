@@ -2,7 +2,7 @@ import { useLocation } from 'preact-iso'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { apiErrorMessage } from '../api/client'
 import type { components } from '../api/schema'
-import { localRoomHref } from '../matrix-to'
+import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
 import {
@@ -194,7 +194,7 @@ export function UserInfoPanel({
     error: dmError,
     invalidate,
   } = useStartDm(accountId, (roomId) => {
-    location.route(localRoomHref(accountId, roomId, null))
+    location.route(localRoomPath(accountId, roomId, null))
     onClose()
   })
 

@@ -1,5 +1,6 @@
 import { useServices } from '../services'
 import type { Account } from '../stores/accounts'
+import { appUrl } from '../app-base'
 
 export function AccountTrustActions({ account }: { account: Account }) {
   const { verification } = useServices()
@@ -18,7 +19,7 @@ export function AccountTrustActions({ account }: { account: Account }) {
       >
         Verify this device
       </button>
-      <a href={`/accounts?${query}`}>Recover keys</a>
+      <a href={appUrl(`/accounts?${query}`)}>Recover keys</a>
     </span>
   )
 }

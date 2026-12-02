@@ -3,15 +3,60 @@
 // browser tabs can see each other's messages live. A POST to `.../send`
 // broadcasts a `timeline.event` frame to every connected socket, which is
 // exactly how the real server drives live delivery.
+import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:http'
+import { cpSync, mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { createHash, randomUUID } from 'node:crypto'
 import { extname, join, normalize } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SEED_IMAGE_ROOT_OFFSET_MS } from './fixture-times.mjs'
 
 const PORT = Number(process.env.PORT ?? 4599)
-const DIST = fileURLToPath(new URL('../dist', import.meta.url))
+const BUILT_DIST = fileURLToPath(new URL('../dist', import.meta.url))
+
+/**
+ * Serving under a base path, as a deployment behind `[server] base_path` does
+ * (ADR 0144): `AXON_E2E_BASE_PATH=/axon` relocates a scratch copy of `dist/`
+ * with `scripts/relocate-web.sh` (the script a static host runs), and strips
+ * the prefix from each request by whole segments, the server's rule, so the
+ * prefixed and unprefixed forms both reach the same handler. Unset, nothing
+ * moves.
+ */
+const BASE_PATH = process.env.AXON_E2E_BASE_PATH ?? ''
+const DIST = BASE_PATH === '' ? BUILT_DIST : relocatedDist(BASE_PATH)
+const STRIP = BASE_PATH.replace(/\/+$/, '')
+
+function relocatedDist(base) {
+  const copy = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'axon-e2e-'))
+  cpSync(BUILT_DIST, copy, { recursive: true })
+  execFileSync(
+    'sh',
+    [
+      fileURLToPath(new URL('../scripts/relocate-web.sh', import.meta.url)),
+      copy,
+      base,
+    ],
+    { stdio: 'inherit' },
+  )
+  const cleanup = () => rmSync(copy, { recursive: true, force: true })
+  process.on('exit', cleanup)
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => process.exit(0))
+  }
+  return copy
+}
+
+/** `raw` (a request target) with the base removed, if it is under it. */
+function stripBasePath(raw) {
+  if (STRIP === '' || !raw.startsWith(STRIP)) return raw
+  const rest = raw.slice(STRIP.length)
+  if (rest === '') return '/'
+  if (rest.startsWith('/')) return rest
+  if (rest.startsWith('?')) return `/${rest}`
+  return raw
+}
 
 const ACCOUNT_ID = '11111111-1111-4111-8111-111111111111'
 const USER_ID = '@me:hs'
@@ -1646,6 +1691,7 @@ async function handleApi(req, res, url) {
 }
 
 const server = createServer((req, res) => {
+  req.url = stripBasePath(req.url)
   const url = new URL(req.url, `http://${req.headers.host}`)
   // Test-only control surface, deliberately outside `/v1` so it can never be
   // mistaken for app API. Killing every socket without a close frame is the
@@ -1957,6 +2003,7 @@ function clientFrameLength(buffer) {
 }
 
 server.on('upgrade', (req, socket) => {
+  req.url = stripBasePath(req.url)
   if (Date.now() < blockUpgradesUntil) {
     socket.destroy()
     return
@@ -2076,5 +2123,7 @@ async function assertDistTargetsThisMock() {
 await assertDistTargetsThisMock()
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`mock axon backend on http://127.0.0.1:${PORT}`)
+  console.log(
+    `mock axon backend on http://127.0.0.1:${PORT}${BASE_PATH === '' ? '' : ` under ${BASE_PATH}`}`,
+  )
 })

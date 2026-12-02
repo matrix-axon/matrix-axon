@@ -9,7 +9,7 @@ import {
 import type { ComponentChildren } from 'preact'
 import { isGestureControlTarget, MESSAGE_TOUCH_HOLD_MS } from '../gestures'
 import { parseMedia } from '../media/parse-media'
-import { localRoomHref, localThreadEventHref } from '../matrix-to'
+import { localRoomPath, localThreadEventPath } from '../matrix-to'
 import { useShortcuts } from '../shortcuts'
 import { useServices } from '../services'
 import type { SettingsStore } from '../stores/settings'
@@ -64,6 +64,7 @@ export {
   isReactable,
   isStateEvent,
 } from './event-action-eligibility'
+import { appUrl } from '../app-base'
 
 /** The quick-react palette (a full picker is available behind `+`). */
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '😢']
@@ -1236,10 +1237,11 @@ function ReplyContext({
   onJump: ((eventId: string) => void) | undefined
   onOpenUser?: OpenUserHandler
 }) {
-  const href =
+  const href = appUrl(
     threadRootId === undefined
-      ? localRoomHref(accountId, roomId, targetId)
-      : localThreadEventHref(accountId, roomId, threadRootId, targetId)
+      ? localRoomPath(accountId, roomId, targetId)
+      : localThreadEventPath(accountId, roomId, threadRootId, targetId),
+  )
   if (target === undefined) {
     return (
       <blockquote class="reply-context muted">

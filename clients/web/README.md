@@ -371,6 +371,61 @@ stack's single front door, or the Vite dev proxy) — the client then requests
 `/` and relies on the reverse proxy or dev server to route it, with no CORS
 involved.
 
+### Serving under a path
+
+One built bundle runs at any path (ADR 0144). The build is relative
+(`base: './'`), and `index.html` carries exactly one `<base href="/">` as the
+first element of `<head>`: every relative URL in the bundle, the manifest's
+included, resolves against it. Moving the client to `https://example.com/axon/`
+means rewriting that one tag to `<base href="/axon/">`, and nothing else. The
+build fails unless the emitted `index.html` has exactly one marker and no
+root-absolute `src` or `href`.
+
+- **The axon server** rewrites the tag at startup from `[server] base_path`
+  for the bundle it embeds. Nothing to do here.
+- **Any other static host** (the `deploy/web` container, a hand deployment)
+  relocates a built `dist/` with the script, which normalises the base by the
+  server's rules and refuses a bundle that was already relocated:
+
+  ```sh
+  scripts/relocate-web.sh dist /axon
+  ```
+
+- **Development** under a path:
+
+  ```sh
+  AXON_WEB_BASE_PATH=/axon pnpm dev   # http://localhost:5173/axon/
+  ```
+
+  The dev server serves the app and `/axon/v1` under that path, as a prefixed
+  deployment does, and forwards the API to `AXON_SERVER_URL` without the prefix,
+  so an axon server at the root works unchanged. `pnpm preview` ignores the
+  variable: it serves the built bundle unrelocated, at `/`.
+
+In the code, `src/app-base.ts` is the only module that knows the base. It
+keeps two kinds of string apart:
+
+- an **app path** is base-less (`/settings`, `/rooms/dm?user=…`). Routes match
+  it; `useLocation().route(path)`, `navigate(path)` and `appUrl(path)` take one;
+- a **URL** carries the base (`/axon/settings`). An `href`, `history` and the
+  address bar use one. In-app links are absolute, `href={appUrl('/settings')}`,
+  never relative, because preact-iso tests its scope against the raw `href`.
+  `appPathOf(url)` turns a URL back into an app path, or `null` outside this
+  instance.
+
+Browser storage is namespaced by base, except at `/`, where nothing moves: under
+`/axon` the token is `axon.token@/axon` and the cache database is
+`axon-cache@/axon`. Use `appLocalStorage()`, `appSessionStorage()` and
+`appIndexedDb()`, or take a `Storage` parameter. An ESLint rule rejects
+`.pathname` reads, `history.pushState`/`replaceState`, literal in-app `href`s,
+root-absolute `fetch`es other than `/v1/...`, and direct storage access outside
+`app-base.ts`. A prefixed Playwright lane (`pnpm test:e2e:prefixed`) serves a
+bundle relocated by the script under `/axon` and checks the rest.
+
+`tests/fixtures/base-path.json` at the repository root lists the inputs every
+implementation must normalise or refuse alike: the server, `base-path.ts` and
+`relocate-web.sh` are all tested against it.
+
 ### Build identity
 
 The Settings page shows the bundle's build identity so testers can confirm which
@@ -655,20 +710,21 @@ provider can still slot in later behind the same seam.
 
 ## Scripts
 
-| Script                              | Purpose                                                                                                                                        |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm dev`                          | Dev server with HMR and the `/v1` proxy                                                                                                        |
-| `pnpm build`                        | Type-check and produce a deployable `dist/`                                                                                                    |
-| `pnpm preview`                      | Serve the built `dist/` locally                                                                                                                |
-| `pnpm gen:api`                      | Regenerate `src/api/schema.d.ts` from the spec                                                                                                 |
-| `pnpm check:api`                    | Check generated API types for drift                                                                                                            |
-| `pnpm test`                         | Vitest, single run                                                                                                                             |
-| `pnpm test:watch`                   | Vitest, watch mode                                                                                                                             |
-| `pnpm test:e2e`                     | Playwright e2e suite (Chromium; CI also gates Firefox and desktop WebKit, then runs iPhone-profile WebKit after a web change merges to `main`) |
-| `pnpm test:e2e:perf`                | The ADR 0071 timeline→room-list perf spec, also under WebKit (sets `PERF=1`, which gates the extra WebKit project in `playwright.config.ts`)   |
-| `pnpm demo`                         | Record the ADR 0086 demo videos against a seeded local stack (needs `DEMO_MANIFEST`; see § Demo recording)                                     |
-| `pnpm lint`                         | ESLint + Prettier check                                                                                                                        |
-| `pnpm format` / `pnpm format:check` | Prettier write / check                                                                                                                         |
+| Script                              | Purpose                                                                                                                                         |
+| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                          | Dev server with HMR and the `/v1` proxy                                                                                                         |
+| `pnpm build`                        | Type-check and produce a deployable `dist/`                                                                                                     |
+| `pnpm preview`                      | Serve the built `dist/` locally                                                                                                                 |
+| `pnpm gen:api`                      | Regenerate `src/api/schema.d.ts` from the spec                                                                                                  |
+| `pnpm check:api`                    | Check generated API types for drift                                                                                                             |
+| `pnpm test`                         | Vitest, single run                                                                                                                              |
+| `pnpm test:watch`                   | Vitest, watch mode                                                                                                                              |
+| `pnpm test:e2e`                     | Playwright e2e suite (Chromium; CI also gates Firefox and desktop WebKit, then runs iPhone-profile WebKit after a web change merges to `main`)  |
+| `pnpm test:e2e:prefixed`            | The prefixed lane (ADR 0144): a bundle relocated to `/axon` by `scripts/relocate-web.sh`, served there by the mock (`AXON_E2E_BASE_PATH=/axon`) |
+| `pnpm test:e2e:perf`                | The ADR 0071 timeline→room-list perf spec, also under WebKit (sets `PERF=1`, which gates the extra WebKit project in `playwright.config.ts`)    |
+| `pnpm demo`                         | Record the ADR 0086 demo videos against a seeded local stack (needs `DEMO_MANIFEST`; see § Demo recording)                                      |
+| `pnpm lint`                         | ESLint + Prettier check                                                                                                                         |
+| `pnpm format` / `pnpm format:check` | Prettier write / check                                                                                                                          |
 
 An optional live round-trip suite runs against a real server when
 `AXON_LIVE_URL` and `AXON_LIVE_TOKEN` are set (see
@@ -690,6 +746,10 @@ pnpm exec playwright test --project=webkit-desktop
 
 # The iPhone 13 WebKit profile (the post-merge lane).
 MOBILE_E2E=1 pnpm exec playwright test --project=webkit-iphone
+
+# Under a base path (ADR 0144): only the base-aware specs, against a bundle
+# relocated to /axon. While the variable is set no other project is defined.
+AXON_E2E_BASE_PATH=/axon pnpm exec playwright test --project=chromium-prefixed
 
 # Every configured desktop and iPhone-profile target.
 MOBILE_E2E=1 pnpm exec playwright test

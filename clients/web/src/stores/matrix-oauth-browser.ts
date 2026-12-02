@@ -7,6 +7,7 @@ import {
 import { apiErrorMessage, causeField, type ApiClient } from '../api/client'
 import type { components } from '../api/schema'
 import type { AccountsStore } from './accounts'
+import { appSessionStorage } from '../app-base'
 
 export type MatrixOAuthBrowserFlow =
   components['schemas']['MatrixOAuthBrowserFlowDto']
@@ -110,7 +111,7 @@ export function createMatrixOAuthBrowserStore(
   accounts: AccountsStore,
   options: MatrixOAuthBrowserStoreOptions = {},
 ): MatrixOAuthBrowserStore {
-  const storage = options.storage ?? window.sessionStorage
+  const storage = options.storage ?? appSessionStorage()
   const requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
   const pollDelayMs = options.pollDelayMs ?? POLL_DELAY_MS
   const transportBackoffMs = options.transportBackoffMs ?? TRANSPORT_BACKOFF_MS

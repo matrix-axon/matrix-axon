@@ -7,6 +7,12 @@ import { marked } from 'marked'
 import { defineConfig, type Plugin } from 'vite'
 import preact from '@preact/preset-vite'
 import {
+  BASE_MARKER,
+  basePathHref,
+  checkRelocatableIndex,
+  normaliseBasePath,
+} from './src/base-path.ts'
+import {
   collectDisclosure,
   pickLicenseFile,
   pnpmCommand,
@@ -18,18 +24,57 @@ import {
 // Override the target with AXON_SERVER_URL if your server is not on :8080.
 const axonServer = process.env.AXON_SERVER_URL ?? 'http://localhost:8080'
 
+/**
+ * Where `pnpm dev` serves the app (ADR 0144 § 7): `/` by default, or
+ * `AXON_WEB_BASE_PATH=/axon pnpm dev` to develop under a path. Normalised by
+ * the same rules as the server's `base_path`, so `/axon` and `/axon/` agree and
+ * a value the server would refuse is refused here too.
+ *
+ * Only the development server moves. A build is relative (`base: './'` below)
+ * and is relocated after the fact, by the server or `relocate-web.sh`; `vite
+ * preview` serves that build unrelocated, at `/`.
+ */
+const devBaseHref = (() => {
+  const raw = process.env.AXON_WEB_BASE_PATH?.trim() || '/'
+  try {
+    return basePathHref(normaliseBasePath(raw))
+  } catch (error) {
+    throw new Error(
+      `AXON_WEB_BASE_PATH: ${error instanceof Error ? error.message : error}`,
+      { cause: error },
+    )
+  }
+})()
+
 // The same proxy is given to `vite preview`, so the *built* bundle can be
 // pointed at a real axon without standing up a reverse proxy of its own. The
 // demo recording lane (ADR 0086 phase 3) is why that matters: a demo should
 // show the production bundle, and the axon it reads is a throwaway `--corpus`
 // local stack that lands on a different port every run.
-const axonProxy = {
-  '/v1': {
-    target: axonServer,
-    changeOrigin: true,
-    ws: true,
-  },
+const axonProxyTarget = {
+  target: axonServer,
+  changeOrigin: true,
+  ws: true,
 }
+
+// Under a development base the API moves with the app, as it does behind a
+// real server (the client's default API base is its own base), so the dev
+// proxy listens at `/axon/v1`. It forwards `/v1`, prefix removed, WebSocket
+// included: the axon server on :8080 is usually at the root, where it routes
+// only the unprefixed form, and a server under the same base accepts both.
+const devProxy =
+  devBaseHref === '/'
+    ? { '/v1': axonProxyTarget }
+    : {
+        [`${devBaseHref}v1`]: {
+          ...axonProxyTarget,
+          rewrite: (path: string) => path.slice(devBaseHref.length - 1),
+        },
+      }
+
+// Preview serves `dist` as it was built: at `/`, marker unrewritten, calling
+// `/v1`. A relocated bundle is the server's or `relocate-web.sh`'s to serve.
+const previewProxy = { '/v1': axonProxyTarget }
 
 // Vite blocks dev-server requests whose Host header isn't localhost. To reach
 // the dev server through another hostname (a tunnel, a LAN name, a reverse
@@ -154,7 +199,7 @@ function versionManifestPlugin(): Plugin {
       })
     },
     configureServer(server) {
-      server.middlewares.use('/version.json', (_req, res) => {
+      server.middlewares.use(`${devBaseHref}version.json`, (_req, res) => {
         res.setHeader('Content-Type', 'application/json')
         res.setHeader('Cache-Control', 'no-store')
         res.end(versionManifest(apiBase))
@@ -195,6 +240,37 @@ function versionManifestPlugin(): Plugin {
         res.setHeader('Content-Type', 'text/plain')
         res.end('not found\n')
       })
+    },
+  }
+}
+
+/**
+ * Fail a build whose `index.html` cannot be relocated (ADR 0144 § 3; see
+ * `checkRelocatableIndex`). The development server has no build to relocate,
+ * so it writes its own base into the marker instead.
+ */
+function relocatableIndex(): Plugin {
+  return {
+    name: 'axon-relocatable-index',
+    enforce: 'post',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html, context) {
+        if (context.server !== undefined) {
+          return html.replace(BASE_MARKER, `<base href="${devBaseHref}">`)
+        }
+        return html
+      },
+    },
+    generateBundle(_options, bundle) {
+      const index = bundle['index.html']
+      if (index === undefined || index.type !== 'asset') {
+        this.error('the build emitted no index.html to check for <base>')
+      }
+      const problem = checkRelocatableIndex(String(index.source))
+      if (problem !== null) {
+        this.error(problem)
+      }
     },
   }
 }
@@ -452,7 +528,13 @@ function isAlive(pid: number): boolean {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ command, isPreview }) => ({
+  // Relative in a build, so the one bundle works under any base (ADR 0144 § 3):
+  // `./assets/...` in `index.html`, chunks preloaded against `import.meta.url`,
+  // CSS `url()`s relative to their stylesheet. The development server cannot
+  // serve a relative base, and serves at `AXON_WEB_BASE_PATH` instead. Preview
+  // (also `command: 'serve'`) serves the unrelocated build at the root.
+  base: command === 'build' ? './' : isPreview ? '/' : devBaseHref,
   build:
     process.env.AXON_SHARE_E2E === '1'
       ? {
@@ -469,6 +551,7 @@ export default defineConfig({
     thirdPartyLicenses(),
     privacyPolicy(),
     versionManifestPlugin(),
+    relocatableIndex(),
     exitWhenOrphaned(),
   ],
   define: {
@@ -511,7 +594,7 @@ export default defineConfig({
     // bare IP addresses, so this is belt and braces for the case where the CLI
     // hands over a hostname instead.
     allowedHosts: tauriDevHost ? [...allowedHosts, tauriDevHost] : allowedHosts,
-    proxy: axonProxy,
+    proxy: devProxy,
     watch: {
       // `src-tauri/` is a Rust crate (ADR 0102, M-W12) that lives inside this
       // package, so Vite's watcher walks into it by default — including
@@ -537,7 +620,7 @@ export default defineConfig({
   // against `pnpm build && pnpm preview --host`.
   preview: {
     allowedHosts,
-    proxy: axonProxy,
+    proxy: previewProxy,
   },
   test: {
     environment: 'jsdom',
@@ -550,4 +633,4 @@ export default defineConfig({
     // tests.
     include: ['src/**/*.{test,spec}.{ts,tsx}', 'e2e/**/*.vitest.ts'],
   },
-})
+}))

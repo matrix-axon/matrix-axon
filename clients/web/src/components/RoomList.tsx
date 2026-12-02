@@ -9,7 +9,7 @@ import {
   useState,
 } from 'preact/hooks'
 import { SINGLE_PANE_QUERY, layoutMode } from '../layout'
-import { localRoomHref } from '../matrix-to'
+import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import { ErrorBanner } from './ErrorBanner'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
@@ -47,6 +47,7 @@ import {
 } from '../stores/settings'
 import { rowWindow, scrollToReveal } from './virtual-window'
 import { scrollParentOf } from '../scroll-parent'
+import { appPathOf, appUrl } from '../app-base'
 
 const FILTERS: { value: RoomFilter; label: string; shortLabel: string }[] = [
   { value: 'all', label: 'All rooms', shortLabel: 'All' },
@@ -231,11 +232,11 @@ export function RoomList() {
     ? rooms.activityKeys.value
     : EMPTY_UNREAD_KEYS
   const navigateToRoom = useCallback(
-    (room: RoomDto, href: string) => {
+    (room: RoomDto, path: string) => {
       const key = roomKey(room)
       perfMark('room-list:navigate-to-room', { key })
       rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)
-      location.route(href)
+      location.route(path)
     },
     [location, rooms],
   )
@@ -646,19 +647,16 @@ export function RoomList() {
    * pressed it is already typing, so the composer is where they carry on, and
    * it takes focus back from the title.
    */
-  const activateRoomByPointer = (room: RoomDto, href: string) => {
+  const activateRoomByPointer = (room: RoomDto, path: string) => {
     if (window.matchMedia(SINGLE_PANE_QUERY).matches) {
-      navigateToRoom(room, href)
+      navigateToRoom(room, path)
       return
     }
-    activateRoom(room, href)
+    activateRoom(room, path)
   }
 
-  const activateRoom = (room: RoomDto, href?: string) => {
-    navigateToRoom(
-      room,
-      href ?? `/${room.account_id}/rooms/${encodeURIComponent(room.room_id)}`,
-    )
+  const activateRoom = (room: RoomDto, path?: string) => {
+    navigateToRoom(room, path ?? roomListPath(room))
     setTimeout(focusComposer)
   }
 
@@ -825,12 +823,13 @@ export function RoomList() {
       }
       const index = Number(active.dataset.index)
       const room = Number.isInteger(index) ? visible[index] : undefined
-      const href = active.getAttribute('href')
-      if (room === undefined || href === null) {
+      // The row's href is a URL, with the base; the router takes the app path.
+      const path = appPathOf(active.getAttribute('href') ?? '')
+      if (room === undefined || path === null) {
         return
       }
       event.preventDefault()
-      activateRoom(room, href)
+      activateRoom(room, path)
     }
   }
   return (
@@ -975,12 +974,12 @@ export function RoomList() {
               <span class="room-actions-label">Rooms</span>
             </summary>
             <div class="room-actions-popover">
-              <a ref={firstRoomAction} href="/rooms/discover#join">
+              <a ref={firstRoomAction} href={appUrl('/rooms/discover#join')}>
                 Join
               </a>
-              <a href="/rooms/dm#dm">DM</a>
-              <a href="/rooms/create#create">Create</a>
-              <a href="/rooms/discover#find">Find</a>
+              <a href={appUrl('/rooms/dm#dm')}>DM</a>
+              <a href={appUrl('/rooms/create#create')}>Create</a>
+              <a href={appUrl('/rooms/discover#find')}>Find</a>
             </div>
           </details>
         </div>
@@ -1011,7 +1010,7 @@ export function RoomList() {
                 onClick={() =>
                   navigateToRoom(
                     selectedSpaceRoom,
-                    localRoomHref(
+                    localRoomPath(
                       selectedSpaceRoom.account_id,
                       selectedSpaceRoom.room_id,
                       null,
@@ -1114,7 +1113,7 @@ export function RoomList() {
       )}
       {invites.count.value > 0 && (
         <a
-          href="/invites"
+          href={appUrl('/invites')}
           class="room-link invites-link"
           data-invites="true"
           aria-current={location.path === '/invites' ? 'page' : undefined}
@@ -1285,6 +1284,11 @@ function visibleRooms(
  * cannot give up any width, so the name absorbed the whole shortfall and was
  * clipped to nothing once a second account put a user id in the meta.
  */
+/** A row's app path (ADR 0144 § 4); its link is `appUrl` of this. */
+function roomListPath(room: RoomDto): string {
+  return `/${room.account_id}/rooms/${encodeURIComponent(room.room_id)}`
+}
+
 function RoomRow({
   room,
   accountLabel,
@@ -1319,13 +1323,13 @@ function RoomRow({
   onDragKey: (key: string | null) => void
   onMoved: (key: string) => void
   /** Navigate on touch taps, but leave touch scroll gestures to the browser. */
-  onNavigate: (room: RoomDto, href: string) => void
+  onNavigate: (room: RoomDto, path: string) => void
   /**
    * A mouse click on the row: navigate, then hand the keyboard to the new
    * room's composer. Touch taps keep `onNavigate`, which leaves focus alone so
    * the soft keyboard does not open over a room the user only meant to read.
    */
-  onPointerActivate: (room: RoomDto, href: string) => void
+  onPointerActivate: (room: RoomDto, path: string) => void
 }) {
   const { rooms, settings, favourites, activeRoom } = useServices()
   const key = roomKey(room)
@@ -1339,7 +1343,7 @@ function RoomRow({
   const unread = count > 0 || messages > 0
   const activity = count === 0 && messages > 0
   const title = roomTitle(room, rooms.titles.value)
-  const href = `/${room.account_id}/rooms/${encodeURIComponent(room.room_id)}`
+  const path = roomListPath(room)
   const setRoomLink = useCallback(
     (link: HTMLAnchorElement | null) => {
       // Preact clears the reflected boolean property to false when this
@@ -1424,7 +1428,7 @@ function RoomRow({
       }}
     >
       <a
-        href={href}
+        href={appUrl(path)}
         class={unread ? 'room-link room-unread' : 'room-link'}
         draggable={canReorder || undefined}
         ref={setRoomLink}
@@ -1501,7 +1505,7 @@ function RoomRow({
           pointerEvent.preventDefault()
           pointerEvent.stopPropagation()
           suppressSyntheticClick()
-          onNavigate(room, href)
+          onNavigate(room, path)
         }}
         onClickCapture={(click) => {
           if (!suppressNextClick.current) {
@@ -1520,7 +1524,7 @@ function RoomRow({
           if (!hasModifier(click)) {
             click.preventDefault()
             click.stopPropagation()
-            onPointerActivate(room, href)
+            onPointerActivate(room, path)
             return
           }
           rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)

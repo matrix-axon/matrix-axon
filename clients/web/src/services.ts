@@ -7,6 +7,13 @@ import {
 import { createContext } from 'preact'
 import { useContext } from 'preact/hooks'
 import { exec } from 'preact-iso/router'
+import {
+  appCacheDatabaseName,
+  appIndexedDb,
+  appLocalStorage,
+  appSessionStorage,
+  currentAppPathname,
+} from './app-base'
 import { createApiClient, inBackground, type ApiClient } from './api/client'
 import {
   ACCOUNT_OWN_IDENTITY_CHANGED,
@@ -21,7 +28,7 @@ import {
   type LiveFrame,
 } from './api/frames'
 import { openLiveSocket } from './api/ws'
-import { setPerfEnabled, setTelemetrySink } from './perf'
+import { setPerfApiBase, setPerfEnabled, setTelemetrySink } from './perf'
 import {
   browserPlatform,
   isInstalledDisplay,
@@ -147,7 +154,7 @@ import {
 import {
   createUpdateChecker,
   fetchVersionManifest,
-  VERSION_MANIFEST_PATH,
+  versionManifestPath,
   type UpdateChecker,
 } from './stores/update-check'
 import { BUILD_INFO } from './build-info'
@@ -305,7 +312,8 @@ export function isRoomRoute(pathname: string): boolean {
  * Which server this client talks to, or `null` if that is not yet known
  * (ADR 0102 § 3). Resolution order: what the user configured, then
  * `VITE_AXON_SERVER_URL` baked in at build time, then the platform's own
- * default — `'/'` in a browser, nothing in a packaged shell.
+ * default — the app's own base in a browser (`/`, or `/axon/` under a path,
+ * ADR 0144), nothing in a packaged shell.
  *
  * `null` is only reachable on a platform with no same-origin API to fall back
  * on, and it means "ask": `AppRoot` renders the setup screen instead of the
@@ -313,7 +321,7 @@ export function isRoomRoute(pathname: string): boolean {
  * for a URL in a deployment that serves the SPA and the API together.
  */
 export function resolveApiBaseUrl(
-  storage: Storage = window.localStorage,
+  storage: Storage = appLocalStorage(),
   platform: Pick<Platform, 'defaultApiBaseUrl'> = browserPlatform(),
 ): string | null {
   return (
@@ -335,7 +343,7 @@ export function resolveApiBaseUrl(
  * the value.
  */
 export function apiBaseUrl(
-  storage: Storage = window.localStorage,
+  storage: Storage = appLocalStorage(),
   platform: Pick<Platform, 'defaultApiBaseUrl'> = browserPlatform(),
 ): string {
   return resolveApiBaseUrl(storage, platform) ?? '/'
@@ -1817,8 +1825,8 @@ export function deviceStateFullReadGate(
 }
 
 export function createServices(
-  storage: Storage = window.localStorage,
-  sessionStorage: Storage = window.sessionStorage,
+  storage: Storage = appLocalStorage(),
+  sessionStorage: Storage = appSessionStorage(),
   // Transport seam (ADR 0102 § 2). Every call that leaves the page goes
   // through this one object, so a packaged build swaps it for the shell's
   // Rust-side transport and no call site below changes.
@@ -1830,6 +1838,7 @@ export function createServices(
   // cheaper and safer than re-reading storage per consumer, which could
   // otherwise hand two consumers two different servers mid-session.
   const baseUrl = apiBaseUrl(storage, platform)
+  setPerfApiBase(baseUrl)
   const auth = createCompositeAuthProvider({
     providers: parseOAuthProviders(import.meta.env.VITE_AXON_OAUTH_PROVIDERS),
     baseUrl,
@@ -1859,7 +1868,7 @@ export function createServices(
   // deployment where the API lives elsewhere (`VITE_AXON_SERVER_URL`).
   const updates = createUpdateChecker({
     currentVersion: BUILD_INFO.version,
-    fetchManifest: () => fetchVersionManifest(VERSION_MANIFEST_PATH),
+    fetchManifest: () => fetchVersionManifest(versionManifestPath()),
     isVisible: () => !document.hidden,
     // A packaged build serves `version.json` out of the bundle it would be
     // comparing, so every check answers "current". Gated at the checker so
@@ -1938,7 +1947,10 @@ export function createServices(
     storage: sessionStorage,
   })
   const qr = createBrowserQrAdapter()
-  const cache = createIndexedDbCacheStore()
+  const cache = createIndexedDbCacheStore(
+    appIndexedDb(),
+    appCacheDatabaseName(),
+  )
   requestPersistentStorage()
   const shell = isTauriRuntime() ? 'tauri' : 'browser'
   const telemetry = createTelemetryStore({
@@ -1974,7 +1986,7 @@ export function createServices(
       enabled: () => settings.cacheRoomList.peek(),
     }),
     {
-      holdPreviewsAtStart: isRoomRoute(window.location.pathname),
+      holdPreviewsAtStart: isRoomRoute(currentAppPathname() ?? ''),
       memberDirectory,
     },
   )

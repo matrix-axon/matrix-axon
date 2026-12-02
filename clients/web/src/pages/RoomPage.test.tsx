@@ -4487,7 +4487,7 @@ describe('RoomPage', () => {
     afterEach(() => vi.unstubAllGlobals())
 
     /**
-     * What `notificationHref` builds for a main-timeline message:
+     * What `notificationPath` builds for a main-timeline message:
      * `?event=<the notified message>`, which is the room's newest event.
      */
     function notificationTap(tag: string) {

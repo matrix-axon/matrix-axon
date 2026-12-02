@@ -4,6 +4,7 @@ import {
   PENDING_KEY as OAUTH_PENDING_KEY,
   SESSION_KEY as OAUTH_SESSION_KEY,
 } from './auth/oauth'
+import { appLocalStorage, appSessionStorage, appUrl } from './app-base'
 /**
  * Which Axon server this client talks to (ADR 0102 § 3).
  *
@@ -63,6 +64,39 @@ export function apiUrl(path: string, baseUrl: string | URL): URL {
   const base = new URL(String(baseUrl), window.location.origin)
   const prefix = base.pathname.replace(/\/+$/, '')
   return new URL(`${prefix}${path}`, base)
+}
+
+/**
+ * The path of a request to `url`, with the API base's own prefix removed when
+ * the request went to that API: `/v1/rooms` for `https://example.com/axon/v1/rooms`
+ * under an API base of `/axon/` (ADR 0144 § 4). Any other URL keeps its whole
+ * path. Telemetry collapses `/v1/...` paths into route templates, and a prefix
+ * left on would hide every one of them.
+ *
+ * `null` for a URL that does not parse.
+ */
+export function requestPath(
+  url: string,
+  baseUrl: string | URL,
+  page: string = window.location.href,
+): string | null {
+  let target: URL
+  let base: URL
+  try {
+    target = new URL(url, page)
+    base = new URL(String(baseUrl), page)
+  } catch {
+    return null
+  }
+  const prefix = base.pathname.replace(/\/+$/, '')
+  if (
+    prefix !== '' &&
+    target.origin === base.origin &&
+    target.pathname.startsWith(`${prefix}/v1/`)
+  ) {
+    return target.pathname.slice(prefix.length)
+  }
+  return target.pathname
 }
 
 export function normalizeServerUrl(raw: string): string | null {
@@ -285,10 +319,10 @@ export function clearStoredServerUrl(storage: Storage): void {
  * document and go to whichever server is chosen next.
  */
 export async function disconnectFromServer(
-  storage: Storage = window.localStorage,
+  storage: Storage = appLocalStorage(),
   clearToken: () => void | Promise<boolean | void> = () => {},
   reload: (url: string) => void = (url) => window.location.assign(url),
-  sessionStorage: Storage = window.sessionStorage,
+  sessionStorage: Storage = appSessionStorage(),
   secureStorage: SecureStorage | null = null,
 ): Promise<boolean> {
   // The push registration has to be deleted by the session that owns it
@@ -321,7 +355,7 @@ export async function disconnectFromServer(
   // the current path, because the current path belongs to the old server.
   if (secureStorage === null) {
     forget([SERVER_URL_KEY, ...CREDENTIAL_KEYS])
-    reload('/')
+    reload(appUrl('/'))
     return Promise.resolve(true)
   }
   forget(CREDENTIAL_KEYS)
@@ -336,7 +370,7 @@ export async function disconnectFromServer(
       return false
     }
     forget([SERVER_URL_KEY])
-    reload('/')
+    reload(appUrl('/'))
     return true
   })
 }

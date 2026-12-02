@@ -18,8 +18,9 @@ import { useShortcuts } from '../shortcuts'
 import type { SearchResult, SearchSort } from '../stores/search'
 import { accountLabels, localpart, roomTitle } from '../stores/room-list'
 import { threadRootId } from '../stores/threads'
-import { localRoomHref, localThreadEventHref } from '../matrix-to'
+import { localRoomPath, localThreadEventPath } from '../matrix-to'
 import { useModalFocus } from './use-modal-focus'
+import { appUrl } from '../app-base'
 
 /**
  * The message-search overlay (ADR 0066, M-W10). Its open state and query live
@@ -464,15 +465,16 @@ function SearchHit({
     ? [{ text: 'message deleted', hit: false }]
     : highlightSnippet(event.body ?? '', terms)
   const rootId = threadRootId(event)
-  const href =
+  const href = appUrl(
     rootId === null
-      ? localRoomHref(event.account_id, event.room_id, event.event_id)
-      : localThreadEventHref(
+      ? localRoomPath(event.account_id, event.room_id, event.event_id)
+      : localThreadEventPath(
           event.account_id,
           event.room_id,
           rootId,
           event.event_id,
-        )
+        ),
+  )
   return (
     <li>
       <a

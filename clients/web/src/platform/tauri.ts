@@ -42,6 +42,7 @@ import {
   subscribeNotificationClicks,
   type NotificationPermissionState,
 } from './notifications'
+import { appLocalStorage } from '../app-base'
 
 export { loadNativeAuth } from './native-auth'
 export { isMobileShell }
@@ -662,7 +663,7 @@ export function tauriPlatform(
       }
       // Remember the id before the post. An iOS tap returns the id and not
       // `extra`; the map turns it back into a room. Desktop 2.5 ignores both.
-      const id = rememberNotificationTarget(localStorage, {
+      const id = rememberNotificationTarget(appLocalStorage(), {
         accountId: message.accountId,
         roomId: message.roomId,
         eventId: message.eventId,
@@ -751,7 +752,7 @@ function startMessageNotifications(): void {
     void onAction((notification) => {
       const click = notificationClickFromPayload(
         notification,
-        readNotificationTargets(localStorage),
+        readNotificationTargets(appLocalStorage()),
       )
       if (click !== null) {
         deliverNotificationClick(click)

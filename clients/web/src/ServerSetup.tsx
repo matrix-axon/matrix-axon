@@ -9,6 +9,7 @@ import {
   normalizeServerUrl,
   storeServerUrl,
 } from './server-url'
+import { appLocalStorage } from './app-base'
 
 /**
  * How long to wait for `/healthz` before giving up. Every outbound call gets a
@@ -40,7 +41,7 @@ type Status =
 export function ServerSetup({
   onConnected,
   platform = browserPlatform(),
-  storage = window.localStorage,
+  storage = appLocalStorage(),
 }: {
   onConnected: (baseUrl: string) => void
   platform?: Pick<Platform, 'fetch'> &

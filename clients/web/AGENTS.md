@@ -328,6 +328,21 @@ before starting a milestone.
   `/:accountId/rooms/:roomId` + `?thread=<root_id>` + `?event=<event_id>` —
   search (M-W10) and the mobile clients build on it; do not change it.
   Deployment requires unknown-path → `index.html` rewrite.
+- **The client may live under a path** (ADR 0144, `src/app-base.ts`). The
+  deep-link contract above is in _app paths_, which are base-less; URLs carry
+  the base. Every in-app link is `href={appUrl(path)}`, every navigation is
+  `route(path)` or `navigate(path)` with an app path, and the current location
+  is read with `appPathOf(location.href)` or `useLocation().path`, never
+  `.pathname`. Helpers that build destinations are named `…Path` and return
+  app paths. Browser storage goes through `appLocalStorage()`,
+  `appSessionStorage()` and `appIndexedDb()`, which add the `@/axon` suffix
+  under a base and nothing at `/`. The `no-restricted-syntax`,
+  `no-restricted-globals` and `no-restricted-properties` rules in
+  `eslint.config.js` enforce all of this outside `app-base.ts`. A lint pass
+  is not proof, because a computed `href` can still skip `appUrl`: a change
+  to navigation adds a case to `e2e/base-path.spec.ts` and runs
+  `pnpm test:e2e:prefixed`. The bundle's one `<base href="/">` in
+  `index.html` is the relocation marker; the build fails without exactly one.
 - **Marking a room read** (`RoomPage`, plus one in `ThreadPanel`): four effects
   claim read state — the optimistic badge clear on mount, the summary-derived
   cross-device marker, the timeline-driven marker + receipt, and the thread

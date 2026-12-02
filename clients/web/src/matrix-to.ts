@@ -1,3 +1,4 @@
+import { appUrl } from './app-base'
 import { localpart, roomTitle, type RoomDto } from './stores/room-list'
 
 const MATRIX_TO_ORIGIN = 'https://matrix.to'
@@ -188,7 +189,9 @@ export function resolveMatrixToRoomLink(
   }
   const room = candidates[0]
   return {
-    href: localRoomHref(context.accountId, room.room_id, target.eventId),
+    href: appUrl(
+      localRoomPath(context.accountId, room.room_id, target.eventId),
+    ),
     label: linkLabel(label, href, roomTitle(room, context.roomTitles)),
     isEventLink: target.eventId !== null,
     action: 'open',
@@ -253,14 +256,18 @@ export function resolveMatrixToUserLink(
   return {
     href:
       options.localDm === true
-        ? localDmHref(target.mxid)
+        ? appUrl(localDmPath(target.mxid))
         : matrixToLink(target.mxid),
     label: linkLabel(label, href, localpart(target.mxid)),
     userId: target.mxid,
   }
 }
 
-export function localDmHref(userId: string): string {
+/**
+ * The app path (ADR 0144 § 4) of a DM with `userId`. A link wraps it in
+ * `appUrl`; a navigation passes it to `route()` or `navigate()`.
+ */
+export function localDmPath(userId: string): string {
   return `/rooms/dm?user=${encodeURIComponent(userId)}`
 }
 
@@ -461,26 +468,33 @@ function shorthandAlias(
   return `#${localpart}:${serverName}`
 }
 
-export function localRoomHref(
+/**
+ * The app path (ADR 0144 § 4) of a room, or of one event in it. A link wraps
+ * it in `appUrl`; a navigation passes it to `route()` or `navigate()`.
+ */
+export function localRoomPath(
   accountId: string,
   roomId: string,
   eventId: string | null,
 ): string {
-  const roomHref = `/${encodeURIComponent(accountId)}/rooms/${encodeURIComponent(roomId)}`
+  const roomPath = `/${encodeURIComponent(accountId)}/rooms/${encodeURIComponent(roomId)}`
   return eventId === null
-    ? roomHref
-    : `${roomHref}?event=${encodeURIComponent(eventId)}`
+    ? roomPath
+    : `${roomPath}?event=${encodeURIComponent(eventId)}`
 }
 
-/** A local deep link that keeps a thread open while revealing one of its replies. */
-export function localThreadEventHref(
+/**
+ * The app path of a reply in a thread, keeping the thread open while revealing
+ * the reply. See {@link localRoomPath}.
+ */
+export function localThreadEventPath(
   accountId: string,
   roomId: string,
   threadRootId: string,
   eventId: string,
 ): string {
-  const roomHref = `/${encodeURIComponent(accountId)}/rooms/${encodeURIComponent(roomId)}`
-  return `${roomHref}?thread=${encodeURIComponent(threadRootId)}&event=${encodeURIComponent(eventId)}`
+  const roomPath = `/${encodeURIComponent(accountId)}/rooms/${encodeURIComponent(roomId)}`
+  return `${roomPath}?thread=${encodeURIComponent(threadRootId)}&event=${encodeURIComponent(eventId)}`
 }
 
 function linkLabel(label: string, href: string, roomName: string): string {
