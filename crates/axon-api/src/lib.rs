@@ -106,7 +106,7 @@ pub use sender::{
     AccountActionsSender, EphemeralSender, LeaveOutcome, MembershipSender, MessageSender,
     PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
 };
-pub use state::{AppState, BootstrapConfig, ManagementConfig, WebClientConfig};
+pub use state::{AppState, BasePathSetupError, BootstrapConfig, ManagementConfig, WebClientConfig};
 pub use sync_state::SyncStateProvider;
 pub use sync_status::{AccountSyncSnapshot, SyncStatusProvider};
 pub use trust::{CurrentTrust, SenderTrustService, TrustBundle, TrustError, TrustSnapshot};
@@ -119,10 +119,14 @@ pub use verification::{FlowStage, FlowSummary, VerificationService, VerifyError}
 pub use web::web_client_embedded;
 #[doc(hidden)]
 pub use web::Bundle as WebBundle;
+pub use web::RelocateError;
 
+use std::collections::BTreeSet;
+
+use axon_core::BasePath;
 use axum::{
     body::Body,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{HeaderMap, Method, Uri},
     middleware::from_fn_with_state,
     response::{Html, IntoResponse, Response},
@@ -142,7 +146,163 @@ use tracing::Level;
 /// Handlers pull just the state they need (e.g. `State<Store>`) via `FromRef`,
 /// so new shared dependencies can be added to `AppState` without touching
 /// existing routes.
+///
+/// Under a base path (ADR 0144) the routes are wrapped so that the prefix is
+/// removed before routing; see [`serve_under`].
 pub fn router(state: AppState) -> Router {
+    let base_path = state.base_path.clone();
+    serve_under(routes(state), base_path)
+}
+
+/// A root route the OpenAPI document does not describe.
+struct UndocumentedRoot {
+    /// Its first path segment, which a base path must not use.
+    segment: &'static str,
+    /// Registers every route under that segment.
+    routes: fn(&AppState) -> Router<AppState>,
+}
+
+/// Every root route outside `/v1`. The router registers these by iterating
+/// this list, so one cannot be added without also being reserved: a base path
+/// whose first segment equals one would swallow it (ADR 0144 section 1). A
+/// test checks the list against the router in both directions.
+const UNDOCUMENTED_ROOTS: &[UndocumentedRoot] = &[
+    UndocumentedRoot {
+        segment: "healthz",
+        routes: healthz_routes,
+    },
+    UndocumentedRoot {
+        segment: "bootstrap",
+        routes: bootstrap_routes,
+    },
+];
+
+/// First segments a base path may not use, because this server answers them
+/// at the root and accepts unprefixed requests (ADR 0144 section 1): the root
+/// of every OpenAPI path, [`UNDOCUMENTED_ROOTS`], and, when there is one, the
+/// web bundle's top-level names. Client route roots (`rooms`, `settings`) are
+/// deliberately not here: the client only ever produces prefixed URLs.
+pub(crate) fn reserved_root_segments(bundle: Option<&web::Bundle>) -> BTreeSet<String> {
+    use utoipa::OpenApi;
+
+    let mut reserved: BTreeSet<String> = ApiDoc::openapi()
+        .paths
+        .paths
+        .keys()
+        .filter_map(|path| root_segment(path))
+        .map(str::to_owned)
+        .collect();
+    reserved.extend(
+        UNDOCUMENTED_ROOTS
+            .iter()
+            .map(|root| root.segment.to_owned()),
+    );
+    if let Some(bundle) = bundle {
+        reserved.extend(bundle.top_level_names().map(str::to_owned));
+    }
+    reserved
+}
+
+/// The first segments of [`UNDOCUMENTED_ROOTS`], for the router test that
+/// checks each one reaches a handler.
+#[doc(hidden)]
+pub fn undocumented_root_segments() -> impl Iterator<Item = &'static str> {
+    UNDOCUMENTED_ROOTS.iter().map(|root| root.segment)
+}
+
+/// `v1` of `/v1/rooms/{room_id}`.
+fn root_segment(path: &str) -> Option<&str> {
+    let segment = path.strip_prefix('/')?.split('/').next()?;
+    (!segment.is_empty()).then_some(segment)
+}
+
+/// Accept requests with and without the base path (ADR 0144 section 2).
+///
+/// The prefix is removed by a layer over an outer router whose only route is
+/// the fallback, so it runs before the real router chooses a handler. A
+/// `Router::layer` on the real router would run after routing, and
+/// `Router::nest` would show the request log `/axon/v1/media-stream/<ticket>`,
+/// which `redacted_request_path` does not recognise. Here every handler, route
+/// template and the redaction see the paths they see at the root.
+///
+/// Never a redirect: under a proxy that strips the prefix, a redirect to the
+/// prefixed form would come back unprefixed and loop.
+fn serve_under(app: Router, base_path: BasePath) -> Router {
+    if base_path.is_root() {
+        return app;
+    }
+    Router::new()
+        .fallback_service(app)
+        .layer(axum::middleware::map_request_with_state(
+            base_path,
+            strip_base_path,
+        ))
+}
+
+async fn strip_base_path(State(base_path): State<BasePath>, mut request: Request) -> Request {
+    let uri = request.uri();
+    let Some(path) = base_path.strip(uri.path()) else {
+        return request;
+    };
+    match with_path(uri, path) {
+        Some(uri) => *request.uri_mut() = uri,
+        // Not expected: the path is a suffix of one already parsed, and the
+        // base is unreserved characters only. If it happens the request goes
+        // on unstripped and 404s, so say why. Not the path itself, which may
+        // carry a media ticket.
+        None => {
+            debug_assert!(false, "a stripped request URI did not rebuild");
+            tracing::warn!(
+                base_path = base_path.as_str(),
+                "could not rebuild a request URI without the base path; serving it as received"
+            );
+        }
+    }
+    request
+}
+
+/// `uri` with its path replaced and its query kept.
+fn with_path(uri: &Uri, path: &str) -> Option<Uri> {
+    let path_and_query = match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    };
+    let mut parts = uri.clone().into_parts();
+    parts.path_and_query = Some(path_and_query.parse().ok()?);
+    Uri::from_parts(parts).ok()
+}
+
+fn healthz_routes(_: &AppState) -> Router<AppState> {
+    // Unversioned operational liveness probe — no auth (a monitor must reach
+    // it without a token).
+    Router::new().route("/healthz", get(healthz))
+}
+
+fn bootstrap_routes(state: &AppState) -> Router<AppState> {
+    Router::new()
+        .route("/bootstrap", any(routes::bootstrap::wrong_url))
+        .route("/bootstrap/token", any(routes::bootstrap::wrong_url))
+        .route(
+            "/bootstrap/oauth/{provider}",
+            any(routes::bootstrap::wrong_url),
+        )
+        .route("/bootstrap/{code}", get(routes::bootstrap::page))
+        .route(
+            "/bootstrap/{code}/token",
+            post(routes::bootstrap::issue_bearer),
+        )
+        .route(
+            "/bootstrap/{code}/oauth/{provider}",
+            get(routes::bootstrap::start_oauth),
+        )
+        .route_layer(from_fn_with_state(
+            state.bootstrap.clone(),
+            routes::bootstrap::require_allowed_peer,
+        ))
+}
+
+/// Every route, at the root.
+fn routes(state: AppState) -> Router {
     // Every `/v1/…` HTTP route requires a valid bearer token (M7b). The guard is
     // a single layer over this sub-router rather than a per-route attachment, so
     // there is no route that can be added without it — including the lifecycle
@@ -712,34 +872,11 @@ pub fn router(state: AppState) -> Router {
             routes::media::stream_ticket_headers,
         ));
 
-    let bootstrap_state = state.bootstrap.clone();
-    let bootstrap_router = Router::new()
-        .route("/bootstrap", any(routes::bootstrap::wrong_url))
-        .route("/bootstrap/token", any(routes::bootstrap::wrong_url))
-        .route(
-            "/bootstrap/oauth/{provider}",
-            any(routes::bootstrap::wrong_url),
-        )
-        .route("/bootstrap/{code}", get(routes::bootstrap::page))
-        .route(
-            "/bootstrap/{code}/token",
-            post(routes::bootstrap::issue_bearer),
-        )
-        .route(
-            "/bootstrap/{code}/oauth/{provider}",
-            get(routes::bootstrap::start_oauth),
-        )
-        .route_layer(from_fn_with_state(
-            bootstrap_state,
-            routes::bootstrap::require_allowed_peer,
-        ));
-
-    Router::new()
-        // Unversioned operational liveness probe — no auth (a monitor must reach
-        // it without a token).
-        .route("/healthz", get(healthz))
-        .merge(bootstrap_router)
-        .merge(authed)
+    let mut app = Router::new();
+    for root in UNDOCUMENTED_ROOTS {
+        app = app.merge((root.routes)(&state));
+    }
+    app.merge(authed)
         // Live event fan-out. Not in the OpenAPI document — a WebSocket upgrade
         // isn't expressible in OpenAPI 3.1; the frame protocol is documented in
         // the `ws` module and ADR 0020. A browser can't set an `Authorization`
@@ -833,19 +970,25 @@ async fn v1_not_found() -> ApiError {
 /// Unmatched non-API paths: the web client, or [`no_web_client`].
 async fn browser_fallback(
     State(web): State<WebClientConfig>,
+    State(base_path): State<BasePath>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
     match web.bundle() {
         Some(bundle) => bundle.respond(&method, uri.path(), &headers),
-        None => no_web_client().into_response(),
+        None => no_web_client(&base_path).into_response(),
     }
 }
 
 /// Browser-facing informational page for a server that serves no web client.
-fn no_web_client() -> Html<&'static str> {
-    Html(
+/// Its hints name the paths under the base, which is how a visitor reached it.
+fn no_web_client(base_path: &BasePath) -> Html<String> {
+    // A base path holds only URL-unreserved characters, none of which HTML
+    // gives a meaning to.
+    let healthz = base_path.join("/healthz");
+    let api = base_path.join("/v1/");
+    Html(format!(
         r#"<!doctype html>
 <html lang="en">
   <head>
@@ -857,11 +1000,89 @@ fn no_web_client() -> Html<&'static str> {
     <h1>Axon</h1>
     <p>Axon is a self-hosted Matrix agent and API server.</p>
     <p>No web interface is served at this address. Use a compatible client such as <code>axon-tui</code>.</p>
-    <p>Operational checks live at <code>/healthz</code>. The API is served under <code>/v1/</code>.</p>
+    <p>Operational checks live at <code>{healthz}</code>. The API is served under <code>{api}</code>.</p>
   </body>
 </html>
 "#,
-    )
+    ))
+}
+
+#[cfg(test)]
+mod base_path_tests {
+    use super::*;
+
+    /// The reserved set covers the API and every undocumented root route, and
+    /// a bundle adds its own top-level names.
+    #[test]
+    fn reserved_segments_cover_the_api_the_undocumented_roots_and_the_bundle() {
+        use utoipa::OpenApi;
+
+        let reserved = reserved_root_segments(None);
+        for path in ApiDoc::openapi().paths.paths.keys() {
+            let root = root_segment(path).expect("a documented path has a root segment");
+            assert!(reserved.contains(root), "{path}");
+        }
+        for root in UNDOCUMENTED_ROOTS {
+            assert!(reserved.contains(root.segment), "{}", root.segment);
+        }
+        assert!(
+            !reserved.contains("rooms"),
+            "client routes are not reserved"
+        );
+
+        let bundle = web::Bundle::new(&[
+            ("/index.html", b"".as_slice()),
+            ("/assets/app.js", b"".as_slice()),
+            ("/version.json", b"".as_slice()),
+        ])
+        .unwrap();
+        let with_bundle = reserved_root_segments(Some(&bundle));
+        for name in ["assets", "index.html", "version.json"] {
+            assert!(with_bundle.contains(name), "{name}");
+        }
+    }
+
+    /// The other direction of the check (ADR 0144 section 1): the router
+    /// registers no root route outside the reserved set. Every route of the
+    /// served router is registered in this file, so its source is the
+    /// inventory; a new `.route("/metrics", ...)` fails here until `metrics`
+    /// joins [`UNDOCUMENTED_ROOTS`].
+    #[test]
+    fn every_route_registered_here_has_a_reserved_root() {
+        let source = include_str!("lib.rs");
+        let source = &source[..source.find("#[cfg(test)]").expect("tests follow the code")];
+        let reserved = reserved_root_segments(None);
+        let mut seen = 0;
+        for call in [".route(", ".nest(", ".route_service(", ".nest_service("] {
+            for (at, _) in source.match_indices(call) {
+                let argument = source[at + call.len()..].trim_start();
+                let Some(literal) = argument.strip_prefix('"') else {
+                    panic!("{call} at byte {at} does not take a string literal path");
+                };
+                let path = &literal[..literal.find('"').expect("closing quote")];
+                let root = root_segment(path).unwrap_or_else(|| panic!("{path:?}"));
+                let root = root.split('{').next().unwrap_or(root);
+                assert!(
+                    reserved.contains(root),
+                    "{path} is registered at the root but {root:?} is not reserved; \
+                     register it through UNDOCUMENTED_ROOTS"
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 50, "the scan found the routes ({seen})");
+    }
+
+    #[test]
+    fn with_path_keeps_the_query_and_the_authority() {
+        let uri: Uri = "/axon/v1/rooms?limit=1&x=%2F".parse().unwrap();
+        assert_eq!(
+            with_path(&uri, "/v1/rooms").unwrap(),
+            "/v1/rooms?limit=1&x=%2F"
+        );
+        let absolute: Uri = "http://example.com/axon?x".parse().unwrap();
+        assert_eq!(with_path(&absolute, "/").unwrap(), "http://example.com/?x");
+    }
 }
 
 #[cfg(test)]

@@ -445,7 +445,28 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     .with_management(config.server.management_api)
     .with_web_client(config.server.web_client)
     .with_push(push)
-    .with_push_changed(push_changed);
+    .with_push_changed(push_changed)
+    // After `with_web_client`: it relocates the web client only when served.
+    .with_base_path(config.server.base_path.clone())
+    .context("serving under server.base_path")?;
+    let base_path = &config.server.base_path;
+    if !base_path.is_root() {
+        tracing::info!(
+            base_path = %base_path,
+            "serving under base path {base_path}; requests without it are accepted too"
+        );
+        if config.oauth.enabled {
+            if let Some(external) = config.oauth.external_base_url.as_deref() {
+                if external_base_url_misses_base_path(external, base_path) {
+                    tracing::warn!(
+                        "oauth.external_base_url ({external}) does not end with server.base_path \
+                         ({base_path}); if clients reach Axon under {base_path}, add it there, or \
+                         sign-in providers will send their callbacks to a path that does not exist"
+                    );
+                }
+            }
+        }
+    }
     if !config.server.management_api {
         tracing::info!(
             "management API disabled (server.management_api = false); \
@@ -453,7 +474,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         );
     }
     if web_client_served(&config) {
-        tracing::info!("web client served at {}", browsable_url(addr));
+        tracing::info!("web client served at {}", browsable_url(addr, base_path));
         if !addr.ip().is_loopback() {
             tracing::warn!(
                 "the web client shares the API's listener ({addr}), so it is reachable from \
@@ -563,18 +584,47 @@ async fn maybe_offer_web_bootstrap(
         web_client_served = web_client_served(config),
         "first-credential web bootstrap armed"
     );
-    Ok(Some(axon_api::BootstrapConfig::new(
-        config.server.bootstrap_web_allow_remote,
-        generate_bootstrap_access_code(),
-        bootstrap_web_client_url(config),
-    )))
+    Ok(Some(
+        axon_api::BootstrapConfig::new(
+            config.server.bootstrap_web_allow_remote,
+            generate_bootstrap_access_code(),
+            bootstrap_web_client_url(
+                config.server.web_client_url.as_deref(),
+                web_client_served(config),
+                &config.server.base_path,
+            ),
+        )
+        // So the URL printed at startup carries the base path too.
+        .with_base_path(config.server.base_path.clone()),
+    ))
 }
 
-/// An address a browser on this machine can open for a listener on `addr`.
-/// `0.0.0.0` and `::` mean "every address" and are not ones to visit, so they
-/// become the loopback address of the same family.
-fn browsable_url(addr: std::net::SocketAddr) -> String {
-    format!("{}/", browsable_origin(addr))
+/// An address a browser on this machine can open for the web client served
+/// under `base_path` by a listener on `addr`. `0.0.0.0` and `::` mean "every
+/// address" and are not ones to visit, so they become the loopback address of
+/// the same family.
+fn browsable_url(addr: std::net::SocketAddr, base_path: &axon_core::BasePath) -> String {
+    format!("{}{}", browsable_origin(addr), base_path.href())
+}
+
+/// Whether `oauth.external_base_url` looks like it forgot the base path (ADR
+/// 0144 section 6). It is not derived from `base_path`, because it also
+/// carries the public scheme and host, but its path almost always ends with
+/// the base, and a missing one shows up only as a sign-in callback that 404s.
+fn external_base_url_misses_base_path(
+    external_base_url: &str,
+    base_path: &axon_core::BasePath,
+) -> bool {
+    if base_path.is_root() {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(external_base_url) else {
+        return false;
+    };
+    // `base_path` begins with `/`, so this matches whole segments only.
+    !url.path()
+        .trim_end_matches('/')
+        .ends_with(base_path.as_str())
 }
 
 /// [`browsable_url`] without the trailing slash, for a path to follow.
@@ -596,14 +646,17 @@ fn web_client_served(config: &Config) -> bool {
 
 /// Where the bootstrap success page hands the new credential. An explicit
 /// `server.web_client_url` wins. Without one, a process that serves the web
-/// client itself is its own answer: `/` is same-origin, so the page's "Open
-/// web client" button can sign the browser in with nothing to paste.
-fn bootstrap_web_client_url(config: &Config) -> Option<String> {
-    config
-        .server
-        .web_client_url
-        .clone()
-        .or_else(|| web_client_served(config).then(|| "/".to_owned()))
+/// client itself is its own answer: its base path (`/`, or `/axon/` under ADR
+/// 0144) is same-origin, so the page's "Open web client" button can sign the
+/// browser in with nothing to paste.
+fn bootstrap_web_client_url(
+    configured: Option<&str>,
+    web_client_served: bool,
+    base_path: &axon_core::BasePath,
+) -> Option<String> {
+    configured
+        .map(str::to_owned)
+        .or_else(|| web_client_served.then(|| base_path.href()))
 }
 
 fn generate_bootstrap_access_code() -> String {
@@ -901,7 +954,8 @@ async fn shutdown_signal() {
 
 #[cfg(test)]
 mod browsable_url_tests {
-    use super::{browsable_origin, browsable_url};
+    use super::{browsable_origin, browsable_url, external_base_url_misses_base_path};
+    use axon_core::BasePath;
 
     #[test]
     fn an_unspecified_bind_is_reported_as_loopback() {
@@ -911,8 +965,70 @@ mod browsable_url_tests {
             ("[::]:8473", "http://[::1]:8473/"),
             ("192.0.2.7:8080", "http://192.0.2.7:8080/"),
         ] {
-            assert_eq!(browsable_url(bound.parse().expect("address")), url);
+            assert_eq!(
+                browsable_url(bound.parse().expect("address"), &BasePath::root()),
+                url
+            );
         }
+    }
+
+    #[test]
+    fn the_bootstrap_handoff_defaults_to_the_base_path() {
+        use super::bootstrap_web_client_url;
+        let base = BasePath::parse("/axon").unwrap();
+        assert_eq!(
+            bootstrap_web_client_url(None, true, &base).as_deref(),
+            Some("/axon/")
+        );
+        assert_eq!(
+            bootstrap_web_client_url(None, true, &BasePath::root()).as_deref(),
+            Some("/")
+        );
+        assert_eq!(bootstrap_web_client_url(None, false, &base), None);
+        assert_eq!(
+            bootstrap_web_client_url(Some("https://web.example/"), true, &base).as_deref(),
+            Some("https://web.example/"),
+            "an explicit URL wins"
+        );
+    }
+
+    #[test]
+    fn the_web_client_url_carries_the_base_path() {
+        let base = BasePath::parse("/axon").unwrap();
+        assert_eq!(
+            browsable_url("0.0.0.0:8080".parse().unwrap(), &base),
+            "http://127.0.0.1:8080/axon/"
+        );
+    }
+
+    #[test]
+    fn an_external_base_url_without_the_base_path_is_flagged() {
+        let base = BasePath::parse("/axon").unwrap();
+        for external in [
+            "https://example.com/axon",
+            "https://example.com/axon/",
+            "https://example.com/apps/axon/",
+        ] {
+            assert!(
+                !external_base_url_misses_base_path(external, &base),
+                "{external}"
+            );
+        }
+        for external in [
+            "https://example.com",
+            "https://example.com/",
+            "https://example.com/xaxon/",
+            "https://example.com/axon/v1",
+        ] {
+            assert!(
+                external_base_url_misses_base_path(external, &base),
+                "{external}"
+            );
+        }
+        assert!(!external_base_url_misses_base_path(
+            "https://example.com",
+            &BasePath::root()
+        ));
     }
 
     #[test]

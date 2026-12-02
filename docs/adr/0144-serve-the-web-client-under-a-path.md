@@ -1,6 +1,6 @@
 # ADR 0144 — Serve the web client and the API under a configurable path
 
-**Status:** Proposed.
+**Status:** Accepted. Implementation is tracked in [issue 1333](https://github.com/matrix-axon/matrix-axon/issues/1333).
 
 ## Context
 

@@ -210,6 +210,7 @@ See `docs/mvp/prd.md` for the full product description.
   Every job that ships a server binary builds with `--features embed-web` and `AXON_WEB_DIST` set (the `web-bundle` action exports it), then runs `scripts/assert-web-embedded.sh` on the result; a new release lane must do the same.
   The one exception is the Docker server image (the root `Dockerfile`, `publish-images.yml`), which stays without the web client because the stack's `web` container serves it; do not change that outside #687.
   `scripts/embed-web-smoke.sh` boots such a binary against a throwaway database and checks the bundle over HTTP, in CI (`embed-web.yml`) or by hand.
+  Under `[server] base_path` (ADR 0144) the router strips the prefix before routing and the server rewrites the bundle's `<base href="/">` marker at startup; `tests/fixtures/base-path.json` is the shared normalisation fixture, which the server's `BasePath` parser is tested against (any other implementation that accepts a base path must be tested against it too), and a new root route outside `/v1` must be registered through `UNDOCUMENTED_ROOTS` in `crates/axon-api/src/lib.rs`.
   The cache rules in `crates/axon-api/src/web.rs` and in `deploy/web/Caddyfile` are the same rules (ADR 0087): change one, change the other.
 - **Spelling:** U.S. English throughout all source files, comments, and docs (e.g. "initialize" not "initialise", "honors" not "honours").
   Note that the Matrix spec itself uses some Britishisms (`m.tag` `favourite`), in which case the standard should be used in code.

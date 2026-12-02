@@ -13,19 +13,37 @@ fn ticket_app(
     media: Arc<dyn MediaProxy>,
     verifier: StubTokenVerifier,
 ) -> axum::Router {
+    ticket_app_under(store, media, verifier, "/")
+}
+
+/// [`ticket_app`] served under `base_path` (ADR 0144).
+fn ticket_app_under(
+    store: Store,
+    media: Arc<dyn MediaProxy>,
+    verifier: StubTokenVerifier,
+    base_path: &str,
+) -> axum::Router {
     let (live, _rx) = tokio::sync::broadcast::channel(16);
-    axon_api::router(AppState::new(
-        store,
-        live,
-        Arc::new(StubSender::ok("$unused:localhost")),
-        Arc::new(StubLifecycle::ok(Uuid::nil())),
-        Arc::new(StubVerification::ok("$unused-flow")),
-        Arc::new(StubTrust::ok()),
-        Arc::new(StubDeviceList::ok()),
-        Arc::new(verifier),
-        media,
-        None,
-    ))
+    let base_path = axon_core::BasePath::parse(base_path).expect("a valid base path");
+    axon_api::router(
+        AppState::new(
+            store,
+            live,
+            Arc::new(StubSender::ok("$unused:localhost")),
+            Arc::new(StubLifecycle::ok(Uuid::nil())),
+            Arc::new(StubVerification::ok("$unused-flow")),
+            Arc::new(StubTrust::ok()),
+            Arc::new(StubDeviceList::ok()),
+            Arc::new(verifier),
+            media,
+            None,
+        )
+        // Not the web client: under `embed-web` the bundle built in would be
+        // relocated, and these tests are about the API.
+        .with_web_client(false)
+        .with_base_path(base_path)
+        .expect("an allowed base path"),
+    )
 }
 
 struct Fixture {
@@ -537,5 +555,48 @@ async fn a_ticket_never_reaches_the_log_or_an_error_body() {
         let text = String::from_utf8_lossy(body);
         assert!(!text.contains(&ticket), "an error body repeats it: {text}");
     }
+    fx.store.delete_account_row(fx.account_id).await.unwrap();
+}
+
+/// ADR 0144 section 2: under a base path the prefix is gone before the request
+/// log sees the path, so a ticket reached through it is redacted as at the
+/// root, not logged as `/axon/v1/media-stream/<ticket>`.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_ticket_under_the_base_path_never_reaches_the_log() {
+    let fx = Fixture::new().await;
+    let (_, mxc) = fx.media("video/mp4").await;
+    let app = ticket_app_under(
+        fx.store.clone(),
+        Arc::new(ConfiguredMediaProxy::ok(DATA)),
+        StubTokenVerifier::ok(),
+        "/axon",
+    );
+    let path = mint_path(&app, &format!("/axon{}", fx.mint_uri(&mxc))).await;
+    assert!(
+        path.starts_with("/v1/media-stream/"),
+        "the API path, which the client joins onto its API base: {path}"
+    );
+    let ticket = path.strip_prefix("/v1/media-stream/").unwrap().to_owned();
+
+    let logs = logged({
+        let (app, path) = (app.clone(), path.clone());
+        async move {
+            let (status, _, body) = play(&app, &format!("/axon{path}"), Some("bytes=0-3")).await;
+            assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+            assert_eq!(body, b"0123");
+            let (status, headers, _) = play(&app, &format!("/axon{path}/extra"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_ticket_headers(&headers);
+        }
+    })
+    .await;
+
+    assert!(
+        logs.contains("path=/v1/media-stream/{ticket}"),
+        "the request log records the template: {logs}"
+    );
+    assert!(!logs.contains(&ticket), "a ticket reached the log: {logs}");
+    assert!(!logs.contains("/axon/v1/media-stream"), "{logs}");
     fx.store.delete_account_row(fx.account_id).await.unwrap();
 }

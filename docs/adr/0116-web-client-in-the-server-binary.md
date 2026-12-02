@@ -104,6 +104,8 @@ The bootstrap success page is then same-origin with the client, and its "Open we
 An explicit `web_client_url` still wins.
 An operator who publishes the server under a path prefix, or whose web client lives at another address, must set it: `/` is then the proxy's root, not the web client.
 
+[ADR 0144](0144-serve-the-web-client-under-a-path.md) makes the base path the default instead: with `server.base_path = "/axon"`, an unset `web_client_url` means `/axon/`, so an operator who publishes the server under that prefix no longer sets it by hand.
+
 The handoff used to run as the page loaded.
 That page is the only time the token is ever shown, and it says "Copy this token now"; redirecting at once took the token off the screen before it could be read.
 With every packaged install now reaching that page, the handoff waits for the click, and the page gains a "Copy token" button.

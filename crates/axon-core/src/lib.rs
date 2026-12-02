@@ -6,6 +6,7 @@
 //! errors convert into.
 
 pub mod account_actions;
+pub mod base_path;
 pub mod config;
 pub mod edit_preview;
 pub mod error;
@@ -25,6 +26,7 @@ pub mod secret;
 pub mod utd_reason;
 
 pub use account_actions::{MatrixProfile, PublicRoomSummary, PublicRoomsPage, PublicRoomsQuery};
+pub use base_path::{BasePath, BasePathError};
 pub use config::{
     AppleOauthConfig, Config, DatabaseConfig, DatabaseTimeouts, GenericOauthProviderConfig,
     MatrixOAuthConfig, MatrixOAuthStaticRegistration, MediaConfig, OauthClientConfig, OauthConfig,

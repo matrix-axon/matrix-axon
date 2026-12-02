@@ -1,0 +1,79 @@
+{
+  "description": "ADR 0144 section 1: every implementation that accepts a base path (the server's [server] base_path, clients/web/src/app-base.ts, clients/web/scripts/relocate-web.sh) normalises these inputs to the same canonical form and derives the same spellings from it, or rejects them. Segments are restricted to RFC 3986 unreserved characters (A-Z a-z 0-9 - . _ ~), which excludes ?, #, % and anything that would need escaping in HTML or a script. Reserved first segments (v1, healthz, bootstrap, the bundle's top-level names) are a server check and are not listed here.",
+  "valid": [
+    {
+      "input": "/",
+      "canonical": "/",
+      "href": "/",
+      "storage_suffix": "",
+      "cache_database": "axon-cache"
+    },
+    {
+      "input": "/axon",
+      "canonical": "/axon",
+      "href": "/axon/",
+      "storage_suffix": "@/axon",
+      "cache_database": "axon-cache@/axon"
+    },
+    {
+      "input": "/axon/",
+      "canonical": "/axon",
+      "href": "/axon/",
+      "storage_suffix": "@/axon",
+      "cache_database": "axon-cache@/axon"
+    },
+    {
+      "input": "/apps/axon",
+      "canonical": "/apps/axon",
+      "href": "/apps/axon/",
+      "storage_suffix": "@/apps/axon",
+      "cache_database": "axon-cache@/apps/axon"
+    },
+    {
+      "input": "/apps/axon/",
+      "canonical": "/apps/axon",
+      "href": "/apps/axon/",
+      "storage_suffix": "@/apps/axon",
+      "cache_database": "axon-cache@/apps/axon"
+    },
+    {
+      "input": "/Axon-2_beta.x~y",
+      "canonical": "/Axon-2_beta.x~y",
+      "href": "/Axon-2_beta.x~y/",
+      "storage_suffix": "@/Axon-2_beta.x~y",
+      "cache_database": "axon-cache@/Axon-2_beta.x~y"
+    },
+    {
+      "input": "/...",
+      "canonical": "/...",
+      "href": "/.../",
+      "storage_suffix": "@/...",
+      "cache_database": "axon-cache@/..."
+    }
+  ],
+  "invalid": [
+    { "input": "", "reason": "does not begin with /" },
+    { "input": "axon", "reason": "does not begin with /" },
+    { "input": "axon/", "reason": "does not begin with /" },
+    { "input": "//", "reason": "empty segment" },
+    { "input": "/axon//", "reason": "empty segment" },
+    { "input": "/a//b", "reason": "empty segment" },
+    { "input": "//axon", "reason": "empty segment" },
+    { "input": "/.", "reason": "dot segment" },
+    { "input": "/..", "reason": "dot segment" },
+    { "input": "/a/./b", "reason": "dot segment" },
+    { "input": "/a/../b", "reason": "dot segment" },
+    { "input": "/axon/..", "reason": "dot segment" },
+    { "input": "/%61", "reason": "character" },
+    { "input": "/a?b", "reason": "character" },
+    { "input": "/a#b", "reason": "character" },
+    { "input": "/a b", "reason": "character" },
+    { "input": "/a'b", "reason": "character" },
+    { "input": "/a\"b", "reason": "character" },
+    { "input": "/a<b", "reason": "character" },
+    { "input": "/a\\b", "reason": "character" },
+    { "input": "/a:b", "reason": "character" },
+    { "input": "/a@b", "reason": "character" },
+    { "input": "/café", "reason": "character" }
+  ]
+}
