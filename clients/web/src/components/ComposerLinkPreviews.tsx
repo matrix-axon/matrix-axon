@@ -75,26 +75,73 @@ function CardBody({
         </span>
       </>
     )
+  // Not ready: the send would go out without this card (ADR 0132 § 6), so
+  // the card says so in words as well as in its dashed outline.
+  const pending = state.status === 'waiting' || state.status === 'loading'
   return (
-    <span class="composer-link-preview-text">
-      <span class="link-preview-host">{card.hostname}</span>
-      {state.status === 'waiting' ||
-      (state.status === 'loading' && state.source === 'device') ? (
-        <span class="muted">Loading preview…</span>
-      ) : state.status === 'loading' ? (
-        <span class="muted">Asking your homeserver…</span>
-      ) : state.status === 'failed' ? (
-        <span class="muted">{previewFailureMessage(state.failure)}</span>
-      ) : (
-        <span class="muted">
-          Your homeserver can preview this link. It will see the link, even in
-          an encrypted room.
-        </span>
+    <>
+      {pending && (
+        <span class="composer-link-preview-skeleton" aria-hidden="true" />
       )}
-      {children}
+      <span class="composer-link-preview-text">
+        <span class="link-preview-host">{card.hostname}</span>
+        {pending && (
+          <span
+            class="composer-link-preview-skeleton-line"
+            aria-hidden="true"
+          />
+        )}
+        <span class="composer-link-preview-status">
+          {state.status === 'failed'
+            ? 'Preview won’t be sent'
+            : 'Not attached yet'}
+        </span>
+        <PendingDetail state={state} />
+        {children}
+      </span>
+    </>
+  )
+}
+
+/** What a card without a preview is waiting for, or why it has none. */
+function PendingDetail({ state }: { state: ComposerPreviewCard['state'] }) {
+  return state.status === 'waiting' ||
+    (state.status === 'loading' && state.source === 'device') ? (
+    <span class="muted">Loading preview…</span>
+  ) : state.status === 'loading' ? (
+    <span class="muted">Asking your homeserver…</span>
+  ) : state.status === 'failed' ? (
+    <span class="muted">{previewFailureMessage(state.failure)}</span>
+  ) : (
+    <span class="muted">
+      Your homeserver can preview this link. It will see the link, even in an
+      encrypted room.
     </span>
   )
 }
+
+/**
+ * How a card looks, by whether a send now would carry it (ADR 0132 § 6):
+ * `ready` and `kept` go with the message; `loading`, `offer` and `failed` do
+ * not, and are drawn unfinished.
+ */
+function cardLook(
+  state: ComposerPreviewCard['state'],
+): 'ready' | 'kept' | 'loading' | 'offer' | 'failed' {
+  switch (state.status) {
+    case 'ready':
+    case 'kept':
+    case 'offer':
+    case 'failed':
+      return state.status
+    case 'waiting':
+    case 'loading':
+      return 'loading'
+  }
+}
+
+const attached = (card: ComposerPreviewCard) =>
+  card.state.status === 'ready' || card.state.status === 'kept'
 
 /**
  * The composer's preview cards (ADR 0132 § 5): what will be sent with the
@@ -115,11 +162,18 @@ export function ComposerLinkPreviews({
 }) {
   if (cards.length === 0) return null
   return (
-    <ul class="composer-link-previews" aria-label="Link previews to send">
+    <ul
+      class="composer-link-previews"
+      aria-label="Link previews to send"
+      // The strip's accent bar promises the cards go with the message: it
+      // is dashed while any of them would not.
+      data-pending={cards.every(attached) ? undefined : ''}
+    >
       {cards.map((card) => (
         <li
           key={card.identity}
           class="composer-link-preview"
+          data-state={cardLook(card.state)}
           aria-busy={
             card.state.status === 'waiting' || card.state.status === 'loading'
           }
