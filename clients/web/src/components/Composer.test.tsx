@@ -8,6 +8,7 @@ import {
 } from '@testing-library/preact'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Composer } from './Composer'
+import { SINGLE_PANE_QUERY } from '../layout'
 import * as clipboardImage from '../platform/clipboard-image'
 
 const originalMatchMedia = Object.getOwnPropertyDescriptor(window, 'matchMedia')
@@ -383,6 +384,85 @@ describe('Composer drafts (M-W6 step 5b)', () => {
     expect(textarea.value).toBe('')
     expect(textarea.style.height).toBe('38px')
     expect(textarea.style.overflowY).toBe('hidden')
+  })
+
+  // The grip is hidden below the single-pane breakpoint, so a height saved
+  // above it (a phone in landscape, a wide iPad window) must not apply there:
+  // nothing on screen could undo it.
+  it('ignores a saved height on a single-pane screen and auto-grows', () => {
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: mobileMatchMedia(true),
+    })
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => 50,
+    })
+    const onHeightChange = vi.fn()
+
+    const { textarea } = renderComposer({
+      height: 200,
+      onHeightChange,
+      initialValue: 'a draft',
+    })
+
+    expect(textarea.style.height).toBe('50px')
+    // The resize chords would otherwise overwrite the saved height unseen.
+    for (const key of ['>', '<', ')']) {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      textarea.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    expect(onHeightChange).not.toHaveBeenCalled()
+  })
+
+  it('restores the saved height when the screen widens past the breakpoint', async () => {
+    let narrow = true
+    const listeners = new Set<() => void>()
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        get matches() {
+          return query === SINGLE_PANE_QUERY && narrow
+        },
+        media: query,
+        addEventListener: (_: string, listener: () => void) =>
+          listeners.add(listener),
+        removeEventListener: (_: string, listener: () => void) =>
+          listeners.delete(listener),
+      }),
+    })
+    Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => 50,
+    })
+    const rotate = (next: boolean) =>
+      act(() => {
+        narrow = next
+        window.dispatchEvent(new Event('resize'))
+        listeners.forEach((listener) => listener())
+      })
+
+    const { textarea } = renderComposer({
+      height: 200,
+      initialValue: 'a draft',
+    })
+    expect(textarea.style.height).toBe('50px')
+    expect(textarea.style.overflowY).toBe('hidden')
+
+    await rotate(false)
+    expect(textarea.style.height).toBe('200px')
+    // Auto-grow's `hidden` must not survive, or long drafts cannot scroll.
+    expect(textarea.style.overflowY).toBe('')
+
+    await rotate(true)
+    expect(textarea.style.height).toBe('50px')
   })
 
   it('resizes the message input from the top grip', () => {
