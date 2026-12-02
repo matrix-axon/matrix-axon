@@ -16,6 +16,8 @@
 //! helpers attach it. The auth gate itself is exercised by the
 //! `auth_gate_*` tests below.
 
+#[path = "http/base_path.rs"]
+mod base_path;
 mod common;
 #[path = "http/image_packs.rs"]
 mod image_packs;

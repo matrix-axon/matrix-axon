@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axon_core::{LiveFrame, PushMaterial};
+use axon_core::{BasePath, LiveFrame, PushMaterial};
 use axon_store::Store;
 use axum::extract::FromRef;
 use tokio::sync::{broadcast, Notify};
@@ -241,6 +241,12 @@ pub struct AppState {
     /// config key is; the binary passes `[server] web_client` through
     /// [`with_web_client`](Self::with_web_client).
     pub web_client: WebClientConfig,
+    /// Where clients reach this server (`[server] base_path`, ADR 0144). The
+    /// router strips it from requests before routing, and the server's own
+    /// pages build their URLs from it. Set through
+    /// [`with_base_path`](Self::with_base_path), which checks it, and so not
+    /// public: setting it directly would skip the check and the relocation.
+    pub(crate) base_path: BasePath,
     /// Push provider keys loaded at startup (ADR 0113). Unconfigured when the
     /// operator left `[push]` empty. `GET /v1/status` reads the flags; the
     /// bytes stay here for the process that will send.
@@ -255,12 +261,12 @@ pub struct AppState {
 /// Whether the embedded web client is served (`[server] web_client`, ADR 0116).
 /// On in a build without the `embed-web` feature too, where there is nothing
 /// to serve and the fallback page says so.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct WebClientConfig {
     pub enabled: bool,
     /// What there is to serve: the bundle compiled into this binary, unless a
-    /// test supplied its own.
-    bundle: Option<&'static crate::web::Bundle>,
+    /// test supplied its own, relocated to the base path when there is one.
+    bundle: Option<Arc<crate::web::Bundle>>,
 }
 
 impl Default for WebClientConfig {
@@ -279,12 +285,12 @@ impl WebClientConfig {
     }
 
     /// The bundle to serve, when switched on and there is one.
-    pub(crate) fn bundle(self) -> Option<&'static crate::web::Bundle> {
-        self.bundle.filter(|_| self.enabled)
+    pub(crate) fn bundle(&self) -> Option<&crate::web::Bundle> {
+        self.bundle.as_deref().filter(|_| self.enabled)
     }
 
     /// Whether this process answers non-API paths with the web client.
-    pub fn served(self) -> bool {
+    pub fn served(&self) -> bool {
         self.bundle().is_some()
     }
 }
@@ -311,9 +317,27 @@ pub struct BootstrapConfig {
     native_binding: String,
     failed_url_attempts: Arc<AtomicUsize>,
     pub web_client_url: Option<String>,
+    /// The server's base path, copied from [`AppState`] so the pages this
+    /// config renders link and post under it.
+    base_path: BasePath,
 }
 
 pub const BOOTSTRAP_MAX_WRONG_URLS: usize = 6;
+
+/// Why the server cannot serve under its configured base path (ADR 0144).
+#[derive(Debug, thiserror::Error)]
+pub enum BasePathSetupError {
+    #[error(
+        "server.base_path {base_path} begins with {segment:?}, which this server already \
+         answers at the root; choose a different first segment"
+    )]
+    Reserved {
+        base_path: BasePath,
+        segment: String,
+    },
+    #[error(transparent)]
+    WebClient(#[from] crate::web::RelocateError),
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootstrapAccessCodeError {
@@ -344,7 +368,22 @@ impl BootstrapConfig {
             native_binding: axon_core::generate_opaque_secret(),
             failed_url_attempts: Arc::new(AtomicUsize::new(0)),
             web_client_url,
+            base_path: BasePath::root(),
         }
+    }
+
+    /// The server's base path (ADR 0144), which the bootstrap pages build
+    /// their form actions, links and web client storage key from.
+    pub fn base_path(&self) -> &BasePath {
+        &self.base_path
+    }
+
+    /// Under `base_path`, so [`url_path`](Self::url_path) includes it before
+    /// the config reaches the router. [`AppState::with_bootstrap`] sets the
+    /// same value from the state's own base path.
+    pub fn with_base_path(mut self, base_path: BasePath) -> Self {
+        self.base_path = base_path;
+        self
     }
 
     pub fn access_code(&self) -> &str {
@@ -355,8 +394,12 @@ impl BootstrapConfig {
         &self.native_binding
     }
 
+    /// The bootstrap page's path as a client reaches it, base path included
+    /// (`/axon/bootstrap/<code>`). The server answers it with and without the
+    /// base, so it works on the server itself and through a proxy alike.
     pub fn url_path(&self) -> String {
-        format!("/bootstrap/{}", self.access_code)
+        self.base_path
+            .join(&format!("/bootstrap/{}", self.access_code))
     }
 
     pub fn ensure_unlocked(&self) -> Result<(), BootstrapLocked> {
@@ -460,6 +503,7 @@ impl AppState {
             bootstrap: None,
             management: ManagementConfig::default(),
             web_client: WebClientConfig::default(),
+            base_path: BasePath::root(),
             push: Arc::new(PushMaterial::unconfigured()),
             push_changed: Arc::new(Notify::new()),
         }
@@ -706,17 +750,49 @@ impl AppState {
     /// Serve `bundle` as the web client instead of whatever this binary
     /// carries. A test seam: the router's behavior with a bundle should not
     /// depend on the `embed-web` feature or on a built `clients/web/dist`.
-    /// The caller owns the bundle, so nothing is allocated or leaked here, and
     /// [`with_web_client`](Self::with_web_client) still decides whether it is
-    /// served.
+    /// served. Call it before [`with_base_path`](Self::with_base_path), which
+    /// relocates whatever bundle is installed.
     #[doc(hidden)]
     pub fn with_web_client_bundle(mut self, bundle: &'static crate::web::Bundle) -> Self {
-        self.web_client.bundle = Some(bundle);
+        debug_assert!(
+            self.base_path.is_root(),
+            "install the bundle before the base path, which relocates it"
+        );
+        self.web_client.bundle = Some(Arc::new(bundle.clone()));
         self
     }
 
+    /// Serve under `base_path` (ADR 0144). Call it after
+    /// [`with_web_client`](Self::with_web_client), because it relocates the
+    /// web client only when that is served.
+    ///
+    /// Refused when the base's first segment is one this server answers at
+    /// the root (section 1), and, when the web client is served, when its
+    /// `index.html` cannot be relocated (section 6): both are startup errors
+    /// that name the cause rather than a blank page or a shadowed route later.
+    pub fn with_base_path(mut self, base_path: BasePath) -> Result<Self, BasePathSetupError> {
+        if let Some(segment) = base_path.first_segment() {
+            let reserved = crate::reserved_root_segments(self.web_client.bundle.as_deref());
+            if reserved.contains(segment) {
+                let segment = segment.to_owned();
+                return Err(BasePathSetupError::Reserved { base_path, segment });
+            }
+        }
+        if let Some(bundle) = self.web_client.bundle() {
+            let relocated = bundle.relocate(&base_path)?;
+            self.web_client.bundle = Some(Arc::new(relocated));
+        }
+        if let Some(bootstrap) = &mut self.bootstrap {
+            bootstrap.base_path = base_path.clone();
+        }
+        self.base_path = base_path;
+        Ok(self)
+    }
+
     /// Arm the one-time first-credential web bootstrap.
-    pub fn with_bootstrap(mut self, bootstrap: BootstrapConfig) -> Self {
+    pub fn with_bootstrap(mut self, mut bootstrap: BootstrapConfig) -> Self {
+        bootstrap.base_path = self.base_path.clone();
         self.bootstrap = Some(bootstrap);
         self
     }
@@ -1104,7 +1180,13 @@ impl StagedUploadService for DisabledStagedUploads {
 
 impl FromRef<AppState> for WebClientConfig {
     fn from_ref(state: &AppState) -> WebClientConfig {
-        state.web_client
+        state.web_client.clone()
+    }
+}
+
+impl FromRef<AppState> for BasePath {
+    fn from_ref(state: &AppState) -> BasePath {
+        state.base_path.clone()
     }
 }
 

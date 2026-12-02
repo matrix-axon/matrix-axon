@@ -38,6 +38,7 @@ use figment::{
 };
 use serde::Deserialize;
 
+use crate::base_path::BasePath;
 use crate::error::ConfigError;
 
 /// Top-level Axon configuration.
@@ -161,6 +162,19 @@ pub struct ServerConfig {
     /// `host` says otherwise. Set `false` to serve the API alone.
     #[serde(default = "default_web_client")]
     pub web_client: bool,
+    /// The path at which clients reach this server (ADR 0144): `/axon` for
+    /// `https://example.com/axon/`. Defaults to `/`.
+    ///
+    /// It names the whole server, API included, so a web client at `/axon/`
+    /// finds the API at `/axon/v1/`. Requests are accepted with and without
+    /// the prefix, so it works behind a proxy that strips the prefix and one
+    /// that passes it through, and `/healthz` still answers at the root.
+    /// Validated and normalised at load (see [`BasePath::parse`]); the first
+    /// segment must not be one the server answers at the root (`v1`,
+    /// `healthz`, `bootstrap`, the web client's files), which the server
+    /// checks at startup.
+    #[serde(default)]
+    pub base_path: BasePath,
 }
 
 /// Postgres connection settings.
@@ -1196,6 +1210,7 @@ impl Default for ServerConfig {
             bootstrap_web_auto: false,
             management_api: default_management_api(),
             web_client: default_web_client(),
+            base_path: BasePath::root(),
         }
     }
 }
@@ -1954,6 +1969,37 @@ mod tests {
     }
 
     #[test]
+    fn base_path_defaults_to_the_root_and_is_normalised_at_load() {
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("DATABASE_URL", "postgres://env@localhost/db");
+            assert!(Config::load(None).expect("load").server.base_path.is_root());
+
+            jail.create_file(
+                "axon.toml",
+                r#"
+                    [server]
+                    base_path = "/apps/axon/"
+                "#,
+            )?;
+            let config = Config::load(Some(Path::new("axon.toml"))).expect("load");
+            assert_eq!(config.server.base_path.as_str(), "/apps/axon");
+
+            jail.set_env("AXON_SERVER__BASE_PATH", "/axon/");
+            let config = Config::load(Some(Path::new("axon.toml"))).expect("load");
+            assert_eq!(config.server.base_path.as_str(), "/axon", "env beats file");
+
+            jail.set_env("AXON_SERVER__BASE_PATH", "axon");
+            let error = Config::load(Some(Path::new("axon.toml"))).expect_err("refused");
+            assert!(
+                error.to_string().contains("must begin with /"),
+                "the reason reaches the operator: {error}"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
     fn socket_addr_combines_host_and_port() {
         let config = Config {
             server: ServerConfig {
@@ -1965,6 +2011,7 @@ mod tests {
                 bootstrap_web_auto: false,
                 management_api: true,
                 web_client: true,
+                base_path: BasePath::root(),
             },
             database: DatabaseConfig {
                 url: "x".into(),

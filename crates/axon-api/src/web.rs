@@ -17,8 +17,9 @@
 //!   and an unknown path falls back to `index.html`.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use axon_core::BasePath;
 use axum::body::Body;
 use axum::http::header::{
     ALLOW, CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH, X_CONTENT_TYPE_OPTIONS,
@@ -36,9 +37,10 @@ const NOSNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 
 /// The bundle compiled into this binary, or `None` in a build without the
 /// `embed-web` feature.
-pub(crate) fn embedded() -> Option<&'static Bundle> {
-    static BUNDLE: LazyLock<Option<Bundle>> = LazyLock::new(|| Bundle::new(EMBEDDED));
-    BUNDLE.as_ref()
+pub(crate) fn embedded() -> Option<Arc<Bundle>> {
+    static BUNDLE: LazyLock<Option<Arc<Bundle>>> =
+        LazyLock::new(|| Bundle::new(EMBEDDED).map(Arc::new));
+    BUNDLE.clone()
 }
 
 /// Whether this binary carries the web client. The binary uses it to say so at
@@ -47,16 +49,39 @@ pub fn web_client_embedded() -> bool {
     embedded().is_some()
 }
 
+#[derive(Clone)]
 struct File {
-    bytes: &'static [u8],
+    bytes: Bytes,
     content_type: HeaderValue,
     etag: HeaderValue,
+}
+
+/// The one per-deployment byte string in the bundle (ADR 0144 section 3): the
+/// web build writes it as the first element of `<head>`, and
+/// [`Bundle::relocate`] replaces it with the base's `<base href>`.
+const BASE_MARKER: &str = r#"<base href="/">"#;
+
+/// Why the bundle cannot be served under a base path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RelocateError {
+    #[error(
+        "the web client's index.html has no <base href=\"/\"> marker, so it cannot be served \
+         under a base path; serve a bundle built from the same commit as this server, or set \
+         server.web_client = false to serve the API only"
+    )]
+    NoMarker,
+    #[error(
+        "the web client's index.html has more than one <base href=\"/\"> marker, so it cannot \
+         be served under a base path; set server.web_client = false to serve the API only"
+    )]
+    SeveralMarkers,
 }
 
 /// A built web client, keyed by URL path (`/index.html`, `/assets/app-1a2b.js`).
 ///
 /// Public, as `WebBundle`, only so a router test can build one from fixture
 /// files and hand it to `AppState::with_web_client_bundle`.
+#[derive(Clone)]
 pub struct Bundle {
     files: HashMap<&'static str, File>,
 }
@@ -69,7 +94,7 @@ impl Bundle {
             .iter()
             .map(|&(path, bytes)| {
                 let file = File {
-                    bytes,
+                    bytes: Bytes::from_static(bytes),
                     content_type: HeaderValue::from_static(content_type(path)),
                     etag: etag(bytes),
                 };
@@ -77,6 +102,45 @@ impl Bundle {
             })
             .collect();
         files.contains_key("/index.html").then_some(Self { files })
+    }
+
+    /// This bundle with its `index.html` pointing at `base` (ADR 0144
+    /// section 6): the marker becomes `<base href="/axon/">` and the ETag
+    /// follows the new bytes. Nothing else changes, so the hashed assets keep
+    /// their validators. At the root the bundle is returned as it is, marker
+    /// or not, because that is what it serves today.
+    pub fn relocate(&self, base: &BasePath) -> Result<Self, RelocateError> {
+        if base.is_root() {
+            return Ok(self.clone());
+        }
+        let index = &self.files["/index.html"];
+        let html = String::from_utf8_lossy(&index.bytes);
+        match html.matches(BASE_MARKER).count() {
+            0 => return Err(RelocateError::NoMarker),
+            1 => {}
+            _ => return Err(RelocateError::SeveralMarkers),
+        }
+        let relocated = html.replacen(BASE_MARKER, &format!(r#"<base href="{}">"#, base.href()), 1);
+        let mut bundle = self.clone();
+        bundle.files.insert(
+            "/index.html",
+            File {
+                etag: etag(relocated.as_bytes()),
+                bytes: Bytes::from(relocated),
+                content_type: index.content_type.clone(),
+            },
+        );
+        Ok(bundle)
+    }
+
+    /// The first segment of every path in the bundle (`assets`, `index.html`,
+    /// `version.json`, ...): names this server answers at the root when it
+    /// serves the web client, which a base path must not shadow.
+    pub(crate) fn top_level_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.files
+            .keys()
+            .filter_map(|path| path.strip_prefix('/')?.split('/').next())
+            .filter(|segment| !segment.is_empty())
     }
 
     /// Answer one request for a non-API path.
@@ -117,7 +181,7 @@ impl Bundle {
             *response.status_mut() = StatusCode::NOT_MODIFIED;
             response
         } else {
-            let mut response = Response::new(Body::from(Bytes::from_static(file.bytes)));
+            let mut response = Response::new(Body::from(file.bytes.clone()));
             response
                 .headers_mut()
                 .insert(CONTENT_TYPE, file.content_type.clone());
@@ -334,6 +398,71 @@ mod tests {
         let post = bundle().respond(&Method::POST, "/", &HeaderMap::new());
         assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
         assert_eq!(header(&post, "allow"), "GET, HEAD");
+    }
+
+    const MARKED_INDEX: &[u8] =
+        br#"<!doctype html><head><base href="/"><script src="./assets/app-1a2b.js"></script>"#;
+
+    fn marked_bundle() -> Bundle {
+        Bundle::new(&[
+            ("/index.html", MARKED_INDEX),
+            ("/assets/app-1a2b.js", CHUNK),
+        ])
+        .expect("bundle with an index")
+    }
+
+    #[tokio::test]
+    async fn relocation_rewrites_only_the_marker_and_the_index_validator() {
+        let base = BasePath::parse("/axon/").unwrap();
+        let original = marked_bundle();
+        let relocated = original.relocate(&base).expect("one marker");
+
+        let index = relocated.respond(&Method::GET, "/", &HeaderMap::new());
+        let index_etag = header(&index, "etag").to_owned();
+        assert_eq!(
+            body(index).await,
+            br#"<!doctype html><head><base href="/axon/"><script src="./assets/app-1a2b.js"></script>"#
+        );
+        let before = original.respond(&Method::GET, "/", &HeaderMap::new());
+        assert_ne!(index_etag, header(&before, "etag"), "a new validator");
+        assert_eq!(index_etag, etag(br#"<!doctype html><head><base href="/axon/"><script src="./assets/app-1a2b.js"></script>"#).to_str().unwrap());
+
+        let asset = |bundle: &Bundle| {
+            header(
+                &bundle.respond(&Method::GET, "/assets/app-1a2b.js", &HeaderMap::new()),
+                "etag",
+            )
+            .to_owned()
+        };
+        assert_eq!(asset(&relocated), asset(&original), "assets keep theirs");
+    }
+
+    #[test]
+    fn relocation_needs_exactly_one_marker_except_at_the_root() {
+        let base = BasePath::parse("/axon").unwrap();
+        assert_eq!(
+            bundle().relocate(&base).err(),
+            Some(RelocateError::NoMarker)
+        );
+        let twice = Bundle::new(&[(
+            "/index.html",
+            br#"<base href="/"><base href="/">"#.as_slice(),
+        )])
+        .unwrap();
+        assert_eq!(
+            twice.relocate(&base).err(),
+            Some(RelocateError::SeveralMarkers)
+        );
+        // The root serves what it serves today, marker or not.
+        assert!(bundle().relocate(&BasePath::root()).is_ok());
+    }
+
+    #[test]
+    fn top_level_names_are_the_first_segments() {
+        let mut names: Vec<_> = bundle().top_level_names().collect();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names, ["assets", "index.html", "version.json"]);
     }
 
     #[test]

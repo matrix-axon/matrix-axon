@@ -312,6 +312,29 @@ Axon's own request log records `/v1/media-stream/{ticket}` in place of the ticke
 
 A proxy's error log can still contain a ticket, in the request line of a proxied request that failed. Keep error logs private.
 
+## Base path
+
+`[server] base_path` (`AXON_SERVER__BASE_PATH`) is the path at which clients reach the server, API included ([ADR 0144](adr/0144-serve-the-web-client-under-a-path.md)).
+It defaults to `/`, which changes nothing.
+With `base_path = "/axon"`, the API is at `/axon/v1/` and the probe at `/axon/healthz`.
+
+- The value must begin with `/`; a trailing slash is removed, and segments may hold only letters, digits and `-` `.` `_` `~`, with no empty, `.` or `..` segment.
+  `/axon`, `/axon/` and `/apps/axon` are valid.
+- Its first segment must not be one the server answers at the root: `v1`, `healthz`, `bootstrap`, or, when the binary carries the web client, one of the bundle's top-level names (`assets`, `index.html`, `version.json`, ...).
+  The server refuses to start otherwise.
+- Requests are accepted with and without the prefix, so the server works behind a proxy that strips the prefix and one that passes it through, and scripts that call `/healthz` keep working.
+  The prefix is matched by whole segments: under `/axon`, `/axonx/` is not stripped.
+  The server never redirects between the two forms.
+- The request log records the path after the prefix is removed, so stream tickets are redacted as at the root.
+- The bootstrap URL printed at startup, the bootstrap page's form and sign-in links, and the "no web interface" page all include the base.
+  When the server serves the web client and `server.web_client_url` is unset, the bootstrap handoff goes to the base (`/axon/`) instead of `/`, and writes the token under the key the web client at that base reads (`axon.token@/axon`).
+- `oauth.external_base_url` is not derived from the base path, because it also names the public scheme and host.
+  The server warns at startup when its path does not end with the base path.
+
+**The web client cannot yet be served under a base path.**
+Until the web client is relocatable, a `base_path` other than `/` works for the API and the TUI only.
+With `server.web_client` on and a web client built in, the server refuses to start under a base path, because the bundle has no `<base href="/">` marker to rewrite; set `server.web_client = false` to serve the API alone.
+
 ## Environment variables
 
 Two kinds of `AXON_`-prefixed environment variables exist:

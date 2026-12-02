@@ -277,7 +277,7 @@ fn setup_page(bootstrap: &BootstrapConfig, runtime: Option<&OAuthRuntime>) -> St
         let mut providers = runtime.providers.keys().copied().collect::<Vec<_>>();
         providers.sort_unstable();
         for provider in providers {
-            provider_links.push_str(&provider_button(provider, bootstrap.access_code()));
+            provider_links.push_str(&provider_button(provider, bootstrap));
         }
     }
     if provider_links.is_empty() {
@@ -307,7 +307,7 @@ fn setup_page(bootstrap: &BootstrapConfig, runtime: Option<&OAuthRuntime>) -> St
       </section>
       <section>
         <h2>Bearer token</h2>
-        <form method="post" action="/bootstrap/{code}/token">
+        <form method="post" action="{action}">
           <label>Label <input name="label" maxlength="80" value="{default_label}"></label>
           <button type="submit">Create bearer token</button>
         </form>
@@ -315,17 +315,19 @@ fn setup_page(bootstrap: &BootstrapConfig, runtime: Option<&OAuthRuntime>) -> St
     </main>
   </body>
 </html>"#,
-        code = html_escape(bootstrap.access_code()),
+        action = html_escape(&bootstrap_path(bootstrap, "/token")),
         default_label = BOOTSTRAP_TOKEN_LABEL,
     )
 }
 
-fn provider_button(provider: &str, code: &str) -> String {
-    let href = format!(
-        "/bootstrap/{code}/oauth/{provider}",
-        code = html_escape(code),
-        provider = html_escape(provider),
-    );
+/// `suffix` under this bootstrap's page, as a client reaches it: the base path
+/// (ADR 0144), then `/bootstrap/<code>`, then `suffix`. Unescaped.
+fn bootstrap_path(bootstrap: &BootstrapConfig, suffix: &str) -> String {
+    format!("{}{suffix}", bootstrap.url_path())
+}
+
+fn provider_button(provider: &str, bootstrap: &BootstrapConfig) -> String {
+    let href = html_escape(&bootstrap_path(bootstrap, &format!("/oauth/{provider}")));
     let (class, label, icon) = match provider {
         "google" => ("sso-button sso-google", "Continue with Google", GOOGLE_ICON),
         "microsoft" => (
@@ -361,6 +363,18 @@ fn web_client_link(bootstrap: &BootstrapConfig) -> String {
 /// `STORAGE_KEY`). The same-origin handoff below writes here so the SPA comes up
 /// already signed in; keep it in sync with the client.
 const WEB_CLIENT_TOKEN_STORAGE_KEY: &str = "axon.token";
+
+/// [`WEB_CLIENT_TOKEN_STORAGE_KEY`] as the web client under `base_path` names
+/// it (ADR 0144 section 5): unchanged at the root, `axon.token@/axon` under
+/// `/axon`. A key that differed by so much as a trailing slash would complete
+/// the handoff and leave the browser signed out, so both sides are tested
+/// against `tests/fixtures/base-path.json`.
+fn web_client_token_storage_key(base_path: &axon_core::BasePath) -> String {
+    format!(
+        "{WEB_CLIENT_TOKEN_STORAGE_KEY}{}",
+        base_path.storage_suffix()
+    )
+}
 
 /// Same-origin handoff for the web client (ADR 0052). When `web_client_url`
 /// resolves to *this* origin — the server serving its own web client (ADR
@@ -417,7 +431,9 @@ fn web_client_handoff_script(bootstrap: &BootstrapConfig) -> String {
   }});
 }})();</script>"#,
         url = html_escape(url),
-        key = WEB_CLIENT_TOKEN_STORAGE_KEY,
+        // A base path holds only URL-unreserved characters, so the key needs no
+        // escaping inside this single-quoted script string.
+        key = web_client_token_storage_key(bootstrap.base_path()),
     )
 }
 
@@ -581,8 +597,16 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; padding: 16px; border-radi
 
 #[cfg(test)]
 mod tests {
-    use super::{bearer_token_page, oauth_token_page, provider_button, BootstrapConfig};
+    use super::{
+        bearer_token_page, oauth_token_page, provider_button, setup_page,
+        web_client_token_storage_key, BootstrapConfig,
+    };
     use crate::oauth::tokens::TokenPair;
+    use axon_core::BasePath;
+
+    fn bootstrap() -> BootstrapConfig {
+        BootstrapConfig::new(false, "A2B3C4".to_owned(), None)
+    }
 
     #[test]
     fn bearer_token_page_escapes_the_token() {
@@ -689,17 +713,17 @@ mod tests {
 
     #[test]
     fn provider_buttons_use_expected_branding() {
-        let google = provider_button("google", "secret");
+        let google = provider_button("google", &bootstrap());
         assert!(google.contains("sso-google"));
         assert!(google.contains("Continue with Google"));
         assert!(google.contains("aria-label=\"Google\""));
 
-        let microsoft = provider_button("microsoft", "secret");
+        let microsoft = provider_button("microsoft", &bootstrap());
         assert!(microsoft.contains("sso-microsoft"));
         assert!(microsoft.contains("Sign in with Microsoft"));
         assert!(microsoft.contains("aria-label=\"Microsoft\""));
 
-        let apple = provider_button("apple", "secret");
+        let apple = provider_button("apple", &bootstrap());
         assert!(apple.contains("sso-apple"));
         assert!(apple.contains("Sign in with Apple"));
         assert!(apple.contains("aria-label=\"Apple\""));
@@ -707,8 +731,52 @@ mod tests {
 
     #[test]
     fn unknown_provider_button_is_escaped() {
-        let button = provider_button("<test>", "A2B3C4");
+        let button = provider_button("<test>", &bootstrap());
         assert!(button.contains("Continue with &lt;test&gt;"));
-        assert!(button.contains("/bootstrap/A2B3C4/oauth/&lt;test&gt;"));
+        assert!(button.contains(r#"href="/bootstrap/A2B3C4/oauth/&lt;test&gt;""#));
+    }
+
+    /// ADR 0144 section 6: the page posts and links under the base, so it
+    /// works through a proxy that only forwards the prefixed paths.
+    #[test]
+    fn setup_page_posts_and_links_under_the_base_path() {
+        let root = setup_page(&bootstrap(), None);
+        assert!(root.contains(r#"action="/bootstrap/A2B3C4/token""#));
+
+        let base = BasePath::parse("/apps/axon/").unwrap();
+        let prefixed = bootstrap().with_base_path(base.clone());
+        assert_eq!(prefixed.url_path(), "/apps/axon/bootstrap/A2B3C4");
+        let page = setup_page(&prefixed, None);
+        assert!(page.contains(r#"action="/apps/axon/bootstrap/A2B3C4/token""#));
+        let button = provider_button("google", &prefixed);
+        assert!(button.contains(r#"href="/apps/axon/bootstrap/A2B3C4/oauth/google""#));
+    }
+
+    /// The handoff writes the key the web client under the same base reads
+    /// (ADR 0144 section 5), for every case in the shared fixture.
+    #[test]
+    fn handoff_key_carries_the_fixture_storage_suffix() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/base-path.json"))
+                .unwrap();
+        for case in fixture["valid"].as_array().unwrap() {
+            let input = case["input"].as_str().unwrap();
+            let base = BasePath::parse(input).unwrap();
+            let key = format!("axon.token{}", case["storage_suffix"].as_str().unwrap());
+            assert_eq!(web_client_token_storage_key(&base), key, "{input:?}");
+
+            let href = case["href"].as_str().unwrap().to_owned();
+            let bootstrap =
+                BootstrapConfig::new(false, "A2B3C4".to_owned(), Some(href)).with_base_path(base);
+            let page = bearer_token_page("tok", &bootstrap);
+            assert!(
+                page.contains(&format!("localStorage.setItem('{key}', ")),
+                "{input:?}"
+            );
+            assert!(
+                page.contains(&format!("localStorage.setItem('{key}.probe', ")),
+                "{input:?}"
+            );
+        }
     }
 }
