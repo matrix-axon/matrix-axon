@@ -19,6 +19,31 @@ pub const SPACE_BROWSE_TTL: Duration = Duration::from_secs(6 * 60 * 60);
 pub const SPACE_BROWSE_MAX_PAGE: i64 = 100;
 
 const EXPIRED_ROOTS_PER_SWEEP: i64 = 16;
+const MAX_BROWSE_VIA_SERVERS: usize = 3;
+const MAX_SERVER_NAME_BYTES: usize = 255;
+
+/// Check the server names advertised by a Matrix space child link.
+pub fn valid_space_browse_server_name(server: &str) -> bool {
+    server.len() <= MAX_SERVER_NAME_BYTES
+        && !server.bytes().any(|byte| byte.is_ascii_control())
+        && ruma_identifiers_validation::server_name::validate(server).is_ok()
+}
+
+/// Keep up to three distinct, valid hints in advertised priority order.
+pub fn space_browse_via(entries: &[Value]) -> Vec<&str> {
+    let mut hints: Vec<&str> = Vec::new();
+    for server in entries.iter().filter_map(Value::as_str) {
+        if valid_space_browse_server_name(server)
+            && !hints.iter().any(|hint| hint.eq_ignore_ascii_case(server))
+        {
+            hints.push(server);
+            if hints.len() == MAX_BROWSE_VIA_SERVERS {
+                break;
+            }
+        }
+    }
+    hints
+}
 
 /// One eligibility query for reads, scheduling, and the page-commit fence.
 pub(crate) fn browse_root_epoch_sql(room_id: &str) -> String {
@@ -37,6 +62,7 @@ pub struct SpaceBrowseLink {
     pub order: Option<String>,
     pub origin_ts: i64,
     pub suggested: bool,
+    pub via: Vec<String>,
     pub discovered: Option<DiscoveredRow>,
 }
 
@@ -162,10 +188,12 @@ impl Store {
         let sql = format!(
             "{roots}
              SELECT link.parent_id, link.child_id, link.joined, link.sort_order,
-                    link.origin_ts, link.suggested, link.discovered
+                    link.origin_ts, link.suggested, link.discovered,
+                    CASE WHEN link.parent_joined THEN synced.content->'via'
+                         ELSE cached.children->link.child_id->'via' END AS via
              FROM roots root CROSS JOIN LATERAL (
                  {walk}
-                 SELECT e.parent_id, e.child_id, child.joined, e.sort_order, e.origin_ts, e.suggested,
+                 SELECT e.parent_id, e.child_id, e.parent_joined, child.joined, e.sort_order, e.origin_ts, e.suggested,
                         CASE WHEN NOT child.joined THEN jsonb_build_object(
                             'status', 'available', 'source', 'hierarchy', 'summary', child.summary,
                             'withheld', child.withheld, 'observed_at', child.observed_at,
@@ -175,6 +203,12 @@ impl Store {
                    AND EXISTS (SELECT 1 FROM walk WHERE room_id = e.parent_id AND depth < {SPACE_BROWSE_MAX_DEPTH})
                  ORDER BY e.parent_id, e.child_id LIMIT $5
              ) link
+             LEFT JOIN room_state synced
+                 ON link.parent_joined AND synced.account_id = $1 AND synced.room_id = link.parent_id
+                    AND synced.event_type = 'm.space.child' AND synced.state_key = link.child_id
+             LEFT JOIN space_browse_rooms cached
+                 ON NOT link.parent_joined AND cached.account_id = $1 AND cached.space_id = root.space_id
+                    AND cached.room_id = link.parent_id
              ORDER BY link.parent_id, link.child_id",
             roots = roots("c.space_id = $2"),
             walk = walk(),
@@ -187,6 +221,16 @@ impl Store {
             .bind(child)
             .bind(limit.clamp(1, SPACE_BROWSE_MAX_PAGE) + 1)
             .try_map(|row| {
+                let via: Option<Value> = row.try_get("via")?;
+                let via = via
+                    .as_ref()
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |entries| {
+                        space_browse_via(entries)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect()
+                    });
                 Ok(SpaceBrowseLink {
                     parent_room_id: row.try_get("parent_id")?,
                     child_room_id: row.try_get("child_id")?,
@@ -194,6 +238,7 @@ impl Store {
                     order: row.try_get("sort_order")?,
                     origin_ts: row.try_get("origin_ts")?,
                     suggested: row.try_get("suggested")?,
+                    via,
                     discovered: DiscoveredRow::from_json(row.try_get("discovered")?),
                 })
             })

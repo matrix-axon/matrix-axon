@@ -12,12 +12,11 @@
 use std::time::Duration;
 
 use axon_store::{
-    CrawlBegin, CrawlLimits, CrawlPosition, CrawlStep, CrawlWrite, DiscoveredEntry, HierarchyDepth,
-    SPACE_BROWSE_MAX_DEPTH, SPACE_BROWSE_TTL,
+    space_browse_via, valid_space_browse_server_name, CrawlBegin, CrawlLimits, CrawlPosition,
+    CrawlStep, CrawlWrite, DiscoveredEntry, HierarchyDepth, SPACE_BROWSE_MAX_DEPTH,
+    SPACE_BROWSE_TTL,
 };
-use matrix_sdk::ruma::{
-    OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedServerName, OwnedUserId, RoomId,
-};
+use matrix_sdk::ruma::{OwnedMxcUri, OwnedRoomAliasId, OwnedRoomId, OwnedUserId, RoomId};
 use serde_json::{Map, Value};
 
 use super::CONCLUSIVE_DENIAL_TTL;
@@ -164,13 +163,9 @@ fn child_link(event: &Value) -> Option<(&str, Value)> {
         || OwnedUserId::try_from(sender).is_err()
         || origin_ts > 9_007_199_254_740_991
         || via.is_empty()
-        || !via.iter().all(|value| {
-            value.as_str().is_some_and(|server| {
-                server.len() <= MAX_SHORT_BYTES
-                    && !server.bytes().any(|byte| byte.is_ascii_control())
-                    && OwnedServerName::try_from(server).is_ok()
-            })
-        })
+        || !via
+            .iter()
+            .all(|value| value.as_str().is_some_and(valid_space_browse_server_name))
     {
         return None;
     }
@@ -185,6 +180,7 @@ fn child_link(event: &Value) -> Option<(&str, Value)> {
         serde_json::json!({
             "order": order,
             "origin_ts": origin_ts,
+            "via": space_browse_via(via),
             "suggested": content.get("suggested").and_then(Value::as_bool).unwrap_or(false),
         }),
     ))

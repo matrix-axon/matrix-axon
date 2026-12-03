@@ -133,7 +133,7 @@ it.each([
   ['direct-child fallback', ['direct.test']],
 ] as const)('uses %s hints for a root join', async (source, hints) => {
   const target = link(ROOT, TARGET, 'Target')
-  const edge = source === 'advertised' ? { ...target, via: hints } : target
+  const edge = source === 'advertised' ? { ...target, via: [...hints] } : target
   browseServer(() => [edge])
   const joined = rejectJoin()
 

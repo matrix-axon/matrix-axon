@@ -24,6 +24,7 @@ chrono = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 ruma-html = { workspace = true }
+ruma-identifiers-validation = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt"] }
 

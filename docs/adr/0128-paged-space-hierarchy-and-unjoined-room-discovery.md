@@ -272,6 +272,9 @@ A transient failure can resume after backoff on another explicit request.
 A nested crawl caches validated summaries and stripped `m.space.child` links under its account and joined root.
 A link must lead to a room returned by that crawl, and every path must reach the root through current links.
 Axon uses synced child links and synced room details for joined rooms.
+Browse results include up to three distinct validated `via` servers per child link in advertised order.
+Hints come from current synced state for joined parents or the cached homeserver hierarchy for unjoined parents.
+Older cached links can omit `via` until the next discovery crawl.
 A joined room can appear below an unjoined space when the homeserver returns both rooms and a validated link between them.
 Shared and cyclic links are represented as edges, and the walk is depth-bounded.
 The account's homeserver provides the access-filtered view documented by the [Matrix hierarchy API](https://spec.matrix.org/latest/client-server-api/#get_matrixclientv1roomsroomidhierarchy).

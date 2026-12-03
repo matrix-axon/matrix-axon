@@ -964,7 +964,7 @@ async fn a_nul_in_a_field_or_token_cannot_wedge_the_crawl() {
 #[ignore = "requires Postgres"]
 async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
     const BRANCH: &str = "!branch:localhost";
-    const LEAF: &str = "!leaf:localhost";
+    const LEAF: &str = "!opaque-leaf";
     const HIDDEN: &str = "!hidden:localhost";
     const UNLINKED: &str = "!unlinked:localhost";
     let mut fx = fixture().await;
@@ -1007,7 +1007,7 @@ async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
         {"room_id": SPACE, "name": "Remote root", "room_type": "m.space",
          "children_state": [link(UNLINKED, json!(["localhost"]))]},
         {"room_id": BRANCH, "name": "Browsable branch", "room_type": "m.space",
-         "children_state": [link(LEAF, json!(["localhost"])), link(UNLINKED, json!(["!bad_host"])),
+         "children_state": [link(LEAF, json!(["Primary.test", "primary.test", "backup.test", "third.test", "fourth.test"])), link(UNLINKED, json!(["!bad_host"])),
                             link(HIDDEN, json!(["localhost"]))]},
         child(UNLINKED, "Unlinked"),
     ]), Some("next")));
@@ -1031,6 +1031,7 @@ async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
         .find(|link| link.child_room_id == LEAF)
         .unwrap();
     assert_eq!(leaf.parent_room_id, BRANCH);
+    assert_eq!(leaf.via, ["Primary.test", "backup.test", "third.test"]);
     assert_eq!(leaf.order.as_deref(), Some("A"));
     assert!(leaf.suggested && leaf.joined && leaf.discovered.is_none());
     let branch = links
@@ -1038,6 +1039,7 @@ async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
         .find(|link| link.child_room_id == BRANCH)
         .unwrap();
     assert_eq!(branch.parent_room_id, SPACE);
+    assert_eq!(branch.via, ["localhost"]);
     assert_eq!(
         branch
             .discovered
@@ -1105,6 +1107,26 @@ async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
         (&next[0].parent_room_id, &next[0].child_room_id),
         (&links[1].parent_room_id, &links[1].child_room_id)
     );
+
+    // An older Axon cached the edge without routing hints.
+    sqlx_core::query::query(
+        "UPDATE space_browse_rooms SET children = children #- ARRAY[$4::text, 'via']
+         WHERE account_id = $1 AND space_id = $2 AND room_id = $3",
+    )
+    .bind(account_id)
+    .bind(SPACE)
+    .bind(BRANCH)
+    .bind(LEAF)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let legacy_links = browse().await.unwrap();
+    let legacy_leaf = legacy_links
+        .iter()
+        .find(|link| link.child_room_id == LEAF)
+        .unwrap();
+    assert!(legacy_leaf.via.is_empty());
+    assert_eq!(memberships().await.unwrap().len(), 1);
 
     store
         .flag_room_upstream_suspect(account_id, SPACE, "test")

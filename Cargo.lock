@@ -542,6 +542,7 @@ dependencies = [
  "chrono",
  "include_dir",
  "ruma-html",
+ "ruma-identifiers-validation",
  "serde_json",
  "sqlx-core",
  "sqlx-postgres",

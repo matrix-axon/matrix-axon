@@ -1210,5 +1210,43 @@ async fn nested_space_browse_only_queues_for_an_explicit_joined_root_request() {
         get(&f.app, &format!("{sidebar}?cursor=malformed")).await.0,
         StatusCode::BAD_REQUEST
     );
+    let child = "!opaque-child";
+    f.state(
+        &f.room_id,
+        "m.space.child",
+        child,
+        json!({"via": ["bad host", "Relay.test", "relay.test", "backup.test", "third.test"]}),
+    )
+    .await;
+    sqlx_core::query::query(
+        "INSERT INTO space_browse_crawl
+         (account_id, space_id, generation, outcome, page_limit, rooms_cached, started_at)
+         VALUES ($1, $2, 1, 'in_progress', 50, 1, (extract(epoch FROM now()) * 1000)::bigint)",
+    )
+    .bind(f.account_id)
+    .bind(&f.room_id)
+    .execute(f.store.pool())
+    .await
+    .unwrap();
+    sqlx_core::query::query(
+        "INSERT INTO space_browse_rooms
+         (account_id, space_id, room_id, summary, withheld, children, observed_at)
+         SELECT account_id, space_id, $3, '{}'::jsonb, '[]'::jsonb, '{}'::jsonb, started_at
+         FROM space_browse_crawl WHERE account_id = $1 AND space_id = $2",
+    )
+    .bind(f.account_id)
+    .bind(&f.room_id)
+    .bind(child)
+    .execute(f.store.pool())
+    .await
+    .unwrap();
+    let (status, body) = get(&f.app, &browse).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["links"][0]["child_room_id"], child);
+    assert_eq!(
+        body["data"]["links"][0]["via"],
+        json!(["Relay.test", "backup.test", "third.test"])
+    );
+    assert!(f.acquirer.take().is_empty());
     f.store.delete_account_row(f.account_id).await.unwrap();
 }
