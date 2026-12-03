@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   durationMs,
+  encodeThumbnail,
   fitWithin,
+  hasTransparency,
   isBlankFrame,
+  MAX_POSTER_BYTES,
   POSTER_JPEG_QUALITY,
   posterFrameTime,
   probeAudio,
@@ -241,6 +244,50 @@ describe('fitWithin', () => {
 
   it('never upscales', () => {
     expect(fitWithin(640, 360)).toEqual({ width: 640, height: 360 })
+  })
+})
+
+describe('hasTransparency', () => {
+  it('finds any pixel that is not fully opaque', () => {
+    const data = new Uint8ClampedArray(4 * 100).fill(255)
+    expect(hasTransparency(data)).toBe(false)
+    data[4 * 57 + 3] = 254
+    expect(hasTransparency(data)).toBe(true)
+  })
+})
+
+describe('encodeThumbnail (ADR 0142 § 2)', () => {
+  const canvas = (result: Blob | null) => {
+    const encoded: unknown[][] = []
+    return {
+      encoded,
+      element: {
+        toBlob: (callback: (blob: Blob | null) => void, ...args: unknown[]) => {
+          encoded.push(args)
+          queueMicrotask(() => callback(result))
+        },
+      } as unknown as HTMLCanvasElement,
+    }
+  }
+  const signal = () => new AbortController().signal
+
+  it('encodes a quality-78 JPEG, or a PNG for a picture with alpha', async () => {
+    const jpeg = canvas(new Blob(['x']))
+    expect(await encodeThumbnail(jpeg.element, signal())).toBeInstanceOf(Blob)
+    expect(jpeg.encoded).toEqual([['image/jpeg', POSTER_JPEG_QUALITY]])
+
+    const png = canvas(new Blob(['x']))
+    await encodeThumbnail(png.element, signal(), true)
+    expect(png.encoded).toEqual([['image/png']])
+  })
+
+  it('drops an empty or oversized result', async () => {
+    expect(
+      await encodeThumbnail(canvas(new Blob([])).element, signal()),
+    ).toBeNull()
+    expect(await encodeThumbnail(canvas(null).element, signal())).toBeNull()
+    const big = new Blob([new Uint8Array(MAX_POSTER_BYTES + 1)])
+    expect(await encodeThumbnail(canvas(big).element, signal())).toBeNull()
   })
 })
 

@@ -312,7 +312,7 @@ test('sends a video as its own kind, with a poster, dimensions and duration', as
   await expect.poll(() => sends.length).toBe(1)
   const uploads = (await staged(page)).slice(before)
   const original = uploads.find((u) => u.filename === 'clip.webm')
-  const poster = uploads.find((u) => u.filename === 'poster.jpg')
+  const poster = uploads.find((u) => u.filename === 'thumbnail.jpg')
   expect(original).toMatchObject({ kind: 'video', content_type: 'video/webm' })
   expect(original?.sha1).toBe(createHash('sha1').update(clip).digest('hex'))
   // Never upscaled, so the poster is the frame's own size; a JPEG of a
@@ -322,7 +322,7 @@ test('sends a video as its own kind, with a poster, dimensions and duration', as
   // A picture, not solid black: WebKit draws nothing from a video outside
   // the document, which JPEG encodes as black (the iPhone Safari poster).
   const posterBytes = await (
-    await page.request.get('/__e2e/upload-bytes?filename=poster.jpg')
+    await page.request.get('/__e2e/upload-bytes?filename=thumbnail.jpg')
   ).body()
   const decoded = await page.evaluate(async (base64) => {
     const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
@@ -353,4 +353,145 @@ test('sends a video as its own kind, with a poster, dimensions and duration', as
   })
   expect(typeof sends[0].thumbnail_upload_id).toBe('string')
   expect(sends[0].thumbnail_upload_id).not.toBe(sends[0].upload_id)
+})
+
+/** Answer `/v1/capabilities` as a server with ADR 0142's additions does. */
+async function currentCapabilities(page: import('@playwright/test').Page) {
+  await page.route('**/v1/capabilities', (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          edit_url_previews: true,
+          media_upload_kinds: ['image', 'file', 'video', 'audio'],
+          send_media_thumbnails: true,
+        },
+      },
+    }),
+  )
+}
+
+/** Every `send-media` body, as the page sends it. */
+async function captureSends(page: import('@playwright/test').Page) {
+  const sends: Record<string, unknown>[] = []
+  await page.route('**/send-media', async (route) => {
+    sends.push(route.request().postDataJSON() as Record<string, unknown>)
+    await route.continue()
+  })
+  return sends
+}
+
+/**
+ * Decode the newest staged upload named `filename` in the page, and report
+ * its size and two pixels: the centre and the top-left corner.
+ */
+async function decodeUpload(
+  page: import('@playwright/test').Page,
+  filename: string,
+) {
+  const res = await page.request.get(
+    `/__e2e/upload-bytes?filename=${encodeURIComponent(filename)}`,
+  )
+  const type = res.headers()['content-type'] ?? ''
+  return page.evaluate(
+    async ({ base64, type }) => {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+      const bitmap = await createImageBitmap(new Blob([bytes], { type }))
+      const canvas = document.createElement('canvas')
+      canvas.width = bitmap.width
+      canvas.height = bitmap.height
+      const context = canvas.getContext('2d')!
+      context.drawImage(bitmap, 0, 0)
+      const at = (x: number, y: number) => [
+        ...context.getImageData(x, y, 1, 1).data,
+      ]
+      return {
+        width: bitmap.width,
+        height: bitmap.height,
+        centre: at(bitmap.width >> 1, bitmap.height >> 1),
+        corner: at(0, 0),
+      }
+    },
+    { base64: (await res.body()).toString('base64'), type },
+  )
+}
+
+/**
+ * A PDF's first page as its thumbnail, rendered by the real pdf.js in a real
+ * browser (ADR 0142 § 7, issue 1209). The fixture is a 200 × 100 pt page
+ * holding one blue rectangle, which the unit tests render only into a stub.
+ */
+test('sends a PDF with its first page as the thumbnail', async ({ page }) => {
+  await currentCapabilities(page)
+  const sends = await captureSends(page)
+  await openRoom(page)
+  const before = (await staged(page)).length
+
+  await page.getByLabel('Attach a file').setInputFiles({
+    name: 'page.pdf',
+    mimeType: 'application/pdf',
+    buffer: readFileSync(
+      new URL('../src/media/fixtures/page.pdf', import.meta.url),
+    ),
+  })
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+
+  await expect.poll(() => sends.length).toBe(1)
+  const uploads = (await staged(page)).slice(before)
+  expect(uploads.find((u) => u.filename === 'page.pdf')).toMatchObject({
+    kind: 'file',
+  })
+  expect(uploads.find((u) => u.filename === 'thumbnail.jpg')).toMatchObject({
+    kind: 'image',
+    content_type: 'image/jpeg',
+  })
+  // Fitted into 800 × 600: the page is twice as wide as it is tall.
+  const thumbnail = await decodeUpload(page, 'thumbnail.jpg')
+  expect(thumbnail).toMatchObject({ width: 800, height: 400 })
+  // The rectangle is blue, and the margin around it is paper, not black.
+  const [r, g, b] = thumbnail.centre
+  expect(b).toBeGreaterThan(200)
+  expect(r! + g!).toBeLessThan(60)
+  expect(thumbnail.corner.slice(0, 3).every((c) => c > 230)).toBe(true)
+  // A file carries no `info` dimensions, only the thumbnail.
+  expect(sends[0]).not.toHaveProperty('info')
+  expect(typeof sends[0].thumbnail_upload_id).toBe('string')
+})
+
+/**
+ * An image the server cannot decode gets its thumbnail and dimensions from
+ * the browser (ADR 0142 § 7, issue 1209). AVIF stands in for HEIC, which
+ * only WebKit decodes; Chromium decodes AVIF. The fixture is 64 × 48 with a
+ * transparent background, so the thumbnail is a PNG that keeps it.
+ */
+test('sends an AVIF with its dimensions and a PNG thumbnail', async ({
+  page,
+}) => {
+  await currentCapabilities(page)
+  const sends = await captureSends(page)
+  await openRoom(page)
+  const before = (await staged(page)).length
+
+  await page.getByLabel('Attach a file').setInputFiles({
+    name: 'logo.avif',
+    mimeType: 'image/avif',
+    buffer: readFileSync(new URL('./fixtures/logo.avif', import.meta.url)),
+  })
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+
+  await expect.poll(() => sends.length).toBe(1)
+  const uploads = (await staged(page)).slice(before)
+  expect(uploads.find((u) => u.filename === 'logo.avif')).toMatchObject({
+    kind: 'image',
+    content_type: 'image/avif',
+  })
+  expect(uploads.find((u) => u.filename === 'thumbnail.png')).toMatchObject({
+    kind: 'image',
+    content_type: 'image/png',
+  })
+  const thumbnail = await decodeUpload(page, 'thumbnail.png')
+  // Never upscaled, and still transparent where the original is.
+  expect(thumbnail).toMatchObject({ width: 64, height: 48 })
+  expect(thumbnail.corner[3]).toBe(0)
+  expect(sends[0]).toMatchObject({ info: { width: 64, height: 48 } })
+  expect(typeof sends[0].thumbnail_upload_id).toBe('string')
 })

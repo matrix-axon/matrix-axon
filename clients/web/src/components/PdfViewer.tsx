@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { observeVisible } from '../media/intersection'
+import { loadPdfjs } from '../media/pdfjs'
 
 /**
  * A paged PDF viewer (ADR 0073's follow-on, recorded in ADR 0072).
@@ -34,12 +35,7 @@ export function PdfViewer({ url, label }: { url: string; label: string }) {
 
     void (async () => {
       try {
-        const pdfjs = await import('pdfjs-dist')
-        // The worker is a separate asset; Vite rewrites this URL at build time.
-        pdfjs.GlobalWorkerOptions.workerSrc = (
-          await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-        ).default
-
+        const pdfjs = await loadPdfjs()
         const loading = pdfjs.getDocument({ url })
         task = loading
         const loaded = await loading.promise

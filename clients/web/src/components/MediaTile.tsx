@@ -1,3 +1,4 @@
+import { useState } from 'preact/hooks'
 import { humanDuration, humanSize } from '../media/human-size'
 import type { ParsedMedia } from '../media/parse-media'
 import type { PreviewKind } from '../media/preview-kind'
@@ -18,7 +19,8 @@ const TILE_MAX = 320
  * the cost ADR 0064 refused — and for encrypted media (the common case here)
  * the homeserver cannot generate one either, since it cannot decrypt the bytes.
  * When the sender did attach a thumbnail, that *is* shown. Element sends them
- * for video, and so does Axon's web client (ADR 0142 § 7).
+ * for video, and Axon's web client sends them for video and for a PDF's first
+ * page (ADR 0142 § 7).
  */
 export function MediaTile({
   accountId,
@@ -51,8 +53,13 @@ export function MediaTile({
       ? undefined
       : { thumbnail: { width: TILE_MAX, height: TILE_MAX, method: 'scale' } },
   )
-  const poster =
+  // A thumbnail that arrives but will not paint (corrupt, or a format this
+  // browser lacks, from another client) counts as none, so the tile keeps its
+  // glyph rather than going blank. Keyed to the URL, as a new one may decode.
+  const [failedPoster, setFailedPoster] = useState<string | null>(null)
+  const loaded =
     state.status === 'ready' && state.url !== undefined ? state.url : null
+  const poster = loaded !== null && loaded !== failedPoster ? loaded : null
 
   const isVideo = kind === 'video'
   const duration = humanDuration(media.duration)
@@ -80,11 +87,22 @@ export function MediaTile({
         aria-haspopup="dialog"
       >
         <div ref={ref} class="media-tile-poster">
-          {poster !== null && <img src={poster} alt="" decoding="async" />}
+          {poster !== null && (
+            <img
+              src={poster}
+              alt=""
+              decoding="async"
+              onError={() => setFailedPoster(poster)}
+            />
+          )}
         </div>
-        <span class="media-tile-glyph" aria-hidden="true">
-          {isVideo ? '▶' : '📄'}
-        </span>
+        {/* The play glyph says what a click does; the paper glyph only stands
+            in for a page, so a real first page replaces it. */}
+        {(isVideo || poster === null) && (
+          <span class="media-tile-glyph" aria-hidden="true">
+            {isVideo ? '▶' : '📄'}
+          </span>
+        )}
         {!isVideo && (
           <span class="media-tile-kind" aria-hidden="true">
             PDF

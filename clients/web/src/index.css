@@ -6538,6 +6538,12 @@ input[type='checkbox'] {
   object-fit: cover;
 }
 
+/* A PDF's first page is portrait and the tile is not: crop from the top, so
+   the tile shows the page's heading rather than its middle. */
+.media-tile-pdf .media-tile-poster img {
+  object-position: top center;
+}
+
 .media-tile-glyph {
   position: absolute;
   top: 50%;
@@ -6957,6 +6963,31 @@ audio.media-player {
 
 .lightbox-failure > p {
   margin: 0;
+}
+
+/* The sender's thumbnail standing in for an original this browser cannot
+   display (a HEIC outside WebKit), with a note that it is not the full
+   size. The note takes some of the image's height, as a caption does. */
+.lightbox-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lightbox-image .lightbox-preview img {
+  max-height: 72vh;
+}
+
+.lightbox-preview-note {
+  margin: 0;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.62);
+  border-radius: 6px;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.85rem;
+  text-align: center;
+  max-width: min(60ch, 90vw);
 }
 
 .lightbox-caption {

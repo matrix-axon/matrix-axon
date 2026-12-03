@@ -67,6 +67,7 @@ shows it.
 | Lightbox paging across a gallery run                    | **n/a**               | `media`                                                                                                                       | `media`         |
 | Upright thumbnail of an EXIF-rotated photo              | **not covered**       | **not covered** — no corpus photo carries an orientation tag or a sender thumbnail                                            | **not covered** |
 | Video poster, dimensions and duration at send time      | **n/a**               | **not covered** — no scene sends media                                                                                        | **not covered** |
+| HEIC/AVIF thumbnails and PDF first pages at send time   | **n/a**               | **not covered** — no scene sends media                                                                                        | **not covered** |
 | Full-text search across rooms (Tantivy)                 | `search`              | `search`                                                                                                                      | `search`        |
 | Search field filters (`room:`, `all:true`)              | `search`              | `search`                                                                                                                      | `search`        |
 | Search hit as a deep link into a room                   | **not covered**       | `search`                                                                                                                      | `search`        |
@@ -193,6 +194,11 @@ shows it.
   them from the file in the browser as it sends a video ([ADR 0142](adr/0142-send-time-media-metadata-and-thumbnails.md) section 7), so only a scene that sends one can show them, and none does (see "Sending media" above).
   Such a scene would also need a corpus video the recording browser can decode: headless Chromium has no HEVC, and the poster is skipped for a codec the browser cannot decode.
   The TUI has no video decoder and sends no poster, hence `n/a`.
+- **HEIC/AVIF thumbnails and PDF first pages at send time.** The same holds for
+  these ([#1209](https://github.com/matrix-axon/matrix-axon/issues/1209)): the web client makes them in the browser as it sends, so only a scene that sends a HEIC, an AVIF or a PDF can show them.
+  A HEIC would also need WebKit to record it, since Chromium decodes none.
+  The PDF tile shows a first page that arrives with an event, so a corpus PDF with a thumbnail could show the receiving side without a sending scene.
+  The TUI makes no client thumbnails (ADR 0142 section 3), hence `n/a`.
 - **Typing indicators and read receipts, and a reaction badge updating live.**
   All need a second live client acting concurrently; the corpus is seeded history, not a running participant.
   The reaction case is worth distinguishing from the two rows above it:

@@ -114,6 +114,8 @@ Voice messages (MSC3245, with a waveform) are not part of this ADR.
 Whichever side makes a thumbnail, it follows the same rules.
 
 - **Size.** Fit inside 800 × 600, keeping the aspect ratio, and never upscale.
+  The one exception is a PDF page (section 7): it is vector, with no pixel size of its own, so it is rendered to fit the box even when that is larger than its size in points.
+  "Never upscale" is about not inventing pixels, and a page has them to give.
 - **Format.** JPEG at quality 78.
   PNG only when the source has an alpha channel with at least one pixel that is not fully opaque, since JPEG would paint the transparent area black.
   No WebP or AVIF thumbnails: JPEG and PNG are the only formats every Matrix client decodes, and at 800 × 600 the size gap is small.
@@ -382,6 +384,7 @@ The web client generates, stages and attaches what the server cannot.
 - **HEIC, AVIF and other images outside the server's formats.** When `createImageBitmap` decodes it, generate the thumbnail and report `width` and `height`.
   `downscale-preview.ts` already does most of this for the composer.
 - **PDF.** Render page 1 with the lazily loaded pdf.js.
+  The page is scaled to fit section 2's box, up as well as down, since it is vector (section 2's one exception to "never upscale").
   This step comes last (section 9): few other clients show a thumbnail on `m.file`, so it mostly helps Axon's own file cards, which must learn to show it.
 - Each thumbnail is staged as an ordinary `image` upload before `send-media`, and a generation failure only means the send goes without one.
 - **One `txn_id` per send, kept across retries** (section 4).

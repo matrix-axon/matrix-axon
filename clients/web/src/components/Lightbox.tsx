@@ -20,7 +20,10 @@ import {
 import { useMediaBlob } from '../media/use-media-blob'
 import type { SniffedFormat } from '../media/media-service'
 import type { ParsedMedia } from '../media/parse-media'
-import { imageDecodeFailureMessage } from '../media/image-format'
+import {
+  imageDecodeFailureMessage,
+  undisplayableFormat,
+} from '../media/image-format'
 import { useShortcuts } from '../shortcuts'
 import { BodyPortal } from './BodyPortal'
 import { useSwipePaging } from '../media/use-swipe-paging'
@@ -793,6 +796,7 @@ export function LightboxImage({
   accountId,
   media,
   onOutcome,
+  downloadable = false,
 }: {
   accountId: string
   /**
@@ -807,6 +811,11 @@ export function LightboxImage({
    * only place that can be observed.
    */
   onOutcome?: (outcome: LightboxImageOutcome) => void
+  /**
+   * Whether the surrounding lightbox offers Save, so a preview standing in
+   * for an undisplayable original can point at it.
+   */
+  downloadable?: boolean
 }) {
   // Retry generation — see `MediaRequestOptions.attempt`. Bumping it re-fetches
   // under a fresh object URL, which is what recovers the transient WebKit
@@ -838,6 +847,24 @@ export function LightboxImage({
   const decodeFailed =
     failure !== null && (state.status !== 'ready' || state.url === failure.url)
 
+  // An original this browser does not display (a HEIC outside WebKit) can
+  // still be shown as the sender's thumbnail, which ADR 0142 § 2 makes a
+  // JPEG or PNG every browser decodes. Fetched whole, as `MediaTile` fetches
+  // a poster: the server cannot thumbnail encrypted media, and a sender
+  // thumbnail is at most 800 × 600 anyway. Only once the original has
+  // failed, so a browser that displays the original never fetches it.
+  const unsupported = decodeFailed
+    ? undisplayableFormat(media, failure?.format)
+    : null
+  const previewUrl =
+    unsupported !== null && media.kind !== 'sticker' ? media.thumbnailUrl : null
+  const preview = useMediaBlob(accountId, previewUrl, { eager: true })
+  const [previewFailed, setPreviewFailed] = useState<string | null>(null)
+  const previewShown =
+    previewUrl !== null &&
+    preview.state.status !== 'error' &&
+    previewFailed !== previewUrl
+
   const retry = () => {
     autoRetried.current = true
     setAttempt((previous) => previous + 1)
@@ -849,6 +876,7 @@ export function LightboxImage({
   useEffect(() => {
     autoRetried.current = false
     setFailure(null)
+    setPreviewFailed(null)
     setAttempt(0)
     onOutcomeRef.current?.('pending')
     // Paging to the next image starts it at fit, not at the last one's zoom.
@@ -874,6 +902,23 @@ export function LightboxImage({
             </button>
           )}
         </div>
+      ) : decodeFailed && previewShown ? (
+        preview.state.status === 'ready' && preview.state.url !== undefined ? (
+          <div class="lightbox-preview">
+            <img
+              src={preview.state.url}
+              alt={alt}
+              draggable={false}
+              onError={() => setPreviewFailed(previewUrl)}
+            />
+            <p class="lightbox-preview-note">
+              Preview — this browser can't display {unsupported} images.
+              {downloadable && ' Download for the full size.'}
+            </p>
+          </div>
+        ) : (
+          <div class="media-skeleton" aria-hidden="true" />
+        )
       ) : decodeFailed ? (
         <div class="lightbox-failure">
           <p class="muted placeholder">
