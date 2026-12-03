@@ -235,13 +235,19 @@ jobs:
           scripts/check-release-apk.sh app-universal-release-signed.apk "$EXPECTED_CERT_SHA256" "$version"
 
       # The check has to be able to refuse: a rehearsal's key is not the
-      # distribution key.
+      # distribution key. It has to refuse for that reason, and its own error
+      # is expected here, so it is not left as an annotation on a green run.
       - name: Check that another key is refused
         if: env.RELEASE != 'true'
         run: |
           version=$(scripts/release-version.sh print)
-          if scripts/check-release-apk.sh app-universal-release-signed.apk "$DIST_CERT_SHA256" "$version"; then
+          if output=$(scripts/check-release-apk.sh app-universal-release-signed.apk "$DIST_CERT_SHA256" "$version" 2>&1); then
             echo "::error::an APK signed with a rehearsal key passed as the distribution key"
+            exit 1
+          fi
+          echo "${output//::error::/}"
+          if ! grep -q "signed by '$EXPECTED_CERT_SHA256', expected $DIST_CERT_SHA256" <<<"$output"; then
+            echo "::error::the APK was refused, but not for its key"
             exit 1
           fi
 
