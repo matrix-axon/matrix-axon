@@ -334,14 +334,19 @@ test('reuses the direct child link routing hints to join a browsed space', async
   ])
 })
 
-async function seedRailBrowse(page: Page) {
+async function seedRailBrowse(
+  page: Page,
+  extraLinks: Array<
+    ReturnType<typeof link> & { discovered?: ReturnType<typeof summary> }
+  > = [],
+) {
   const requests: string[] = []
   const discovery = {
     state: 'idle',
     outcome: 'complete',
     support: 'supported',
     pages: 1,
-    rooms_cached: 2,
+    rooms_cached: 2 + extraLinks.length,
   }
   await page.route(/\/space\/browse(?:\?|$)/, (route) => {
     const method = route.request().method()
@@ -359,6 +364,7 @@ async function seedRailBrowse(page: Page) {
                     discovered: summary('Unjoined intermediary', 'm.space'),
                   },
                   link(INTERMEDIARY, LEAF, true),
+                  ...extraLinks,
                 ],
               },
       },
@@ -524,4 +530,67 @@ test('the mouse menu keeps direct children available on older servers', async ({
   await expect(direct.getByRole('button')).toHaveCount(101)
   expect(directReads).toEqual([null, null])
   await expect(page).toHaveURL(originalRoomUrl)
+})
+
+test('browse rows align actions beside names and wrap within a narrow panel', async ({
+  page,
+}) => {
+  const longName = 'LongSpaceNameWithoutBreaks'.repeat(4)
+  await seedRailBrowse(page, [
+    link(ROOT, '!room:hs', true),
+    {
+      ...link(ROOT, '!long-name-space:hs', false),
+      discovered: summary(longName, 'm.space', 'knock_restricted'),
+    },
+    {
+      ...link(ROOT, '!invite-only:hs', false),
+      discovered: summary('Private room', undefined, 'invite'),
+    },
+  ])
+  await signIn(page)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/')
+  await page
+    .getByRole('button', { name: 'E2E Space One', exact: true })
+    .click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Browse subspaces' }).click()
+  const browser = page.getByRole('dialog', { name: 'Browse E2E Space One' })
+  const name = browser.getByText('E2E Room', { exact: true })
+  const open = browser.getByRole('button', { name: 'Open E2E Room' })
+  await expect(open).toBeVisible()
+  const nameBox = (await name.boundingBox())!
+  const openBox = (await open.boundingBox())!
+  expect(openBox.x).toBeGreaterThanOrEqual(nameBox.x + nameBox.width - 1)
+  expect(openBox.y).toBeLessThan(nameBox.y + nameBox.height)
+  await expect(browser.getByText('Joined', { exact: true })).toHaveCount(0)
+  await expect(browser.getByText('Not joined', { exact: true })).toHaveCount(0)
+  await expect(
+    browser.getByText('Invite required', { exact: true }),
+  ).toBeVisible()
+
+  await page.setViewportSize({ width: 320, height: 720 })
+  const row = browser
+    .locator('.space-browse-child')
+    .filter({ has: page.getByText(longName, { exact: true }) })
+  for (const action of ['Browse', 'Join', 'Knock on']) {
+    await expect(
+      row.getByRole('button', { name: `${action} ${longName}` }),
+    ).toBeVisible()
+  }
+  const bounds = await row.evaluate((node) => {
+    const label = node.querySelector<HTMLElement>('.space-browse-name')!
+    const actions = node.querySelector<HTMLElement>('.space-browse-actions')!
+    const panel = node.closest<HTMLElement>('.overlay-panel')!
+    const text = document.createRange()
+    text.selectNodeContents(label.firstElementChild!)
+    return {
+      nameBottom: label.getBoundingClientRect().bottom,
+      nameLines: text.getClientRects().length,
+      actionsTop: actions.getBoundingClientRect().top,
+      overflow: panel.scrollWidth - panel.clientWidth,
+    }
+  })
+  expect(bounds.nameLines).toBeGreaterThan(1)
+  expect(bounds.actionsTop).toBeGreaterThanOrEqual(bounds.nameBottom - 1)
+  expect(bounds.overflow).toBeLessThanOrEqual(1)
 })

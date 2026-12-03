@@ -278,6 +278,9 @@ export function SpaceBrowsePanel({
               ['public', 'restricted', 'knock_restricted'].includes(joinRule)
             const canKnock =
               joinRule === 'knock' || joinRule === 'knock_restricted'
+            const canBrowse = nested && !depthLimited
+            const inviteRequired =
+              !joined && invite === undefined && !canJoin && !canKnock
             // Only the paged direct-child view supplies the advertised via.
             // Deeper browse edges can still use a legacy room ID's server.
             const server = serverNameFromRoomReference(destination.roomId)
@@ -289,94 +292,95 @@ export function SpaceBrowsePanel({
                 : undefined) ?? (server === null ? [] : [server])
             return (
               <li key={destination.roomId} class="space-browse-child">
-                <div>{destination.label}</div>
-                <small class="muted">
-                  {joined
-                    ? 'Joined'
-                    : invite !== undefined
-                      ? 'Invited'
-                      : canJoin || canKnock
-                        ? 'Not joined'
-                        : 'Invite required'}
-                  {depthLimited && ' · Browse depth limit reached'}
-                </small>
-                <div class="space-browse-actions">
-                  {nested && !depthLimited && (
-                    <button
-                      type="button"
-                      class="ghost"
-                      aria-label={`Browse ${destination.label}`}
-                      onClick={() =>
-                        navigate([
-                          ...trail.slice(1).map((step) => step.roomId),
-                          destination.roomId,
-                        ])
-                      }
-                    >
-                      Browse
-                    </button>
-                  )}
-                  {joined ? (
-                    <button
-                      type="button"
-                      class="ghost"
-                      aria-label={`Open ${destination.label}`}
-                      onClick={() => onOpen(destination.roomId)}
-                    >
-                      Open
-                    </button>
-                  ) : invite !== undefined ? (
-                    <button
-                      type="button"
-                      class="ghost"
-                      aria-label={`Accept invite to ${destination.label}`}
-                      onClick={(event) =>
-                        onEntry(
-                          destination,
-                          { kind: 'accept', invite },
-                          event.currentTarget,
-                        )
-                      }
-                    >
-                      Accept invite
-                    </button>
-                  ) : (
-                    <>
-                      {canJoin && (
-                        <button
-                          type="button"
-                          class="ghost"
-                          aria-label={`Join ${destination.label}`}
-                          onClick={(event) =>
-                            onEntry(
-                              destination,
-                              { kind: 'join', via },
-                              event.currentTarget,
-                            )
-                          }
-                        >
-                          Join
-                        </button>
-                      )}
-                      {canKnock && (
-                        <button
-                          type="button"
-                          class="ghost"
-                          aria-label={`Knock on ${destination.label}`}
-                          onClick={(event) =>
-                            onEntry(
-                              destination,
-                              { kind: 'knock', via },
-                              event.currentTarget,
-                            )
-                          }
-                        >
-                          Knock
-                        </button>
-                      )}
-                    </>
+                <div class="space-browse-name">
+                  <div>{destination.label}</div>
+                  {(inviteRequired || depthLimited) && (
+                    <small class="muted">
+                      {inviteRequired && 'Invite required'}
+                      {inviteRequired && depthLimited && ' · '}
+                      {depthLimited && 'Browse depth limit reached'}
+                    </small>
                   )}
                 </div>
+                {(canBrowse || !inviteRequired) && (
+                  <div class="space-browse-actions">
+                    {canBrowse && (
+                      <button
+                        type="button"
+                        class="ghost"
+                        aria-label={`Browse ${destination.label}`}
+                        onClick={() =>
+                          navigate([
+                            ...trail.slice(1).map((step) => step.roomId),
+                            destination.roomId,
+                          ])
+                        }
+                      >
+                        Browse
+                      </button>
+                    )}
+                    {joined ? (
+                      <button
+                        type="button"
+                        class="ghost"
+                        aria-label={`Open ${destination.label}`}
+                        onClick={() => onOpen(destination.roomId)}
+                      >
+                        Open
+                      </button>
+                    ) : invite !== undefined ? (
+                      <button
+                        type="button"
+                        class="ghost"
+                        aria-label={`Accept invite to ${destination.label}`}
+                        onClick={(event) =>
+                          onEntry(
+                            destination,
+                            { kind: 'accept', invite },
+                            event.currentTarget,
+                          )
+                        }
+                      >
+                        Accept invite
+                      </button>
+                    ) : (
+                      <>
+                        {canJoin && (
+                          <button
+                            type="button"
+                            class="ghost"
+                            aria-label={`Join ${destination.label}`}
+                            onClick={(event) =>
+                              onEntry(
+                                destination,
+                                { kind: 'join', via },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            Join
+                          </button>
+                        )}
+                        {canKnock && (
+                          <button
+                            type="button"
+                            class="ghost"
+                            aria-label={`Knock on ${destination.label}`}
+                            onClick={(event) =>
+                              onEntry(
+                                destination,
+                                { kind: 'knock', via },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            Knock
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
               </li>
             )
           })}

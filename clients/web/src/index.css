@@ -7903,7 +7903,28 @@ button.custom-emoji-refresh {
 }
 
 .space-browse-child {
-  padding-block: 0.35rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.65rem;
+  padding-block: 0.25rem;
+}
+
+.space-browse-name {
+  flex: 1 1 12ch;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Give the name room to wrap before moving the action group onto its own line. */
+.space-browse-child > .space-browse-actions {
+  max-inline-size: 100%;
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+
+.space-browse-child button {
+  max-inline-size: 100%;
   overflow-wrap: anywhere;
 }
 
