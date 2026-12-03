@@ -180,7 +180,16 @@ pub(super) async fn send(
         }
         match result {
             Ok(event_id) => {
-                tracing::info!(%account_id, %room_id, %event_id, preview_count = request.previews.len(), elapsed_ms = started.elapsed().as_millis(), "sent message with bundled previews");
+                let preview_count = request.previews.len();
+                let elapsed_ms = started.elapsed().as_millis();
+                // `[]` is the sender's "no previews" marker (MSC4095), not a
+                // preview: say so, so a send that dropped its card is not read
+                // as one that bundled it.
+                if preview_count == 0 {
+                    tracing::info!(%account_id, %room_id, %event_id, preview_count, elapsed_ms, "sent message with an empty preview list (no previews)");
+                } else {
+                    tracing::info!(%account_id, %room_id, %event_id, preview_count, elapsed_ms, "sent message with bundled previews");
+                }
                 Ok(ApiResponse::new(crate::dto::SendResultDto { event_id }))
             }
             Err(error) => {
