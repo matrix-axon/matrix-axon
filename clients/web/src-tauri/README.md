@@ -719,6 +719,40 @@ open questions, and each is cheap to answer once there is a run to read:
 - **How long it takes.** The timeouts are 60 minutes for iOS and 90 for the Mac
   build, which are guesses.
 
+## Android releases
+
+`.github/workflows/android-release.yml` publishes the arm64 APK on the GitHub Release as `app-universal-release-signed.apk` on every `v*` tag (ADR 0146).
+It builds unsigned in one job, and signs in another that runs none of the app's dependencies, with the distribution key.
+That key is not the Play upload key (ADR 0110), and it can never be replaced: if it is lost, everyone who installed the APK has to uninstall it.
+Keep a copy of the keystore and its password away from the machine that made them.
+
+On a pull request that touches the workflow, `scripts/package-android.sh`, `scripts/sign-apk.sh` or `scripts/check-release-apk.sh`, and when run by hand, the workflow rehearses: the same build, signing and checks with a key made for the run and a placeholder `google-services.json`, attaching nothing.
+
+Before attaching, `scripts/check-release-apk.sh` refuses an APK that is signed by another certificate, is not the release's version, is debuggable, holds other than arm64 code, or carries no Firebase configuration.
+
+### The secrets
+
+The distribution key's three belong to the `release-signing` environment, which only a `v*` tag may enter, and not to the repository.
+`google-services.json` is a repository secret, so that the build job needs no environment; it is not a credential.
+
+| Secret                           | Where             | What                                                       |
+| -------------------------------- | ----------------- | ---------------------------------------------------------- |
+| `ANDROID_DIST_KEYSTORE`          | `release-signing` | Base64 of the PKCS12 keystore holding the distribution key |
+| `ANDROID_DIST_KEY_ALIAS`         | `release-signing` | The key's alias in it                                      |
+| `ANDROID_DIST_KEYSTORE_PASSWORD` | `release-signing` | The keystore's password, which the key shares              |
+| `GOOGLE_SERVICES_JSON`           | repository        | Base64 of `google-services.json`                           |
+
+```sh
+set_key_secret() { gh secret set "$1" --repo matrix-axon/matrix-axon --env release-signing; }
+base64 < '<the keystore>' | set_key_secret ANDROID_DIST_KEYSTORE
+printf '%s' '<the alias>' | set_key_secret ANDROID_DIST_KEY_ALIAS
+set_key_secret ANDROID_DIST_KEYSTORE_PASSWORD   # prompts
+base64 < '<google-services.json>' | gh secret set GOOGLE_SERVICES_JSON --repo matrix-axon/matrix-axon
+```
+
+The Firebase API key in `google-services.json` is restricted in Google Cloud Console by package name and certificate.
+It must list the SHA-1 of the distribution certificate and of Play's app signing certificate, or the builds signed with the missing one cannot register for push.
+
 ## The bundle identifier is settled
 
 `org.matrixaxon.axon`, confirmed for ADR 0102 § 4. It is a permanent store

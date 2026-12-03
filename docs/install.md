@@ -173,5 +173,7 @@ The minimum is `bundle.iOS.minimumSystemVersion` in `clients/web/src-tauri/tauri
 
 ### Android
 
-Download the [Android build](https://github.com/matrix-axon/matrix-axon/releases/latest/download/app-universal-release-signed.apk).
+Download the [Android build](https://github.com/matrix-axon/matrix-axon/releases/latest/download/app-universal-release-signed.apk), an APK for arm64 devices.
+APKs from releases before 0.2.4 were signed with a different key, so if you installed one, uninstall it before installing a newer build.
+A device holds either that APK or the Play Store build, not both, and moving between them also means uninstalling.
 A Play Store beta build is available; post in [#axon-developer:bostoncoop.net](https://matrix.to/#/%23axon-developer%3Abostoncoop.net) to be added to the beta distribution. Once we have sufficient beta testers, we'll be able to push a release version.

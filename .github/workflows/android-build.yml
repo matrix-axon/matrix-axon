@@ -16,13 +16,13 @@
 # generated project (`scripts/package-android.sh` regenerates it every run).
 #
 # **Unsigned, on purpose.** The bundle is built the way Play takes it but not
-# signed: the upload key (ADR 0107) does not belong in a lane that runs on
+# signed: the upload key (ADR 0110) does not belong in a lane that runs on
 # pull requests, and a job that signs only when a secret exists is a signing
-# path nothing has exercised. Signing is the release wiring, which is its own
-# change; for that reason there is no tag trigger here either. The bundle's
-# version is not part of that: like the desktop build, this takes it from the
-# workspace's Cargo version (`scripts/bundle-version.sh`), so it is the
-# release's whatever the ref.
+# path nothing has exercised. The signed APK for a release is
+# `android-release.yml` (ADR 0146), which is why there is no tag trigger here.
+# The bundle's version is not part of that: like the desktop build, this takes
+# it from the workspace's Cargo version (`scripts/bundle-version.sh`), so it is
+# the release's whatever the ref.
 #
 # The runner's pre-installed NDK is not the one this repo builds with, so the
 # pinned one is installed with the SDK's own `sdkmanager`. No third-party
