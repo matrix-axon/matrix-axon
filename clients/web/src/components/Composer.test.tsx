@@ -465,6 +465,41 @@ describe('Composer drafts (M-W6 step 5b)', () => {
     expect(textarea.style.height).toBe('50px')
   })
 
+  // Hiding the grip does not end a drag that is already under way.
+  it('stops saving a grip drag once the screen narrows past the breakpoint', () => {
+    let narrow = false
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        get matches() {
+          return query === SINGLE_PANE_QUERY && narrow
+        },
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    })
+    const onHeightChange = vi.fn()
+    const { getByRole } = renderComposer({ height: 100, onHeightChange })
+    const grip = getByRole('button', { name: 'Resize message input' })
+    grip.setPointerCapture = vi.fn()
+    const dragTo = (clientY: number) =>
+      window.dispatchEvent(new MouseEvent('pointermove', { clientY }))
+
+    fireEvent(
+      grip,
+      new MouseEvent('pointerdown', { clientY: 300, bubbles: true }),
+    )
+    dragTo(200)
+    expect(onHeightChange).toHaveBeenCalledTimes(1)
+
+    narrow = true
+    dragTo(150)
+    expect(onHeightChange).toHaveBeenCalledTimes(1)
+
+    window.dispatchEvent(new MouseEvent('pointerup'))
+  })
+
   it('resizes the message input from the top grip', () => {
     const { textarea, getByRole } = renderComposer()
     vi.spyOn(textarea, 'getBoundingClientRect').mockReturnValue({

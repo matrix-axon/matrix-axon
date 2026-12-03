@@ -1334,6 +1334,12 @@ export function Composer({
     event.currentTarget.setPointerCapture(event.pointerId)
 
     const resize = (move: PointerEvent) => {
+      // Hiding the grip does not end this drag, and `singlePane` here is the
+      // value from when it began, so ask the live query: a height saved after
+      // the screen narrows would go unseen until it widened again.
+      if (window.matchMedia(SINGLE_PANE_QUERY).matches) {
+        return
+      }
       setHeight(clampComposerHeight(startHeight + startY - move.clientY))
     }
     const stop = () => {
