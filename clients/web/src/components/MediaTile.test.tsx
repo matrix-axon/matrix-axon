@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@testing-library/preact'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
@@ -135,6 +135,43 @@ describe('MediaTile', () => {
     expect(container.querySelector('.media-tile-glyph')).toBeNull()
     // The kind badge stays: the page alone does not say it is a PDF.
     expect(getByText('PDF')).toBeTruthy()
+  })
+
+  it('keeps the paper glyph when the PDF thumbnail will not paint', async () => {
+    // A thumbnail that downloads but fails to decode (corrupt, or a format
+    // this browser lacks, from another client) must not leave a blank tile.
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/media/:account/:server/:media`,
+        () =>
+          new HttpResponse(new Uint8Array([1, 2, 3]), {
+            headers: { 'content-type': 'image/jpeg' },
+          }),
+      ),
+    )
+    const { container } = renderAttachment(
+      video({
+        kind: 'file',
+        filename: 'report.pdf',
+        mimetype: 'application/pdf',
+        thumbnailUrl: 'mxc://hs/page1',
+        encrypted: true,
+      }),
+    )
+    const img = await waitFor(() => {
+      const found = container.querySelector('.media-tile-pdf img')
+      expect(found).toBeTruthy()
+      return found!
+    })
+    expect(container.querySelector('.media-tile-glyph')).toBeNull()
+
+    fireEvent.error(img)
+
+    await waitFor(() =>
+      expect(container.querySelector('.media-tile-glyph')).toBeTruthy(),
+    )
+    // The broken image goes too, rather than showing a broken-image icon.
+    expect(container.querySelector('.media-tile-pdf img')).toBeNull()
   })
 
   it('keeps the play glyph over a video poster', async () => {

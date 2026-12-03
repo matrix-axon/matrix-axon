@@ -1,3 +1,4 @@
+import { useState } from 'preact/hooks'
 import { humanDuration, humanSize } from '../media/human-size'
 import type { ParsedMedia } from '../media/parse-media'
 import type { PreviewKind } from '../media/preview-kind'
@@ -52,8 +53,13 @@ export function MediaTile({
       ? undefined
       : { thumbnail: { width: TILE_MAX, height: TILE_MAX, method: 'scale' } },
   )
-  const poster =
+  // A thumbnail that arrives but will not paint (corrupt, or a format this
+  // browser lacks, from another client) counts as none, so the tile keeps its
+  // glyph rather than going blank. Keyed to the URL, as a new one may decode.
+  const [failedPoster, setFailedPoster] = useState<string | null>(null)
+  const loaded =
     state.status === 'ready' && state.url !== undefined ? state.url : null
+  const poster = loaded !== null && loaded !== failedPoster ? loaded : null
 
   const isVideo = kind === 'video'
   const duration = humanDuration(media.duration)
@@ -81,7 +87,14 @@ export function MediaTile({
         aria-haspopup="dialog"
       >
         <div ref={ref} class="media-tile-poster">
-          {poster !== null && <img src={poster} alt="" decoding="async" />}
+          {poster !== null && (
+            <img
+              src={poster}
+              alt=""
+              decoding="async"
+              onError={() => setFailedPoster(poster)}
+            />
+          )}
         </div>
         {/* The play glyph says what a click does; the paper glyph only stands
             in for a page, so a real first page replaces it. */}
