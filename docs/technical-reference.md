@@ -309,6 +309,7 @@ Axon's own request log records `/v1/media-stream/{ticket}` in place of the ticke
 - The packaged nginx and Apache sites (`packaging/proxy/`) already do. An nginx or Apache site written before this release, or any other proxy configuration, needs the same `log_format` or `LogFormat` change; copy it from those files.
 - Caddy keeps no access log unless the site has a `log` block. The packaged Caddy site shows a `log` block that filters the ticket out of `request>uri`; use the same filter in any site that logs.
 - Any other proxy: rewrite or drop the request path for `/v1/media-stream/` in its access log.
+- Under a [base path](#base-path), the browser requests `/axon/v1/media-stream/<ticket>`, and a pattern anchored at `/v1/` misses it. The packaged files' patterns are not anchored; their prefixed variants show how to keep the prefix in the logged line.
 
 A proxy's error log can still contain a ticket, in the request line of a proxied request that failed. Keep error logs private.
 
@@ -331,9 +332,13 @@ With `base_path = "/axon"`, the API is at `/axon/v1/` and the probe at `/axon/he
 - `oauth.external_base_url` is not derived from the base path, because it also names the public scheme and host.
   The server warns at startup when its path does not end with the base path.
 
-**The web client cannot yet be served under a base path.**
-Until the web client is relocatable, a `base_path` other than `/` works for the API and the TUI only.
-With `server.web_client` on and a web client built in, the server refuses to start under a base path, because the bundle has no `<base href="/">` marker to rewrite; set `server.web_client = false` to serve the API alone.
+- The embedded web client is served under the base too.
+  At startup the server rewrites the bundle's one `<base href="/">` to the base (`<base href="/axon/">`) and recomputes that file's ETag; nothing else in the bundle changes.
+  A bundle without the marker, such as an `AXON_WEB_DIST` built before ADR 0144, stops startup under a base path; set `server.web_client = false` to serve the API alone.
+- The web client keeps its browser storage per base (`axon.token@/axon`, the `axon-cache@/axon` database), so two instances on one hostname do not share a sign-in, and changing the base signs the browser out.
+- A web client served by something else is relocated with `clients/web/scripts/relocate-web.sh <dist> <base>`; the Docker stack's `web` container does it at start from `AXON_BASE_PATH`.
+
+[Serving Axon under a path](server-admin.md#serving-axon-under-a-path) is the operator's guide: proxies, OAuth and what two instances on one hostname share.
 
 ## Environment variables
 

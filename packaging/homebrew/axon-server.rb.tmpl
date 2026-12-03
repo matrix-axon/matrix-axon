@@ -161,6 +161,12 @@ class AxonServer < Formula
         Their comments give Linux package paths; under Homebrew those
         servers keep their config in $(brew --prefix)/etc. Installing
         axon-server does not change any of them.
+
+        To serve Axon at a path such as https://example.com/axon/, set
+        base_path = "/axon" under [server] and use the variant at the end
+        of each site file. "Serving Axon under a path" in
+        docs/server-admin.md has the details:
+        https://github.com/matrix-axon/matrix-axon/blob/main/docs/server-admin.md#serving-axon-under-a-path
       EOS
     end
     if OS.linux?
