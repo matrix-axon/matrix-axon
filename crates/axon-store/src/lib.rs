@@ -92,8 +92,8 @@ pub use search::{
     SEARCH_OUTBOX_ROOM_PURGE_PREFIX,
 };
 pub use space_browse::{
-    DiscoveredSpaceMembership, SpaceBrowseLink, SPACE_BROWSE_MAX_DEPTH, SPACE_BROWSE_MAX_PAGE,
-    SPACE_BROWSE_TTL,
+    space_browse_via, valid_space_browse_server_name, DiscoveredSpaceMembership, SpaceBrowseLink,
+    SPACE_BROWSE_MAX_DEPTH, SPACE_BROWSE_MAX_PAGE, SPACE_BROWSE_TTL,
 };
 pub use space_discovery::{
     CrawlBegin, CrawlLimits, CrawlPosition, CrawlStep, CrawlWrite, DiscoveredEntry, DiscoveredRow,
