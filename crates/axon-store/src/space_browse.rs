@@ -31,9 +31,11 @@ pub fn valid_space_browse_server_name(server: &str) -> bool {
 
 /// Keep up to three distinct, valid hints in advertised priority order.
 pub fn space_browse_via(entries: &[Value]) -> Vec<&str> {
-    let mut hints = Vec::new();
+    let mut hints: Vec<&str> = Vec::new();
     for server in entries.iter().filter_map(Value::as_str) {
-        if valid_space_browse_server_name(server) && !hints.contains(&server) {
+        if valid_space_browse_server_name(server)
+            && !hints.iter().any(|hint| hint.eq_ignore_ascii_case(server))
+        {
             hints.push(server);
             if hints.len() == MAX_BROWSE_VIA_SERVERS {
                 break;

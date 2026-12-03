@@ -1215,7 +1215,7 @@ async fn nested_space_browse_only_queues_for_an_explicit_joined_root_request() {
         &f.room_id,
         "m.space.child",
         child,
-        json!({"via": ["bad host", "relay.test", "relay.test", "backup.test"]}),
+        json!({"via": ["bad host", "Relay.test", "relay.test", "backup.test", "third.test"]}),
     )
     .await;
     sqlx_core::query::query(
@@ -1245,7 +1245,7 @@ async fn nested_space_browse_only_queues_for_an_explicit_joined_root_request() {
     assert_eq!(body["data"]["links"][0]["child_room_id"], child);
     assert_eq!(
         body["data"]["links"][0]["via"],
-        json!(["relay.test", "backup.test"])
+        json!(["Relay.test", "backup.test", "third.test"])
     );
     assert!(f.acquirer.take().is_empty());
     f.store.delete_account_row(f.account_id).await.unwrap();

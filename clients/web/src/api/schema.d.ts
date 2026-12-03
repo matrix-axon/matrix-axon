@@ -7297,7 +7297,7 @@ export interface components {
              * @description Up to three servers advertised by this child link, in routing priority order.
              *     Omitted when valid hints are unavailable, including older cached links.
              */
-            via?: string[] | null;
+            via?: string[];
         };
         SpaceBrowsePageDto: {
             discovery: components["schemas"]["SpaceDiscoveryDto"];

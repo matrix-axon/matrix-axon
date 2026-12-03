@@ -19864,14 +19864,13 @@
             "type": "boolean"
           },
           "via": {
-            "type": [
-              "array",
-              "null"
-            ],
+            "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Up to three servers advertised by this child link, in routing priority order.\nOmitted when valid hints are unavailable, including older cached links."
+            "description": "Up to three servers advertised by this child link, in routing priority order.\nOmitted when valid hints are unavailable, including older cached links.",
+            "maxItems": 3,
+            "minItems": 1
           }
         }
       },

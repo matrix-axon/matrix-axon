@@ -1007,7 +1007,7 @@ async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
         {"room_id": SPACE, "name": "Remote root", "room_type": "m.space",
          "children_state": [link(UNLINKED, json!(["localhost"]))]},
         {"room_id": BRANCH, "name": "Browsable branch", "room_type": "m.space",
-         "children_state": [link(LEAF, json!(["primary.test", "primary.test", "backup.test", "third.test", "fourth.test"])), link(UNLINKED, json!(["!bad_host"])),
+         "children_state": [link(LEAF, json!(["Primary.test", "primary.test", "backup.test", "third.test", "fourth.test"])), link(UNLINKED, json!(["!bad_host"])),
                             link(HIDDEN, json!(["localhost"]))]},
         child(UNLINKED, "Unlinked"),
     ]), Some("next")));
@@ -1031,7 +1031,7 @@ async fn nested_browse_resolves_a_joined_room_via_an_unjoined_space() {
         .find(|link| link.child_room_id == LEAF)
         .unwrap();
     assert_eq!(leaf.parent_room_id, BRANCH);
-    assert_eq!(leaf.via, ["primary.test", "backup.test", "third.test"]);
+    assert_eq!(leaf.via, ["Primary.test", "backup.test", "third.test"]);
     assert_eq!(leaf.order.as_deref(), Some("A"));
     assert!(leaf.suggested && leaf.joined && leaf.discovered.is_none());
     let branch = links

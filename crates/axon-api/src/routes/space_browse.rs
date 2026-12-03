@@ -54,6 +54,7 @@ pub struct SpaceBrowseLinkDto {
     /// Up to three servers advertised by this child link, in routing priority order.
     /// Omitted when valid hints are unavailable, including older cached links.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false, min_items = 1, max_items = 3)]
     pub via: Option<Vec<String>>,
     /// From this root's fresh homeserver crawl. Null for joined children.
     pub discovered: Option<DiscoveredRoomDto>,
