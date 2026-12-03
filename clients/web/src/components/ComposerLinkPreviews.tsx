@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import {
   previewFailureMessage,
   type ComposerPreviewCard,
@@ -91,16 +91,29 @@ function CardBody({
             aria-hidden="true"
           />
         )}
-        <span class="composer-link-preview-status">
-          {state.status === 'failed'
-            ? 'Preview won’t be sent'
-            : 'Not attached yet'}
-        </span>
+        <span class="composer-link-preview-status">{statusLine(card)}</span>
         <PendingDetail state={state} />
         {children}
       </span>
     </>
   )
+}
+
+/**
+ * Whether a card that is not ready may still be attached: "yet" only while a
+ * lookup is running, and the final wording only when nothing is left to try.
+ */
+function statusLine(card: ComposerPreviewCard): string {
+  switch (card.state.status) {
+    case 'waiting':
+    case 'loading':
+      return 'Not attached yet'
+    case 'failed':
+      return card.canAskHomeserver ? 'Not attached' : 'Preview won’t be sent'
+    default:
+      // An offer: nothing happens until the user asks the homeserver.
+      return 'Not attached'
+  }
 }
 
 /** What a card without a preview is waiting for, or why it has none. */
@@ -122,8 +135,9 @@ function PendingDetail({ state }: { state: ComposerPreviewCard['state'] }) {
 
 /**
  * How a card looks, by whether a send now would carry it (ADR 0132 § 6):
- * `ready` and `kept` go with the message; `loading`, `offer` and `failed` do
- * not, and are drawn unfinished.
+ * `ready` and `kept` are what a send takes; `loading`, `offer` and `failed`
+ * are not, and are drawn unfinished. (A send can still leave a ready card or
+ * its image off a message too large for it, in `planLinkPreviews`.)
  */
 function cardLook(
   state: ComposerPreviewCard['state'],
@@ -144,6 +158,36 @@ const attached = (card: ComposerPreviewCard) =>
   card.state.status === 'ready' || card.state.status === 'kept'
 
 /**
+ * The ready cards this strip has watched turn ready, which flash once as
+ * they turn solid. A card that was ready when it first appeared here (a
+ * draft restored on remount or from another device, a cached link) was never
+ * drawn dashed, so it has nothing to announce. A card stays in the set while
+ * it is ready, so a re-render does not cut its flash short.
+ */
+function useTurnedReady(
+  cards: readonly ComposerPreviewCard[],
+): ReadonlySet<string> {
+  const seen = useRef(new Map<string, 'pending' | 'turned-ready'>())
+  const present = new Set<string>()
+  for (const card of cards) {
+    present.add(card.identity)
+    const status = card.state.status
+    if (status === 'ready') {
+      if (seen.current.has(card.identity))
+        seen.current.set(card.identity, 'turned-ready')
+    } else if (status === 'kept') seen.current.delete(card.identity)
+    else seen.current.set(card.identity, 'pending')
+  }
+  for (const identity of seen.current.keys())
+    if (!present.has(identity)) seen.current.delete(identity)
+  return new Set(
+    [...seen.current].flatMap(([identity, mark]) =>
+      mark === 'turned-ready' ? [identity] : [],
+    ),
+  )
+}
+
+/**
  * The composer's preview cards (ADR 0132 § 5): what will be sent with the
  * message, each with an X that discards it. A card that has no preview may
  * offer the homeserver, which is asked only from that button.
@@ -160,6 +204,7 @@ export function ComposerLinkPreviews({
   onDiscard(identity: string): void
   onAskHomeserver(identity: string): void
 }) {
+  const turnedReady = useTurnedReady(cards)
   if (cards.length === 0) return null
   return (
     <ul
@@ -174,6 +219,7 @@ export function ComposerLinkPreviews({
           key={card.identity}
           class="composer-link-preview"
           data-state={cardLook(card.state)}
+          data-turned-ready={turnedReady.has(card.identity) ? '' : undefined}
           aria-busy={
             card.state.status === 'waiting' || card.state.status === 'loading'
           }

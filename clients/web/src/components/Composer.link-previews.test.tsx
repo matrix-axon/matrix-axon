@@ -381,6 +381,9 @@ describe('Composer link previews', () => {
     await waitFor(() =>
       expect(screen.getByText(/No IPv4 address was found/)).toBeTruthy(),
     )
+    // The homeserver can still attach it: not the final wording.
+    expect(screen.getByText('Not attached')).toBeTruthy()
+    expect(screen.queryByText('Preview won’t be sent')).toBeNull()
     expect(homeserver).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Try homeserver' }))
     expect(homeserver).toHaveBeenCalledWith(A, expect.any(AbortSignal))
@@ -406,6 +409,8 @@ describe('Composer link previews', () => {
     )
     expect(screen.getAllByText('Not attached yet')).toHaveLength(1)
     expect(cards()!.hasAttribute('data-pending')).toBe(true)
+    // It was drawn dashed, so it flashes as it turns solid.
+    expect(card('a.example.org').hasAttribute('data-turned-ready')).toBe(true)
 
     pending[1].reject(new LinkPreviewError('timeout'))
     await waitFor(() =>
@@ -431,6 +436,9 @@ describe('Composer link previews', () => {
     })
     paste(A)
     expect(screen.getByText(/It will see the link/)).toBeTruthy()
+    // Nothing is loading: no "yet", which would have the user wait.
+    expect(screen.getByText('Not attached')).toBeTruthy()
+    expect(screen.queryByText('Not attached yet')).toBeNull()
     expect(screen.getByRole('button', { name: 'Try homeserver' })).toBeTruthy()
     expect(homeserver).not.toHaveBeenCalled()
   })

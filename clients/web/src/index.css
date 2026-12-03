@@ -4066,6 +4066,13 @@ span.composer-attachment-thumb {
   background: var(--bg);
 }
 
+/* Their text is a fixed explanation, and the Try homeserver button comes
+   last: the height cap of a ready card would clip it. */
+.composer-link-preview[data-state='offer'],
+.composer-link-preview[data-state='failed'] {
+  max-height: none;
+}
+
 .composer-link-preview[data-state='failed'] {
   border-color: var(--warn);
 }
@@ -4104,11 +4111,12 @@ span.composer-attachment-thumb {
   margin: 0.1rem 0;
 }
 
-.composer-link-preview[data-state='ready'] {
+.composer-link-preview[data-state='ready'][data-turned-ready] {
   animation: composer-link-preview-attached 0.7s ease-out;
 }
 
-.composer-link-preview[data-state='ready'] .composer-link-preview-thumb {
+.composer-link-preview[data-state='ready'][data-turned-ready]
+  .composer-link-preview-thumb {
   animation: composer-link-preview-thumb-in 0.3s ease-out;
 }
 
@@ -4128,8 +4136,9 @@ span.composer-attachment-thumb {
 @media (prefers-reduced-motion: reduce) {
   .composer-link-preview-skeleton,
   .composer-link-preview-skeleton-line,
-  .composer-link-preview[data-state='ready'],
-  .composer-link-preview[data-state='ready'] .composer-link-preview-thumb {
+  .composer-link-preview[data-state='ready'][data-turned-ready],
+  .composer-link-preview[data-state='ready'][data-turned-ready]
+    .composer-link-preview-thumb {
     animation: none;
   }
 }
