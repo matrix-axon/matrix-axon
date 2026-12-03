@@ -7867,3 +7867,42 @@ button.custom-emoji-refresh {
   margin-inline-end: 0.35rem;
   vertical-align: middle;
 }
+
+.space-browse-actions,
+.space-browse-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.space-browse-trail {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.space-browse-trail li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.space-browse-trail li + li::before {
+  content: '/';
+  color: var(--muted);
+}
+
+.space-browse-trail button {
+  text-align: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.space-browse-child {
+  padding-block: 0.35rem;
+  overflow-wrap: anywhere;
+}

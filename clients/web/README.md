@@ -183,6 +183,13 @@ Retry is available for failed reads.
 If the selected space becomes empty and disappears from the picker, the room list returns to All rooms.
 Older servers without the joined graph use the shallow picker.
 
+In a joined space's Room Information, choose **Browse subspaces** to discover rooms through spaces you haven't joined.
+Follow the breadcrumb to move between branches, and use **Load more browse results** when more links are available.
+You can open joined rooms, accept invites, and join or knock where the room allows it.
+Fresh results also let the picker include joined rooms reached through unjoined spaces.
+The picker uses local reads on startup and reconnect.
+Older servers without nested browsing still show the direct-child list.
+
 Received custom reaction images render in room and thread reaction chips through the authenticated media proxy.
 Tooltips and accessible labels use the optional reaction `shortcode` when a server supplies it, and fall back to “Custom reaction” for older servers or missing names.
 Supplied names are rendered as plain text, never interpreted as HTML.

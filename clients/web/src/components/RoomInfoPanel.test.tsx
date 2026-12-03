@@ -1865,6 +1865,7 @@ it('never renders details the store holds for a different room', () => {
     },
   }
   const stuck: RoomDetailsStore = {
+    browse: services.roomDetails.browse,
     state: signal(firstRoomDetails),
     preview: signal(emptyRoomPreview()),
     show: () => {},
