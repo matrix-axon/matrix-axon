@@ -1,5 +1,4 @@
 import { useMemo, useRef, useState } from 'preact/hooks'
-import { serverNameFromRoomReference } from '../matrix-to'
 import { useServices } from '../services'
 import type { InviteDto } from '../stores/invites'
 import { roomTitle } from '../stores/room-list'
@@ -22,6 +21,20 @@ export type BrowseEntry =
 
 // The server returns paths at most this many links from the joined root (ADR 0128).
 const MAX_BROWSE_DEPTH = 3
+
+// The server can start returning this optional field before or after this
+// client ships. Check the wire value and keep the older direct-child fallback.
+function advertisedVia(link: BrowseLink): readonly string[] | undefined {
+  const via = 'via' in link ? link.via : undefined
+  if (
+    Array.isArray(via) &&
+    via.length > 0 &&
+    via.every((server) => typeof server === 'string' && server.length > 0)
+  ) {
+    return via
+  }
+  return undefined
+}
 
 export interface BrowseDestination {
   roomId: string
@@ -281,15 +294,14 @@ export function SpaceBrowsePanel({
             const canBrowse = nested && !depthLimited
             const inviteRequired =
               !joined && invite === undefined && !canJoin && !canKnock
-            // Only the paged direct-child view supplies the advertised via.
-            // Deeper browse edges can still use a legacy room ID's server.
-            const server = serverNameFromRoomReference(destination.roomId)
             const via =
+              advertisedVia(link) ??
               (current === roomId
                 ? directChildren?.find(
                     (child) => child.room_id === destination.roomId,
                   )?.via
-                : undefined) ?? (server === null ? [] : [server])
+                : undefined) ??
+              []
             return (
               <li key={destination.roomId} class="space-browse-child">
                 <div class="space-browse-name">

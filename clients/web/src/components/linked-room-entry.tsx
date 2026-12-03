@@ -117,6 +117,15 @@ export function useLinkedRoomEntry(
       if (action === undefined) {
         setPending(null)
         setDirectError(message)
+      } else if (
+        action.kind !== 'accept' &&
+        action.via.length === 0 &&
+        'code' in result &&
+        result.code === 'not_found'
+      ) {
+        setError(
+          `Could not find ${target.label}. This space link has no routing hints. Try a Matrix link from someone in the room.`,
+        )
       } else {
         setError(message)
       }

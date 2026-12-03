@@ -185,6 +185,7 @@ Older servers without the joined graph use the shallow picker.
 
 In a joined space's Room Information, choose **Browse subspaces** to discover rooms through spaces you haven't joined.
 From the Spaces picker, press and hold a space to open its browser, or right-click and choose **Browse subspaces**.
+Hover over a space for a browse hint.
 With a space focused, Shift+F10 or the Menu key opens the same menu.
 On touch devices, use **Reorder spaces** to rearrange top-level spaces.
 Follow the breadcrumb to move between branches, and use **Load more browse results** when more links are available.

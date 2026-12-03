@@ -4,7 +4,8 @@ import { ACCOUNT_ID, expectLive, signIn } from './helpers'
 const ROOT = '!space-one:hs'
 const INTERMEDIARY = '!discovered-1:e2e.test'
 const LEAF = '!long:hs'
-const KNOCKABLE = '!knockable:e2e.test'
+const KNOCKABLE = '!knockable'
+const WITHOUT_VIA = '!without-via:elsewhere.test'
 const INVITED = '!invited:e2e.test'
 const ROOT_URL = `/${ACCOUNT_ID}/rooms/${encodeURIComponent(ROOT)}`
 
@@ -215,7 +216,14 @@ test('keeps browse entry actions explicit and uses account-scoped invites', asyn
     return route.fulfill({ json: { data: { room_id: KNOCKABLE } } })
   })
   await page.route('**/rooms/join', (route) => {
-    posted.push(route.request().postDataJSON())
+    const request = route.request().postDataJSON()
+    posted.push(request)
+    if (request.room_id_or_alias === WITHOUT_VIA) {
+      return route.fulfill({
+        status: 404,
+        json: { error: { code: 'not_found', message: 'Unknown room' } },
+      })
+    }
     return route.fulfill({ json: { data: { room_id: INVITED } } })
   })
   const discovery = {
@@ -223,7 +231,7 @@ test('keeps browse entry actions explicit and uses account-scoped invites', asyn
     outcome: 'truncated',
     support: 'supported',
     pages: 1,
-    rooms_cached: 2,
+    rooms_cached: 4,
   }
   await page.route(/\/space\/browse(?:\?|$)/, (route) =>
     route.fulfill({
@@ -235,11 +243,20 @@ test('keeps browse entry actions explicit and uses account-scoped invites', asyn
                 discovery,
                 links: [
                   {
-                    ...link(ROOT, KNOCKABLE, false),
+                    ...link(ROOT, INTERMEDIARY, false),
+                    discovered: summary('Unjoined intermediary', 'm.space'),
+                  },
+                  {
+                    ...link(INTERMEDIARY, KNOCKABLE, false),
+                    via: ['destination.e2e.test', 'backup.e2e.test'],
                     discovered: summary('Knockable room', undefined, 'knock'),
                   },
                   {
-                    ...link(ROOT, INVITED, false),
+                    ...link(INTERMEDIARY, WITHOUT_VIA, false),
+                    discovered: summary('Room without routing hints'),
+                  },
+                  {
+                    ...link(INTERMEDIARY, INVITED, false),
                     discovered: summary('Invited room', undefined, 'invite'),
                   },
                 ],
@@ -251,6 +268,9 @@ test('keeps browse entry actions explicit and uses account-scoped invites', asyn
   const panel = await openSpaceInfo(page)
   const browser = panel.getByRole('region', { name: 'Nested space browser' })
   await browser.getByRole('button', { name: 'Browse subspaces' }).click()
+  await browser
+    .getByRole('button', { name: 'Browse Unjoined intermediary' })
+    .click()
   await expect(
     browser.getByText('The space directory listed only part of this space'),
   ).toBeVisible()
@@ -263,12 +283,28 @@ test('keeps browse entry actions explicit and uses account-scoped invites', asyn
   await expect(browser.getByText('Knock sent to Knockable room.')).toBeVisible()
   await expect(page).toHaveURL(new RegExp(encodeURIComponent(ROOT) + '$'))
   await browser
+    .getByRole('button', { name: 'Join Room without routing hints' })
+    .click()
+  const join = page.getByRole('dialog', {
+    name: 'Join Room without routing hints',
+  })
+  await join.getByRole('button', { name: 'Join and open' }).click()
+  await expect(
+    join.getByText(/This space link has no routing hints/),
+  ).toBeVisible()
+  await join.getByRole('button', { name: 'Cancel' }).click()
+  await browser
     .getByRole('button', { name: 'Accept invite to Invited room' })
     .click()
   await page.getByRole('button', { name: 'Accept and open' }).click()
   await expect(page).toHaveURL(new RegExp(encodeURIComponent(INVITED) + '$'))
   expect(posted).toEqual([
-    { room_id_or_alias: KNOCKABLE, reason: null, server_names: ['e2e.test'] },
+    {
+      room_id_or_alias: KNOCKABLE,
+      reason: null,
+      server_names: ['destination.e2e.test', 'backup.e2e.test'],
+    },
+    { room_id_or_alias: WITHOUT_VIA, server_names: [] },
     { room_id_or_alias: INVITED },
   ])
 })
@@ -398,6 +434,10 @@ test('the space context menu browses without replacing the current room', async 
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto(originalRoomUrl)
   const space = page.getByRole('button', { name: 'E2E Space One', exact: true })
+  await expect(space).toHaveAttribute(
+    'title',
+    /Right-click or Shift\+F10 to browse subspaces/,
+  )
   await space.click({ button: 'right' })
   const menu = page.getByRole('menu', { name: 'Actions for E2E Space One' })
   const browseAction = menu.getByRole('menuitem', { name: 'Browse subspaces' })

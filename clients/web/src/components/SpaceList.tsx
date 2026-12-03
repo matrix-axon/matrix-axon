@@ -163,6 +163,7 @@ export function SpaceList() {
         const expanded = spaces.expanded.value.has(path)
         const children = renderBranches(path)
         const title = roomTitle(space, rooms.titles.value)
+        const browseTooltip = `${title} — Right-click or Shift+F10 to browse subspaces`
         const unread = spaces.unread.value.get(key) ?? 0
         // The count wins; the neutral dot marks only a space whose new
         // messages do not notify (issue #1310).
@@ -289,8 +290,8 @@ export function SpaceList() {
                 }}
                 title={
                   index === undefined
-                    ? title
-                    : `${title} (Alt-${horizontal ? '←/→' : '↑/↓'} to move)`
+                    ? browseTooltip
+                    : `${browseTooltip} · Alt-${horizontal ? '←/→' : '↑/↓'} to move`
                 }
                 aria-label={
                   unread > 0
