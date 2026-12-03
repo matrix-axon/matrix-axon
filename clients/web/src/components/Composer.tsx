@@ -395,7 +395,15 @@ export function Composer({
     roomId: emojiScope?.roomId,
   })
   const [composerHeight, setComposerHeight] = useState<number | null>(null)
-  const currentComposerHeight = height === undefined ? composerHeight : height
+  const singlePane = useMediaQuery(SINGLE_PANE_QUERY)
+  // Single-pane screens always auto-grow: the resize grip is hidden there, so a
+  // height saved on a wider one (a phone in landscape, an iPad window since
+  // narrowed) could not be undone. It is kept, and applies again when wide.
+  const currentComposerHeight = singlePane
+    ? null
+    : height === undefined
+      ? composerHeight
+      : height
   const [autocompleteDismissedFor, setAutocompleteDismissedFor] = useState<
     string | null
   >(null)
@@ -533,7 +541,6 @@ export function Composer({
       document.removeEventListener('keydown', closeOnEscape)
     }
   }, [attachMenuOpen])
-  const singlePane = useMediaQuery(SINGLE_PANE_QUERY)
   /** Only a composer with a command handler treats a leading `/` as a command. */
   const commandsEnabled = onCommand !== undefined
   // No cards beside a staged attachment or for a slash command (ADR 0132
@@ -788,7 +795,12 @@ export function Composer({
 
   useLayoutEffect(() => {
     const el = textarea.current
-    if (el === null || currentComposerHeight !== null) {
+    if (el === null) {
+      return
+    }
+    if (currentComposerHeight !== null) {
+      // Left by auto-grow if the screen just widened past the breakpoint.
+      el.style.removeProperty('overflow-y')
       return
     }
     const resize = () => {
@@ -1322,6 +1334,12 @@ export function Composer({
     event.currentTarget.setPointerCapture(event.pointerId)
 
     const resize = (move: PointerEvent) => {
+      // Hiding the grip does not end this drag, and `singlePane` here is the
+      // value from when it began, so ask the live query: a height saved after
+      // the screen narrows would go unseen until it widened again.
+      if (window.matchMedia(SINGLE_PANE_QUERY).matches) {
+        return
+      }
       setHeight(clampComposerHeight(startHeight + startY - move.clientY))
     }
     const stop = () => {
@@ -1857,7 +1875,9 @@ export function Composer({
               // does too. The unshifted forms are accepted as a belt-and-braces
               // fallback for layouts that don't shift these to the glyph.
               const resizeMod =
-                (event.ctrlKey || event.metaKey) && event.shiftKey
+                !singlePane &&
+                (event.ctrlKey || event.metaKey) &&
+                event.shiftKey
               if (resizeMod && (event.key === '.' || event.key === '>')) {
                 event.preventDefault()
                 resizeComposerByKeyboard(COMPOSER_KEYBOARD_RESIZE_STEP)
