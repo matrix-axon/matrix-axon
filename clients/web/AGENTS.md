@@ -50,7 +50,9 @@ before starting a milestone.
   Browse invalidations refresh cached browse memberships.
   Cached browse memberships expire locally, and the picker never requests homeserver discovery.
   The legacy children read supplies the shallow picker on servers without the graph route.
-  Room Information starts a nested crawl only from the **Browse subspaces** action for a joined root.
+  Room Information and the Spaces picker start a nested crawl only on explicit browse for a joined root.
+  The picker opens its browser on touch and hold or through the space context menu.
+  Touch and hold yields to reordering while **Reorder spaces** is active.
   The open browse replays loaded pages from page one on matching browse and graph invalidations and on reconnect.
   Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
 - **State is @preact/signals** in plain store factories

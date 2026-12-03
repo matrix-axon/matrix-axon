@@ -142,6 +142,7 @@ shows it.
 - **Nested space browsing in Room Information.**
   The `discovery` scene shows direct children and a join preview.
   A future recording can show **Browse subspaces**, following a breadcrumb through an unjoined space and opening a joined room from the results.
+  Open the browser from the space rail with a touch hold or from the desktop context menu to show the direct entry point.
 
 - **Empty spaces in the web picker.**
   Confirmed empty roots stay hidden during background refreshes, while unknown and failed roots remain available.

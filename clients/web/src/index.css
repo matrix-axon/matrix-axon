@@ -7906,3 +7906,28 @@ button.custom-emoji-refresh {
   padding-block: 0.35rem;
   overflow-wrap: anywhere;
 }
+
+.space-picker:not(.reordering-spaces) .space-picker-entry {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.space-context-menu {
+  position: fixed;
+  z-index: 105;
+  max-inline-size: calc(100vw - 8px);
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 25%);
+}
+
+.space-context-menu button {
+  max-inline-size: 100%;
+}
+
+.rail-space-browser .overlay-panel {
+  max-height: min(80vh, 100%);
+  overflow-wrap: anywhere;
+}

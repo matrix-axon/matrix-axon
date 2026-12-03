@@ -333,3 +333,195 @@ test('reuses the direct child link routing hints to join a browsed space', async
     { room_id_or_alias: INTERMEDIARY, server_names: ['route.e2e.test'] },
   ])
 })
+
+async function seedRailBrowse(page: Page) {
+  const requests: string[] = []
+  const discovery = {
+    state: 'idle',
+    outcome: 'complete',
+    support: 'supported',
+    pages: 1,
+    rooms_cached: 2,
+  }
+  await page.route(/\/space\/browse(?:\?|$)/, (route) => {
+    const method = route.request().method()
+    requests.push(method)
+    return route.fulfill({
+      json: {
+        data:
+          method === 'POST'
+            ? discovery
+            : {
+                discovery,
+                links: [
+                  {
+                    ...link(ROOT, INTERMEDIARY, false),
+                    discovered: summary('Unjoined intermediary', 'm.space'),
+                  },
+                  link(INTERMEDIARY, LEAF, true),
+                ],
+              },
+      },
+    })
+  })
+  return requests
+}
+
+const originalRoomUrl = `/${ACCOUNT_ID}/rooms/${encodeURIComponent('!room:hs')}`
+
+test('the space context menu browses without replacing the current room', async ({
+  page,
+}) => {
+  const requests = await seedRailBrowse(page)
+  await signIn(page)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto(originalRoomUrl)
+  const space = page.getByRole('button', { name: 'E2E Space One', exact: true })
+  await space.click({ button: 'right' })
+  const menu = page.getByRole('menu', { name: 'Actions for E2E Space One' })
+  const browseAction = menu.getByRole('menuitem', { name: 'Browse subspaces' })
+  await expect(browseAction).toBeFocused()
+  expect(requests).toEqual([])
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(space).toBeFocused()
+  await space.press('Shift+F10')
+  await expect(browseAction).toBeFocused()
+  await page.keyboard.press('Enter')
+
+  const browser = page.getByRole('dialog', { name: 'Browse E2E Space One' })
+  await expect(browser).toBeVisible()
+  await expect(page).toHaveURL(originalRoomUrl)
+  await expect(space).toHaveAttribute('aria-pressed', 'false')
+  const browseChild = browser.getByRole('button', {
+    name: 'Browse Unjoined intermediary',
+  })
+  await expect(browseChild).toBeVisible()
+  expect(requests).toEqual(['POST', 'GET'])
+
+  await browser
+    .getByRole('button', { name: 'Join Unjoined intermediary' })
+    .click()
+  const confirmation = page.getByRole('dialog', {
+    name: 'Join Unjoined intermediary',
+  })
+  const cancel = confirmation.getByRole('button', { name: 'Cancel' })
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(
+    confirmation.getByRole('button', { name: 'Join and open' }),
+  ).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(confirmation).toHaveCount(0)
+  await expect(browser).toBeVisible()
+
+  await browseChild.click()
+  await browser
+    .getByRole('button', {
+      name: 'Open A Room With A Name Far Too Long For The Sidebar',
+    })
+    .click()
+  await expect(page).toHaveURL(new RegExp(encodeURIComponent(LEAF) + '$'))
+  await expect(browser).toHaveCount(0)
+})
+
+test('a touch hold opens browsing, while movement and reorder mode cancel it', async ({
+  page,
+}) => {
+  const requests = await seedRailBrowse(page)
+  await signIn(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.clock.install()
+  await page.goto('/')
+  const space = page.getByRole('button', { name: 'E2E Space One', exact: true })
+  await expect(space).toBeVisible()
+  const pointer = {
+    pointerId: 7,
+    pointerType: 'touch',
+    isPrimary: true,
+    clientX: 10,
+    clientY: 10,
+  }
+  const browser = page.getByRole('dialog', { name: 'Browse E2E Space One' })
+
+  await space.dispatchEvent('pointerdown', pointer)
+  await space.dispatchEvent('pointerup', pointer)
+  await space.dispatchEvent('click', { detail: 1 })
+  await expect(space).toHaveAttribute('aria-pressed', 'true')
+  await page
+    .getByRole('region', { name: 'Spaces' })
+    .getByRole('button', { name: 'All rooms', exact: true })
+    .click()
+  await expect(space).toHaveAttribute('aria-pressed', 'false')
+
+  await space.dispatchEvent('pointerdown', pointer)
+  await space.dispatchEvent('contextmenu', { ...pointer, button: 0 })
+  await space.dispatchEvent('pointermove', { ...pointer, clientX: 40 })
+  await page.clock.runFor(600)
+  await space.dispatchEvent('pointerup', pointer)
+  await expect(browser).toHaveCount(0)
+  await expect(
+    page.getByRole('menu', { name: 'Actions for E2E Space One' }),
+  ).toHaveCount(0)
+
+  const reorder = page.getByRole('button', { name: 'Reorder spaces' })
+  await reorder.click()
+  await space.dispatchEvent('pointerdown', pointer)
+  await page.clock.runFor(600)
+  await space.dispatchEvent('pointerup', pointer)
+  await expect(browser).toHaveCount(0)
+  expect(requests).toEqual([])
+  await page.getByRole('button', { name: 'Done reordering spaces' }).click()
+
+  await space.dispatchEvent('pointerdown', pointer)
+  await page.clock.runFor(600)
+  await expect(browser).toBeVisible()
+  await space.dispatchEvent('pointerup', pointer)
+  await space.dispatchEvent('click', { detail: 1 })
+  await expect(space).toHaveAttribute('aria-pressed', 'false')
+  await expect(
+    browser.getByRole('button', { name: 'Browse Unjoined intermediary' }),
+  ).toBeVisible()
+  expect(requests).toEqual(['POST', 'GET'])
+  const bounds = await browser.locator('.overlay-panel').boundingBox()
+  expect(bounds?.x).toBeGreaterThanOrEqual(0)
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(390)
+
+  await browser.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(browser).toHaveCount(0)
+  await expect(space).toBeFocused()
+  await space.click()
+  await expect(space).toHaveAttribute('aria-pressed', 'true')
+})
+
+test('the mouse menu keeps direct children available on older servers', async ({
+  page,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.route(/\/space\/browse(?:\?|$)/, (route) =>
+    route.fulfill({ status: 404, body: 'Not Found' }),
+  )
+  const directReads: Array<string | null> = []
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname.endsWith('/space/hierarchy'))
+      directReads.push(url.searchParams.get('enrich'))
+  })
+  await page.goto(originalRoomUrl)
+  const root = page.getByRole('button', { name: 'E2E Space One', exact: true })
+  await root.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Browse subspaces' }).click()
+  const browser = page.getByRole('dialog', { name: 'Browse E2E Space One' })
+  const direct = browser.getByRole('region', { name: 'Direct children' })
+  await expect(
+    direct.getByRole('button', { name: 'E2E Room', exact: true }),
+  ).toBeVisible()
+  await expect(direct.getByRole('button')).toHaveCount(51)
+  await direct
+    .getByRole('button', { name: 'Load more direct children' })
+    .click()
+  await expect(direct.getByRole('button')).toHaveCount(101)
+  expect(directReads).toEqual([null, null])
+  await expect(page).toHaveURL(originalRoomUrl)
+})

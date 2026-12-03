@@ -5,6 +5,7 @@ import type { components } from '../api/schema'
 import type { LiveConnection } from './live-connection'
 
 export type BrowseLink = components['schemas']['SpaceBrowseLinkDto']
+export type SpaceBrowseStore = ReturnType<typeof createSpaceBrowseStore>
 type BrowsePage = components['schemas']['SpaceBrowsePageDto']
 type Discovery = BrowsePage['discovery']
 type Operation = 'start' | 'refresh' | 'more'

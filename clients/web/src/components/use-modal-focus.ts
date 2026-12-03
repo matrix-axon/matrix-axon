@@ -79,6 +79,8 @@ function isAttached(element: HTMLElement | null): element is HTMLElement {
 export function useModalFocus<T extends HTMLElement = HTMLElement>(
   options: {
     initialFocus?: () => HTMLElement | null
+    /** A child modal owns Tab while this one is paused. */
+    paused?: boolean
     restoreTo?: () => HTMLElement | null
   } = {},
 ): {
@@ -90,9 +92,11 @@ export function useModalFocus<T extends HTMLElement = HTMLElement>(
   // Written in an effect, never during render.
   const restoreToRef = useRef(options.restoreTo)
   const initialFocusRef = useRef(options.initialFocus)
+  const pausedRef = useRef(options.paused)
   useEffect(() => {
     restoreToRef.current = options.restoreTo
     initialFocusRef.current = options.initialFocus
+    pausedRef.current = options.paused
   })
 
   useEffect(() => {
@@ -108,7 +112,7 @@ export function useModalFocus<T extends HTMLElement = HTMLElement>(
     // Document-level and capture-phase, so the trap holds no matter where
     // inside (or outside) the modal the keydown lands.
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') {
+      if (event.key !== 'Tab' || pausedRef.current === true) {
         return
       }
       const root = containerRef.current

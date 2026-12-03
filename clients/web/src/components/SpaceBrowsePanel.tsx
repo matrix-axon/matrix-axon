@@ -3,10 +3,17 @@ import { serverNameFromRoomReference } from '../matrix-to'
 import { useServices } from '../services'
 import type { InviteDto } from '../stores/invites'
 import { roomTitle } from '../stores/room-list'
-import { browseExpiry, type BrowseLink } from '../stores/space-browse'
-import { crawlPaused, crawlRetryable } from '../stores/space-hierarchy'
+import {
+  browseExpiry,
+  type BrowseLink,
+  type SpaceBrowseStore,
+} from '../stores/space-browse'
+import {
+  crawlPaused,
+  crawlRetryable,
+  type SpaceHierarchyChildDto,
+} from '../stores/space-hierarchy'
 import { compareSiblings } from '../stores/space-graph'
-import type { HierarchySlot } from '../stores/room-details'
 import { crawlProgressShown } from './room-details-format'
 
 export type BrowseEntry =
@@ -16,7 +23,7 @@ export type BrowseEntry =
 // The server returns paths at most this many links from the joined root (ADR 0128).
 const MAX_BROWSE_DEPTH = 3
 
-interface BrowseDestination {
+export interface BrowseDestination {
   roomId: string
   label: string
   discovered: BrowseLink['discovered']
@@ -26,7 +33,9 @@ export function SpaceBrowsePanel({
   accountId,
   roomId,
   rootTitle,
-  hierarchy,
+  browse,
+  directChildren,
+  standalone = false,
   knockNotice,
   onOpen,
   onEntry,
@@ -34,13 +43,18 @@ export function SpaceBrowsePanel({
   accountId: string
   roomId: string
   rootTitle: string
-  hierarchy: HierarchySlot
+  browse: SpaceBrowseStore
+  directChildren?: readonly SpaceHierarchyChildDto[]
+  standalone?: boolean
   knockNotice: string | null
   onOpen: (roomId: string) => void
-  onEntry: (destination: BrowseDestination, action: BrowseEntry) => void
+  onEntry: (
+    destination: BrowseDestination,
+    action: BrowseEntry,
+    opener: HTMLButtonElement,
+  ) => void
 }) {
-  const { roomDetails, rooms, invites } = useServices()
-  const browse = roomDetails.browse
+  const { rooms, invites } = useServices()
   const stored = browse.state.value
   const view =
     stored?.target.accountId === accountId && stored.target.roomId === roomId
@@ -95,6 +109,7 @@ export function SpaceBrowsePanel({
   }
 
   if (view === null) {
+    if (standalone) return <p role="status">Starting nested browse…</p>
     return (
       <section class="room-info-section" aria-label="Nested space browser">
         <button
@@ -197,16 +212,18 @@ export function SpaceBrowsePanel({
             {paused && !expired ? 'Resume browse' : 'Browse again'}
           </button>
         )}
-        <button
-          type="button"
-          class="ghost"
-          onClick={() => {
-            navigate([])
-            browse.close()
-          }}
-        >
-          Close browse
-        </button>
+        {!standalone && (
+          <button
+            type="button"
+            class="ghost"
+            onClick={() => {
+              navigate([])
+              browse.close()
+            }}
+          >
+            Close browse
+          </button>
+        )}
       </div>
       {status !== null && (
         <p class="muted" role="status">
@@ -266,7 +283,7 @@ export function SpaceBrowsePanel({
             const server = serverNameFromRoomReference(destination.roomId)
             const via =
               (current === roomId
-                ? hierarchy.value?.children.find(
+                ? directChildren?.find(
                     (child) => child.room_id === destination.roomId,
                   )?.via
                 : undefined) ?? (server === null ? [] : [server])
@@ -313,8 +330,12 @@ export function SpaceBrowsePanel({
                       type="button"
                       class="ghost"
                       aria-label={`Accept invite to ${destination.label}`}
-                      onClick={() =>
-                        onEntry(destination, { kind: 'accept', invite })
+                      onClick={(event) =>
+                        onEntry(
+                          destination,
+                          { kind: 'accept', invite },
+                          event.currentTarget,
+                        )
                       }
                     >
                       Accept invite
@@ -326,8 +347,12 @@ export function SpaceBrowsePanel({
                           type="button"
                           class="ghost"
                           aria-label={`Join ${destination.label}`}
-                          onClick={() =>
-                            onEntry(destination, { kind: 'join', via })
+                          onClick={(event) =>
+                            onEntry(
+                              destination,
+                              { kind: 'join', via },
+                              event.currentTarget,
+                            )
                           }
                         >
                           Join
@@ -338,8 +363,12 @@ export function SpaceBrowsePanel({
                           type="button"
                           class="ghost"
                           aria-label={`Knock on ${destination.label}`}
-                          onClick={() =>
-                            onEntry(destination, { kind: 'knock', via })
+                          onClick={(event) =>
+                            onEntry(
+                              destination,
+                              { kind: 'knock', via },
+                              event.currentTarget,
+                            )
                           }
                         >
                           Knock

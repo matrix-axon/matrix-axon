@@ -118,6 +118,10 @@ import {
   createRoomDetailsStore,
   type RoomDetailsStore,
 } from './stores/room-details'
+import {
+  createSpaceBrowseStore,
+  type SpaceBrowseStore,
+} from './stores/space-browse'
 import { createSpacesStore, type SpacesStore } from './stores/spaces'
 import {
   createThreadUnreadStore,
@@ -181,6 +185,7 @@ export interface AppServices {
   spaces: SpacesStore
   /** The typed detail reads behind Room Information (ADR 0133). */
   roomDetails: RoomDetailsStore
+  railSpaceBrowse: SpaceBrowseStore
   search: SearchStore
   threadUnread: ThreadUnreadStore
   live: LiveConnection
@@ -2032,6 +2037,7 @@ export function createServices(
     settings.expandedSpacePaths,
   )
   const roomDetails = createRoomDetailsStore(api, live)
+  const railSpaceBrowse = createSpaceBrowseStore(api, live)
   const invites = createInvitesStore(api, rooms)
   const verification = createVerificationStore(api)
   connectUnreadCounts(live, rooms)
@@ -2184,6 +2190,7 @@ export function createServices(
     verification,
     spaces,
     roomDetails,
+    railSpaceBrowse,
     search,
     threadUnread,
     live,
