@@ -1016,6 +1016,119 @@ describe('MediaViewerProvider', () => {
       expect(saveButton()).not.toBeNull()
     })
 
+    /** `event` with a sender thumbnail, as ADR 0142 § 7 sends a HEIC. */
+    function withThumbnail(event: TimelineEvent): TimelineEvent {
+      const base = event as unknown as {
+        content: { info: Record<string, unknown> }
+      }
+      return {
+        ...base,
+        content: {
+          ...base.content,
+          info: {
+            ...base.content.info,
+            thumbnail_url: 'mxc://hs/preview',
+            thumbnail_info: { w: 80, h: 60, mimetype: 'image/jpeg' },
+          },
+        },
+      } as unknown as TimelineEvent
+    }
+
+    it("shows the sender's thumbnail for a HEIC this browser cannot display", async () => {
+      // The sender made it a JPEG precisely so every browser can show it
+      // (ADR 0142 § 7, issue 1209); a dead end with Download alone was all
+      // this viewer offered before.
+      const requested = serveBytes(HEIC)
+      const { container } = render(
+        <Surface
+          events={[withThumbnail(heicImage('$1', 10)), image('$2', 20)]}
+          atStart
+        />,
+      )
+      await openAt(container, '$1')
+      const img = await waitFor(() => {
+        const found = document.querySelector('.lightbox-image img')
+        expect(found).not.toBeNull()
+        return found!
+      })
+      // Nothing extra is fetched while the original may still display.
+      expect(requested).not.toContain('preview')
+      await failDecodeTwice(img)
+
+      const preview = await waitFor(() => {
+        const found = document.querySelector('.lightbox-preview img')
+        expect(found).not.toBeNull()
+        return found!
+      })
+      expect(preview.getAttribute('src')).toMatch(/^blob:/)
+      // Fetched whole: the server cannot thumbnail an encrypted original.
+      expect(requested).toContain('preview')
+      expect(requested).not.toContain('preview:thumb')
+      expect(
+        document.querySelector('.lightbox-preview-note')?.textContent,
+      ).toBe(
+        "Preview — this browser can't display HEIC images. Download for the full size.",
+      )
+      expect(saveButton()).not.toBeNull()
+    })
+
+    it('falls back to naming the format when the thumbnail will not load either', async () => {
+      serveBytes(HEIC)
+      const { container } = render(
+        <Surface
+          events={[withThumbnail(heicImage('$1', 10)), image('$2', 20)]}
+          atStart
+        />,
+      )
+      await openAt(container, '$1')
+      await failDecodeTwice(
+        await waitFor(() => {
+          const found = document.querySelector('.lightbox-image img')
+          expect(found).not.toBeNull()
+          return found!
+        }),
+      )
+      const preview = await waitFor(() => {
+        const found = document.querySelector('.lightbox-preview img')
+        expect(found).not.toBeNull()
+        return found!
+      })
+      fireEvent.error(preview)
+
+      await waitFor(() =>
+        expect(
+          document.querySelector('.lightbox-image')?.textContent,
+        ).toContain("HEIC image — this browser can't display it"),
+      )
+      expect(document.querySelector('.lightbox-preview')).toBeNull()
+    })
+
+    it('keeps Retry, not a preview, for a format the browser does display', async () => {
+      // Unidentifiable bytes declared as PNG failed *this time*; a preview
+      // would hide the Retry that answers that.
+      const requested = serveBytes(CIPHERTEXT)
+      const { container } = render(
+        <Surface
+          events={[withThumbnail(image('$1', 10)), image('$2', 20)]}
+          atStart
+        />,
+      )
+      await openAt(container, '$1')
+      await failDecodeTwice(
+        await waitFor(() => {
+          const found = document.querySelector('.lightbox-image img')
+          expect(found).not.toBeNull()
+          return found!
+        }),
+      )
+
+      await waitFor(() =>
+        expect(document.querySelector('.lightbox-failure')).not.toBeNull(),
+      )
+      expect(document.querySelector('.lightbox-preview')).toBeNull()
+      expect(requested).not.toContain('preview')
+    })
+
     it('says so when the save fails, rather than looking like it worked', async () => {
       // `downloadMedia` resolves 'failed' on a fetch error. Reverting the
       // button to idle and saying nothing is indistinguishable from a save

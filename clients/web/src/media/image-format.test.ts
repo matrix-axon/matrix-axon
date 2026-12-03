@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   imageDecodeFailureMessage,
+  undisplayableFormat,
   unrenderableImageFormat,
 } from './image-format'
 import type { ParsedMedia } from './parse-media'
@@ -166,5 +167,22 @@ describe('imageDecodeFailureMessage, with sniffed bytes', () => {
         undefined,
       ),
     ).toBe("HEIC image — this browser can't display it")
+  })
+})
+
+describe('undisplayableFormat', () => {
+  it('names only a format this browser refuses', () => {
+    // The bytes first, as the message does.
+    expect(undisplayableFormat(media(), 'HEIC')).toBe('HEIC')
+    expect(undisplayableFormat(media({ mimetype: 'image/heic' }), 'PNG')).toBe(
+      null,
+    )
+    // Then the declaration, when nothing was sniffed.
+    expect(
+      undisplayableFormat(
+        media({ mimetype: 'image/heic', filename: 'IMG_1.HEIC' }),
+      ),
+    ).toBe('HEIC')
+    expect(undisplayableFormat(media())).toBeNull()
   })
 })

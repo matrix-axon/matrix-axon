@@ -147,14 +147,31 @@ export function imageDecodeFailureMessage(
   media: ParsedMedia,
   sniffed?: SniffedFormat,
 ): string {
-  if (sniffed !== undefined && sniffed !== null) {
-    return SNIFFED_UNRENDERABLE.has(sniffed)
-      ? `${sniffed} image — this browser can't display it`
-      : "Image didn't load"
-  }
-  const format = unrenderableImageFormat(media)
+  const format = undisplayableFormat(media, sniffed)
   if (format !== null) {
     return `${format} image — this browser can't display it`
   }
-  return 'Could not display this image'
+  return sniffed !== undefined && sniffed !== null
+    ? "Image didn't load"
+    : 'Could not display this image'
+}
+
+/**
+ * The format to name when an image's bytes would not decode because this
+ * browser does not display that format, or `null` when the failure is not
+ * about the format: a sniffed format every target browser decodes failed
+ * *this time*, or nothing says what the bytes are. The tiers are
+ * [`imageDecodeFailureMessage`]'s.
+ *
+ * Only a named format is worth replacing with the sender's thumbnail: a
+ * transient failure is answered by Retry, which a preview would hide.
+ */
+export function undisplayableFormat(
+  media: ParsedMedia,
+  sniffed?: SniffedFormat,
+): string | null {
+  if (sniffed !== undefined && sniffed !== null) {
+    return SNIFFED_UNRENDERABLE.has(sniffed) ? sniffed : null
+  }
+  return unrenderableImageFormat(media)
 }

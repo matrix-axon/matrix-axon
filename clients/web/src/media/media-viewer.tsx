@@ -613,6 +613,7 @@ export function MediaViewerProvider({
             accountId={item.accountId ?? accountId}
             media={item.media}
             onOutcome={setOutcome}
+            downloadable={isDownloadable(item.media)}
           />
           {preloadable.map((neighbour) => (
             <LightboxPreload

@@ -6965,6 +6965,31 @@ audio.media-player {
   margin: 0;
 }
 
+/* The sender's thumbnail standing in for an original this browser cannot
+   display (a HEIC outside WebKit), with a note that it is not the full
+   size. The note takes some of the image's height, as a caption does. */
+.lightbox-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.lightbox-image .lightbox-preview img {
+  max-height: 72vh;
+}
+
+.lightbox-preview-note {
+  margin: 0;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.62);
+  border-radius: 6px;
+  padding: 0.35rem 0.6rem;
+  font-size: 0.85rem;
+  text-align: center;
+  max-width: min(60ch, 90vw);
+}
+
 .lightbox-caption {
   color: #fff;
   background: rgba(0, 0, 0, 0.62);
