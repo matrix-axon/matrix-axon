@@ -50,6 +50,12 @@ before starting a milestone.
   Browse invalidations refresh cached browse memberships.
   Cached browse memberships expire locally, and the picker never requests homeserver discovery.
   The legacy children read supplies the shallow picker on servers without the graph route.
+  Room Information and the Spaces picker start a nested crawl only on explicit browse for a joined root.
+  The picker opens its browser on touch and hold or through the space context menu.
+  Touch and hold yields to reordering while **Reorder spaces** is active.
+  The open browse replays loaded pages from page one on matching browse and graph invalidations and on reconnect.
+  Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
+  The rail dialog refreshes direct children on root link changes, hierarchy invalidation, and reconnect, through local reads up to the hierarchy page limit.
 - **State is @preact/signals** in plain store factories
   (`src/stores/*.ts`), unit-testable without rendering. Direct
   `signal.value = x` writes are the idiom; the `react-hooks/immutability`

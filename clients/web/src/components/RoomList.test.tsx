@@ -103,6 +103,13 @@ afterEach(() => {
 })
 afterAll(() => server.close())
 
+function changeSelect(element: HTMLElement, value: string) {
+  // The compat test helper maps change to input. Native selects use change.
+  const select = element as HTMLSelectElement
+  select.value = value
+  fireEvent(element, new Event('change', { bubbles: true }))
+}
+
 function renderPage(
   rooms: unknown[] = [OPS, LOUNGE, DM, OTHER],
   configure?: (services: ReturnType<typeof testServices>) => void,
@@ -794,9 +801,7 @@ describe('RoomList', () => {
     await findByText('Ops')
     const titles = () =>
       [...container.querySelectorAll('.room-name')].map((el) => el.textContent)
-    fireEvent.change(getByRole('combobox', { name: 'Sort', exact: true }), {
-      target: { value: 'az' },
-    })
+    changeSelect(getByRole('combobox', { name: 'Sort', exact: true }), 'az')
     await waitFor(() =>
       expect(titles()).toEqual(['Work', 'Ops', '#lounge:hs', 'Bob']),
     )
@@ -1056,7 +1061,7 @@ describe('RoomList', () => {
     ])
     await findByText('Ops')
 
-    fireEvent.change(getByLabelText('Sort'), { target: { value: 'az' } })
+    changeSelect(getByLabelText('Sort'), 'az')
     const titles = [...container.querySelectorAll('.room-title')].map(
       (el) => el.childNodes[0]?.textContent,
     )
@@ -1068,9 +1073,7 @@ describe('RoomList', () => {
     await findByText('Work')
 
     await waitFor(() => expect(getByLabelText('Account')).toBeTruthy())
-    fireEvent.change(getByLabelText('Account'), {
-      target: { value: OTHER_ACCOUNT },
-    })
+    changeSelect(getByLabelText('Account'), OTHER_ACCOUNT)
     expect(await findByText('Work')).toBeTruthy()
     expect(queryByText('Ops')).toBeNull()
   })
@@ -1511,7 +1514,7 @@ describe('RoomList account labels', () => {
     expect(container.querySelector('.account-unread-elsewhere')).toBeNull()
     expect(select.classList.contains('has-unread-elsewhere')).toBe(false)
 
-    fireEvent.change(select, { target: { value: ACCOUNT } })
+    changeSelect(select, ACCOUNT)
     const badge = await waitFor(() => {
       const el = container.querySelector('.account-unread-elsewhere')
       expect(el).not.toBeNull()
@@ -1528,7 +1531,7 @@ describe('RoomList account labels', () => {
     expect(select.classList.contains('has-unread-elsewhere')).toBe(true)
 
     // Switching accounts flips which side counts as "elsewhere".
-    fireEvent.change(select, { target: { value: OTHER_ACCOUNT } })
+    changeSelect(select, OTHER_ACCOUNT)
     await waitFor(() => {
       expect(
         container.querySelector('.account-unread-elsewhere')?.textContent,
@@ -1536,7 +1539,7 @@ describe('RoomList account labels', () => {
     })
 
     // Back to "All accounts", which already covers everything.
-    fireEvent.change(select, { target: { value: 'all' } })
+    changeSelect(select, 'all')
     await waitFor(() => {
       expect(container.querySelector('.account-unread-elsewhere')).toBeNull()
     })

@@ -10,7 +10,6 @@ import {
   serverNameFromRoomReference,
 } from '../matrix-to'
 import { parseUserIdList } from '../matrix-user'
-import { joinRoomError } from '../room-entry'
 import { maySetRoomState, powerLevelCaution } from '../room-power'
 import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
@@ -63,8 +62,9 @@ import {
 } from './room-details-format'
 import { Lightbox, LightboxImage } from './Lightbox'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
-import { RoomPreview, useRoomPreview } from './RoomPreview'
+import { useLinkedRoomEntry } from './linked-room-entry'
 import { RoomSettingsForm } from './RoomSettingsForm'
+import { SpaceBrowsePanel } from './SpaceBrowsePanel'
 import { ErrorBanner } from './ErrorBanner'
 import { useModalFocus } from './use-modal-focus'
 import { useStartDm } from './use-start-dm'
@@ -148,9 +148,6 @@ export function RoomInfoPanel({
   const [cancelInviteStatus, setCancelInviteStatus] = useState<string | null>(
     null,
   )
-  const [joinLink, setJoinLink] = useState<JoinLinkTarget | null>(null)
-  const [joinLinkBusy, setJoinLinkBusy] = useState(false)
-  const [joinLinkStatus, setJoinLinkStatus] = useState<string | null>(null)
   const [leaveStatus, setLeaveStatus] = useState<string | null>(null)
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false)
   const [leaveBusy, setLeaveBusy] = useState(false)
@@ -591,18 +588,17 @@ export function RoomInfoPanel({
     )
   }
 
-  const joinLinkedRoom = async (target: JoinLinkTarget) => {
-    setJoinLinkBusy(true)
-    const result = await rooms.joinRoom(accountId, target.roomId, target.via)
-    setJoinLinkBusy(false)
-    setJoinLink(null)
-    if (!result.ok) {
-      setJoinLinkStatus(joinRoomError(target.label, result))
-      return
-    }
-    location.route(localRoomHref(accountId, result.roomId, null))
+  const openLinkedRoom = (target: string) => {
+    location.route(localRoomHref(accountId, target, null))
     onClose()
   }
+
+  const linkedEntry = useLinkedRoomEntry(
+    accountId,
+    roomId,
+    roomDetails.browse,
+    openLinkedRoom,
+  )
 
   return (
     <aside
@@ -866,13 +862,30 @@ export function RoomInfoPanel({
         )}
       </section>
 
+      {space && (
+        <SpaceBrowsePanel
+          key={detailsKey}
+          accountId={accountId}
+          roomId={roomId}
+          rootTitle={displayTitle}
+          browse={roomDetails.browse}
+          directChildren={details.hierarchy.value?.children}
+          knockNotice={linkedEntry.knockNotice}
+          onOpen={(target) => guardingEdit(() => openLinkedRoom(target))}
+          onEntry={(destination, action, opener) =>
+            guardingEdit(() =>
+              linkedEntry.request({ ...destination, action }, opener),
+            )
+          }
+        />
+      )}
       <RoomStateLinks
         space={space}
         hierarchy={details.hierarchy}
         parents={parents}
         upgrade={roomState.upgrade}
         errors={roomState.errors}
-        status={joinLinkStatus}
+        status={linkedEntry.directError}
         formatTime={formatTime}
         onLoadMore={() => roomDetails.loadMore()}
         onRetry={() => roomDetails.retry()}
@@ -887,19 +900,25 @@ export function RoomInfoPanel({
                 candidate.room_id === target,
             )
             if (known !== undefined) {
-              location.route(localRoomHref(accountId, target, null))
-              onClose()
+              openLinkedRoom(target)
               return
             }
             if (via === null) {
-              setJoinLinkStatus('You are no longer joined to this space.')
+              linkedEntry.setDirectError(
+                'You are no longer joined to this space.',
+              )
               return
             }
             // Opening an unjoined relation means joining it — a membership
             // change the button label does not imply, so it is confirmed
             // first.
-            setJoinLinkStatus(null)
-            setJoinLink({ roomId: target, via, label, child })
+            linkedEntry.request({
+              roomId: target,
+              via,
+              label,
+              discovered: child?.discovered,
+              previewed: child !== undefined,
+            })
           })
         }
       />
@@ -1142,19 +1161,7 @@ export function RoomInfoPanel({
           onConfirm={() => void leaveRoom()}
         />
       )}
-      {joinLink !== null && (
-        <JoinLinkedRoomDialog
-          label={joinLink.label}
-          accountId={accountId}
-          roomId={joinLink.roomId}
-          child={joinLink.child}
-          busy={joinLinkBusy}
-          onCancel={() => {
-            if (!joinLinkBusy) setJoinLink(null)
-          }}
-          onConfirm={() => void joinLinkedRoom(joinLink)}
-        />
-      )}
+      {linkedEntry.dialog}
       {avatarViewerOpen && displayAvatarMxc !== null && (
         <Lightbox
           label={`${displayTitle} avatar`}
@@ -1335,17 +1342,6 @@ function relatedSpaceParents(
   return directParents === null && parents.size === 0
     ? null
     : [...parents.values()]
-}
-
-interface JoinLinkTarget {
-  roomId: string
-  via: readonly string[]
-  label: string
-  /**
-   * The space child the link was opened from, whose `/discovery` the dialog
-   * previews (decision 8); `undefined` for a parent or upgrade link.
-   */
-  child?: SpaceHierarchyChildDto
 }
 
 function RoomStateLinks({
@@ -1572,82 +1568,6 @@ function eventSummary(event: EventDto): string {
     if (typeof body === 'string' && body.trim() !== '') return body
   }
   return event.type
-}
-
-/**
- * A relationship link to a room this account has not joined can only be opened
- * by joining it, which is a membership change the link's label does not imply.
- *
- * Opened from a space child, it previews the room (decision 8): seeded from
- * the row's `discovered` summary, then from one `/discovery` read, which the
- * store keeps fresh while the dialog is open and aborts when it closes.
- */
-function JoinLinkedRoomDialog({
-  label,
-  accountId,
-  roomId,
-  child,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  label: string
-  accountId: string
-  roomId: string
-  child: SpaceHierarchyChildDto | undefined
-  busy: boolean
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  const { containerRef } = useModalFocus<HTMLDivElement>()
-  const previewed = child !== undefined
-  const seed = child?.discovered ?? null
-  useRoomPreview(accountId, roomId, previewed)
-  useShortcuts(
-    {
-      Escape: (event) => {
-        event.preventDefault()
-        onCancel()
-      },
-    },
-    { whileTyping: true, capture: true },
-  )
-  return (
-    <BodyPortal>
-      <div
-        ref={containerRef}
-        class="overlay"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Join ${label}`}
-      >
-        <div class="overlay-panel leave-room-dialog">
-          <h2>Join this room?</h2>
-          <p>
-            You have not joined <strong>{label}</strong> (<code>{roomId}</code>
-            ). Opening it joins the room with this account, which other members
-            can see.
-          </p>
-          {previewed && (
-            <RoomPreview accountId={accountId} roomId={roomId} seed={seed} />
-          )}
-          <div class="dialog-actions">
-            <button
-              type="button"
-              class="ghost"
-              disabled={busy}
-              onClick={onCancel}
-            >
-              Cancel
-            </button>
-            <button type="button" disabled={busy} onClick={onConfirm}>
-              {busy ? 'Joining…' : 'Join and open'}
-            </button>
-          </div>
-        </div>
-      </div>
-    </BodyPortal>
-  )
 }
 
 function LeaveRoomDialog({

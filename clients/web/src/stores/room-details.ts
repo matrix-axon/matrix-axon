@@ -47,6 +47,7 @@ import {
 } from '../api/frames'
 import type { components } from '../api/schema'
 import type { LiveConnection } from './live-connection'
+import { createSpaceBrowseStore } from './space-browse'
 import {
   appendPage,
   crawlPaused,
@@ -141,6 +142,7 @@ export interface RoomPreviewState {
 }
 
 export interface RoomDetailsStore {
+  browse: ReturnType<typeof createSpaceBrowseStore>
   state: ReadonlySignal<RoomDetailsState>
   /** The open join prompt's preview; independent of the panel's room. */
   preview: ReadonlySignal<RoomPreviewState>
@@ -381,6 +383,7 @@ export function createRoomDetailsStore(
   live: LiveConnection,
 ): RoomDetailsStore {
   const state = signal<RoomDetailsState>(emptyRoomDetails(null))
+  const browse = createSpaceBrowseStore(api, live)
   let session: Session | null = null
   let panelTarget: RoomDetailsTarget | null = null
   let timelineTarget: RoomDetailsTarget | null = null
@@ -755,6 +758,7 @@ export function createRoomDetailsStore(
   }
 
   function show(target: RoomDetailsTarget | null): void {
+    browse.retain(target?.space === true && target.joined ? target : null)
     panelTarget = target
     reconcile()
   }
@@ -1077,6 +1081,7 @@ export function createRoomDetailsStore(
 
   return {
     state,
+    browse,
     preview,
     show,
     watchInfo,

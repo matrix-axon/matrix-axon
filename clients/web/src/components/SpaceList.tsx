@@ -1,17 +1,119 @@
 import type { VNode } from 'preact'
-import { useLayoutEffect, useRef } from 'preact/hooks'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { ErrorBanner } from './ErrorBanner'
+import { BodyPortal } from './BodyPortal'
+import { RailSpaceBrowser } from './RailSpaceBrowser'
+import { MESSAGE_TOUCH_HOLD_MS } from '../gestures'
 import { SINGLE_PANE_QUERY, useMediaQuery } from '../layout'
 import { useMediaBlob } from '../media/use-media-blob'
 import { useServices } from '../services'
-import { hint, KEYS, keyAria } from '../shortcuts'
+import {
+  chordOf,
+  hint,
+  KEYS,
+  keyAria,
+  keyLabel,
+  useShortcuts,
+} from '../shortcuts'
 import { roomKey, roomTitle, type RoomDto } from '../stores/room-list'
 import { spacePickerEntries, type SpacePickerEntry } from '../stores/spaces'
 
-/** The space picker scopes the neighboring RoomList; it never changes Matrix state. */
+const SPACE_HOLD_SLOP_PX = 10
+
+interface BrowseTarget {
+  space: RoomDto
+  title: string
+  opener: HTMLButtonElement
+}
+
+interface SpaceMenu extends BrowseTarget {
+  x: number
+  y: number
+}
+
+interface SpaceHold {
+  pointerId: number
+  x: number
+  y: number
+  timer: number
+}
+
+/** Selecting a space scopes the neighboring RoomList. Browsing is explicit. */
 export function SpaceList() {
   const { rooms, spaces, settings, spaceOrder } = useServices()
   const dragging = useRef<string | null>(null)
+  const hold = useRef<SpaceHold | null>(null)
+  const lastPointer = useRef('')
+  const suppressClick = useRef<HTMLButtonElement | null>(null)
+  const [menu, setMenu] = useState<SpaceMenu | null>(null)
+  const [browse, setBrowse] = useState<BrowseTarget | null>(null)
+  const coarsePointer = useMediaQuery('(pointer: coarse)')
+
+  function clearHold() {
+    if (hold.current === null) return
+    window.clearTimeout(hold.current.timer)
+    hold.current = null
+  }
+
+  useEffect(() => {
+    const cancelMultiTouch = (event: PointerEvent) => {
+      if (event.pointerType === 'touch' && !event.isPrimary) clearHold()
+    }
+    document.addEventListener('pointerdown', cancelMultiTouch, true)
+    return () => {
+      clearHold()
+      document.removeEventListener('pointerdown', cancelMultiTouch, true)
+    }
+  }, [])
+
+  function browseSpace(target: BrowseTarget) {
+    setMenu(null)
+    setBrowse(target)
+  }
+
+  function startHold(event: PointerEvent, target: BrowseTarget) {
+    lastPointer.current = event.pointerType
+    suppressClick.current = null
+    clearHold()
+    if (
+      event.pointerType !== 'touch' ||
+      !event.isPrimary ||
+      spaces.reordering.peek()
+    )
+      return
+    const timer = window.setTimeout(() => {
+      hold.current = null
+      if (!target.opener.isConnected || spaces.reordering.peek()) return
+      suppressClick.current = target.opener
+      browseSpace(target)
+    }, MESSAGE_TOUCH_HOLD_MS)
+    hold.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      timer,
+    }
+  }
+
+  function moveHold(event: PointerEvent) {
+    const active = hold.current
+    if (active?.pointerId !== event.pointerId) return
+    if (
+      Math.hypot(event.clientX - active.x, event.clientY - active.y) >
+      SPACE_HOLD_SLOP_PX
+    )
+      clearHold()
+  }
+
+  function endHold(event: PointerEvent) {
+    if (hold.current?.pointerId === event.pointerId) clearHold()
+  }
   const selected = spaces.selected.value
   const entries = spacePickerEntries(
     spaces,
@@ -68,6 +170,7 @@ export function SpaceList() {
         const expanded = spaces.expanded.value.has(path)
         const children = renderBranches(path)
         const title = roomTitle(space, rooms.titles.value)
+        const browseTooltip = `${title} — Right-click or ${keyLabel(KEYS.spaceMenu)} to browse subspaces`
         const unread = spaces.unread.value.get(key) ?? 0
         // The count wins; the neutral dot marks only a space whose new
         // messages do not notify (issue #1310).
@@ -85,9 +188,13 @@ export function SpaceList() {
                   : 'space-picker-row space-picker-nested'
               }
               style={depth === 0 ? undefined : { '--space-depth': depth }}
-              draggable={index !== undefined}
+              draggable={index !== undefined && (reordering || !coarsePointer)}
               onDragStart={(event) => {
                 if (index === undefined) return
+                if (!reordering && lastPointer.current === 'touch') {
+                  event.preventDefault()
+                  return
+                }
                 dragging.current = key
                 // Firefox refuses to start a drag unless `dragstart` sets data,
                 // and iOS Safari (which runs this off a long press) wants it too.
@@ -116,11 +223,61 @@ export function SpaceList() {
                 }
                 aria-pressed={selected === key}
                 data-space-key={index === undefined ? undefined : key}
-                onClick={() => (spaces.selected.value = key)}
+                onPointerDown={(event) =>
+                  startHold(event, {
+                    space,
+                    title,
+                    opener: event.currentTarget,
+                  })
+                }
+                onPointerMove={moveHold}
+                onPointerUp={endHold}
+                onPointerCancel={endHold}
+                onLostPointerCapture={endHold}
+                onContextMenu={(event) => {
+                  if (
+                    lastPointer.current === 'touch' ||
+                    ('pointerType' in event && event.pointerType === 'touch')
+                  ) {
+                    if (!reordering) event.preventDefault()
+                    return
+                  }
+                  event.preventDefault()
+                  setMenu({
+                    space,
+                    title,
+                    opener: event.currentTarget,
+                    x: event.clientX,
+                    y: event.clientY,
+                  })
+                }}
+                onClick={(event) => {
+                  if (
+                    suppressClick.current === event.currentTarget &&
+                    event.detail !== 0
+                  ) {
+                    suppressClick.current = null
+                    event.preventDefault()
+                    return
+                  }
+                  spaces.selected.value = key
+                }}
                 // Reordering without any visible chrome: the arrows below stay
                 // hidden until asked for, so a focused space also answers to
                 // Alt-↑/↓ directly.
                 onKeyDown={(event) => {
+                  if (KEYS.spaceMenu.chords.includes(chordOf(event))) {
+                    event.preventDefault()
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setMenu({
+                      space,
+                      title,
+                      opener: event.currentTarget,
+                      x: rect.left,
+                      y: rect.bottom,
+                    })
+                    return
+                  }
                   if (
                     index === undefined ||
                     !event.altKey ||
@@ -137,8 +294,8 @@ export function SpaceList() {
                 }}
                 title={
                   index === undefined
-                    ? title
-                    : `${title} (Alt-${horizontal ? '←/→' : '↑/↓'} to move)`
+                    ? browseTooltip
+                    : `${browseTooltip} · Alt-${horizontal ? '←/→' : '↑/↓'} to move`
                 }
                 aria-label={
                   unread > 0
@@ -149,10 +306,8 @@ export function SpaceList() {
                 }
                 aria-keyshortcuts={
                   index === undefined
-                    ? undefined
-                    : horizontal
-                      ? 'Alt+ArrowLeft Alt+ArrowRight'
-                      : 'Alt+ArrowUp Alt+ArrowDown'
+                    ? keyAria(KEYS.spaceMenu)
+                    : `${keyAria(KEYS.spaceMenu)} ${horizontal ? 'Alt+ArrowLeft Alt+ArrowRight' : 'Alt+ArrowUp Alt+ArrowDown'}`
                 }
               >
                 <SpaceAvatar
@@ -233,7 +388,7 @@ export function SpaceList() {
   return (
     <section
       id="spaces-pane"
-      class={showNames ? 'space-picker show-space-names' : 'space-picker'}
+      class={`space-picker${showNames ? ' show-space-names' : ''}${reordering ? ' reordering-spaces' : ''}`}
       style={{ '--space-indent': `${Math.min(0.24, 0.8 / maxDepth)}rem` }}
       aria-label="Spaces"
       ref={picker}
@@ -287,7 +442,111 @@ export function SpaceList() {
         All
       </button>
       {renderBranches(null)}
+      {menu !== null && (
+        <SpaceContextMenu
+          key={`${roomKey(menu.space)}:${menu.x}:${menu.y}`}
+          menu={menu}
+          onClose={() => setMenu(null)}
+          onBrowse={() => browseSpace(menu)}
+        />
+      )}
+      {browse !== null && (
+        <RailSpaceBrowser
+          key={roomKey(browse.space)}
+          space={browse.space}
+          opener={browse.opener}
+          onClose={() => setBrowse(null)}
+        />
+      )}
     </section>
+  )
+}
+
+function SpaceContextMenu({
+  menu,
+  onClose,
+  onBrowse,
+}: {
+  menu: SpaceMenu
+  onClose: () => void
+  onBrowse: () => void
+}) {
+  const root = useRef<HTMLDivElement>(null)
+  const positionMenu = useCallback(
+    (element: HTMLDivElement | null) => {
+      root.current = element
+      if (element === null) return
+      const { width, height } = element.getBoundingClientRect()
+      const viewport = window.visualViewport
+      const left = viewport?.offsetLeft ?? 0
+      const top = viewport?.offsetTop ?? 0
+      element.style.left =
+        Math.max(
+          left + 4,
+          Math.min(
+            menu.x,
+            left + (viewport?.width ?? window.innerWidth) - width - 4,
+          ),
+        ) + 'px'
+      element.style.top =
+        Math.max(
+          top + 4,
+          Math.min(
+            menu.y,
+            top + (viewport?.height ?? window.innerHeight) - height - 4,
+          ),
+        ) + 'px'
+      element.querySelector<HTMLButtonElement>('[role=menuitem]')?.focus()
+    },
+    [menu],
+  )
+  useEffect(() => {
+    const outside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target))
+        onClose()
+    }
+    const closeOnResize = () => onClose()
+    document.addEventListener('pointerdown', outside)
+    window.addEventListener('resize', closeOnResize)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      window.removeEventListener('resize', closeOnResize)
+    }
+  }, [onClose])
+  useShortcuts(
+    {
+      Escape: (event) => {
+        event.preventDefault()
+        menu.opener.focus()
+        onClose()
+      },
+    },
+    { whileTyping: true, capture: true },
+  )
+  return (
+    <BodyPortal>
+      <div
+        class="space-context-menu"
+        role="menu"
+        aria-label={`Actions for ${menu.title}`}
+        ref={positionMenu}
+      >
+        <button
+          type="button"
+          class="ghost"
+          role="menuitem"
+          onClick={onBrowse}
+          onKeyDown={(event) => {
+            if (event.key === 'Tab') {
+              menu.opener.focus()
+              onClose()
+            }
+          }}
+        >
+          Browse subspaces
+        </button>
+      </div>
+    </BodyPortal>
   )
 }
 
@@ -308,7 +567,7 @@ function SpaceAvatar({
   return (
     <span ref={ref} class="space-avatar" aria-hidden="true">
       {state.status === 'ready' && state.url !== undefined ? (
-        <img src={state.url} alt="" />
+        <img src={state.url} alt="" draggable={false} />
       ) : (
         initial
       )}

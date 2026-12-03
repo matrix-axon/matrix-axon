@@ -28,7 +28,15 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0
 }
 
-function compareSiblings(left: SpaceGraphLink, right: SpaceGraphLink): number {
+type OrderedChild = Pick<
+  SpaceGraphLink,
+  'order' | 'origin_ts' | 'child_room_id'
+>
+
+export function compareSiblings(
+  left: OrderedChild,
+  right: OrderedChild,
+): number {
   if (left.order != null && right.order == null) return -1
   if (left.order == null && right.order != null) return 1
   return (

@@ -139,6 +139,11 @@ shows it.
   Expand a branch and select a nested space in a future recording to show the colored connectors, descendant membership, and shared-room unread counts.
   Toggle the space names and resize the named pane on a wider display.
   Reload to show that expanded branches return.
+- **Nested space browsing in Room Information.**
+  The `discovery` scene shows direct children and a join preview.
+  A future recording can show **Browse subspaces**, following a breadcrumb through an unjoined space and opening a joined room from the results.
+  Open the browser from the space rail with a touch hold or from the desktop context menu to show the direct entry point.
+
 - **Empty spaces in the web picker.**
   Confirmed empty roots stay hidden during background refreshes, while unknown and failed roots remain available.
   The `spaces` scene demonstrates populated spaces but does not exercise empty-root hiding or restoration after a membership update.

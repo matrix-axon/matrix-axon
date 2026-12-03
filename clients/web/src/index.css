@@ -7867,3 +7867,88 @@ button.custom-emoji-refresh {
   margin-inline-end: 0.35rem;
   vertical-align: middle;
 }
+
+.space-browse-actions,
+.space-browse-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.space-browse-trail {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.space-browse-trail li {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.space-browse-trail li + li::before {
+  content: '/';
+  color: var(--muted);
+}
+
+.space-browse-trail button {
+  text-align: start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.space-browse-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.65rem;
+  padding-block: 0.25rem;
+}
+
+.space-browse-name {
+  flex: 1 1 12ch;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Give the name room to wrap before moving the action group onto its own line. */
+.space-browse-child > .space-browse-actions {
+  max-inline-size: 100%;
+  margin-inline-start: auto;
+  justify-content: flex-end;
+}
+
+.space-browse-child button {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+.space-picker:not(.reordering-spaces) .space-picker-entry {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.space-context-menu {
+  position: fixed;
+  z-index: 105;
+  max-inline-size: calc(100vw - 8px);
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 25%);
+}
+
+.space-context-menu button {
+  max-inline-size: 100%;
+}
+
+.rail-space-browser .overlay-panel {
+  max-height: min(80vh, 100%);
+  overflow-wrap: anywhere;
+}
