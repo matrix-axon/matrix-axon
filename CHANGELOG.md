@@ -3,6 +3,31 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.2.4 - 2026-12-03
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* chore(web): update minimatch to resolve CVE 2026-140006 and 2026-140008 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1325
+* bump pin-project-lite because prior version was yanked by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1338
+#### Features
+* feat(server): serve under a configurable base_path (ADR 0144 step 2) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1334
+* feat(web): send-time thumbnails for PDFs and images the server cannot decode by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1342
+* feat(web): browse nested Matrix spaces by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1343
+#### Bug Fixes
+* fix(web): cap timeline images at thumbnail size by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1328
+* fix(web): ignore the saved composer height on narrow screens by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1335
+* fix(web): make a composer preview card that is not ready look unfinished by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1340
+* fix(server): expose routing hints for nested space browse links by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1344
+#### Documentation
+* docs(adr): ADR 0146 — distribute Android through our own F-Droid repository by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1326
+#### Other Changes
+* update contact address by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1327
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.2.3...v0.2.4
+
 ## v0.2.3 - 2026-12-01
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
