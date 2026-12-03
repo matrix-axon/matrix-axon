@@ -55,6 +55,7 @@ before starting a milestone.
   Touch and hold yields to reordering while **Reorder spaces** is active.
   The open browse replays loaded pages from page one on matching browse and graph invalidations and on reconnect.
   Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
+  The rail dialog refreshes direct children on root link changes, hierarchy invalidation, and reconnect, through local reads up to the hierarchy page limit.
 - **State is @preact/signals** in plain store factories
   (`src/stores/*.ts`), unit-testable without rendering. Direct
   `signal.value = x` writes are the idiom; the `react-hooks/immutability`

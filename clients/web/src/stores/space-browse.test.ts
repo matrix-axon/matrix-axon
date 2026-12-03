@@ -133,7 +133,7 @@ it('rereads loaded pages when the matching invalidation arrives during a read', 
       ['!updated-1:hs', '!updated-2:hs'],
     )
   })
-  expect(reads).toEqual([null, '2', null, null, '2'])
+  expect(reads).toEqual([null, '2', null, '2', null, '2'])
   expect(posts).toBe(1)
 })
 
@@ -247,3 +247,78 @@ it('restarts at page one when a continuation crosses into a new crawl', async ()
   )
   expect(reads).toEqual([null, 'old-cursor', null])
 })
+
+it('publishes a requested page before replaying it after an invalidation', async () => {
+  const more = deferred<void>()
+  const refresh = deferred<void>()
+  const reads: Array<string | null> = []
+  server.use(
+    http.post(route, () => HttpResponse.json({ data: discovery })),
+    http.get(route, async ({ request }) => {
+      const cursor = new URL(request.url).searchParams.get('cursor')
+      reads.push(cursor)
+      if (reads.length === 2) await more.promise
+      if (reads.length === 3) await refresh.promise
+      return cursor === null
+        ? page([edge('!first:hs')], 'more')
+        : page([edge('!second:hs')])
+    }),
+  )
+  const { browse, emit } = harness()
+  browse.start({ accountId, roomId })
+  try {
+    await vi.waitFor(() => expect(browse.state.value?.nextCursor).toBe('more'))
+    browse.loadMore()
+    await vi.waitFor(() => expect(reads).toEqual([null, 'more']))
+    emit('space_browse')
+    more.resolve()
+    await vi.waitFor(() => expect(reads).toEqual([null, 'more', null]))
+    expect(browse.state.value?.links).toEqual([
+      edge('!first:hs'),
+      edge('!second:hs'),
+    ])
+    expect(browse.state.value?.busy).toBe('refresh')
+    refresh.resolve()
+    await vi.waitFor(() => expect(browse.state.value?.busy).toBeNull())
+    expect(reads).toEqual([null, 'more', null, 'more'])
+    expect(browse.state.value?.links).toEqual([
+      edge('!first:hs'),
+      edge('!second:hs'),
+    ])
+  } finally {
+    more.resolve()
+    refresh.resolve()
+  }
+})
+
+it.each([false, true])(
+  'checks route availability after a POST 404 (old server %s)',
+  async (olderServer) => {
+    const errorBody = {
+      error: {
+        code: 'not_found',
+        message: 'This browse target is unavailable.',
+      },
+    }
+    const limits: Array<string | null> = []
+    server.use(
+      http.post(route, () => HttpResponse.json(errorBody, { status: 404 })),
+      http.get(route, ({ request }) => {
+        limits.push(new URL(request.url).searchParams.get('limit'))
+        return olderServer
+          ? HttpResponse.json(errorBody, { status: 404 })
+          : page([])
+      }),
+    )
+    const { browse } = harness()
+    browse.start({ accountId, roomId })
+    await vi.waitFor(() => expect(browse.state.value?.busy).toBeNull())
+    expect(limits).toEqual(['1'])
+    expect(browse.state.value?.unsupported).toBe(olderServer)
+    expect(browse.state.value?.error).toEqual(
+      olderServer
+        ? null
+        : { operation: 'start', message: errorBody.error.message },
+    )
+  },
+)

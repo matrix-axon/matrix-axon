@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { ACCOUNT_ID, expectLive, signIn } from './helpers'
 
 const ROOT = '!space-one:hs'
@@ -288,6 +288,12 @@ test('reuses the direct child link routing hints to join a browsed space', async
   const posted: unknown[] = []
   await page.route('**/rooms/join', (route) => {
     posted.push(route.request().postDataJSON())
+    if (posted.length === 1) {
+      return route.fulfill({
+        status: 404,
+        json: { error: { code: 'not_found', message: 'Unknown room' } },
+      })
+    }
     return route.fulfill({ json: { data: { room_id: INTERMEDIARY } } })
   })
   const discovery = {
@@ -325,11 +331,19 @@ test('reuses the direct child link routing hints to join a browsed space', async
   await panel.getByRole('button', { name: 'Browse subspaces' }).click()
   await panel.getByRole('button', { name: 'Join Joinable Space' }).click()
   expect(posted).toEqual([])
-  await page.getByRole('button', { name: 'Join and open' }).click()
+  const confirmation = page.getByRole('dialog', { name: 'Join Joinable Space' })
+  const join = confirmation.getByRole('button', { name: 'Join and open' })
+  await join.click()
+  await expect(
+    confirmation.getByText(/Could not find Joinable Space/),
+  ).toBeVisible()
+  await expect(page).toHaveURL(ROOT_URL)
+  await join.click()
   await expect(page).toHaveURL(
     new RegExp(encodeURIComponent(INTERMEDIARY) + '$'),
   )
   expect(posted).toEqual([
+    { room_id_or_alias: INTERMEDIARY, server_names: ['route.e2e.test'] },
     { room_id_or_alias: INTERMEDIARY, server_names: ['route.e2e.test'] },
   ])
 })
@@ -339,11 +353,12 @@ async function seedRailBrowse(
   extraLinks: Array<
     ReturnType<typeof link> & { discovered?: ReturnType<typeof summary> }
   > = [],
+  outcome: 'complete' | 'truncated' = 'complete',
 ) {
   const requests: string[] = []
   const discovery = {
     state: 'idle',
-    outcome: 'complete',
+    outcome,
     support: 'supported',
     pages: 1,
     rooms_cached: 2 + extraLinks.length,
@@ -508,11 +523,34 @@ test('the mouse menu keeps direct children available on older servers', async ({
   await page.route(/\/space\/browse(?:\?|$)/, (route) =>
     route.fulfill({ status: 404, body: 'Not Found' }),
   )
-  const directReads: Array<string | null> = []
+  let directRoomName = 'E2E Room'
+  await page.route('**/space/hierarchy?*', async (route) => {
+    const response = await route.fetch()
+    const result = await response.json()
+    const child = result.data.children.find(
+      (entry: { room_id: string }) => entry.room_id === '!room:hs',
+    )
+    if (child !== undefined) child.name = directRoomName
+    await route.fulfill({ response, json: result })
+  })
+  let socket: WebSocketRoute | undefined
+  await page.routeWebSocket('**/v1/ws', (connection) => {
+    socket = connection
+    connection.connectToServer()
+  })
+  const directReads: Array<{
+    cursor: string | null
+    limit: string | null
+    enrich: string | null
+  }> = []
   page.on('request', (request) => {
     const url = new URL(request.url())
     if (url.pathname.endsWith('/space/hierarchy'))
-      directReads.push(url.searchParams.get('enrich'))
+      directReads.push({
+        cursor: url.searchParams.get('cursor'),
+        limit: url.searchParams.get('limit'),
+        enrich: url.searchParams.get('enrich'),
+      })
   })
   await page.goto(originalRoomUrl)
   const root = page.getByRole('button', { name: 'E2E Space One', exact: true })
@@ -528,7 +566,33 @@ test('the mouse menu keeps direct children available on older servers', async ({
     .getByRole('button', { name: 'Load more direct children' })
     .click()
   await expect(direct.getByRole('button')).toHaveCount(101)
-  expect(directReads).toEqual([null, null])
+  await expectLive(page)
+  directRoomName = 'Updated direct room'
+  socket!.send(
+    JSON.stringify({
+      type: 'room_details.changed',
+      account_id: ACCOUNT_ID,
+      payload: { room_id: ROOT, sources: ['space_hierarchy'] },
+    }),
+  )
+  await expect(
+    direct.getByRole('button', { name: 'Updated direct room' }),
+  ).toBeVisible()
+  expect(directReads).toHaveLength(3)
+  directRoomName = 'Direct room after reconnect'
+  await page.request.post('/__e2e/drop-sockets')
+  await expect
+    .poll(() => directReads)
+    .toEqual([
+      { cursor: null, limit: '50', enrich: null },
+      { cursor: 'at-50', limit: '50', enrich: null },
+      { cursor: null, limit: '100', enrich: null },
+      { cursor: null, limit: '100', enrich: null },
+    ])
+  await expect(
+    direct.getByRole('button', { name: 'Direct room after reconnect' }),
+  ).toBeVisible()
+  await expect(direct.getByRole('button')).toHaveCount(101)
   await expect(page).toHaveURL(originalRoomUrl)
 })
 
@@ -593,4 +657,54 @@ test('browse rows align actions beside names and wrap within a narrow panel', as
   expect(bounds.nameLines).toBeGreaterThan(1)
   expect(bounds.actionsTop).toBeGreaterThanOrEqual(bounds.nameBottom - 1)
   expect(bounds.overflow).toBeLessThanOrEqual(1)
+})
+
+test('shows empty branches and stops browsing at the advertised depth', async ({
+  page,
+}) => {
+  const second = '!second-branch:hs'
+  await seedRailBrowse(
+    page,
+    [
+      {
+        ...link(INTERMEDIARY, second, false),
+        discovered: summary('Second level', 'm.space'),
+      },
+      {
+        ...link(second, '!last-branch:hs', false),
+        discovered: summary('Third level', 'm.space'),
+      },
+      {
+        ...link(INTERMEDIARY, '!empty-branch:hs', false),
+        discovered: summary('Empty branch', 'm.space'),
+      },
+    ],
+    'truncated',
+  )
+  await signIn(page)
+  const info = await openSpaceInfo(page)
+  await info.getByRole('button', { name: 'Browse subspaces' }).click()
+  const browser = info.getByRole('region', { name: 'Nested space browser' })
+  await browser
+    .getByRole('button', { name: 'Browse Unjoined intermediary' })
+    .click()
+  await browser.getByRole('button', { name: 'Browse Empty branch' }).click()
+  await expect(
+    browser.getByText('The space directory listed only part of this space'),
+  ).toBeVisible()
+  await expect(
+    browser.getByText('No rooms were returned for this branch.'),
+  ).toBeVisible()
+  await browser
+    .getByRole('navigation', { name: 'Space path' })
+    .getByRole('button', { name: 'Unjoined intermediary' })
+    .click()
+  await browser.getByRole('button', { name: 'Browse Second level' }).click()
+  await expect(
+    browser.getByRole('button', { name: 'Browse Third level' }),
+  ).toHaveCount(0)
+  await expect(browser.getByText('Browse depth limit reached')).toBeVisible()
+  await expect(
+    browser.getByRole('button', { name: 'Join Third level' }),
+  ).toBeVisible()
 })

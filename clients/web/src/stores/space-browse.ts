@@ -58,7 +58,7 @@ interface BrowseState {
 }
 
 /**
- * The open Room Information browse, scoped to its account and joined root.
+ * An open browse from Room Information or the space rail, scoped to its account and joined root.
  * Only a user action sends POST. Invalidation during a read queues one
  * reread from page one. Replay only pages the user has already loaded.
  */
@@ -127,18 +127,25 @@ export function createSpaceBrowseStore(api: ApiClient, live: LiveConnection) {
       room_id: owner.target.roomId,
     }
     const signal = owner.controller.signal
+    const readPage = (cursor: string | null, limit = PAGE_SIZE) =>
+      api.GET(BROWSE_ROUTE, {
+        params: { path, query: { limit, cursor: cursor ?? undefined } },
+        signal,
+      })
     try {
       if (operation === 'start') {
         const { response, data, error } = await api.POST(BROWSE_ROUTE, {
           params: { path },
           signal,
         })
-        if (
-          response.status === 405 ||
-          (response.status === 404 &&
-            apiErrorMessage(error) !== 'joined space not found')
-        ) {
-          throw new BrowseUnsupported()
+        if (response.status === 405) throw new BrowseUnsupported()
+        if (response.status === 404) {
+          // The POST also returns 404 for an ineligible root. The local GET
+          // returns an empty page for that root, so it can check route support.
+          const probe = await readPage(null, 1)
+          if (session !== owner) return
+          if (probe.response.status === 404 || probe.response.status === 405)
+            throw new BrowseUnsupported()
         }
         if (data === undefined) throw new Error(apiErrorMessage(error))
         failedOperation = 'refresh'
@@ -158,14 +165,9 @@ export function createSpaceBrowseStore(api: ApiClient, live: LiveConnection) {
       const pages = more ? 1 : Math.max(owner.pageCount, 1)
       let pagesRead = 0
       let discovery: Discovery | null = null
+      let generationChanged = false
       do {
-        const { response, data, error } = await api.GET(BROWSE_ROUTE, {
-          params: {
-            path,
-            query: { limit: PAGE_SIZE, cursor: cursor ?? undefined },
-          },
-          signal,
-        })
+        const { response, data, error } = await readPage(cursor)
         if (session !== owner) return
         if (
           cursor === null &&
@@ -183,7 +185,7 @@ export function createSpaceBrowseStore(api: ApiClient, live: LiveConnection) {
           (status.started_at !== previousStatus.started_at ||
             (previousStatus.rooms_cached > 0 && status.rooms_cached === 0))
         ) {
-          owner.rerun = true
+          generationChanged = true
           break
         }
         discovery ??= status
@@ -195,9 +197,14 @@ export function createSpaceBrowseStore(api: ApiClient, live: LiveConnection) {
           cursors.add(cursor)
         }
         pagesRead += 1
-      } while (cursor !== null && pagesRead < pages && !owner.rerun)
+      } while (cursor !== null && pagesRead < pages)
 
-      if (!owner.rerun) {
+      if (generationChanged) {
+        if (more) owner.pageCount += 1
+        owner.rerun = true
+      } else {
+        // Show the completed pages while the queued refresh runs. Invalidation
+        // can outpace a walk, so waiting for a quiet walk can hide all results.
         owner.pageCount = more ? owner.pageCount + 1 : pagesRead
         owner.cursors = cursors
         state.value = {
@@ -209,7 +216,6 @@ export function createSpaceBrowseStore(api: ApiClient, live: LiveConnection) {
           error: null,
         }
         updateClock(owner)
-        return
       }
     } catch (error) {
       if (session !== owner) return
@@ -229,8 +235,8 @@ export function createSpaceBrowseStore(api: ApiClient, live: LiveConnection) {
     }
     const latest = state.peek()
     if (session !== owner || latest === null) return
-    state.value = { ...latest, busy: null }
-    if (owner.rerun) void run(owner, 'refresh')
+    if (latest.busy !== null) state.value = { ...latest, busy: null }
+    if (owner.rerun && failedOperation !== 'start') void run(owner, 'refresh')
   }
 
   function start(target: BrowseTarget): void {

@@ -267,7 +267,7 @@ export function SpaceBrowsePanel({
           {children.map((link) => {
             const destination = describe(link)
             const nested = isSpace(link)
-            const depthLimited = nested && trail.length > MAX_BROWSE_DEPTH
+            const depthLimited = nested && trail.length >= MAX_BROWSE_DEPTH
             const joined = link.joined || joinedRooms.has(destination.roomId)
             const invite = joined
               ? undefined
@@ -386,7 +386,9 @@ export function SpaceBrowsePanel({
           })}
         </ul>
       ) : (
-        status === null &&
+        discovery !== null &&
+        !acquiring &&
+        !expired &&
         view.busy === null &&
         view.error === null && (
           <p class="muted">

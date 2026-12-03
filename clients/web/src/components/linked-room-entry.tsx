@@ -110,11 +110,15 @@ export function useLinkedRoomEntry(
     if (scope.current !== owner) return
     setBusy(false)
     if (!result.ok) {
-      if (action === undefined && 'code' in result) {
+      const message =
+        (action === undefined || action.kind === 'join') && 'code' in result
+          ? joinRoomError(target.label, result)
+          : result.message
+      if (action === undefined) {
         setPending(null)
-        setDirectError(joinRoomError(target.label, result))
+        setDirectError(message)
       } else {
-        setError(result.message)
+        setError(message)
       }
       return
     }
@@ -161,14 +165,6 @@ export function useLinkedRoomEntry(
   }
 }
 
-/**
- * A relationship link to a room this account has not joined can only be opened
- * by joining it, which is a membership change the link's label does not imply.
- *
- * Opened from a space child, it previews the room (decision 8): seeded from
- * the row's `discovered` summary, then from one `/discovery` read, which the
- * store keeps fresh while the dialog is open and aborts when it closes.
- */
 const ROOM_ENTRY_COPY = {
   join: {
     verb: 'Join',
@@ -208,6 +204,14 @@ interface JoinLinkedRoomDialogProps {
   onConfirm: () => void
 }
 
+/**
+ * A relationship link to a room this account has not joined can only be opened
+ * by joining it, which is a membership change the link's label does not imply.
+ *
+ * Opened from a space child, it previews the room (decision 8): seeded from
+ * the row's `discovered` summary, then from one `/discovery` read, which the
+ * store keeps fresh while the dialog is open and aborts when it closes.
+ */
 function JoinLinkedRoomDialog(props: JoinLinkedRoomDialogProps) {
   return (
     <BodyPortal>
