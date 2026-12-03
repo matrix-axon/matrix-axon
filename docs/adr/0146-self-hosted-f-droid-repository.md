@@ -124,11 +124,12 @@ A new install has no such protection.
 
 ### 7. The repository URL
 
-The repository is served from `https://fdroid.matrixaxon.org/repo`, a host name under `matrixaxon.org`, a domain the project has registered.
+The repository is served from `https://fdroid.matrixaxon.org/fdroid/repo`, a host name under `matrixaxon.org`, a domain the project has registered.
 Users store the URL and the index key's fingerprint, so changing either means asking each of them to add the repository again.
 Putting our own name in the URL keeps that from being tied to GitHub: the Pages site can move to other hosting, and the record behind the name be repointed, without a user noticing.
 
 - The name is a subdomain, so the domain's apex stays free for a project site.
+- The path is the conventional `/fdroid/repo`; `fdroid.link`, which the add-repository links go through, warns that any other address might be malformed.
 - A CNAME record points `fdroid.matrixaxon.org` at `matrix-axon.github.io`, and the `fdroid` repository's Pages settings name that host and enforce HTTPS.
 - The domain is verified for the `matrix-axon` organisation in GitHub, so nobody else can claim a name under it for their own Pages site.
 - `repo_url` in the repository's `fdroid` configuration is that address, and `docs/install.md` gives it to users.

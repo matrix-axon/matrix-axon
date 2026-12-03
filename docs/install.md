@@ -178,9 +178,9 @@ APKs from releases before 0.2.4 were signed with a different key, so if you inst
 A device holds either that APK or the Play Store build, not both, and moving between them also means uninstalling.
 
 To have updates offered to you, install it with an [F-Droid](https://f-droid.org/) client from our own repository.
-With the client installed, open [this link to add the repository](https://fdroid.link/#https://fdroid.matrixaxon.org/repo?fingerprint=5fed7edcd1f8f89906f14d3406216a649de9f99e540ffad1fea3fe0ac1a4c220) on the device, or add it by hand in the client's repository settings:
+With the client installed, open [this link to add the repository](https://fdroid.link/#https://fdroid.matrixaxon.org/fdroid/repo?fingerprint=5fed7edcd1f8f89906f14d3406216a649de9f99e540ffad1fea3fe0ac1a4c220) on the device, or add it by hand in the client's repository settings:
 
-- Address: `https://fdroid.matrixaxon.org/repo`
+- Address: `https://fdroid.matrixaxon.org/fdroid/repo`
 - Fingerprint (SHA-256): `5fed7edcd1f8f89906f14d3406216a649de9f99e540ffad1fea3fe0ac1a4c220`
 
 It serves the same APK, so you can move between the download and F-Droid without uninstalling.
