@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { setAppBaseForTests } from './app-base'
 import {
   isMatrixLink,
   linkedEventTarget,
   matrixToRoomReferenceLink,
   parseMatrixRoomReference,
+  resolveMatrixToRoomLink,
 } from './matrix-to'
 import type { RoomDto } from './stores/room-list'
 import matrixLinks from './incoming-share/fixtures/matrix-link-urls.json'
@@ -191,6 +193,44 @@ describe('parseMatrixRoomReference', () => {
     ).toBeNull()
     expect(parseMatrixRoomReference('matrix:u/alice:example.org')).toBeNull()
     expect(parseMatrixRoomReference('not a room')).toBeNull()
+  })
+})
+
+describe('resolveMatrixToRoomLink', () => {
+  const rooms = [
+    {
+      account_id: 'acct',
+      room_id: '!known:example.org',
+      canonical_alias: '#known:example.org',
+      name: 'Known',
+    },
+  ] as RoomDto[]
+  const context = { accountId: 'acct', rooms, roomTitles: new Map() }
+  afterEach(() => setAppBaseForTests(null))
+
+  it('gives an open link a URL to show and an app path to route', () => {
+    setAppBaseForTests('/axon')
+    const link = resolveMatrixToRoomLink(
+      'https://matrix.to/#/%23known:example.org/$event',
+      context,
+    )
+    expect(link).toMatchObject({
+      action: 'open',
+      href: '/axon/acct/rooms/!known%3Aexample.org?event=%24event',
+      path: '/acct/rooms/!known%3Aexample.org?event=%24event',
+    })
+  })
+
+  it('leaves a join link as it came, with nothing to route', () => {
+    setAppBaseForTests('/axon')
+    const href = 'https://matrix.to/#/%23unknown:example.org'
+    const link = resolveMatrixToRoomLink(href, context)
+    expect(link).toEqual({
+      action: 'join',
+      href,
+      label: 'Join #unknown:example.org',
+      isEventLink: false,
+    })
   })
 })
 

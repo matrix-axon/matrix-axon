@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { act, render } from '@testing-library/preact'
+import { act, cleanup, render } from '@testing-library/preact'
 import { h } from 'preact'
 import { useLocation } from 'preact-iso'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,9 +9,11 @@ import {
   absoluteAppUrl,
   appBase,
   appCacheDatabaseName,
+  appLocalStorage,
   appPath,
   appPathOf,
   appPathnameOf,
+  appSessionStorage,
   appUrl,
   moveIntoBase,
   namespacedStorage,
@@ -262,6 +264,24 @@ describe('BaseLocationProvider', () => {
     expect(location().query).toEqual({ user: '@a:b' })
   })
 
+  it('leaves no scope behind for a provider at the root', () => {
+    setAppBaseForTests('/axon')
+    mount('/axon/')
+    cleanup()
+    setAppBaseForTests('/')
+    const location = mount('/')
+    const link = document.createElement('a')
+    link.href = '/settings'
+    document.body.append(link)
+    try {
+      act(() => link.click())
+      expect(window.location.pathname).toBe('/settings')
+      expect(location().path).toBe('/settings')
+    } finally {
+      link.remove()
+    }
+  })
+
   it('is the stock provider at the root', () => {
     setAppBaseForTests('/')
     const location = mount('/rooms/!x:y?event=$e')
@@ -309,6 +329,54 @@ describe('namespacedStorage', () => {
     expect(axon.getItem('k')).toBeNull()
     expect(nested.getItem('k')).toBe('nested')
     expect(axonx.getItem('k')).toBe('axonx')
+  })
+})
+
+describe('appLocalStorage and appSessionStorage', () => {
+  const real = {
+    localStorage: Object.getOwnPropertyDescriptor(window, 'localStorage'),
+    sessionStorage: Object.getOwnPropertyDescriptor(window, 'sessionStorage'),
+  }
+  function give(name: 'localStorage' | 'sessionStorage', value: unknown) {
+    Object.defineProperty(window, name, { value, configurable: true })
+  }
+  afterEach(() => {
+    for (const name of ['localStorage', 'sessionStorage'] as const) {
+      const descriptor = real[name]
+      if (descriptor === undefined) {
+        delete (window as unknown as Record<string, unknown>)[name]
+      } else {
+        Object.defineProperty(window, name, descriptor)
+      }
+    }
+    setAppBaseForTests(null)
+  })
+
+  it('namespace a working storage under a base, and hand it back at the root', () => {
+    const local = memoryStorage()
+    const session = memoryStorage()
+    give('localStorage', local)
+    give('sessionStorage', session)
+    setAppBaseForTests('/')
+    expect(appLocalStorage()).toBe(local)
+    expect(appSessionStorage()).toBe(session)
+
+    setAppBaseForTests('/axon')
+    appLocalStorage().setItem('axon.token', 't')
+    appSessionStorage().setItem('axon.oauth.pending', 'p')
+    expect(local.getItem('axon.token@/axon')).toBe('t')
+    expect(session.getItem('axon.oauth.pending@/axon')).toBe('p')
+  })
+
+  it('hand back a storage without methods as it is, at any base', () => {
+    const stub = {}
+    give('localStorage', stub)
+    give('sessionStorage', stub)
+    for (const base of ['/', '/axon']) {
+      setAppBaseForTests(base)
+      expect(appLocalStorage()).toBe(stub)
+      expect(appSessionStorage()).toBe(stub)
+    }
   })
 })
 

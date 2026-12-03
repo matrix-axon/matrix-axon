@@ -3,13 +3,22 @@ import { localpart, roomTitle, type RoomDto } from './stores/room-list'
 
 const MATRIX_TO_ORIGIN = 'https://matrix.to'
 
-export interface ResolvedMatrixToRoomLink {
+/**
+ * A room link resolved for this app. `href` is for an `<a href>`: a URL,
+ * carrying the base for a room opened here (ADR 0144 § 4), or the original
+ * link for one to join. Never pass it to `route()` or `navigate()`, which add
+ * the base again; route `path`, the app path, which only an `open` link has.
+ */
+export type ResolvedMatrixToRoomLink = {
   href: string
   label: string
   isEventLink: boolean
-  action: 'open' | 'join'
-}
+} & ({ action: 'open'; path: string } | { action: 'join' })
 
+/**
+ * A user link resolved for this app. `href` is a URL for an `<a href>`, like
+ * {@link ResolvedMatrixToRoomLink}'s, never an app path.
+ */
 export interface ResolvedMatrixToUserLink {
   href: string
   label: string
@@ -188,10 +197,10 @@ export function resolveMatrixToRoomLink(
     }
   }
   const room = candidates[0]
+  const path = localRoomPath(context.accountId, room.room_id, target.eventId)
   return {
-    href: appUrl(
-      localRoomPath(context.accountId, room.room_id, target.eventId),
-    ),
+    href: appUrl(path),
+    path,
     label: linkLabel(label, href, roomTitle(room, context.roomTitles)),
     isEventLink: target.eventId !== null,
     action: 'open',

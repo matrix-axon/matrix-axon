@@ -283,9 +283,16 @@ function BaseLocation({ children }: { children?: ComponentChildren }): VNode {
 /**
  * preact-iso's `LocationProvider`, scoped to this instance and speaking app
  * paths. The scope keeps the router from intercepting a click on a
- * same-origin link to another instance on the origin. At the root no scope is
- * set, exactly as before.
+ * same-origin link to another instance on the origin.
+ *
+ * At the root the scope matches every href, which is what no scope does. It is
+ * still given, because preact-iso keeps the scope in a module variable that a
+ * provider without one leaves as it was: a provider mounted under a base would
+ * otherwise go on scoping every later one (tests mount several per module).
  */
+/** A scope with no effect: `test` is true for any href (no `g`, no state). */
+const EVERY_HREF = /(?:)/
+
 export function BaseLocationProvider({
   children,
 }: {
@@ -294,9 +301,9 @@ export function BaseLocationProvider({
   const base = appBase()
   return h(
     LocationProvider,
-    base === '/' ? {} : { scope: appBaseHref() },
+    { scope: base === '/' ? EVERY_HREF : appBaseHref() },
     h(BaseLocation, null, children),
-  )
+  ) as VNode
 }
 
 /**
@@ -336,23 +343,31 @@ export function namespacedStorage(storage: Storage, suffix: string): Storage {
 }
 
 /**
+ * `storage` namespaced to this instance, if it is a working `Storage`. One
+ * that is not (missing, or a stub without methods) comes back as it is, so a
+ * caller's own check (`typeof storage.getItem === 'function'`) still sees it.
+ * A wrapper always has the methods, and would pass that check under a base
+ * while failing at the root.
+ */
+function instanceStorage(storage: Storage): Storage {
+  if (typeof storage?.getItem !== 'function') {
+    return storage
+  }
+  return namespacedStorage(storage, basePathStorageSuffix(appBase()))
+}
+
+/**
  * This instance's `localStorage`. At the root it is `window.localStorage`
  * itself, so nothing moves. Like `window.localStorage`, it throws where the
  * browser refuses storage, and callers already handle that.
  */
 export function appLocalStorage(): Storage {
-  return namespacedStorage(
-    window.localStorage,
-    basePathStorageSuffix(appBase()),
-  )
+  return instanceStorage(window.localStorage)
 }
 
 /** This instance's `sessionStorage`; see {@link appLocalStorage}. */
 export function appSessionStorage(): Storage {
-  return namespacedStorage(
-    window.sessionStorage,
-    basePathStorageSuffix(appBase()),
-  )
+  return instanceStorage(window.sessionStorage)
 }
 
 /** The IndexedDB factory, or `undefined` where the browser has none. */

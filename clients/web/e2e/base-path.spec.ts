@@ -170,6 +170,26 @@ test('a mention pill for a user with a DM opens that room, never /rooms/dm', asy
   expect(shown).not.toContain('/rooms/dm')
 })
 
+test('a matrixLink launch for a joined room opens it under the base, once', async ({
+  page,
+}) => {
+  // What the protocol handler in the manifest delivers (`./?matrixLink=%s`).
+  await recordAddresses(page)
+  await signIn(page)
+  const link = `https://matrix.to/#/${ROOM_ID}?via=hs`
+  await page.goto(appUrl(`/?matrixLink=${encodeURIComponent(link)}`))
+  await expect(page.locator('.timeline')).toBeVisible()
+  const url = new URL(page.url())
+  expect(url.pathname).toBe(ROOM_URL)
+  expect(url.search).toBe('')
+  // Never the base twice, even for a moment (`/axon/axon/...` is NotFound).
+  if (BASE_PATH !== '') {
+    const doubled = `${BASE_PATH}${BASE_PATH}/`
+    const shown = await addresses(page)
+    expect(shown.filter((address) => address.startsWith(doubled))).toEqual([])
+  }
+})
+
 test('an OAuth return lands on its stored returnTo, under the base', async ({
   page,
 }) => {
@@ -243,6 +263,7 @@ test('every request the page makes goes under the base', async ({
 
 test('the web manifest resolves to this instance, and to / at the root', async ({
   page,
+  browserName,
 }) => {
   await page.goto(appUrl('/'))
   const resolved = await page.evaluate(async () => {
@@ -250,7 +271,12 @@ test('the web manifest resolves to this instance, and to / at the root', async (
     const manifest = await (await fetch(link.href)).json()
     const start = new URL(manifest.start_url, link.href)
     return {
-      id: new URL(manifest.id, start).href,
+      // The manifest spec's rule: an `id` resolves against the *origin* of
+      // `start_url`, and an absent one is `start_url` itself.
+      id:
+        manifest.id === undefined
+          ? start.href
+          : new URL(manifest.id, start.origin).href,
       start: start.href,
       scope: new URL(manifest.scope, link.href).href,
       icon: new URL(manifest.icons[0].src, link.href).href,
@@ -259,7 +285,8 @@ test('the web manifest resolves to this instance, and to / at the root', async (
   })
   const origin = new URL(page.url()).origin
   const home = `${origin}${appUrl('/')}`
-  // At the root, exactly the identity an installed PWA already has.
+  // At the root, exactly the identity an installed PWA already has: the old
+  // `"id": "/"` resolved to the origin root too.
   expect(resolved).toEqual({
     id: home,
     start: home,
@@ -267,4 +294,11 @@ test('the web manifest resolves to this instance, and to / at the root', async (
     icon: `${home}icon-152.png`,
     handler: `${home}?matrixLink=%s`,
   })
+
+  if (browserName === 'chromium') {
+    // And the id the browser itself computes, not our reading of the spec.
+    const cdp = await page.context().newCDPSession(page)
+    const { manifest } = await cdp.send('Page.getAppManifest')
+    expect(manifest?.id).toBe(home)
+  }
 })

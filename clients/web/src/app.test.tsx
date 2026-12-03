@@ -20,6 +20,7 @@ import {
 } from 'vitest'
 import type { OAuthCallbackResult } from './auth/provider'
 import { App, accountIdForRoomEntry } from './app.tsx'
+import { setAppBaseForTests } from './app-base'
 import { layoutMode, SINGLE_PANE_QUERY } from './layout'
 import type { NotificationClick } from './platform'
 import type { Account } from './stores/accounts'
@@ -927,6 +928,48 @@ describe('App', () => {
     expect(queryByRole('dialog', { name: 'Join room?' })).toBeNull()
     expect(joined).toBe(false)
     expect(window.location.search).toBe('')
+  })
+
+  it('opens an already-joined protocol-handler room under a base path, once', async () => {
+    installRoomPageHandlers()
+    const joinedRoom = '!joined:hs'
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: ACCOUNT_DTO.user_id,
+              room_id: joinedRoom,
+              name: 'Joined',
+              canonical_alias: '#joined:hs',
+              topic: null,
+              last_activity_ts: 0,
+            },
+          ],
+        }),
+      ),
+    )
+    setAppBaseForTests('/axon')
+    try {
+      history.replaceState(
+        null,
+        '',
+        '/axon/?matrix=matrix%3Ar%2Fjoined%253Ahs%3Fvia%3Dhs',
+      )
+
+      render(<App services={testServices()} />)
+
+      // ADR 0144 § 4: the base once, never `/axon/axon/...`.
+      await waitFor(() =>
+        expect(window.location.pathname).toBe(
+          `/axon/${ACCOUNT}/rooms/${encodeURIComponent(joinedRoom)}`,
+        ),
+      )
+      expect(window.location.search).toBe('')
+    } finally {
+      setAppBaseForTests(null)
+    }
   })
 
   it('opens an already-joined Matrix.to callback room without confirmation', async () => {

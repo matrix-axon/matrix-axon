@@ -1176,7 +1176,8 @@ function ShellChrome() {
       roomTitles,
     })
     if (resolved?.action === 'open') {
-      location.route(resolved.href, true)
+      // The app path: `href` already carries the base, which `route()` adds.
+      location.route(resolved.path, true)
       return
     }
     const account = accounts.accounts.value.find(
