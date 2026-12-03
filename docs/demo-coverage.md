@@ -323,6 +323,7 @@ Case-insensitive sticker matching and shortcode autocomplete are covered in `cli
 
 Bundled link images are covered by `clients/web/e2e/link-preview-images.spec.ts` in room and thread/caption timelines, with plain and encrypted descriptors, authenticated downloads, stable loading geometry, text/error fallback, transient-failure retry/reconnect, large plain-source thumbnails, and hostile URL/encrypted-dimension rejection.
 `clients/web/e2e/composer-link-previews.spec.ts` checks that a ready card and thumbnail stay visible after adding a Markdown label to the same URL and are included at send time.
+The unfinished look of a card a send would not carry (dashed outline, loading placeholder, "Not attached yet" / "Preview won’t be sent", dashed strip bar) and the flash when a card turns ready are covered by unit tests in `clients/web/src/components/Composer.link-previews.test.tsx`; no e2e check or recorded scene covers them.
 Run the `chromium` and `webkit-iphone` projects for desktop and phone geometry evidence.
 The recorded demo remains uncovered because the corpus has no bundled-preview events; image cards do not imply preview authoring, automatic generation, or native sharing support.
 

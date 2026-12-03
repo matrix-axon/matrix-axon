@@ -4049,6 +4049,100 @@ span.composer-attachment-thumb {
   background: #000;
 }
 
+/* A card a send would not carry yet (ADR 0132 § 6) looks unfinished: a
+   dashed outline, a placeholder while it loads, and a line saying so. The
+   strip's accent bar is dashed too while any card is like this. A card turns
+   solid, with a brief flash, at the moment it would go with the message. */
+.composer-link-previews[data-pending] {
+  border-left-style: dashed;
+  border-left-color: var(--muted);
+}
+
+.composer-link-preview[data-state='loading'],
+.composer-link-preview[data-state='offer'],
+.composer-link-preview[data-state='failed'] {
+  border-style: dashed;
+  border-color: var(--muted);
+  background: var(--bg);
+}
+
+/* Their text is a fixed explanation, and the Try homeserver button comes
+   last: the height cap of a ready card would clip it. */
+.composer-link-preview[data-state='offer'],
+.composer-link-preview[data-state='failed'] {
+  max-height: none;
+}
+
+.composer-link-preview[data-state='failed'] {
+  border-color: var(--warn);
+}
+
+.composer-link-preview-status {
+  font-weight: 600;
+}
+
+.composer-link-preview[data-state='failed'] .composer-link-preview-status {
+  color: var(--warn);
+}
+
+.composer-link-preview-skeleton,
+.composer-link-preview-skeleton-line {
+  border-radius: 3px;
+  /* Darker than the media skeleton: it sits on the card's plain background. */
+  background: linear-gradient(
+    100deg,
+    var(--border) 30%,
+    var(--bg-raised) 50%,
+    var(--border) 70%
+  );
+  background-size: 200% 100%;
+  animation: media-shimmer 1.4s ease-in-out infinite;
+}
+
+.composer-link-preview-skeleton {
+  flex: 0 0 auto;
+  width: 3.5rem;
+  height: 3.5rem;
+}
+
+.composer-link-preview-skeleton-line {
+  width: 80%;
+  height: 0.7rem;
+  margin: 0.1rem 0;
+}
+
+.composer-link-preview[data-state='ready'][data-turned-ready] {
+  animation: composer-link-preview-attached 0.7s ease-out;
+}
+
+.composer-link-preview[data-state='ready'][data-turned-ready]
+  .composer-link-preview-thumb {
+  animation: composer-link-preview-thumb-in 0.3s ease-out;
+}
+
+@keyframes composer-link-preview-attached {
+  from {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+  }
+}
+
+@keyframes composer-link-preview-thumb-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-link-preview-skeleton,
+  .composer-link-preview-skeleton-line,
+  .composer-link-preview[data-state='ready'][data-turned-ready],
+  .composer-link-preview[data-state='ready'][data-turned-ready]
+    .composer-link-preview-thumb {
+    animation: none;
+  }
+}
+
 .composer-link-preview-marker {
   margin: 0 0 0.4rem;
   font-size: 0.85rem;

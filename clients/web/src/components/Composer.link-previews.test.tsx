@@ -381,12 +381,52 @@ describe('Composer link previews', () => {
     await waitFor(() =>
       expect(screen.getByText(/No IPv4 address was found/)).toBeTruthy(),
     )
+    // The homeserver can still attach it: not the final wording.
+    expect(screen.getByText('Not attached')).toBeTruthy()
+    expect(screen.queryByText('Preview won’t be sent')).toBeNull()
     expect(homeserver).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: 'Try homeserver' }))
     expect(homeserver).toHaveBeenCalledWith(A, expect.any(AbortSignal))
     await waitFor(() =>
       expect(screen.getByText('From the homeserver')).toBeTruthy(),
     )
+  })
+
+  it('draws a card a send would not carry as unfinished, and says so', async () => {
+    const { device, pending } = deferredDevice()
+    const { paste } = setup({ sources: { setting: 'device', device } })
+    const card = (host: string) =>
+      screen.getByText(host).closest('li') as HTMLElement
+    paste(`${A} ${B}`)
+    // Loading: unfinished, and the strip's bar says not every card goes.
+    expect(card('a.example.org').dataset.state).toBe('loading')
+    expect(screen.getAllByText('Not attached yet')).toHaveLength(2)
+    expect(cards()!.hasAttribute('data-pending')).toBe(true)
+
+    pending[0].resolve({ url: A, title: 'An article', imageUnavailable: false })
+    await waitFor(() =>
+      expect(card('a.example.org').dataset.state).toBe('ready'),
+    )
+    expect(screen.getAllByText('Not attached yet')).toHaveLength(1)
+    expect(cards()!.hasAttribute('data-pending')).toBe(true)
+    // It was drawn dashed, so it flashes as it turns solid.
+    expect(card('a.example.org').hasAttribute('data-turned-ready')).toBe(true)
+
+    pending[1].reject(new LinkPreviewError('timeout'))
+    await waitFor(() =>
+      expect(card('b.example.org').dataset.state).toBe('failed'),
+    )
+    expect(screen.getByText('Preview won’t be sent')).toBeTruthy()
+    expect(screen.queryByText('Not attached yet')).toBeNull()
+    expect(cards()!.hasAttribute('data-pending')).toBe(true)
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: 'Remove the preview of b.example.org',
+      }),
+    )
+    // Every card left goes with the message: the bar is solid again.
+    expect(cards()!.hasAttribute('data-pending')).toBe(false)
   })
 
   it('starts a browser card at the homeserver offer', () => {
@@ -396,6 +436,9 @@ describe('Composer link previews', () => {
     })
     paste(A)
     expect(screen.getByText(/It will see the link/)).toBeTruthy()
+    // Nothing is loading: no "yet", which would have the user wait.
+    expect(screen.getByText('Not attached')).toBeTruthy()
+    expect(screen.queryByText('Not attached yet')).toBeNull()
     expect(screen.getByRole('button', { name: 'Try homeserver' })).toBeTruthy()
     expect(homeserver).not.toHaveBeenCalled()
   })
