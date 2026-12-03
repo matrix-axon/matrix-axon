@@ -176,4 +176,14 @@ The minimum is `bundle.iOS.minimumSystemVersion` in `clients/web/src-tauri/tauri
 Download the [Android build](https://github.com/matrix-axon/matrix-axon/releases/latest/download/app-universal-release-signed.apk), an APK for arm64 devices.
 APKs from releases before 0.2.4 were signed with a different key, so if you installed one, uninstall it before installing a newer build.
 A device holds either that APK or the Play Store build, not both, and moving between them also means uninstalling.
+
+To have updates offered to you, install it with an [F-Droid](https://f-droid.org/) client from our own repository.
+Open [this link to add the repository](https://fdroid.matrixaxon.org/repo?fingerprint=5fed7edcd1f8f89906f14d3406216a649de9f99e540ffad1fea3fe0ac1a4c220) on the device, or add it by hand in the client's repository settings:
+
+- Address: `https://fdroid.matrixaxon.org/repo`
+- Fingerprint (SHA-256): `5fed7edcd1f8f89906f14d3406216a649de9f99e540ffad1fea3fe0ac1a4c220`
+
+It serves the same APK, so you can move between the download and F-Droid without uninstalling.
+A new release appears there within a few hours of its APK being published.
+
 A Play Store beta build is available; post in [#axon-developer:bostoncoop.net](https://matrix.to/#/%23axon-developer%3Abostoncoop.net) to be added to the beta distribution. Once we have sufficient beta testers, we'll be able to push a release version.
