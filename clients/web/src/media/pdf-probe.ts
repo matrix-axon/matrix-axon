@@ -22,8 +22,8 @@ import { loadPdfjs } from './pdfjs'
  * (`MediaTile.tsx`).
  *
  * Best-effort: a PDF that needs a password, one pdf.js cannot parse, one over
- * [`MAX_PDF_PROBE_BYTES`], or a render past the 10 s budget sends without a
- * thumbnail.
+ * [`MAX_PDF_PROBE_BYTES`], a first page that draws as plain paper, or a
+ * render past the 10 s budget sends without a thumbnail.
  */
 
 /**
@@ -32,6 +32,29 @@ import { loadPdfjs } from './pdfjs'
  * a larger document is sent without one.
  */
 export const MAX_PDF_PROBE_BYTES = 50 * 1024 * 1024
+
+/**
+ * The most pixels pdf.js decodes for any one image on the page
+ * (`maxImageSize`), so a small file cannot expand into a huge raster.
+ *
+ * The file-size cap bounds nothing here: a few KiB of Flate can declare a
+ * 100-megapixel image, and pdf.js allocates the whole decoded raster in its
+ * worker, then again on a canvas, before anything is scaled down. The 10 s
+ * budget cannot stop that either, since a decode in the worker runs to the
+ * end. An image over the cap is left out of the page instead (pdf.js's
+ * default `ignoreErrors`).
+ *
+ * 16 MP still admits a whole-page scan at 400 dpi (A4 is about 15.5 MP), the
+ * usual shape of a scanned document, at 64 MiB as RGBA. A scan above it is
+ * left out, the page draws as plain paper, and [`isPlainPaper`] drops it.
+ */
+export const MAX_PDF_IMAGE_PIXELS = 16 * 1024 * 1024
+
+/**
+ * The lowest channel value that still counts as paper. A page with any mark
+ * on it, even one line of grey text, has pixels below it.
+ */
+const PAPER_LEVEL = 250
 
 function bareType(type: string): string {
   return type.split(';', 1)[0]!.trim().toLowerCase()
@@ -69,6 +92,27 @@ export function pageScale(width: number, height: number): number {
 }
 
 /**
+ * Whether RGBA pixels are all near-white: a page with nothing drawn on it, or
+ * whose only content was an image over [`MAX_PDF_IMAGE_PIXELS`]. Such a
+ * thumbnail says less than the tile's placeholder, so none is sent.
+ *
+ * Every pixel is checked, not a sample as `isBlankFrame` does for a video
+ * frame: a page of sparse text is mostly paper, and a sample can miss it.
+ * An 800 × 600 page is under half a million pixels.
+ */
+export function isPlainPaper(data: ArrayLike<number>): boolean {
+  for (let i = 0; i < data.length; i += 4) {
+    if (
+      data[i]! < PAPER_LEVEL ||
+      data[i + 1]! < PAPER_LEVEL ||
+      data[i + 2]! < PAPER_LEVEL
+    )
+      return false
+  }
+  return true
+}
+
+/**
  * Page 1 of a PDF as a JPEG inside 800 × 600, or `null` when there is none
  * to send. pdf.js runs in its worker, and its document is destroyed on every
  * path, which also stops a render the budget cut short.
@@ -92,7 +136,11 @@ export async function probePdf(
     // `PasswordException`, and is sent without a thumbnail. One that is
     // encrypted only to restrict printing or copying opens for anyone, so
     // its first page is no secret from the room it is sent to.
-    const task = pdfjs.getDocument({ data, enableXfa: false })
+    const task = pdfjs.getDocument({
+      data,
+      enableXfa: false,
+      maxImageSize: MAX_PDF_IMAGE_PIXELS,
+    })
     loading = task
     const document = await abortable(task.promise, signal)
     const page = await abortable(document.getPage(1), signal)
@@ -116,6 +164,16 @@ export async function probePdf(
       page.render({ canvas, viewport, background: 'white' }).promise,
       signal,
     )
+    let plain = false
+    try {
+      plain = isPlainPaper(
+        canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+          .data,
+      )
+    } catch {
+      // A canvas that will not read back cannot be checked, and is sent.
+    }
+    if (plain) return null
     const poster = await encodeThumbnail(canvas, signal)
     return poster === null ? null : { info: null, poster }
   } catch {

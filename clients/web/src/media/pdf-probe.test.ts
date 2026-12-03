@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { POSTER_JPEG_QUALITY } from './media-probe'
 import {
   isPdf,
+  isPlainPaper,
+  MAX_PDF_IMAGE_PIXELS,
   MAX_PDF_PROBE_BYTES,
   pageScale,
   probePdf,
@@ -13,10 +15,12 @@ import {
 
 /**
  * The PDF first-page probe (ADR 0142 § 7, issue 1209), against real pdf.js
- * and fixture documents made with `mutool`: a 200 × 100 pt page with one
- * blue rectangle, the same page behind a user password, and behind only an
- * owner password. jsdom has no canvas, so the page renders into a stub
- * context that accepts every call.
+ * and fixture documents: a 200 × 100 pt page with one blue rectangle, the
+ * same page behind a user password and behind only an owner password (all
+ * three made with `mutool`), and the same page filled by a black greyscale
+ * image of 64 × 64 or of 5000 × 5000 pixels (written by hand: 25 KB of Flate
+ * for 25 MP). jsdom has no canvas, so the page renders into a stub context
+ * that accepts every call.
  */
 
 const FIXTURES = resolve('src/media/fixtures')
@@ -34,7 +38,14 @@ async function nodePdfjs() {
   return pdfjs
 }
 
-/** A 2D context that records every call and ignores it. */
+/** Calls that put a mark on the page, after its background. */
+const MARKS = new Set(['fill', 'stroke', 'drawImage', 'fillText', 'fillRect'])
+
+/**
+ * A 2D context that records every call and ignores it. Reading it back gives
+ * plain paper until something marks the page, and grey after: a raster this
+ * stub does not keep, reduced to the one fact the probe checks.
+ */
 function stubContext(canvas: StubCanvas): CanvasRenderingContext2D {
   return new Proxy(
     {},
@@ -42,6 +53,15 @@ function stubContext(canvas: StubCanvas): CanvasRenderingContext2D {
       get(_target, property) {
         if (property === 'canvas') return canvas
         if (property === 'getTransform') return () => new DOMMatrix()
+        if (property === 'getImageData')
+          return (_x: number, _y: number, w: number, h: number) => {
+            const marked = canvas.calls
+              .slice(1)
+              .some(([name]) => MARKS.has(name as string))
+            return {
+              data: new Uint8ClampedArray(w * h * 4).fill(marked ? 128 : 255),
+            }
+          }
         if (typeof property !== 'string') return undefined
         return (...args: unknown[]) => {
           canvas.calls.push([property, ...args])
@@ -104,6 +124,20 @@ describe('isPdf', () => {
   })
 })
 
+describe('isPlainPaper', () => {
+  it('finds any mark on the page, however small', () => {
+    const page = new Uint8ClampedArray(4 * 800 * 600).fill(255)
+    expect(isPlainPaper(page)).toBe(true)
+    // One grey text pixel in half a million; a sample would miss it.
+    page.set([180, 180, 180], 4 * 123_457)
+    expect(isPlainPaper(page)).toBe(false)
+  })
+
+  it('counts near-white as paper', () => {
+    expect(isPlainPaper(new Uint8ClampedArray([250, 252, 255, 255]))).toBe(true)
+  })
+})
+
 describe('pageScale', () => {
   it('fits a page inside 800 × 600, drawing a small page larger', () => {
     // US Letter, 612 × 792 pt: portrait, so the height binds.
@@ -129,6 +163,28 @@ describe('probePdf', () => {
       type: 'image/jpeg',
       quality: POSTER_JPEG_QUALITY,
     })
+  })
+
+  it('draws an image under the pixel cap', async () => {
+    const d = deps()
+    const probe = await probePdf(fixture('small-image.pdf'), d)
+
+    expect(probe?.poster).toBeInstanceOf(Blob)
+    expect(d.canvas.calls.some(([name]) => name === 'drawImage')).toBe(true)
+  })
+
+  it('never decodes an image over the pixel cap, and sends no paper', async () => {
+    // 5000 × 5000 is 25 MP in a 25 KB file. pdf.js leaves it out rather than
+    // allocate it (uncapped it takes seconds and a 25 MB raster in Node, and
+    // can kill a phone's tab), so the page is plain paper and no thumbnail
+    // goes out; the PDF itself still sends.
+    expect(5000 * 5000).toBeGreaterThan(MAX_PDF_IMAGE_PIXELS)
+    const d = deps()
+    const probe = await probePdf(fixture('huge-image.pdf'), d)
+
+    expect(probe).toBeNull()
+    expect(d.canvas.calls.some(([name]) => name === 'drawImage')).toBe(false)
+    expect(d.canvas.encoded).toBeNull()
   })
 
   it('sends no thumbnail for a PDF that needs a password', async () => {
