@@ -2244,7 +2244,7 @@ third-party/chromium/LICENSE.
       - pango 0.18.3
       - pango-sys 0.18.0
       - parking 2.2.1
-      - pin-project-lite 0.2.17
+      - pin-project-lite 0.2.19
       - piper 0.2.5
       - polling 3.11.0
       - proc-macro-crate 1.3.1
