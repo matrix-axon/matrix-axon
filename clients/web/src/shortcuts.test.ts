@@ -31,6 +31,19 @@ describe('chordOf (ADR 0078)', () => {
     expect(chordOf(key({ key: '?', shiftKey: true }))).toBe('?')
   })
 
+  it('matches Shift-F10 and the Menu key for space actions', () => {
+    expect(KEYS.spaceMenu.chords).toContain(
+      chordOf(key({ key: 'F10', shiftKey: true })),
+    )
+    expect(KEYS.spaceMenu.chords).toContain(
+      chordOf(key({ key: 'ContextMenu' })),
+    )
+    expect(KEYS.spaceMenu.chords).not.toContain(chordOf(key({ key: 'F10' })))
+    expect(KEYS.spaceMenu.chords).not.toContain(
+      chordOf(key({ key: 'F10', shiftKey: true, ctrlKey: true })),
+    )
+  })
+
   // Readings from Safari and Chrome on macOS, in order: U.S., Dvorak, Russian,
   // Greek, and Chrome's Command+Option+F under "Dvorak - QWERTY ⌘". `code` names
   // the physical key, so it differs between the U.S. and Dvorak rows while
@@ -253,6 +266,7 @@ describe('SHORTCUTS', () => {
     expect(spaces?.rows.map((row) => row.keys)).toEqual([
       KEYS.toggleSpaces,
       KEYS.spaceStep,
+      KEYS.spaceMenu,
       KEYS.reorderSpaces,
       'Alt-↑ / Alt-↓',
     ])

@@ -26,10 +26,11 @@ export type Chord = string
  * a shifted character stays the character it prints — `shift+/` is `?`, not
  * `shift+?`. Modified keys lowercase the key, so `Ctrl+Shift+F` is
  * `mod+shift+f` regardless of the shifted `event.key` being `F`.
+ * Function keys keep Shift because it does not change their printed key.
  */
 export function chordOf(event: KeyboardEvent): Chord {
   const mod = event.ctrlKey || event.metaKey
-  if (!mod && !event.altKey) {
+  if (!mod && !event.altKey && !(event.shiftKey && /^F\d+$/.test(event.key))) {
     return event.key
   }
   const parts: string[] = []
@@ -231,6 +232,9 @@ export interface ShortcutHelp {
   requires?: 'native' | 'zoom'
 }
 
+const SPACE_MENU_KEY = 'F10'
+const SPACE_MENU_ALTERNATE = 'ContextMenu'
+
 /**
  * The chords a control can advertise on itself, each with the label we print
  * and the `aria-keyshortcuts` spelling ARIA requires. Tooltips, the help popup
@@ -240,6 +244,14 @@ export interface ShortcutHelp {
 export const KEYS = {
   insertEmoji: { label: 'Ctrl-;', aria: 'Control+;' },
   roomActions: { label: '+', aria: '+' },
+  spaceMenu: {
+    label: `Shift-${SPACE_MENU_KEY}`,
+    aria: `Shift+${SPACE_MENU_KEY} ${SPACE_MENU_ALTERNATE}`,
+    chords: [
+      `shift+${SPACE_MENU_KEY.toLowerCase()}`,
+      SPACE_MENU_ALTERNATE,
+    ] as readonly Chord[],
+  },
   filterRooms: { label: 'Ctrl-K', aria: 'Control+K' },
   cycleFilter: { label: 'Ctrl-Shift-Y', aria: 'Control+Shift+Y' },
   cycleSort: { label: 'Ctrl-Shift-S', aria: 'Control+Shift+S' },
@@ -508,6 +520,10 @@ export const SHORTCUTS: { group: string; rows: ShortcutHelp[] }[] = [
     rows: [
       { keys: KEYS.toggleSpaces, description: 'Show or hide spaces' },
       { keys: KEYS.spaceStep, description: 'Previous / next space' },
+      {
+        keys: KEYS.spaceMenu,
+        description: 'Open actions for the focused space',
+      },
       {
         keys: KEYS.reorderSpaces,
         description: 'Show or hide the space reordering controls',

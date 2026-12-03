@@ -13,7 +13,14 @@ import { MESSAGE_TOUCH_HOLD_MS } from '../gestures'
 import { SINGLE_PANE_QUERY, useMediaQuery } from '../layout'
 import { useMediaBlob } from '../media/use-media-blob'
 import { useServices } from '../services'
-import { hint, KEYS, keyAria, useShortcuts } from '../shortcuts'
+import {
+  chordOf,
+  hint,
+  KEYS,
+  keyAria,
+  keyLabel,
+  useShortcuts,
+} from '../shortcuts'
 import { roomKey, roomTitle, type RoomDto } from '../stores/room-list'
 import { spacePickerEntries, type SpacePickerEntry } from '../stores/spaces'
 
@@ -163,7 +170,7 @@ export function SpaceList() {
         const expanded = spaces.expanded.value.has(path)
         const children = renderBranches(path)
         const title = roomTitle(space, rooms.titles.value)
-        const browseTooltip = `${title} — Right-click or Shift+F10 to browse subspaces`
+        const browseTooltip = `${title} — Right-click or ${keyLabel(KEYS.spaceMenu)} to browse subspaces`
         const unread = spaces.unread.value.get(key) ?? 0
         // The count wins; the neutral dot marks only a space whose new
         // messages do not notify (issue #1310).
@@ -259,10 +266,7 @@ export function SpaceList() {
                 // hidden until asked for, so a focused space also answers to
                 // Alt-↑/↓ directly.
                 onKeyDown={(event) => {
-                  if (
-                    event.key === 'ContextMenu' ||
-                    (event.shiftKey && event.key === 'F10')
-                  ) {
+                  if (KEYS.spaceMenu.chords.includes(chordOf(event))) {
                     event.preventDefault()
                     const rect = event.currentTarget.getBoundingClientRect()
                     setMenu({
@@ -302,10 +306,8 @@ export function SpaceList() {
                 }
                 aria-keyshortcuts={
                   index === undefined
-                    ? 'Shift+F10'
-                    : horizontal
-                      ? 'Shift+F10 Alt+ArrowLeft Alt+ArrowRight'
-                      : 'Shift+F10 Alt+ArrowUp Alt+ArrowDown'
+                    ? keyAria(KEYS.spaceMenu)
+                    : `${keyAria(KEYS.spaceMenu)} ${horizontal ? 'Alt+ArrowLeft Alt+ArrowRight' : 'Alt+ArrowUp Alt+ArrowDown'}`
                 }
               >
                 <SpaceAvatar

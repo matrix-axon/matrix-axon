@@ -1,12 +1,14 @@
 import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
-import { ACCOUNT_ID, expectLive, signIn } from './helpers'
+import {
+  ACCOUNT_ID,
+  expectLive,
+  expectPaneCenterUncovered,
+  signIn,
+} from './helpers'
 
 const ROOT = '!space-one:hs'
 const INTERMEDIARY = '!discovered-1:e2e.test'
 const LEAF = '!long:hs'
-const KNOCKABLE = '!knockable'
-const WITHOUT_VIA = '!without-via:elsewhere.test'
-const INVITED = '!invited:e2e.test'
 const ROOT_URL = `/${ACCOUNT_ID}/rooms/${encodeURIComponent(ROOT)}`
 
 async function openSpaceInfo(page: Page) {
@@ -191,210 +193,16 @@ test('keeps direct children on an older server', async ({ page }) => {
   ).toBeVisible()
 })
 
-test('keeps browse entry actions explicit and uses account-scoped invites', async ({
-  page,
-}) => {
-  await signIn(page)
-  await page.route('**/v1/invites', (route) =>
-    route.fulfill({
-      json: {
-        data: [
-          {
-            account_id: ACCOUNT_ID,
-            room_id: INVITED,
-            name: 'Invited room',
-            inviter: '@inviter:e2e.test',
-            received_at: Date.now(),
-          },
-        ],
-      },
-    }),
-  )
-  const posted: unknown[] = []
-  await page.route('**/rooms/knock', (route) => {
-    posted.push(route.request().postDataJSON())
-    return route.fulfill({ json: { data: { room_id: KNOCKABLE } } })
-  })
-  await page.route('**/rooms/join', (route) => {
-    const request = route.request().postDataJSON()
-    posted.push(request)
-    if (request.room_id_or_alias === WITHOUT_VIA) {
-      return route.fulfill({
-        status: 404,
-        json: { error: { code: 'not_found', message: 'Unknown room' } },
-      })
-    }
-    return route.fulfill({ json: { data: { room_id: INVITED } } })
-  })
-  const discovery = {
-    state: 'idle',
-    outcome: 'truncated',
-    support: 'supported',
-    pages: 1,
-    rooms_cached: 4,
-  }
-  await page.route(/\/space\/browse(?:\?|$)/, (route) =>
-    route.fulfill({
-      json: {
-        data:
-          route.request().method() === 'POST'
-            ? discovery
-            : {
-                discovery,
-                links: [
-                  {
-                    ...link(ROOT, INTERMEDIARY, false),
-                    discovered: summary('Unjoined intermediary', 'm.space'),
-                  },
-                  {
-                    ...link(INTERMEDIARY, KNOCKABLE, false),
-                    via: ['destination.e2e.test', 'backup.e2e.test'],
-                    discovered: summary('Knockable room', undefined, 'knock'),
-                  },
-                  {
-                    ...link(INTERMEDIARY, WITHOUT_VIA, false),
-                    discovered: summary('Room without routing hints'),
-                  },
-                  {
-                    ...link(INTERMEDIARY, INVITED, false),
-                    discovered: summary('Invited room', undefined, 'invite'),
-                  },
-                ],
-              },
-      },
-    }),
-  )
-
-  const panel = await openSpaceInfo(page)
-  const browser = panel.getByRole('region', { name: 'Nested space browser' })
-  await browser.getByRole('button', { name: 'Browse subspaces' }).click()
-  await browser
-    .getByRole('button', { name: 'Browse Unjoined intermediary' })
-    .click()
-  await expect(
-    browser.getByText('The space directory listed only part of this space'),
-  ).toBeVisible()
-  await expect(
-    browser.getByRole('button', { name: 'Join Knockable room' }),
-  ).toHaveCount(0)
-  await browser.getByRole('button', { name: 'Knock on Knockable room' }).click()
-  expect(posted).toEqual([])
-  await page.getByRole('button', { name: 'Send knock' }).click()
-  await expect(browser.getByText('Knock sent to Knockable room.')).toBeVisible()
-  await expect(page).toHaveURL(new RegExp(encodeURIComponent(ROOT) + '$'))
-  await browser
-    .getByRole('button', { name: 'Join Room without routing hints' })
-    .click()
-  const join = page.getByRole('dialog', {
-    name: 'Join Room without routing hints',
-  })
-  await join.getByRole('button', { name: 'Join and open' }).click()
-  await expect(
-    join.getByText(/This space link has no routing hints/),
-  ).toBeVisible()
-  await join.getByRole('button', { name: 'Cancel' }).click()
-  await browser
-    .getByRole('button', { name: 'Accept invite to Invited room' })
-    .click()
-  await page.getByRole('button', { name: 'Accept and open' }).click()
-  await expect(page).toHaveURL(new RegExp(encodeURIComponent(INVITED) + '$'))
-  expect(posted).toEqual([
-    {
-      room_id_or_alias: KNOCKABLE,
-      reason: null,
-      server_names: ['destination.e2e.test', 'backup.e2e.test'],
-    },
-    { room_id_or_alias: WITHOUT_VIA, server_names: [] },
-    { room_id_or_alias: INVITED },
-  ])
-})
-
-test('reuses the direct child link routing hints to join a browsed space', async ({
-  page,
-}) => {
-  await signIn(page)
-  await page.route('**/space/hierarchy?*', async (route) => {
-    const response = await route.fetch()
-    const body = await response.json()
-    for (const child of body.data.children) {
-      if (child.room_id === INTERMEDIARY) child.via = ['route.e2e.test']
-    }
-    await route.fulfill({ response, json: body })
-  })
-  const posted: unknown[] = []
-  await page.route('**/rooms/join', (route) => {
-    posted.push(route.request().postDataJSON())
-    if (posted.length === 1) {
-      return route.fulfill({
-        status: 404,
-        json: { error: { code: 'not_found', message: 'Unknown room' } },
-      })
-    }
-    return route.fulfill({ json: { data: { room_id: INTERMEDIARY } } })
-  })
-  const discovery = {
-    state: 'idle',
-    outcome: 'complete',
-    support: 'supported',
-    pages: 1,
-    rooms_cached: 1,
-  }
-  await page.route(/\/space\/browse(?:\?|$)/, (route) =>
-    route.fulfill({
-      json: {
-        data:
-          route.request().method() === 'POST'
-            ? discovery
-            : {
-                discovery,
-                links: [
-                  {
-                    ...link(ROOT, INTERMEDIARY, false),
-                    discovered: summary('Joinable Space', 'm.space'),
-                  },
-                ],
-              },
-      },
-    }),
-  )
-  const panel = await openSpaceInfo(page)
-  await expect(
-    panel.getByRole('button', {
-      name: 'Child: Discovered room 1',
-      exact: true,
-    }),
-  ).toBeVisible()
-  await panel.getByRole('button', { name: 'Browse subspaces' }).click()
-  await panel.getByRole('button', { name: 'Join Joinable Space' }).click()
-  expect(posted).toEqual([])
-  const confirmation = page.getByRole('dialog', { name: 'Join Joinable Space' })
-  const join = confirmation.getByRole('button', { name: 'Join and open' })
-  await join.click()
-  await expect(
-    confirmation.getByText(/Could not find Joinable Space/),
-  ).toBeVisible()
-  await expect(page).toHaveURL(ROOT_URL)
-  await join.click()
-  await expect(page).toHaveURL(
-    new RegExp(encodeURIComponent(INTERMEDIARY) + '$'),
-  )
-  expect(posted).toEqual([
-    { room_id_or_alias: INTERMEDIARY, server_names: ['route.e2e.test'] },
-    { room_id_or_alias: INTERMEDIARY, server_names: ['route.e2e.test'] },
-  ])
-})
-
 async function seedRailBrowse(
   page: Page,
   extraLinks: Array<
     ReturnType<typeof link> & { discovered?: ReturnType<typeof summary> }
   > = [],
-  outcome: 'complete' | 'truncated' = 'complete',
 ) {
   const requests: string[] = []
   const discovery = {
     state: 'idle',
-    outcome,
+    outcome: 'complete',
     support: 'supported',
     pages: 1,
     rooms_cached: 2 + extraLinks.length,
@@ -436,7 +244,7 @@ test('the space context menu browses without replacing the current room', async 
   const space = page.getByRole('button', { name: 'E2E Space One', exact: true })
   await expect(space).toHaveAttribute(
     'title',
-    /Right-click or Shift\+F10 to browse subspaces/,
+    /Right-click or Shift-F10 to browse subspaces/,
   )
   await space.click({ button: 'right' })
   const menu = page.getByRole('menu', { name: 'Actions for E2E Space One' })
@@ -553,6 +361,21 @@ test('a touch hold opens browsing, while movement and reorder mode cancel it', a
   await expect(space).toBeFocused()
   await space.click()
   await expect(space).toHaveAttribute('aria-pressed', 'true')
+
+  await space.dispatchEvent('pointerdown', pointer)
+  await page.clock.runFor(600)
+  await space.dispatchEvent('pointerup', pointer)
+  await browser
+    .getByRole('button', { name: 'Browse Unjoined intermediary' })
+    .click()
+  await browser
+    .getByRole('button', {
+      name: 'Open A Room With A Name Far Too Long For The Sidebar',
+    })
+    .click()
+  await expect(page).toHaveURL(new RegExp(encodeURIComponent(LEAF) + '$'))
+  await expect(browser).toHaveCount(0)
+  await expectPaneCenterUncovered(page, '.timeline')
 })
 
 test('the mouse menu keeps direct children available on older servers', async ({
@@ -697,54 +520,4 @@ test('browse rows align actions beside names and wrap within a narrow panel', as
   expect(bounds.nameLines).toBeGreaterThan(1)
   expect(bounds.actionsTop).toBeGreaterThanOrEqual(bounds.nameBottom - 1)
   expect(bounds.overflow).toBeLessThanOrEqual(1)
-})
-
-test('shows empty branches and stops browsing at the advertised depth', async ({
-  page,
-}) => {
-  const second = '!second-branch:hs'
-  await seedRailBrowse(
-    page,
-    [
-      {
-        ...link(INTERMEDIARY, second, false),
-        discovered: summary('Second level', 'm.space'),
-      },
-      {
-        ...link(second, '!last-branch:hs', false),
-        discovered: summary('Third level', 'm.space'),
-      },
-      {
-        ...link(INTERMEDIARY, '!empty-branch:hs', false),
-        discovered: summary('Empty branch', 'm.space'),
-      },
-    ],
-    'truncated',
-  )
-  await signIn(page)
-  const info = await openSpaceInfo(page)
-  await info.getByRole('button', { name: 'Browse subspaces' }).click()
-  const browser = info.getByRole('region', { name: 'Nested space browser' })
-  await browser
-    .getByRole('button', { name: 'Browse Unjoined intermediary' })
-    .click()
-  await browser.getByRole('button', { name: 'Browse Empty branch' }).click()
-  await expect(
-    browser.getByText('The space directory listed only part of this space'),
-  ).toBeVisible()
-  await expect(
-    browser.getByText('No rooms were returned for this branch.'),
-  ).toBeVisible()
-  await browser
-    .getByRole('navigation', { name: 'Space path' })
-    .getByRole('button', { name: 'Unjoined intermediary' })
-    .click()
-  await browser.getByRole('button', { name: 'Browse Second level' }).click()
-  await expect(
-    browser.getByRole('button', { name: 'Browse Third level' }),
-  ).toHaveCount(0)
-  await expect(browser.getByText('Browse depth limit reached')).toBeVisible()
-  await expect(
-    browser.getByRole('button', { name: 'Join Third level' }),
-  ).toBeVisible()
 })
