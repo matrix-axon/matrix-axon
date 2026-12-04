@@ -55,9 +55,6 @@ ignore = [
   { id = "RUSTSEC-2024-0436", reason = "paste, via sqlx-core" },
   # RustSec's own entry says "No safe upgrade is available".
   { id = "RUSTSEC-2025-0134", reason = "rustls-pemfile, via sqlx-core; no upgrade exists" },
-  # matrix-sdk depends on anymap2, need to wait for new sdk release that updates to anymap3
-  # tracked in https://github.com/matrix-org/matrix-rust-sdk/issues/7184
-  { id = "RUSTSEC-2026-0319", reason = "matrix-sdk; no upgrade exists" },
   # zstd 0.13.3; fixed only in >= 0.14.3. Still held at ^0.13 by tantivy-sstable
   # (the tower-http path moved to zstd 0.14 via compression-codecs 0.4.46). Only
   # `stream::raw::{Encoder,Decoder}::with_context` is affected, and tantivy never
@@ -68,14 +65,11 @@ ignore = [
   # tantivy uses only the bulk API (documented as unaffected). Same exit (#853).
   { id = "RUSTSEC-2026-0398", reason = "zstd-safe 7.2.4, via tantivy; seekable feature is off" },
   { id = "RUSTSEC-2026-0403", reason = "zstd-safe 7.2.4, via tantivy; only the stream write Decoder is affected and tantivy uses the bulk API" },
-  # matrix-sdk depends indirectly on libsqlite3-sys, new sdk release is needed to update
-  # tracked in https://github.com/matrix-org/matrix-rust-sdk/issues/7456
-  { id = "RUSTSEC-2026-0459", reason = "matrix-sdk; no upgrade exists" },
   # chrono is unmaintained (all versions; the maintainer soft-deprecated it in
-  # favour of jiff). oauth2 5.0.0 and matrix-sdk-ui 0.19.1 both depend on it
-  # unconditionally, so migrating our own use would not remove it from the graph.
-  # Upstream: https://github.com/ramosbugs/oauth2-rs/issues/351 (open, no
-  # matrix-sdk-ui issue yet). Exit: delete this entry once both drop chrono, then
-  # `cargo tree -i chrono` for stragglers (#1119).
-  { id = "RUSTSEC-2026-0543", reason = "chrono, via oauth2 and matrix-sdk-ui; no upgrade exists" },
+  # favour of jiff). oauth2 5.0.0 depends on it unconditionally, so migrating our
+  # own use would not remove it from the graph. matrix-sdk-ui dropped it in 0.20.
+  # Upstream: https://github.com/ramosbugs/oauth2-rs/issues/351 (open). Exit:
+  # delete this entry once oauth2 drops chrono, then `cargo tree -i chrono` for
+  # stragglers (#1119).
+  { id = "RUSTSEC-2026-0543", reason = "chrono, via oauth2; no upgrade exists" },
 ]

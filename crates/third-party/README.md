@@ -1,8 +1,8 @@
 # Temporary Matrix SDK base patches
 
-Axon vendors only `matrix-sdk-base` 0.19.1, from upstream revision `b18166c68bb958a21f0bca8b2d8320cb53583362`.
-The crates.io release archive SHA-256 is `02d98114e35b09143eb0db0c1679176d56d9bcddd141546d7de272a87e6dc94e`.
-The SDK, SDK UI, and base dependency are pinned to 0.19.1; Cargo's root patch selects this source for all consumers.
+Axon vendors only `matrix-sdk-base` 0.20.0, from upstream revision `bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b`.
+The crates.io release archive SHA-256 is `a267449937fe6d4bf51c9d99140d38bd112b0c92436f1d918c67996a5715c69e`.
+The SDK, SDK UI, and base dependency are pinned to 0.20.0; Cargo's root patch selects this source for all consumers.
 This directory is a server dependency, excluded from workspace membership.
 
 `member-count-provenance.patch` contains the member-count changes relative to that release.

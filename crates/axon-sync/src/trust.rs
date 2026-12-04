@@ -184,7 +184,7 @@ impl SenderTrustEngine {
     /// Both lookups are local crypto-store reads. The SDK's `get_device` and
     /// `get_user_identity` pass no key-query timeout to the `OlmMachine`, which
     /// then returns what is stored without waiting for a pending `/keys/query`
-    /// (matrix-sdk 0.19). So "current" means as of the sync loop's last key
+    /// (matrix-sdk 0.20). So "current" means as of the sync loop's last key
     /// download, and a stale device list reads stale rather than blocking.
     async fn current_trust(
         &self,

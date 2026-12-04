@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use matrix_sdk::ruma::api::client::sync::sync_events::v5::{self, request};
+use matrix_sdk::ruma::api::client::sync::sync_events::msc4186::{self, request};
 use matrix_sdk::ruma::events::{AnySyncStateEvent, StateEventType};
 use matrix_sdk::{config::RequestConfig, Client};
 use tokio_util::sync::CancellationToken;
@@ -85,8 +85,8 @@ fn decode_state_event(raw: &str) -> serde_json::Result<(AnySyncStateEvent, serde
     Ok((event, value))
 }
 
-fn request(pos: Option<String>, range_end: u32) -> v5::Request {
-    let mut request = v5::Request::new();
+fn request(pos: Option<String>, range_end: u32) -> msc4186::Request {
+    let mut request = msc4186::Request::new();
     request.conn_id = Some(CONN_ID.into());
     request.pos = pos;
     request.timeout = Some(Duration::from_secs(30));
@@ -106,8 +106,8 @@ fn request(pos: Option<String>, range_end: u32) -> v5::Request {
 
 async fn poll(
     client: &Client,
-    request: v5::Request,
-) -> Result<v5::Response, matrix_sdk::HttpError> {
+    request: msc4186::Request,
+) -> Result<msc4186::Response, matrix_sdk::HttpError> {
     client
         .send(request)
         .with_request_config(
@@ -188,7 +188,7 @@ async fn transport<F, Fut>(
     cancel: CancellationToken,
     mut consume: F,
 ) where
-    F: FnMut(v5::Response) -> Fut,
+    F: FnMut(msc4186::Response) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
     tracing::debug!(%account_id, "supplementary state sync started");

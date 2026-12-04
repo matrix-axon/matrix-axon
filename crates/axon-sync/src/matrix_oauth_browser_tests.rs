@@ -39,7 +39,7 @@ const USER_CODE: &str = "WDJB-MJHT";
 const DEVICE_CODE: &str = "device-code-secret";
 const ACCESS_TOKEN: &str = "access-token-secret";
 const REFRESH_TOKEN: &str = "refresh-token-secret";
-const SCOPE_DEVICE_PREFIX: &str = "urn:matrix:org.matrix.msc2967.client:device:";
+const SCOPE_DEVICE_PREFIX: &str = "urn:matrix:client:device:";
 
 /// What the stand-in server answers. Each test overrides only what it needs.
 struct Behaviour {

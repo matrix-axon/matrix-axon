@@ -1200,7 +1200,8 @@ fn classify_grant_error(error: QRCodeGrantLoginError) -> DriverFailure {
         QRCodeGrantLoginError::MissingSecretsBackup(_) => DriverFailure::SecretsUnavailable,
         QRCodeGrantLoginError::InvalidCheckCode => DriverFailure::InvalidCheckCode,
         QRCodeGrantLoginError::NotFound => DriverFailure::RendezvousExpired,
-        QRCodeGrantLoginError::UnsupportedProtocol(_) => DriverFailure::Unsupported,
+        QRCodeGrantLoginError::UnsupportedProtocol(_)
+        | QRCodeGrantLoginError::NoSupportedProtocols => DriverFailure::Unsupported,
         QRCodeGrantLoginError::DeviceIDAlreadyInUse => DriverFailure::DeviceConflict,
         QRCodeGrantLoginError::DeviceNotFound => DriverFailure::DeviceNotFound,
         QRCodeGrantLoginError::SecureChannel(SecureChannelError::RendezvousChannel(error))

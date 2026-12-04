@@ -486,7 +486,7 @@ mod tests {
 
     #[tokio::test]
     async fn sliding_sync_counts_preserve_presence_and_invalidate_on_rejoin() {
-        use matrix_sdk::ruma::api::client::sync::sync_events::v5;
+        use matrix_sdk::ruma::api::client::sync::sync_events::msc4186;
         use matrix_sdk_base::{
             cross_process_lock::CrossProcessLockConfig, store::StoreConfig, BaseClient,
             DmRoomDefinition, RequestedRequiredStates, ThreadingSupport,
@@ -515,7 +515,7 @@ mod tests {
             membership: Option<&str>,
             initial: Option<bool>,
         ) -> RoomInfo {
-            let mut room = v5::response::Room::new();
+            let mut room = msc4186::response::Room::new();
             room.joined_count = joined.map(Into::into);
             room.invited_count = invited.map(Into::into);
             room.initial = initial;
@@ -527,7 +527,7 @@ mod tests {
                 }]))
                 .unwrap();
             }
-            let mut response = v5::Response::new("fixture".to_owned());
+            let mut response = msc4186::Response::new("fixture".to_owned());
             response
                 .rooms
                 .insert(room_id!("!counts:localhost").to_owned(), room);

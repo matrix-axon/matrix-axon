@@ -1,15 +1,15 @@
 --- a/src/room/room_info.rs
 +++ b/src/room/room_info.rs
-@@ -11,6 +11,8 @@
- // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+@@ -12,6 +12,8 @@
  // See the License for the specific language governing permissions and
  // limitations under the License.
-+
-+// Axon modification: preserve summary count availability and membership-epoch invalidation.
  
++// Axon modification: preserve summary count availability and membership-epoch invalidation.
++
  use std::{
      collections::{BTreeMap, BTreeSet, HashSet},
-@@ -610,6 +612,18 @@
+     sync::{Arc, atomic::AtomicBool},
+@@ -620,6 +622,18 @@
      /// The summary of this room.
      pub(crate) summary: RoomSummary,
  
@@ -28,7 +28,7 @@
      /// Flag remembering if the room members are synced.
      pub(crate) members_synced: bool,
  
-@@ -680,6 +694,9 @@
+@@ -690,6 +704,9 @@
              room_state,
              notification_counts: Default::default(),
              summary: Default::default(),
@@ -38,7 +38,7 @@
              members_synced: false,
              last_prev_batch: None,
              sync_info: SyncInfo::NoState,
-@@ -721,7 +738,18 @@
+@@ -731,9 +748,20 @@
  
      /// Set the membership RoomState of this Room
      pub fn set_state(&mut self, room_state: RoomState) {
@@ -46,18 +46,20 @@
 +            self.invalidate_summary_member_counts();
 +        }
          self.room_state = room_state;
-+    }
-+
+     }
+ 
 +    /// Invalidate provenance when a membership transition or an initial sync
 +    /// replacement starts a new summary epoch. Keep legacy getters unchanged.
 +    pub(crate) fn invalidate_summary_member_counts(&mut self) {
 +        self.summary_joined_count_known = false;
 +        self.summary_invited_count_known = false;
 +        self.summary_counts_invalidated_at = Some(ruma::MilliSecondsSinceUnixEpoch::now());
-     }
- 
++    }
++
      /// Mark this Room as having all the members synced.
-@@ -954,12 +982,12 @@
+     pub fn mark_members_synced(&mut self) {
+         self.members_synced = true;
+@@ -965,12 +993,12 @@
              }
  
              if let Some(joined) = summary.joined_member_count {
@@ -72,7 +74,7 @@
                  changed = true;
              }
          }
-@@ -974,11 +1002,35 @@
+@@ -985,11 +1013,35 @@
      /// Updates the joined member count.
      pub(crate) fn update_joined_member_count(&mut self, count: u64) {
          self.summary.joined_member_count = count;
@@ -108,7 +110,7 @@
      }
  
      /// Updates the room heroes.
-@@ -1574,6 +1626,9 @@
+@@ -1576,6 +1628,9 @@
                  invited_member_count: 0,
                  active_service_members: None,
              },
@@ -120,15 +122,15 @@
              sync_info: SyncInfo::FullySynced,
 --- a/src/store/migration_helpers.rs
 +++ b/src/store/migration_helpers.rs
-@@ -13,6 +13,8 @@
- // limitations under the License.
+@@ -14,6 +14,8 @@
  
  //! Data migration helpers for StateStore implementations.
-+
-+// Axon modification: keep legacy summary count availability unknown.
  
++// Axon modification: keep legacy summary count availability unknown.
++
  use std::{collections::HashSet, sync::Arc};
  
+ use matrix_sdk_common::deserialized_responses::TimelineEvent;
 @@ -105,6 +107,9 @@
              room_state: room_type,
              notification_counts,
@@ -141,16 +143,16 @@
              sync_info,
 --- a/src/response_processors/room/msc4186/mod.rs
 +++ b/src/response_processors/room/msc4186/mod.rs
-@@ -13,6 +13,8 @@
- // limitations under the License.
+@@ -14,6 +14,8 @@
  
  pub mod extensions;
-+
-+// Axon modification: reset count provenance on initial room replacements.
  
++// Axon modification: reset count provenance on initial room replacements.
++
  use std::collections::BTreeMap;
  #[cfg(feature = "e2e-encryption")]
-@@ -321,6 +323,12 @@
+ use std::collections::BTreeSet;
+@@ -320,6 +322,12 @@
      room_info: &mut RoomInfo,
      is_new_room: bool,
  ) {
