@@ -119,8 +119,10 @@ pub async fn get_linked_event(
     // Keeping nothing also drops what an earlier read kept, so an edit that
     // removed the image, or a redaction, stops it being served.
     match &event.content {
-        Some(content) => kept.keep(ticket, account_id, &event.room_id, &event_id, content),
-        None => kept.forget(ticket, account_id, &event.room_id, &event_id),
+        Some(content) if !super::media::is_avatar_state_event(&event.event_type) => {
+            kept.keep(ticket, account_id, &event.room_id, &event_id, content);
+        }
+        _ => kept.forget(ticket, account_id, &event.room_id, &event_id),
     }
     Ok(ApiResponse::new(LinkedEventDto::from_fetched(event)))
 }

@@ -122,13 +122,7 @@ const INHERITANCE_DIAGNOSTICS: &str = r#",
 // Current room packs require positive membership. Stable tuples supersede
 // legacy tuples with the same state key, including when the stable tuple was
 // cleared/redacted. Personal account data never crosses account boundaries.
-const SOURCES: &str = "WITH RECURSIVE joined_rooms AS MATERIALIZED ( \
-    SELECT membership.room_id FROM room_state membership JOIN accounts ac \
-      ON ac.account_id=membership.account_id \
-    WHERE membership.account_id=$1 AND ac.state='active' \
-      AND membership.event_type='m.room.member' AND membership.state_key=ac.user_id \
-      AND membership.content->>'membership'='join' AND membership.redacted IS DISTINCT FROM true \
-), sources AS ( \
+const SOURCES: &str = ", sources AS ( \
     SELECT rs.room_id,rs.event_type,rs.state_key,rs.event_id,rs.content \
     FROM room_state rs JOIN joined_rooms joined ON joined.room_id=rs.room_id \
     WHERE rs.account_id=$1 \
@@ -203,8 +197,10 @@ impl Store {
         } else {
             "false"
         };
+        let joined = crate::event_visibility::active_join_memberships("$1", None);
         let sql = format!(
-            "{SOURCES}{hierarchy}{diagnostics}, authorized AS (SELECT $2::text IS NULL OR EXISTS ( \
+            "WITH RECURSIVE joined_rooms AS MATERIALIZED ({joined}) \
+             {SOURCES}{hierarchy}{diagnostics}, authorized AS (SELECT $2::text IS NULL OR EXISTS ( \
              SELECT 1 FROM joined_rooms WHERE room_id=$2) AS joined), \
              candidates AS MATERIALIZED (SELECT * FROM sources \
              WHERE ({scope}) \
@@ -277,7 +273,7 @@ impl Store {
         if axon_core::media::parse_mxc(mxc).is_none() {
             return Ok(false);
         }
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        crate::event_visibility::media_authorization("image pack", async {
             let mut after = None;
             loop {
                 let (_, rows, _) = self
@@ -307,10 +303,5 @@ impl Store {
             }
         })
         .await
-        .map_err(|_| {
-            StoreError::Sqlx(sqlx_core::Error::Protocol(
-                "image pack authorization deadline exceeded".into(),
-            ))
-        })?
     }
 }

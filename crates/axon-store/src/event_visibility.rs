@@ -2,9 +2,23 @@
 
 use sqlx_core::transaction::Transaction;
 use sqlx_postgres::Postgres;
+use std::{future::Future, time::Duration};
 use uuid::Uuid;
 
 use crate::StoreError;
+
+pub(crate) async fn media_authorization<T>(
+    source: &str,
+    operation: impl Future<Output = Result<T, StoreError>>,
+) -> Result<T, StoreError> {
+    tokio::time::timeout(Duration::from_secs(10), operation)
+        .await
+        .map_err(|_| {
+            StoreError::Sqlx(sqlx_core::Error::Protocol(format!(
+                "{source} authorization deadline exceeded"
+            )))
+        })?
+}
 
 // Stable across binaries: changing this seed would split the lock namespace.
 const REDACTION_SCOPE_LOCK_NAMESPACE: i64 = 895;
@@ -147,9 +161,24 @@ pub(crate) fn event_is_redacted(target: &str) -> String {
 pub(crate) fn media_room_is_visible(target: &str) -> String {
     format!(
         "NOT EXISTS (SELECT 1 FROM room_state membership \
-         JOIN accounts owner ON owner.account_id = membership.account_id \
          WHERE membership.account_id = {target}.account_id AND membership.room_id = {target}.room_id \
-           AND membership.event_type = 'm.room.member' AND membership.state_key = owner.user_id \
+           AND membership.event_type = 'm.room.member' \
+           AND membership.state_key = (SELECT user_id FROM accounts WHERE account_id = {target}.account_id) \
            AND membership.content->>'membership' IN ('leave', 'ban'))"
+    )
+}
+
+/// The active account's own unredacted join tuple, keyed by its Matrix user ID.
+/// Use a room expression for a point lookup or omit it to enumerate joined rooms.
+pub(crate) fn active_join_memberships(account: &str, room: Option<&str>) -> String {
+    let room_filter = room.map_or_else(String::new, |room| {
+        format!(" AND membership.room_id = {room}")
+    });
+    format!(
+        "SELECT membership.room_id, membership.event_id FROM room_state membership \
+         WHERE membership.account_id = {account}{room_filter} \
+           AND membership.event_type = 'm.room.member' \
+           AND membership.state_key = (SELECT user_id FROM accounts WHERE account_id = {account} AND state = 'active') \
+           AND membership.content->>'membership' = 'join' AND membership.redacted IS DISTINCT FROM true"
     )
 }

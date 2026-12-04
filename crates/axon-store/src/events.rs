@@ -1458,9 +1458,10 @@ impl Store {
 
     /// Find the first event for `account_id` whose media URL matches `mxc_url`.
     /// Checks primary and thumbnail URLs for both plain and encrypted media, and
-    /// member/profile avatar URLs and MSC4027 annotation keys for plain media,
+    /// MSC4027 annotation keys for plain media,
     /// so the caller can recover the matching encryption descriptor when needed.
     /// Attachments take precedence over reaction keys to preserve decryption.
+    /// Current room and member avatars are authorized separately via room state.
     /// Choose a recent usable reaction before the union, using the key/id index
     /// and the existing redaction index. Known left/banned rooms cannot supply
     /// reaction references; missing membership data follows get_event_if_joined.
@@ -1515,11 +1516,14 @@ impl Store {
         })
         .join(" UNION ALL ");
         let sql = format!(
-            "{} \
+            "WITH attachment_events AS NOT MATERIALIZED ( \
+                 SELECT id, account_id, content FROM events \
+                 WHERE event_type NOT IN ('m.room.avatar', 'm.room.member') \
+             ) {} \
              WHERE e.account_id = $1 \
                AND e.id = ( \
                    SELECT id FROM ( \
-                       SELECT id, 1 AS priority FROM events \
+                       SELECT id, 1 AS priority FROM attachment_events \
                        WHERE account_id = $1 AND content->>'url' = $2 \
                        UNION ALL \
                        SELECT id, 6 AS priority FROM ( \
@@ -1537,18 +1541,13 @@ impl Store {
                            ORDER BY reaction.id DESC LIMIT 1 \
                        ) reaction_matches \
                        UNION ALL \
-                       SELECT id, 5 AS priority FROM events \
-                       WHERE account_id = $1 \
-                         AND event_type = 'm.room.member' \
-                         AND content->>'avatar_url' = $2 \
-                       UNION ALL \
-                       SELECT id, 1 AS priority FROM events \
+                       SELECT id, 1 AS priority FROM attachment_events \
                        WHERE account_id = $1 AND content->'file'->>'url' = $2 \
                        UNION ALL \
-                       SELECT id, 2 AS priority FROM events \
+                       SELECT id, 2 AS priority FROM attachment_events \
                        WHERE account_id = $1 AND content->'info'->>'thumbnail_url' = $2 \
                        UNION ALL \
-                       SELECT id, 2 AS priority FROM events \
+                       SELECT id, 2 AS priority FROM attachment_events \
                        WHERE account_id = $1 \
                          AND content->'info'->'thumbnail_file'->>'url' = $2 \
                        UNION ALL \
