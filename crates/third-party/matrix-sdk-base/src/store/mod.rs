@@ -46,7 +46,7 @@ use matrix_sdk_crypto::store::{DynCryptoStore, IntoCryptoStore};
 pub use matrix_sdk_store_encryption::Error as StoreEncryptionError;
 use observable_map::ObservableMap;
 use ruma::{
-    EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+    EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
     events::{
         AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, AnyStrippedStateEvent,
         AnySyncStateEvent, EmptyStateKey, GlobalAccountDataEventType, RedactContent,
@@ -98,9 +98,9 @@ pub use self::{
     },
     traits::{
         ComposerDraft, ComposerDraftType, DraftAttachment, DraftAttachmentContent, DraftThumbnail,
-        DynStateStore, IncorrectMutexGuardError, IntoStateStore, SaveLockedStateStore, StateStore,
-        StateStoreDataKey, StateStoreDataValue, StateStoreExt, SupportedVersionsResponse,
-        ThreadSubscriptionCatchupToken, WellKnownResponse,
+        DynStateStore, IncorrectMutexGuardError, IntoStateStore, RetentionConfigurationResponse,
+        SaveLockedStateStore, StateStore, StateStoreDataKey, StateStoreDataValue, StateStoreExt,
+        SupportedVersionsResponse, ThreadSubscriptionCatchupToken, WellKnownResponse,
     },
 };
 
@@ -204,12 +204,12 @@ impl BaseStateStore {
     pub fn new(inner: Arc<DynStateStore>) -> Self {
         // Create the channel to receive `RoomInfoNotableUpdate`.
         //
-        // Let's consider the channel will receive 5 updates for 100 rooms maximum. This
-        // is unrealistic in practise, as the sync mechanism is pretty unlikely to
-        // trigger such amount of updates, it's a safe value.
+        // Let's consider the channel will receive 5 updates for 100 rooms
+        // maximum. This is unrealistic in practise, as the sync mechanism is
+        // pretty unlikely to trigger such amount of updates, it's a safe value.
         //
-        // Also, note that it must not be zero, because (i) it will panic,
-        // (ii) a new user has no room, but can create rooms; remember that the
+        // Also, note that it must not be zero, because (i) it will panic, (ii)
+        // a new user has no room, but can create rooms; remember that the
         // channel's capacity is immutable.
         let (room_info_notable_update_sender, _room_info_notable_update_receiver) =
             broadcast::channel(500);
@@ -423,7 +423,7 @@ impl Deref for BaseStateStore {
 ///
 /// <div class="warning">
 ///
-/// # ⚠️ Be careful!
+/// # ⚠️ be careful!
 ///
 /// When loading a single room with [`RoomLoadSettings::One`], the in-memory
 /// state may not reflect the store state (in the databases). Thus, when one
@@ -505,8 +505,7 @@ impl ThreadSubscriptionStatus {
     /// persistent format.
     ///
     /// Note: this is serialized in some databases implementations, so make sure
-    /// to not change it lightly, and keep it in sync with
-    /// [`Self::from_str`].
+    /// to not change it lightly, and keep it in sync with [`Self::from_str`].
     pub fn as_str(&self) -> &'static str {
         match self {
             ThreadSubscriptionStatus::Subscribed { automatic } => {
@@ -532,8 +531,8 @@ pub struct StoredThreadSubscription {
     /// remembered.
     ///
     /// If not set, this means it's a user-provided thread subscription, for
-    /// which we're waiting validation from a server (e.g. through a remote
-    /// echo via sync).
+    /// which we're waiting validation from a server (e.g. through a remote echo
+    /// via sync).
     pub bump_stamp: Option<u64>,
 }
 
@@ -591,6 +590,13 @@ pub struct StateChanges {
     /// These follow the MSC4262 update pattern: fields with an explicit `null`
     /// value are removed, while fields that aren't present are left unchanged.
     pub global_profiles: BTreeMap<OwnedUserId, UserProfileUpdate>,
+
+    /// Users whose global profiles should be marked as unavailable, mapped to
+    /// the time their profile was last queried.
+    ///
+    /// Saving a global profile for one of these users from
+    /// [`StateChanges::global_profiles`] removes this mark.
+    pub unavailable_global_profiles: BTreeMap<OwnedUserId, MilliSecondsSinceUnixEpoch>,
 }
 
 impl StateChanges {
@@ -941,7 +947,8 @@ mod tests {
             assert_eq!(room_id, room_id_0);
         });
 
-        // The `RoomInfoNotableUpdate` is not derived. Every one has its own channel.
+        // The `RoomInfoNotableUpdate` is not derived. Every one has its own
+        // channel.
         assert!(
             store
                 .room_info_notable_update_sender

@@ -1700,7 +1700,7 @@ fn qr_server(qr: &QrCodeData) -> Result<String, DriverFailure> {
             .map(|()| server_name.clone())
             .map_err(|_| DriverFailure::InvalidQr),
         QrCodeIntentData::Msc4388 { base_url, .. } if qr.intent() == QrCodeIntent::Reciprocate => {
-            validate_qr_url(base_url)
+            validate_qr_url(base_url.as_url())
                 .map(|()| base_url.to_string())
                 .map_err(|_| DriverFailure::InvalidQr)
         }
@@ -1744,7 +1744,7 @@ fn parse_qr_payload_for_intent(
             data: Msc4108IntentData::Login,
             rendezvous_url,
         } => validate_qr_url(rendezvous_url)?,
-        QrCodeIntentData::Msc4388 { base_url, .. } => validate_qr_url(base_url)?,
+        QrCodeIntentData::Msc4388 { base_url, .. } => validate_qr_url(base_url.as_url())?,
     }
     Ok(parsed)
 }

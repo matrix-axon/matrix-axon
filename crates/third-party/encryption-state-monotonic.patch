@@ -1,6 +1,6 @@
 --- a/src/room/room_info.rs
 +++ b/src/room/room_info.rs
-@@ -846,7 +846,12 @@
+@@ -856,7 +856,12 @@
          &mut self,
          event: Option<PossiblyRedactedRoomEncryptionEventContent>,
      ) {

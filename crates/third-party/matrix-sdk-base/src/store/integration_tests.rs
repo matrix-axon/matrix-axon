@@ -6,7 +6,6 @@ use std::{
 };
 
 use assert_matches::assert_matches;
-use assert_matches2::assert_let;
 use growable_bloom_filter::GrowableBloomBuilder;
 use matrix_sdk_common::ttl::TtlValue;
 use matrix_sdk_test::{TestResult, event_factory::EventFactory};
@@ -14,7 +13,10 @@ use ruma::{
     EventId, MilliSecondsSinceUnixEpoch, OwnedUserId, RoomId, TransactionId, UserId,
     api::{
         FeatureFlag, MatrixVersion,
-        client::{discovery::discover_homeserver::HomeserverInfo, rtc::RtcTransport},
+        client::{
+            discovery::discover_homeserver::HomeserverInfo,
+            rtc::{LiveKitRtcTransport, RtcTransport},
+        },
     },
     event_id,
     events::{
@@ -45,10 +47,13 @@ use ruma::{
     uint, user_id,
 };
 use serde_json::json;
+use strass::assert_let;
 
+#[cfg(feature = "unstable-msc4354")]
+use super::QueuedRequestKind;
 use super::{
-    DependentQueuedRequestKind, DisplayName, DynStateStore, RoomLoadSettings,
-    SupportedVersionsResponse, WellKnownResponse, send_queue::SentRequestKey,
+    DependentQueuedRequestKind, DisplayName, DynStateStore, RetentionConfigurationResponse,
+    RoomLoadSettings, SupportedVersionsResponse, WellKnownResponse, send_queue::SentRequestKey,
 };
 use crate::{
     RoomInfo, RoomMemberships, RoomState, StateChanges, StateStoreDataKey, StateStoreDataValue,
@@ -94,6 +99,10 @@ pub trait StateStoreIntegrationTests {
     async fn test_custom_storage(&self) -> TestResult;
     /// Test stripped and non-stripped room member saving.
     async fn test_stripped_non_stripped(&self) -> TestResult;
+    /// Test that a stripped room keeps its stripped state across saves.
+    async fn test_stripped_state_is_kept_across_saves(&self) -> TestResult;
+    /// Test that a room info only save doesn't drop the room's data.
+    async fn test_room_info_only_save_keeps_room_data(&self) -> TestResult;
     /// Test room removal.
     async fn test_room_removal(&self) -> TestResult;
     /// Test profile removal.
@@ -108,12 +117,16 @@ pub trait StateStoreIntegrationTests {
     async fn test_send_queue_priority(&self) -> TestResult;
     /// Test operations related to send queue dependents.
     async fn test_send_queue_dependents(&self) -> TestResult;
+    /// Test that the sticky duration of a queued event survives a round-trip.
+    async fn test_send_queue_sticky_events(&self) -> TestResult;
     /// Test an update to a send queue dependent request.
     async fn test_update_send_queue_dependent(&self) -> TestResult;
     /// Test saving/restoring the supported versions of the server.
     async fn test_supported_versions_saving(&self) -> TestResult;
     /// Test saving/restoring the well-known info of the server.
     async fn test_well_known_saving(&self) -> TestResult;
+    /// Test retention configuration saving.
+    async fn test_retention_configuration_saving(&self) -> TestResult;
     /// Test fetching room infos based on [`RoomLoadSettings`].
     async fn test_get_room_infos(&self) -> TestResult;
     /// Test loading thread subscriptions.
@@ -124,6 +137,8 @@ pub trait StateStoreIntegrationTests {
     async fn test_global_profiles_saving(&self) -> TestResult;
     /// Test loading global profiles for several users at once.
     async fn test_global_profiles_bulk_loading(&self) -> TestResult;
+    /// Test missing global profiles inc tracking unavailable ones.
+    async fn test_missing_global_profiles(&self) -> TestResult;
 }
 
 impl StateStoreIntegrationTests for DynStateStore {
@@ -564,7 +579,9 @@ impl StateStoreIntegrationTests for DynStateStore {
             homeserver: HomeserverInfo::new("matrix.example.com".to_owned()),
             identity_server: None,
             tile_server: None,
-            rtc_foci: vec![RtcTransport::livekit("livekit.example.com".to_owned())],
+            rtc_foci: vec![RtcTransport::LiveKit(LiveKitRtcTransport::new(
+                "wss://livekit.example.com".to_owned(),
+            ))],
         };
 
         self.set_kv_data(
@@ -595,6 +612,45 @@ impl StateStoreIntegrationTests for DynStateStore {
         );
         let stored_well_known = stored_well_known.into_data();
         assert_eq!(stored_well_known, None);
+
+        Ok(())
+    }
+
+    async fn test_retention_configuration_saving(&self) -> TestResult {
+        assert_matches!(
+            self.get_kv_data(StateStoreDataKey::RetentionConfiguration).await,
+            Ok(None)
+        );
+
+        let json = json!({
+            "policies": {
+                "*": { "max_lifetime": 86_400_000 },
+                "!room:example.org": { "min_lifetime": 3_600_000 },
+            },
+            "limits": {
+                "max_lifetime": { "min": 3_600_000, "max": 864_000_000 },
+            },
+        });
+        let config: RetentionConfigurationResponse = serde_json::from_value(json.clone())?;
+
+        self.set_kv_data(
+            StateStoreDataKey::RetentionConfiguration,
+            StateStoreDataValue::RetentionConfiguration(TtlValue::new(config)),
+        )
+        .await?;
+
+        assert_let!(
+            Ok(Some(StateStoreDataValue::RetentionConfiguration(stored))) =
+                self.get_kv_data(StateStoreDataKey::RetentionConfiguration).await
+        );
+        assert!(!stored.has_expired());
+        assert_eq!(serde_json::to_value(stored.into_data())?, json);
+
+        self.remove_kv_data(StateStoreDataKey::RetentionConfiguration).await?;
+        assert_matches!(
+            self.get_kv_data(StateStoreDataKey::RetentionConfiguration).await,
+            Ok(None)
+        );
 
         Ok(())
     }
@@ -1099,6 +1155,127 @@ impl StateStoreIntegrationTests for DynStateStore {
         Ok(())
     }
 
+    async fn test_stripped_state_is_kept_across_saves(&self) -> TestResult {
+        // The server sends `invite_state`/`knock_state` once, so it must
+        // survive any later save.
+        for (room_id, room_state) in [
+            (room_id!("!test_stripped_state_invited:localhost"), RoomState::Invited),
+            (room_id!("!test_stripped_state_knocked:localhost"), RoomState::Knocked),
+        ] {
+            let user_id = user_id();
+
+            let mut changes = StateChanges::default();
+            changes.add_stripped_member(
+                room_id,
+                user_id,
+                custom_stripped_membership_event(user_id),
+            );
+
+            let f = EventFactory::new().sender(user_id).room(room_id);
+            let stripped_name_raw: Raw<AnyStrippedStateEvent> = f.room_name("room name").into();
+            let stripped_name_event =
+                RawStateEventWithKeys::try_from_raw_state_event(stripped_name_raw).unwrap();
+            changes
+                .stripped_state
+                .entry(room_id.to_owned())
+                .or_default()
+                .entry(stripped_name_event.event_type)
+                .or_default()
+                .insert(stripped_name_event.state_key, stripped_name_event.raw);
+
+            changes.add_room(RoomInfo::new(room_id, room_state));
+            self.save_changes(&changes).await?;
+
+            assert!(
+                self.get_state_event(room_id, StateEventType::RoomName, "").await?.is_some(),
+                "{room_state:?}: the stripped room name must be saved"
+            );
+            let member_event =
+                self.get_member_event(room_id, user_id).await?.unwrap().deserialize()?;
+            assert_matches!(member_event, MemberEvent::Stripped(_));
+
+            // A later sync only carries the room info.
+            let mut changes = StateChanges::default();
+            changes.add_room(RoomInfo::new(room_id, room_state));
+            self.save_changes(&changes).await?;
+
+            assert!(
+                self.get_state_event(room_id, StateEventType::RoomName, "").await?.is_some(),
+                "{room_state:?}: the stripped room name must survive a room info save"
+            );
+            assert!(
+                self.get_member_event(room_id, user_id).await?.is_some(),
+                "{room_state:?}: the stripped member must survive a room info save"
+            );
+            assert_eq!(
+                self.get_user_ids(room_id, RoomMemberships::empty()).await?,
+                vec![user_id.to_owned()],
+                "{room_state:?}: the stripped member must still be listed"
+            );
+        }
+
+        Ok(())
+    }
+
+    async fn test_room_info_only_save_keeps_room_data(&self) -> TestResult {
+        // A `StateChanges` carrying nothing but a `RoomInfo`, as
+        // `BaseClient::room_knocked` saves, has nothing to put in place of what
+        // it would delete, so it must delete nothing.
+        for (room_id, new_state) in [
+            (room_id!("!test_room_info_only_save_knocked:localhost"), RoomState::Knocked),
+            (room_id!("!test_room_info_only_save_invited:localhost"), RoomState::Invited),
+        ] {
+            let user_id = user_id();
+
+            let mut changes = StateChanges::default();
+            changes
+                .state
+                .entry(room_id.to_owned())
+                .or_default()
+                .entry(StateEventType::RoomMember)
+                .or_default()
+                .insert(user_id.into(), membership_event().cast());
+
+            let f = EventFactory::new().sender(user_id).room(room_id);
+            let name_raw: Raw<AnySyncStateEvent> = f.room_name("room name").into();
+            let name_event = name_raw.deserialize()?;
+            changes.add_state_event(room_id, name_event, name_raw);
+
+            changes.add_room(RoomInfo::new(room_id, RoomState::Left));
+            self.save_changes(&changes).await?;
+
+            let member_event =
+                self.get_member_event(room_id, user_id).await?.unwrap().deserialize()?;
+            assert_matches!(member_event, MemberEvent::Sync(_));
+            assert!(self.get_state_event(room_id, StateEventType::RoomName, "").await?.is_some());
+
+            // Knocking on (or being invited back to) the room.
+            let mut changes = StateChanges::default();
+            changes.add_room(RoomInfo::new(room_id, new_state));
+            self.save_changes(&changes).await?;
+
+            let member_event = self
+                .get_member_event(room_id, user_id)
+                .await?
+                .unwrap_or_else(|| {
+                    panic!("{new_state:?}: the member event must survive a room info only save")
+                })
+                .deserialize()?;
+            assert_matches!(member_event, MemberEvent::Sync(_));
+            assert!(
+                self.get_state_event(room_id, StateEventType::RoomName, "").await?.is_some(),
+                "{new_state:?}: the room name must survive a room info only save"
+            );
+            assert_eq!(
+                self.get_user_ids(room_id, RoomMemberships::empty()).await?,
+                vec![user_id.to_owned()],
+                "{new_state:?}: the member must still be listed"
+            );
+        }
+
+        Ok(())
+    }
+
     async fn test_room_removal(&self) -> TestResult {
         let room_id = room_id();
         let user_id = user_id();
@@ -1127,7 +1304,7 @@ impl StateStoreIntegrationTests for DynStateStore {
                 &txn,
                 ChildTransactionId::new(),
                 MilliSecondsSinceUnixEpoch::now(),
-                DependentQueuedRequestKind::RedactEvent,
+                DependentQueuedRequestKind::RedactEventWithReason { reason: None },
             )
             .await?;
         }
@@ -1517,8 +1694,8 @@ impl StateStoreIntegrationTests for DynStateStore {
             assert_ne!(pending[i].transaction_id, txn0);
         }
 
-        // Now add one event for two other rooms, remove one of the events, and then
-        // query all the rooms which have outstanding unsent events.
+        // Now add one event for two other rooms, remove one of the events, and
+        // then query all the rooms which have outstanding unsent events.
 
         // Add one event for room2.
         let room_id2 = room_id!("!test_send_queue_two:localhost");
@@ -1612,8 +1789,8 @@ impl StateStoreIntegrationTests for DynStateStore {
         )
         .await?;
 
-        // The requests should be ordered from higher priority to lower, and when equal,
-        // should use the insertion order instead.
+        // The requests should be ordered from higher priority to lower, and
+        // when equal, should use the insertion order instead.
         let pending = self.load_send_queue_requests(room_id).await?;
 
         assert_eq!(pending.len(), 3);
@@ -1644,6 +1821,63 @@ impl StateStoreIntegrationTests for DynStateStore {
         Ok(())
     }
 
+    #[cfg(not(feature = "unstable-msc4354"))]
+    async fn test_send_queue_sticky_events(&self) -> TestResult {
+        Ok(()) // Dummy test when the feature is off because we cannot check features where the method is registered.
+    }
+
+    #[cfg(feature = "unstable-msc4354")]
+    async fn test_send_queue_sticky_events(&self) -> TestResult {
+        use ruma::events::sticky::StickyDurationMs;
+
+        let room_id = room_id!("!test_send_queue_sticky_events:localhost");
+
+        // A regular event isn't sticky.
+        let content =
+            SerializableEventContent::new(&RoomMessageEventContent::text_plain("regular").into())?;
+        let regular_txn = TransactionId::new();
+        self.save_send_queue_request(
+            room_id,
+            regular_txn.clone(),
+            MilliSecondsSinceUnixEpoch::now(),
+            content.into(),
+            0,
+        )
+        .await?;
+
+        // A sticky event keeps its duration across a round-trip.
+        let content =
+            SerializableEventContent::new(&RoomMessageEventContent::text_plain("sticky").into())?;
+        let sticky_txn = TransactionId::new();
+        self.save_send_queue_request(
+            room_id,
+            sticky_txn.clone(),
+            MilliSecondsSinceUnixEpoch::now(),
+            QueuedRequestKind::Event {
+                content,
+                sticky_duration: Some(StickyDurationMs::new_clamped(300_000u32)),
+            },
+            0,
+        )
+        .await?;
+
+        let pending = self.load_send_queue_requests(room_id).await?;
+        assert_eq!(pending.len(), 2);
+
+        assert_eq!(pending[0].transaction_id, regular_txn);
+        assert_matches!(&pending[0].kind, QueuedRequestKind::Event { sticky_duration: None, .. });
+
+        assert_eq!(pending[1].transaction_id, sticky_txn);
+        assert_matches!(
+            &pending[1].kind,
+            QueuedRequestKind::Event { sticky_duration: Some(duration), .. } => {
+                assert_eq!(duration.get(), 300_000);
+            }
+        );
+
+        Ok(())
+    }
+
     async fn test_send_queue_dependents(&self) -> TestResult {
         let room_id = room_id!("!test_send_queue_dependents:localhost");
 
@@ -1670,7 +1904,7 @@ impl StateStoreIntegrationTests for DynStateStore {
             &txn0,
             child_txn.clone(),
             MilliSecondsSinceUnixEpoch::now(),
-            DependentQueuedRequestKind::RedactEvent,
+            DependentQueuedRequestKind::RedactEventWithReason { reason: None },
         )
         .await?;
 
@@ -1680,7 +1914,10 @@ impl StateStoreIntegrationTests for DynStateStore {
         assert_eq!(dependents[0].parent_transaction_id, txn0);
         assert_eq!(dependents[0].own_transaction_id, child_txn);
         assert!(dependents[0].parent_key.is_none());
-        assert_matches!(dependents[0].kind, DependentQueuedRequestKind::RedactEvent);
+        assert_matches!(
+            dependents[0].kind,
+            DependentQueuedRequestKind::RedactEventWithReason { .. }
+        );
 
         // Update the event id.
         let (event, event_type) = event0.raw();
@@ -1715,7 +1952,10 @@ impl StateStoreIntegrationTests for DynStateStore {
                 assert_eq!(received_event_type.as_str(), event_type);
             }
         );
-        assert_matches!(dependents[0].kind, DependentQueuedRequestKind::RedactEvent);
+        assert_matches!(
+            dependents[0].kind,
+            DependentQueuedRequestKind::RedactEventWithReason { .. }
+        );
 
         // Now remove it.
         let removed = self
@@ -1726,8 +1966,8 @@ impl StateStoreIntegrationTests for DynStateStore {
         // It worked.
         assert!(self.load_dependent_queued_requests(room_id).await?.is_empty());
 
-        // Now, inserting a dependent event and removing the original send queue event
-        // will NOT remove the dependent event.
+        // Now, inserting a dependent event and removing the original send queue
+        // event will NOT remove the dependent event.
         let txn1 = TransactionId::new();
         let event1 =
             SerializableEventContent::new(&RoomMessageEventContent::text_plain("hey2").into())?;
@@ -1745,7 +1985,7 @@ impl StateStoreIntegrationTests for DynStateStore {
             &txn0,
             ChildTransactionId::new(),
             MilliSecondsSinceUnixEpoch::now(),
-            DependentQueuedRequestKind::RedactEvent,
+            DependentQueuedRequestKind::RedactEventWithReason { reason: None },
         )
         .await?;
         assert_eq!(self.load_dependent_queued_requests(room_id).await?.len(), 1);
@@ -1788,7 +2028,7 @@ impl StateStoreIntegrationTests for DynStateStore {
             &txn,
             child_txn.clone(),
             MilliSecondsSinceUnixEpoch::now(),
-            DependentQueuedRequestKind::RedactEvent,
+            DependentQueuedRequestKind::RedactEventWithReason { reason: None },
         )
         .await?;
 
@@ -1798,7 +2038,10 @@ impl StateStoreIntegrationTests for DynStateStore {
         assert_eq!(dependents[0].parent_transaction_id, txn);
         assert_eq!(dependents[0].own_transaction_id, child_txn);
         assert!(dependents[0].parent_key.is_none());
-        assert_matches!(dependents[0].kind, DependentQueuedRequestKind::RedactEvent);
+        assert_matches!(
+            dependents[0].kind,
+            DependentQueuedRequestKind::RedactEventWithReason { .. }
+        );
 
         // Make it a reaction, instead of a redaction.
         self.update_dependent_queued_request(
@@ -1844,8 +2087,8 @@ impl StateStoreIntegrationTests for DynStateStore {
         {
             let mut all_rooms = self.get_room_infos(&RoomLoadSettings::All).await?;
 
-            // (We need to sort by `room_id` so that the test is stable across all
-            // `StateStore` implementations).
+            // (We need to sort by `room_id` so that the test is stable across
+            // all `StateStore` implementations).
             all_rooms.sort_by(|a, b| a.room_id.cmp(&b.room_id));
 
             assert_eq!(all_rooms.len(), 2);
@@ -1989,7 +2232,8 @@ impl StateStoreIntegrationTests for DynStateStore {
             event_id!("$t6"),
         ];
         // Helper for building the input for `upsert_thread_subscriptions()`,
-        // which is of the type: Vec<(&RoomId, &EventId, StoredThreadSubscription)>
+        // which is of the type: Vec<(&RoomId, &EventId,
+        // StoredThreadSubscription)>
         let build_subscription_updates = |subs: &[StoredThreadSubscription]| {
             threads
                 .iter()
@@ -2235,6 +2479,60 @@ impl StateStoreIntegrationTests for DynStateStore {
 
         Ok(())
     }
+
+    async fn test_missing_global_profiles(&self) -> TestResult {
+        // Given four users without any stored global profiles.
+        let alice = user_id!("@alice:localhost");
+        let bob = user_id!("@bob:localhost");
+        let carol = user_id!("@carol:localhost");
+        let dan = user_id!("@dan:localhost");
+        let requested = [dan, carol, bob, alice].map(ToOwned::to_owned);
+        assert_eq!(
+            self.get_missing_global_profiles(&requested).await?,
+            vec![dan, carol, bob, alice]
+        );
+
+        // When Alice's profile is stored with Bob's marked as unavailable, and
+        // Carol's is marked as unavailable later on.
+        let mut changes = StateChanges::default();
+        changes.global_profiles.insert(alice.to_owned(), {
+            let mut profile_changes = UserProfileChanges::new();
+            profile_changes.updated.insert(ProfileFieldName::DisplayName, json!("Alice"));
+            UserProfileUpdate::Updated(profile_changes)
+        });
+        changes
+            .unavailable_global_profiles
+            .insert(bob.to_owned(), MilliSecondsSinceUnixEpoch(uint!(1000)));
+        self.save_changes(&changes).await?;
+
+        let mut changes = StateChanges::default();
+        changes
+            .unavailable_global_profiles
+            .insert(carol.to_owned(), MilliSecondsSinceUnixEpoch(uint!(2000)));
+        self.save_changes(&changes).await?;
+
+        // Then only Dan's profile is missing.
+        assert_eq!(self.get_missing_global_profiles(&requested).await?, vec![dan]);
+
+        // When Bob's profile is received, and then dropped at a later date.
+        let mut changes = StateChanges::default();
+        changes.global_profiles.insert(bob.to_owned(), {
+            let mut profile_changes = UserProfileChanges::new();
+            profile_changes.updated.insert(ProfileFieldName::DisplayName, json!("Bob"));
+            UserProfileUpdate::Updated(profile_changes)
+        });
+        self.save_changes(&changes).await?;
+
+        let mut changes = StateChanges::default();
+        changes.global_profiles.insert(bob.to_owned(), UserProfileUpdate::Dropped);
+        self.save_changes(&changes).await?;
+
+        // Then Bob's profile is missing again, as it's no longer marked as
+        // unavailable.
+        assert_eq!(self.get_missing_global_profiles(&requested).await?, vec![dan, bob]);
+
+        Ok(())
+    }
 }
 
 /// Macro building to allow your StateStore implementation to run the entire
@@ -2243,7 +2541,8 @@ impl StateStoreIntegrationTests for DynStateStore {
 /// You need to provide a `async fn get_store() -> StoreResult<impl StateStore>`
 /// providing a fresh store on the same level you invoke the macro.
 ///
-/// ## Usage Example:
+/// ## Usage example
+///
 /// ```no_run
 /// # use matrix_sdk_base::store::{
 /// #    StateStore,
@@ -2315,6 +2614,12 @@ macro_rules! statestore_integration_tests {
             }
 
             #[async_test]
+            async fn test_retention_configuration_saving() -> TestResult {
+                let store = get_store().await?.into_state_store();
+                store.test_retention_configuration_saving().await
+            }
+
+            #[async_test]
             async fn test_sync_token_saving() -> TestResult {
                 let store = get_store().await?.into_state_store();
                 store.test_sync_token_saving().await
@@ -2363,6 +2668,18 @@ macro_rules! statestore_integration_tests {
             }
 
             #[async_test]
+            async fn test_stripped_state_is_kept_across_saves() -> TestResult {
+                let store = get_store().await?.into_state_store();
+                store.test_stripped_state_is_kept_across_saves().await
+            }
+
+            #[async_test]
+            async fn test_room_info_only_save_keeps_room_data() -> TestResult {
+                let store = get_store().await?.into_state_store();
+                store.test_room_info_only_save_keeps_room_data().await
+            }
+
+            #[async_test]
             async fn test_room_removal() -> TestResult {
                 let store = get_store().await?.into_state_store();
                 store.test_room_removal().await
@@ -2405,6 +2722,12 @@ macro_rules! statestore_integration_tests {
             }
 
             #[async_test]
+            async fn test_send_queue_sticky_events() -> TestResult {
+                let store = get_store().await?.into_state_store();
+                store.test_send_queue_sticky_events().await
+            }
+
+            #[async_test]
             async fn test_update_send_queue_dependent() -> TestResult {
                 let store = get_store().await?.into_state_store();
                 store.test_update_send_queue_dependent().await
@@ -2438,6 +2761,12 @@ macro_rules! statestore_integration_tests {
             async fn test_global_profiles_bulk_loading() -> TestResult {
                 let store = get_store().await?.into_state_store();
                 store.test_global_profiles_bulk_loading().await
+            }
+
+            #[async_test]
+            async fn test_missing_global_profiles() -> TestResult {
+                let store = get_store().await?.into_state_store();
+                store.test_missing_global_profiles().await
             }
         }
     };

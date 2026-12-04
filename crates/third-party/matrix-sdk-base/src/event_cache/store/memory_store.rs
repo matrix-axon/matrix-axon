@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::{Arc, RwLock as StdRwLock},
 };
 
@@ -40,11 +40,10 @@ use super::{
 ///
 /// Default if no other is configured at startup.
 ///
-/// Note that this store is not transactional. This is particularly
-/// relevant when calling [`EventCacheStore::handle_linked_chunk_updates`],
-/// which consumes a list of [`Update`]s. When processing this list, if
-/// one of the [`Update`]s fails, the previous updates in the list
-/// will not be reversed.
+/// Note that this store is not transactional. This is particularly relevant
+/// when calling [`EventCacheStore::handle_linked_chunk_updates`], which
+/// consumes a list of [`Update`]s. When processing this list, if one of the
+/// [`Update`]s fails, the previous updates in the list will not be reversed.
 #[derive(Debug, Clone)]
 pub struct MemoryStore {
     inner: Arc<StdRwLock<MemoryStoreInner>>,
@@ -111,6 +110,37 @@ impl EventCacheStore for MemoryStore {
         updates: Vec<Update<Event, Gap>>,
     ) -> Result<(), Self::Error> {
         let mut inner = self.inner.write().unwrap();
+
+        let is_complete_event = |event: &Event| {
+            let Some(event_id) = event.event_id() else {
+                error!("Found event with no ID");
+                return false;
+            };
+            if event.kind.event_type().is_none() {
+                error!(%event_id, "Found an event with no event type");
+                return false;
+            }
+            true
+        };
+
+        let updates = updates
+            .into_iter()
+            .filter_map(|update| match update {
+                Update::PushItems { at, items } => Some(Update::PushItems {
+                    at,
+                    items: items.into_iter().filter(is_complete_event).collect(),
+                }),
+                Update::ReplaceItem { at, item } => {
+                    if is_complete_event(&item) {
+                        Some(Update::ReplaceItem { at, item })
+                    } else {
+                        None
+                    }
+                }
+                update => Some(update),
+            })
+            .collect();
+
         inner
             .events
             .apply_updates(linked_chunk_id, updates)
@@ -168,15 +198,23 @@ impl EventCacheStore for MemoryStore {
         &self,
         room_id: &RoomId,
         thread_id: &EventId,
-    ) -> Result<ThreadInfo, Self::Error> {
+        insert_default_if_missing: bool,
+    ) -> Result<Option<ThreadInfo>, Self::Error> {
         let mut inner = self.inner.write().unwrap();
         let threads = &mut inner.threads;
 
         let key = (room_id.to_owned(), thread_id.to_owned());
+        let thread_info_entry = threads.entry(key);
 
-        let thread_info = threads.entry(key).or_default();
+        Ok(match thread_info_entry {
+            Entry::Occupied(entry) => Some(entry.get().clone()),
 
-        Ok(thread_info.clone())
+            Entry::Vacant(entry) if insert_default_if_missing => {
+                Some(entry.insert_entry(ThreadInfo::default()).get().clone())
+            }
+
+            Entry::Vacant(_) => None,
+        })
     }
 
     async fn update_thread_info(
@@ -282,8 +320,8 @@ impl EventCacheStore for MemoryStore {
             .collect();
 
         // Remove any duplicate events which may exist in both a room and thread
-        // linked chunk. Additionally, remove any position information from non-room
-        // linked chunks.
+        // linked chunk. Additionally, remove any position information from
+        // non-room linked chunks.
         let mut deduplicated = HashMap::new();
         for (linked_chunk_id, (event, position)) in related_events {
             let event_id = event
@@ -296,14 +334,42 @@ impl EventCacheStore for MemoryStore {
                     deduplicated.insert(event_id, (event, position));
                 }
                 _ => {
-                    // Remove position information from events that come
-                    // from any other type of linked chunk
+                    // Remove position information from events that come from
+                    // any other type of linked chunk
                     deduplicated.entry(event_id).or_insert_with(|| (event, None));
                 }
             }
         }
 
         Ok(deduplicated.into_values().collect())
+    }
+
+    async fn find_events_before_timestamp(
+        &self,
+        room_id: &RoomId,
+        cutoff_ms: u64,
+    ) -> Result<Vec<Event>, Self::Error> {
+        let inner = self.inner.read().unwrap();
+
+        let mut events_by_id = HashMap::new();
+        for (_, (event, _)) in inner.events.items(room_id) {
+            let Some(timestamp) = event.timestamp() else {
+                continue;
+            };
+            if u64::from(timestamp.get()) >= cutoff_ms {
+                continue;
+            }
+            let Some(event_id) = event.event_id() else {
+                continue;
+            };
+
+            events_by_id.entry(event_id.to_owned()).or_insert_with(|| event.clone());
+        }
+
+        let mut results: Vec<_> = events_by_id.into_values().collect();
+        results.sort_by_key(Event::timestamp);
+
+        Ok(results)
     }
 
     async fn get_room_events(

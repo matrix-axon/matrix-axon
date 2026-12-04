@@ -292,6 +292,7 @@ async fn send(
 ) -> Result<reqwest::Response, GatewayError> {
     let mut request = client
         .http_client()
+        .raw()
         .get(url)
         .header(ACCEPT_ENCODING, "identity")
         // The SDK's client carries a 30 s whole-request timeout, which reqwest

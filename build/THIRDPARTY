@@ -3,9 +3,9 @@ Open Source License Attributions
 The following open-source components are used in this application.
 
 OVERVIEW
-- MIT License (used by 579 crates)
+- MIT License (used by 582 crates)
 - Apache License 2.0 (used by 27 crates)
-- Unicode License v3 (used by 21 crates)
+- Unicode License v3 (used by 22 crates)
 - BSD 3-Clause "New" or "Revised" License (used by 14 crates)
 - Mozilla Public License 2.0 (used by 10 crates)
 - ISC License (used by 6 crates)
@@ -27,13 +27,13 @@ USED BY:
       - dunce 1.0.5
       - matrix-pickle 0.2.3
       - matrix-pickle-derive 0.2.3
-      - matrix-sdk 0.19.1
-      - matrix-sdk-base 0.19.1
-      - matrix-sdk-common 0.19.1
-      - matrix-sdk-crypto 0.19.1
-      - matrix-sdk-sqlite 0.19.1
-      - matrix-sdk-store-encryption 0.19.1
-      - matrix-sdk-ui 0.19.1
+      - matrix-sdk 0.20.0
+      - matrix-sdk-base 0.20.0
+      - matrix-sdk-common 0.20.0
+      - matrix-sdk-crypto 0.20.0
+      - matrix-sdk-sqlite 0.20.0
+      - matrix-sdk-store-encryption 0.20.0
+      - matrix-sdk-ui 0.20.0
       - prost 0.14.4
       - prost-derive 0.14.4
       - ryu 1.0.23
@@ -1122,7 +1122,7 @@ USED BY:
       - aead 0.6.1
   - Copyright (c) 2018-2024 The RustCrypto Project Developers
     Copyright (c) 2018 Artyom Pavlov
-      - aes 0.9.3
+      - aes 0.9.4
   - Copyright (c) 2018 Tom Kaitchuck
       - ahash 0.8.12
   - Copyright (c) Individual contributors
@@ -1148,8 +1148,6 @@ USED BY:
       - toml_edit 0.25.12+spec-1.1.0
       - toml_parser 1.1.2+spec-1.1.0
       - toml_write 0.1.2
-  - Copyright (c) 2014 Chris Morgan and the Teepee project developers
-      - anymap2 0.13.0
   - Copyright (c) 2017 arc-swap developers
       - arc-swap 1.9.2
   - Copyright (c) Ulrik Sverdrup "bluss" 2015-2023
@@ -1180,9 +1178,9 @@ USED BY:
       - num-bigint 0.4.8
       - num-integer 0.1.46
       - num-traits 0.2.19
-      - regex 1.13.1
-      - regex-automata 0.4.18
-      - regex-syntax 0.8.11
+      - regex 1.13.2
+      - regex-automata 0.4.19
+      - regex-syntax 0.8.12
   - Copyright (c) 2016 Paul Masurel
       - bitpacking 0.9.3
   - Copyright (c) 2018-2019 The RustCrypto Project Developers
@@ -1197,7 +1195,7 @@ USED BY:
   - Copyright (c) 2017 Matt Brubeck
       - by_address 1.2.1
   - Copyright (c) 2018 Carl Lerche
-      - bytes 1.12.1
+      - bytes 1.12.2
   - Copyright (c) 2018-2022 RustCrypto Developers
     Copyright (c) 2018 Artyom Pavlov
       - cbc 0.2.1
@@ -1209,18 +1207,18 @@ USED BY:
       - find-msvc-tools 0.1.9
       - futures-timer 3.0.4
       - jobserver 0.1.35
-      - js-sys 0.3.105
+      - js-sys 0.3.107
       - oauth2 5.0.0
       - openssl-probe 0.2.1
       - pkg-config 0.3.33
       - scoped-tls 1.0.1
       - socket2 0.6.4
-      - wasm-bindgen 0.2.128
-      - wasm-bindgen-futures 0.4.78
-      - wasm-bindgen-macro 0.2.128
-      - wasm-bindgen-macro-support 0.2.128
-      - wasm-bindgen-shared 0.2.128
-      - web-sys 0.3.105
+      - wasm-bindgen 0.2.130
+      - wasm-bindgen-futures 0.4.80
+      - wasm-bindgen-macro 0.2.130
+      - wasm-bindgen-macro-support 0.2.130
+      - wasm-bindgen-shared 0.2.130
+      - web-sys 0.3.107
   - Copyright (c) 2018 by Quickwit, Inc.
       - census 0.4.2
   - Copyright (c) 2019-2026 The RustCrypto Project Developers
@@ -1307,7 +1305,7 @@ USED BY:
       - heck 0.5.0
       - inlinable_string 0.1.15
       - unicode-bidi 0.3.18
-      - unicode-normalization 0.1.25
+      - unicode-normalization 0.1.26
       - unicode-properties 0.1.4
       - unicode-segmentation 1.13.3
       - unicode-width 0.2.2
@@ -1403,8 +1401,8 @@ USED BY:
   - Copyright (c) The Rust Project Developers
       - libc 0.2.186
   - Copyright (c) 2014 The rusqlite developers
-      - libsqlite3-sys 0.38.2
-      - rusqlite 0.40.2
+      - libsqlite3-sys 0.39.1
+      - rusqlite 0.41.1
   - Copyright (c) 2020 Project Developers
       - litrs 1.0.0
   - Copyright (c) 2019 Carl Lerche
@@ -1423,7 +1421,7 @@ USED BY:
     Copyright (c) 2015 Dan Burkert
       - memmap2 0.9.11
   - Copyright (c) 2014 Sean McArthur
-      - mime 0.3.17
+      - mime 0.3.18
   - Copyright (c) 2021 Jan Verbeek
       - mime2ext 0.1.54
   - Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -1456,7 +1454,7 @@ USED BY:
       - quick-error 2.0.1
   - Copyright 2018 Developers of the Rand project
     Copyright (c) 2014 The Rust Project Developers
-      - rand 0.10.2
+      - rand 0.10.4
       - rand 0.8.6
       - rand 0.9.4
       - rand_chacha 0.3.1
@@ -1484,7 +1482,7 @@ USED BY:
     Copyright (c) 2016 Artyom Pavlov
     Copyright (c) 2009-2013 Mozilla Foundation
     Copyright (c) 2006-2009 Graydon Hoare
-      - sha2 0.11.0
+      - sha2 0.11.3
   - Copyright (c) 2017 Pierre Krieger
       - shared_library 0.1.9
   - Copyright (c) 2016 Tomasz Miąsko
@@ -1552,7 +1550,7 @@ USED BY:
       - vte 0.15.0
   - Copyright (c) 2014 The Rust Project Developers
     Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
-      - uuid 1.26.1
+      - uuid 1.29.3
   - Copyright (c) 2017 Jim McGrath
       - vcpkg 0.2.15
   - Copyright (c) 2018-2019 Sean McArthur
@@ -1565,7 +1563,7 @@ USED BY:
       - zerocopy 0.8.52
       - zerocopy-derive 0.8.52
   - Copyright (c) 2018-2026 The RustCrypto Project Developers
-      - zeroize 1.9.0
+      - zeroize 1.9.2
   - (no copyright statement in the license text)
       - adler2 2.0.1
       - allocator-api2 0.2.21
@@ -1575,7 +1573,7 @@ USED BY:
       - curve25519-dalek-derive 0.1.1
       - displaydoc 0.2.6
       - emojis 0.8.2
-      - emojis 0.9.0
+      - emojis 0.9.1
       - erased-serde 0.4.10
       - etcetera 0.8.0
       - event-listener 5.4.2
@@ -1594,6 +1592,7 @@ USED BY:
       - paste 1.0.15
       - pin-project-lite 0.2.19
       - portable-atomic 1.13.1
+      - portable-atomic-util 0.2.8
       - prettyplease 0.2.37
       - proc-macro-crate 3.5.0
       - proc-macro2 1.0.106
@@ -1610,16 +1609,16 @@ USED BY:
       - serde_core 1.0.229
       - serde_derive 1.0.229
       - serde_html_form 0.4.1
-      - serde_json 1.0.151
+      - serde_json 1.0.154
       - serde_path_to_error 0.1.20
       - simd_cesu8 1.1.1
       - sqlformat 0.2.6
       - syn 2.0.118
       - syn 3.0.6
       - thiserror 1.0.69
-      - thiserror 2.0.20
+      - thiserror 2.0.21
       - thiserror-impl 1.0.69
-      - thiserror-impl 2.0.20
+      - thiserror-impl 2.0.21
       - tinyvec 1.11.0
       - typeid 1.0.3
       - typetag 0.2.22
@@ -1667,6 +1666,8 @@ USED BY:
       - aho-corasick 1.1.4
       - byteorder 1.5.0
       - byteorder-lite 0.1.0
+      - jiff 1.1.0
+      - jiff-core 1.1.0
       - memchr 2.8.2
       - utf8-ranges 1.0.5
       - walkdir 2.5.0
@@ -1812,6 +1813,112 @@ THE SOFTWARE.
 ================================================================================
 LICENSE: MIT License (SPDX ID: MIT)
 USED BY:
+  - (no copyright statement in the license text)
+      - anymap3 1.1.0
+      - async-stream 0.3.6
+      - async-stream-impl 0.3.6
+      - base64-simd 0.8.0
+      - brotli-decompressor 6.2.0
+      - chrono 0.4.45
+      - decancer 4.0.0
+      - gloo-timers 0.3.0
+      - gloo-timers 0.4.1
+      - governor 0.7.0
+      - htmlescape 0.3.1
+      - icy_sixel 0.5.0
+      - include_dir 0.7.4
+      - include_dir_macros 0.7.4
+      - jni 0.22.4
+      - jni-macros 0.22.4
+      - jni-sys-macros 0.4.1
+      - libm 0.2.16
+      - oauth2-reqwest 0.1.0-alpha.3
+      - ownedbytes 0.9.0
+      - pear 0.2.9
+      - pear_codegen 0.2.9
+      - quantette 0.5.1
+      - r-efi 5.3.0
+      - r-efi 6.0.0
+      - ruma 0.18.0
+      - ruma-client-api 0.26.0
+      - ruma-common 0.21.0
+      - ruma-events 0.36.0
+      - ruma-html 0.10.0
+      - ruma-identifiers-validation 0.14.1
+      - ruma-macros 0.20.3
+      - rustls-platform-verifier-android 0.1.1
+      - siphasher 1.0.3
+      - tantivy-bitpacker 0.10.0
+      - tantivy-columnar 0.7.0
+      - tantivy-common 0.11.0
+      - tantivy-query-grammar 0.26.0
+      - tantivy-sstable 0.7.0
+      - tantivy-stacker 0.7.0
+      - tantivy-tokenizer-api 0.7.0
+      - vsimd 0.8.0
+      - wasite 0.1.0
+      - whoami 1.6.1
+      - wide 0.7.33
+      - wide 0.8.3
+      - winapi-i686-pc-windows-gnu 0.4.0
+      - winapi-x86_64-pc-windows-gnu 0.4.0
+      - windows 0.58.0
+      - windows-core 0.58.0
+      - windows-core 0.62.2
+      - windows-implement 0.58.0
+      - windows-implement 0.60.2
+      - windows-interface 0.58.0
+      - windows-interface 0.59.3
+      - windows-link 0.2.1
+      - windows-result 0.2.0
+      - windows-result 0.4.1
+      - windows-strings 0.1.0
+      - windows-strings 0.5.1
+      - windows-sys 0.48.0
+      - windows-sys 0.59.0
+      - windows-sys 0.61.2
+      - windows-targets 0.48.5
+      - windows-targets 0.52.6
+      - windows_aarch64_gnullvm 0.48.5
+      - windows_aarch64_gnullvm 0.52.6
+      - windows_aarch64_msvc 0.48.5
+      - windows_aarch64_msvc 0.52.6
+      - windows_i686_gnu 0.48.5
+      - windows_i686_gnu 0.52.6
+      - windows_i686_gnullvm 0.52.6
+      - windows_i686_msvc 0.48.5
+      - windows_i686_msvc 0.52.6
+      - windows_x86_64_gnu 0.48.5
+      - windows_x86_64_gnu 0.52.6
+      - windows_x86_64_gnullvm 0.48.5
+      - windows_x86_64_gnullvm 0.52.6
+      - windows_x86_64_msvc 0.48.5
+      - windows_x86_64_msvc 0.52.6
+================================================================================
+MIT License
+
+Copyright (c) <year> <copyright holders>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
+following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial
+portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
+LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
+EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+================================================================================
+LICENSE: MIT License (SPDX ID: MIT)
+USED BY:
   - Copyright (c) 2025 Diogo Sousa
       - archery 1.2.2
   - Copyright (c) 2021 Sam Sartor
@@ -1918,7 +2025,7 @@ USED BY:
   - Copyright (c) Tokio Contributors
       - tokio 1.54.1
       - tokio-stream 0.1.19
-      - tokio-util 0.7.19
+      - tokio-util 0.7.20
   - Copyright (c) 2019 Yoshua Wuyts
     Copyright (c) Tokio Contributors
       - tokio-macros 2.7.0
@@ -1958,111 +2065,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
---------------------------------------------------------------------------------
-
-================================================================================
-LICENSE: MIT License (SPDX ID: MIT)
-USED BY:
-  - (no copyright statement in the license text)
-      - async-stream 0.3.6
-      - async-stream-impl 0.3.6
-      - base64-simd 0.8.0
-      - brotli-decompressor 6.2.0
-      - chrono 0.4.45
-      - decancer 3.3.3
-      - gloo-timers 0.3.0
-      - gloo-timers 0.4.0
-      - governor 0.7.0
-      - htmlescape 0.3.1
-      - icy_sixel 0.5.0
-      - include_dir 0.7.4
-      - include_dir_macros 0.7.4
-      - jni 0.22.4
-      - jni-macros 0.22.4
-      - jni-sys-macros 0.4.1
-      - libm 0.2.16
-      - oauth2-reqwest 0.1.0-alpha.3
-      - ownedbytes 0.9.0
-      - pear 0.2.9
-      - pear_codegen 0.2.9
-      - quantette 0.5.1
-      - r-efi 5.3.0
-      - r-efi 6.0.0
-      - ruma 0.17.2
-      - ruma-client-api 0.25.2
-      - ruma-common 0.20.2
-      - ruma-events 0.35.2
-      - ruma-html 0.9.0
-      - ruma-identifiers-validation 0.14.1
-      - ruma-macros 0.20.2
-      - rustls-platform-verifier-android 0.1.1
-      - siphasher 1.0.3
-      - tantivy-bitpacker 0.10.0
-      - tantivy-columnar 0.7.0
-      - tantivy-common 0.11.0
-      - tantivy-query-grammar 0.26.0
-      - tantivy-sstable 0.7.0
-      - tantivy-stacker 0.7.0
-      - tantivy-tokenizer-api 0.7.0
-      - vsimd 0.8.0
-      - wasite 0.1.0
-      - whoami 1.6.1
-      - wide 0.7.33
-      - wide 0.8.3
-      - winapi-i686-pc-windows-gnu 0.4.0
-      - winapi-x86_64-pc-windows-gnu 0.4.0
-      - windows 0.58.0
-      - windows-core 0.58.0
-      - windows-core 0.62.2
-      - windows-implement 0.58.0
-      - windows-implement 0.60.2
-      - windows-interface 0.58.0
-      - windows-interface 0.59.3
-      - windows-link 0.2.1
-      - windows-result 0.2.0
-      - windows-result 0.4.1
-      - windows-strings 0.1.0
-      - windows-strings 0.5.1
-      - windows-sys 0.48.0
-      - windows-sys 0.59.0
-      - windows-sys 0.61.2
-      - windows-targets 0.48.5
-      - windows-targets 0.52.6
-      - windows_aarch64_gnullvm 0.48.5
-      - windows_aarch64_gnullvm 0.52.6
-      - windows_aarch64_msvc 0.48.5
-      - windows_aarch64_msvc 0.52.6
-      - windows_i686_gnu 0.48.5
-      - windows_i686_gnu 0.52.6
-      - windows_i686_gnullvm 0.52.6
-      - windows_i686_msvc 0.48.5
-      - windows_i686_msvc 0.52.6
-      - windows_x86_64_gnu 0.48.5
-      - windows_x86_64_gnu 0.52.6
-      - windows_x86_64_gnullvm 0.48.5
-      - windows_x86_64_gnullvm 0.52.6
-      - windows_x86_64_msvc 0.48.5
-      - windows_x86_64_msvc 0.52.6
-================================================================================
-MIT License
-
-Copyright (c) <year> <copyright holders>
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
-associated documentation files (the "Software"), to deal in the Software without restriction, including
-without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the
-following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial
-portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT
-LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO
-EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 --------------------------------------------------------------------------------
 
@@ -3228,8 +3230,9 @@ LICENSE: Unicode License v3 (SPDX ID: Unicode-3.0)
 USED BY:
   - Copyright © 1991-2023 Unicode, Inc.
       - emojis 0.8.2
-      - emojis 0.9.0
+      - emojis 0.9.1
       - unicode-ident 1.0.24
+      - unicode-normalization 0.1.26
 ================================================================================
 UNICODE LICENSE V3
 

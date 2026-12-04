@@ -32,7 +32,7 @@ exclude = ["clients/web/src-tauri", "crates/third-party/matrix-sdk-base"]
 version = "0.2.4"
 edition = "2021"
 # Dictated by the dependency graph, not by anything this workspace writes:
-# matrix-sdk 0.19 and its sibling crates declare `rust-version = "1.96"`, so
+# matrix-sdk 0.20 and its sibling crates declare `rust-version = "1.96"`, so
 # cargo refuses to build at all below that. Claiming 1.86 while the graph
 # needs 1.96 is a promise no checkout can keep -- `rust-toolchain.toml` pins
 # the toolchain the gate actually runs.
@@ -81,12 +81,12 @@ include_dir = { version = "0.7" }
 fs4 = { version = "0.13" }
 
 # Matrix. Keep the SDK's default features (they carry its intended TLS/HTTP
-# stack — 0.19 exposes no standalone tls feature). Extra features are added at
+# stack — 0.20 exposes no standalone tls feature). Extra features are added at
 # the crate level.
-matrix-sdk    = { version = "=0.19.1" }
-matrix-sdk-ui = { version = "=0.19.1" }
-matrix-sdk-base = { version = "=0.19.1" }
-ruma-html = { version = "0.9" }
+matrix-sdk    = { version = "=0.20.0" }
+matrix-sdk-ui = { version = "=0.20.0" }
+matrix-sdk-base = { version = "=0.20.0" }
+ruma-html = { version = "0.10" }
 # Match the matrix-sdk dependency's validator so browse hints and join routing
 # accept the same server names. Check with cargo tree -i ruma-identifiers-validation
 # when updating the SDK.
