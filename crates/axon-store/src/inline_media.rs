@@ -94,20 +94,14 @@ impl Store {
                AND CASE WHEN edit.new_content IS NOT NULL THEN edit.inline_media_urls \
                         ELSE e.inline_media_urls END @> ARRAY[$2]::text[])"
         );
-        tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            sqlx_core::query_scalar::query_scalar(&sql)
+        crate::event_visibility::media_authorization("inline media", async {
+            Ok(sqlx_core::query_scalar::query_scalar(&sql)
                 .bind(account_id)
                 .bind(mxc)
-                .fetch_one(&self.read_pool),
-        )
+                .fetch_one(&self.read_pool)
+                .await?)
+        })
         .await
-        .map_err(|_| {
-            StoreError::Sqlx(sqlx_core::Error::Protocol(
-                "inline media authorization deadline exceeded".into(),
-            ))
-        })?
-        .map_err(StoreError::from)
     }
 
     /// Repair one bounded historical batch using the isolated maintenance pool.
