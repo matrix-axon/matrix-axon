@@ -457,6 +457,36 @@ impl Store {
         Ok(row)
     }
 
+    /// Whether a current room or member avatar in a joined room names this MXC.
+    /// The length predicates match the partial indexes on the two avatar fields.
+    pub async fn room_state_authorizes_avatar(
+        &self,
+        account_id: Uuid,
+        mxc_url: &str,
+    ) -> Result<bool, StoreError> {
+        if mxc_url.len() > 2048 || axon_core::media::parse_mxc(mxc_url).is_none() {
+            return Ok(false);
+        }
+        let joined = crate::event_visibility::media_room_is_joined("avatar");
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM room_state avatar \
+             WHERE avatar.account_id = $1 AND avatar.redacted IS DISTINCT FROM true \
+               AND ((avatar.event_type = 'm.room.avatar' AND avatar.state_key = '' \
+                     AND octet_length(avatar.content->>'url') <= 2048 \
+                     AND avatar.content->>'url' = $2) \
+                 OR (avatar.event_type = 'm.room.member' \
+                     AND octet_length(avatar.content->>'avatar_url') <= 2048 \
+                     AND avatar.content->>'avatar_url' = $2)) \
+               AND {joined})"
+        );
+        let authorized = sqlx_core::query_scalar::query_scalar(&sql)
+            .bind(account_id)
+            .bind(mxc_url)
+            .fetch_one(&self.read_pool)
+            .await?;
+        Ok(authorized)
+    }
+
     /// Fixed singleton detail read with content capped before transfer/decoding.
     /// Redaction evidence and retained fields come from the shared projection,
     /// never from the mere existence of a redaction row in the timeline log.

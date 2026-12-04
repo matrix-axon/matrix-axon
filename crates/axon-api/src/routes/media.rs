@@ -386,8 +386,8 @@ async fn serve_resolved(
         .await
         .map_err(|err| log_and_convert_media_error(account_id, mxc_url, route, err))?;
 
-    // Reaction keys carry no MIME metadata. Recognize only safe raster magic;
-    // HTML/SVG and unrecognized objects retain the octet-stream/nosniff fallback.
+    // Image references without trusted MIME metadata use safe raster magic.
+    // HTML/SVG and unrecognized objects keep the octet-stream/nosniff fallback.
     let content_type = if raster_only {
         correct_image_content_type(&mut resource, content_type).await
     } else {
@@ -402,9 +402,8 @@ async fn serve_resolved(
 pub(crate) const MEDIA_STREAM_PREFIX: &str = "/v1/media-stream/";
 
 /// The served type of an object that may have a stream ticket, or a `400`:
-/// only video and audio from an owning event. `raster_only` media, authorized
-/// by an image pack or an inline message, has no owning event and is never
-/// served as either, so it never gets a ticket.
+/// only video and audio from an owning event. Raster-only references carry no
+/// trusted MIME type and cannot mint a stream ticket.
 fn ticketable_content_type(
     content: &Value,
     mxc_url: &str,
@@ -810,19 +809,17 @@ fn describing_content(content: Value, mxc_url: &str) -> Value {
     }
 }
 
-/// Resolve the event owning `mxc_url` and its content, failing closed (`404`)
-/// if the event is missing, or if its content is `NULL` (redacted or a
-/// not-yet-decrypted UTD event) — we cannot determine whether the media is
-/// encrypted without it, and serving ciphertext as plain bytes under `200`
-/// would be worse than a `404`. Shared by [`get_media`] and
-/// [`get_media_thumbnail`].
+/// Resolve a timeline event describing the MXC or a reference to a raster
+/// image. If a matching event's content is unavailable, fail closed because
+/// its encryption status cannot be determined. Shared by full downloads,
+/// thumbnails and stream tickets.
 async fn resolve_media_content(
     store: &Store,
     account_id: Uuid,
     mxc_url: &str,
 ) -> Result<(Value, bool), ApiError> {
     if let Some(event) = store.get_event_by_mxc_url(account_id, mxc_url).await? {
-        // Keep attachment/encrypted-descriptor precedence over pack references.
+        // Keep attachment metadata and encrypted descriptors ahead of image references.
         let content = event.content.ok_or_else(|| {
             ApiError::from(MediaError::NotFound(format!(
                 "media unavailable (redacted or not yet decrypted): {mxc_url}"
@@ -833,13 +830,16 @@ async fn resolve_media_content(
         return Ok((describing_content(content, mxc_url), raster_only));
     }
     if store
-        .inline_message_authorizes_media(account_id, mxc_url)
+        .room_state_authorizes_avatar(account_id, mxc_url)
         .await?
+        || store
+            .inline_message_authorizes_media(account_id, mxc_url)
+            .await?
         || store
             .image_pack_authorizes_media(account_id, mxc_url)
             .await?
     {
-        // Inline images and packs never provide encrypted descriptors or trusted MIME types.
+        // These image references authorize the URL alone.
         return Ok((serde_json::json!({}), true));
     }
     Err(ApiError::from(MediaError::NotFound(mxc_url.to_owned())))
