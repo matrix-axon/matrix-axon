@@ -27,6 +27,8 @@ mod linked_events;
 mod room_details;
 #[path = "http/room_previews.rs"]
 mod room_previews;
+#[path = "http/room_state_avatars.rs"]
+mod room_state_avatars;
 #[path = "http/stream_tickets.rs"]
 mod stream_tickets;
 

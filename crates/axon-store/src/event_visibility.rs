@@ -146,10 +146,23 @@ pub(crate) fn event_is_redacted(target: &str) -> String {
 /// Missing membership follows the established get_event_if_joined behavior.
 pub(crate) fn media_room_is_visible(target: &str) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM room_state membership \
-         JOIN accounts owner ON owner.account_id = membership.account_id \
+        "NOT {}",
+        local_room_membership_exists(target, "IN ('leave', 'ban')")
+    )
+}
+
+/// State-only media requires evidence that the account has joined the room.
+pub(crate) fn media_room_is_joined(target: &str) -> String {
+    local_room_membership_exists(target, "= 'join'")
+}
+
+fn local_room_membership_exists(target: &str, predicate: &str) -> String {
+    // Resolve the account's user ID as the last component of the room-state key.
+    format!(
+        "EXISTS (SELECT 1 FROM room_state membership \
          WHERE membership.account_id = {target}.account_id AND membership.room_id = {target}.room_id \
-           AND membership.event_type = 'm.room.member' AND membership.state_key = owner.user_id \
-           AND membership.content->>'membership' IN ('leave', 'ban'))"
+           AND membership.event_type = 'm.room.member' \
+           AND membership.state_key = (SELECT user_id FROM accounts WHERE account_id = {target}.account_id) \
+           AND membership.content->>'membership' {predicate})"
     )
 }
