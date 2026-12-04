@@ -891,7 +891,9 @@ async fn resolve_event_media_content(
         // edit applied, so this is the content the card shows: an edit that
         // names new media serves it, and media it replaced is no longer this
         // event's, as on the kept path.
-        Some(row) if row.room_id == room_id => row.content.ok_or_else(not_found)?,
+        Some(row) if row.room_id == room_id && !is_avatar_state_event(&row.event_type) => {
+            row.content.ok_or_else(not_found)?
+        }
         Some(_) => return Err(not_found()),
         None => kept
             .get(account_id, room_id, event_id)
@@ -901,6 +903,10 @@ async fn resolve_event_media_content(
         return Err(not_found());
     }
     Ok(content)
+}
+
+pub(super) fn is_avatar_state_event(event_type: &str) -> bool {
+    matches!(event_type, "m.room.avatar" | "m.room.member")
 }
 
 /// Convert a [`MediaProxy`] failure into the response the client sees,

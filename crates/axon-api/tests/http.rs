@@ -1535,6 +1535,25 @@ async fn read_api_end_to_end() {
         .await
         .expect("member state");
     store
+        .upsert_room_state_for_local_user(
+            &RoomStateUpsert {
+                account_id,
+                room_id: &room_id,
+                event_type: "m.room.member",
+                state_key: &account_user_id,
+                event_id: "$own-join:localhost",
+                sender: &account_user_id,
+                origin_ts: 1,
+                content: Some(json!({
+                    "membership": "join",
+                    "avatar_url": "mxc://hs/own-avatar"
+                })),
+            },
+            Some(&account_user_id),
+        )
+        .await
+        .expect("local join");
+    store
         .upsert_room_state(&RoomStateUpsert {
             account_id,
             room_id: &room_id,
@@ -1600,7 +1619,7 @@ async fn read_api_end_to_end() {
             Arc::new(StubTrust::ok()),
             Arc::new(StubDeviceList::ok()),
             Arc::new(StubTokenVerifier::ok()),
-            Arc::new(StubMediaProxy),
+            Arc::new(ConfiguredMediaProxy::ok(b"\x89PNG\r\n\x1a\nprofile")),
             None,
         )
         .with_member_profiles(member_profiles.clone()),
@@ -1744,6 +1763,11 @@ async fn read_api_end_to_end() {
     assert_eq!(member["data"]["sender"], "@jamie:localhost");
     assert_eq!(member["data"]["prev_content"], member_prev_content);
 
+    let profile_path = format!("/v1/media/{account_id}/hs/profile-alice");
+    assert_eq!(
+        get_media_bytes(&app, &profile_path, None).await.0,
+        StatusCode::NOT_FOUND
+    );
     let (status, members) = get(
         &app,
         &format!("/v1/accounts/{account_id}/rooms/{room_id}/members"),
@@ -1751,12 +1775,38 @@ async fn read_api_end_to_end() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let members = members["data"].as_array().expect("members");
-    assert_eq!(members.len(), 1);
-    assert_eq!(members[0]["user_id"], "@alice:localhost");
-    assert_eq!(members[0]["avatar_url"], "mxc://hs/profile-alice");
+    assert_eq!(members.len(), 2);
+    let alice = members
+        .iter()
+        .find(|member| member["user_id"] == "@alice:localhost")
+        .unwrap();
+    assert_eq!(alice["avatar_url"], "mxc://hs/profile-alice");
     assert_eq!(
         member_profiles.calls(),
         vec![(room_id.clone(), vec!["@alice:localhost".to_owned()])]
+    );
+    let (status, headers, body) = get_media_bytes(&app, &profile_path, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/png");
+    assert_eq!(body, b"\x89PNG\r\n\x1a\nprofile");
+
+    store
+        .upsert_room_state(&RoomStateUpsert {
+            account_id,
+            room_id: &room_id,
+            event_type: "m.room.member",
+            state_key: "@alice:localhost",
+            event_id: "$updated-member:localhost",
+            sender: "@alice:localhost",
+            origin_ts: 2_500,
+            content: Some(json!({ "membership": "join", "displayname": "Alice" })),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        get_media_bytes(&app, &profile_path, Some("*")).await.0,
+        StatusCode::NOT_FOUND,
+        "a fallback observed for the previous member event cannot authorize a cache hit"
     );
 
     // Unknown event -> 404 with not_found code.

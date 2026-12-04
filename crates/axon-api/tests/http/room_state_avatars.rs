@@ -108,6 +108,30 @@ async fn current_joined_room_state_authorizes_avatar_media() {
             StatusCode::NOT_MODIFIED
         );
     }
+    for avatar in [&room_avatar, &member_avatar] {
+        store
+            .upsert_event(&NewEvent {
+                account_id,
+                room_id: &room_id,
+                event_id: avatar.event_id,
+                sender: avatar.sender,
+                origin_ts: avatar.origin_ts,
+                event_type: avatar.event_type,
+                content: avatar.content.clone(),
+                raw_event: json!({"type": avatar.event_type, "state_key": avatar.state_key, "content": avatar.content}),
+                megolm_session_id: None,
+                redacts: None,
+                relates_to: None,
+                decrypted_body_text: None,
+            })
+            .await
+            .unwrap();
+    }
+    for uri in [&room_path, &member_path] {
+        let (status, headers, _) = get_media_bytes(&app, uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers["content-type"], "image/png");
+    }
     for uri in [
         format!(
             "/v1/media/{}/example.org/room-avatar",
@@ -132,6 +156,38 @@ async fn current_joined_room_state_authorizes_avatar_media() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
     store
+        .set_account_state(account_id, AccountState::Deactivated)
+        .await
+        .unwrap();
+    assert_eq!(
+        get_media_bytes(&app, &room_path, Some("*")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    store
+        .set_account_state(account_id, AccountState::Active)
+        .await
+        .unwrap();
+
+    store
+        .upsert_room_state_with_redaction(
+            &membership,
+            Some(&user_id),
+            RoomStateRedaction::Redacted { event_id: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        get_media_bytes(&app, &member_path, Some("*")).await.0,
+        StatusCode::NOT_FOUND
+    );
+    membership.event_id = "$joined-again:localhost";
+    membership.origin_ts = 3;
+    store
+        .upsert_room_state_for_local_user(&membership, Some(&user_id))
+        .await
+        .unwrap();
+
+    store
         .upsert_room_state_with_redaction(
             &room_avatar,
             None,
@@ -148,7 +204,7 @@ async fn current_joined_room_state_authorizes_avatar_media() {
     }
 
     membership.event_id = "$left:localhost";
-    membership.origin_ts = 3;
+    membership.origin_ts = 4;
     membership.content = Some(json!({"membership": "leave"}));
     store
         .upsert_room_state_for_local_user(&membership, Some(&user_id))
@@ -160,7 +216,7 @@ async fn current_joined_room_state_authorizes_avatar_media() {
             StatusCode::NOT_FOUND
         );
     }
-    assert_eq!(proxy.calls().len(), 2);
+    assert_eq!(proxy.calls().len(), 4);
     assert!(proxy
         .calls()
         .iter()
