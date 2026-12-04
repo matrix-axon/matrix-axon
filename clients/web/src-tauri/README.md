@@ -753,6 +753,15 @@ base64 < '<google-services.json>' | gh secret set GOOGLE_SERVICES_JSON --repo ma
 The Firebase API key in `google-services.json` is restricted in Google Cloud Console by package name and certificate.
 It must list the SHA-1 of the distribution certificate and of Play's app signing certificate, or the builds signed with the missing one cannot register for push.
 
+### After a release
+
+The F-Droid repository ([`matrix-axon/fdroid`](https://github.com/matrix-axon/fdroid)) looks for new releases on a schedule, which GitHub can start many hours late.
+Once the APK is attached to the release, publish it to F-Droid at once:
+
+```sh
+gh workflow run publish.yml --repo matrix-axon/fdroid
+```
+
 ## The bundle identifier is settled
 
 `org.matrixaxon.axon`, confirmed for ADR 0102 § 4. It is a permanent store

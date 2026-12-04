@@ -184,6 +184,7 @@ With the client installed, open [this link to add the repository](https://fdroid
 - Fingerprint (SHA-256): `5fed7edcd1f8f89906f14d3406216a649de9f99e540ffad1fea3fe0ac1a4c220`
 
 It serves the same APK, so you can move between the download and F-Droid without uninstalling.
-A new release appears there within a few hours of its APK being published.
+A new release can take a day or so to appear there after its APK is published.
 
-A Play Store beta build is available; post in [#axon-developer:bostoncoop.net](https://matrix.to/#/%23axon-developer%3Abostoncoop.net) to be added to the beta distribution. Once we have sufficient beta testers, we'll be able to push a release version.
+A Play Store beta build is available, and anyone can [opt in to the closed test](https://play.google.com/apps/testing/org.matrixaxon.axon).
+Once we have sufficient beta testers, we'll be able to push a release version.
