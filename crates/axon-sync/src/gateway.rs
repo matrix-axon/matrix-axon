@@ -139,7 +139,7 @@ fn trust_refusal(err: &matrix_sdk::Error) -> Option<SendTrustRefusal> {
 /// [`map_sdk_err`] for an event send in `room`, which also logs a trust
 /// refusal at info (ADR 0136 decision 13). Only encrypted event sends share a
 /// room key, so only they can be refused this way. Reactions are not among
-/// them: matrix-sdk 0.19 sends `m.reaction` in plaintext even in an encrypted
+/// them: matrix-sdk 0.20 sends `m.reaction` in plaintext even in an encrypted
 /// room, so the reaction path keeps plain [`map_sdk_err`].
 fn map_send_err(account_id: Uuid, room: &Room) -> impl FnOnce(matrix_sdk::Error) -> GatewayError {
     let room_id = room.room_id().to_owned();
@@ -784,7 +784,7 @@ fn thread_member_root(relation: Relation<'_>) -> Result<Option<OwnedEventId>, Ga
 /// Upload `bytes` for a media send: an encrypted upload (`EncryptedFile`) when
 /// `encrypted`, a plain one otherwise. The caller decides `encrypted` once per
 /// send, so an attachment and its thumbnail always agree, as they did inside
-/// `Room::send_attachment` (matrix-sdk 0.19 `prepare_and_send_attachment`).
+/// `Room::send_attachment` (matrix-sdk 0.20 `prepare_and_send_attachment`).
 /// A refusal as too large is reported to `refusals` here, before a caller
 /// that tolerates the failure (a thumbnail) can discard it.
 async fn upload_media_source_with_encryption(
@@ -2619,7 +2619,7 @@ impl SdkGateway {
             GatewayError::Invalid("avatar upload must declare a content type".to_owned())
         })?;
         let content_type = effective_mime(MediaSendKind::Image, Some(content_type))?;
-        // matrix-sdk 0.19.1's `Room::upload_avatar`, in its two steps, so the
+        // matrix-sdk 0.20.0's `Room::upload_avatar`, in its two steps, so the
         // upload's refusal as too large is told apart from the state event's:
         // the same `Media::upload` (default request config, no thumbnail),
         // then `set_avatar_url` with an `ImageInfo` carrying only the
@@ -2824,7 +2824,7 @@ impl SdkGateway {
             GatewayError::Invalid("avatar upload must declare a content type".to_owned())
         })?;
         let content_type = effective_mime(MediaSendKind::Image, Some(content_type))?;
-        // matrix-sdk 0.19.1's `Account::upload_avatar`, in its two steps, as
+        // matrix-sdk 0.20.0's `Account::upload_avatar`, in its two steps, as
         // for a room avatar: `Media::upload`, then `set_avatar_url`.
         let upload = client
             .media()

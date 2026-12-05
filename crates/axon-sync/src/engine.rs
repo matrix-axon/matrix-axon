@@ -1886,7 +1886,7 @@ trait ReceiptEvidence {
 ///    store with an event that was never loaded. Conversely, when the event
 ///    *is* in the chunk, `select_best_receipt` always finds it (or a newer
 ///    receipt) and counts from there. So chunk membership is exactly the
-///    "anchored" condition. Checked against matrix-sdk 0.19.1.
+///    "anchored" condition. Checked against matrix-sdk 0.19.1 and 0.20.0.
 /// 2. **Every pending receipt names an event that precedes it**, so none of them
 ///    can be the real read position.
 ///
@@ -1912,7 +1912,15 @@ impl ReceiptEvidence for RoomReceiptEvidence<'_> {
     async fn in_chunk(&self, event_id: &str) -> bool {
         let room_id = self.room.room_id();
         let account_id = self.account_id;
-        let cache = match self.room.event_cache().await {
+        let client = self.room.client();
+        // `None` only when the client was built with the event cache
+        // disabled, which Axon's builders never do. Were it so, this would
+        // fire on every check in every room, so it stays at debug.
+        let Some(event_cache) = client.event_cache() else {
+            tracing::debug!(%account_id, %room_id, "event cache is disabled");
+            return false;
+        };
+        let cache = match event_cache.room(room_id).await {
             Ok((cache, _drop_handles)) => cache,
             Err(err) => {
                 tracing::warn!(%account_id, %room_id, error = %err, "failed to open room event cache");

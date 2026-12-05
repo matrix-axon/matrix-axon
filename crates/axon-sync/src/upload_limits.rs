@@ -373,11 +373,17 @@ async fn refresh(
     let elapsed_ms = started.elapsed().as_millis();
     let answer = match result {
         // A limit of 0 would refuse every upload, which no homeserver means.
-        Ok(Ok(0)) => {
+        Ok(Ok(Some(0))) => {
             tracing::warn!(%account_id, elapsed_ms, error_kind = "zero_limit", "upload limit: homeserver reported m.upload.size 0; using Axon's own cap");
             Lookup::Failed
         }
-        Ok(Ok(bytes)) => {
+        // `m.upload.size` is optional: the homeserver has a limit it does not
+        // advertise, so the limit stays unknown.
+        Ok(Ok(None)) => {
+            tracing::debug!(%account_id, elapsed_ms, error_kind = "no_limit", retry_secs = RETRY_AFTER.as_secs(), "upload limit: homeserver advertises no m.upload.size; using Axon's own cap");
+            Lookup::Failed
+        }
+        Ok(Ok(Some(bytes))) => {
             tracing::debug!(%account_id, homeserver_max_bytes = bytes, elapsed_ms, "upload limit: lookup succeeded");
             Lookup::Answered(bytes)
         }
@@ -408,9 +414,9 @@ async fn refresh(
 /// The homeserver's media config, without the SDK's retries: the
 /// authenticated `GET /_matrix/client/v1/media/config` where the homeserver
 /// supports it, else the legacy `/_matrix/media/v3/config`, the same choice
-/// the SDK makes for its own pre-upload check. A response with no
-/// `m.upload.size` fails to parse, which is the same "unknown" as an error.
-async fn fetch_upload_size(client: &Client) -> Result<u64, HttpError> {
+/// the SDK makes for its own pre-upload check. `None` when the response has
+/// no `m.upload.size`, which the spec allows.
+async fn fetch_upload_size(client: &Client) -> Result<Option<u64>, HttpError> {
     use matrix_sdk::ruma::api::client::media;
     use matrix_sdk::ruma::api::Metadata;
 
@@ -432,7 +438,7 @@ async fn fetch_upload_size(client: &Client) -> Result<u64, HttpError> {
             .await?
             .upload_size
     };
-    Ok(u64::from(upload_size))
+    Ok(upload_size.map(u64::from))
 }
 
 #[cfg(test)]
@@ -817,7 +823,10 @@ mod tests {
             ))
             .await;
             let client = client_for(addr, MatrixVersion::V1_11).await;
-            assert_eq!(fetch_upload_size(&client).await.unwrap(), 1_073_741_824);
+            assert_eq!(
+                fetch_upload_size(&client).await.unwrap(),
+                Some(1_073_741_824)
+            );
         }
 
         #[tokio::test]
@@ -829,7 +838,7 @@ mod tests {
             ))
             .await;
             let client = client_for(addr, MatrixVersion::V1_1).await;
-            assert_eq!(fetch_upload_size(&client).await.unwrap(), 52_428_800);
+            assert_eq!(fetch_upload_size(&client).await.unwrap(), Some(52_428_800));
         }
 
         #[tokio::test]
@@ -843,9 +852,6 @@ mod tests {
                     StatusCode::INTERNAL_SERVER_ERROR,
                     json!({"errcode": "M_UNKNOWN", "error": "boom"}),
                 ),
-                // `m.upload.size` is optional in the spec; without it the
-                // limit is unknown.
-                (StatusCode::OK, json!({})),
             ] {
                 let addr = serve(config_route(V1, status, body.clone())).await;
                 let client = client_for(addr, MatrixVersion::V1_11).await;
@@ -854,6 +860,11 @@ mod tests {
                     "{status} {body} must not yield a limit"
                 );
             }
+            // `m.upload.size` is optional in the spec; without it the limit
+            // is unknown.
+            let addr = serve(config_route(V1, StatusCode::OK, json!({}))).await;
+            let client = client_for(addr, MatrixVersion::V1_11).await;
+            assert_eq!(fetch_upload_size(&client).await.unwrap(), None);
         }
     }
 }

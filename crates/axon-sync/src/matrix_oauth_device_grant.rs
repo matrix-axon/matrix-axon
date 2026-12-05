@@ -25,9 +25,9 @@ use crate::bounded_body::{read_bounded_body, BoundedBodyError};
 /// in the pinned matrix-rust-sdk (`authentication/oauth/mod.rs`), so QR login
 /// and browser sign-in present the same request to the authorization server.
 /// Re-read them whenever the SDK pin moves (ADR 0117).
-const SCOPE_CLIENT_API: &str = "urn:matrix:org.matrix.msc2967.client:api:*";
+const SCOPE_CLIENT_API: &str = "urn:matrix:client:api:*";
 /// Prefix of the scope binding the token to one Matrix device ID.
-const SCOPE_DEVICE_PREFIX: &str = "urn:matrix:org.matrix.msc2967.client:device:";
+const SCOPE_DEVICE_PREFIX: &str = "urn:matrix:client:device:";
 const DEVICE_CODE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 
 const MAX_DEVICE_AUTHORIZATION_RESPONSE_BYTES: usize = 16 * 1024;
@@ -737,8 +737,8 @@ mod tests {
     fn scope_names_the_api_and_exactly_the_given_device() {
         assert_eq!(
             login_scope(device_id!("AXONDEVICE")),
-            "urn:matrix:org.matrix.msc2967.client:api:* \
-             urn:matrix:org.matrix.msc2967.client:device:AXONDEVICE"
+            "urn:matrix:client:api:* \
+             urn:matrix:client:device:AXONDEVICE"
         );
     }
 
@@ -1362,8 +1362,8 @@ mod tests {
                 ("client_id".to_owned(), "axon-client".to_owned()),
                 (
                     "scope".to_owned(),
-                    "urn:matrix:org.matrix.msc2967.client:api:* \
-                     urn:matrix:org.matrix.msc2967.client:device:AXONDEVICE"
+                    "urn:matrix:client:api:* \
+                     urn:matrix:client:device:AXONDEVICE"
                         .to_owned()
                 ),
             ]

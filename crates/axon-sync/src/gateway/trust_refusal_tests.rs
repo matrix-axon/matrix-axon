@@ -314,7 +314,7 @@ async fn a_real_sdk_send_from_an_unverified_identity_is_typed() {
     ));
 }
 
-/// matrix-sdk 0.19 sends `m.reaction` in plaintext even in an encrypted room,
+/// matrix-sdk 0.20 sends `m.reaction` in plaintext even in an encrypted room,
 /// so the setting never refuses a reaction and its route documents no trust
 /// 409. If an SDK upgrade starts encrypting reactions, this fails and the
 /// reaction route needs the refusal mapping and its 409 back.

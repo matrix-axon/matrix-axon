@@ -557,7 +557,7 @@ See the [Matrix alias API](https://spec.matrix.org/v1.19/client-server-api/#get_
 
 ## Sync coverage and remaining acquisition
 
-Axon uses matrix-sdk-ui 0.19.1's `SyncService` room-list required-state defaults.
+Axon uses matrix-sdk-ui 0.20.0's `SyncService` room-list required-state defaults.
 Those request canonical-alias, creation, join-rule, encryption, power-level, and history-visibility state, including their full content.
 The defaults do not request guest-access or server-ACL state.
 Axon's supplementary state-only connection (`axon-state`, the [custom emoji](custom-emoji.md) transport from ADR 0124) requests both for every non-invite room, in its existing 100-room pages, and delivers later changes live.
