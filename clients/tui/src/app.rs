@@ -945,9 +945,9 @@ pub(crate) struct App {
     /// line survives until the result lands rather than being clobbered by a
     /// second `/send` started mid-upload.
     pub(crate) media_send_busy: bool,
-    /// The last `/send` whose `send-media` failed with a `txn_id`, so that
+    /// Recent `/send`s whose `send-media` failed with a `txn_id`, so that
     /// the same `/send` again joins it rather than posting twice (#1212).
-    pub(crate) media_send_retry: Option<media_send::MediaSendRetry>,
+    pub(crate) media_send_retries: media_send::MediaSendRetries,
     /// True while an M19 room membership/moderation action is in flight, so
     /// progress and outcome status are not overwritten by unrelated refreshes.
     pub(crate) room_action_busy: bool,
@@ -1413,7 +1413,7 @@ impl App {
             lifecycle_tx: None,
             lifecycle_busy: false,
             media_send_busy: false,
-            media_send_retry: None,
+            media_send_retries: Default::default(),
             room_action_busy: false,
             pending_memberships: HashMap::new(),
             pending_join_open: None,

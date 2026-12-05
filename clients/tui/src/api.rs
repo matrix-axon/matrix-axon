@@ -47,8 +47,9 @@ const SERVER_SEND_MEDIA_STEPS: [Duration; 3] = [
     Duration::from_secs(30),
 ];
 /// The 5 s a client thumbnail may take before the send (ADR 0142 section 8).
-/// The TUI never sends one; it is counted so this ceiling matches the web
-/// client's and survives the TUI starting to.
+/// The TUI sends no client thumbnail today. The 5 s is counted anyway, so
+/// this ceiling matches the web client's and still covers the server's
+/// longest send if the TUI ever starts sending one.
 const SERVER_CLIENT_THUMBNAIL_BUDGET: Duration = Duration::from_secs(5);
 /// How far past the server's ceiling the TUI waits, so that the server's own
 /// timeout answers rather than the TUI hanging up on a send that may land.
