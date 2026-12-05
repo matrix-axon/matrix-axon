@@ -1913,8 +1913,11 @@ impl ReceiptEvidence for RoomReceiptEvidence<'_> {
         let room_id = self.room.room_id();
         let account_id = self.account_id;
         let client = self.room.client();
+        // `None` only when the client was built with the event cache
+        // disabled, which Axon's builders never do. Were it so, this would
+        // fire on every check in every room, so it stays at debug.
         let Some(event_cache) = client.event_cache() else {
-            tracing::warn!(%account_id, %room_id, "event cache is disabled");
+            tracing::debug!(%account_id, %room_id, "event cache is disabled");
             return false;
         };
         let cache = match event_cache.room(room_id).await {
