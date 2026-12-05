@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::support::*;
 use crate::api::AxonClient;
 use crate::app::lifecycle::LifecycleOutcome;
-use crate::app::{App, Status};
+use crate::app::{App, Mode, Status};
 
 /// One request the stub answered.
 #[derive(Debug, Clone)]
@@ -31,6 +31,9 @@ struct Server {
     upload_limit: Option<serde_json::Value>,
     /// The status `send-media` answers, in turn; `200` once they run out.
     send_media_statuses: Arc<Mutex<Vec<u16>>>,
+    /// Written over a local file when capabilities are next asked for, as a
+    /// file still being written changes during that round trip.
+    rewrite_on_capabilities: Arc<Mutex<Option<(std::path::PathBuf, usize)>>>,
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
@@ -43,6 +46,7 @@ impl Server {
             capabilities,
             upload_limit,
             send_media_statuses: Arc::default(),
+            rewrite_on_capabilities: Arc::default(),
             seen: Arc::default(),
         }
     }
@@ -61,6 +65,9 @@ impl Server {
     fn answer(&self, method: &str, target: &str) -> (u16, String) {
         let path = target.split('?').next().unwrap_or(target);
         if path == "/v1/capabilities" {
+            if let Some((file, len)) = self.rewrite_on_capabilities.lock().unwrap().take() {
+                std::fs::write(file, vec![1_u8; len]).unwrap();
+            }
             return match &self.capabilities {
                 Some(body) => (200, serde_json::json!({ "data": body }).to_string()),
                 None => (
@@ -187,6 +194,7 @@ fn local_file(name: &str, len: usize) -> std::path::PathBuf {
 fn app_for(base: String) -> (App, mpsc::UnboundedReceiver<LifecycleOutcome>) {
     let mut app = app_with_rooms(vec![room("!room:example.com", None, Some("Room"))]);
     app.rooms.selected = Some(0);
+    app.mode = Mode::Compose;
     app.client = AxonClient::new(base, None);
     let (tx, rx) = mpsc::unbounded_channel();
     app.lifecycle_tx = Some(tx);
@@ -199,6 +207,23 @@ async fn send(
     path: &std::path::Path,
 ) -> String {
     app.send_media_to_room(path.to_string_lossy().into_owned(), Some("look".to_owned()));
+    settle(app, rx).await
+}
+
+/// Type `line` and press Enter, as the user does.
+async fn submit(
+    app: &mut App,
+    rx: &mut mpsc::UnboundedReceiver<LifecycleOutcome>,
+    line: &str,
+) -> String {
+    app.input.buffer = line.to_owned();
+    app.move_cursor_to_end();
+    let input = app.take_input_for_submit();
+    app.handle_command(crate::command::parse(&input)).await;
+    settle(app, rx).await
+}
+
+async fn settle(app: &mut App, rx: &mut mpsc::UnboundedReceiver<LifecycleOutcome>) -> String {
     let outcome = rx.recv().await.expect("the send reports back");
     app.handle_lifecycle_outcome(outcome).await;
     assert!(!app.media_send_busy);
@@ -249,7 +274,7 @@ async fn a_new_server_gets_video_and_audio_kinds_and_a_txn_id() {
         .collect();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0], ids[1], "two sends never share a txn_id");
-    assert!(app.media_send_retry.is_none());
+    assert!(app.media_send_retries.is_empty());
 }
 
 #[tokio::test]
@@ -323,17 +348,164 @@ async fn the_same_send_after_a_timeout_reuses_its_txn_id() {
         status.contains("it may still arrive, and the same /send again will not post it twice"),
         "{status}"
     );
-    assert!(app.media_send_retry.is_some());
+    assert!(!app.media_send_retries.is_empty());
 
     assert_eq!(send(&mut app, &mut rx, &path).await, "sent");
     let sends = server.requests_to("/send-media");
     assert_eq!(sends.len(), 2);
     assert_eq!(json(&sends[0])["txn_id"], json(&sends[1])["txn_id"]);
-    assert!(app.media_send_retry.is_none(), "a success forgets the id");
+    assert!(
+        app.media_send_retries.is_empty(),
+        "a success forgets the id"
+    );
 
     // A new send after that gets an id of its own.
     assert_eq!(send(&mut app, &mut rx, &path).await, "sent");
     let sends = server.requests_to("/send-media");
     assert_ne!(json(&sends[1])["txn_id"], json(&sends[2])["txn_id"]);
     assert!(server.seen().iter().all(|seen| seen.method != "DELETE"));
+}
+
+#[tokio::test]
+async fn a_failed_send_comes_back_with_its_reply_and_enter_joins_it() {
+    let server = new_server();
+    server.send_media_statuses.lock().unwrap().push(504);
+    let (mut app, mut rx) = app_for(server.clone().spawn().await);
+    let path = local_file("my clip.mp4", 64);
+    let typed = format!("/send '{}' look at this", path.display());
+    app.pending_reply = Some("$parent".to_owned());
+
+    let status = submit(&mut app, &mut rx, &typed).await;
+    assert!(status.contains("may still arrive"), "{status}");
+    let restored = app.input.buffer.clone();
+    assert_eq!(
+        restored,
+        format!(
+            "/send {} look at this",
+            path.display().to_string().replace(' ', "\\ ")
+        )
+    );
+    assert_eq!(app.pending_reply.as_deref(), Some("$parent"));
+
+    // Enter on the restored line is the same send.
+    assert_eq!(submit(&mut app, &mut rx, &restored).await, "sent");
+    let sends = server.requests_to("/send-media");
+    assert_eq!(sends.len(), 2);
+    assert_eq!(json(&sends[0])["txn_id"], json(&sends[1])["txn_id"]);
+    assert_eq!(json(&sends[1])["reply_to"], "$parent");
+    assert_eq!(json(&sends[1])["caption"], "look at this");
+    assert!(app.input.buffer.is_empty(), "a success restores nothing");
+    assert_eq!(app.pending_reply, None);
+}
+
+#[tokio::test]
+async fn a_local_refusal_comes_back_with_its_thread_target() {
+    let server = new_server();
+    let (mut app, mut rx) = app_for(server.clone().spawn().await);
+    let path = local_file("big.mp4", 11_000_000);
+    app.pending_thread = Some("$root".to_owned());
+
+    let status = submit(&mut app, &mut rx, &format!("/send {}", path.display())).await;
+
+    assert!(status.contains("upload limit"), "{status}");
+    assert_eq!(app.input.buffer, format!("/send {}", path.display()));
+    assert_eq!(app.pending_thread.as_deref(), Some("$root"));
+    assert!(server.requests_to("/send-media").is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_send_never_replaces_what_the_user_did_meanwhile() {
+    let server = new_server();
+    server
+        .send_media_statuses
+        .lock()
+        .unwrap()
+        .extend([504, 504, 504]);
+    let (mut app, mut rx) = app_for(server.clone().spawn().await);
+    let path = local_file("clip.mp4", 64);
+    let line = format!("/send {}", path.display());
+
+    // Text typed during the flight stays, and the reply is not revived.
+    app.pending_reply = Some("$parent".to_owned());
+    app.input.buffer = line.clone();
+    let input = app.take_input_for_submit();
+    app.handle_command(crate::command::parse(&input)).await;
+    app.input.buffer = "hello".to_owned();
+    settle(&mut app, &mut rx).await;
+    assert_eq!(app.input.buffer, "hello");
+    assert_eq!(app.pending_reply, None);
+
+    // A new reply target set during the flight stays as it is.
+    app.input.buffer.clear();
+    app.pending_reply = Some("$parent".to_owned());
+    app.input.buffer = line.clone();
+    let input = app.take_input_for_submit();
+    app.handle_command(crate::command::parse(&input)).await;
+    app.pending_reply = Some("$newer".to_owned());
+    settle(&mut app, &mut rx).await;
+    assert!(app.input.buffer.is_empty());
+    assert_eq!(app.pending_reply.as_deref(), Some("$newer"));
+
+    // Nothing comes back into another room.
+    app.pending_reply = None;
+    app.rooms
+        .rooms
+        .push(room("!other:example.com", None, Some("Other")));
+    app.input.buffer = line;
+    let input = app.take_input_for_submit();
+    app.handle_command(crate::command::parse(&input)).await;
+    app.rooms.selected = Some(1);
+    settle(&mut app, &mut rx).await;
+    assert!(app.input.buffer.is_empty());
+}
+
+#[tokio::test]
+async fn another_send_in_between_keeps_a_failed_sends_txn_id() {
+    let server = new_server();
+    server
+        .send_media_statuses
+        .lock()
+        .unwrap()
+        .extend([504, 200]);
+    let (mut app, mut rx) = app_for(server.clone().spawn().await);
+    let first = local_file("clip.mp4", 64);
+    let other = local_file("song.mp3", 64);
+
+    assert!(send(&mut app, &mut rx, &first)
+        .await
+        .contains("may still arrive"));
+    assert_eq!(send(&mut app, &mut rx, &other).await, "sent");
+    assert_eq!(send(&mut app, &mut rx, &first).await, "sent");
+
+    let ids: Vec<_> = server
+        .requests_to("/send-media")
+        .iter()
+        .map(|seen| json(seen)["txn_id"].clone())
+        .collect();
+    assert_eq!(ids[0], ids[2], "the retry joins the first send");
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn a_file_that_changes_before_it_is_read_is_remembered_as_read() {
+    let server = new_server();
+    server.send_media_statuses.lock().unwrap().push(504);
+    let (mut app, mut rx) = app_for(server.clone().spawn().await);
+    let path = local_file("export.mp4", 64);
+    // The file grows after /send's first look at it and before it is read.
+    *server.rewrite_on_capabilities.lock().unwrap() = Some((path.clone(), 128));
+
+    assert!(send(&mut app, &mut rx, &path)
+        .await
+        .contains("may still arrive"));
+    assert_eq!(send(&mut app, &mut rx, &path).await, "sent");
+
+    let uploads = server.requests_to("/media/uploads");
+    assert_eq!(
+        uploads[0].body.len(),
+        128,
+        "the bytes read are the bytes sent"
+    );
+    let sends = server.requests_to("/send-media");
+    assert_eq!(json(&sends[0])["txn_id"], json(&sends[1])["txn_id"]);
 }

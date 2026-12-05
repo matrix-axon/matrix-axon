@@ -109,6 +109,8 @@ pub(crate) enum LifecycleOutcome {
         /// The send's identity and `txn_id`, when `send-media` was called
         /// with one, so a failed send can be repeated without posting twice.
         retry: Option<super::media_send::MediaSendRetry>,
+        /// The `/send` as typed, put back when it fails.
+        request: super::media_send::MediaSendRequest,
     },
     /// Result of an outgoing `POST …/verify`: the new flow's id, or an error to
     /// surface in the modal (ADR 0028).
@@ -1288,9 +1290,14 @@ impl App {
             self.apply_device_picker_accounts(account_id, generation, result);
             return;
         }
-        if let LifecycleOutcome::MediaSent { key, result, retry } = outcome {
+        if let LifecycleOutcome::MediaSent {
+            key,
+            result,
+            retry,
+            request,
+        } = outcome
+        {
             self.media_send_busy = false;
-            self.settle_media_send_retry(result.is_ok(), retry);
             // The user may have switched rooms while the upload was in
             // flight; only claim the status line for the room the send
             // actually targeted (the same staleness discipline other
@@ -1298,6 +1305,7 @@ impl App {
             let same_room = self
                 .selected_room()
                 .is_some_and(|room| RoomKey::from(room) == key);
+            self.settle_media_send(&key, result.is_ok(), retry, request);
             match result {
                 Ok(event_id) => {
                     self.live.pending_own_event_id = Some(event_id.clone());

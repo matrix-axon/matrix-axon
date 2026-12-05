@@ -308,10 +308,17 @@ A search jump clears that in-flight read, the same way a timeline load does, so 
 
 Send media (ADR 0059/0062, `/send <path> [caption]`) is a two-step client call, off the event loop like the other mutations above:
 
-- Stage: `POST /v1/accounts/{account_id}/media/uploads?kind=<image|file>&filename=<name>` — raw bytes as the request body, returns `{ "data": <StagedUploadDto> }` with `upload_id`.
-- Send: `POST /v1/accounts/{account_id}/rooms/{room_id}/send-media` — JSON `{ "upload_id", "caption"?, "reply_to"?, "thread_root"? }`, returns `{ "data": { "event_id": "..." } }`.
+- Stage: `POST /v1/accounts/{account_id}/media/uploads?kind=<image|file|video|audio>&filename=<name>` — raw bytes as the request body, returns `{ "data": <StagedUploadDto> }` with `upload_id`.
+- Send: `POST /v1/accounts/{account_id}/rooms/{room_id}/send-media` — JSON `{ "upload_id", "caption"?, "reply_to"?, "thread_root"?, "txn_id"? }`, returns `{ "data": { "event_id": "..." } }`.
 
-`kind`/`Content-Type` are inferred client-side from the file extension (`media_kind_and_content_type` in `app.rs`), good enough to satisfy the server's `kind=image` ⇒ `image/*` validation. `/send` reuses `pending_reply`/`pending_thread` exactly like a plain send, and a `media_send_busy` flag (mirroring `lifecycle_busy`) refuses a second `/send` while one is uploading so its status line survives. No optimistic local echo — the sent event arrives over `/v1/ws`.
+The code is in `app/media_send.rs` (#1212).
+Before each upload, `/send` reads `GET /v1/capabilities` and `GET /v1/accounts/{account_id}` concurrently, so a server upgrade or downgrade takes effect at the next send.
+`Content-Type` comes from the file extension (`media_content_type`), and `upload_kind` picks the kind: `image/*` is `image`; `video/*` and `audio/*` are `video` and `audio` only when `media_upload_kinds` lists them; everything else, and every file against a server without the route, is `file` (ADR 0142 section 1).
+A file over the account's `media_upload_limit.max_bytes` is refused before it is read (ADR 0143 section 6). With no advertised limit, 100 MiB applies, and `/send` never reads more than 100 MiB into memory until uploads stream (#1291); the message names whichever limit refused. If the account read fails, the last account list's limit is used.
+`send-media` has its own 110 s timeout (`SEND_MEDIA_TIMEOUT` in `api.rs`), past the server's per-step ceiling (ADR 0142 section 8).
+Against a server with `send_media_thumbnails`, every send carries a `txn_id`. A failed `send-media` keeps its id in `App::media_send_retries` for 10 minutes, keyed by room, path, size and mtime as read, caption and relation, so the same send again joins the first rather than posting twice; a success forgets only its own id. The identity comes from the bytes actually read, and a file that changes while it is read is refused.
+A failed `/send`, a local refusal included, puts its line back with the reply or thread target it took, under the same rule as a failed `/join`: same room, empty composer, and no new target set meanwhile.
+`/send` takes `pending_reply`/`pending_thread` exactly like a plain send, and a `media_send_busy` flag (mirroring `lifecycle_busy`) refuses a second `/send` while one is uploading so its status line survives. No optimistic local echo — the sent event arrives over `/v1/ws`.
 
 ## Own-message identification
 

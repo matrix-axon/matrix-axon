@@ -1134,7 +1134,7 @@ fn send_path_candidates(partial: &str) -> Vec<String> {
 /// backslash-escapes (not wrapping quotes) so it round-trips through
 /// [`command::parse_leading_path_token`], which only unescapes `\ `, `\\`,
 /// `\'`, and `\"`.
-fn quote_path_for_send(path: &str) -> String {
+pub(super) fn quote_path_for_send(path: &str) -> String {
     if !path.chars().any(|c| matches!(c, ' ' | '\'' | '"' | '\\')) {
         return path.to_owned();
     }
