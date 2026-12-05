@@ -215,6 +215,7 @@ fn room_refresh_drops_rooms_for_logged_out_accounts() {
             verified: Some(false),
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         },
         AccountDto {
             account_id: logged_out_id,
@@ -224,6 +225,7 @@ fn room_refresh_drops_rooms_for_logged_out_accounts() {
             verified: Some(false),
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         },
     ]);
 

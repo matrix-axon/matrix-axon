@@ -106,6 +106,9 @@ pub(crate) enum LifecycleOutcome {
     MediaSent {
         key: super::RoomKey,
         result: Result<String, String>,
+        /// The send's identity and `txn_id`, when `send-media` was called
+        /// with one, so a failed send can be repeated without posting twice.
+        retry: Option<super::media_send::MediaSendRetry>,
     },
     /// Result of an outgoing `POST …/verify`: the new flow's id, or an error to
     /// surface in the modal (ADR 0028).
@@ -1285,8 +1288,9 @@ impl App {
             self.apply_device_picker_accounts(account_id, generation, result);
             return;
         }
-        if let LifecycleOutcome::MediaSent { key, result } = outcome {
+        if let LifecycleOutcome::MediaSent { key, result, retry } = outcome {
             self.media_send_busy = false;
+            self.settle_media_send_retry(result.is_ok(), retry);
             // The user may have switched rooms while the upload was in
             // flight; only claim the status line for the room the send
             // actually targeted (the same staleness discipline other
@@ -2271,6 +2275,7 @@ mod tests {
             verified: Some(false),
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         };
         // Two active and one deactivated account come back from list_accounts.
         // Empty target resolves to Ambiguous (two active), so the handler stops
@@ -2484,6 +2489,7 @@ mod tests {
             verified: Some(false),
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         };
 
         app.handle_lifecycle_outcome(LifecycleOutcome::BackupEnableReady {

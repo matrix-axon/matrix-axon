@@ -3702,6 +3702,7 @@ mod tests {
                 verified: Some(true),
                 own_identity_changed: false,
                 backup: Default::default(),
+                media_upload_limit: None,
             });
         }
         for i in 0..40 {

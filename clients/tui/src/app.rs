@@ -30,6 +30,7 @@ mod invites;
 pub(crate) use drafts::{load_or_create_device_id, DraftOutcome};
 mod layout_cache;
 mod lifecycle;
+pub(crate) mod media_send;
 mod read_markers;
 pub(crate) use bootstrap::{BootstrapOutcome, BootstrapStage};
 pub(crate) use lifecycle::LifecycleOutcome;
@@ -872,39 +873,6 @@ impl RoomKey {
     }
 }
 
-/// Largest local file `/send` will read into memory to stage for upload.
-/// Mirrors `api::MAX_MEDIA_BYTES`'s reasoning for downloads (root AGENTS.md's
-/// "never size a buffer or allocation directly from a number the peer
-/// controls" applies equally to a user-supplied local path): without this,
-/// `/send`-ing a huge or pathological file (an accidentally-dropped video, a
-/// device path) would buffer the whole thing into a `Vec<u8>` unconditionally.
-const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
-
-/// Infer a `(kind, content_type)` pair for `/send` from a filename's
-/// extension (ADR 0059/0062) — good enough to satisfy the server's
-/// `kind=image` ⇒ `image/*` validation, not attempting to be exhaustive.
-fn media_kind_and_content_type(filename: &str) -> (&'static str, &'static str) {
-    let ext = std::path::Path::new(filename)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match ext.as_str() {
-        "png" => ("image", "image/png"),
-        "jpg" | "jpeg" => ("image", "image/jpeg"),
-        "gif" => ("image", "image/gif"),
-        "webp" => ("image", "image/webp"),
-        "bmp" => ("image", "image/bmp"),
-        "tif" | "tiff" => ("image", "image/tiff"),
-        "pdf" => ("file", "application/pdf"),
-        "txt" => ("file", "text/plain"),
-        "zip" => ("file", "application/zip"),
-        "mp4" => ("file", "video/mp4"),
-        "mp3" => ("file", "audio/mpeg"),
-        _ => ("file", "application/octet-stream"),
-    }
-}
-
 fn expand_send_path(path: &str) -> PathBuf {
     expand_send_path_with_home(path, std::env::var_os("HOME"))
 }
@@ -977,6 +945,9 @@ pub(crate) struct App {
     /// line survives until the result lands rather than being clobbered by a
     /// second `/send` started mid-upload.
     pub(crate) media_send_busy: bool,
+    /// The last `/send` whose `send-media` failed with a `txn_id`, so that
+    /// the same `/send` again joins it rather than posting twice (#1212).
+    pub(crate) media_send_retry: Option<media_send::MediaSendRetry>,
     /// True while an M19 room membership/moderation action is in flight, so
     /// progress and outcome status are not overwritten by unrelated refreshes.
     pub(crate) room_action_busy: bool,
@@ -1442,6 +1413,7 @@ impl App {
             lifecycle_tx: None,
             lifecycle_busy: false,
             media_send_busy: false,
+            media_send_retry: None,
             room_action_busy: false,
             pending_memberships: HashMap::new(),
             pending_join_open: None,
@@ -2687,88 +2659,6 @@ impl App {
                 temp_id,
                 result,
             });
-        });
-    }
-
-    /// `/send <path> [caption]` (ADR 0059/0062): stage `path`'s bytes then
-    /// send them into the current room. Runs entirely off the event loop
-    /// (root AGENTS.md "never `await` an API call from key handling") and
-    /// reports back through the same `lifecycle_tx`/`LifecycleOutcome`
-    /// channel `send_message_to_room` uses, so the busy status line survives
-    /// until the result lands. No optimistic local echo — the sent event
-    /// arrives over `/v1/ws` like any other mutation.
-    fn send_media_to_room(&mut self, path: String, caption: Option<String>) {
-        let Some(room) = self.selected_room().cloned() else {
-            self.status = Status::from("select a room before sending".to_owned());
-            return;
-        };
-        let Some(tx) = self.lifecycle_tx.clone() else {
-            return;
-        };
-        if self.media_send_busy {
-            self.status = Status::Info("a /send upload is already in progress".to_owned());
-            return;
-        }
-        // Consume any pending reply/thread target the same way a plain send
-        // does (ADR 0032 M4), so /reply and /thread compose identically for
-        // media.
-        let reply_to = self.pending_reply.take();
-        let thread_root = self
-            .pending_thread
-            .take()
-            .or_else(|| self.thread_panel.clone());
-        let key = RoomKey {
-            account_id: room.account_id,
-            room_id: room.room_id.clone(),
-        };
-        let fs_path = expand_send_path(&path);
-        let filename = fs_path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| path.clone());
-        self.media_send_busy = true;
-        self.status = Status::Info(format!("uploading {filename}…"));
-
-        let client = self.client.clone();
-        tokio::spawn(async move {
-            let result = async {
-                let size = tokio::fs::metadata(&fs_path)
-                    .await
-                    .map_err(|err| format!("read failed: {err}"))?
-                    .len();
-                if size > MAX_UPLOAD_BYTES {
-                    return Err(format!(
-                        "{filename} is {} MiB, over the {} MiB /send limit",
-                        size / (1024 * 1024),
-                        MAX_UPLOAD_BYTES / (1024 * 1024)
-                    ));
-                }
-                let bytes = tokio::fs::read(&fs_path)
-                    .await
-                    .map_err(|err| format!("read failed: {err}"))?;
-                let (kind, content_type) = media_kind_and_content_type(&filename);
-                let staged = client
-                    .stage_upload(room.account_id, kind, &filename, Some(content_type), bytes)
-                    .await
-                    .map_err(|err| err.to_string())?;
-                let relation = SendRelation {
-                    reply_to: reply_to.as_deref(),
-                    thread_root: thread_root.as_deref(),
-                };
-                client
-                    .send_media(
-                        room.account_id,
-                        &room.room_id,
-                        staged.upload_id,
-                        caption.as_deref(),
-                        relation,
-                    )
-                    .await
-                    .map(|r| r.event_id)
-                    .map_err(|err| err.to_string())
-            }
-            .await;
-            let _ = tx.send(LifecycleOutcome::MediaSent { key, result });
         });
     }
 
