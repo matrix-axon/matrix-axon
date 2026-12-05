@@ -276,5 +276,6 @@ pub(super) fn account_with_id(account_id: Uuid, user_id: &str, state: AccountSta
         verified: Some(false),
         own_identity_changed: false,
         backup: BackupSnapshot::default(),
+        media_upload_limit: None,
     }
 }

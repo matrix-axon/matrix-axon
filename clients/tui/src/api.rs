@@ -36,6 +36,33 @@ const MAX_MEDIA_BYTES: usize = 20 * 1024 * 1024;
 /// bounded by the whole file's transfer time, not a single small JSON body),
 /// so it gets its own, more generous timeout.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long the server gives each step of a `send-media` (ADR 0142 section 8),
+/// with its default configuration: the original's upload
+/// (`media.upstream_upload_timeout_secs`), the thumbnail's upload, and the
+/// event send (`sync.send_mutation_timeout_secs`). The TUI sends no thumbnail
+/// of its own, but the server makes one for an image.
+const SERVER_SEND_MEDIA_STEPS: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+/// The 5 s a client thumbnail may take before the send (ADR 0142 section 8).
+/// The TUI never sends one; it is counted so this ceiling matches the web
+/// client's and survives the TUI starting to.
+const SERVER_CLIENT_THUMBNAIL_BUDGET: Duration = Duration::from_secs(5);
+/// How far past the server's ceiling the TUI waits, so that the server's own
+/// timeout answers rather than the TUI hanging up on a send that may land.
+const PAST_SERVER: Duration = Duration::from_secs(5);
+/// `send-media`'s timeout: the server's ceiling plus [`PAST_SERVER`], 110 s
+/// with the defaults (#1212). Under `MESSAGE_MUTATION_TIMEOUT`'s 60 s the TUI
+/// gave up first and called a send failed that the server then posted.
+pub(crate) const SEND_MEDIA_TIMEOUT: Duration = Duration::from_secs(
+    SERVER_SEND_MEDIA_STEPS[0].as_secs()
+        + SERVER_SEND_MEDIA_STEPS[1].as_secs()
+        + SERVER_SEND_MEDIA_STEPS[2].as_secs()
+        + SERVER_CLIENT_THUMBNAIL_BUDGET.as_secs()
+        + PAST_SERVER.as_secs(),
+);
 /// `/metadata` carries eight snapshots the server caps at 128 KiB each
 /// (docs/room-metadata.md), so the whole response gets headroom above that.
 const ROOM_METADATA_LIMIT: usize = 2 * 1024 * 1024;
@@ -176,6 +203,23 @@ impl AxonClient {
 
     pub async fn list_accounts(&self) -> Result<Vec<AccountDto>, ApiError> {
         let request = self.http.get(format!("{}/v1/accounts", self.base_url));
+        self.send(read_request(request)).await
+    }
+
+    /// One account by id (`GET /v1/accounts/{account_id}`), in whatever
+    /// lifecycle state it is.
+    pub async fn get_account(&self, account_id: Uuid) -> Result<AccountDto, ApiError> {
+        let request = self
+            .http
+            .get(format!("{}/v1/accounts/{}", self.base_url, account_id));
+        self.send(read_request(request)).await
+    }
+
+    /// The optional features this server supports (`GET /v1/capabilities`,
+    /// ADR 0132 section 8). A server that predates the route answers `404`,
+    /// which means none of them.
+    pub async fn get_capabilities(&self) -> Result<CapabilitiesDto, ApiError> {
+        let request = self.http.get(format!("{}/v1/capabilities", self.base_url));
         self.send(read_request(request)).await
     }
 
@@ -834,9 +878,10 @@ impl AxonClient {
     }
 
     /// Stage raw upload bytes ahead of a `send_media` call (ADR 0059/0062,
-    /// `POST …/media/uploads`). `kind` is `"image"` or `"file"`; the server
-    /// rejects `"image"` unless `content_type` is `image/*`. `filename` is
-    /// normalized server-side to its basename.
+    /// `POST …/media/uploads`). `kind` is `"image"` or `"file"`, or `"video"`
+    /// or `"audio"` against a server whose capabilities list them (ADR 0142
+    /// section 1); the server rejects a kind whose `content_type` does not
+    /// match it. `filename` is normalized server-side to its basename.
     pub async fn stage_upload(
         &self,
         account_id: Uuid,
@@ -861,7 +906,9 @@ impl AxonClient {
     }
 
     /// Send a previously staged upload into a room (ADR 0059/0062,
-    /// `POST …/rooms/{room_id}/send-media`), claiming `upload_id`.
+    /// `POST …/rooms/{room_id}/send-media`), claiming `upload_id`. `txn_id`
+    /// names the send across its retries (ADR 0142 section 4): send it only
+    /// to a server that advertises `send_media_thumbnails`.
     pub async fn send_media(
         &self,
         account_id: Uuid,
@@ -869,7 +916,22 @@ impl AxonClient {
         upload_id: Uuid,
         caption: Option<&str>,
         relation: SendRelation<'_>,
+        txn_id: Option<&str>,
     ) -> Result<SendResultDto, ApiError> {
+        let request =
+            self.send_media_request(account_id, room_id, upload_id, caption, relation, txn_id);
+        self.send(request).await
+    }
+
+    fn send_media_request(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        upload_id: Uuid,
+        caption: Option<&str>,
+        relation: SendRelation<'_>,
+        txn_id: Option<&str>,
+    ) -> reqwest::RequestBuilder {
         let request = self.http.post(format!(
             "{}/v1/accounts/{}/rooms/{}/send-media",
             self.base_url,
@@ -886,8 +948,10 @@ impl AxonClient {
         if let Some(thread_root) = relation.thread_root {
             payload["thread_root"] = serde_json::json!(thread_root);
         }
-        let request = message_mutation(request).json(&payload);
-        self.send(request).await
+        if let Some(txn_id) = txn_id {
+            payload["txn_id"] = serde_json::json!(txn_id);
+        }
+        request.timeout(SEND_MEDIA_TIMEOUT).json(&payload)
     }
 
     /// Download media identified by an `mxc://` URI, routed through the Axon
@@ -1785,6 +1849,33 @@ pub struct StagedUploadDto {
     pub upload_id: Uuid,
 }
 
+/// `GET /v1/capabilities` (ADR 0132 section 8), as far as the TUI reads it.
+/// A server that predates a field omits it, which means it lacks that feature.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+pub struct CapabilitiesDto {
+    /// The kinds `POST …/media/uploads` accepts (ADR 0142 section 1). Absent
+    /// on a server that accepts only `image` and `file`.
+    #[serde(default)]
+    pub media_upload_kinds: Option<Vec<String>>,
+    /// Whether `send-media` applies `info`, `thumbnail_upload_id` and
+    /// `txn_id` (ADR 0142 section 4). An older server ignores them.
+    #[serde(default)]
+    pub send_media_thumbnails: bool,
+}
+
+/// An account's effective media upload limit (`AccountDto.media_upload_limit`,
+/// ADR 0143 section 6).
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+pub struct MediaUploadLimit {
+    /// The largest upload Axon stages for the account: the lower of its own
+    /// cap and the homeserver's `m.upload.size`. Staging answers `413` above
+    /// it. It can change between reads.
+    pub max_bytes: u64,
+    /// The homeserver's limit, or `None` when it is unknown.
+    #[serde(default)]
+    pub homeserver_max_bytes: Option<u64>,
+}
+
 /// Response from `POST …/verify`: the transaction id for the new flow.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StartVerifyResponse {
@@ -1863,6 +1954,10 @@ pub struct AccountDto {
     /// Absent on older Axon servers; defaults to the unknown snapshot.
     #[serde(default)]
     pub backup: BackupSnapshot,
+    /// The account's effective upload limit (ADR 0143 section 6). Absent on
+    /// a server that predates it, or one that advertises no limit.
+    #[serde(default)]
+    pub media_upload_limit: Option<MediaUploadLimit>,
 }
 
 /// Live megolm-backup observation from `AccountDto.backup`.
@@ -3868,6 +3963,31 @@ mod tests {
             Some(&MEDIA_TIMEOUT),
             "stalled media responses must release the bounded worker pool"
         );
+    }
+
+    #[test]
+    fn send_media_waits_past_the_servers_ceiling_and_carries_its_txn_id() {
+        // 60 s upload + 10 s thumbnail + 30 s event + 5 s client thumbnail
+        // + 5 s past the server (ADR 0142 section 8, #1212).
+        assert_eq!(SEND_MEDIA_TIMEOUT, Duration::from_secs(110));
+        let client = AxonClient::new("http://127.0.0.1:8080".to_owned(), None);
+        let body = |txn_id| {
+            let request = client
+                .send_media_request(
+                    Uuid::nil(),
+                    "!r:x",
+                    Uuid::nil(),
+                    None,
+                    SendRelation::default(),
+                    txn_id,
+                )
+                .build()
+                .unwrap();
+            assert_eq!(request.timeout(), Some(&SEND_MEDIA_TIMEOUT));
+            serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap()
+        };
+        assert_eq!(body(Some("abc"))["txn_id"], "abc");
+        assert!(body(None).get("txn_id").is_none());
     }
 
     #[test]

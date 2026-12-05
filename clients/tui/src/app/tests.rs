@@ -11,6 +11,7 @@ mod input;
 mod invites;
 mod lifecycle;
 mod live_events;
+mod media_send;
 mod navigation;
 mod popups;
 mod reactions;
