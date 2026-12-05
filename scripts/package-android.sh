@@ -24,14 +24,17 @@
 #   * Signing. Nothing here touches Gradle's signing config: the generated
 #     `build.gradle.kts` is regenerated every run, so a config edited into it
 #     would not survive. The build is left unsigned and then signed afterwards
-#     with `jarsigner` (an .aab, which is what Play takes) or `zipalign` +
-#     `apksigner` (an .apk). The key is an *upload* key (ADR 0110): Play
-#     re-signs with its own, so this key is only how Google knows an upload is
-#     ours, and it can be reset if it is lost. Its location and passwords come
-#     from the environment, never from arguments, which land in `ps` and in
-#     shell history.
+#     with `jarsigner` (an .aab, which is what Play takes) or `sign-apk.sh` (an
+#     .apk). Which key is the caller's choice, and there are
+#     two. A bundle for Play takes the *upload* key (ADR 0110): Play re-signs
+#     with its own, so this key is only how Google knows an upload is ours, and
+#     it can be reset if it is lost. An APK people install directly takes the
+#     *distribution* key (ADR 0146), which can never be replaced. A key's
+#     location and passwords come from the environment, never from arguments,
+#     which land in `ps` and in shell history.
 #
-# Not a gate and not run by CI (a lane would need the key as a secret).
+# Not a gate. In CI, `android-build.yml` and `android-release.yml` both run it
+# without `--sign`; the release signs in a separate job, with `sign-apk.sh`.
 set -euo pipefail
 
 usage() {
@@ -43,7 +46,7 @@ Usage: scripts/package-android.sh [options]
   --debug              build a debug APK (default: release)
   --aab                build an Android App Bundle (what Play takes) instead
                        of an APK; release only
-  --sign               sign a release build with the upload key named in the
+  --sign               sign a release build with the key named in the
                        environment (below); needs --aab or a release APK
   --version-code <n|auto>
                        Play rejects a reused versionCode; default is derived
@@ -71,7 +74,9 @@ Environment for --version-code auto and --upload:
                               release to testing tracks); never in the repo
 
 Environment for --sign:
-  ANDROID_KEYSTORE            path to the upload keystore (never in the repo)
+  ANDROID_KEYSTORE            path to the keystore (never in the repo): the
+                              upload key's for --aab, the distribution key's
+                              for an APK to publish
   ANDROID_KEY_ALIAS           the key's alias in it
   ANDROID_KEYSTORE_PASSWORD   its password (the key must share it, which a
                               PKCS12 keystore, keytool's default, does)
@@ -187,7 +192,7 @@ if [ -n "$upload_mode" ]; then
   done
 fi
 if [ "$sign" -eq 1 ]; then
-  : "${ANDROID_KEYSTORE:?set ANDROID_KEYSTORE to the upload keystore path (keep it outside the repo)}"
+  : "${ANDROID_KEYSTORE:?set ANDROID_KEYSTORE to the signing keystore path (keep it outside the repo)}"
   : "${ANDROID_KEY_ALIAS:?set ANDROID_KEY_ALIAS to the key alias}"
   : "${ANDROID_KEYSTORE_PASSWORD:?set ANDROID_KEYSTORE_PASSWORD}"
   if [ ! -f "$ANDROID_KEYSTORE" ]; then
@@ -461,35 +466,21 @@ if [ "$sign" -eq 1 ]; then
     # exits 1), so `set -e` stops the script rather than reporting "signed".
     jarsigner -verify "$signed" >/dev/null
   else
-    build_tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ 2>/dev/null | sort -V | tail -1 || true)
-    if [ -z "$build_tools" ] || [ ! -x "${build_tools}apksigner" ]; then
-      echo "error: no build-tools with apksigner under $ANDROID_HOME/build-tools" >&2
-      exit 1
-    fi
-    # Aligned before signing: apksigner's v2+ signature covers the whole file,
-    # so aligning afterwards would break it.
-    aligned="${base%-unsigned}-aligned.$ext"
-    rm -f "$aligned"
-    "${build_tools}zipalign" -f -p 4 "$artifact" "$aligned"
-    "${build_tools}apksigner" sign --ks "$ANDROID_KEYSTORE" \
-      --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
-      --out "$signed" "$aligned"
-    "${build_tools}apksigner" verify "$signed"
-    rm -f "$aligned" "$signed.idsig"
+    "$repo_root/scripts/sign-apk.sh" "$artifact" "$signed"
   fi
   artifact="$signed"
   echo "==> signed $artifact"
   # What Play Console asks for when the upload key is registered, and what to
-  # compare if an upload is refused for a signature mismatch.
+  # compare if an upload or an update is refused for a signature mismatch.
   fingerprint=$(keytool -list -keystore "$ANDROID_KEYSTORE" -alias "$ANDROID_KEY_ALIAS" \
     -storepass:env ANDROID_KEYSTORE_PASSWORD 2>/dev/null \
-    | sed -n 's/^Certificate fingerprint (SHA-256): /    upload key SHA-256: /p; s/^Certificate fingerprint (SHA256): /    upload key SHA-256: /p' || true)
+    | sed -n 's/^Certificate fingerprint (SHA-256): /    signing key SHA-256: /p; s/^Certificate fingerprint (SHA256): /    signing key SHA-256: /p' || true)
   if [ -n "$fingerprint" ]; then
     echo "$fingerprint"
   else
     # Silent here would read as "nothing to compare". keytool failed (the
     # alias, the password) or labels the line differently on this JDK.
-    echo "warning: could not read the upload key's SHA-256 fingerprint; run keytool -list -v -keystore \"\$ANDROID_KEYSTORE\" -alias \"\$ANDROID_KEY_ALIAS\" to compare it with Play Console" >&2
+    echo "warning: could not read the signing key's SHA-256 fingerprint; run keytool -list -v -keystore \"\$ANDROID_KEYSTORE\" -alias \"\$ANDROID_KEY_ALIAS\" to compare it" >&2
   fi
 elif [ "$debug" -eq 0 ] && [ "$aab" -eq 0 ]; then
   echo "warning: a release APK without --sign is unsigned and will not install" >&2

@@ -1,0 +1,289 @@
+# The signed Android APK on a GitHub Release (ADR 0146, decision 3): what
+# `docs/install.md` links to, and what the `matrix-axon/fdroid` repository takes
+# into its index.
+#
+# Three jobs, so that the distribution key, which can never be replaced, is only
+# ever in reach of this repository's own scripts and the Android SDK:
+#
+#   build    compiles an unsigned APK, running every npm, Cargo and Gradle
+#            dependency, with no key anywhere on the machine
+#   sign     signs and checks it, running none of them, in the
+#            `release-signing` environment, which only a `v*` tag may enter,
+#            after a repository admin approves the run
+#   release  attaches it, with a third-party action and no secret of ours
+#
+# On a pull request that touches the release path, or by hand, it **rehearses**:
+# the same build, signing and checks, with a key made for the run and a
+# placeholder `google-services.json`, attaching nothing. Without that, the first
+# run of the signing path would be a release (`android-build.yml` says why that
+# matters).
+#
+# GitHub's hosted runners only, never ADR 0141's persistent ones, and the build
+# restores no caches, so nothing an earlier run left behind goes into a release.
+
+name: Android release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/android-release.yml'
+      - 'scripts/package-android.sh'
+      - 'scripts/sign-apk.sh'
+      - 'scripts/check-release-apk.sh'
+      - 'scripts/release-version.sh'
+      - 'scripts/bundle-version.sh'
+      - '.github/actions/check-environment/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_TERM_COLOR: always
+  # Keep in step with android-build.yml.
+  ANDROID_NDK_VERSION: '30.0.16248370'
+  # A push is a `v*` tag, the only one the trigger lists. Every other event is a
+  # rehearsal.
+  RELEASE: ${{ github.event_name == 'push' }}
+
+jobs:
+  build:
+    name: Build the unsigned APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: check-environment
+        uses: ./.github/actions/check-environment
+
+      # A missing google-services.json would not fail the build: the packaging
+      # script carries on, and the app could never register for push. The file is
+      # not a credential, so it is a repository secret and this job needs no
+      # environment.
+      - name: Write the Firebase configuration
+        if: env.RELEASE == 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::the GOOGLE_SERVICES_JSON secret is not set (clients/web/src-tauri/README.md, Android releases)"
+            exit 1
+          fi
+          base64 --decode <<<"$GOOGLE_SERVICES_JSON" > clients/web/src-tauri/google-services.json
+          jq -e '[.client[].client_info.android_client_info.package_name] | index("org.matrixaxon.axon")' \
+            clients/web/src-tauri/google-services.json > /dev/null ||
+            { echo "::error::GOOGLE_SERVICES_JSON has no client for org.matrixaxon.axon"; exit 1; }
+
+      # The placeholder has the shape the Google services plugin reads, and
+      # names no project.
+      - name: Write a placeholder Firebase configuration
+        if: env.RELEASE != 'true'
+        run: |
+          cat > clients/web/src-tauri/google-services.json <<'JSON'
+          {
+            "project_info": { "project_number": "1", "project_id": "rehearsal" },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:1:android:0000000000000000",
+                  "android_client_info": { "package_name": "org.matrixaxon.axon" }
+                },
+                "api_key": [{ "current_key": "rehearsal-only" }]
+              }
+            ],
+            "configuration_version": "1"
+          }
+          JSON
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # From inside the repo, so it lands on the toolchain `rust-toolchain.toml`
+      # pins (see android-build.yml).
+      - name: Add the Android target to the pinned toolchain
+        run: rustup target add aarch64-linux-android
+        working-directory: clients/web/src-tauri
+
+      - name: Check the tag matches the release version
+        run: scripts/release-version.sh check
+
+      - name: Install the pinned NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --licenses > /dev/null
+          set -o pipefail
+          "$sdkmanager" "ndk;${ANDROID_NDK_VERSION}"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: clients/web/package.json
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Install web dependencies
+        run: pnpm install --frozen-lockfile
+        working-directory: clients/web
+
+      - name: Take the bundle version from the release version
+        run: scripts/bundle-version.sh sync
+
+      # The sync above edits package.json, which would otherwise name the build
+      # `-dirty` (see android-build.yml).
+      - name: Pin the build id to the commit
+        run: echo "VITE_AXON_WEB_VERSION=${VITE_AXON_WEB_VERSION:-$(git rev-parse --short=12 HEAD)}" >> "$GITHUB_ENV"
+
+      - name: Build the APK
+        run: scripts/package-android.sh --target aarch64
+
+      - name: Collect the APK
+        run: |
+          out=clients/web/src-tauri/gen/android/app/build/outputs/apk
+          mapfile -t apks < <(find "$out" -name '*-unsigned.apk')
+          if [ "${#apks[@]}" -ne 1 ]; then
+            echo "::error::expected one unsigned APK under $out, found: ${apks[*]:-none}"
+            exit 1
+          fi
+          cp "${apks[0]}" app-universal-release-unsigned.apk
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axon-android-unsigned-apk
+          path: app-universal-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 5
+
+  # Nothing here installs or runs a dependency of the app. Keep it that way: a
+  # step that does would put the key back within its reach.
+  sign:
+    name: Sign and check the APK
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ github.event_name == 'push' && 'release-signing' || '' }}
+    env:
+      # SHA-256 of the distribution key's certificate (ADR 0146, decision 2). A
+      # release signed by anything else is not attached.
+      DIST_CERT_SHA256: a876c2356563fcdd40e82ffacbf04524dbab48f0e0ce74ae9af1a9e0c68ffa15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: axon-android-unsigned-apk
+
+      - name: Write the signing key
+        if: env.RELEASE == 'true'
+        env:
+          ANDROID_DIST_KEYSTORE: ${{ secrets.ANDROID_DIST_KEYSTORE }}
+          ANDROID_DIST_KEY_ALIAS: ${{ secrets.ANDROID_DIST_KEY_ALIAS }}
+          ANDROID_DIST_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DIST_KEYSTORE_PASSWORD }}
+        run: |
+          missing=()
+          for name in ANDROID_DIST_KEYSTORE ANDROID_DIST_KEY_ALIAS ANDROID_DIST_KEYSTORE_PASSWORD; do
+            [ -n "${!name}" ] || missing+=("$name")
+          done
+          if ((${#missing[@]} > 0)); then
+            echo "::error::the release-signing environment lacks: ${missing[*]} (clients/web/src-tauri/README.md, Android releases)"
+            exit 1
+          fi
+          (umask 077 && mkdir -p "$RUNNER_TEMP/signing" &&
+            base64 --decode <<<"$ANDROID_DIST_KEYSTORE" > "$RUNNER_TEMP/signing/keystore.p12")
+          echo "EXPECTED_CERT_SHA256=$DIST_CERT_SHA256" >> "$GITHUB_ENV"
+
+      - name: Make a key for the rehearsal
+        if: env.RELEASE != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/signing"
+          keystore="$RUNNER_TEMP/signing/keystore.p12"
+          keytool -genkeypair -keystore "$keystore" -storetype PKCS12 \
+            -storepass rehearsal-only -alias rehearsal -keyalg RSA -keysize 2048 \
+            -validity 1 -dname 'CN=Axon release rehearsal'
+          fingerprint=$(keytool -exportcert -keystore "$keystore" -storepass rehearsal-only \
+            -alias rehearsal | sha256sum | cut -d' ' -f1)
+          echo "EXPECTED_CERT_SHA256=$fingerprint" >> "$GITHUB_ENV"
+
+      - name: Sign the APK
+        env:
+          ANDROID_KEYSTORE: ${{ runner.temp }}/signing/keystore.p12
+          ANDROID_KEY_ALIAS: ${{ github.event_name == 'push' && secrets.ANDROID_DIST_KEY_ALIAS || 'rehearsal' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && secrets.ANDROID_DIST_KEYSTORE_PASSWORD || 'rehearsal-only' }}
+        run: scripts/sign-apk.sh app-universal-release-unsigned.apk app-universal-release-signed.apk
+
+      - name: Remove the signing key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing"
+
+      - name: Check the APK
+        run: |
+          version=$(scripts/release-version.sh print)
+          scripts/check-release-apk.sh app-universal-release-signed.apk "$EXPECTED_CERT_SHA256" "$version"
+
+      # The check has to be able to refuse: a rehearsal's key is not the
+      # distribution key. It has to refuse for that reason, and its own error
+      # is expected here, so it is not left as an annotation on a green run.
+      - name: Check that another key is refused
+        if: env.RELEASE != 'true'
+        run: |
+          version=$(scripts/release-version.sh print)
+          if output=$(scripts/check-release-apk.sh app-universal-release-signed.apk "$DIST_CERT_SHA256" "$version" 2>&1); then
+            echo "::error::an APK signed with a rehearsal key passed as the distribution key"
+            exit 1
+          fi
+          echo "${output//::error::/}"
+          if ! grep -q "signed by '$EXPECTED_CERT_SHA256', expected $DIST_CERT_SHA256" <<<"$output"; then
+            echo "::error::the APK was refused, but not for its key"
+            exit 1
+          fi
+
+      - name: Upload for the release job
+        if: env.RELEASE == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: axon-android-signed-apk
+          path: app-universal-release-signed.apk
+          if-no-files-found: error
+          retention-days: 5
+
+  release:
+    name: Attach the APK to the release
+    needs: sign
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # The group cross-build.yml and package.yml attach under: serialize
+    # first-time GitHub Release creates for a tag (ADR 0106).
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Download the APK
+        uses: actions/download-artifact@v8
+        with:
+          name: axon-android-signed-apk
+
+      - name: Publish
+        uses: softprops/action-gh-release@v3
+        with:
+          files: app-universal-release-signed.apk
+          fail_on_unmatched_files: true
