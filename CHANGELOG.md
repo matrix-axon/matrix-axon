@@ -3,6 +3,27 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.0 - 2026-12-05
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Breaking Changes
+* build(deps)!: update matrix-sdk to 0.20.0 and ruma to 0.18 (sign-in needs MAS ≥ 1.0.0, Synapse ≥ 1.138.0) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1355
+#### Security
+* update dompurify to address GHSA-qm7q-q8h9-jg8q and CVE-2026-144292  by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1352
+#### Features
+* feat(web): relocate the web client at run time (ADR 0144 step 3) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1339
+* feat(deploy): serve Axon under a path: container, compose, proxies and docs (ADR 0144 step 4) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1354
+* feat(tui): send video and audio kinds and use the advertised upload limit by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1361
+#### Bug Fixes
+* fix(media): serve room and member avatars from current joined state by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1359
+#### Build and CI
+* ci(android): build, sign and attach the release APK on v* tags by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1351
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.2.4...v0.3.0
+
 ## v0.2.4 - 2026-12-03
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
