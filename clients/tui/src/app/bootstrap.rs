@@ -446,6 +446,7 @@ mod tests {
             verified: None,
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         };
         app.handle_bootstrap_outcome(BootstrapOutcome::Accounts(Ok(vec![account.clone()])))
             .await;

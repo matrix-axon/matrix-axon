@@ -37,8 +37,8 @@ const SIZE_CEILING: Record<PreviewKind, number> = {
  * arrives as `msgtype: m.file` with `mimetype: application/octet-stream` and
  * `filename: IMG_9306.mov`, so the filename is the *only* signal that it is a
  * video at all. axon-tui makes the same fallback on the send side
- * (`media_kind_and_content_type`, which maps an extension because a path on
- * disk is all it has).
+ * (`media_content_type` in `clients/tui/src/app/media_send.rs`, which maps an
+ * extension because a path on disk is all it has).
  *
  * The MIME here is also what the blob gets re-typed to, because a `<video>`
  * will not play an `application/octet-stream` blob — so a wrong entry means a
