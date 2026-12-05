@@ -32,6 +32,9 @@ on:
       - 'scripts/package-android.sh'
       - 'scripts/sign-apk.sh'
       - 'scripts/check-release-apk.sh'
+      - 'scripts/release-version.sh'
+      - 'scripts/bundle-version.sh'
+      - '.github/actions/check-environment/**'
   workflow_dispatch:
 
 permissions:

@@ -18,7 +18,7 @@
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
-	sed -n '2,18p' "$0" >&2
+	sed -n '2,17p' "$0" >&2
 	exit 2
 fi
 unsigned=$1

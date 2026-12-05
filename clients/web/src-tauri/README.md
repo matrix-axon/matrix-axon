@@ -726,7 +726,7 @@ It builds unsigned in one job, and signs in another that runs none of the app's 
 That key is not the Play upload key (ADR 0110), and it can never be replaced: if it is lost, everyone who installed the APK has to uninstall it.
 Keep a copy of the keystore and its password away from the machine that made them.
 
-On a pull request that touches the workflow, `scripts/package-android.sh`, `scripts/sign-apk.sh` or `scripts/check-release-apk.sh`, and when run by hand, the workflow rehearses: the same build, signing and checks with a key made for the run and a placeholder `google-services.json`, attaching nothing.
+On a pull request that touches the workflow, a script it runs (`package-android.sh`, `sign-apk.sh`, `check-release-apk.sh`, `release-version.sh` or `bundle-version.sh`) or the `check-environment` action, and when run by hand, the workflow rehearses: the same build, signing and checks with a key made for the run and a placeholder `google-services.json`, attaching nothing.
 
 Before attaching, `scripts/check-release-apk.sh` refuses an APK that is signed by another certificate, is not the release's version, is debuggable, holds other than arm64 code, or carries no Firebase configuration.
 
