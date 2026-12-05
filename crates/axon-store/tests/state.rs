@@ -11,11 +11,100 @@
 
 mod common;
 
-use axon_store::{AccountDataUpsert, RoomStateRedaction, RoomStateUpsert};
+use axon_store::{AccountDataUpsert, MemberAvatarObservation, RoomStateRedaction, RoomStateUpsert};
 use common::test_account;
 use serde_json::json;
 use sqlx_core::row::Row;
 use uuid::Uuid;
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn member_profile_avatar_is_fenced_by_join_and_lookup_order() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "avatar-fallback").await;
+    let owner = store.get_account(account_id).await.unwrap().unwrap();
+    let room_id = format!("!room-{}:localhost", Uuid::new_v4());
+    let mut own_join = RoomStateUpsert {
+        account_id,
+        room_id: &room_id,
+        event_type: "m.room.member",
+        state_key: &owner.user_id,
+        event_id: "$own-join:localhost",
+        sender: &owner.user_id,
+        origin_ts: 1,
+        content: Some(json!({"membership": "join"})),
+    };
+    let member = RoomStateUpsert {
+        state_key: "@peer:localhost",
+        event_id: "$member:localhost",
+        sender: "@peer:localhost",
+        content: own_join.content.clone(),
+        ..own_join
+    };
+    store.upsert_room_state(&own_join).await.unwrap();
+    store.upsert_room_state(&member).await.unwrap();
+
+    let begin_lookup = || store.begin_member_avatar_lookup(account_id, &room_id);
+    let first = begin_lookup().await.unwrap().unwrap();
+    let second = begin_lookup().await.unwrap().unwrap();
+    let third = begin_lookup().await.unwrap().unwrap();
+    let fourth = begin_lookup().await.unwrap().unwrap();
+    let mxc = "mxc://hs/profile";
+    let avatar = MemberAvatarObservation {
+        state_key: member.state_key,
+        member_event_id: member.event_id,
+        avatar_url: Some(mxc),
+    };
+    let absent = MemberAvatarObservation {
+        avatar_url: None,
+        ..avatar
+    };
+    let different = MemberAvatarObservation {
+        avatar_url: Some("mxc://hs/superseded-profile"),
+        ..avatar
+    };
+    for (lookup, observation, disclosed, authorized) in [
+        (&third, &avatar, true, true),
+        (&first, &avatar, true, true),
+        (&second, &different, false, true),
+        (&fourth, &absent, false, false),
+        (&second, &avatar, false, false),
+    ] {
+        let exposed = store
+            .record_member_avatar_observations(lookup, std::slice::from_ref(observation))
+            .await
+            .unwrap();
+        assert_eq!(!exposed.is_empty(), disclosed);
+        assert_eq!(
+            store
+                .room_state_authorizes_avatar(account_id, mxc)
+                .await
+                .unwrap(),
+            authorized
+        );
+    }
+
+    let prior_join = begin_lookup().await.unwrap().unwrap();
+    store
+        .record_member_avatar_observations(&prior_join, std::slice::from_ref(&avatar))
+        .await
+        .unwrap();
+    own_join.event_id = "$own-rejoin:localhost";
+    own_join.origin_ts = 2;
+    store.upsert_room_state(&own_join).await.unwrap();
+    assert!(!store
+        .room_state_authorizes_avatar(account_id, mxc)
+        .await
+        .unwrap());
+    assert!(store
+        .record_member_avatar_observations(&prior_join, &[avatar])
+        .await
+        .unwrap()
+        .is_empty());
+
+    common::cleanup_account(&pool, account_id).await;
+}
 
 /// Room state upserts in place: re-setting a tuple overwrites the prior value,
 /// and distinct (event_type, state_key) tuples coexist.

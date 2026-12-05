@@ -258,6 +258,16 @@ Set `media.send_thumbnails = false` to skip generation while keeping the dimensi
 Inspection has five seconds to finish, including the decoder permit wait.
 An image still sends if the thumbnail cannot be generated in time.
 
+## Room and member avatar downloads
+
+The media proxy accepts an avatar referenced by current, unredacted room or member state when the requesting account is active and its own join event is unredacted.
+`GET /v1/accounts/{account_id}/rooms/{room_id}/members` can also include an avatar from the SDK's cached member profile.
+Axon records the fallback before returning it.
+Authorization lasts while the same member and join events remain current, until a later successful profile read replaces or clears the URL.
+Avatar references serve raster images and carry no stream ticket authority.
+Full images and thumbnails share this check and use the existing bounded on-disk media cache.
+The proxy checks authorization before serving cached bytes or returning a conditional `304`.
+
 ## Media streaming
 
 Video and audio (`video/*` and `audio/*` by the event's `info.mimetype`) stream from the homeserver as they arrive ([ADR 0139](adr/0139-stream-large-video-and-audio.md)).

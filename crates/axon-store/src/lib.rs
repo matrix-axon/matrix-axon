@@ -7,11 +7,13 @@
 //! migration files on disk.
 
 mod accounts;
+mod avatar_media;
 mod backfill;
 mod device_state;
 mod display_names;
 mod error;
 mod event_visibility;
+pub use avatar_media::{MemberAvatarLookup, MemberAvatarObservation};
 mod events;
 mod history_verify;
 mod image_packs;

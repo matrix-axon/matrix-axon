@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axon_store::{RoomListRead, Store};
+use axon_store::{MemberAvatarObservation, RoomListRead, Store};
 use axum::extract::State;
 use futures_util::future::{join, try_join, try_join5};
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::dto::{
     SpaceHierarchyPage, SpaceParentDto, ThreadSummaryDto, TimelinePage,
 };
 use crate::extract::{Json, Path, Query};
-use crate::member_profiles::{MemberProfile, MemberProfileService};
+use crate::member_profiles::{MemberProfileError, MemberProfileService};
 use crate::response::{ApiError, ApiResponse};
 use crate::room_details::RoomDetailAcquirer;
 use crate::space_discovery::{RoomDiscoveryDto, SpaceDiscoveryDto};
@@ -267,17 +267,29 @@ pub async fn room_members(
     let rows = store
         .room_state_of_type(account_id, &room_id, "m.room.member")
         .await?;
-    let mut members: Vec<MemberDto> = rows.into_iter().map(MemberDto::from_state_row).collect();
-    let missing_avatar_user_ids: Vec<String> = members
+    let missing_avatars: Vec<_> = rows
         .iter()
-        .filter(|member| member.avatar_url.is_none())
-        .map(|member| member.user_id.clone())
+        .filter(|row| {
+            row.redacted != Some(true)
+                && row
+                    .content
+                    .as_ref()
+                    .and_then(|content| content["avatar_url"].as_str())
+                    .is_none()
+        })
+        .map(|row| (row.state_key.clone(), row.event_id.clone()))
         .collect();
+    let mut members: Vec<MemberDto> = rows.into_iter().map(MemberDto::from_state_row).collect();
 
-    if !missing_avatar_user_ids.is_empty() {
-        match member_profiles
-            .profiles(account_id, &room_id, &missing_avatar_user_ids)
-            .await
+    if !missing_avatars.is_empty() {
+        match member_avatars_with_media_references(
+            &store,
+            member_profiles.as_ref(),
+            account_id,
+            &room_id,
+            &missing_avatars,
+        )
+        .await
         {
             Ok(profiles) => enrich_member_avatars(&mut members, profiles),
             Err(err) => {
@@ -294,14 +306,51 @@ pub async fn room_members(
     Ok(ApiResponse::new(members))
 }
 
-fn enrich_member_avatars(members: &mut [MemberDto], profiles: Vec<MemberProfile>) {
-    let avatars: HashMap<String, String> = profiles
-        .into_iter()
-        .filter_map(|profile| profile.avatar_url.map(|avatar| (profile.user_id, avatar)))
+async fn member_avatars_with_media_references(
+    store: &Store,
+    service: &dyn MemberProfileService,
+    account_id: Uuid,
+    room_id: &str,
+    missing_avatars: &[(String, String)],
+) -> Result<Vec<(String, String)>, MemberProfileError> {
+    let store_error = |err: axon_store::StoreError| MemberProfileError::Internal(err.to_string());
+    let Some(lookup) = store
+        .begin_member_avatar_lookup(account_id, room_id)
+        .await
+        .map_err(store_error)?
+    else {
+        tracing::debug!(%account_id, %room_id, "skipped avatar fallback outside an active joined room");
+        return Ok(Vec::new());
+    };
+    let user_ids: Vec<_> = missing_avatars
+        .iter()
+        .map(|(user, _)| user.clone())
         .collect();
+    let profiles: HashMap<_, _> = service
+        .profiles(account_id, room_id, &user_ids)
+        .await?
+        .into_iter()
+        .map(|profile| (profile.user_id, profile.avatar_url))
+        .collect();
+    let observations: Vec<_> = missing_avatars
+        .iter()
+        .map(|(user, event)| MemberAvatarObservation {
+            state_key: user,
+            member_event_id: event,
+            avatar_url: profiles.get(user).and_then(|avatar| avatar.as_deref()),
+        })
+        .collect();
+    store
+        .record_member_avatar_observations(&lookup, &observations)
+        .await
+        .map_err(store_error)
+}
+
+fn enrich_member_avatars(members: &mut [MemberDto], avatars: Vec<(String, String)>) {
+    let mut avatars: HashMap<_, _> = avatars.into_iter().collect();
     for member in members {
         if member.avatar_url.is_none() {
-            member.avatar_url = avatars.get(&member.user_id).cloned();
+            member.avatar_url = avatars.remove(&member.user_id);
         }
     }
 }
@@ -330,18 +379,14 @@ mod tests {
         enrich_member_avatars(
             &mut members,
             vec![
-                MemberProfile {
-                    user_id: "@alice:localhost".to_owned(),
-                    avatar_url: Some("mxc://hs/profile-alice".to_owned()),
-                },
-                MemberProfile {
-                    user_id: "@bob:localhost".to_owned(),
-                    avatar_url: Some("mxc://hs/profile-bob".to_owned()),
-                },
-                MemberProfile {
-                    user_id: "@carol:localhost".to_owned(),
-                    avatar_url: None,
-                },
+                (
+                    "@alice:localhost".to_owned(),
+                    "mxc://hs/profile-alice".to_owned(),
+                ),
+                (
+                    "@bob:localhost".to_owned(),
+                    "mxc://hs/profile-bob".to_owned(),
+                ),
             ],
         );
 

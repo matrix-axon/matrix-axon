@@ -1107,28 +1107,28 @@ async fn get_event_by_mxc_url_custom_reaction_boundaries() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn get_event_by_mxc_url_finds_member_avatar() {
+async fn get_event_by_mxc_url_ignores_avatar_state_events() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
     let account_id = common::test_account(&store, "mxc-member-avatar").await;
     let room_id = format!("!r-{}:localhost", Uuid::new_v4());
     let mxc = format!("mxc://example.org/{}", Uuid::new_v4().simple());
 
-    let event_id = insert_event_with_type(
-        &store,
-        account_id,
-        &room_id,
-        "m.room.member",
-        json!({ "membership": "join", "avatar_url": mxc }),
-    )
-    .await;
+    for (event_type, content) in [
+        (
+            "m.room.member",
+            json!({ "membership": "join", "avatar_url": mxc }),
+        ),
+        ("m.room.avatar", json!({ "url": mxc, "file": {"url": mxc} })),
+    ] {
+        insert_event_with_type(&store, account_id, &room_id, event_type, content).await;
+    }
 
     let found = store
         .get_event_by_mxc_url(account_id, &mxc)
         .await
-        .expect("lookup")
-        .expect("member avatar event");
-    assert_eq!(found.event_id, event_id);
+        .expect("lookup");
+    assert!(found.is_none());
 
     common::cleanup_account(&pool, account_id).await;
 }
