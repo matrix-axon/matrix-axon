@@ -106,6 +106,11 @@ pub(crate) enum LifecycleOutcome {
     MediaSent {
         key: super::RoomKey,
         result: Result<String, String>,
+        /// The send's identity and `txn_id`, when `send-media` was called
+        /// with one, so a failed send can be repeated without posting twice.
+        retry: Option<super::media_send::MediaSendRetry>,
+        /// The `/send` as typed, put back when it fails.
+        request: super::media_send::MediaSendRequest,
     },
     /// Result of an outgoing `POST …/verify`: the new flow's id, or an error to
     /// surface in the modal (ADR 0028).
@@ -1285,7 +1290,13 @@ impl App {
             self.apply_device_picker_accounts(account_id, generation, result);
             return;
         }
-        if let LifecycleOutcome::MediaSent { key, result } = outcome {
+        if let LifecycleOutcome::MediaSent {
+            key,
+            result,
+            retry,
+            request,
+        } = outcome
+        {
             self.media_send_busy = false;
             // The user may have switched rooms while the upload was in
             // flight; only claim the status line for the room the send
@@ -1294,6 +1305,7 @@ impl App {
             let same_room = self
                 .selected_room()
                 .is_some_and(|room| RoomKey::from(room) == key);
+            self.settle_media_send(&key, result.is_ok(), retry, request);
             match result {
                 Ok(event_id) => {
                     self.live.pending_own_event_id = Some(event_id.clone());
@@ -2271,6 +2283,7 @@ mod tests {
             verified: Some(false),
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         };
         // Two active and one deactivated account come back from list_accounts.
         // Empty target resolves to Ambiguous (two active), so the handler stops
@@ -2484,6 +2497,7 @@ mod tests {
             verified: Some(false),
             own_identity_changed: false,
             backup: Default::default(),
+            media_upload_limit: None,
         };
 
         app.handle_lifecycle_outcome(LifecycleOutcome::BackupEnableReady {
