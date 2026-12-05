@@ -875,8 +875,10 @@ async fn resolve_scoped_media_content(
 /// linked-event route kept when it read the event from the homeserver. The
 /// event's content must name the URI in `url`, `file`, `info.thumbnail_url` or
 /// `info.thumbnail_file`, and the descriptor and MIME type come from it, so no
-/// other event naming the same URI can change how it is served. Anything else
-/// is a `404`, which a card answers by reading its event again.
+/// other event naming the same URI can change how it is served. Room and member
+/// avatar state events return `404` here. The unscoped route authorizes their
+/// images from current room state. Other missing media also returns `404`, which
+/// a card answers by reading its event again.
 async fn resolve_event_media_content(
     store: &Store,
     kept: &KeptMedia,

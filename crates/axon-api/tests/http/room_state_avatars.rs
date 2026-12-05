@@ -108,7 +108,7 @@ async fn current_joined_room_state_authorizes_avatar_media() {
             StatusCode::NOT_MODIFIED
         );
     }
-    for avatar in [&room_avatar, &member_avatar] {
+    for (avatar, path) in [(&room_avatar, &room_path), (&member_avatar, &member_path)] {
         store
             .upsert_event(&NewEvent {
                 account_id,
@@ -126,6 +126,15 @@ async fn current_joined_room_state_authorizes_avatar_media() {
             })
             .await
             .unwrap();
+        let scope = format!(
+            "{path}?room_id={room_id}&event_id={}",
+            avatar.event_id.replace('$', "%24")
+        );
+        assert_eq!(
+            get_media_bytes(&app, &scope, Some("*")).await.0,
+            StatusCode::NOT_FOUND,
+            "a timeline copy of avatar state cannot authorize scoped media"
+        );
     }
     for uri in [&room_path, &member_path] {
         let (status, headers, _) = get_media_bytes(&app, uri, None).await;

@@ -48,7 +48,9 @@ impl Store {
 
     /// Register the fallback URLs the route can disclose. An absent profile
     /// clears the previous URL and retains the version so an older fetch
-    /// cannot restore it. Sync changes invalidate the link at read time.
+    /// cannot restore it. An older fetch can return an identical authorization
+    /// without lowering the stored version. Sync changes invalidate the link
+    /// at read time.
     pub async fn record_member_avatar_observations(
         &self,
         lookup: &MemberAvatarLookup,
@@ -70,8 +72,13 @@ impl Store {
                ORDER BY member.state_key \
                ON CONFLICT (account_id, room_id, state_key) DO UPDATE \
                  SET member_event_id = EXCLUDED.member_event_id, join_event_id = EXCLUDED.join_event_id, \
-                     lookup_version = EXCLUDED.lookup_version, avatar_url = EXCLUDED.avatar_url \
+                     lookup_version = GREATEST(member_profile_avatars.lookup_version, EXCLUDED.lookup_version), \
+                     avatar_url = EXCLUDED.avatar_url \
                  WHERE member_profile_avatars.lookup_version < EXCLUDED.lookup_version \
+                    OR (EXCLUDED.avatar_url IS NOT NULL \
+                        AND (member_profile_avatars.member_event_id, member_profile_avatars.join_event_id, \
+                             member_profile_avatars.avatar_url) = \
+                            (EXCLUDED.member_event_id, EXCLUDED.join_event_id, EXCLUDED.avatar_url)) \
                RETURNING state_key, avatar_url \
              ) SELECT state_key, avatar_url FROM recorded WHERE avatar_url IS NOT NULL"
         );

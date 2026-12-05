@@ -590,6 +590,46 @@ async fn a_refused_refresh_withdraws_kept_media_and_a_transient_one_does_not() {
     );
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn fetched_avatar_state_withdraws_scoped_media() {
+    let store = store().await;
+    let account_id = account(&store).await;
+    let room = format!("!cards-{}:localhost", Uuid::new_v4());
+    let event_id = "$avatar:localhost";
+    let event_type = Arc::new(Mutex::new("m.room.message"));
+    let answer_room = room.clone();
+    let answer_type = Arc::clone(&event_type);
+    let source = StubSource::new(move || {
+        let mut event = fetched(
+            &answer_room,
+            event_id,
+            image("mxc://example.org/avatar", "image/png"),
+        );
+        event.event_type = answer_type.lock().unwrap().to_string();
+        Ok(event)
+    });
+    let app = app(store, source, Arc::new(ConfiguredMediaProxy::ok(b"png")));
+    let card = uri(account_id, &room, event_id);
+    let media = format!(
+        "/v1/media/{account_id}/example.org/avatar?room_id={room}&event_id=%24avatar:localhost"
+    );
+    for avatar_type in ["m.room.avatar", "m.room.member"] {
+        *event_type.lock().unwrap() = "m.room.message";
+        assert_eq!(get(&app, &card).await.0, StatusCode::OK);
+        assert_eq!(get_media_bytes(&app, &media, None).await.0, StatusCode::OK);
+
+        *event_type.lock().unwrap() = avatar_type;
+        let (status, body) = get(&app, &card).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"]["type"], avatar_type);
+        assert_eq!(
+            get_media_bytes(&app, &media, Some("*")).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+}
+
 /// The entity tag names the representation: the same URI described by two
 /// events with different descriptors gets two tags.
 #[tokio::test]

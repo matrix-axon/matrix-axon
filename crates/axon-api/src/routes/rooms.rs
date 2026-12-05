@@ -319,6 +319,7 @@ async fn member_avatars_with_media_references(
         .await
         .map_err(store_error)?
     else {
+        tracing::debug!(%account_id, %room_id, "skipped avatar fallback outside an active joined room");
         return Ok(Vec::new());
     };
     let user_ids: Vec<_> = missing_avatars

@@ -49,6 +49,7 @@ async fn member_profile_avatar_is_fenced_by_join_and_lookup_order() {
     let first = begin_lookup().await.unwrap().unwrap();
     let second = begin_lookup().await.unwrap().unwrap();
     let third = begin_lookup().await.unwrap().unwrap();
+    let fourth = begin_lookup().await.unwrap().unwrap();
     let mxc = "mxc://hs/profile";
     let avatar = MemberAvatarObservation {
         state_key: member.state_key,
@@ -59,16 +60,22 @@ async fn member_profile_avatar_is_fenced_by_join_and_lookup_order() {
         avatar_url: None,
         ..avatar
     };
-    for (lookup, observation, authorized) in [
-        (&first, &avatar, true),
-        (&third, &absent, false),
-        (&second, &avatar, false),
+    let different = MemberAvatarObservation {
+        avatar_url: Some("mxc://hs/superseded-profile"),
+        ..avatar
+    };
+    for (lookup, observation, disclosed, authorized) in [
+        (&third, &avatar, true, true),
+        (&first, &avatar, true, true),
+        (&second, &different, false, true),
+        (&fourth, &absent, false, false),
+        (&second, &avatar, false, false),
     ] {
         let exposed = store
             .record_member_avatar_observations(lookup, std::slice::from_ref(observation))
             .await
             .unwrap();
-        assert_eq!(!exposed.is_empty(), authorized);
+        assert_eq!(!exposed.is_empty(), disclosed);
         assert_eq!(
             store
                 .room_state_authorizes_avatar(account_id, mxc)
