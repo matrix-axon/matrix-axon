@@ -68,6 +68,7 @@ See [building.md](building.md).
 The server serves the web client at its own address (`http://127.0.0.1:8080/` for a native install, the same port for Docker), so there is nothing else to install.
 Open the one-time sign-in URL the install printed.
 To reach it from other devices, see [TLS and remote access](server-admin.md#tls) and the [Docker guide](../deploy/README.md#tls--remote-access-profiles).
+To serve it at a path such as `https://example.com/axon/`, on a hostname that serves other things too, see [Serving Axon under a path](server-admin.md#serving-axon-under-a-path).
 
 ### Desktop app
 

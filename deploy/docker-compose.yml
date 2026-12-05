@@ -82,11 +82,16 @@ services:
       #   unguessable access code + wrong-URL lockout remain the protection; on a
       #   TLS profile also set AXON_PUBLISH_ADDR=127.0.0.1. Set _AUTO=false to opt
       #   out (then mint a token and use token-paste instead).
-      # - WEB_CLIENT_URL="/" makes the setup page hand the token to the SPA on
-      #   this same origin (front door) and redirect there — no copy/paste.
+      # - WEB_CLIENT_URL makes the setup page hand the token to the SPA on this
+      #   same origin (front door) and redirect there — no copy/paste. It is the
+      #   base path, so "/" unless AXON_BASE_PATH is set.
       AXON_SERVER__BOOTSTRAP_WEB_AUTO: "${AXON_BOOTSTRAP_WEB:-true}"
       AXON_SERVER__BOOTSTRAP_WEB_ALLOW_REMOTE: "${AXON_BOOTSTRAP_WEB:-true}"
-      AXON_SERVER__WEB_CLIENT_URL: "/"
+      AXON_SERVER__WEB_CLIENT_URL: "${AXON_BASE_PATH:-/}"
+      # The path the whole stack is reached at (ADR 0144), such as /axon. One
+      # value, AXON_BASE_PATH in .env, reaches both this service and `web`, and
+      # both normalise it the same way. Unset, the stack is at / as before.
+      AXON_SERVER__BASE_PATH: "${AXON_BASE_PATH:-/}"
     volumes:
       - axon-data:/var/lib/axon
     # No published port: axon-server is reachable only on the internal compose
@@ -113,6 +118,10 @@ services:
     depends_on:
       axon-server:
         condition: service_healthy
+    environment:
+      # The same base path as axon-server's: the entrypoint relocates the SPA
+      # to it and accepts requests with and without it (deploy/web/entrypoint.sh).
+      AXON_WEB_BASE_PATH: "${AXON_BASE_PATH:-/}"
     # Published on all interfaces by default (plain HTTP, for trusted-LAN use).
     # When you enable a TLS profile below, the proxy reaches `web` over the
     # compose bridge, so set AXON_PUBLISH_ADDR=127.0.0.1 in .env to keep :8080

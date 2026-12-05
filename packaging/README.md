@@ -65,8 +65,11 @@ Each proxies every path to `127.0.0.1:8080`, so the web client and the API stay 
 The postinstall script looks for `tailscale`, `caddy`, `nginx`, and `apache2` or `httpd`, and prints the commands for the ones it finds.
 It never writes another service's configuration and never reloads another service: the package cannot know the hostname or the certificate, and enabling a proxy is what exposes the server.
 
-When changing a site file, run it for real.
+Each file ends with a commented variant for serving under a path (`/axon`, ADR 0144), one that passes the prefix through and one that strips it; [Serving Axon under a path](../docs/server-admin.md#serving-axon-under-a-path) is the operator's guide.
+
+When changing a site file, run it for real, at the root and in both prefixed forms.
 The properties to hold are: the WebSocket at `/v1/ws` upgrades, a body over 1 MB is not refused by the proxy, a path containing `%2F` reaches the server still encoded, and no access log records the ticket in a `/v1/media-stream/<ticket>` path.
+Under a path the same holds for `/axon/v1/ws` and `/axon/v1/media-stream/<ticket>`, and `/axonx/` must not reach the server as `/axon/`.
 
 Remote Postgres: the package still installs; see `README.Debian` in the doc directory of the built package.
 

@@ -94,6 +94,15 @@ All three files proxy every path to 127.0.0.1:8080, so the web client
 and the API stay on one address. That matters: the web client only
 talks to the address it was loaded from.
 
+To serve Axon at a path on a hostname that serves other things, such
+as https://example.com/axon/, set base_path = "/axon" under [server] in
+/etc/axon-server/config.toml, restart axon-server, and use the commented
+variant at the end of the site file instead of its main block. The web
+client and the API then answer under /axon/, with and without the
+prefix, so the proxy may strip it or pass it through. "Serving Axon
+under a path" in docs/server-admin.md, in the source repository, covers
+OAuth and why each person should still have a hostname of their own.
+
 The nginx and Apache files log video and audio stream requests
 (/v1/media-stream/<ticket>) with the ticket replaced, because a ticket
 lets anyone who reads it play that file. If you already run your own

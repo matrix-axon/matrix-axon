@@ -167,6 +167,30 @@ OAuth flow instead: set `oauth.enabled = true` on the server, register an
 domain), and bake provider buttons into the web build with
 `VITE_AXON_OAUTH_PROVIDERS` (see `clients/web/README.md`). Because the client is
 same-origin, the redirect URI is just `<your front-door URL>/oauth/callback`.
+Under a base path (below) that URL includes the path: `https://example.com/axon/oauth/callback`.
+
+## Serving under a path
+
+To reach the stack at `https://example.com/axon/` instead of at the root of a hostname, set one variable in `.env` and recreate the containers:
+
+```sh
+AXON_BASE_PATH=/axon
+docker compose up -d
+```
+
+Compose passes it to both containers: to axon-server as `AXON_SERVER__BASE_PATH`, and to `web` as `AXON_WEB_BASE_PATH`.
+They normalise it the same way, so `/axon` and `/axon/` are the same, and a malformed value (`axon`, `/a//b`) stops both.
+At each start, `web` relocates its copy of the web client to the path and takes the path off the front of every request (`deploy/web/entrypoint.sh`).
+The first sign-in URL that axon-server logs and `run-docker.sh` prints includes the path, and the setup page hands the browser to `/axon`.
+
+Both containers accept requests with and without the prefix.
+The proxy in front of the stack can therefore pass `/axon/...` through unchanged or strip the prefix, and `/healthz` still answers at the root, so the healthchecks keep working.
+The `/axon` prefix is matched by whole path segments, as on the server: `/axonx/` is not stripped.
+
+Prebuilt images need a `web` image that has this entrypoint; an older one ignores the variable and serves at the root.
+
+Changing the path signs every browser out and starts it with an empty cache, because the web client keeps its storage per path.
+[Serving Axon under a path](../docs/server-admin.md#serving-axon-under-a-path) covers the proxy, OAuth and what two instances on one hostname share.
 
 ## TLS / remote access profiles
 

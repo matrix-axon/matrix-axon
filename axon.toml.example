@@ -32,9 +32,18 @@ bootstrap_web_allow_remote = false
 # Optional human-facing web-client URL. When set, the one-time bootstrap success
 # page links here after showing the freshly minted credential. Tokens are never
 # placed in this URL. Unset, a server that serves the web client itself (see
-# web_client below) uses "/"; set it when the web client is somewhere else, for
-# example behind a reverse proxy that publishes this server under a path prefix.
+# web_client below) uses its base path: "/", or "/axon/" with base_path below.
+# Set it when the web client is served somewhere else.
 # web_client_url = "https://axon.example.com/app"
+# The path clients reach this server at, API included (ADR 0144). Default "/".
+# Set it when a reverse proxy publishes Axon at https://example.com/axon/
+# rather than at the root of a hostname: the API is then at /axon/v1/ and the
+# web client at /axon/. "/axon" and "/axon/" are the same. Requests are
+# accepted with and without the prefix, so the proxy may strip it or pass it
+# through, and /healthz still answers at the root. Changing it signs browsers
+# out of the web client, which keeps its storage per path. See "Serving Axon
+# under a path" in docs/server-admin.md. Also AXON_SERVER__BASE_PATH.
+# base_path = "/axon"
 # The management API (/v1/management/*, ADR 0109) lets a signed-in client
 # administer this server without a shell on it: today, list the sign-in
 # identities linked to the owner and unlink one. Default true. Set false to
@@ -238,7 +247,8 @@ request_timeout_secs = 15
 # enabled = false
 # This axon instance's externally-reachable base URL (no trailing slash),
 # used to build each upstream provider's callback URL. Required once
-# `enabled = true`; axon refuses to boot without it.
+# `enabled = true`; axon refuses to boot without it. Under server.base_path it
+# ends with that path (https://example.com/axon); axon warns at startup if not.
 # external_base_url = "https://myaxon.example.com"
 # How long a minted access token verifies for, in seconds. Default 3600 (1h).
 # access_token_ttl_secs = 3600
@@ -252,6 +262,13 @@ request_timeout_secs = 15
 # [[oauth.clients]]
 # client_id = "axon-ios"
 # redirect_uris = ["axon://oauth/callback"]
+#
+# The web client signs in as `axon-web`, at /oauth/callback under the address
+# it is served from. Under a base path (server.base_path above), the path is
+# part of it:
+# [[oauth.clients]]
+# client_id = "axon-web"
+# redirect_uris = ["https://example.com/axon/oauth/callback"]
 #
 # [oauth.providers.google]
 # Google sign-in via the discovery-doc-driven generic OIDC provider.

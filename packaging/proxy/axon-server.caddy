@@ -40,3 +40,34 @@ axon.example.com {
 	# 	}
 	# }
 }
+
+# Under a path: https://example.com/axon/ in place of a hostname of its own
+# (ADR 0144). Set `base_path = "/axon"` under [server] in axon-server's
+# configuration and restart it first; then put one of the two `handle` blocks
+# below in the site that serves example.com, in place of the block above.
+# axon-server accepts requests with and without the prefix, so it does not
+# matter which. See "Serving Axon under a path" in docs/server-admin.md.
+#
+# The matcher takes /axon and /axon/..., not /axonx. `handle_path /axon/*`
+# also strips, but misses /axon itself.
+#
+# The log filter above works unchanged: it is not anchored, so it redacts
+# /axon/v1/media-stream/<ticket> as /axon/v1/media-stream/{ticket}. Caddy logs
+# the URI as the browser sent it, before any strip.
+#
+# example.com {
+# 	@axon path /axon /axon/*
+#
+# 	# Pass the path through; axon-server takes /axon off itself.
+# 	handle @axon {
+# 		reverse_proxy 127.0.0.1:8080
+# 	}
+#
+# 	# Or take it off here.
+# 	# handle @axon {
+# 	# 	uri strip_prefix /axon
+# 	# 	reverse_proxy 127.0.0.1:8080
+# 	# }
+#
+# 	# The rest of example.com.
+# }

@@ -61,7 +61,10 @@ services:
       # protection. Set AXON_BOOTSTRAP_WEB=false to opt out (then use token-paste).
       AXON_SERVER__BOOTSTRAP_WEB_AUTO: "${AXON_BOOTSTRAP_WEB:-true}"
       AXON_SERVER__BOOTSTRAP_WEB_ALLOW_REMOTE: "${AXON_BOOTSTRAP_WEB:-true}"
-      AXON_SERVER__WEB_CLIENT_URL: "/"
+      AXON_SERVER__WEB_CLIENT_URL: "${AXON_BASE_PATH:-/}"
+      # The path the stack is reached at (ADR 0144), shared with `web` below.
+      # Unset, it is / as before. See deploy/README.md.
+      AXON_SERVER__BASE_PATH: "${AXON_BASE_PATH:-/}"
     volumes:
       - axon-data:/var/lib/axon
     restart: unless-stopped
@@ -74,6 +77,9 @@ services:
     depends_on:
       axon-server:
         condition: service_healthy
+    environment:
+      # The same base path as axon-server's (deploy/web/entrypoint.sh).
+      AXON_WEB_BASE_PATH: "${AXON_BASE_PATH:-/}"
     ports:
       - "${AXON_PUBLISH_ADDR:-0.0.0.0}:${AXON_PORT:-8080}:8080"
     # BBR keeps a stream or download fast on a long or lossy path, where the
