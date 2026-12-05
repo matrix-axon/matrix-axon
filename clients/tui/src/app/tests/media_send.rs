@@ -27,6 +27,9 @@ struct Server {
     /// `GET /v1/capabilities`'s body, or `None` for a `404`, as from a server
     /// that predates the route.
     capabilities: Option<serde_json::Value>,
+    /// Statuses `GET /v1/capabilities` answers first, in turn, before
+    /// `capabilities` applies: a new server that couldn't answer.
+    capabilities_failures: Arc<Mutex<Vec<u16>>>,
     /// `AccountDto.media_upload_limit`, omitted when `None`.
     upload_limit: Option<serde_json::Value>,
     /// The status `send-media` answers, in turn; `200` once they run out.
@@ -44,6 +47,7 @@ impl Server {
     ) -> Self {
         Self {
             capabilities,
+            capabilities_failures: Arc::default(),
             upload_limit,
             send_media_statuses: Arc::default(),
             rewrite_on_capabilities: Arc::default(),
@@ -67,6 +71,13 @@ impl Server {
         if path == "/v1/capabilities" {
             if let Some((file, len)) = self.rewrite_on_capabilities.lock().unwrap().take() {
                 std::fs::write(file, vec![1_u8; len]).unwrap();
+            }
+            let mut failures = self.capabilities_failures.lock().unwrap();
+            if !failures.is_empty() {
+                return (
+                    failures.remove(0),
+                    r#"{"error":{"code":"unavailable","message":"try again"}}"#.to_owned(),
+                );
             }
             return match &self.capabilities {
                 Some(body) => (200, serde_json::json!({ "data": body }).to_string()),
@@ -319,6 +330,41 @@ async fn a_server_with_the_route_but_not_the_kinds_gets_file() {
     assert!(json(&server.requests_to("/send-media")[0])
         .get("txn_id")
         .is_none());
+}
+
+#[tokio::test]
+async fn a_new_server_that_cannot_answer_stops_the_send_and_enter_retries_it() {
+    // Taking a failed capabilities read for an older server would send the
+    // video as `m.file`, for good, with no `txn_id`.
+    let server = new_server();
+    server.capabilities_failures.lock().unwrap().push(503);
+    let (mut app, mut rx) = app_for(server.clone().spawn().await);
+    let path = local_file("clip.mp4", 64);
+    let line = format!("/send {} look", path.display());
+
+    let status = submit(&mut app, &mut rx, &line).await;
+
+    assert_eq!(
+        status,
+        "send failed: clip.mp4 was not sent: the server's media features could not be \
+         read (HTTP 503 Service Unavailable: unavailable: try again)"
+    );
+    assert!(server.requests_to("/media/uploads").is_empty());
+    assert!(server.requests_to("/send-media").is_empty());
+    assert_eq!(app.input.buffer, line, "the line comes back for Enter");
+    assert!(app.media_send_retries.is_empty());
+
+    let again = app.input.buffer.clone();
+    assert_eq!(submit(&mut app, &mut rx, &again).await, "sent");
+    let uploads = server.requests_to("/media/uploads");
+    assert_eq!(uploads.len(), 1);
+    assert!(
+        uploads[0].target.contains("kind=video"),
+        "{}",
+        uploads[0].target
+    );
+    let sends = server.requests_to("/send-media");
+    assert!(json(&sends[0])["txn_id"].is_string());
 }
 
 #[tokio::test]

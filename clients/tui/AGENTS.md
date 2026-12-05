@@ -313,6 +313,7 @@ Send media (ADR 0059/0062, `/send <path> [caption]`) is a two-step client call, 
 
 The code is in `app/media_send.rs` (#1212).
 Before each upload, `/send` reads `GET /v1/capabilities` and `GET /v1/accounts/{account_id}` concurrently, so a server upgrade or downgrade takes effect at the next send.
+Only a `404` (or `405`/`501`) from the capabilities read means a server without the route. Any other failure (a `5xx`, a `429`, a timeout) stops the send before anything is read or uploaded and brings the line back (`MediaSendSupport::from_capabilities`): taking it for an older server would send a video as `m.file`, for good, with no `txn_id`.
 `Content-Type` comes from the file extension (`media_content_type`), and `upload_kind` picks the kind: `image/*` is `image`; `video/*` and `audio/*` are `video` and `audio` only when `media_upload_kinds` lists them; everything else, and every file against a server without the route, is `file` (ADR 0142 section 1).
 A file over the account's `media_upload_limit.max_bytes` is refused before it is read (ADR 0143 section 6). With no advertised limit, 100 MiB applies, and `/send` never reads more than 100 MiB into memory until uploads stream (#1291); the message names whichever limit refused. If the account read fails, the last account list's limit is used.
 `send-media` has its own 110 s timeout (`SEND_MEDIA_TIMEOUT` in `api.rs`), past the server's per-step ceiling (ADR 0142 section 8).

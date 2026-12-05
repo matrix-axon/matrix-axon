@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
+use reqwest::StatusCode;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
@@ -46,21 +47,41 @@ pub(crate) struct MediaSendSupport {
 }
 
 impl MediaSendSupport {
-    /// Read the capabilities answer. A `404` is a server without the route,
-    /// and any other failure is no answer: both send only `image` and `file`,
-    /// as the TUI always has, which every server accepts.
-    pub(crate) fn from_capabilities(result: Result<CapabilitiesDto, ApiError>) -> Self {
-        let Ok(capabilities) = result else {
-            return Self::default();
+    /// Read the capabilities answer. A server without the route answers its
+    /// `/v1` catch-all `404` (a `405` or `501` from a proxy means the same),
+    /// and gets only `image` and `file`, as the TUI always sent, which every
+    /// server accepts.
+    ///
+    /// Any other failure is returned, so the send stops: a new server that
+    /// could not answer (a `5xx`, a `429`, a timeout) would otherwise get a
+    /// video as `m.file`, which can't be turned into `m.video` afterwards,
+    /// and a `send-media` with no `txn_id` that a retry could post twice.
+    pub(crate) fn from_capabilities(
+        result: Result<CapabilitiesDto, ApiError>,
+    ) -> Result<Self, ApiError> {
+        let capabilities = match result {
+            Ok(capabilities) => capabilities,
+            Err(ApiError::Status {
+                status:
+                    StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED,
+                ..
+            }) => return Ok(Self::default()),
+            Err(err) => return Err(err),
         };
         let kinds = capabilities.media_upload_kinds.unwrap_or_default();
         let lists = |kind: &str| kinds.iter().any(|listed| listed == kind);
-        Self {
+        Ok(Self {
             video: lists("video"),
             audio: lists("audio"),
             txn_ids: capabilities.send_media_thumbnails,
-        }
+        })
     }
+}
+
+/// Why a `/send` stopped when the server's capabilities could not be read.
+/// Nothing was uploaded, and the line comes back for Enter to try again.
+fn capabilities_failure(filename: &str, err: &ApiError) -> String {
+    format!("{filename} was not sent: the server's media features could not be read ({err})")
 }
 
 /// The MIME type `/send` declares for a filename, from its extension: good
@@ -346,7 +367,8 @@ impl App {
                     client.get_capabilities(),
                     client.get_account(room.account_id)
                 );
-                let support = MediaSendSupport::from_capabilities(capabilities);
+                let support = MediaSendSupport::from_capabilities(capabilities)
+                    .map_err(|err| capabilities_failure(&filename, &err))?;
                 let advertised = match account {
                     Ok(account) => account.media_upload_limit,
                     Err(_) => known_limit,
@@ -506,6 +528,13 @@ mod tests {
         }
     }
 
+    fn status(status: StatusCode) -> ApiError {
+        ApiError::Status {
+            status,
+            message: "error".to_owned(),
+        }
+    }
+
     fn limit(max_bytes: u64) -> Option<MediaUploadLimit> {
         Some(MediaUploadLimit {
             max_bytes,
@@ -518,7 +547,8 @@ mod tests {
         let support = MediaSendSupport::from_capabilities(Ok(capabilities(
             Some(&["image", "file", "video", "audio"]),
             true,
-        )));
+        )))
+        .unwrap();
         for (filename, kind, content_type) in [
             ("clip.mp4", "video", "video/mp4"),
             ("clip.MOV", "video", "video/quicktime"),
@@ -543,14 +573,12 @@ mod tests {
         let older = [
             Ok(capabilities(None, false)),
             Ok(capabilities(Some(&["image", "file"]), false)),
-            Err(ApiError::Status {
-                status: reqwest::StatusCode::NOT_FOUND,
-                message: "not_found: no route".to_owned(),
-            }),
-            Err(ApiError::Request("request timed out".to_owned())),
+            Err(status(StatusCode::NOT_FOUND)),
+            Err(status(StatusCode::METHOD_NOT_ALLOWED)),
+            Err(status(StatusCode::NOT_IMPLEMENTED)),
         ];
         for answer in older {
-            let support = MediaSendSupport::from_capabilities(answer);
+            let support = MediaSendSupport::from_capabilities(answer).unwrap();
             assert_eq!(support, MediaSendSupport::default());
             assert_eq!(upload_kind("video/mp4", support), "file");
             assert_eq!(upload_kind("audio/mpeg", support), "file");
@@ -558,10 +586,38 @@ mod tests {
         }
         // Only the kinds listed are used.
         let video_only =
-            MediaSendSupport::from_capabilities(Ok(capabilities(Some(&["video"]), false)));
+            MediaSendSupport::from_capabilities(Ok(capabilities(Some(&["video"]), false))).unwrap();
         assert_eq!(upload_kind("video/mp4", video_only), "video");
         assert_eq!(upload_kind("audio/mpeg", video_only), "file");
         assert!(!video_only.txn_ids);
+    }
+
+    #[test]
+    fn a_server_that_cannot_answer_is_not_taken_for_an_older_one() {
+        // A new server that fails to answer would send a video as `m.file`,
+        // for good, and drop the `txn_id`; the send stops instead.
+        let failures = [
+            status(StatusCode::INTERNAL_SERVER_ERROR),
+            status(StatusCode::SERVICE_UNAVAILABLE),
+            status(StatusCode::GATEWAY_TIMEOUT),
+            status(StatusCode::TOO_MANY_REQUESTS),
+            status(StatusCode::UNAUTHORIZED),
+            ApiError::Request("request timed out".to_owned()),
+            ApiError::Json(serde_json::from_str::<CapabilitiesDto>("<html>").unwrap_err()),
+        ];
+        for failure in failures {
+            let shown = failure.to_string();
+            let err = MediaSendSupport::from_capabilities(Err(failure)).unwrap_err();
+            assert_eq!(err.to_string(), shown);
+        }
+        assert_eq!(
+            capabilities_failure(
+                "clip.mp4",
+                &ApiError::Request("request timed out".to_owned())
+            ),
+            "clip.mp4 was not sent: the server's media features could not be read \
+             (request timed out)"
+        );
     }
 
     #[test]
