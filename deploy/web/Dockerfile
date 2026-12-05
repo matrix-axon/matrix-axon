@@ -9,6 +9,9 @@
 #
 # Build context is the repo root (matching the axon-server image), so the paths
 # below are repo-relative: clients/web/… and deploy/web/Caddyfile.
+#
+# AXON_WEB_BASE_PATH at run time serves it under a path (/axon); see
+# deploy/web/entrypoint.sh and deploy/README.md.
 
 # ---- build -----------------------------------------------------------------
 # Node 24 (LTS) matches the web client's CI floor (README: Node >= 22.13).
@@ -42,5 +45,12 @@ FROM caddy:2 AS runtime
 # ghcr.io/matrix-axon/axon-web. See ADR 0052.
 LABEL org.opencontainers.image.source=https://github.com/matrix-axon/matrix-axon
 COPY deploy/web/Caddyfile /etc/caddy/Caddyfile
-COPY --from=build /web/dist /srv
+# The bundle stays as built; the entrypoint serves a copy, relocated to
+# AXON_WEB_BASE_PATH (ADR 0144 § 7), from /srv.
+COPY --from=build /web/dist /usr/share/axon-web
+COPY --chmod=0755 clients/web/scripts/relocate-web.sh /usr/local/bin/relocate-web.sh
+COPY --chmod=0755 deploy/web/entrypoint.sh /usr/local/bin/axon-web-entrypoint.sh
 EXPOSE 8080
+# The base image's CMD (`caddy run` on /etc/caddy/Caddyfile) is unchanged.
+ENTRYPOINT ["/usr/local/bin/axon-web-entrypoint.sh"]
+CMD ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]

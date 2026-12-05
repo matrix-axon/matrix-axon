@@ -86,8 +86,8 @@ The bootstrap page is loopback-only by default.
 To allow a trusted remote browser during setup, set `server.bootstrap_web_allow_remote = true` (or `AXON_SERVER__BOOTSTRAP_WEB_ALLOW_REMOTE=true`) and make sure the server is fronted by TLS, a proxy, or a trusted network.
 If `server.web_client_url` is set, the bootstrap success page links to that web client after showing the token;
 the token is never placed in the URL.
-A server that serves the web client itself (below) uses `/` when that key is unset.
-Set the key when the web client is not at `/` of the address the operator's browser uses, for example behind a reverse proxy that publishes the server under a path prefix.
+A server that serves the web client itself (below) uses its base path when that key is unset: `/`, or `/axon/` under [a path](#serving-axon-under-a-path).
+Set the key when the web client is served somewhere else.
 
 The bootstrap is offered only on an interactive TTY by default (the operator answers a prompt).
 Headless or containerized deployments have no TTY, so they can arm it non-interactively with `server.bootstrap_web_auto = true` (`AXON_SERVER__BOOTSTRAP_WEB_AUTO=true`);
@@ -190,6 +190,68 @@ For any non-local deployment, place a TLS-terminating reverse proxy (Caddy, ngin
 Axon refuses to start on a non-loopback address over plain HTTP unless `AXON_SERVER__ALLOW_INSECURE_BIND=true` is explicitly set.
 The `caddy` profile in the full `deploy/` stack automates this — see [deploy/README.md](../deploy/README.md).
 A proxy that keeps an access log must keep video and audio stream tickets out of it; see [Stream tickets](technical-reference.md#stream-tickets).
+
+## Serving Axon under a path
+
+Axon normally has a hostname to itself: `https://axon.example.com/`.
+To serve it at a path on a hostname that serves other things too, such as `https://example.com/axon/`, set `server.base_path` and restart the server:
+
+```toml
+[server]
+base_path = "/axon"
+```
+
+The environment variable is `AXON_SERVER__BASE_PATH`.
+With the Docker stack, set `AXON_BASE_PATH=/axon` in `deploy/.env` instead, which reaches both containers; see [Serving under a path](../deploy/README.md#serving-under-a-path).
+
+The path applies to the whole server: the web client is at `/axon/`, the API at `/axon/v1/`, and the first sign-in URL the server prints is `http://127.0.0.1:8080/axon/bootstrap/<code>`.
+`/axon` and `/axon/` are the same.
+[Base path](technical-reference.md#base-path) lists the rules for the value.
+
+**The proxy.**
+Axon accepts every request with and without the prefix, so the proxy in front of it may pass `/axon/...` through unchanged or strip `/axon` first.
+Both work, and Axon never redirects from one to the other.
+`/healthz` still answers at the root, so a health check run on the server itself keeps working.
+Send `/axon` and every path below it to Axon, but not `/axonx`.
+The packaged site files (`/usr/share/doc/axon-server/examples/`, or `packaging/proxy/` in the repository) each end with a commented variant for both kinds:
+
+- **Caddy:** a `handle` block for `/axon` and `/axon/*`, with or without `uri strip_prefix /axon`.
+- **nginx:** pass the path through.
+  To strip it, use the map in the file, not a `proxy_pass` that ends in a path: nginx then forwards the decoded path, and a room or user ID with `%2F` in it no longer reaches Axon intact.
+- **Apache:** `ProxyPass /axon/` with `nocanon`, plus rules for the bare `/axon` and for the live connection at `/axon/v1/ws`.
+
+With any proxy, check that `/axon/v1/ws` upgrades to a WebSocket, and that the access log redacts `/axon/v1/media-stream/<ticket>` (see [Stream tickets](technical-reference.md#stream-tickets)).
+
+**Sign-in with OAuth.**
+`oauth.external_base_url` is the public address with the path: `https://example.com/axon`.
+Axon does not derive it from `base_path`, because it also names the scheme and the host, but it warns at startup when the path is missing.
+The callback URL to register with each provider is built from it: `https://example.com/axon/v1/oauth/<provider>/callback`.
+The web client's OAuth client, `axon-web`, needs the path in its `redirect_uris` as well:
+
+```toml
+[[oauth.clients]]
+client_id = "axon-web"
+redirect_uris = ["https://example.com/axon/oauth/callback"]
+```
+
+**The web client's browser storage.**
+A browser keeps a site's storage per hostname, not per path, so the web client names its sign-in token, settings and offline cache after its path: `axon.token@/axon`, and the `axon-cache@/axon` database.
+At the root the names are what they have always been.
+Two things follow:
+
+- Changing `base_path` signs every browser out and leaves the web client with an empty cache.
+- Two instances on one hostname, at `/adam/` and `/jamie/`, keep separate sign-ins.
+
+**Use a hostname to separate people.**
+Two instances on one hostname share one origin, which is the boundary the browser's security rests on.
+A page served by one can read the other's storage and act as the user signed in there.
+Paths keep two instances from colliding by accident; they do not protect one from the other.
+Give each person whose messages another must not read a hostname of their own, such as `adam.example.com` and `jamie.example.com`.
+
+**A web client served by something else.**
+The web client the server embeds is relocated at startup.
+Any other copy, on a static host, is relocated once with `clients/web/scripts/relocate-web.sh <dist> /axon`, which rewrites the one `<base href="/">` in `index.html` and refuses a bundle it has already relocated.
+The Docker stack's `web` container runs it at each start.
 
 ## Network tuning
 

@@ -87,13 +87,22 @@ if [ -z "$PORT" ] && [ -f .env ]; then
 	PORT="$(grep -E '^[[:space:]]*AXON_PORT=' .env | tail -n1 | cut -d= -f2- | tr -d '[:space:]' || true)"
 fi
 PORT="${PORT:-8080}"
-BASE_URL="http://127.0.0.1:${PORT}"
+# And the base path (ADR 0144), from the environment or ./.env: /axon and /axon/
+# both give http://127.0.0.1:8080/axon. The containers validate it; this only
+# drops a trailing slash.
+BASE_PATH="${AXON_BASE_PATH:-}"
+if [ -z "$BASE_PATH" ] && [ -f .env ]; then
+	BASE_PATH="$(grep -E '^[[:space:]]*AXON_BASE_PATH=' .env | tail -n1 | cut -d= -f2- | tr -d '[:space:]' || true)"
+fi
+BASE_PATH="${BASE_PATH%/}"
+BASE_URL="http://127.0.0.1:${PORT}${BASE_PATH}"
 
 # --- classify the one-time web bootstrap ------------------------------------
 # axon-server prints "…web bootstrap is armed: open http://<bind>/bootstrap/<code>"
-# to its logs on the boot where no credential exists yet. The <bind> is the
-# container's internal address; we keep only the /bootstrap/<code> path and join
-# it to the front-door BASE_URL the browser actually reaches.
+# to its logs on the boot where no credential exists yet (with the base path
+# before /bootstrap, when one is set). The <bind> is the container's internal
+# address; we keep only the /bootstrap/<code> path and join it to the front-door
+# BASE_URL the browser actually reaches, which carries the base path itself.
 #
 # Those log lines persist across re-runs, so a scraped URL alone can't tell
 # "still needs setup" from "already done". We ask the LIVE server: the setup page

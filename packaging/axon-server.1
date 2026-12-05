@@ -128,6 +128,21 @@ and
 .I /usr/share/doc/axon-server/README.Debian
 explains each step.
 .PP
+To serve Axon at a path, such as
+.IR https://example.com/axon/ ,
+set
+.B "base_path = \(dq/axon\(dq"
+under
+.B [server]
+(or
+.BR AXON_SERVER__BASE_PATH ).
+The web client and the API then answer under that path, with and without
+the prefix, so the proxy may strip it or pass it through.
+Each example site file ends with a commented variant for a path, and
+\(lqServing Axon under a path\(rq in
+.I docs/server-admin.md
+covers OAuth and browser storage.
+.PP
 On a packaged install, run commands as the service's user:
 .PP
 .RS

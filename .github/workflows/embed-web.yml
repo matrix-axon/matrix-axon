@@ -31,6 +31,8 @@ on:
       - "scripts/assert-web-embedded.sh"
       - "scripts/embed-web-smoke.sh"
       - "scripts/expect-tests.sh"
+      # The smoke's expected index under a base path is this script's output.
+      - "clients/web/scripts/relocate-web.sh"
 
 permissions:
   contents: read
@@ -109,4 +111,15 @@ jobs:
         run: |
           createdb -h localhost -U axon axon_smoke
           DATABASE_URL=postgres://axon:axon@localhost:5432/axon_smoke \
+            scripts/embed-web-smoke.sh target/debug/axon-server "$AXON_WEB_DIST"
+
+      # Again under a base path (ADR 0144), with the trailing slash an operator
+      # may well write, and a database of its own.
+      - name: Serve the bundle from the binary under a base path
+        env:
+          PGPASSWORD: axon
+        run: |
+          createdb -h localhost -U axon axon_smoke_base
+          AXON_SERVER__BASE_PATH=/axon/ \
+          DATABASE_URL=postgres://axon:axon@localhost:5432/axon_smoke_base \
             scripts/embed-web-smoke.sh target/debug/axon-server "$AXON_WEB_DIST"

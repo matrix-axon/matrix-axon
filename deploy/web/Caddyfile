@@ -12,6 +12,13 @@
 # the proxy is reachable from outside the host.
 
 :8080 {
+	# The base path (ADR 0144 § 7). The entrypoint writes this file at every
+	# start from AXON_WEB_BASE_PATH: empty at the root, and under /axon two
+	# rules that take /axon off the front of /axon and /axon/... . Requests
+	# arrive in both forms, as they do at axon-server itself, so a proxy in
+	# front may strip the prefix or pass it through.
+	import /etc/caddy/base-path.caddy
+
 	# Compress SPA assets and proxied JSON (issue #86). Default MIME matcher
 	# covers JS/CSS/HTML/JSON and skips image/video; WebSocket upgrades are
 	# not encoded. Clients that do not send Accept-Encoding (the TUI's
