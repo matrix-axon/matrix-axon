@@ -66,6 +66,7 @@ Those are three jobs, because the distribution key can never be replaced:
 
 - **Build** produces an unsigned APK. It runs every npm, Cargo and Gradle dependency of the app, with no key on the machine. It restores no caches.
 - **Sign** signs and checks that APK, running none of those dependencies. The keystore, its password and its alias are secrets of the `release-signing` environment, which only a `v*` tag may enter, and this is the only job in it.
+  Each run also waits there for a repository admin's approval: a tag push runs the tagged commit's workflow and scripts, and nothing limits who may push a `v*` tag.
 - **Release** attaches the file, with a third-party action and none of our secrets.
 
 The split keeps the key from a dependency that goes bad. It does not keep such a dependency out of the APK being signed.

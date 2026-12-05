@@ -732,7 +732,10 @@ Before attaching, `scripts/check-release-apk.sh` refuses an APK that is signed b
 
 ### The secrets
 
-The distribution key's three belong to the `release-signing` environment, which only a `v*` tag may enter, and not to the repository.
+The distribution key's three belong to the `release-signing` environment, and not to the repository.
+Only a `v*` tag may enter it, and each run waits there for approval by one of its required reviewers (the repository's admins).
+Both rules are settings of the environment (Settings > Environments), not anything in this tree.
+No tag ruleset limits who may push a `v*` tag, and the tagged commit supplies the workflow and scripts that run, so check what was tagged before approving.
 `google-services.json` is a repository secret, so that the build job needs no environment; it is not a credential.
 
 | Secret                           | Where             | What                                                       |
@@ -754,6 +757,9 @@ The Firebase API key in `google-services.json` is restricted in Google Cloud Con
 It must list the SHA-1 of the distribution certificate and of Play's app signing certificate, or the builds signed with the missing one cannot register for push.
 
 ### After a release
+
+Approve the Android release run's signing job (the run's page, "Review deployments").
+Until it is approved the release has no APK, and the install guide's latest-download link fails once that release is the latest.
 
 The F-Droid repository ([`matrix-axon/fdroid`](https://github.com/matrix-axon/fdroid)) looks for new releases on a schedule, which GitHub can start many hours late.
 Once the APK is attached to the release, publish it to F-Droid at once:

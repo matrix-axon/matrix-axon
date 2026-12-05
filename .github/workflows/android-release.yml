@@ -8,7 +8,8 @@
 #   build    compiles an unsigned APK, running every npm, Cargo and Gradle
 #            dependency, with no key anywhere on the machine
 #   sign     signs and checks it, running none of them, in the
-#            `release-signing` environment, which only a `v*` tag may enter
+#            `release-signing` environment, which only a `v*` tag may enter,
+#            after a repository admin approves the run
 #   release  attaches it, with a third-party action and no secret of ours
 #
 # On a pull request that touches the release path, or by hand, it **rehearses**:
