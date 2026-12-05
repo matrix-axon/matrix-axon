@@ -168,6 +168,9 @@ etag=$(header etag "$base$prefix/version.json")
 [ "$(header content-encoding -H 'Accept-Encoding: gzip' "$base$prefix/")" = gzip ] || fail "index.html is not gzip-encoded on request"
 
 # The API keeps every path that is its own, with the prefix and without it.
+# The word list is "/axon" then "" under a prefix, and only "" at the root:
+# ${prefix:+""} is left unquoted so that it expands to one empty word when
+# there is a prefix and to no word at all when there is none.
 for p in "$prefix" ${prefix:+""}; do
 	[ "$(status "$base$p/v1/accounts")" = 401 ] || fail "$p/v1/accounts without a token is not 401"
 	[ "$(status "$base$p/v1/not-a-route")" = 401 ] || fail "an unknown $p/v1 path fell through to the web client"
