@@ -8,6 +8,7 @@ import { isTauriRuntime } from '../platform'
 import { useServices } from '../services'
 import { SLASH_COMMANDS } from '../slash-commands'
 import { useModalFocus } from './use-modal-focus'
+import { appUrl } from '../app-base'
 
 /**
  * The help popup, opened with `?` or `/help`. Keyboard shortcuts are rendered
@@ -62,7 +63,7 @@ export function ShortcutsHelp({
           </>
         )}
         <p class="muted">
-          <a href="/privacy" onClick={onClose}>
+          <a href={appUrl('/privacy')} onClick={onClose}>
             Privacy policy
           </a>
         </p>

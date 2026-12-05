@@ -149,8 +149,10 @@ The bundle is built once and works under any base, so that the embedded copy, a 
 - Relocating the bundle means replacing that one tag with `<base href="/axon/">`.
   It is the only per-deployment byte in the bundle.
   A build-time check (a Vite plugin hook) fails the build unless the emitted `index.html` has exactly one `<base href="/">`, so the marker cannot silently disappear.
-- `public/manifest.webmanifest` uses relative URLs throughout (`"start_url": "./"`, `"scope": "./"`, `"id": "./"`, `"src": "icon-152.png"`, `"url": "./?matrixLink=%s"`).
-  Manifest URLs resolve against the manifest's own URL, and `id` against `start_url`.
+- `public/manifest.webmanifest` uses relative URLs throughout (`"start_url": "./"`, `"scope": "./"`, `"src": "icon-152.png"`, `"url": "./?matrixLink=%s"`) and has no `id`.
+  Manifest URLs resolve against the manifest's own URL.
+  An absent `id` defaults to `start_url`.
+  A present one resolves against the *origin* of `start_url`, so a relative `id` would be the origin root under every base.
   At the root these resolve to exactly the values they have today, so an installed PWA keeps its identity and is not offered as a second app.
   Under `/axon/` they resolve to `/axon/`, so each path is its own installable app with its own scope.
 - The client reads its base from `document.baseURI` in one module, `app-base.ts`, which exports the base path and `appUrl(path)` / `appPath(pathname)` to add and remove it.

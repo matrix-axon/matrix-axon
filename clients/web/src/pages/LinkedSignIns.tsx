@@ -4,6 +4,7 @@ import type { components } from '../api/schema'
 import { OAuthStepUpRequiredError } from '../auth/oauth'
 import { NativeSignInCancelled } from '../platform'
 import { useServices } from '../services'
+import { appSessionStorage } from '../app-base'
 
 type Identity = components['schemas']['OauthIdentityDto']
 
@@ -38,7 +39,7 @@ type Intent = Change & { createdAt: number }
 
 function readIntent(): Intent | null {
   try {
-    const raw = window.sessionStorage.getItem(RESUME_KEY)
+    const raw = appSessionStorage().getItem(RESUME_KEY)
     if (raw === null) {
       return null
     }
@@ -70,7 +71,7 @@ function readIntent(): Intent | null {
 
 function writeIntent(change: Change): void {
   try {
-    window.sessionStorage.setItem(
+    appSessionStorage().setItem(
       RESUME_KEY,
       JSON.stringify({ ...change, createdAt: Date.now() }),
     )
@@ -82,7 +83,7 @@ function writeIntent(change: Change): void {
 
 function clearIntent(): void {
   try {
-    window.sessionStorage.removeItem(RESUME_KEY)
+    appSessionStorage().removeItem(RESUME_KEY)
   } catch {
     // Nothing to clear.
   }

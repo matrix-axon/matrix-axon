@@ -8,6 +8,24 @@ const BASE_URL = `http://127.0.0.1:${PORT}`
 const IPHONE = devices['iPhone 13']
 
 /**
+ * The prefixed lane (ADR 0144 § 8): `AXON_E2E_BASE_PATH=/axon` (no trailing
+ * slash, deliberately) has the mock relocate the bundle with
+ * `scripts/relocate-web.sh` and serve it under that path, and runs only the
+ * `chromium-prefixed` project, whose specs build every URL and storage key
+ * through `e2e/helpers.ts`. A whole-suite run under a prefix would fail on
+ * specs that were never made base-aware, so the other projects are not
+ * defined while it is set.
+ */
+const BASE_PATH = process.env.AXON_E2E_BASE_PATH ?? ''
+const PREFIXED_SPECS = [
+  /base-path\.spec\.ts/,
+  /sso\.spec\.ts/,
+  /update-refresh\.spec\.ts/,
+  /composer-emoji\.spec\.ts/,
+  /room-list-cache\.spec\.ts/,
+]
+
+/**
  * The web e2e lanes: a headless Chromium drives the built app against the
  * dependency-free mock backend (`e2e/mock-server.mjs`), which serves `dist/`
  * and a real `/v1/ws`. Run `pnpm build` first — the mock serves static assets,
@@ -46,51 +64,63 @@ export default defineConfig({
     // wall time: webkit-desktop took 246s against 222s untraced, twice over.
     trace: 'retain-on-first-failure',
   },
-  projects: [
-    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
-    { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
-    { name: 'webkit-desktop', use: { ...devices['Desktop Safari'] } },
-    // The perf lane (ADR 0071) also runs under WebKit — Apple's engine, what
-    // iOS Safari uses — to catch engine-specific costs a Chromium run cannot,
-    // like a constant transition cost that reproduces regardless of data size.
-    // Gated on PERF so the default e2e sweep neither launches WebKit nor runs
-    // twice, and scoped to the one perf spec. WebKit rejects `isMobile`, so the
-    // iPhone 13 profile is built without it (viewport + UA + touch are what the
-    // single-pane layout and mobile chrome key off).
-    ...(process.env.PERF
+  projects:
+    BASE_PATH !== ''
       ? [
           {
-            name: 'webkit' as const,
-            testMatch: /timeline-back-perf\.spec\.ts/,
-            use: {
-              browserName: 'webkit' as const,
-              viewport: IPHONE.viewport,
-              userAgent: IPHONE.userAgent,
-              deviceScaleFactor: IPHONE.deviceScaleFactor,
-              hasTouch: true,
-            },
+            name: 'chromium-prefixed',
+            testMatch: PREFIXED_SPECS,
+            use: { ...devices['Desktop Chrome'] },
           },
         ]
-      : []),
-    ...(process.env.MOBILE_E2E
-      ? [
-          {
-            name: 'webkit-iphone' as const,
-            use: {
-              browserName: 'webkit' as const,
-              viewport: IPHONE.viewport,
-              userAgent: IPHONE.userAgent,
-              deviceScaleFactor: IPHONE.deviceScaleFactor,
-              hasTouch: true,
-            },
-          },
-        ]
-      : []),
-  ],
+      : [
+          { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+          { name: 'firefox', use: { ...devices['Desktop Firefox'] } },
+          { name: 'webkit-desktop', use: { ...devices['Desktop Safari'] } },
+          // The perf lane (ADR 0071) also runs under WebKit — Apple's engine, what
+          // iOS Safari uses — to catch engine-specific costs a Chromium run cannot,
+          // like a constant transition cost that reproduces regardless of data size.
+          // Gated on PERF so the default e2e sweep neither launches WebKit nor runs
+          // twice, and scoped to the one perf spec. WebKit rejects `isMobile`, so the
+          // iPhone 13 profile is built without it (viewport + UA + touch are what the
+          // single-pane layout and mobile chrome key off).
+          ...(process.env.PERF
+            ? [
+                {
+                  name: 'webkit' as const,
+                  testMatch: /timeline-back-perf\.spec\.ts/,
+                  use: {
+                    browserName: 'webkit' as const,
+                    viewport: IPHONE.viewport,
+                    userAgent: IPHONE.userAgent,
+                    deviceScaleFactor: IPHONE.deviceScaleFactor,
+                    hasTouch: true,
+                  },
+                },
+              ]
+            : []),
+          ...(process.env.MOBILE_E2E
+            ? [
+                {
+                  name: 'webkit-iphone' as const,
+                  use: {
+                    browserName: 'webkit' as const,
+                    viewport: IPHONE.viewport,
+                    userAgent: IPHONE.userAgent,
+                    deviceScaleFactor: IPHONE.deviceScaleFactor,
+                    hasTouch: true,
+                  },
+                },
+              ]
+            : []),
+        ],
   webServer: {
     command: 'node e2e/mock-server.mjs',
     url: BASE_URL,
-    env: { PORT: String(PORT) },
+    env: {
+      PORT: String(PORT),
+      ...(BASE_PATH === '' ? {} : { AXON_E2E_BASE_PATH: BASE_PATH }),
+    },
     reuseExistingServer: false,
     timeout: 30_000,
   },

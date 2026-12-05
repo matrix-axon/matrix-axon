@@ -15,7 +15,7 @@ import {
 import { highlightCode } from '../code/highlight'
 import { matchUrls } from '../html/linkify'
 import {
-  localRoomHref,
+  localRoomPath,
   parseMatrixRoomReference,
   resolveMatrixToRoomLink,
   resolveMatrixToUserLink,
@@ -26,6 +26,7 @@ import type { ParsedMedia } from '../media/parse-media'
 import { useServices } from '../services'
 import type { RoomDto } from '../stores/room-list'
 import type { RoomsStore } from '../stores/rooms'
+import { appPathnameOf, appPathOf, navigate } from '../app-base'
 import { Lightbox, LightboxImage } from './Lightbox'
 
 const EMPTY_EMOJI_NAMES: ReadonlyMap<string, string> = new Map()
@@ -149,8 +150,15 @@ export function routeRoomPillClick(
   if (anchor.target !== '' || anchor.download !== '') {
     return false
   }
+  const sameOrigin = anchor.origin === window.location.origin
+  // A same-origin link outside this instance's base (another instance on the
+  // origin) is not ours to route; the browser follows it.
+  const path = sameOrigin ? appPathOf(anchor.href) : null
+  if (sameOrigin && path === null) {
+    return false
+  }
   event.preventDefault()
-  if (anchor.origin !== window.location.origin) {
+  if (!sameOrigin) {
     const reference = parseMatrixRoomReference(anchor.href)
     if (reference === null) {
       return true
@@ -164,15 +172,11 @@ export function routeRoomPillClick(
           )
           return
         }
-        const next = localRoomHref(accountId, result.roomId, reference.eventId)
-        window.history.pushState(null, '', next)
-        window.dispatchEvent(new PopStateEvent('popstate'))
+        navigate(localRoomPath(accountId, result.roomId, reference.eventId))
       })
     return true
   }
-  const next = `${anchor.pathname}${anchor.search}${anchor.hash}`
-  window.history.pushState(null, '', next)
-  window.dispatchEvent(new PopStateEvent('popstate'))
+  navigate(path!)
   return true
 }
 
@@ -199,7 +203,8 @@ function routeLocalMentionPillClick(
     anchor.target !== '' ||
     anchor.download !== '' ||
     anchor.origin !== window.location.origin ||
-    anchor.pathname !== '/rooms/dm'
+    // The resolved href carries the base; compare the app path (ADR 0144 § 4).
+    appPathnameOf(anchor.href) !== '/rooms/dm'
   ) {
     return false
   }
@@ -212,12 +217,11 @@ function routeLocalMentionPillClick(
   // defaultPrevented, so the click has to stop before it reaches window.
   // Otherwise /rooms/dm opens before createDm can select an existing room.
   event.stopPropagation()
+  const fallback = appPathOf(anchor.href) ?? '/rooms/dm'
   void rooms.createDm(accountId, userId).then((result) => {
-    const next = result.ok
-      ? localRoomHref(accountId, result.roomId, null)
-      : `${anchor.pathname}${anchor.search}${anchor.hash}`
-    window.history.pushState(null, '', next)
-    window.dispatchEvent(new PopStateEvent('popstate'))
+    navigate(
+      result.ok ? localRoomPath(accountId, result.roomId, null) : fallback,
+    )
   })
   return true
 }

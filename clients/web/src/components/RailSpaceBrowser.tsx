@@ -3,7 +3,7 @@ import { useLocation } from 'preact-iso'
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { apiErrorMessage } from '../api/client'
 import { roomDetailsChange, timelineEvent } from '../api/frames'
-import { localRoomHref } from '../matrix-to'
+import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import { useShortcuts } from '../shortcuts'
 import { roomTitle, type RoomDto } from '../stores/room-list'
@@ -60,7 +60,7 @@ function RailSpaceBrowserContent({
   const directRead = useRef<DirectRead | null>(null)
 
   function open(roomId: string) {
-    location.route(localRoomHref(accountId, roomId, null))
+    location.route(localRoomPath(accountId, roomId, null))
     onClose()
   }
   const entry = useLinkedRoomEntry(accountId, roomId, browse, open)

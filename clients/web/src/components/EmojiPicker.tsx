@@ -5,7 +5,7 @@ import {
   useRef,
   useState,
 } from 'preact/hooks'
-import { EMOJI_PICKER_DATA_SOURCE } from '../emoji'
+import { emojiPickerDataSource } from '../emoji'
 import type { CustomEmoji } from '../emoji-packs'
 import { useShortcuts } from '../shortcuts'
 import { BodyPortal } from './BodyPortal'
@@ -257,7 +257,7 @@ function UnicodeEmojiPicker({ onSelect }: { onSelect: (key: string) => void }) {
     void import('emoji-picker-element')
       .then(({ Picker }) => {
         if (cancelled || !host.current) return
-        picker = new Picker({ dataSource: EMOJI_PICKER_DATA_SOURCE })
+        picker = new Picker({ dataSource: emojiPickerDataSource() })
         removeFocus = installEmojiPickerFocusVisible(picker)
         picker.addEventListener('emoji-click', click)
         picker.addEventListener('keydown', keydown)

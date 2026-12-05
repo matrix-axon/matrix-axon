@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { signIn, waitForRoomListCache } from './helpers'
+import { appUrl, signIn, waitForRoomListCache } from './helpers'
 
 /**
  * ADR 0085 phase 2: a returning tab paints its room list from IndexedDB
@@ -46,7 +46,7 @@ test('a returning tab paints its room list before the request settles', async ({
 
   // First load fills the cache. Waiting on a row proves the refresh settled,
   // which is what triggers the write-back.
-  await page.goto('/')
+  await page.goto(appUrl('/'))
   await expect(page.getByText('E2E Room')).toBeVisible()
   await waitForRoomListCache(page)
 
@@ -70,17 +70,17 @@ test('the same hold blanks the list once the cache is turned off', async ({
 }) => {
   await signIn(page)
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.goto('/')
+  await page.goto(appUrl('/'))
   await expect(page.getByText('E2E Room')).toBeVisible()
   await waitForRoomListCache(page)
 
-  await page.goto('/settings')
+  await page.goto(appUrl('/settings'))
   const toggle = page.getByLabel('Keep the room list on this device')
   await expect(toggle).toBeChecked()
   await toggle.uncheck()
 
   await setRoomsHold(page, HELD)
-  await page.goto('/')
+  await page.goto(appUrl('/'))
 
   // Turning the setting off must erase what was already stored, not merely
   // stop adding to it — so this is the pre-phase-2 behavior, exactly.
@@ -91,7 +91,7 @@ test('the same hold blanks the list once the cache is turned off', async ({
 test('cached rooms survive a refresh that never lands', async ({ page }) => {
   await signIn(page)
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.goto('/')
+  await page.goto(appUrl('/'))
   await expect(page.getByText('E2E Room')).toBeVisible()
   await waitForRoomListCache(page)
 

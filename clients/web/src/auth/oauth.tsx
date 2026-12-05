@@ -12,6 +12,11 @@ import {
   type AuthStorageMode,
 } from './persistence'
 import type { AuthProvider, OAuthCallbackResult } from './provider'
+import {
+  appSessionStorage,
+  appUrl,
+  navigate as navigateInApp,
+} from '../app-base'
 
 export const SESSION_KEY = 'axon.oauth.session'
 export const PENDING_KEY = 'axon.oauth.pending'
@@ -439,7 +444,7 @@ export function createOAuthAuthProvider({
   storage,
   sessionStorage,
   rememberMeDefault,
-  pendingStorage = window.sessionStorage,
+  pendingStorage = appSessionStorage(),
   navigate,
   platform = browserPlatform(),
   appleSignIn = null,
@@ -796,8 +801,10 @@ export function createOAuthAuthProvider({
       const codeVerifier = randomBase64Url(32)
       const codeChallenge = await sha256Base64Url(codeVerifier)
       const state = randomBase64Url(32)
+      // Under this instance's base (ADR 0144 § 3): `/axon/oauth/callback`.
       const callbackUri =
-        redirectUri ?? new URL('/oauth/callback', redirectUriBase).toString()
+        redirectUri ??
+        new URL(appUrl('/oauth/callback'), redirectUriBase).toString()
       const storageMode = signInStorageMode()
       const pending: PendingOAuth = {
         state,
@@ -862,7 +869,8 @@ export function createOAuthAuthProvider({
         persist({ ...next, provider: pending.provider }, pending.storageMode)
         pendingStorage.removeItem(PENDING_KEY)
         lastSignInAt.value = Date.now()
-        window.history.replaceState(null, '', pending.returnTo ?? '/')
+        // `returnTo` is an app path, so the base goes back on here.
+        navigateInApp(pending.returnTo ?? '/', { replace: true })
         return { ok: true }
       } catch (err) {
         return {
@@ -1127,7 +1135,7 @@ function parsePending(raw: string | null): PendingOAuth | null {
         redirectUri: value.redirectUri,
         createdAt: value.createdAt,
         storageMode: value.storageMode === 'session' ? 'session' : 'persistent',
-        // Same-origin paths only: this value ends up in `replaceState`. A
+        // App paths only (`isAppPath`): this value ends up in `navigate`. A
         // backslash counts as a slash to the URL parser, so `/\host` is as
         // much another origin as `//host` is.
         ...(typeof value.returnTo === 'string' &&

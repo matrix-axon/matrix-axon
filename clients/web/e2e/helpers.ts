@@ -1,9 +1,34 @@
 import { expect, test, type Page } from '@playwright/test'
 import { withWebKitCrashSignature } from './webkit-infra'
 
+/**
+ * The base path the prefixed lane serves the app under (ADR 0144 § 8), as the
+ * mock was given it: `/axon` (no trailing slash), or empty at the root. Set by
+ * `AXON_E2E_BASE_PATH`, which the runner, its workers and the mock share.
+ */
+export const BASE_PATH = (process.env.AXON_E2E_BASE_PATH ?? '').replace(
+  /\/+$/,
+  '',
+)
+
+/** `path`, an app path, as a URL on this lane: `/axon/settings` under `/axon`. */
+export function appUrl(path: string): string {
+  return `${BASE_PATH}${path}`
+}
+
+/** A browser storage key as this lane's client names it (`axon.token@/axon`). */
+export function storageKey(key: string): string {
+  return BASE_PATH === '' ? key : `${key}@${BASE_PATH}`
+}
+
+/** The durable cache's IndexedDB database on this lane. */
+export const CACHE_DATABASE = storageKey('axon-cache')
+
 export const ACCOUNT_ID = '11111111-1111-4111-8111-111111111111'
 export const ROOM_ID = '!room:hs'
-export const ROOM_URL = `/${ACCOUNT_ID}/rooms/${encodeURIComponent(ROOM_ID)}`
+export const ROOM_URL = appUrl(
+  `/${ACCOUNT_ID}/rooms/${encodeURIComponent(ROOM_ID)}`,
+)
 
 /**
  * The oldest room in the fixture, and so the last row under the default
@@ -12,12 +37,15 @@ export const ROOM_URL = `/${ACCOUNT_ID}/rooms/${encodeURIComponent(ROOM_ID)}`
  */
 export const ACCOUNT_ID_2 = '22222222-2222-4222-8222-222222222222'
 export const LAST_ROOM_ID = '!vQZGkFhTnLxWpRdCmYbA:hs'
-export const LAST_ROOM_URL = `/${ACCOUNT_ID_2}/rooms/${encodeURIComponent(LAST_ROOM_ID)}`
+export const LAST_ROOM_URL = appUrl(
+  `/${ACCOUNT_ID_2}/rooms/${encodeURIComponent(LAST_ROOM_ID)}`,
+)
 
 /** Seed the token before app scripts run, so the shell renders signed in. */
 export async function signIn(page: Page): Promise<void> {
-  await page.addInitScript(() =>
-    localStorage.setItem('axon.token', 'e2e-token'),
+  await page.addInitScript(
+    (key) => localStorage.setItem(key, 'e2e-token'),
+    storageKey('axon.token'),
   )
 }
 
@@ -71,9 +99,9 @@ export async function waitForRoomListCache(page: Page): Promise<void> {
     .poll(
       () =>
         page.evaluate(
-          () =>
+          (name) =>
             new Promise<number>((resolve) => {
-              const request = indexedDB.open('axon-cache', 1)
+              const request = indexedDB.open(name, 1)
               request.onerror = () => resolve(0)
               request.onsuccess = () => {
                 const keys = request.result
@@ -84,6 +112,7 @@ export async function waitForRoomListCache(page: Page): Promise<void> {
                 keys.onsuccess = () => resolve(keys.result.length)
               }
             }),
+          CACHE_DATABASE,
         ),
       { timeout: 5000 },
     )

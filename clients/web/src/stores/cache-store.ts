@@ -21,6 +21,11 @@ export type CacheArea = 'rooms' | 'timelines' | 'meta'
 
 export const CACHE_AREAS: readonly CacheArea[] = ['rooms', 'timelines', 'meta']
 
+/**
+ * The database at the root. Under a base path it is `axon-cache@/axon`
+ * (ADR 0144 § 5), which `appCacheDatabaseName()` gives and `createServices`
+ * passes in.
+ */
 export const CACHE_DATABASE_NAME = 'axon-cache'
 
 /**
@@ -115,7 +120,8 @@ export function createMemoryCacheStore(): CacheStore {
  * life of the document, and retrying per read would only cost time.
  */
 export function createIndexedDbCacheStore(
-  factory: IDBFactory | undefined = globalThis.indexedDB,
+  factory: IDBFactory | undefined,
+  name: string = CACHE_DATABASE_NAME,
 ): CacheStore {
   let opening: Promise<IDBDatabase | null> | null = null
   let generation = 0
@@ -128,7 +134,7 @@ export function createIndexedDbCacheStore(
       }
       let request: IDBOpenDBRequest
       try {
-        request = factory.open(CACHE_DATABASE_NAME, CACHE_SCHEMA_VERSION)
+        request = factory.open(name, CACHE_SCHEMA_VERSION)
       } catch {
         resolve(null)
         return

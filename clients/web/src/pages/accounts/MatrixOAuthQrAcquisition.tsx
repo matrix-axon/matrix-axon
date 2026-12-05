@@ -11,6 +11,7 @@ import {
   type MatrixOAuthQrStore,
 } from '../../stores/matrix-oauth-qr'
 import type { QrCameraDevice, QrCameraSession } from '../../qr/browser-qr'
+import { navigate } from '../../app-base'
 
 const STAGE_SUMMARIES: Record<MatrixOAuthQrFlow['stage'], string> = {
   starting: 'Preparing QR sign-in…',
@@ -621,8 +622,7 @@ export function MatrixOAuthQrAcquisition({
       if (!navigateAfterCompletion.current) {
         return
       }
-      history.pushState(null, '', '/')
-      window.dispatchEvent(new PopStateEvent('popstate'))
+      navigate('/')
     }
   }, [
     accounts.accounts.value,

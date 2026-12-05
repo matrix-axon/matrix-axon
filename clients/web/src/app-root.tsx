@@ -7,6 +7,7 @@ import { SHOW_PRIVACY_EVENT } from './pages/PrivacyPage'
 import { ServerSetup } from './ServerSetup'
 import { isApplePlatform, SHOW_HELP_EVENT } from './shortcuts'
 import type { MenuCommand } from './platform'
+import { appLocalStorage } from './app-base'
 
 /**
  * The mount point: the server gate in front of the app (ADR 0102 § 3).
@@ -17,7 +18,7 @@ import type { MenuCommand } from './platform'
  * decide anything.
  *
  * In a browser this is inert: `resolveApiBaseUrl` falls back to the platform's
- * `'/'` and `App` renders on the first pass, exactly as it did when `main.tsx`
+ * same-origin base and `App` renders on the first pass, exactly as it did when `main.tsx`
  * rendered `App` directly. Only a packaged build, which has no same-origin API
  * to assume, can see `null` here.
  *
@@ -61,7 +62,7 @@ function replayZoomKey(command: keyof typeof ZOOM_KEYS): void {
 export function AppRoot({
   services,
   platform = browserPlatform(),
-  storage = window.localStorage,
+  storage = appLocalStorage(),
 }: {
   services?: AppServices
   platform?: Platform

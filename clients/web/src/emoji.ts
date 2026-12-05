@@ -1,6 +1,10 @@
+import { appUrl } from './app-base'
 import type { ComposerAutocompleteOption } from './components/Composer'
 
-export const EMOJI_PICKER_DATA_SOURCE = '/emoji-picker-data-en.json'
+/** The emoji data, served beside the bundle, wherever this instance lives. */
+export function emojiPickerDataSource(): string {
+  return appUrl('/emoji-picker-data-en.json')
+}
 
 interface RawEmojiEntry {
   shortcodes?: unknown
@@ -97,7 +101,7 @@ export function loadEmojiEntries(): Promise<readonly EmojiEntry[]> {
   if (loaded) {
     return Promise.resolve(cachedEmojiEntries)
   }
-  pending ??= fetch(EMOJI_PICKER_DATA_SOURCE)
+  pending ??= fetch(emojiPickerDataSource())
     .then((response) => {
       if (!response.ok) {
         throw new Error(`emoji data fetch failed: ${response.status}`)

@@ -16,7 +16,7 @@ import type { MembersStore } from '../stores/members'
 import type { RoomDto } from '../stores/room-list'
 import type { ThreadUnreadStore } from '../stores/thread-unread'
 import { threadRootId } from '../stores/threads'
-import { localThreadEventHref } from '../matrix-to'
+import { localThreadEventPath } from '../matrix-to'
 import { createTimelineStore, type EventDto } from '../stores/timeline'
 import type { TimelineEvent, TimelineStore } from '../stores/timeline'
 import {
@@ -695,7 +695,7 @@ export function ThreadPanel({
   const jumpToReplyContext = useCallback(
     (eventId: string) => {
       location.route(
-        localThreadEventHref(accountId, roomId, rootId, eventId),
+        localThreadEventPath(accountId, roomId, rootId, eventId),
         true,
       )
     },

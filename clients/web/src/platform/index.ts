@@ -8,6 +8,7 @@ import {
   type NotificationPermissionState,
 } from './notifications'
 import type { RemotePush } from './remote-push'
+import { appBaseHref } from '../app-base'
 
 export type {
   MessageNotification,
@@ -649,8 +650,9 @@ export function browserPlatform(): Platform {
     // sheet; Apple, where offered, is a browser redirect like the others.
     secureStorage: null,
     appleSignIn: null,
-    // Same-origin: the deployment that serves this bundle also proxies /v1.
-    defaultApiBaseUrl: '/',
+    // Same-origin, at this instance's own base (ADR 0144 § 3): the deployment
+    // that serves this bundle at `/axon/` serves the API at `/axon/v1/`.
+    defaultApiBaseUrl: appBaseHref(),
     // Same origin again, so a media element loads a ticket URL as it is.
     mediaStreamSrc: (ticketUrl) => ticketUrl,
     // A deploy replaces what this origin serves, which is what makes the

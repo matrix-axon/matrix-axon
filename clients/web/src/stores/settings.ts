@@ -1,6 +1,7 @@
 import { effect, signal, type Signal } from '@preact/signals'
 import { PUSH_DISCLOSURES, type PushDisclosure } from '../push/registration'
 import { DEFAULT_ZOOM, parseZoom } from '../zoom'
+import { appLocalStorage } from '../app-base'
 
 /**
  * Schema-versioned client settings over `localStorage` (ADR 0046, M-W3).
@@ -605,7 +606,7 @@ export interface SettingsStore {
  * never chosen: `device` where the shell can build previews, else `off`.
  */
 export function createSettingsStore(
-  storage: Storage = window.localStorage,
+  storage: Storage = appLocalStorage(),
   {
     linkPreviewsDefault = 'off',
   }: { linkPreviewsDefault?: LinkPreviewSetting } = {},

@@ -1,4 +1,5 @@
 import { THIRD_PARTY_LICENSES } from '../thirdparty'
+import { appUrl } from '../app-base'
 
 /**
  * Third-party open-source disclosure. The list is generated at build time from
@@ -45,7 +46,7 @@ export function LicensesPage() {
         </details>
       ))}
       <p>
-        <a href="/settings">← Back to settings</a>
+        <a href={appUrl('/settings')}>← Back to settings</a>
       </p>
     </div>
   )

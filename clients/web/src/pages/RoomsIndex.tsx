@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { apiErrorCode, apiErrorMessage } from '../api/client'
 import type { components } from '../api/schema'
 import {
-  localRoomHref,
+  localRoomPath,
   parseMatrixRoomReference,
   serverNameFromRoomReference,
 } from '../matrix-to'
@@ -13,6 +13,7 @@ import { useServices } from '../services'
 import type { Account } from '../stores/accounts'
 import type { RoomDto } from '../stores/room-list'
 import type { RoomEntryResult } from '../stores/rooms'
+import { appLocalStorage } from '../app-base'
 
 type PublicRoomSummary = components['schemas']['PublicRoomSummaryDto']
 type MatrixProfile = components['schemas']['MatrixProfileDto']
@@ -191,7 +192,7 @@ export function RoomsIndex() {
     )
     if (existingRoomId !== null) {
       location.route(
-        localRoomHref(accountId, existingRoomId, reference.eventId),
+        localRoomPath(accountId, existingRoomId, reference.eventId),
       )
       return
     }
@@ -207,7 +208,7 @@ export function RoomsIndex() {
       return
     }
     setJoinTarget('')
-    location.route(localRoomHref(accountId, result.roomId, reference.eventId))
+    location.route(localRoomPath(accountId, result.roomId, reference.eventId))
   }
 
   const lookupDmProfile = async () => {
@@ -277,7 +278,7 @@ export function RoomsIndex() {
     }
     setDmUser('')
     setDmProfile(null)
-    location.route(localRoomHref(accountId, result.roomId, null))
+    location.route(localRoomPath(accountId, result.roomId, null))
   }
 
   const createRoom = async () => {
@@ -311,7 +312,7 @@ export function RoomsIndex() {
     setRoomInvite('')
     setRoomPublic(false)
     setRoomEncrypted(true)
-    location.route(localRoomHref(accountId, result.roomId, null))
+    location.route(localRoomPath(accountId, result.roomId, null))
   }
 
   const searchDirectory = async (pageRequest?: DirectoryPageRequest) => {
@@ -412,7 +413,7 @@ export function RoomsIndex() {
       rooms.rooms.value,
     )
     if (existingRoomId !== null) {
-      location.route(localRoomHref(accountId, existingRoomId, null))
+      location.route(localRoomPath(accountId, existingRoomId, null))
       return
     }
     setDirectoryError(null)
@@ -430,7 +431,7 @@ export function RoomsIndex() {
       setDirectoryError(joinRoomError(roomLabel(room), result))
       return
     }
-    location.route(localRoomHref(accountId, result.roomId, null))
+    location.route(localRoomPath(accountId, result.roomId, null))
   }
 
   return (
@@ -747,7 +748,7 @@ export function RoomsIndex() {
           joiningRoomId={joiningRoomId}
           onOpen={(roomId) => {
             if (accountId !== null) {
-              location.route(localRoomHref(accountId, roomId, null))
+              location.route(localRoomPath(accountId, roomId, null))
             }
           }}
           onJoin={joinDirectoryRoom}
@@ -1018,7 +1019,7 @@ function browserLocalStorage(): Storage | null {
   }
   let storage: Storage | undefined
   try {
-    storage = window.localStorage
+    storage = appLocalStorage()
   } catch {
     return null
   }

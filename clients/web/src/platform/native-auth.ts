@@ -7,6 +7,7 @@ import {
   type SaveRequest,
   type SecureStorage,
 } from './index'
+import { appLocalStorage } from '../app-base'
 
 /**
  * The shell's native sign-in pieces (ADR 0054): the Keychain and the Sign in
@@ -89,7 +90,7 @@ const pluginRawInvoke: RawInvoke = (command, body, headers) =>
  * rather than no app.
  */
 export async function loadNativeAuth(
-  legacy: Storage = window.localStorage,
+  legacy: Storage = appLocalStorage(),
   call: Invoke = pluginInvoke,
   send: RawInvoke = pluginRawInvoke,
 ): Promise<NativeAuth> {

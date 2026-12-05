@@ -1,6 +1,7 @@
 import { render } from 'preact'
 import './index.css'
 import { installAbortSignalAny } from './abort-signal-any.ts'
+import { moveIntoBase } from './app-base.ts'
 import { AppRoot } from './app-root.tsx'
 import {
   assertBakedShellTarget,
@@ -17,6 +18,12 @@ import {
 
 // Before anything composes a signal: the first request does, on the first paint.
 installAbortSignalAny(AbortSignal)
+
+// Before anything reads the address: a page the server served outside this
+// instance's base (browsed directly, at `/rooms/x` under `/axon`) is moved
+// under it, so the router, the OAuth callback and every `?param` read see
+// one shape of URL (ADR 0144 § 4). Inert at the root.
+moveIntoBase()
 
 const reloadEnv = browserReloadEnvironment()
 

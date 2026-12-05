@@ -971,7 +971,7 @@ describe('a thread notification tap claims the thread once its newest reply is s
   afterEach(() => vi.unstubAllGlobals())
 
   /**
-   * What `notificationHref` builds for a thread reply, on the newest one. The
+   * What `notificationPath` builds for a thread reply, on the newest one. The
    * panel jumps to the reply, so its slice ends there with `atEnd` false; the
    * forward probe (the bottom sentinel's observer in a browser, the button
    * here) is what tells it nothing newer exists.

@@ -1,3 +1,5 @@
+import { absoluteAppUrl } from './app-base'
+
 export type MatrixProtocolRegistrationResult =
   { ok: true } | { ok: false; message: string }
 
@@ -16,7 +18,7 @@ export function matrixProtocolHandlerUrl(
 export function matrixLinkHandlerUrl(
   origin: string = window.location.origin,
 ): string {
-  return `${origin}/?matrixLink=%s`
+  return `${absoluteAppUrl('/', origin)}?matrixLink=%s`
 }
 
 export function registerMatrixProtocolHandler(

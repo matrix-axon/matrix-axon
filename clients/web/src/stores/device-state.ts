@@ -12,6 +12,7 @@ import type { DeviceStateCache } from './device-state-cache'
 import type { LiveConnection } from './live-connection'
 import type { RoomDto } from './room-list'
 import { parseInlineEmoji, type InlineEmojiReference } from '../inline-emoji'
+import { appLocalStorage } from '../app-base'
 
 /** localStorage key for this install's stable device id (ADR 0048). */
 const DEVICE_ID_KEY = 'axon.device_id'
@@ -290,7 +291,7 @@ const scopeKey = (accountId: string, namespace: string) =>
 export function createDeviceStateStore(
   api: ApiClient,
   live: LiveConnection,
-  storage: Storage = window.localStorage,
+  storage: Storage = appLocalStorage(),
   options: DeviceStateOptions = {},
 ): DeviceStateStore {
   const deviceId = loadDeviceId(storage)

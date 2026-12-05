@@ -55,8 +55,8 @@ import {
   type ComposerAction,
 } from '../components/use-message-composer'
 import {
-  localRoomHref,
-  localThreadEventHref,
+  localRoomPath,
+  localThreadEventPath,
   parseMatrixRoomReference,
   serverNameFromRoomReference,
 } from '../matrix-to'
@@ -124,6 +124,7 @@ import {
   type TimelineEvent,
   type TimelineStore,
 } from '../stores/timeline'
+import { currentAppPathname } from '../app-base'
 
 const REACTION_COMMAND_ALIASES = new Map([
   ['+1', '👍'],
@@ -467,7 +468,7 @@ export function RoomPage() {
   const viewScope = `${accountId}\0${roomId}`
   /**
    * An `?event=` naming a reply in the thread that is open beside this stream —
-   * the shape a thread notification tap lands on (`notificationHref`). The room
+   * the shape a thread notification tap lands on (`notificationPath`). The room
    * stream cannot render a thread member at all, so the anchor is the thread
    * panel's business: this stream loads the live end exactly as for a plain
    * `?thread=` open, and gates read state the same way. Treating it as this
@@ -759,7 +760,7 @@ export function RoomPage() {
   // render rather than in an effect, because effect cleanup lags the render
   // that invalidates an old continuation. The value tuple avoids URL-string
   // comparison: the browser keeps a literal `:` in a room id reached by a cold
-  // navigation while `localRoomHref` percent-encodes it. Account and thread are
+  // navigation while `localRoomPath` percent-encodes it. Account and thread are
   // both part of the identity because changing either invalidates an old route.
   const deepLinkIdentity = JSON.stringify([
     accountId,
@@ -868,8 +869,10 @@ export function RoomPage() {
         setLinkProblem({ eventId: highlighted, problem: 'missing' })
       }
       location.route(
+        // An app path: `route()` adds the base, so the address bar's own
+        // path (which carries it) would double it (ADR 0144 § 4).
         withoutQueryParam(
-          `${window.location.pathname}${window.location.search}`,
+          `${currentAppPathname() ?? location.path}${window.location.search}`,
           'event',
         ),
         true,
@@ -942,7 +945,7 @@ export function RoomPage() {
               })
               if (rootId !== openThread) {
                 location.route(
-                  localThreadEventHref(accountId, roomId, rootId, highlighted),
+                  localThreadEventPath(accountId, roomId, rootId, highlighted),
                   true,
                 )
               }
@@ -2095,7 +2098,7 @@ export function RoomPage() {
       return false
     }
     if (command.kind === 'join') {
-      location.route(localRoomHref(accountId, result.roomId, reference.eventId))
+      location.route(localRoomPath(accountId, result.roomId, reference.eventId))
     }
     return true
   }
@@ -2123,7 +2126,7 @@ export function RoomPage() {
       timeline.error.value = result.message
       return false
     }
-    location.route(localRoomHref(accountId, result.roomId, null))
+    location.route(localRoomPath(accountId, result.roomId, null))
     return true
   }
 

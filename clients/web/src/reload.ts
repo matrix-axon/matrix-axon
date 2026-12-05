@@ -1,3 +1,4 @@
+import { appSessionStorage } from './app-base'
 /**
  * Reloading the document to pick up a new build, without ever looping (ADR
  * 0087).
@@ -83,7 +84,7 @@ interface GuardState {
 
 function browserStorage(): Storage | null {
   try {
-    return window.sessionStorage
+    return appSessionStorage()
   } catch {
     return null
   }

@@ -4,7 +4,7 @@ import { inBackground } from '../api/client'
 import { timelineEvent } from '../api/frames'
 import type { components } from '../api/schema'
 import {
-  localRoomHref,
+  localRoomPath,
   matrixToRoomReferenceLink,
   serverNamesFromUserId,
   serverNameFromRoomReference,
@@ -69,6 +69,7 @@ import { ErrorBanner } from './ErrorBanner'
 import { useModalFocus } from './use-modal-focus'
 import { useStartDm } from './use-start-dm'
 import { UserAvatar } from './UserAvatar'
+import { appUrl } from '../app-base'
 
 type RoomUpgradeDto = components['schemas']['RoomUpgradeDto']
 type SpaceParentDto = components['schemas']['SpaceParentDto']
@@ -132,7 +133,7 @@ export function RoomInfoPanel({
     error: dmError,
     invalidate: invalidateDm,
   } = useStartDm(accountId, (startedRoomId) => {
-    location.route(localRoomHref(accountId, startedRoomId, null))
+    location.route(localRoomPath(accountId, startedRoomId, null))
     onClose()
   })
   useEffect(() => {
@@ -589,7 +590,7 @@ export function RoomInfoPanel({
   }
 
   const openLinkedRoom = (target: string) => {
-    location.route(localRoomHref(accountId, target, null))
+    location.route(localRoomPath(accountId, target, null))
     onClose()
   }
 
@@ -937,7 +938,11 @@ export function RoomInfoPanel({
           <ol class="pinned-message-list">
             {roomState.pinned.map((event) => (
               <li key={event.event_id}>
-                <a href={localRoomHref(accountId, roomId, event.event_id)}>
+                <a
+                  href={appUrl(
+                    localRoomPath(accountId, roomId, event.event_id),
+                  )}
+                >
                   {event.sender}: {eventSummary(event)}
                 </a>
               </li>

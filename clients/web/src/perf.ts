@@ -1,14 +1,27 @@
 import { signal } from '@preact/signals'
 import { API_ROUTES, KNOWN_SLOT_VALUES } from './api/routes'
+import { requestPath } from './server-url'
 import { identifierish } from './stores/telemetry'
 import type {
   TransportFailureKind,
   TransportVersion,
 } from './platform/transport-report'
+import { appSessionStorage } from './app-base'
 
 const STORAGE_KEY = 'axon.perf'
 
 let enabled: boolean | null = null
+
+/**
+ * The API base requests are made against, so a request's route is read with
+ * that base's prefix removed (`requestPath`). Set by `createServices`; until
+ * then the same-origin default.
+ */
+let apiBase: string = '/'
+
+export function setPerfApiBase(baseUrl: string): void {
+  apiBase = baseUrl
+}
 
 /**
  * Turn instrumentation on or off from the settings store, which is the
@@ -29,9 +42,9 @@ export function setPerfEnabled(on: boolean): void {
   }
   try {
     if (on) {
-      window.sessionStorage.setItem(STORAGE_KEY, '1')
+      appSessionStorage().setItem(STORAGE_KEY, '1')
     } else {
-      window.sessionStorage.removeItem(STORAGE_KEY)
+      appSessionStorage().removeItem(STORAGE_KEY)
     }
   } catch {
     // Private-mode storage failures should not break the app.
@@ -149,14 +162,14 @@ export function perfEnabled(): boolean {
     enabled = true
     perfActive.value = true
     try {
-      window.sessionStorage.setItem(STORAGE_KEY, '1')
+      appSessionStorage().setItem(STORAGE_KEY, '1')
     } catch {
       // Private-mode storage failures should not break the app.
     }
     return true
   }
   try {
-    enabled = window.sessionStorage.getItem(STORAGE_KEY) === '1'
+    enabled = appSessionStorage().getItem(STORAGE_KEY) === '1'
   } catch {
     enabled = false
   }
@@ -1447,9 +1460,7 @@ function isRoomTimeline(open: RoomOpen, record: RequestRecord): boolean {
   }
   let path = record.url
   try {
-    path = decodeURIComponent(
-      new URL(record.url, window.location.href).pathname,
-    )
+    path = decodeURIComponent(requestPath(record.url, apiBase) ?? record.url)
   } catch {
     // Malformed: compare the raw string, which can only fail to match.
   }
@@ -1701,12 +1712,8 @@ const UUID_SEGMENT =
  * as written there would drop the whole `route` field on its way to disk.
  */
 function shortRoute(url: string): string {
-  let path = url
-  try {
-    path = new URL(url, window.location.href).pathname
-  } catch {
-    // A relative or malformed name: fall back to the raw string.
-  }
+  // A malformed name falls back to the raw string.
+  const path = requestPath(url, apiBase) ?? url
   if (path.startsWith('/v1/')) {
     const segments = path.slice('/v1/'.length).split('/')
     const template = matchRoute(segments)

@@ -1,4 +1,4 @@
-import { LocationProvider, Route, Router, lazy, useLocation } from 'preact-iso'
+import { Route, Router, lazy, useLocation } from 'preact-iso'
 import {
   useCallback,
   useEffect,
@@ -28,8 +28,8 @@ import {
   type Platform,
 } from './platform'
 import {
-  localRoomHref,
-  localThreadEventHref,
+  localRoomPath,
+  localThreadEventPath,
   parseMatrixRoomReference,
   resolveMatrixToRoomLink,
   type MatrixRoomReference,
@@ -99,6 +99,13 @@ import { adjacentSpace } from './stores/spaces'
 import { hasActiveAccount, type Account } from './stores/accounts'
 import { flowKey } from './stores/verification'
 import type { RoomEntryResult, RoomsStore } from './stores/rooms'
+import {
+  appLocalStorage,
+  appSessionStorage,
+  appUrl,
+  BaseLocationProvider,
+  currentAppPathname,
+} from './app-base'
 
 /**
  * License texts are generated at build time (~84 KB of JSON) and are only
@@ -121,8 +128,8 @@ const PAGE_SCROLL_RESET_KEY = 'axon.pagescrollreset'
  * (`pageScrollReset`, on by default).
  *
  * Latched at module scope and mirrored into `sessionStorage` for the same
- * reason `perfEnabled()` is (ADR 0077): the SSO callback does
- * `replaceState(null, '', '/')`, so a param read any later — from inside an
+ * reason `perfEnabled()` is (ADR 0077): the SSO callback replaces the URL
+ * with its `returnTo` (`navigate(…, { replace: true })`), so a param read any later — from inside an
  * effect, after mount — sees a URL the query is already gone from. A first
  * attempt read it in the effect and silently ran armed while the recording it
  * was meant to control said `?pagescrollreset=0`; the mirror also survives the
@@ -136,9 +143,9 @@ const pageScrollResetOverride = ((): boolean | null => {
     )
     if (param !== null) {
       armed = param !== '0'
-      window.sessionStorage.setItem(PAGE_SCROLL_RESET_KEY, armed ? '1' : '0')
+      appSessionStorage().setItem(PAGE_SCROLL_RESET_KEY, armed ? '1' : '0')
     } else {
-      const stored = window.sessionStorage.getItem(PAGE_SCROLL_RESET_KEY)
+      const stored = appSessionStorage().getItem(PAGE_SCROLL_RESET_KEY)
       armed = stored === null ? null : stored !== '0'
     }
   } catch {
@@ -257,7 +264,7 @@ export function App({
   // State rather than a read of `location`: `completeRedirect` rewrites the
   // URL, and with a session already live nothing else would re-render.
   const [completingCallback, setCompletingCallback] = useState(
-    () => window.location.pathname === '/oauth/callback',
+    () => currentAppPathname() === '/oauth/callback',
   )
   // Stable, because `OAuthCallback` redeems in an effect that depends on it,
   // and an authorization code can be redeemed exactly once.
@@ -280,6 +287,8 @@ export function App({
       // Only the callback. The same scheme carries anything else the OS routes
       // to this app, and handing an unrelated URL to the token exchange would
       // burn the pending PKCE verifier for no reason.
+      // A deep link on the app's own scheme, not a page URL: no base applies.
+      // eslint-disable-next-line no-restricted-syntax -- see above
       if (!url.pathname.endsWith('/callback')) {
         return
       }
@@ -664,7 +673,7 @@ function ServerFooter() {
         onClick={() => {
           setFailed(false)
           void disconnectFromServer(
-            window.localStorage,
+            appLocalStorage(),
             () => auth.clearToken(),
             undefined,
             undefined,
@@ -715,7 +724,7 @@ function OAuthCallback({ onDone }: { onDone: () => void }) {
       <h1>axon</h1>
       <p class={failed ? 'error' : 'muted'}>{message}</p>
       {failed && (
-        <a href="/">
+        <a href={appUrl('/')}>
           {auth.signedIn.value ? 'Back to Axon' : 'Back to sign in'}
         </a>
       )}
@@ -723,12 +732,16 @@ function OAuthCallback({ onDone }: { onDone: () => void }) {
   )
 }
 
-/** The signed-in shell. `LocationProvider` wraps the chrome, not the reverse. */
+/**
+ * The signed-in shell. The location provider wraps the chrome, not the
+ * reverse. It is preact-iso's, speaking app paths under this instance's base
+ * (ADR 0144 § 4).
+ */
 function Shell() {
   return (
-    <LocationProvider>
+    <BaseLocationProvider>
       <ShellChrome />
-    </LocationProvider>
+    </BaseLocationProvider>
   )
 }
 
@@ -848,18 +861,18 @@ function PaneHandle({
  * session-only name/account filters.
  */
 /** Where a notification tap lands. A thread reply opens that thread. */
-function notificationHref(click: NotificationClick): string {
+function notificationPath(click: NotificationClick): string {
   const eventId = click.eventId ?? null
   const threadRootId = click.threadRootId ?? null
   if (threadRootId !== null && eventId !== null) {
-    return localThreadEventHref(
+    return localThreadEventPath(
       click.accountId,
       click.roomId,
       threadRootId,
       eventId,
     )
   }
-  return localRoomHref(click.accountId, click.roomId, eventId)
+  return localRoomPath(click.accountId, click.roomId, eventId)
 }
 
 function ShellChrome() {
@@ -919,7 +932,7 @@ function ShellChrome() {
       return
     }
     return subscribe((click) => {
-      location.route(notificationHref(click))
+      location.route(notificationPath(click))
     })
   }, [svcPlatform, location])
 
@@ -1163,7 +1176,8 @@ function ShellChrome() {
       roomTitles,
     })
     if (resolved?.action === 'open') {
-      location.route(resolved.href, true)
+      // The app path: `href` already carries the base, which `route()` adds.
+      location.route(resolved.path, true)
       return
     }
     const account = accounts.accounts.value.find(
@@ -1223,7 +1237,7 @@ function ShellChrome() {
             : current,
         )
         location.route(
-          localRoomHref(
+          localRoomPath(
             pending.accountId,
             result.roomId,
             pending.reference.eventId,
@@ -1438,7 +1452,7 @@ function ShellChrome() {
         <header class="topbar">
           {!mobileRoomChrome && (
             <div class="topbar-brand-lockup">
-              <a href="/" class="brand topbar-brand">
+              <a href={appUrl('/')} class="brand topbar-brand">
                 axon
               </a>
               <ConnectionIndicator />
@@ -1446,7 +1460,7 @@ function ShellChrome() {
           )}
           {mobileRoomChrome && (
             <a
-              href="/"
+              href={appUrl('/')}
               class="ghost topbar-icon-button topbar-rooms-button"
               aria-label="Rooms"
               title="Rooms"
@@ -1547,7 +1561,7 @@ function ShellChrome() {
               pendingSharesUnavailable ||
               sharingSessionError !== null) && (
               <a
-                href="/pending-shares"
+                href={appUrl('/pending-shares')}
                 class="ghost topbar-icon-button"
                 aria-label={
                   sharingSessionError !== null
@@ -1584,7 +1598,7 @@ function ShellChrome() {
               </a>
             )}
             <a
-              href="/settings"
+              href={appUrl('/settings')}
               class="ghost topbar-icon-button"
               title={native ? hint('Settings', KEYS.openSettings) : 'Settings'}
               aria-label="Settings"
@@ -1870,7 +1884,7 @@ async function joinMatrixRoomReference(
   if (!result.ok) {
     return result
   }
-  location.route(localRoomHref(accountId, result.roomId, reference.eventId))
+  location.route(localRoomPath(accountId, result.roomId, reference.eventId))
   return result
 }
 

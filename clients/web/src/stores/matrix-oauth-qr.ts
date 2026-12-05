@@ -12,6 +12,7 @@ import {
 } from '../api/client'
 import type { components } from '../api/schema'
 import type { AccountsStore } from './accounts'
+import { appSessionStorage } from '../app-base'
 
 export type MatrixOAuthQrFlow = components['schemas']['MatrixOAuthQrFlowDto']
 export type MatrixOAuthQrGrantFlow =
@@ -222,7 +223,7 @@ function createMatrixOAuthQrFlowCore<T extends MatrixOAuthQrFlowState>(
   routes: FlowRoutes<T>,
   options: MatrixOAuthQrStoreOptions,
 ): MatrixOAuthQrFlowCore<T> {
-  const storage = options.storage ?? window.sessionStorage
+  const storage = options.storage ?? appSessionStorage()
   const requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS
   const pollDelayMs = options.pollDelayMs ?? POLL_DELAY_MS
   const transportBackoffMs = options.transportBackoffMs ?? TRANSPORT_BACKOFF_MS

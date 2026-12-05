@@ -54,6 +54,7 @@ import {
   type MessageGestureAction,
   type MessageGesturePreferences,
 } from '../stores/message-gestures'
+import { appLocalStorage, appUrl } from '../app-base'
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -275,7 +276,7 @@ function SettingsPageContents() {
       {incomingShares != null && (
         <section class="panel">
           <h2>Sharing</h2>
-          <a href="/pending-shares">Pending shares</a>
+          <a href={appUrl('/pending-shares')}>Pending shares</a>
         </section>
       )}
       <section class="panel">
@@ -418,7 +419,7 @@ function SettingsPageContents() {
           Add Matrix accounts, choose the active account, and manage recovery,
           verification, logout, and deletion on the dedicated accounts page.
         </p>
-        <a href="/accounts" class="button-link">
+        <a href={appUrl('/accounts')} class="button-link">
           Manage accounts
         </a>
       </section>
@@ -479,9 +480,9 @@ function SettingsPageContents() {
           <code>{deviceState.deviceId}</code>
         </CopyableText>
         <br />
-        <a href="/licenses">Open-source licenses</a>
+        <a href={appUrl('/licenses')}>Open-source licenses</a>
         {' · '}
-        <a href="/privacy">Privacy policy</a>
+        <a href={appUrl('/privacy')}>Privacy policy</a>
         <br />
         <UpdateCheckControl />
       </footer>
@@ -1535,7 +1536,7 @@ function ServerSettings() {
         onClick={() => {
           setFailed(false)
           void disconnectFromServer(
-            window.localStorage,
+            appLocalStorage(),
             () => auth.clearToken(),
             undefined,
             undefined,

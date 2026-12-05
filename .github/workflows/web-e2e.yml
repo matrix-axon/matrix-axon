@@ -28,6 +28,7 @@ on:
           - chromium
           - firefox
           - webkit-desktop
+          - chromium-prefixed
           - webkit-iphone
   push:
     branches:
@@ -70,7 +71,7 @@ jobs:
     # skipping the job outright instead of expanding a zero-entry matrix.
     if: |
       github.event_name != 'workflow_dispatch' ||
-      contains(fromJson('["all","chromium","firefox","webkit-desktop"]'), github.event.inputs.projects)
+      contains(fromJson('["all","chromium","firefox","webkit-desktop","chromium-prefixed"]'), github.event.inputs.projects)
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -78,13 +79,15 @@ jobs:
         include: >-
           ${{
             (github.event_name != 'workflow_dispatch' || github.event.inputs.projects == 'all')
-              && fromJson('[{"project":"chromium","browser":"chromium"},{"project":"firefox","browser":"firefox"},{"project":"webkit-desktop","browser":"webkit"}]')
+              && fromJson('[{"project":"chromium","browser":"chromium"},{"project":"firefox","browser":"firefox"},{"project":"webkit-desktop","browser":"webkit"},{"project":"chromium-prefixed","browser":"chromium","base_path":"/axon"}]')
             || github.event.inputs.projects == 'chromium'
               && fromJson('[{"project":"chromium","browser":"chromium"}]')
             || github.event.inputs.projects == 'firefox'
               && fromJson('[{"project":"firefox","browser":"firefox"}]')
             || github.event.inputs.projects == 'webkit-desktop'
               && fromJson('[{"project":"webkit-desktop","browser":"webkit"}]')
+            || github.event.inputs.projects == 'chromium-prefixed'
+              && fromJson('[{"project":"chromium-prefixed","browser":"chromium","base_path":"/axon"}]')
           }}
 
     defaults:
@@ -120,7 +123,12 @@ jobs:
         with:
           browser: ${{ matrix.browser }}
 
+      # `chromium-prefixed` (ADR 0144 § 8) serves a bundle relocated to
+      # `/axon` by `scripts/relocate-web.sh`; the project exists only while
+      # this variable is set. Empty for every other lane.
       - name: Run ${{ matrix.project }} e2e lane
+        env:
+          AXON_E2E_BASE_PATH: ${{ matrix.base_path }}
         run: pnpm exec playwright test --project=${{ matrix.project }}
 
       # The CI reporter is `github` (inline annotations), so the artifact worth
@@ -193,12 +201,12 @@ jobs:
   invalid-projects-input:
     if: |
       github.event_name == 'workflow_dispatch' &&
-      !contains(fromJson('["all","chromium","firefox","webkit-desktop","webkit-iphone"]'), github.event.inputs.projects)
+      !contains(fromJson('["all","chromium","firefox","webkit-desktop","chromium-prefixed","webkit-iphone"]'), github.event.inputs.projects)
     runs-on: ubuntu-latest
     steps:
       - name: Fail on unrecognized projects input
         env:
           PROJECTS_INPUT: ${{ github.event.inputs.projects }}
         run: |
-          echo "::error::Unrecognized 'projects' input: '$PROJECTS_INPUT'. Expected one of: all, chromium, firefox, webkit-desktop, webkit-iphone."
+          echo "::error::Unrecognized 'projects' input: '$PROJECTS_INPUT'. Expected one of: all, chromium, firefox, webkit-desktop, chromium-prefixed, webkit-iphone."
           exit 1

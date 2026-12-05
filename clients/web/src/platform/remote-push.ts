@@ -2,6 +2,7 @@ import { addPluginListener, invoke } from '@tauri-apps/api/core'
 import type { MessageNotification, NotificationClick } from './notifications'
 import { notificationClickFromWake } from './notifications'
 import { notificationCollapseId } from '../push/collapse'
+import { appSessionStorage } from '../app-base'
 
 export type RemotePushProvider = 'apns' | 'fcm'
 
@@ -249,7 +250,7 @@ function createRemotePush(provider: RemotePushProvider): RemotePush {
 
 function wakeStorage(): Storage {
   try {
-    return sessionStorage
+    return appSessionStorage()
   } catch {
     return emptyStorage()
   }
