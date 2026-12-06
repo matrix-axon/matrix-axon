@@ -1596,7 +1596,10 @@ mod key_arrival_tests {
         (path, outbound.session_id())
     }
 
-    fn inbound_session(room_id: &RoomId, outbound: &GroupSession) -> InboundGroupSession {
+    pub(super) fn inbound_session(
+        room_id: &RoomId,
+        outbound: &GroupSession,
+    ) -> InboundGroupSession {
         InboundGroupSession::new(
             Curve25519PublicKey::from(&Curve25519SecretKey::new()),
             Ed25519SecretKey::new().public_key(),
@@ -1609,6 +1612,24 @@ mod key_arrival_tests {
             false,
         )
         .expect("inbound session")
+    }
+
+    pub(super) fn encrypted_event(
+        room_id: &RoomId,
+        event_id: &str,
+        outbound: &mut GroupSession,
+        sender_key: &str,
+    ) -> Value {
+        let plaintext = json!({"room_id": room_id, "type": "m.room.message", "content": {
+            "msgtype": "m.text", "body": "encrypted fixture"
+        }});
+        let ciphertext = outbound.encrypt(plaintext.to_string()).to_base64();
+        json!({
+            "type": "m.room.encrypted", "event_id": event_id,
+            "sender": "@unknown:localhost", "origin_server_ts": 1,
+            "content": {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": ciphertext,
+                "sender_key": sender_key, "session_id": outbound.session_id(), "device_id": "UNKNOWN"}
+        })
     }
 
     async fn import(client: &Client, path: std::path::PathBuf) {
@@ -1665,20 +1686,6 @@ mod key_arrival_tests {
         client.encryption().backups().create().await.unwrap();
         assert!(client.encryption().backups().are_enabled().await);
 
-        let encrypted = |event_id, outbound: &mut GroupSession, sender_key| {
-            let plaintext = json!({"room_id": room_id, "type": "m.room.message", "content": {
-                "msgtype": "m.text", "body": "encrypted fixture"
-            }});
-            let ciphertext = outbound.encrypt(plaintext.to_string()).to_base64();
-            serde_json::from_value::<Raw<OriginalSyncRoomEncryptedEvent>>(json!({
-                "type": "m.room.encrypted", "event_id": event_id,
-                "sender": "@unknown:localhost", "origin_server_ts": 1,
-                "content": {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": ciphertext,
-                    "sender_key": sender_key, "session_id": outbound.session_id(), "device_id": "UNKNOWN"}
-            }))
-            .unwrap()
-        };
-
         let mut refused = GroupSession::new(SessionConfig::version_1());
         let session = inbound_session(room_id, &refused);
         let sender_key = session.sender_key().to_base64();
@@ -1691,10 +1698,9 @@ mod key_arrival_tests {
             })
             .await
             .unwrap();
-        let event = room
-            .decrypt_event(&encrypted("$refused", &mut refused, &sender_key), None)
-            .await
-            .unwrap();
+        let event = encrypted_event(room_id, "$refused", &mut refused, &sender_key);
+        let raw = serde_json::from_value(event).unwrap();
+        let event = room.decrypt_event(&raw, None).await.unwrap();
         assert_eq!(
             utd_reason(&event).unwrap().kind,
             UtdReasonKind::SenderNotTrusted
@@ -1702,10 +1708,9 @@ mod key_arrival_tests {
 
         // Positive control proves the SDK's automatic download task is active.
         let mut missing = GroupSession::new(SessionConfig::version_1());
-        let event = room
-            .decrypt_event(&encrypted("$missing", &mut missing, &sender_key), None)
-            .await
-            .unwrap();
+        let event = encrypted_event(room_id, "$missing", &mut missing, &sender_key);
+        let raw = serde_json::from_value(event).unwrap();
+        let event = room.decrypt_event(&raw, None).await.unwrap();
         assert_eq!(utd_reason(&event).unwrap().kind, UtdReasonKind::MissingKey);
         let session = tokio::time::timeout(Duration::from_secs(5), downloads.recv())
             .await

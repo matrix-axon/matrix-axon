@@ -51,16 +51,15 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
     let bob = store
         .trust_refused_batch(account, Some("@bob:localhost"), 0)
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(bob.rows.len(), 1);
-    assert_eq!(bob.rows[0].event_id, "$trust-130");
-    assert!(bob.rows[0].trust_refused);
+    assert_eq!(bob.len(), 1);
+    assert_eq!(bob[0].event.event_id, "$trust-130");
+    assert!(bob[0].event.trust_refused);
     assert!(store
         .trust_refused_batch(account, Some("@unknown:localhost"), 0)
         .await
         .unwrap()
-        .is_none());
+        .is_empty());
 
     assert_eq!(
         store.trust_refused_retry_cursor(account).await.unwrap(),
@@ -78,16 +77,13 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
         store.trust_refused_retry_cursor(account).await.unwrap(),
         Some(0)
     );
-    let first = store
-        .trust_refused_batch(account, None, 0)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(first.rows.len(), 128);
-    assert_eq!(first.rows[0].event_id, "$trust-1");
-    assert_eq!(first.rows[127].event_id, "$trust-128");
+    let first = store.trust_refused_batch(account, None, 0).await.unwrap();
+    assert_eq!(first.len(), 128);
+    assert_eq!(first[0].event.event_id, "$trust-1");
+    assert_eq!(first[127].event.event_id, "$trust-128");
+    let first_end = first[127].id;
     assert!(store
-        .checkpoint_trust_refused_retry(account, 0, Some(first.last_id))
+        .checkpoint_trust_refused_retry(account, 0, Some(first_end))
         .await
         .unwrap());
     store
@@ -100,24 +96,22 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(cursor, first.last_id);
+    assert_eq!(cursor, first_end);
     let last = reopened
         .trust_refused_batch(account, None, cursor)
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(
-        last.rows
-            .iter()
-            .map(|row| row.event_id.as_str())
+        last.iter()
+            .map(|row| row.event.event_id.as_str())
             .collect::<Vec<_>>(),
         ["$trust-129", "$trust-130"]
     );
     assert!(reopened
-        .trust_refused_batch(account, None, last.last_id)
+        .trust_refused_batch(account, None, last[1].id)
         .await
         .unwrap()
-        .is_none());
+        .is_empty());
     let startup = store
         .pending_utds_for_startup_attempt(account, true, false)
         .await
@@ -134,7 +128,7 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
         None
     );
     assert!(!reopened
-        .checkpoint_trust_refused_retry(account, cursor, Some(last.last_id))
+        .checkpoint_trust_refused_retry(account, cursor, Some(last[1].id))
         .await
         .unwrap());
     store

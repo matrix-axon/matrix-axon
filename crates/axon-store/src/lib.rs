@@ -55,7 +55,7 @@ pub use display_names::DisplayNameWrite;
 pub use error::StoreError;
 pub use events::{
     AppliedEdit, EventCiphertext, EventCrypto, EventSenderTrust, NewEvent, PendingUtd,
-    ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, TrustRefusedBatch, UpsertedEvent,
+    ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, TrustRefusedEvent, UpsertedEvent,
     UtdReasonUpdate,
 };
 pub use history_verify::{
