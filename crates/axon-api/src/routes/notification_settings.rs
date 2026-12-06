@@ -120,7 +120,7 @@ pub async fn get_room_notification_mode(
         (status = 200, description = "Mode set", body = ApiResponse<RoomNotificationModeDto>),
         (status = 400, description = "Malformed request, an unknown field, or the room is not joined", body = crate::response::ErrorResponse),
         (status = 404, description = "Account or room not found", body = crate::response::ErrorResponse),
-        (status = 409, description = "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again", body = crate::response::ErrorResponse),
+        (status = 409, description = "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again", body = crate::response::ErrorResponse),
         (status = 502, description = "Upstream homeserver error. The write may already have taken effect: setting `default` deletes the room's rules before the room's kind is read for `effective_mode`", body = crate::response::ErrorResponse),
         (status = 504, description = "The homeserver did not answer in time (ADR 0121); the write may still take effect", body = crate::response::ErrorResponse),
         (status = 503, description = "Account not reachable", body = crate::response::ErrorResponse),
@@ -192,8 +192,9 @@ pub async fn get_notification_settings(
 /// Change the account's default notification modes. Only the defaults named
 /// change. A default is `all` or `mentions_and_keywords`: Matrix cannot store
 /// a default of `mute`. Answers with the settings as they stand after the
-/// write. Each default is its own homeserver write, so a failure part-way may
-/// leave the earlier ones written; read the settings again after an error.
+/// write. Each default is its own homeserver write, so a failure part-way,
+/// including a `409`, may leave the earlier ones written; read the settings
+/// again after an error.
 #[utoipa::path(
     put,
     path = "/v1/accounts/{account_id}/notification-settings",
@@ -205,7 +206,7 @@ pub async fn get_notification_settings(
         (status = 200, description = "Settings set", body = ApiResponse<NotificationSettingsDto>),
         (status = 400, description = "Malformed request, an unknown field, or a default of `mute` or `default`", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
-        (status = 409, description = "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again", body = crate::response::ErrorResponse),
+        (status = 409, description = "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the defaults named may already be written; read the settings again", body = crate::response::ErrorResponse),
         (status = 502, description = "Upstream homeserver error. Defaults named before the failing one may already be written; read the settings again", body = crate::response::ErrorResponse),
         (status = 504, description = "The homeserver did not answer in time (ADR 0121); the write may still take effect", body = crate::response::ErrorResponse),
         (status = 503, description = "Account not reachable", body = crate::response::ErrorResponse),

@@ -2885,7 +2885,7 @@
           "notification-settings"
         ],
         "summary": "Set notification settings",
-        "description": "Change the account's default notification modes. Only the defaults named\nchange. A default is `all` or `mentions_and_keywords`: Matrix cannot store\na default of `mute`. Answers with the settings as they stand after the\nwrite. Each default is its own homeserver write, so a failure part-way may\nleave the earlier ones written; read the settings again after an error.",
+        "description": "Change the account's default notification modes. Only the defaults named\nchange. A default is `all` or `mentions_and_keywords`: Matrix cannot store\na default of `mute`. Answers with the settings as they stand after the\nwrite. Each default is its own homeserver write, so a failure part-way,\nincluding a `409`, may leave the earlier ones written; read the settings\nagain after an error.",
         "operationId": "set_notification_settings",
         "parameters": [
           {
@@ -2959,7 +2959,7 @@
             }
           },
           "409": {
-            "description": "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again",
+            "description": "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the defaults named may already be written; read the settings again",
             "content": {
               "application/json": {
                 "schema": {
@@ -6067,7 +6067,7 @@
             }
           },
           "409": {
-            "description": "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again",
+            "description": "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again",
             "content": {
               "application/json": {
                 "schema": {

@@ -735,8 +735,9 @@ export interface paths {
          * @description Change the account's default notification modes. Only the defaults named
          *     change. A default is `all` or `mentions_and_keywords`: Matrix cannot store
          *     a default of `mute`. Answers with the settings as they stand after the
-         *     write. Each default is its own homeserver write, so a failure part-way may
-         *     leave the earlier ones written; read the settings again after an error.
+         *     write. Each default is its own homeserver write, so a failure part-way,
+         *     including a `409`, may leave the earlier ones written; read the settings
+         *     again after an error.
          */
         put: operations["set_notification_settings"];
         post?: never;
@@ -10023,7 +10024,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again */
+            /** @description The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the defaults named may already be written; read the settings again */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12260,7 +12261,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again */
+            /** @description The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again */
             409: {
                 headers: {
                     [name: string]: unknown;

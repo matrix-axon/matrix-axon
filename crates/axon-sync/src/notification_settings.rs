@@ -333,6 +333,8 @@ async fn account(settings: &NotificationSettings) -> AccountNotificationSettings
 /// write. Only the kinds whose mode differs are written. Each kind is its
 /// own write, so an error part-way leaves the kinds before it written and
 /// returns `Err` with no read-back; the route tells the client to read again.
+/// The same holds for [`GatewayError::PushRulesChanged`]: each attempt
+/// writes every kind the view does not show, so earlier kinds may stand.
 pub(crate) async fn set_account(
     shared: &SharedNotificationSettings,
     client: &Client,

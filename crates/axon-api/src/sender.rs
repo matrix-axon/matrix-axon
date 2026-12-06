@@ -29,8 +29,9 @@ pub enum SendError {
     /// An edit kept a link preview the message no longer has, because another
     /// device's edit removed it (ADR 0132 section 8). Nothing was sent. → `409`.
     PreviewsChanged,
-    /// A notification-setting write landed, but the account's push rules kept
-    /// changing before it could be read back (ADR 0145 § 1). → `409`.
+    /// A notification-setting write may have landed, but the account's push
+    /// rules kept changing before it could be read back (ADR 0145 § 1).
+    /// → `409`.
     PushRulesChanged,
     /// The addressed account or room doesn't exist / isn't joined. → `404`.
     NotFound(String),
