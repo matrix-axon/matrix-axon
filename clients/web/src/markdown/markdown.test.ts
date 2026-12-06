@@ -37,11 +37,22 @@ describe('markdownToHtmlIfFormatted', () => {
     )
   })
 
-  it('converts lists, quotes, and fenced code blocks', () => {
-    expect(markdownToHtmlIfFormatted('- a\n- b')).toContain('<ul>')
-    expect(markdownToHtmlIfFormatted('> quoted')).toContain('<blockquote>')
-    const fenced = markdownToHtmlIfFormatted('```rust\nfn main() {}\n```')
-    expect(fenced).toContain('<pre><code class="language-rust">')
+  it('renders single line breaks in list items and block quotes', () => {
+    expect(markdownToHtmlIfFormatted('- a\n  b\n- c')).toBe(
+      '<ul>\n<li>a<br>b</li>\n<li>c</li>\n</ul>',
+    )
+    expect(markdownToHtmlIfFormatted('> a\n> b')).toBe(
+      '<blockquote>\n<p>a<br>b</p>\n</blockquote>',
+    )
+  })
+
+  it('keeps literal newlines in fenced code blocks', () => {
+    const fenced = markdownToHtmlIfFormatted(
+      '```rust\nfn main() {\n    // code\n}\n```',
+    )
+    expect(fenced).toBe(
+      '<pre><code class="language-rust">fn main() {\n    // code\n}\n</code></pre>',
+    )
   })
 
   it('converts GFM strikethrough and tables', () => {
