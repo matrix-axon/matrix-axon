@@ -26,7 +26,11 @@ members = [
 # the pre-push gate, none of which should need webkit2gtk or should be building
 # a desktop app. Listed here so cargo treats the nested package as excluded on
 # purpose rather than reporting it as an unlisted workspace member.
-exclude = ["clients/web/src-tauri", "crates/third-party/matrix-sdk-base"]
+exclude = [
+    "clients/web/src-tauri",
+    "crates/third-party/matrix-sdk",
+    "crates/third-party/matrix-sdk-base",
+]
 
 [workspace.package]
 version = "0.3.0"
@@ -163,6 +167,7 @@ tracing-subscriber = { version = "0.3", default-features = false }
 tower-http         = { version = "0.6" }
 dotenvy            = { version = "0.15" }
 
-# Temporary, reproducible SDK provenance fix; see the vendored patch README.
+# Temporary, reproducible SDK patches; see crates/third-party/README.md.
 [patch.crates-io]
+matrix-sdk = { path = "crates/third-party/matrix-sdk" }
 matrix-sdk-base = { path = "crates/third-party/matrix-sdk-base" }
