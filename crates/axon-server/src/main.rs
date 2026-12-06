@@ -7,6 +7,12 @@
 //! subcommand (M13) generates a starter config on first run — see [`init`].
 //! `anyhow` is used here at the binary boundary; library crates use `thiserror`.
 
+// Newer compilers need more than the default depth of 128 to prove the adapters'
+// `Send`/`Sync` bounds. Without this, 1.98 fails to build the crate ("queries overflow
+// the depth limit", in `gateway.rs`), and nightly's new trait solver warns
+// (`recursion_depth_exceeding_limit`, due to become a hard error). #1363
+#![recursion_limit = "256"]
+
 mod cli;
 #[cfg(feature = "dev-tools")]
 mod db;
