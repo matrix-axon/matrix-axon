@@ -26,11 +26,33 @@ describe('markdownToHtmlIfFormatted', () => {
     expect(markdownToHtmlIfFormatted('# heading')).toBe('<h1>heading</h1>')
   })
 
-  it('converts lists, quotes, and fenced code blocks', () => {
-    expect(markdownToHtmlIfFormatted('- a\n- b')).toContain('<ul>')
-    expect(markdownToHtmlIfFormatted('> quoted')).toContain('<blockquote>')
-    const fenced = markdownToHtmlIfFormatted('```rust\nfn main() {}\n```')
-    expect(fenced).toContain('<pre><code class="language-rust">')
+  it('preserves line breaks around links and other inline formatting', () => {
+    expect(
+      markdownToHtmlIfFormatted('First line\nSecond line\nhttps://example.org'),
+    ).toBe(
+      '<p>First line<br>Second line<br><a href="https://example.org">https://example.org</a></p>',
+    )
+    expect(markdownToHtmlIfFormatted('**First line**\nSecond line')).toBe(
+      '<p><strong>First line</strong><br>Second line</p>',
+    )
+  })
+
+  it('renders single line breaks in list items and block quotes', () => {
+    expect(markdownToHtmlIfFormatted('- a\n  b\n- c')).toBe(
+      '<ul>\n<li>a<br>b</li>\n<li>c</li>\n</ul>',
+    )
+    expect(markdownToHtmlIfFormatted('> a\n> b')).toBe(
+      '<blockquote>\n<p>a<br>b</p>\n</blockquote>',
+    )
+  })
+
+  it('keeps literal newlines in fenced code blocks', () => {
+    const fenced = markdownToHtmlIfFormatted(
+      '```rust\nfn main() {\n    // code\n}\n```',
+    )
+    expect(fenced).toBe(
+      '<pre><code class="language-rust">fn main() {\n    // code\n}\n</code></pre>',
+    )
   })
 
   it('converts GFM strikethrough and tables', () => {
@@ -72,6 +94,12 @@ describe('markdownToPlainText', () => {
   it('keeps raw HTML-looking prose as text', () => {
     expect(markdownToPlainText('**x** <script>alert(1)</script>')).toBe(
       'x <script>alert(1)</script>',
+    )
+  })
+
+  it('uses a space for each rendered line break', () => {
+    expect(markdownToPlainText('first\nsecond  \nthird')).toBe(
+      'first second third',
     )
   })
 })

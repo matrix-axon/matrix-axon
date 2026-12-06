@@ -270,6 +270,8 @@ before starting a milestone.
 - **Markdown-on-send** (`src/markdown/markdown.ts`): plain prose sends a
   bare body; detected formatting sends `org.matrix.custom.html`. The server
   never interprets Markdown. Raw inline HTML in composer input is escaped.
+  Single line breaks in formatted prose render as `<br>`.
+  A bare URL can trigger Markdown formatting.
 - **Inline composer emoji** (`src/inline-emoji.ts`, `components/EmojiPicker.tsx`): the full picker is shared by reactions and composers.
   Standard shortcode completion and typing a recognized closing colon insert Unicode through the native editing helper; skip active IME, paste, escaped tokens, and slash commands.
   Typing a standard name chooses Unicode; custom suggestions and picker entries retain their selected image even when names collide.
