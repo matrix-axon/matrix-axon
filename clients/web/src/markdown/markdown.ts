@@ -21,19 +21,21 @@ const escapeHtml = (text: string): string =>
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
 
-const md = new Marked({ gfm: true })
+// GFM autolinks can turn plain-looking chat text into HTML. Emit <br> for
+// single newlines so those messages keep the line breaks from the composer.
+const md = new Marked({ gfm: true, breaks: true })
 md.use({
   renderer: {
     html: (token: Tokens.HTML | Tokens.Tag) => escapeHtml(token.text),
   },
 })
 
-const BLOCK_END =
-  /<\/(?:blockquote|br|dd|div|dl|dt|h[1-6]|li|ol|p|pre|table|td|th|tr|ul)>/gi
+const TEXT_SEPARATORS =
+  /<br>|<\/(?:blockquote|dd|div|dl|dt|h[1-6]|li|ol|p|pre|table|td|th|tr|ul)>/gi
 
 /** Block-level tokens that plain prose produces. */
 const PLAIN_BLOCKS = new Set(['paragraph', 'space'])
-/** Inline tokens that plain prose produces (`br` = trailing-space break). */
+/** Inline tokens that plain prose produces. */
 const PLAIN_INLINE = new Set(['text', 'br', 'escape'])
 
 function isPlain(tokens: Token[]): boolean {
@@ -125,7 +127,7 @@ export function markdownCodeRanges(
 /** Convert Markdown input to compact, display-only text for one-line previews. */
 export function markdownToPlainText(text: string): string {
   const html = md.parser(md.lexer(text)) as string
-  const separated = html.replace(BLOCK_END, '$& ')
+  const separated = html.replace(TEXT_SEPARATORS, '$& ')
   const parsed = new DOMParser().parseFromString(separated, 'text/html')
   return (parsed.body.textContent ?? '').replace(/\s+/g, ' ').trim()
 }
