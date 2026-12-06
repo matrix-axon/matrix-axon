@@ -134,6 +134,14 @@ pub struct PendingUtd {
     /// The full `m.room.encrypted` envelope as dispatched, including the
     /// ciphertext the SDK re-decrypts against.
     pub raw_event: Value,
+    /// The SDK already had a room key but refused to use it for this sender.
+    pub trust_refused: bool,
+}
+
+/// A bounded page of trust-refused events in `events.id` order.
+pub struct TrustRefusedBatch {
+    pub rows: Vec<PendingUtd>,
+    pub last_id: i64,
 }
 
 /// One row's reason for [`Store::record_utd_reasons`].
@@ -154,12 +162,16 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for PendingUtd {
             event_id: row.try_get("event_id")?,
             room_id: row.try_get("room_id")?,
             raw_event: row.try_get("raw_event")?,
+            trust_refused: row.try_get("trust_refused")?,
         })
     }
 }
 
 /// Columns selected for a [`PendingUtd`].
-const PENDING_UTD_COLUMNS: &str = "event_id, room_id, raw_event";
+const PENDING_UTD_COLUMNS: &str =
+    "event_id, room_id, raw_event, COALESCE(utd_reason = 'sender_not_trusted', false) AS trust_refused";
+
+const TRUST_REFUSED_BATCH_SIZE: i64 = 128;
 
 /// A position in a room timeline — the `(origin_ts, id)` sort key of a row —
 /// used for stable reverse-chronological pagination. Pass it as the `before`
@@ -818,18 +830,68 @@ impl Store {
         Ok(rows)
     }
 
-    /// Load pending UTDs that have not yet been attempted by the startup sweep.
-    /// This is the default boot-time path so permanently-undecryptable rows are
-    /// not retried on every process start. The room-key arrival stream and
-    /// explicit/manual retries deliberately ignore this marker.
+    /// Select a bounded batch of rows the SDK refused due to sender trust.
+    /// With a sender, the sender index avoids scanning the rest of the account.
+    pub async fn trust_refused_batch(
+        &self,
+        account_id: Uuid,
+        sender: Option<&str>,
+        after_id: i64,
+    ) -> Result<Option<TrustRefusedBatch>, StoreError> {
+        let sender_filter = if sender.is_some() {
+            "AND sender = $4"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT id, {PENDING_UTD_COLUMNS} FROM events \
+             WHERE account_id = $1 AND id > $2 AND content IS NULL \
+               AND utd_reason = 'sender_not_trusted' {sender_filter} \
+             ORDER BY id LIMIT $3"
+        );
+        let mut query = sqlx_core::query::query(&sql)
+            .bind(account_id)
+            .bind(after_id)
+            .bind(TRUST_REFUSED_BATCH_SIZE);
+        if let Some(sender) = sender {
+            query = query.bind(sender);
+        }
+        let rows = query.fetch_all(&self.maintenance_pool).await?;
+        let Some(last) = rows.last() else {
+            return Ok(None);
+        };
+        Ok(Some(TrustRefusedBatch {
+            last_id: last.try_get("id")?,
+            rows: rows
+                .iter()
+                .map(<PendingUtd as sqlx_core::from_row::FromRow<'_, PgRow>>::from_row)
+                .collect::<Result<_, _>>()?,
+        }))
+    }
+
+    /// Load pending UTDs for the startup sweep. The default excludes rows
+    /// already attempted at startup. Under the relaxed policy, the durable
+    /// policy-change retry owns trust refusals and may already have processed
+    /// some of its backlog.
     pub async fn pending_utds_for_startup_attempt(
         &self,
         account_id: Uuid,
+        include_attempted: bool,
+        strict_policy: bool,
     ) -> Result<Vec<PendingUtd>, StoreError> {
+        let attempt_filter = if include_attempted {
+            ""
+        } else {
+            "AND utd_startup_redecrypt_attempted_at IS NULL"
+        };
+        let trust_filter = if strict_policy {
+            ""
+        } else {
+            "AND utd_reason IS DISTINCT FROM 'sender_not_trusted'"
+        };
         let sql = format!(
             "SELECT {PENDING_UTD_COLUMNS} FROM events \
-             WHERE account_id = $1 AND content IS NULL \
-               AND utd_startup_redecrypt_attempted_at IS NULL"
+             WHERE account_id = $1 AND content IS NULL {attempt_filter} {trust_filter}"
         );
         let rows = sqlx_core::query_as::query_as::<Postgres, PendingUtd>(&sql)
             .bind(account_id)

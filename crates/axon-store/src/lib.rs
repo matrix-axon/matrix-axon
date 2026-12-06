@@ -55,7 +55,8 @@ pub use display_names::DisplayNameWrite;
 pub use error::StoreError;
 pub use events::{
     AppliedEdit, EventCiphertext, EventCrypto, EventSenderTrust, NewEvent, PendingUtd,
-    ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, UpsertedEvent, UtdReasonUpdate,
+    ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, TrustRefusedBatch, UpsertedEvent,
+    UtdReasonUpdate,
 };
 pub use history_verify::{
     HistoryVerifyCounts, HistoryVerifyRow, VerifyPageLookup, VerifyStop, VerifyStops, VerifyTotals,
@@ -149,6 +150,16 @@ pub struct Store {
 }
 
 impl Store {
+    /// Reuse ordinary write operations from a bulk worker without borrowing
+    /// connections from sync or authentication. Each operation still acquires
+    /// its own connection and uses the configured database deadlines.
+    pub fn with_bulk_writes(&self) -> Self {
+        Self {
+            pool: self.maintenance_pool.clone(),
+            ..self.clone()
+        }
+    }
+
     /// Run migrations and verify an ordinary connection; other pools open lazily.
     /// Servers use `connect_with_config` to verify their full capacity at startup.
     pub async fn connect(database_url: &str, max_connections: u32) -> Result<Store, StoreError> {

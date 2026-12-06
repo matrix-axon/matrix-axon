@@ -7,7 +7,7 @@
 //! crypto store, this module finds the matching rows, asks the SDK to decrypt
 //! the stored ciphertext, and back-fills `content` + the real `event_type`.
 //!
-//! Two drivers feed it:
+//! Three drivers feed it:
 //!
 //! - [`run`] subscribes to the SDK's `room_keys_received_stream`: every batch of
 //!   arriving keys names a `(room_id, session_id)`, and we drain exactly the
@@ -17,6 +17,8 @@
 //! - [`sweep_pending_utds`] runs at startup and on explicit retries. The default
 //!   startup mode attempts each stored UTD once; explicit retries and the legacy
 //!   startup mode retry the full pending backlog.
+//! - [`trust`] retries trust-refused rows when the sender's trust changes or
+//!   the account relaxes its decryption policy.
 //!
 //! Every per-row failure (a row that still won't decrypt, a malformed envelope,
 //! a missing room) is logged and skipped — re-decryption is best-effort
@@ -53,6 +55,8 @@ use uuid::Uuid;
 
 use crate::homeserver_gate::{Caller, GateError, HomeserverGate, Outcome};
 use tokio::time::error::Elapsed;
+
+pub(crate) mod trust;
 
 /// Bound on one room's key-backup download, retries and the local key import
 /// included: the SDK's own 30 s timeout applies to each HTTP attempt, not the
@@ -95,10 +99,13 @@ pub(crate) fn publish_decrypted(
 /// Which pending rows an account-wide sweep should load.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SweepScope {
-    /// Default boot behavior: attempt only rows that have not yet had a startup
-    /// retry. Fresh key arrivals still use the session stream regardless.
-    StartupUnattempted,
-    /// Operator/config/recovery behavior: retry every currently pending UTD.
+    /// Default boot behavior attempts each row once. Fresh key arrivals still
+    /// use the session stream regardless of the startup marker.
+    Startup {
+        include_attempted: bool,
+        strict_policy: bool,
+    },
+    /// Operator/recovery behavior: retry every currently pending UTD.
     AllPending,
 }
 
@@ -117,6 +124,8 @@ pub struct RedecryptSummary {
     pub startup_marked: u64,
     /// Whether the caller stopped waiting before the sweep completed.
     pub timed_out: bool,
+    /// Rows refused again by the SDK because of sender trust.
+    still_refused: usize,
     /// Event IDs that actually reached `redecrypt_one` and whose outcome was
     /// stored (i.e. excludes rows skipped for a missing room handle, and rows
     /// whose back-fill or reason write failed). Only these are safe to mark as
@@ -239,20 +248,25 @@ fn extract_content_and_type(raw: &Raw<AnyTimelineEvent>) -> Option<(Value, Strin
 /// subscription means there is no `OlmMachine` (not logged in / E2EE off) — we
 /// log and return rather than spin.
 pub(crate) async fn run(
-    client: Client,
-    store: Store,
-    account_id: Uuid,
-    cancel: CancellationToken,
-    index: Option<IndexHandle>,
-    live_tx: broadcast::Sender<LiveFrame>,
+    client: &Client,
+    ctx: &RedecryptContext<'_>,
+    cancel: &CancellationToken,
+    withheld: mpsc::Receiver<WithheldSession>,
+    trust: trust::RetryMode,
+) {
+    tokio::join!(
+        run_session_queue(client, ctx, cancel, withheld),
+        trust.run(client, ctx, cancel),
+    );
+}
+
+async fn run_session_queue(
+    client: &Client,
+    ctx: &RedecryptContext<'_>,
+    cancel: &CancellationToken,
     mut withheld: mpsc::Receiver<WithheldSession>,
 ) {
-    let ctx = RedecryptContext {
-        store: &store,
-        account_id,
-        index: index.as_ref(),
-        live_tx: &live_tx,
-    };
+    let account_id = ctx.account_id;
     let stream = match client.encryption().room_keys_received_stream().await {
         Some(stream) => stream,
         None => {
@@ -272,8 +286,8 @@ pub(crate) async fn run(
                 Some(Ok(infos)) => {
                     for info in infos {
                         redecrypt_session(
-                            &client,
-                            &ctx,
+                            client,
+                            ctx,
                             info.room_id.as_str(),
                             &info.session_id,
                         )
@@ -293,8 +307,8 @@ pub(crate) async fn run(
             // of `missing_key`. This drain ignores the startup-sweep marker.
             Some(session) = withheld.recv() => {
                 redecrypt_session(
-                    &client,
-                    &ctx,
+                    client,
+                    ctx,
                     &session.room_id,
                     &session.session_id,
                 )
@@ -369,7 +383,14 @@ pub(crate) async fn sweep_pending_utds(
         store, account_id, ..
     } = *ctx;
     let rows = match scope {
-        SweepScope::StartupUnattempted => store.pending_utds_for_startup_attempt(account_id).await,
+        SweepScope::Startup {
+            include_attempted,
+            strict_policy,
+        } => {
+            store
+                .pending_utds_for_startup_attempt(account_id, include_attempted, strict_policy)
+                .await
+        }
         SweepScope::AllPending => store.pending_utds_for_account(account_id).await,
     };
     let rows = match rows {
@@ -390,7 +411,13 @@ pub(crate) async fn sweep_pending_utds(
     let mut summary = redecrypt_rows(client, ctx, rows, Some(backup), Some(cancel)).await;
     summary.selected = selected;
     summary.still_pending = summary.selected.saturating_sub(summary.decrypted);
-    if matches!(scope, SweepScope::StartupUnattempted) {
+    if matches!(
+        scope,
+        SweepScope::Startup {
+            include_attempted: false,
+            ..
+        }
+    ) {
         // Only mark rows whose attempt was stored: a row skipped because its
         // room hasn't hydrated yet, or whose write failed, must stay eligible
         // for the next boot's sweep, or it would be stuck (see PR #244
@@ -603,7 +630,9 @@ async fn redecrypt_rows(
             tracing::warn!(%account_id, room_id, "no room handle; skipping re-decryption for room");
             continue;
         };
-        if let Some(backup) = backup {
+        // For a trust refusal the local session already covers the event.
+        // Download from backup only if another row in the room could need it.
+        if let Some(backup) = backup.filter(|_| rows.iter().any(|row| !row.trust_refused)) {
             let Some(result) = download_for_sweep(client, backup, room.room_id(), cancel).await
             else {
                 // This room's rows were not attempted, so they stay unmarked
@@ -644,6 +673,8 @@ async fn redecrypt_rows(
                     summary.attempted_event_ids.push(row.event_id.clone());
                 }
                 Attempt::StillUtd(reason) => {
+                    summary.still_refused +=
+                        usize::from(reason.kind == UtdReasonKind::SenderNotTrusted);
                     reasons.push((row, reason));
                     if reasons.len() >= REASON_BATCH {
                         flush_reasons(store, account_id, &mut reasons, &mut summary).await;
@@ -893,6 +924,7 @@ pub(crate) fn pending_utd_for_persisted(
         event_id: event_id.to_owned(),
         room_id: room_id.to_owned(),
         raw_event: raw_event.clone(),
+        trust_refused: false,
     })
 }
 
@@ -1116,10 +1148,17 @@ mod backup_gate_tests {
             }
             async { Json(json!({})) }
         });
+        client_with_homeserver(Client::builder(), app).await
+    }
+
+    pub(super) async fn client_with_homeserver(
+        builder: matrix_sdk::ClientBuilder,
+        app: Router,
+    ) -> Client {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = Client::builder()
+        let client = builder
             .homeserver_url(format!("http://{address}"))
             .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
             .build()
@@ -1517,13 +1556,23 @@ mod backup_gate_tests {
 mod key_arrival_tests {
     use std::sync::atomic::AtomicUsize;
 
+    use axum::{
+        extract::Path, http::Method, http::StatusCode, response::IntoResponse, routing::get, Json,
+        Router,
+    };
+    use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+    use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
     use matrix_sdk_base::crypto::encrypt_room_key_export;
     use matrix_sdk_base::crypto::olm::{InboundGroupSession, SenderData};
+    use matrix_sdk_base::crypto::store::{types::Changes, CryptoStore, MemoryStore};
     use matrix_sdk_base::crypto::types::EventEncryptionAlgorithm;
     use matrix_sdk_base::crypto::vodozemac::megolm::{GroupSession, SessionConfig};
     use matrix_sdk_base::crypto::vodozemac::{
         Curve25519PublicKey, Curve25519SecretKey, Ed25519SecretKey,
     };
+    use matrix_sdk_base::crypto::{DecryptionSettings, TrustRequirement};
+    use matrix_sdk_base::store::StoreConfig;
+    use serde_json::json;
 
     use super::*;
 
@@ -1537,7 +1586,18 @@ mod key_arrival_tests {
         room_id: &RoomId,
     ) -> (std::path::PathBuf, String) {
         let outbound = GroupSession::new(SessionConfig::version_1());
-        let session = InboundGroupSession::new(
+        let session = inbound_session(room_id, &outbound);
+        let export =
+            encrypt_room_key_export(&[session.export().await], PASSPHRASE, 1).expect("key export");
+        let path = dir.path().join("keys.txt");
+        tokio::fs::write(&path, export)
+            .await
+            .expect("write key export");
+        (path, outbound.session_id())
+    }
+
+    fn inbound_session(room_id: &RoomId, outbound: &GroupSession) -> InboundGroupSession {
+        InboundGroupSession::new(
             Curve25519PublicKey::from(&Curve25519SecretKey::new()),
             Ed25519SecretKey::new().public_key(),
             room_id,
@@ -1548,19 +1608,115 @@ mod key_arrival_tests {
             None,
             false,
         )
-        .expect("inbound session");
-        let export =
-            encrypt_room_key_export(&[session.export().await], PASSPHRASE, 1).expect("key export");
-        let path = dir.path().join("keys.txt");
-        tokio::fs::write(&path, export)
-            .await
-            .expect("write key export");
-        (path, outbound.session_id())
+        .expect("inbound session")
     }
 
     async fn import(client: &Client, path: std::path::PathBuf) {
         let result = client.encryption().import_room_keys(path, PASSPHRASE).await;
         assert_eq!(result.expect("import").imported_count, 1);
+    }
+
+    #[tokio::test]
+    async fn automatic_backup_download_fetches_missing_keys_but_skips_trust_refusals() {
+        let room_id = <&RoomId>::try_from("!trust:localhost").unwrap();
+        let (requests, mut downloads) = mpsc::unbounded_channel();
+        let app = Router::new()
+            .route(
+                "/_matrix/client/v3/room_keys/keys/{room_id}/{session_id}",
+                get(
+                    move |Path((_, session_id)): Path<(String, String)>| async move {
+                        requests.send(session_id).unwrap();
+                        (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"errcode": "M_NOT_FOUND"})),
+                        )
+                    },
+                ),
+            )
+            .fallback(move |method: Method, uri: axum::http::Uri| async move {
+                match (method, uri.path()) {
+                    (Method::POST, path) if path.ends_with("/join") => {
+                        Json(json!({"room_id": room_id})).into_response()
+                    }
+                    (Method::POST, "/_matrix/client/v3/room_keys/version") => {
+                        Json(json!({"version": "1"})).into_response()
+                    }
+                    (Method::PUT, "/_matrix/client/v3/room_keys/keys") => {
+                        Json(json!({"etag": "1", "count": 1})).into_response()
+                    }
+                    _ => Json(json!({})).into_response(),
+                }
+            });
+        let crypto_store = Arc::new(MemoryStore::new());
+        let builder = Client::builder()
+            .store_config(
+                StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+                    .crypto_store(Arc::clone(&crypto_store)),
+            )
+            .with_encryption_settings(EncryptionSettings {
+                backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
+                ..Default::default()
+            })
+            .with_decryption_settings(DecryptionSettings {
+                sender_device_trust_requirement: TrustRequirement::CrossSignedOrLegacy,
+            });
+        let client = backup_gate_tests::client_with_homeserver(builder, app).await;
+        let room = client.join_room_by_id(room_id).await.unwrap();
+        client.encryption().backups().create().await.unwrap();
+        assert!(client.encryption().backups().are_enabled().await);
+
+        let encrypted = |event_id, outbound: &mut GroupSession, sender_key| {
+            let plaintext = json!({"room_id": room_id, "type": "m.room.message", "content": {
+                "msgtype": "m.text", "body": "encrypted fixture"
+            }});
+            let ciphertext = outbound.encrypt(plaintext.to_string()).to_base64();
+            serde_json::from_value::<Raw<OriginalSyncRoomEncryptedEvent>>(json!({
+                "type": "m.room.encrypted", "event_id": event_id,
+                "sender": "@unknown:localhost", "origin_server_ts": 1,
+                "content": {"algorithm": "m.megolm.v1.aes-sha2", "ciphertext": ciphertext,
+                    "sender_key": sender_key, "session_id": outbound.session_id(), "device_id": "UNKNOWN"}
+            }))
+            .unwrap()
+        };
+
+        let mut refused = GroupSession::new(SessionConfig::version_1());
+        let session = inbound_session(room_id, &refused);
+        let sender_key = session.sender_key().to_base64();
+        // An imported key is marked legacy and exempt from this trust policy.
+        // Store a non-legacy session whose sender has not been cross-signed.
+        crypto_store
+            .save_changes(Changes {
+                inbound_group_sessions: vec![session],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let event = room
+            .decrypt_event(&encrypted("$refused", &mut refused, &sender_key), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            utd_reason(&event).unwrap().kind,
+            UtdReasonKind::SenderNotTrusted
+        );
+
+        // Positive control proves the SDK's automatic download task is active.
+        let mut missing = GroupSession::new(SessionConfig::version_1());
+        let event = room
+            .decrypt_event(&encrypted("$missing", &mut missing, &sender_key), None)
+            .await
+            .unwrap();
+        assert_eq!(utd_reason(&event).unwrap().kind, UtdReasonKind::MissingKey);
+        let session = tokio::time::timeout(Duration::from_secs(5), downloads.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(session, missing.session_id());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), downloads.recv())
+                .await
+                .is_err()
+        );
     }
 
     /// The race in #947: the SDK has already tried the paged event, then its
@@ -1978,6 +2134,7 @@ mod tests {
             still_pending: 0,
             startup_marked: 0,
             timed_out: false,
+            still_refused: 0,
             attempted_event_ids: Vec::new(),
         };
         let out = RedecryptSummary::timed_out(summary);
