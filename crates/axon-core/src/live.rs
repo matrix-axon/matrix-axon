@@ -78,6 +78,10 @@ pub enum LiveFrame {
     /// frames whose `device_id` is their own (echo suppression, same rule as
     /// [`DeviceStateFrame`]).
     PreferencesChanged(PreferencesFrame),
+    /// The account's push rules changed (ADR 0145 § 1), from any client. A
+    /// signal naming the account, never a payload: clients re-read the
+    /// notification settings they display.
+    NotificationSettingsChanged(NotificationSettingsFrame),
 }
 
 /// Identifies an event whose stored content changed after re-decryption.
@@ -159,6 +163,12 @@ impl From<InviteRemovedFrame> for LiveFrame {
 impl From<AccountDataFrame> for LiveFrame {
     fn from(frame: AccountDataFrame) -> Self {
         LiveFrame::AccountDataChanged(frame)
+    }
+}
+
+impl From<NotificationSettingsFrame> for LiveFrame {
+    fn from(frame: NotificationSettingsFrame) -> Self {
+        LiveFrame::NotificationSettingsChanged(frame)
     }
 }
 
@@ -308,6 +318,13 @@ pub struct InviteAddedFrame {
     pub is_direct: bool,
     pub encrypted: bool,
     pub invited_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// An account's push rules changed (ADR 0145 § 1). Raw `m.push_rules` stays
+/// off the live bus; this names only the account whose settings to re-read.
+#[derive(Debug, Clone)]
+pub struct NotificationSettingsFrame {
+    pub account_id: Uuid,
 }
 
 /// A pending invite is no longer pending (ADR 0091).

@@ -49,6 +49,7 @@ pub mod media;
 mod media_send;
 pub mod membership;
 pub mod messages;
+pub mod notification_settings;
 pub mod oauth;
 pub mod oauth_native;
 pub mod power_levels;

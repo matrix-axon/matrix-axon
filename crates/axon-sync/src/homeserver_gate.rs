@@ -936,6 +936,7 @@ impl GateError for GatewayError {
             GatewayError::Overloaded(_) => Outcome::Overloaded,
             GatewayError::EventTooLarge
             | GatewayError::PreviewsChanged
+            | GatewayError::PushRulesChanged
             | GatewayError::MediaNotFound(_)
             | GatewayError::Forbidden(_)
             | GatewayError::Invalid(_)
