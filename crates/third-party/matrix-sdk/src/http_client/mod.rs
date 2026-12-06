@@ -332,7 +332,10 @@ async fn guard_transmission(
         method: request.method().clone(),
         path: request.uri().path().to_owned(),
     };
-    guard.before_transmit(attempt).await.map_err(HttpError::TransmitRefused)
+    guard
+        .before_transmit(attempt)
+        .await
+        .map_err(|source| HttpError::TransmitRefused { reason, source })
 }
 
 /// The raw body of a response to a request sent with

@@ -133,7 +133,7 @@
  
 --- a/src/error.rs
 +++ b/src/error.rs
-@@ -92,6 +92,13 @@
+@@ -92,6 +92,27 @@
      /// [`HttpError`] into an [`Arc`] to be able to clone it.
      #[error(transparent)]
      Cached(Arc<HttpError>),
@@ -141,9 +141,23 @@
 +    /// The request's [`TransmitGuard`] refused a transmission, so that
 +    /// transmission never reached the transport.
 +    ///
++    /// `reason` is the reason the refused transmission was for. A refused
++    /// [`TransmitReason::AuthResend`] follows an explicit `M_UNKNOWN_TOKEN`
++    /// rejection, which this error replaces, so the homeserver did not act on
++    /// the request. A refused [`TransmitReason::Retry`] follows a transmission
++    /// of unknown outcome.
++    ///
 +    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
-+    #[error("the transmit guard refused the request: {0}")]
-+    TransmitRefused(crate::transmit_guard::TransmitGuardError),
++    /// [`TransmitReason::AuthResend`]: crate::transmit_guard::TransmitReason::AuthResend
++    /// [`TransmitReason::Retry`]: crate::transmit_guard::TransmitReason::Retry
++    #[error("the transmit guard refused a {reason:?} transmission: {source}")]
++    TransmitRefused {
++        /// Why the refused transmission was about to happen.
++        reason: crate::transmit_guard::TransmitReason,
++        /// The guard's error.
++        #[source]
++        source: crate::transmit_guard::TransmitGuardError,
++    },
  }
  
  #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
@@ -242,7 +256,7 @@
              Ok(response) => {
                  log_got_response();
                  Ok(response)
-@@ -274,6 +316,25 @@
+@@ -274,6 +316,28 @@
      )
  }
  
@@ -262,7 +276,10 @@
 +        method: request.method().clone(),
 +        path: request.uri().path().to_owned(),
 +    };
-+    guard.before_transmit(attempt).await.map_err(HttpError::TransmitRefused)
++    guard
++        .before_transmit(attempt)
++        .await
++        .map_err(|source| HttpError::TransmitRefused { reason, source })
 +}
 +
  /// The raw body of a response to a request sent with
@@ -512,7 +529,7 @@
              info!("Sent event in room");
 --- a/src/transmit_guard.rs
 +++ b/src/transmit_guard.rs
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,84 @@
 +// Copyright 2026 The Matrix.org Foundation C.I.C.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -585,7 +602,8 @@
 +    ///
 +    /// The request is not handed to the transport until the returned future
 +    /// resolves, and never if it resolves to an error. The error is returned
-+    /// to the caller as [`HttpError::TransmitRefused`].
++    /// to the caller as [`HttpError::TransmitRefused`], which records
++    /// `attempt.reason`.
 +    ///
 +    /// [`HttpError::TransmitRefused`]: crate::HttpError::TransmitRefused
 +    fn before_transmit(

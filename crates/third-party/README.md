@@ -79,13 +79,14 @@ The patch adds two public pieces, shaped so they can be offered upstream:
 - `matrix_sdk::transmit_guard::TransmitGuard` is attached with `PreparedRawMessageLikeEvent::with_transmit_guard` or `SendRequest::with_transmit_guard`.
   `HttpClient` calls it after it has serialized the request and immediately before each hand-off to the transport.
   The guard sees the final method and path and a `TransmitReason`: `Initial`, `AuthResend` (after an `M_UNKNOWN_TOKEN` rejection and a successful token refresh), or `Retry` (a `RequestConfig` retry after a failure of unknown outcome).
-  An error from the guard keeps that transmission off the transport and returns `HttpError::TransmitRefused`.
+  An error from the guard keeps that transmission off the transport and returns `HttpError::TransmitRefused { reason, source }`.
+  The `reason` matters: a refused `AuthResend` replaces an explicit `M_UNKNOWN_TOKEN` rejection (the homeserver did not act on the request), while a refused `Retry` follows a transmission of unknown outcome.
 
 The guard runs after `HttpClient` has acquired its concurrent-request permit, so a slow marker write holds one permit.
 A process death after the marker commits and before the transport sees the request leaves the outcome unknown, as ADR 0143 already requires.
 The delayed-event path (`into_delayed`) is unchanged and takes no guard.
 
-`crates/axon-sync/src/dispatch_boundary_spike.rs` exercises the patch against a loopback homeserver with a prototype worker guard: ordering after encrypted preparation, a failed marker write, a preparation failure, a room that becomes encrypted after a plaintext upload, a stored event whose response is lost, an ambiguous `502` with SDK retries on and off, `M_UNKNOWN_TOKEN` refresh and resend, a refused resend, an explicit `M_FORBIDDEN` and a replayed dispatch.
+`crates/axon-sync/src/dispatch_boundary_spike.rs` exercises the patch against a loopback homeserver with a prototype worker guard: ordering after encrypted preparation, a failed marker write, a preparation failure, a room that becomes encrypted after a plaintext upload, a stored event whose response is lost, an ambiguous `502` with SDK retries on and off, `M_UNKNOWN_TOKEN` refresh and resend, a refused resend (settled as rejected, unlike a refused retry), an explicit `M_FORBIDDEN` and a replayed dispatch.
 Run `cargo test -p axon-sync --lib dispatch_boundary_spike`.
 
 Owner: [@ajkessel](https://github.com/ajkessel), an `axon-sync` maintainer in the matrix-axon organization.

@@ -300,12 +300,15 @@ enum Marker {
 /// The first transmission commits the marker; nothing reaches the transport
 /// if that write fails. A resend after `M_UNKNOWN_TOKEN` follows an explicit
 /// rejection and may proceed under the existing marker. Any other further
-/// transmission follows an unknown outcome and is refused.
+/// transmission follows an unknown outcome and is refused. Logout refuses even
+/// the resend.
 #[derive(Debug)]
 struct DispatchGuard {
     homeserver: Arc<Homeserver>,
     marker: Mutex<Marker>,
     fail_marker_write: AtomicBool,
+    /// Logout has begun: no new event request, including an auth resend.
+    logout_started: AtomicBool,
 }
 
 impl DispatchGuard {
@@ -314,6 +317,7 @@ impl DispatchGuard {
             homeserver: Arc::clone(homeserver),
             marker: Mutex::default(),
             fail_marker_write: AtomicBool::new(false),
+            logout_started: AtomicBool::new(false),
         })
     }
 
@@ -334,7 +338,12 @@ impl DispatchGuard {
                 *marker = Marker::Dispatched;
                 Ok(())
             }
-            (TransmitReason::AuthResend, Marker::Dispatched) => Ok(()),
+            (TransmitReason::AuthResend, Marker::Dispatched) => {
+                if self.logout_started.load(Ordering::SeqCst) {
+                    return Err("logout began".into());
+                }
+                Ok(())
+            }
             (reason, state) => Err(format!("refusing {reason:?} with marker {state:?}").into()),
         }
     }
@@ -418,13 +427,22 @@ fn classify(error: &HttpError, marker: Marker) -> Settled {
         // The guard refused or failed before the first transmission.
         return Settled::PreDispatchFailure;
     }
-    if let HttpError::RefreshToken(_) = error {
-        // The rejected transmission was explicit; the resend never happened.
-        return Settled::Rejected;
+    match error {
+        // The resend follows an explicit `M_UNKNOWN_TOKEN` rejection, which
+        // this error replaced: the homeserver did not act on the request.
+        HttpError::TransmitRefused {
+            reason: TransmitReason::AuthResend,
+            ..
+        }
+        | HttpError::RefreshToken(_) => return Settled::Rejected,
+        // The earlier transmission's outcome is unknown, so a refused retry is
+        // too. So is a refused repeat of the first transmission.
+        HttpError::TransmitRefused { .. } => return Settled::OutcomeUnknown,
+        _ => {}
     }
     match error.as_client_api_error().map(|e| e.status_code.as_u16()) {
         Some(status) if (400..500).contains(&status) => Settled::Rejected,
-        // 5xx, timeouts, resets, a refused retry: the event may exist.
+        // 5xx, timeouts, resets: the event may exist.
         _ => Settled::OutcomeUnknown,
     }
 }
@@ -729,10 +747,11 @@ async fn unknown_token_resends_once_with_the_same_transaction_id() {
     assert_eq!(homeserver.stored.lock().unwrap().len(), 1);
 }
 
-/// A guard that refuses the auth resend (for example, because logout began)
-/// leaves the attempt explicitly rejected after a single `PUT`.
+/// A guard that refuses the auth resend (logout began after the homeserver
+/// rejected the token) leaves the attempt explicitly rejected after a single
+/// `PUT`, not unknown: the media are released for a retry.
 #[tokio::test]
-async fn refused_auth_resend_is_a_rejection_after_one_put() {
+async fn refused_auth_resend_settles_as_rejected_after_one_put() {
     let homeserver = Arc::new(Homeserver::default());
     let client = synced_client(
         &homeserver,
@@ -745,39 +764,27 @@ async fn refused_auth_resend_is_a_rejection_after_one_put() {
         .unwrap()
         .push_back(PutReply::UnknownToken);
     let guard = DispatchGuard::new(&homeserver);
-    // Pretend logout started: the next decision for a resend is a refusal.
-    let refusing = Arc::new(RefuseResend(Arc::clone(&guard)));
+    guard.logout_started.store(true, Ordering::SeqCst);
 
-    let room = room(&client);
-    let prepared = room
-        .send_raw("m.room.message", media_content())
-        .with_request_config(no_retry())
-        .prepare()
-        .await
-        .unwrap();
-    let error = prepared.with_transmit_guard(refusing).await.unwrap_err();
+    let settled = dispatch(
+        &room(&client),
+        &guard,
+        false,
+        &TransactionId::new(),
+        no_retry(),
+    )
+    .await;
 
-    let matrix_sdk::Error::Http(error) = error else {
-        panic!("{error:?}")
-    };
-    assert!(matches!(*error, HttpError::TransmitRefused(_)), "{error:?}");
-    assert_eq!(homeserver.event_puts().len(), 1);
+    assert_eq!(settled, Settled::Rejected);
+    assert_eq!(guard.marker(), Marker::Dispatched);
+    assert_eq!(homeserver.event_puts().len(), 1, "{:#?}", homeserver.log());
     assert!(homeserver.stored.lock().unwrap().is_empty());
-}
-
-#[derive(Debug)]
-struct RefuseResend(Arc<DispatchGuard>);
-
-impl TransmitGuard for RefuseResend {
-    fn before_transmit(
-        &self,
-        attempt: TransmitAttempt,
-    ) -> BoxFuture<'_, Result<(), TransmitGuardError>> {
-        if attempt.reason == TransmitReason::AuthResend {
-            return Box::pin(async { Err("logging out".into()) });
-        }
-        self.0.before_transmit(attempt)
-    }
+    let log = homeserver.log();
+    assert!(
+        log.iter()
+            .any(|line| line.starts_with("GUARD AuthResend") && line.ends_with("refuse")),
+        "{log:#?}"
+    );
 }
 
 /// An explicit refusal of the event settles as a definite failure.

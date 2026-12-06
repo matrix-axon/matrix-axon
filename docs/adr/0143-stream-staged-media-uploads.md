@@ -89,6 +89,7 @@ The [SDK feasibility spike](https://github.com/matrix-axon/matrix-axon/issues/12
 Run the guard for the final room-event request only.
 It must commit the marker successfully for the current attempt before the transport may proceed, and refuse any transmission the SDK reports as a `Retry`.
 It allows an `AuthResend`, which the SDK makes only after an `M_UNKNOWN_TOKEN` rejection and a successful refresh, unless logout has blocked new event requests.
+The error the SDK returns for a refused transmission records its reason: a refused `AuthResend` leaves the explicit rejection as the proof, so the attempt settles `failed`, while a refused `Retry` leaves the earlier outcome unknown.
 Use a server-derived Matrix transaction ID (`axon-media-async-<send_id>-<attempt>`) and pass it via `with_transaction_id`.
 An explicitly retried, definitively failed attempt gets a fresh Matrix transaction ID, while an auth resend within an attempt keeps its ID.
 Keep the SDK's room-event encryption and disable transient network retries on this send with `RequestConfig::disable_retry()`.

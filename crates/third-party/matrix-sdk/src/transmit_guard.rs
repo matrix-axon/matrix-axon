@@ -70,7 +70,8 @@ pub trait TransmitGuard: fmt::Debug + SendOutsideWasm + SyncOutsideWasm {
     ///
     /// The request is not handed to the transport until the returned future
     /// resolves, and never if it resolves to an error. The error is returned
-    /// to the caller as [`HttpError::TransmitRefused`].
+    /// to the caller as [`HttpError::TransmitRefused`], which records
+    /// `attempt.reason`.
     ///
     /// [`HttpError::TransmitRefused`]: crate::HttpError::TransmitRefused
     fn before_transmit(
