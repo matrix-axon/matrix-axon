@@ -986,10 +986,12 @@ stores behind them. Playwright is deliberately **not** in the pre-push hook (ADR
   instance of it. Everything else stays a vitest interaction test, which is
   faster and more precise.
 - **Layout, scrolling, or composer changes run the iPhone profile too:**
-  `MOBILE_E2E=1 pnpm exec playwright test --project=webkit-iphone`. CI does not
-  run that project on a pull request — only after the change merges to `main` —
-  so a mobile regression that a PR introduces is found by whoever notices it on a
-  phone.
+  `MOBILE_E2E=1 pnpm exec playwright test --project=webkit-iphone`. CI runs that
+  project on every web pull request, but the narrow layout shows one pane at a
+  time, so a spec written against the desktop's two panes (a room list beside
+  Settings, say) fails only there. Run any new spec under it. A failure on `main`
+  that does not pass on retry opens a `web-e2e is failing on main` issue
+  (`web-e2e.yml`); a test that merely flaked does not.
 - **A rule that reaches a screen edge names its owner, and only one of them
   does** (ADR 0105). Read the bottom inset from `--safe-bottom`, never from a
   second `env()` call, and check nothing above you on the path already pays it —

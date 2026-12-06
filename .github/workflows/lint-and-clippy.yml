@@ -148,6 +148,12 @@ jobs:
           scripts/ci/test-runner-job-started.sh
           scripts/ci/test-runner-preflight.sh
 
+      # The web-e2e main-red reporter opens, updates and closes an issue; its
+      # decision table is tested against a fake gh.
+      - name: test web-e2e main-status
+        shell: bash
+        run: scripts/ci/test-web-e2e-main-status.sh
+
       - name: rust-changed
         id: rust-changed
         shell: bash

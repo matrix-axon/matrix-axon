@@ -263,6 +263,9 @@ EXEMPT: dict[Step, str] = {
     Step(LINT, LINT_JOB, "test runner scripts"): (
         "unit tests of the runner picker, hook and start check (ADR 0141), not hook entries"
     ),
+    Step(LINT, LINT_JOB, "test web-e2e main-status"): (
+        "unit test of the main-red issue reporter in web-e2e.yml, not a hook entry"
+    ),
     Step(DESKTOP, DESKTOP_JOB, "Install Linux webview dependencies"): (
         "apt packages the shell links against"
     ),
