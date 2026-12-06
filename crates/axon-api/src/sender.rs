@@ -13,8 +13,9 @@
 
 use async_trait::async_trait;
 use axon_core::{
-    CreateRoomRequest, Formatted, MatrixProfile, MediaAttachment, PowerLevelChanges,
-    PublicRoomsPage, PublicRoomsQuery, Relation, ResolvedPowerLevels,
+    AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest, Formatted,
+    MatrixProfile, MediaAttachment, PowerLevelChanges, PublicRoomsPage, PublicRoomsQuery, Relation,
+    ResolvedPowerLevels, RoomNotificationSetting, RoomNotificationState,
 };
 use uuid::Uuid;
 
@@ -28,6 +29,10 @@ pub enum SendError {
     /// An edit kept a link preview the message no longer has, because another
     /// device's edit removed it (ADR 0132 section 8). Nothing was sent. → `409`.
     PreviewsChanged,
+    /// A notification-setting write may have landed, but the account's push
+    /// rules kept changing before it could be read back (ADR 0145 § 1).
+    /// → `409`.
+    PushRulesChanged,
     /// The addressed account or room doesn't exist / isn't joined. → `404`.
     NotFound(String),
     /// The operation isn't permitted (e.g. editing a message the account didn't
@@ -396,6 +401,43 @@ pub trait PowerLevelsSender: Send + Sync {
         account_id: Uuid,
         room_id: &str,
     ) -> Result<ResolvedPowerLevels, SendError>;
+}
+
+/// Reads and writes an account's notification settings (ADR 0145 § 1): each
+/// room's mode, and the account's default mode for each kind of room. Every
+/// value is a Matrix push rule, read and written through matrix-sdk's
+/// `NotificationSettings`, so Element and Axon see the same settings. Writes
+/// return the settings as they stand after the write.
+#[async_trait]
+pub trait NotificationSettingsSender: Send + Sync {
+    /// This room's own setting and the mode in force. The room must be
+    /// joined.
+    async fn room_notification_mode(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<RoomNotificationState, SendError>;
+
+    /// Give this room `setting`. The room must be joined.
+    async fn set_room_notification_mode(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        setting: RoomNotificationSetting,
+    ) -> Result<RoomNotificationState, SendError>;
+
+    /// This account's notification settings.
+    async fn notification_settings(
+        &self,
+        account_id: Uuid,
+    ) -> Result<AccountNotificationSettings, SendError>;
+
+    /// Apply `change` to this account's notification settings.
+    async fn set_notification_settings(
+        &self,
+        account_id: Uuid,
+        change: AccountNotificationSettingsChange,
+    ) -> Result<AccountNotificationSettings, SendError>;
 }
 
 /// This account's own profile and ignore list, plus reading another user's

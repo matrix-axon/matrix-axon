@@ -17,6 +17,12 @@ pub enum GatewayError {
     /// device's edit removed it (ADR 0132 section 8). Nothing was sent.
     #[error("the message's link previews changed since this edit began")]
     PreviewsChanged,
+    /// A push-rule write was made and answered, but sync kept replacing the
+    /// account's rules before it could be read back (ADR 0145 § 1). The write
+    /// may have landed, and Axon cannot say which setting the homeserver now
+    /// holds.
+    #[error("the account's push rules changed during the write")]
+    PushRulesChanged,
     /// No account row exists for this id.
     #[error("no such account: {0}")]
     UnknownAccount(Uuid),

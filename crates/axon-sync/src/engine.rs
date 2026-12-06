@@ -2267,7 +2267,7 @@ async fn run_account(
     // The manager owns client construction + caching (and single-flight with the
     // gateway, which may have connected this account already). A connect failure
     // surfaces as a SyncError so the supervisor's backoff/retry is unchanged.
-    let client = manager.get_or_connect_unleased(account.account_id).await?;
+    let (client, notifications) = manager.get_or_connect_for_run(account.account_id).await?;
     // Every background request below takes a permit from this (ADR 0122).
     let gate = manager.homeserver_gate(&client);
     // Subscribe before sync can make an authenticated request and trigger token
@@ -2502,6 +2502,19 @@ async fn run_account(
     // capacity-32 broadcast. This run owns the task: a child token and a join
     // below, the same as the other watchers. The engine tracker must not hold
     // it, or a supervised restart would leak the previous client.
+    // The account's push rules (ADR 0145): the view is this client's shared
+    // one, so the gateway's writes and this watcher see the same rules.
+    // Subscribed before `start` for the same reason as the room updates below.
+    let notification_changes = notifications.get(&client).await.subscribe_to_changes();
+    let notification_settings_cancel = cancel.child_token();
+    let _notification_settings_guard = notification_settings_cancel.clone().drop_guard();
+    let notification_settings_handle = tokio::spawn(crate::notification_settings::watch(
+        notification_changes,
+        account.account_id,
+        live_tx.clone(),
+        notification_settings_cancel.clone(),
+    ));
+
     let room_updates = client.subscribe_to_all_room_updates();
     let room_updates_cancel = cancel.child_token();
     let room_updates_handle = tokio::spawn(crate::push::watch_room_updates(
@@ -2919,6 +2932,14 @@ async fn run_account(
             account_id = %account.account_id,
             error = %err,
             "gap watcher did not shut down cleanly"
+        );
+    }
+    notification_settings_cancel.cancel();
+    if let Err(err) = notification_settings_handle.await {
+        tracing::warn!(
+            account_id = %account.account_id,
+            error = %err,
+            "notification-settings watcher did not shut down cleanly"
         );
     }
     room_updates_cancel.cancel();

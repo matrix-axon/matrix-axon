@@ -101,6 +101,43 @@ impl TokenVerifier for StubTokenVerifier {
     }
 }
 
+/// Issue a request to `app` with an optional JSON body and the bearer token
+/// the auth gate (M7b) requires, returning `(status, parsed body)`; an empty
+/// body parses as `null`.
+pub async fn send_json(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (axum::http::StatusCode, serde_json::Value) {
+    use tower::ServiceExt as _;
+    let builder = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {TEST_TOKEN}"));
+    let req = match body {
+        Some(v) => builder
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(v.to_string()))
+            .unwrap(),
+        None => builder
+            .header("content-length", "0")
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.expect("request");
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .expect("body");
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).expect("json body")
+    };
+    (status, json)
+}
+
 /// Snapshot one instance preference, run `body` against a missing key, then
 /// restore.
 ///

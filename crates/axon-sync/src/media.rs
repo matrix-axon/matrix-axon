@@ -279,10 +279,11 @@ fn gateway_to_fetch(err: GatewayError) -> FetchError {
         // `502` for one: a download that never finished delivered no bytes.
         GatewayError::Timeout(msg) => FetchError::Upstream(msg),
         GatewayError::Undecryptable(msg) => FetchError::Undecryptable(msg),
-        // Only message-send code constructs this variant. Treat a future
+        // Only write paths construct these variants. Treat a future
         // routing mistake as internal, not a media-size rejection or a panic.
         GatewayError::EventTooLarge
         | GatewayError::PreviewsChanged
+        | GatewayError::PushRulesChanged
         | GatewayError::TrustRefused(_) => {
             FetchError::Internal("send-only gateway error reached media fetch adapter".into())
         }
