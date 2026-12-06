@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
-import { ROOM_URL, expectLive, signIn } from './helpers'
+import { ACCOUNT_ID, ROOM_ID, ROOM_URL, expectLive, signIn } from './helpers'
 
 /**
  * Composer link previews in a browser (ADR 0132): no device source, so a
@@ -76,6 +76,48 @@ async function routePreviews(page: Page) {
   })
   return { generated, sent, external }
 }
+
+test('sending a multiline draft with a bare URL preserves its line breaks', async ({
+  page,
+}) => {
+  const { sent } = await routePreviews(page)
+  await page.route(/\/events\/(?:%24|\$)sent-1$/, (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          account_id: ACCOUNT_ID,
+          event_id: '$sent-1',
+          room_id: ROOM_ID,
+          sender: '@me:hs',
+          origin_ts: Date.now(),
+          type: 'm.room.message',
+          body: sent[0].body,
+          content: { msgtype: 'm.text', ...sent[0] },
+          redacted: false,
+          edited: false,
+        },
+      },
+    }),
+  )
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectLive(page)
+
+  const body = `First line\nSecond line\n${LINK}`
+  const field = page.getByRole('textbox', { name: /^Message/ })
+  await field.fill(body)
+  await expect(field).toHaveValue(body)
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0].body).toBe(body)
+
+  const message = page.locator('[data-event-id="$sent-1"] .body-html')
+  await expect(message.getByRole('link', { name: LINK })).toHaveAttribute(
+    'href',
+    LINK,
+  )
+  await expect.poll(() => message.innerText()).toBe(body)
+})
 
 test('a browser card asks the homeserver on request and survives a link label edit', async ({
   page,
