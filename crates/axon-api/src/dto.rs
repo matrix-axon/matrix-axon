@@ -6,8 +6,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use axon_core::{
-    CreateRoomRequest, MatrixProfile, PowerLevelChanges, PublicRoomSummary, PublicRoomsPage,
-    ResolvedPowerLevels, ResolvedUserLevel, RoomPreset,
+    AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest,
+    DefaultNotificationMode, MatrixProfile, NotificationDefaultsChange, PowerLevelChanges,
+    PublicRoomSummary, PublicRoomsPage, ResolvedPowerLevels, ResolvedUserLevel,
+    RoomNotificationMode, RoomNotificationSetting, RoomNotificationState, RoomPreset,
 };
 use axon_store::{
     Account, AccountState, DeviceStateRow, ReactionTally, RoomInvite, RoomSummary,
@@ -1747,6 +1749,224 @@ impl From<ResolvedUserLevel> for UserPowerLevelDto {
             ResolvedUserLevel::Infinite => {
                 UserPowerLevelDto::Infinite(InfinitePowerLevel::Infinite)
             }
+        }
+    }
+}
+
+/// A room's own notification setting (ADR 0145 § 1): one of matrix-sdk's
+/// room modes, or `default` for no rule of the room's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomNotificationSettingDto {
+    /// Every message notifies.
+    All,
+    /// Only mentions and keyword matches notify.
+    MentionsAndKeywords,
+    /// Nothing notifies.
+    Mute,
+    /// No rule of the room's own: the account default for its kind applies.
+    /// Setting it deletes the room's user-defined push rules.
+    Default,
+}
+
+impl From<RoomNotificationSettingDto> for RoomNotificationSetting {
+    fn from(dto: RoomNotificationSettingDto) -> Self {
+        match dto {
+            RoomNotificationSettingDto::All => {
+                RoomNotificationSetting::Mode(RoomNotificationMode::AllMessages)
+            }
+            RoomNotificationSettingDto::MentionsAndKeywords => {
+                RoomNotificationSetting::Mode(RoomNotificationMode::MentionsAndKeywordsOnly)
+            }
+            RoomNotificationSettingDto::Mute => {
+                RoomNotificationSetting::Mode(RoomNotificationMode::Mute)
+            }
+            RoomNotificationSettingDto::Default => RoomNotificationSetting::Default,
+        }
+    }
+}
+
+impl From<RoomNotificationSetting> for RoomNotificationSettingDto {
+    fn from(setting: RoomNotificationSetting) -> Self {
+        match setting {
+            RoomNotificationSetting::Mode(mode) => match NotificationModeDto::from(mode) {
+                NotificationModeDto::All => RoomNotificationSettingDto::All,
+                NotificationModeDto::MentionsAndKeywords => {
+                    RoomNotificationSettingDto::MentionsAndKeywords
+                }
+                NotificationModeDto::Mute => RoomNotificationSettingDto::Mute,
+            },
+            RoomNotificationSetting::Default => RoomNotificationSettingDto::Default,
+        }
+    }
+}
+
+/// The notification mode in force for a room (ADR 0145 § 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationModeDto {
+    All,
+    MentionsAndKeywords,
+    Mute,
+}
+
+impl From<RoomNotificationMode> for NotificationModeDto {
+    fn from(mode: RoomNotificationMode) -> Self {
+        match mode {
+            RoomNotificationMode::AllMessages => NotificationModeDto::All,
+            RoomNotificationMode::MentionsAndKeywordsOnly => {
+                NotificationModeDto::MentionsAndKeywords
+            }
+            RoomNotificationMode::Mute => NotificationModeDto::Mute,
+        }
+    }
+}
+
+/// A mode an account default can hold (ADR 0145 § 1). matrix-sdk stores a
+/// default as the actions of one predefined push rule, so it cannot store
+/// `mute`; a request naming `mute` or `default` is a `400`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DefaultNotificationModeDto {
+    All,
+    MentionsAndKeywords,
+}
+
+impl From<DefaultNotificationModeDto> for DefaultNotificationMode {
+    fn from(dto: DefaultNotificationModeDto) -> Self {
+        match dto {
+            DefaultNotificationModeDto::All => DefaultNotificationMode::AllMessages,
+            DefaultNotificationModeDto::MentionsAndKeywords => {
+                DefaultNotificationMode::MentionsAndKeywordsOnly
+            }
+        }
+    }
+}
+
+impl From<DefaultNotificationMode> for DefaultNotificationModeDto {
+    fn from(mode: DefaultNotificationMode) -> Self {
+        match mode {
+            DefaultNotificationMode::AllMessages => DefaultNotificationModeDto::All,
+            DefaultNotificationMode::MentionsAndKeywordsOnly => {
+                DefaultNotificationModeDto::MentionsAndKeywords
+            }
+        }
+    }
+}
+
+/// Response for `GET`/`PUT …/rooms/{room_id}/notification-mode` (ADR 0145
+/// § 1).
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RoomNotificationModeDto {
+    /// The room's own setting, or `default`.
+    pub mode: RoomNotificationSettingDto,
+    /// The mode in force. For a room on `default`, the account default for
+    /// the room's kind: one-to-one (exactly two members) or group, encrypted
+    /// or not.
+    pub effective_mode: NotificationModeDto,
+}
+
+impl From<RoomNotificationState> for RoomNotificationModeDto {
+    fn from(state: RoomNotificationState) -> Self {
+        RoomNotificationModeDto {
+            mode: state.setting.into(),
+            effective_mode: state.effective.into(),
+        }
+    }
+}
+
+/// Request body for `PUT …/rooms/{room_id}/notification-mode` (ADR 0145
+/// § 1). Unknown fields are a `400`, so a setting this server does not know
+/// is refused rather than dropped.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetRoomNotificationModeRequest {
+    pub mode: RoomNotificationSettingDto,
+}
+
+/// An account default for encrypted and unencrypted rooms of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct EncryptionDefaultsDto {
+    pub encrypted: DefaultNotificationModeDto,
+    pub unencrypted: DefaultNotificationModeDto,
+}
+
+/// The account's default room modes, by kind of room (ADR 0145 § 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct NotificationDefaultsDto {
+    /// Rooms that do not have exactly two members.
+    pub group: EncryptionDefaultsDto,
+    /// Rooms with exactly two members.
+    pub one_to_one: EncryptionDefaultsDto,
+}
+
+/// Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+pub struct NotificationSettingsDto {
+    pub defaults: NotificationDefaultsDto,
+}
+
+impl From<AccountNotificationSettings> for NotificationSettingsDto {
+    fn from(settings: AccountNotificationSettings) -> Self {
+        let defaults = settings.defaults;
+        NotificationSettingsDto {
+            defaults: NotificationDefaultsDto {
+                group: EncryptionDefaultsDto {
+                    encrypted: defaults.group_encrypted.into(),
+                    unencrypted: defaults.group_unencrypted.into(),
+                },
+                one_to_one: EncryptionDefaultsDto {
+                    encrypted: defaults.one_to_one_encrypted.into(),
+                    unencrypted: defaults.one_to_one_unencrypted.into(),
+                },
+            },
+        }
+    }
+}
+
+/// A change to the defaults for one kind of room. An absent field keeps its
+/// default.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EncryptionDefaultsChangeRequest {
+    #[serde(default)]
+    pub encrypted: Option<DefaultNotificationModeDto>,
+    #[serde(default)]
+    pub unencrypted: Option<DefaultNotificationModeDto>,
+}
+
+/// A change to the account defaults. An absent kind keeps its defaults.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NotificationDefaultsChangeRequest {
+    #[serde(default)]
+    pub group: Option<EncryptionDefaultsChangeRequest>,
+    #[serde(default)]
+    pub one_to_one: Option<EncryptionDefaultsChangeRequest>,
+}
+
+/// Request body for `PUT …/notification-settings` (ADR 0145 § 1): only the
+/// settings named change. Unknown fields are a `400`, so a setting this server
+/// does not know is refused rather than dropped.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNotificationSettingsRequest {
+    #[serde(default)]
+    pub defaults: Option<NotificationDefaultsChangeRequest>,
+}
+
+impl From<SetNotificationSettingsRequest> for AccountNotificationSettingsChange {
+    fn from(req: SetNotificationSettingsRequest) -> Self {
+        let defaults = req.defaults.unwrap_or_default();
+        let group = defaults.group.unwrap_or_default();
+        let one_to_one = defaults.one_to_one.unwrap_or_default();
+        AccountNotificationSettingsChange {
+            defaults: NotificationDefaultsChange {
+                group_encrypted: group.encrypted.map(Into::into),
+                group_unencrypted: group.unencrypted.map(Into::into),
+                one_to_one_encrypted: one_to_one.encrypted.map(Into::into),
+                one_to_one_unencrypted: one_to_one.unencrypted.map(Into::into),
+            },
         }
     }
 }

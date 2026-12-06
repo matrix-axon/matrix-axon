@@ -35,6 +35,7 @@ use crate::client::{
 };
 use crate::error::{GatewayError, SyncError};
 use crate::homeserver_gate::{HomeserverGate, HomeserverGates};
+use crate::notification_settings::SharedNotificationSettings;
 use crate::{InsecureDevicesError, LifecycleError};
 
 /// A per-account connection slot. The slot's [`AsyncMutex`] is what makes a
@@ -56,6 +57,7 @@ struct ClientSlot {
 pub(crate) struct ClientRequest<T> {
     inner: T,
     generation: ClientGeneration,
+    notifications: SharedNotificationSettings,
     _guard: OwnedRwLockReadGuard<()>,
 }
 
@@ -78,6 +80,12 @@ impl<T> ClientRequest<T> {
     pub(crate) fn generation(&self) -> ClientGeneration {
         self.generation
     }
+
+    /// The installed client's one push-rule view (ADR 0145), shared with its
+    /// sync run.
+    pub(crate) fn notifications(&self) -> &SharedNotificationSettings {
+        &self.notifications
+    }
 }
 
 impl<T> Deref for ClientRequest<T> {
@@ -93,6 +101,7 @@ impl ClientRequest<Client> {
         Some(ClientRequest {
             inner: self.inner.get_room(room_id)?,
             generation: self.generation,
+            notifications: self.notifications,
             _guard: self._guard,
         })
     }
@@ -111,6 +120,9 @@ struct ManagedClient {
     client: Client,
     generation: ClientGeneration,
     dropped: CancellationToken,
+    /// Holds a clone of `client` once filled, so it must leave the slot with
+    /// it: [`ClientState::take`] drops it, and the retired client can close.
+    notifications: SharedNotificationSettings,
 }
 
 #[derive(Default)]
@@ -130,6 +142,7 @@ impl ClientState {
             client,
             generation,
             dropped,
+            notifications: SharedNotificationSettings::default(),
         });
         generation
     }
@@ -151,6 +164,24 @@ impl ClientState {
             Err(SyncError::Sdk(
                 "the previous Matrix client is still closing".to_owned(),
             ))
+        }
+    }
+}
+
+/// What [`ClientManager::connect`] hands out: the installed client and what
+/// belongs to it.
+struct Connected {
+    client: Client,
+    generation: ClientGeneration,
+    notifications: SharedNotificationSettings,
+}
+
+impl From<&ManagedClient> for Connected {
+    fn from(managed: &ManagedClient) -> Self {
+        Self {
+            client: managed.client.clone(),
+            generation: managed.generation,
+            notifications: managed.notifications.clone(),
         }
     }
 }
@@ -340,6 +371,7 @@ impl ClientManager {
         Some(ClientRequest {
             inner: managed.client.clone(),
             generation: managed.generation,
+            notifications: managed.notifications.clone(),
             _guard: request,
         })
     }
@@ -352,10 +384,15 @@ impl ClientManager {
     ) -> Result<ClientRequest<Client>, GatewayError> {
         let slot = self.slot(account_id);
         let request = slot.requests.clone().read_owned().await;
-        let (client, generation) = self.connect(account_id).await?;
+        let Connected {
+            client,
+            generation,
+            notifications,
+        } = self.connect(account_id).await?;
         Ok(ClientRequest {
             inner: client,
             generation,
+            notifications,
             _guard: request,
         })
     }
@@ -368,19 +405,34 @@ impl ClientManager {
         &self,
         account_id: Uuid,
     ) -> Result<Client, GatewayError> {
-        Ok(self.connect(account_id).await?.0)
+        Ok(self.connect(account_id).await?.client)
+    }
+
+    /// [`get_or_connect_unleased`](Self::get_or_connect_unleased) for the
+    /// supervised run, which also needs the installed client's push-rule view
+    /// (ADR 0145): the two must come from one client, so they are read
+    /// together.
+    pub(crate) async fn get_or_connect_for_run(
+        &self,
+        account_id: Uuid,
+    ) -> Result<(Client, SharedNotificationSettings), GatewayError> {
+        let Connected {
+            client,
+            notifications,
+            ..
+        } = self.connect(account_id).await?;
+        Ok((client, notifications))
     }
 
     /// The cached client, or a new one, and which installed client it is.
-    async fn connect(&self, account_id: Uuid) -> Result<(Client, ClientGeneration), GatewayError> {
+    async fn connect(&self, account_id: Uuid) -> Result<Connected, GatewayError> {
         let slot = self.slot(account_id);
         let mut guard = slot.client.lock().await;
         if let Some(managed) = guard.live.as_ref() {
-            let client = managed.client.clone();
-            let generation = managed.generation;
+            let connected = Connected::from(managed);
             drop(guard);
             self.retry_pending_adoption_cleanup(account_id).await;
-            return Ok((client, generation));
+            return Ok(connected);
         }
         let account = self
             .store
@@ -405,8 +457,9 @@ impl ClientManager {
         guard.check_retired()?;
         let client = connect_account(&self.store, &account, &self.config).await?;
         self.finish_adoption_cleanup(account_id).await;
-        let generation = guard.put(client.clone());
-        Ok((client, generation))
+        guard.put(client);
+        let managed = guard.live.as_ref().expect("a client was just put");
+        Ok(Connected::from(managed))
     }
 
     /// Log `account` in as a fresh device and cache the resulting live client in

@@ -17,6 +17,7 @@ pub mod live;
 pub mod matrix_link;
 pub mod media;
 pub mod message;
+pub mod notification_settings;
 pub mod power_levels;
 pub mod preview_generation;
 pub mod push;
@@ -35,14 +36,19 @@ pub use config::{
 pub use error::{ConfigError, Error, Result};
 pub use live::{
     AccountDataFrame, DeviceStateFrame, EphemeralFrame, EventDecryptedFrame, InviteAddedFrame,
-    InviteRemovedFrame, LiveEvent, LiveFrame, OwnIdentityFrame, PreferencesFrame, RoomDetailsFrame,
-    RoomDisplayNameFrame, SenderTrustFrame, SyncStateFrame, UnreadCountsFrame, VerificationFrame,
-    VerificationFrameKind,
+    InviteRemovedFrame, LiveEvent, LiveFrame, NotificationSettingsFrame, OwnIdentityFrame,
+    PreferencesFrame, RoomDetailsFrame, RoomDisplayNameFrame, SenderTrustFrame, SyncStateFrame,
+    UnreadCountsFrame, VerificationFrame, VerificationFrameKind,
 };
 pub use media::{ThumbnailMethod, ThumbnailSpec};
 pub use message::{
     Formatted, MediaAttachment, MediaSend, MediaSendKind, MediaThumbnail, Relation,
     SendImageMetadata,
+};
+pub use notification_settings::{
+    AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,
+    NotificationDefaults, NotificationDefaultsChange, RoomKind, RoomNotificationMode,
+    RoomNotificationSetting, RoomNotificationState,
 };
 pub use power_levels::{PowerLevelChanges, ResolvedPowerLevels, ResolvedUserLevel};
 pub use push::{

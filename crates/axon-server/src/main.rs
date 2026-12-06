@@ -319,6 +319,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Same adapter again, unsized onto the power-levels port (role
     // thresholds + per-user levels, ADR 0068 M19e).
     let power_levels: Arc<dyn axon_api::PowerLevelsSender> = sender.clone();
+    // Same adapter again, unsized onto the notification-settings port (room
+    // modes and account defaults, ADR 0145).
+    let notification_settings: Arc<dyn axon_api::NotificationSettingsSender> = sender.clone();
     // Same adapter again, unsized onto the account-actions port (profile,
     // ignore list, directory search, ADR 0068 M19f).
     let account_actions: Arc<dyn axon_api::AccountActionsSender> = sender.clone();
@@ -441,6 +444,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     .with_room_entry(room_entry)
     .with_room_settings(room_settings)
     .with_power_levels(power_levels)
+    .with_notification_settings(notification_settings)
     .with_account_actions(account_actions)
     .with_management(config.server.management_api)
     .with_web_client(config.server.web_client)
