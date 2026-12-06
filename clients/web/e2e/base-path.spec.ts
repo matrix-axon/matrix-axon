@@ -85,7 +85,11 @@ test('an in-app link reaches its page without a document load', async ({
   await expect(page).toHaveURL((url) => url.pathname === appUrl('/settings'))
   expect(await sameDocument(page)).toBe(true)
 
-  // And back into a room from the list, the router's own click handling.
+  // And back into a room from the list, the router's own click handling. The
+  // narrow layout shows one pane at a time, so Settings has no list beside it:
+  // the way back to the list is the header's home link, itself an in-app link.
+  await page.getByRole('link', { name: 'axon', exact: true }).click()
+  expect(await sameDocument(page)).toBe(true)
   await page.locator('a.room-link').first().click()
   await expect(page.locator('.timeline')).toBeVisible()
   expect(pathOf(page).startsWith(appUrl(`/${ACCOUNT_ID}/rooms/`))).toBe(true)
