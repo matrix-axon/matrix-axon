@@ -124,28 +124,34 @@ function UtdPlaceholder({ event }: { event: TimelineEvent }) {
 
   return (
     <span class="utd-placeholder">
-      <span class="muted placeholder">unable to decrypt</span>
+      <span class="muted placeholder">
+        {reason?.kind === 'sender_not_trusted'
+          ? 'sender not trusted'
+          : 'unable to decrypt'}
+      </span>
       {explanation !== undefined && <span class="muted"> · {explanation}</span>}
       {needsVerification ? (
         <AccountTrustActions account={account} />
       ) : (
-        <>
-          <span class="muted" aria-hidden="true">
-            {' '}
-            ·{' '}
-          </span>
-          <a
-            href={appUrl('/accounts')}
-            class="utd-recover"
-            title={
-              reason == null || reason.kind === 'missing_key'
-                ? UTD_RECOVER_HINT
-                : undefined
-            }
-          >
-            Recover keys
-          </a>
-        </>
+        reason?.kind !== 'sender_not_trusted' && (
+          <>
+            <span class="muted" aria-hidden="true">
+              {' '}
+              ·{' '}
+            </span>
+            <a
+              href={appUrl('/accounts')}
+              class="utd-recover"
+              title={
+                reason == null || reason.kind === 'missing_key'
+                  ? UTD_RECOVER_HINT
+                  : undefined
+              }
+            >
+              Recover keys
+            </a>
+          </>
+        )
       )}
     </span>
   )

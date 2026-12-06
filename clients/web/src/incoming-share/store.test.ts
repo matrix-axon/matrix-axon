@@ -981,6 +981,35 @@ describe('durable incoming-share recovery', () => {
     expect(f.record().operation.state).toBe('failed')
     expect(f.calls.some((call) => call.action === 'ack')).toBe(false)
   })
+  it('records a typed trust refusal as a safe retry of the native operation', async () => {
+    const f = fixture()
+    f.post.mockResolvedValueOnce({
+      error: {
+        error: {
+          code: 'verified_user_changed_identity',
+          message: 'Trust refused',
+        },
+        user_ids: ['@changed:hs'],
+      },
+      response: new Response(null, { status: 409 }),
+    })
+    await f.store.open('share')
+    await f.store.send()
+    expect(f.record().operation).toMatchObject({
+      state: 'failed',
+      failure: 'definite_rejection',
+    })
+    expect(f.record().text).toBe(f.initial.text)
+    expect(f.store.blockedSend.value?.failure).toEqual({
+      code: 'verified_user_changed_identity',
+      userIds: ['@changed:hs'],
+    })
+    await f.store.send(f.store.blockedSend.value!)
+    expect(f.post).toHaveBeenCalledTimes(2)
+    expect(f.record().operation.state).toBe('sent')
+    expect(f.calls.filter((call) => call.action === 'ack')).toHaveLength(1)
+  })
+
   it('changing a matched URL invalidates only its card', async () => {
     const f = fixture()
     f.initial.previews = []

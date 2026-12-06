@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import type { ApiClient } from '../api/client'
+import type { SendTrustFailure } from '../api/send-trust'
 import type {
   ComposerAutocompleteOption,
   ComposerLinkPreviewOptions,
@@ -54,6 +62,7 @@ export type ComposerAction =
       kind: 'edit'
       event: EventDto
       draft?: string
+      trustFailure?: SendTrustFailure
       inlineEmoji?: readonly InlineEmojiReference[]
       /** Edit-mode link previews (ADR 0132 § 8), decided as edit mode opens. */
       previews?: EditPreviewsState
@@ -175,6 +184,13 @@ export function useMessageComposer(options: MessageComposerOptions): {
     onMutation,
   } = options
   const [action, setActionState] = useState<ComposerAction | null>(null)
+  const currentTimeline = useRef<TimelineStore | null>(timeline)
+  useLayoutEffect(() => {
+    currentTimeline.current = timeline
+    return () => {
+      currentTimeline.current = null
+    }
+  }, [timeline])
   const capabilities = options.linkPreviews?.capabilities
   // Edit mode reads the server's answer as it opens, and asks again when the
   // answer is not known yet (ADR 0132 § 8).
@@ -471,8 +487,12 @@ export function useMessageComposer(options: MessageComposerOptions): {
             : undefined
       let failure: { kind: 'rejected' | 'changed'; event?: EventDto } | null =
         null
+      let trustFailure: SendTrustFailure | undefined
       const ok = await timeline.edit(current.event.event_id, formatted.body, {
         formattedBody: formatted.formatted_body ?? null,
+        onTrustFailure: (failure) => {
+          trustFailure = failure
+        },
         ...(linkPreviews !== undefined && {
           linkPreviews,
           onPreviewFailure: (kind, event) => {
@@ -480,7 +500,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
           },
         }),
       })
-      if (!ok) {
+      if (!ok && currentTimeline.current === timeline) {
         // A failed edit has no retryable echo (sends do), so re-open edit
         // mode carrying the text the user typed — the error banner alone
         // would silently discard it (WCR-10) — and, with previews, the
@@ -506,6 +526,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
           ...(reason?.kind === 'changed' &&
             reason.event !== undefined && { event: reason.event }),
           draft: body,
+          trustFailure,
           inlineEmoji: inlineEmoji ?? [],
           previews:
             reopened === undefined

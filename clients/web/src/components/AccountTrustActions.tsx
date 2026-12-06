@@ -2,7 +2,13 @@ import { useServices } from '../services'
 import type { Account } from '../stores/accounts'
 import { appUrl } from '../app-base'
 
-export function AccountTrustActions({ account }: { account: Account }) {
+export function AccountTrustActions({
+  account,
+  onRecover,
+}: {
+  account: Account
+  onRecover?: () => void
+}) {
   const { verification } = useServices()
   const query = new URLSearchParams({ recover: account.account_id })
   return (
@@ -19,7 +25,13 @@ export function AccountTrustActions({ account }: { account: Account }) {
       >
         Verify this device
       </button>
-      <a href={appUrl(`/accounts?${query}`)}>Recover keys</a>
+      {onRecover === undefined ? (
+        <a href={appUrl(`/accounts?${query}`)}>Recover keys</a>
+      ) : (
+        <button type="button" class="ghost" onClick={onRecover}>
+          Recover keys
+        </button>
+      )}
     </span>
   )
 }

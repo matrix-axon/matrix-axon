@@ -161,6 +161,12 @@ const AXON_LINKED_EVENT_MS = 5_000 + 15_000
  * {@link AXON_PREVIEW_SEND_MS}.
  */
 export const AXON_DEADLINES_MS: RouteDeadlines = {
+  // The policy write can drain requests (30 s), recompute impact (30 s),
+  // stop the sync task (35 s), then retire the old SDK client (15 s).
+  'GET /v1/accounts/{account_id}/exclude_insecure_devices/impact':
+    30_000 + PAST_AXON_MS,
+  'PUT /v1/accounts/{account_id}/exclude_insecure_devices':
+    110_000 + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/send':
     AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/send-sticker':

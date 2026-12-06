@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { LocationProvider } from 'preact-iso'
@@ -148,6 +154,128 @@ function renderPage(
   )
   return { services, ...utils }
 }
+
+describe('Exclude insecure devices', () => {
+  const path = `${TEST_BASE_URL}/v1/accounts/${ALICE.account_id}/exclude_insecure_devices`
+
+  it('reviews impact per account and requires a second confirmation for a stale token', async () => {
+    let enabled = false
+    const writes: unknown[] = []
+    server.use(
+      http.get(`${path}/impact`, () =>
+        HttpResponse.json({
+          data: {
+            acknowledgement_token: 'before',
+            rooms: [
+              { room_id: '!old:hs', member_user_ids: ['@old-bridge:hs'] },
+            ],
+          },
+        }),
+      ),
+      http.put(path, async ({ request }) => {
+        const body = (await request.json()) as { enabled: boolean }
+        writes.push(body)
+        if (writes.length === 1)
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'impact_acknowledgement_required',
+                message: 'stale',
+              },
+              impact: {
+                acknowledgement_token: 'after',
+                rooms: [
+                  { room_id: '!new:hs', member_user_ids: ['@new-bridge:hs'] },
+                ],
+              },
+            },
+            { status: 409 },
+          )
+        enabled = body.enabled
+        return HttpResponse.json({ data: { enabled } })
+      }),
+    )
+    const { findAllByRole, getAllByRole } = renderPage(() => [
+      { ...ALICE, exclude_insecure_devices: enabled },
+      { ...BOB, state: 'active', exclude_insecure_devices: false },
+      CAROL,
+    ])
+    const [alice, bob] = (
+      await findAllByRole('group', { name: 'Exclude insecure devices' })
+    ).map((setting) => within(setting))
+    fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
+    expect(await alice.findByText('@old-bridge:hs')).toBeTruthy()
+    expect(bob.queryByText('@old-bridge:hs')).toBeNull()
+    expect(writes).toEqual([])
+    fireEvent.click(alice.getByRole('button', { name: 'Turn on' }))
+    expect(await alice.findByText('@new-bridge:hs')).toBeTruthy()
+    expect(alice.getByRole('alert').textContent).toMatch(/impact changed/)
+    expect(alice.queryByText('@old-bridge:hs')).toBeNull()
+    expect(writes).toEqual([{ enabled: true, acknowledgement_token: 'before' }])
+
+    fireEvent.click(alice.getByRole('button', { name: 'Turn on' }))
+    const currentAlice = () =>
+      within(getAllByRole('group', { name: 'Exclude insecure devices' })[0])
+    await waitFor(() =>
+      expect(currentAlice().getByRole('status').textContent).toBe('On'),
+    )
+    fireEvent.click(currentAlice().getByRole('button', { name: 'Turn off' }))
+    await waitFor(() =>
+      expect(writes).toEqual([
+        { enabled: true, acknowledgement_token: 'before' },
+        { enabled: true, acknowledgement_token: 'after' },
+        { enabled: false },
+      ]),
+    )
+    expect(bob.getByRole('status').textContent).toBe('Off')
+  })
+
+  it.each(['own_device_not_cross_signed', 'own_identity_not_verified'])(
+    'offers verification and recovery after %s with an empty impact',
+    async (code) => {
+      let requestBody: unknown
+      server.use(
+        http.get(`${path}/impact`, () =>
+          HttpResponse.json({
+            data: { acknowledgement_token: 'empty', rooms: [] },
+          }),
+        ),
+        http.put(path, async ({ request }) => {
+          requestBody = await request.json()
+          return HttpResponse.json(
+            {
+              error: { code, message: 'Verify your account before enabling.' },
+            },
+            { status: 409 },
+          )
+        }),
+      )
+      const { findByRole, findByLabelText, services } = renderPage([
+        { ...ALICE, exclude_insecure_devices: false },
+      ])
+      const setting = within(
+        await findByRole('group', { name: 'Exclude insecure devices' }),
+      )
+      fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+      expect(await setting.findByText(/No affected rooms/)).toBeTruthy()
+      fireEvent.click(setting.getByRole('button', { name: 'Turn on' }))
+      expect(await setting.findByRole('alert')).toBeTruthy()
+      expect(requestBody).toEqual({
+        enabled: true,
+        acknowledgement_token: 'empty',
+      })
+      expect(setting.getByRole('status').textContent).toBe('Off')
+      fireEvent.click(
+        setting.getByRole('button', { name: 'Verify this device' }),
+      )
+      expect(services.verification.picker.value?.accountId).toBe(
+        ALICE.account_id,
+      )
+      fireEvent.click(setting.getByRole('button', { name: 'Recover keys' }))
+      expect(await findByLabelText('Recovery key')).toBeTruthy()
+    },
+  )
+})
 
 it('opens only the linked account’s recovery form and shows its own-identity warning', async () => {
   window.history.replaceState(null, '', `/accounts?recover=${ALICE.account_id}`)

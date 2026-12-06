@@ -9,6 +9,7 @@ import {
   recoverHonestyNotice,
 } from '../backup'
 import { OWN_IDENTITY_WARNING } from '../components/AccountTrustActions'
+import { InsecureDevicesSetting } from '../components/InsecureDevicesSetting'
 import { CopyableText } from '../components/CopyableText'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../components/NoticeBanner'
@@ -225,8 +226,8 @@ function AccountCard({
     }
   }, [openRecovery])
   useEffect(() => {
-    if (openRecovery && secretForm === 'recover') recoveryInput.current?.focus()
-  }, [openRecovery, secretForm])
+    if (secretForm === 'recover') recoveryInput.current?.focus()
+  }, [secretForm])
   const [displayName, setDisplayName] = useState<string | null>(null)
   // Per-card recover / enable outcome, held in a signal so it survives the
   // form closing on success; `NoticeBanner` reads and dismisses it (same idiom
@@ -499,6 +500,16 @@ function AccountCard({
             </button>
           ))}
       </div>
+
+      <InsecureDevicesSetting
+        key={`${account.state}:${account.exclude_insecure_devices}`}
+        account={account}
+        disabled={busy}
+        onRecover={() => {
+          setSecretForm('recover')
+          setSecretKey('')
+        }}
+      />
 
       {secretForm === 'recover' && account.state === 'active' && (
         <>

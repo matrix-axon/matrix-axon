@@ -422,6 +422,36 @@ describe('toggleReaction', () => {
     expect(store.events.value[0].reactions?.['👍']?.me).toBe(true)
   })
 
+  it('retains the original reaction when trust refuses the send', async () => {
+    const submitted: unknown[] = []
+    server.use(
+      http.post(`${ROOM_EVENT_PATH}/reactions`, async ({ request }) => {
+        submitted.push(await request.json())
+        return submitted.length === 1
+          ? HttpResponse.json(
+              {
+                error: {
+                  code: 'own_device_not_cross_signed',
+                  message: 'Trust refused',
+                },
+              },
+              { status: 409 },
+            )
+          : HttpResponse.json({ data: { event_id: '$rx' } })
+      }),
+      http.get(EVENTS_PATH, () =>
+        HttpResponse.json({ data: event('$a', 100) }),
+      ),
+    )
+    const store = makeStore()
+    expect(await store.toggleReaction(event('$a', 100), '👍')).toBe(false)
+    const failure = store.reactionTrustFailure.value
+    expect(failure?.failure).toEqual({ code: 'own_device_not_cross_signed' })
+    expect(await failure?.retry()).toBe(true)
+    expect(store.reactionTrustFailure.value).toBeNull()
+    expect(submitted).toEqual([{ key: '👍' }, { key: '👍' }])
+  })
+
   it('redacts my reaction event when toggling off', async () => {
     let deleted: string | null = null
     const reacted = event('$a', 100, {

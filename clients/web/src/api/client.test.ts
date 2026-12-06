@@ -722,6 +722,8 @@ describe("deadlines that wait past axon's own (issues 872 and 879)", () => {
    */
   it("gives each loosely bounded route axon's default plus a margin", () => {
     expect(AXON_DEADLINES_MS).toEqual({
+      'GET /v1/accounts/{account_id}/exclude_insecure_devices/impact': 35_000,
+      'PUT /v1/accounts/{account_id}/exclude_insecure_devices': 115_000,
       'POST /v1/accounts/{account_id}/rooms/{room_id}/send': 35_000,
       'POST /v1/accounts/{account_id}/rooms/{room_id}/send-sticker': 35_000,
       'PUT /v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}': 35_000,

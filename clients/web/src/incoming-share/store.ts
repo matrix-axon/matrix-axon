@@ -1,5 +1,6 @@
 import { computed, signal } from '@preact/signals'
 import type { ApiClient } from '../api/client'
+import type { SendTrustFailure } from '../api/send-trust'
 import type { TimelineStoreCache } from '../stores/timeline-cache'
 import type { SendProgress } from '../stores/timeline'
 import { serverBodyUrls } from '../html/linkify'
@@ -49,6 +50,12 @@ export function createIncomingShareStore(
   const selected = signal<IncomingShare | null>(null)
   const busy = signal(false)
   const error = signal<string | null>(null)
+  type BlockedSend = {
+    shareId: string
+    operationId: string
+    failure: SendTrustFailure
+  }
+  const blockedSend = signal<BlockedSend | null>(null)
   const notice = signal<string | null>(null)
   const unavailable = signal(false)
   const sessionError = signal<string | null>(null)
@@ -326,6 +333,7 @@ export function createIncomingShareStore(
     busy.value = true
     openingId.value = id
     error.value = null
+    blockedSend.value = null
     try {
       await releaseSelection()
       const record = await port.call<IncomingShare>('claim', { id })
@@ -353,7 +361,10 @@ export function createIncomingShareStore(
     if (selected.peek() === null) return
     await flushEdits()
     await change((record) => record, true)
-    if (generation === epoch) selected.value = null
+    if (generation === epoch) {
+      selected.value = null
+      blockedSend.value = null
+    }
   }
   function close() {
     if (closing) return closing
@@ -653,16 +664,45 @@ export function createIncomingShareStore(
     if (generation !== epoch) throw problem('stale')
     return result.uploadId
   }
-  async function send() {
+  async function retry(operationId: string, acceptDuplicateRisk: boolean) {
+    await change((record) => {
+      const operations: ShareOperation[] = [
+        record.operation,
+        ...record.files.flatMap((file) =>
+          file.operation === undefined ? [] : [file.operation],
+        ),
+      ]
+      const operation = operations.find(
+        (candidate) => candidate.id === operationId,
+      )
+      if (
+        operation?.state === 'failed' ||
+        (operation?.state === 'unknown' && acceptDuplicateRisk)
+      )
+        operation.state = 'ready'
+      return record
+    })
+  }
+
+  async function send(recover?: BlockedSend) {
     if (busy.peek()) return
+    if (
+      recover !== undefined &&
+      (blockedSend.peek() !== recover ||
+        selected.peek()?.id !== recover.shareId)
+    )
+      return
     const generation = epoch
     busy.value = true
     error.value = null
+    blockedSend.value = null
     stopRequested = false
     try {
       await flushEdits()
       await tail
       await sessionReady()
+      if (generation !== epoch) return
+      if (recover !== undefined) await retry(recover.operationId, false)
       let record = selected.peek()
       if (record !== null) {
         if (shareCompleted(record)) {
@@ -779,12 +819,19 @@ export function createIncomingShareStore(
         }),
       )
       const timeline = timelines.acquire(record.accountId!, record.roomId!)
+      const shareId = record.id
+      const onTrustFailure =
+        (operationId: string) => (failure: SendTrustFailure) => {
+          if (generation === epoch && selected.peek()?.id === shareId)
+            blockedSend.value = { shareId, operationId, failure }
+        }
       let success = true
       if (messagePending) {
         success = await timeline.send(record.text, {
           formattedBody: null,
           urlPreviews: previews,
           progress: progress(),
+          onTrustFailure: onTrustFailure(record.operation.id),
         })
       }
       if (success) {
@@ -830,6 +877,7 @@ export function createIncomingShareStore(
             {
               urlPreviews: undefined,
               progress: progress(file.id),
+              onTrustFailure: onTrustFailure(file.operation!.id),
             },
           )
           if (!success) break
@@ -840,7 +888,7 @@ export function createIncomingShareStore(
         await port.call('ack', { id: record.id, owner: record.owner })
         if (generation === epoch) selected.value = null
         error.value = null
-      } else
+      } else if (blockedSend.peek() === null)
         error.value =
           'Delivery was interrupted. Review the saved outcomes before retrying.'
       await refresh()
@@ -870,6 +918,7 @@ export function createIncomingShareStore(
     flushEdits,
     busy,
     error,
+    blockedSend,
     notice,
     unavailable,
     sessionError,
@@ -1053,25 +1102,7 @@ export function createIncomingShareStore(
           : record.previews?.filter((p) => p.matched_url !== url),
       }))
     },
-    async retry(operationId: string, acceptDuplicateRisk: boolean) {
-      await change((record) => {
-        const operations: ShareOperation[] = [
-          record.operation,
-          ...record.files.flatMap((file) =>
-            file.operation === undefined ? [] : [file.operation],
-          ),
-        ]
-        const operation = operations.find(
-          (candidate) => candidate.id === operationId,
-        )
-        if (
-          operation?.state === 'failed' ||
-          (operation?.state === 'unknown' && acceptDuplicateRisk)
-        )
-          operation.state = 'ready'
-        return record
-      })
-    },
+    retry,
     async heartbeat() {
       if (!busy.peek() && selected.peek() !== null)
         await change((record) => record)
@@ -1086,6 +1117,7 @@ export function createIncomingShareStore(
       pending.value = []
       busy.value = false
       error.value = null
+      blockedSend.value = null
       notice.value = null
       unavailable.value = false
       sessionError.value = null

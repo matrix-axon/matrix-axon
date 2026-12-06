@@ -2794,6 +2794,22 @@ p.timeline-edge {
   gap: 0.35rem;
 }
 
+.local-echo-status.error,
+.send-trust-recovery {
+  flex-wrap: wrap;
+}
+
+.send-trust-recovery {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.insecure-devices-setting {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
 .local-echo-status .ghost {
   font-size: 0.8rem;
   padding: 0 0.35rem;

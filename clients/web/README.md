@@ -263,6 +263,12 @@ If a sender withholds keys from Axon's unverified device, use **Verify this devi
 Verification can help with new messages.
 Recovering older messages depends on whether their keys are available in backup.
 
+In **Accounts**, use **Exclude insecure devices** to require cross-signed devices for encrypted messaging on a Matrix account.
+Review the list of affected encrypted rooms and members before turning it on, especially if those rooms use bots or bridges.
+If that list changes before you confirm, review the updated list and confirm again.
+Previously decrypted messages stay visible, and new messages Axon declines to decrypt because of sender trust are labeled **sender not trusted**.
+If a member's previously verified identity changes and blocks your send, verify the member again or review the changes and choose **Withdraw verification and send**.
+
 When a room member's identity changes, **Review identity changes** is available above the room and beside the room and thread composers.
 Accept a new identity for a member you had not verified, or withdraw your previous verification for a verified member whose identity changed.
 After a successful action, keyboard focus moves to the next remaining action or to **Close** when the list is empty.

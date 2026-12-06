@@ -215,3 +215,131 @@ test('own-identity recovery opens in place and keeps the room draft', async ({
     'same-document',
   )
 })
+
+test('a trust-refused send retries only after the reviewed identities are withdrawn', async ({
+  page,
+}) => {
+  const identity = {
+    user_id: `@${'long-matrix-id'.repeat(7)}:hs`,
+    kind: 'verification_violation',
+    fingerprint: 'a'.repeat(64),
+  }
+  const unrelated = { ...identity, user_id: '@unrelated:hs' }
+  let warnings = [identity, unrelated]
+  const sends: unknown[] = []
+  const withdrawals: unknown[] = []
+  await page.route('**/v1/accounts/*/rooms/*/info', (route) =>
+    route.fulfill({ json: { data: { identity_changes: warnings } } }),
+  )
+  await page.route(
+    '**/v1/accounts/*/users/*/identity/withdraw_verification',
+    (route) => {
+      const user = decodeURIComponent(
+        new URL(route.request().url()).pathname.split('/').at(-3)!,
+      )
+      withdrawals.push([user, route.request().postDataJSON()])
+      warnings = warnings.filter((change) => change.user_id !== user)
+      return route.fulfill({ status: 204 })
+    },
+  )
+  await page.route('**/v1/accounts/*/rooms/*/send', (route) => {
+    sends.push(route.request().postDataJSON())
+    return identity === warnings[0]
+      ? route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'verified_user_changed_identity',
+              message: 'Trust refused',
+            },
+            user_ids: [identity.user_id],
+          },
+        })
+      : route.fulfill({ json: { data: { event_id: '$trust-retry' } } })
+  })
+
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectRoomReady(page)
+  const message = 'Keep this message for the trust retry.'
+  await page.getByRole('textbox', { name: /^Message/ }).fill(message)
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.getByRole('button', { name: 'Review blocked send' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Review blocked send' })
+  await expectWithinViewport(page, dialog.locator('.overlay-panel'))
+  await expect(dialog.getByText(identity.user_id)).toBeVisible()
+  await expect(dialog.getByText(unrelated.user_id)).toHaveCount(0)
+  expect(withdrawals).toEqual([])
+  expect(sends).toHaveLength(1)
+
+  const action = dialog.getByRole('button', {
+    name: 'Withdraw verification and send',
+  })
+  await action.scrollIntoViewIfNeeded()
+  await expectWithinViewport(page, action)
+  await action.click()
+  await expect.poll(() => sends.length).toBe(2)
+  expect(sends[1]).toEqual(sends[0])
+  expect(sends[1]).toMatchObject({ body: message })
+  expect(withdrawals).toEqual([
+    [identity.user_id, { fingerprint: identity.fingerprint }],
+  ])
+  await expect(dialog).toHaveCount(0)
+})
+
+test('the account impact review wraps long Matrix IDs and keeps confirmation reachable', async ({
+  page,
+}) => {
+  const room = `!${'room'.repeat(32)}:hs`
+  const member = `@${'bridge'.repeat(23)}:hs`
+  let enabled = false
+  await page.route('**/v1/accounts', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    const account = body.data.find(
+      (row: { account_id: string }) => row.account_id === ACCOUNT_ID,
+    )
+    account.exclude_insecure_devices = enabled
+    await route.fulfill({ response, json: body })
+  })
+  await page.route(
+    `**/v1/accounts/${ACCOUNT_ID}/exclude_insecure_devices/impact`,
+    (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            acknowledgement_token: 'reviewed',
+            rooms: [{ room_id: room, member_user_ids: [member] }],
+          },
+        },
+      }),
+  )
+  await page.route(
+    `**/v1/accounts/${ACCOUNT_ID}/exclude_insecure_devices`,
+    (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        enabled: true,
+        acknowledgement_token: 'reviewed',
+      })
+      enabled = true
+      return route.fulfill({ json: { data: { enabled } } })
+    },
+  )
+
+  await signIn(page)
+  await page.goto('/accounts')
+  const setting = page.getByRole('group', { name: 'Exclude insecure devices' })
+  await setting.getByRole('button', { name: 'Review impact' }).click()
+  await expect(setting.getByText(room, { exact: true })).toBeVisible()
+  await expect(setting.getByText(member, { exact: true })).toBeVisible()
+  expect(
+    await setting.evaluate(
+      (element) => element.scrollWidth <= element.clientWidth,
+    ),
+  ).toBe(true)
+  const confirm = setting.getByRole('button', { name: 'Turn on' })
+  await confirm.scrollIntoViewIfNeeded()
+  await expectWithinViewport(page, confirm)
+  await confirm.click()
+  await expect(setting.getByRole('status')).toHaveText('On')
+})

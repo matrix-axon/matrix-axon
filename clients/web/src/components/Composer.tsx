@@ -26,6 +26,10 @@ import {
 } from '../composer-link-previews'
 import type { EditPreviewDraft, EditPreviewSeed } from '../edit-link-previews'
 import { ComposerLinkPreviews } from './ComposerLinkPreviews'
+import {
+  SendTrustRecovery,
+  type SendTrustRecoveryProps,
+} from './SendTrustRecovery'
 import { lowercaseLinkSchemes } from '../html/linkify'
 import { markdownCodeRanges } from '../markdown/markdown'
 import { MESSAGE_TOUCH_HOLD_MS } from '../gestures'
@@ -225,6 +229,7 @@ export function Composer({
   ariaLabel = placeholder,
   status,
   banner,
+  editTrustRecovery,
   initialValue = '',
   initialInlineEmoji = [],
   onSubmit,
@@ -250,6 +255,7 @@ export function Composer({
   placeholder: string
   ariaLabel?: string
   status?: string
+  editTrustRecovery?: Omit<SendTrustRecoveryProps, 'onRetry' | 'disabled'>
   banner?: {
     label: string
     excerpt: string
@@ -1381,6 +1387,15 @@ export function Composer({
           <button type="button" class="ghost" onClick={banner.onCancel}>
             Cancel
           </button>
+        </div>
+      )}
+      {editTrustRecovery !== undefined && (
+        <div class="trust-warning">
+          <SendTrustRecovery
+            {...editTrustRecovery}
+            disabled={draft.trim() === ''}
+            onRetry={() => submit()}
+          />
         </div>
       )}
       <ComposerLinkPreviews
