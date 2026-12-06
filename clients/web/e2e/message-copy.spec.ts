@@ -97,8 +97,11 @@ for (const { width, own, inspect } of layouts) {
       'title',
       'Copy text; select timestamp to copy link',
     )
+    // Retried, not read once: Edit and Delete render only once the account's own
+    // user id has arrived, which can be after the row and its Copy button are
+    // already visible (firefox, CI 2026-12-06).
     const labels = row.locator('.event-actions .event-action-label')
-    expect(await labels.allTextContents()).toEqual([
+    await expect(labels).toHaveText([
       'Reply',
       'Thread',
       'Copy',
