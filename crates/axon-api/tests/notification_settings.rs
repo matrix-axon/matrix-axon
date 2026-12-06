@@ -240,6 +240,7 @@ async fn port_errors_map_to_their_statuses() {
     let account_id = Uuid::new_v4();
     for (error, expected) in [
         (SendError::NotFound("room".into()), StatusCode::NOT_FOUND),
+        (SendError::PushRulesChanged, StatusCode::CONFLICT),
         (
             SendError::Invalid("not joined".into()),
             StatusCode::BAD_REQUEST,
@@ -270,6 +271,9 @@ async fn port_errors_map_to_their_statuses() {
             body["error"].is_object() || body["error"].is_string(),
             "{body}"
         );
+        if expected == StatusCode::CONFLICT {
+            assert!(body.to_string().contains("push_rules_changed"), "{body}");
+        }
     }
 }
 

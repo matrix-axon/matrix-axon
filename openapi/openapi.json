@@ -2958,8 +2958,18 @@
               }
             }
           },
+          "409": {
+            "description": "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
-            "description": "Upstream homeserver error",
+            "description": "Upstream homeserver error. Defaults named before the failing one may already be written; read the settings again",
             "content": {
               "application/json": {
                 "schema": {
@@ -5974,7 +5984,7 @@
           "notification-settings"
         ],
         "summary": "Set a room's notification mode",
-        "description": "Give the room a notification mode of its own, or `default` to delete the\nroom's own push rules so the account default for its kind applies. The\nroom must be joined. Answers with the mode as it stands after the write.",
+        "description": "Give the room a notification mode of its own, or `default` to delete the\nroom's own push rules so the account default for its kind applies. The\nroom must be joined. Answers with the mode as it stands after the write.\nWrites to one account's notification settings take turns, so two at once\ncannot leave a room with both a mute rule and another mode's rule.",
         "operationId": "set_room_notification_mode",
         "parameters": [
           {
@@ -6056,8 +6066,18 @@
               }
             }
           },
+          "409": {
+            "description": "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
-            "description": "Upstream homeserver error",
+            "description": "Upstream homeserver error. The write may already have taken effect: setting `default` deletes the room's rules before the room's kind is read for `effective_mode`",
             "content": {
               "application/json": {
                 "schema": {

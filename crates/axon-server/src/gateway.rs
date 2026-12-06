@@ -208,6 +208,7 @@ fn map_err(err: GatewayError) -> SendError {
     match err {
         GatewayError::EventTooLarge => SendError::EventTooLarge,
         GatewayError::PreviewsChanged => SendError::PreviewsChanged,
+        GatewayError::PushRulesChanged => SendError::PushRulesChanged,
         GatewayError::UnknownAccount(id) => SendError::NotFound(format!("no such account: {id}")),
         GatewayError::AccountNotActive(id) => {
             SendError::Forbidden(format!("account not active: {id}"))
