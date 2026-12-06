@@ -19,6 +19,136 @@ use sqlx_core::row::Row;
 use sqlx_postgres::PgPool;
 use uuid::Uuid;
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
+    let store = common::migrated_store().await;
+    let account = common::test_account(&store, "trust-retry").await;
+    let other = common::test_account(&store, "other-trust-retry").await;
+    let pool = common::raw_pool().await;
+
+    sqlx_core::query::query(
+        "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event, utd_reason) \
+         SELECT $1, '$trust-' || i, '!room:localhost', \
+             CASE WHEN i = 130 THEN '@bob:localhost' ELSE '@alice:localhost' END, \
+             131 - i, 'm.room.encrypted', '{}', \
+             CASE WHEN i = 131 THEN 'missing_key' ELSE 'sender_not_trusted' END \
+         FROM generate_series(1, 131) AS i ORDER BY i",
+    )
+    .bind(account)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx_core::query::query(
+        "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event, utd_reason) \
+         VALUES ($1, '$unrelated', '!room:localhost', '@bob:localhost', 1, 'm.room.encrypted', '{}', 'sender_not_trusted')",
+    )
+    .bind(other)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let bob = store
+        .trust_refused_batch(account, Some("@bob:localhost"), 0)
+        .await
+        .unwrap();
+    assert_eq!(bob.len(), 1);
+    assert_eq!(bob[0].event.event_id, "$trust-130");
+    assert!(bob[0].event.trust_refused);
+    assert!(store
+        .trust_refused_batch(account, Some("@unknown:localhost"), 0)
+        .await
+        .unwrap()
+        .is_empty());
+
+    assert_eq!(
+        store.trust_refused_retry_cursor(account).await.unwrap(),
+        None
+    );
+    store
+        .set_exclude_insecure_devices(account, true)
+        .await
+        .unwrap();
+    store
+        .set_exclude_insecure_devices(account, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.trust_refused_retry_cursor(account).await.unwrap(),
+        Some(0)
+    );
+    let first = store.trust_refused_batch(account, None, 0).await.unwrap();
+    assert_eq!(first.len(), 128);
+    assert_eq!(first[0].event.event_id, "$trust-1");
+    assert_eq!(first[127].event.event_id, "$trust-128");
+    let first_end = first[127].id;
+    assert!(store
+        .checkpoint_trust_refused_retry(account, 0, Some(first_end))
+        .await
+        .unwrap());
+    store
+        .set_exclude_insecure_devices(account, false)
+        .await
+        .unwrap();
+    let reopened = common::migrated_store().await;
+    let cursor = reopened
+        .trust_refused_retry_cursor(account)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cursor, first_end);
+    let last = reopened
+        .trust_refused_batch(account, None, cursor)
+        .await
+        .unwrap();
+    assert_eq!(
+        last.iter()
+            .map(|row| row.event.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$trust-129", "$trust-130"]
+    );
+    assert!(reopened
+        .trust_refused_batch(account, None, last[1].id)
+        .await
+        .unwrap()
+        .is_empty());
+    let startup = store
+        .pending_utds_for_startup_attempt(account, true, false)
+        .await
+        .unwrap();
+    assert_eq!(startup.len(), 1);
+    assert_eq!(startup[0].event_id, "$trust-131");
+
+    store
+        .set_exclude_insecure_devices(account, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.trust_refused_retry_cursor(account).await.unwrap(),
+        None
+    );
+    assert!(!reopened
+        .checkpoint_trust_refused_retry(account, cursor, Some(last[1].id))
+        .await
+        .unwrap());
+    store
+        .set_exclude_insecure_devices(account, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.trust_refused_retry_cursor(account).await.unwrap(),
+        Some(0)
+    );
+    assert!(store
+        .checkpoint_trust_refused_retry(account, 0, None)
+        .await
+        .unwrap());
+    assert_eq!(
+        store.trust_refused_retry_cursor(account).await.unwrap(),
+        None
+    );
+}
+
 async fn read_event(pool: &PgPool, account_id: Uuid, event_id: &str) -> (Option<Value>, String) {
     let row = sqlx_core::query::query(
         "SELECT content, event_type FROM events WHERE account_id = $1 AND event_id = $2",
@@ -99,7 +229,7 @@ async fn pending_utd_is_found_then_back_filled_idempotently() {
         .expect("pending by account");
     assert!(by_account.iter().any(|p| p.event_id == event_id));
     let startup = store
-        .pending_utds_for_startup_attempt(account_id)
+        .pending_utds_for_startup_attempt(account_id, false, false)
         .await
         .expect("pending startup");
     assert!(startup.iter().any(|p| p.event_id == event_id));
@@ -110,7 +240,7 @@ async fn pending_utd_is_found_then_back_filled_idempotently() {
         .expect("mark startup attempted");
     assert_eq!(marked, 1);
     assert!(store
-        .pending_utds_for_startup_attempt(account_id)
+        .pending_utds_for_startup_attempt(account_id, false, false)
         .await
         .expect("pending startup after mark")
         .is_empty());

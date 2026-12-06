@@ -2268,6 +2268,12 @@ async fn run_account(
     // gateway, which may have connected this account already). A connect failure
     // surfaces as a SyncError so the supervisor's backoff/retry is unchanged.
     let client = manager.get_or_connect_unleased(account.account_id).await?;
+    let trust_retry = redecrypt::trust::RetryMode::prepare(
+        &client,
+        account.exclude_insecure_devices,
+        account.account_id,
+    )
+    .await;
     // Every background request below takes a permit from this (ADR 0122).
     let gate = manager.homeserver_gate(&client);
     // Subscribe before sync can make an authenticated request and trigger token
@@ -2540,15 +2546,23 @@ async fn run_account(
     // Re-decryption queue: a child token so it ends with this run, and a join
     // handle so we drain it cleanly before returning (or restarting).
     let redecrypt_cancel = cancel.child_token();
-    let redecrypt_handle = tokio::spawn(redecrypt::run(
-        client.clone(),
-        store.clone(),
-        account.account_id,
-        redecrypt_cancel.clone(),
-        index.cloned(),
-        live_tx.clone(),
-        withheld_rx,
-    ));
+    let redecrypt_handle = tokio::spawn({
+        let client = client.clone();
+        let store = store.clone();
+        let account_id = account.account_id;
+        let cancel = redecrypt_cancel.clone();
+        let index = index.cloned();
+        let live_tx = live_tx.clone();
+        async move {
+            let ctx = redecrypt::RedecryptContext {
+                store: &store,
+                account_id,
+                index: index.as_ref(),
+                live_tx: &live_tx,
+            };
+            redecrypt::run(&client, &ctx, &cancel, withheld_rx, trust_retry).await;
+        }
+    });
     // One sweep now that the service is up and `recover()` (if any) has imported
     // keys: keys already in the crypto store don't fire the arrival stream. By
     // default, each row gets one startup attempt; operators can opt into the
@@ -2570,10 +2584,9 @@ async fn run_account(
     // shut the sweep just waits; the gate logs that at warn, and `/v1/status`
     // shows it under `waiting`. It shares the re-decryption queue's token and
     // is drained with it.
-    let scope = if config.always_redecrypt_utds_on_startup {
-        redecrypt::SweepScope::AllPending
-    } else {
-        redecrypt::SweepScope::StartupUnattempted
+    let scope = redecrypt::SweepScope::Startup {
+        include_attempted: config.always_redecrypt_utds_on_startup,
+        strict_policy: account.exclude_insecure_devices,
     };
     let startup_sweep_handle = tokio::spawn({
         let client = client.clone();

@@ -159,6 +159,11 @@ If Axon keeps reporting that the previous Matrix client is still closing, restar
 Signing in with a fresh device resets the setting to off, including when Axon reuses the account's archived history.
 Read `exclude_insecure_devices` on the account to check the persisted setting.
 
+Axon retries stored trust-refused messages when the sender's devices or identity change.
+Turning the setting off starts a background retry of the account's trust-refused messages.
+Messages stay pending when their room has yet to load or a database write fails, and Axon continues retrying messages in other rooms.
+Axon resumes the retry after a restart and cancels it if you turn the setting back on.
+
 With the setting on, an encrypted send (a message, media, sticker or edit) that the trust rules refuse returns 409 and nothing is sent:
 
 - `cross_signing_not_set_up`: the account has no cross-signing identity. Set one up in another client.
