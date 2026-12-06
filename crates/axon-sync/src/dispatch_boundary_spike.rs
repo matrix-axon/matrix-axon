@@ -39,6 +39,9 @@ use matrix_sdk::transmit_guard::{
 };
 use matrix_sdk::{BoxFuture, Client, HttpError, Room, SessionMeta, SessionTokens};
 use serde_json::{json, Value};
+use uuid::Uuid;
+
+use crate::gateway::fresh_room_encryption;
 
 const ROOM: &str = "!room:localhost";
 const USER: &str = "@sender:localhost";
@@ -68,6 +71,9 @@ struct Homeserver {
     puts: Mutex<VecDeque<PutReply>>,
     /// Transaction IDs of stored events.
     stored: Mutex<Vec<String>>,
+    /// The room's `m.room.encryption` content as the homeserver holds it,
+    /// whatever the SDK's cache says. `None` answers `M_NOT_FOUND`.
+    encryption_state: Mutex<Option<Value>>,
     fail_members: AtomicBool,
 }
 
@@ -163,7 +169,10 @@ impl Homeserver {
             };
         }
         if path.contains("/state/m.room.encryption") {
-            return matrix_error(StatusCode::NOT_FOUND, "M_NOT_FOUND", "no state");
+            return match self.encryption_state.lock().unwrap().clone() {
+                Some(content) => json_response(StatusCode::OK, content),
+                None => matrix_error(StatusCode::NOT_FOUND, "M_NOT_FOUND", "no state"),
+            };
         }
         // Account data, push rules, filters and the like.
         matrix_error(StatusCode::NOT_FOUND, "M_NOT_FOUND", "not here")
@@ -374,19 +383,46 @@ enum Settled {
     Sent(OwnedEventId),
     /// Nothing reached the event endpoint; the attempt may be retried.
     PreDispatchFailure,
-    /// The media were uploaded for the other encryption mode: re-upload and
-    /// prepare again before any marker.
+    /// The room is encrypted but the media were uploaded as plaintext:
+    /// re-upload as ciphertext and prepare again before any marker.
     EncryptionMismatch {
         event_encrypted: bool,
     },
+    /// Preparation reported plaintext for a room known to be encrypted. Fail
+    /// before dispatch and keep the media encrypted; never downgrade.
+    EncryptionDowngrade,
     /// The homeserver explicitly refused the event.
     Rejected,
     /// The event may have been stored; never send it again.
     OutcomeUnknown,
 }
 
-/// The worker's dispatch step: prepare, check the encryption decision
-/// against the media, then send behind the guard.
+/// ADR 0143 § 4: the prepared event, the media and everything known about the
+/// room's encryption must agree before the marker.
+///
+/// `known_encrypted` is positive evidence from any source: the upload-time
+/// reading or a fresh homeserver lookup. Encryption cannot be disabled, so
+/// preparation reporting plaintext after any of it is a downgrade.
+fn check_encryption(
+    media_encrypted: bool,
+    known_encrypted: bool,
+    prepared_encrypted: bool,
+) -> Result<(), Settled> {
+    // A ciphertext upload is itself the reading that the room is encrypted.
+    if (known_encrypted || media_encrypted) && !prepared_encrypted {
+        return Err(Settled::EncryptionDowngrade);
+    }
+    if prepared_encrypted != media_encrypted {
+        return Err(Settled::EncryptionMismatch {
+            event_encrypted: prepared_encrypted,
+        });
+    }
+    Ok(())
+}
+
+/// The worker's dispatch step: look up the room's encryption afresh, prepare,
+/// check the encryption decision against the media and that evidence, then
+/// send behind the guard.
 async fn dispatch(
     room: &Room,
     guard: &Arc<DispatchGuard>,
@@ -394,6 +430,16 @@ async fn dispatch(
     txn_id: &TransactionId,
     config: RequestConfig,
 ) -> Settled {
+    // The SDK's own reading reuses a cached `NotEncrypted`, as the upload did,
+    // so two stale readings would agree. The fresh lookup persists positive
+    // evidence where preparation reads it, and is the evidence checked below.
+    let known_encrypted = match media_encrypted {
+        true => true,
+        false => match fresh_room_encryption(room, Uuid::nil()).await {
+            Ok(encrypted) => encrypted,
+            Err(_) => return Settled::PreDispatchFailure,
+        },
+    };
     let prepared = match room
         .send_raw("m.room.message", media_content())
         .with_transaction_id(txn_id)
@@ -405,10 +451,10 @@ async fn dispatch(
         Err(_) => return Settled::PreDispatchFailure,
     };
     assert_eq!(prepared.transaction_id(), txn_id);
-    if prepared.is_encrypted() != media_encrypted {
-        return Settled::EncryptionMismatch {
-            event_encrypted: prepared.is_encrypted(),
-        };
+    if let Err(settled) =
+        check_encryption(media_encrypted, known_encrypted, prepared.is_encrypted())
+    {
+        return settled;
     }
 
     let shared: matrix_sdk::transmit_guard::SharedTransmitGuard = guard.clone();
@@ -470,8 +516,9 @@ async fn guard_runs_after_encrypted_preparation_and_before_the_event_put() {
 
     assert!(matches!(settled, Settled::Sent(_)), "{settled:?}");
     let log = homeserver.log();
-    let members = homeserver
-        .position("GET /_matrix/client/v3/rooms/")
+    let members = log
+        .iter()
+        .position(|line| line.starts_with("GET ") && line.contains("/members"))
         .unwrap();
     let keys = log
         .iter()
@@ -599,6 +646,114 @@ async fn room_encrypted_during_upload_is_caught_before_the_marker() {
     let settled = dispatch(&room, &guard, true, &txn, no_retry()).await;
     assert!(matches!(settled, Settled::Sent(_)), "{settled:?}");
     assert_eq!(homeserver.event_puts().len(), 1);
+}
+
+/// Both the upload and the SDK's cache say plaintext, but the homeserver holds
+/// an encryption event sync has not delivered (a newly created encrypted
+/// room). `prepare()` alone agrees with the stale upload and would commit the
+/// marker for a plaintext event; the fresh lookup catches it first.
+#[tokio::test]
+async fn stale_plaintext_cache_is_caught_by_the_fresh_lookup() {
+    let homeserver = Arc::new(Homeserver::default());
+    let client = synced_client(
+        &homeserver,
+        vec![joined_room_sync("s1", initial_state(false))],
+    )
+    .await;
+    let room = room(&client);
+    let media_encrypted = room.latest_encryption_state().await.unwrap().is_encrypted();
+    assert!(!media_encrypted);
+    *homeserver.encryption_state.lock().unwrap() =
+        Some(json!({ "algorithm": "m.megolm.v1.aes-sha2" }));
+    // The hazard: preparation reuses the cached `NotEncrypted` and reports
+    // plaintext, which equals the stale upload reading.
+    let stale = room
+        .send_raw("m.room.message", media_content())
+        .prepare()
+        .await
+        .unwrap();
+    assert!(!stale.is_encrypted(), "the cache is stale");
+    drop(stale);
+    let guard = DispatchGuard::new(&homeserver);
+    let txn = TransactionId::new();
+
+    let settled = dispatch(&room, &guard, media_encrypted, &txn, no_retry()).await;
+
+    assert_eq!(
+        settled,
+        Settled::EncryptionMismatch {
+            event_encrypted: true
+        }
+    );
+    assert_eq!(guard.marker(), Marker::NotDispatched);
+    assert!(homeserver.event_puts().is_empty());
+
+    // After re-uploading as ciphertext, the same attempt proceeds.
+    let settled = dispatch(&room, &guard, true, &txn, no_retry()).await;
+    assert!(matches!(settled, Settled::Sent(_)), "{settled:?}");
+    assert!(homeserver
+        .position("PUT /_matrix/client/v3/rooms/")
+        .is_some());
+    assert!(
+        homeserver.event_puts()[0].contains("m.room.encrypted"),
+        "{:#?}",
+        homeserver.log()
+    );
+}
+
+/// A failed fresh lookup is a pre-dispatch failure, not a plaintext send.
+#[tokio::test]
+async fn failed_fresh_lookup_is_pre_dispatch() {
+    let homeserver = Arc::new(Homeserver::default());
+    let client = synced_client(
+        &homeserver,
+        vec![joined_room_sync("s1", initial_state(false))],
+    )
+    .await;
+    let room = room(&client);
+    *homeserver.encryption_state.lock().unwrap() = Some(json!("not an object"));
+    let guard = DispatchGuard::new(&homeserver);
+
+    let settled = dispatch(&room, &guard, false, &TransactionId::new(), no_retry()).await;
+
+    assert_eq!(settled, Settled::PreDispatchFailure);
+    assert!(homeserver.position("GUARD").is_none());
+    assert!(homeserver.event_puts().is_empty());
+}
+
+/// Preparation reporting plaintext for a room known to be encrypted fails
+/// before dispatch whatever the source of the knowledge (ADR 0143 § 4); an
+/// upload that disagrees with a plaintext room is refused too.
+#[test]
+fn encryption_check_never_downgrades() {
+    // (media, known, prepared)
+    assert_eq!(check_encryption(true, true, true), Ok(()));
+    assert_eq!(check_encryption(false, false, false), Ok(()));
+    // The upload was ciphertext and preparation says plaintext: downgrade.
+    assert_eq!(
+        check_encryption(true, true, false),
+        Err(Settled::EncryptionDowngrade)
+    );
+    // Only the fresh lookup knows the room is encrypted: still a downgrade.
+    assert_eq!(
+        check_encryption(false, true, false),
+        Err(Settled::EncryptionDowngrade)
+    );
+    // The room became encrypted under a plaintext upload: re-upload.
+    assert_eq!(
+        check_encryption(false, true, true),
+        Err(Settled::EncryptionMismatch {
+            event_encrypted: true
+        })
+    );
+    // A ciphertext upload is evidence on its own.
+    assert_eq!(
+        check_encryption(true, false, false),
+        Err(Settled::EncryptionDowngrade)
+    );
+    // Preparation says encrypted for ciphertext media with no other evidence:
+    // fine.
+    assert_eq!(check_encryption(true, false, true), Ok(()));
 }
 
 /// The event is stored but the response never arrives: one `PUT`, and the
