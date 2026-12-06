@@ -370,6 +370,44 @@ impl Store {
         Ok(())
     }
 
+    /// Resume an unfinished retry from the last completed batch. The policy
+    /// trigger clears the cursor when the account goes back to strict mode.
+    pub async fn trust_refused_retry_cursor(
+        &self,
+        account_id: Uuid,
+    ) -> Result<Option<i64>, StoreError> {
+        Ok(
+            sqlx_core::query_scalar::query_scalar::<Postgres, Option<i64>>(
+                "SELECT trust_refused_retry_cursor FROM accounts WHERE account_id = $1",
+            )
+            .bind(account_id)
+            .fetch_optional(&self.maintenance_pool)
+            .await?
+            .flatten(),
+        )
+    }
+
+    /// Checkpoint a finished batch, or clear the cursor after the last one.
+    /// The caller belongs to the supervised client run that owns this policy.
+    pub async fn checkpoint_trust_refused_retry(
+        &self,
+        account_id: Uuid,
+        previous: i64,
+        next: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx_core::query::query(
+            "UPDATE accounts SET trust_refused_retry_cursor = $3 \
+             WHERE account_id = $1 AND trust_refused_retry_cursor = $2 \
+               AND NOT exclude_insecure_devices",
+        )
+        .bind(account_id)
+        .bind(previous)
+        .bind(next)
+        .execute(&self.maintenance_pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Set device verification independently of the cross-signing identity.
     /// Logout uses this to reset verification while retaining the account's
     /// identity history.
