@@ -82,13 +82,13 @@ If preparation fails, settle it as a definite pre-dispatch failure and release t
 A restart during preparation requeues the accepted attempt.
 
 Commit a dispatch marker immediately before the prepared room-event `PUT` can reach the transport.
-Matrix SDK 0.19.1 runs preparation and dispatch inside one [`Room::send`](https://docs.rs/matrix-sdk/0.19.1/matrix_sdk/room/struct.Room.html#method.send) future, so the async path needs a narrow SDK hook at the final request boundary.
-Use an upstream SDK hook or carry a pinned patch that exposes this boundary while sharing the SDK's existing preparation path.
-Verify both options in the [SDK feasibility spike](https://github.com/matrix-axon/matrix-axon/issues/1260) before implementing asynchronous send.
-If a pinned patch is needed, assign an `axon-sync` maintainer to upstream it and revalidate it on SDK upgrades.
-If neither option can guarantee the boundary, revise this design before implementing or advertising asynchronous send.
-Run the hook for the final room-event request only, after serialization and before handing the request to the transport.
-The hook must commit the marker successfully for the current attempt before the transport may proceed.
+Matrix SDK 0.20 runs preparation and dispatch inside one [`Room::send_raw`](https://docs.rs/matrix-sdk/0.20.0/matrix_sdk/room/struct.Room.html#method.send_raw) future and offers no hook at the final request boundary.
+The [SDK feasibility spike](https://github.com/matrix-axon/matrix-axon/issues/1260) found no upstream hook or proposal, so Axon carries a pinned `matrix-sdk` patch that shares the SDK's existing preparation path.
+`SendRawMessageLikeEvent::prepare()` runs preparation and reports its encryption decision, and the prepared event takes a `TransmitGuard` that the SDK's HTTP client calls with the serialized request immediately before each hand-off to the transport.
+[`crates/third-party/README.md`](../../crates/third-party/README.md) describes the patch, its `axon-sync` owner ([@ajkessel](https://github.com/ajkessel)), upstreaming, and revalidation on SDK upgrades.
+Run the guard for the final room-event request only.
+It must commit the marker successfully for the current attempt before the transport may proceed, and refuse any transmission the SDK reports as a `Retry`.
+It allows an `AuthResend`, which the SDK makes only after an `M_UNKNOWN_TOKEN` rejection and a successful refresh, unless logout has blocked new event requests.
 Use a server-derived Matrix transaction ID (`axon-media-async-<send_id>-<attempt>`) and pass it via `with_transaction_id`.
 An explicitly retried, definitively failed attempt gets a fresh Matrix transaction ID, while an auth resend within an attempt keeps its ID.
 Keep the SDK's room-event encryption and disable transient network retries on this send with `RequestConfig::disable_retry()`.
@@ -168,7 +168,7 @@ Reuse ADR 0142 § 6's hand-built content and SDK event send for every relation s
 Keep the kind, filename, plain and formatted caption, dimensions, duration, reply mentions, thumbnail and bundled link previews.
 Use `url` and `thumbnail_url` in plain rooms and `file` and `thumbnail_file` in encrypted rooms.
 Use the SDK's room encryption state as the source of truth for both uploads and the event.
-Use its first reading to choose how to upload, then have SDK event preparation expose the exact encryption decision it uses to build the room event.
+Use its first reading to choose how to upload, then read the exact encryption decision from the prepared event (`PreparedRawMessageLikeEvent::is_encrypted`).
 Proceed to the dispatch marker only if the prepared event and all its media sources agree with that decision.
 If SDK preparation sees that the room gained encryption during a plain upload, discard the prepared content and re-upload the original and any attached thumbnails and bundled preview images as ciphertext.
 Leave the earlier plaintext objects unreferenced under the homeserver's retention policy.
