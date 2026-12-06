@@ -34,6 +34,7 @@ use crate::{
     error::{HttpError, HttpResult},
     http_client::{SupportedAuthScheme, SupportedPathBuilder},
     media::MediaError,
+    transmit_guard::{SharedTransmitGuard, TransmitReason},
 };
 
 /// `IntoFuture` returned by [`Client::send`].
@@ -43,6 +44,7 @@ pub struct SendRequest<R> {
     pub(crate) request: R,
     pub(crate) config: Option<RequestConfig>,
     pub(crate) send_progress: SharedObservable<TransmissionProgress>,
+    pub(crate) transmit_guard: Option<SharedTransmitGuard>,
 }
 
 impl<R> SendRequest<R> {
@@ -64,6 +66,14 @@ impl<R> SendRequest<R> {
     /// one provided by default.
     pub fn with_request_config(mut self, request_config: impl Into<Option<RequestConfig>>) -> Self {
         self.config = request_config.into();
+        self
+    }
+
+    /// Run `guard` immediately before each transmission of this request.
+    ///
+    /// See [`TransmitGuard`](crate::transmit_guard::TransmitGuard).
+    pub fn with_transmit_guard(mut self, guard: impl Into<Option<SharedTransmitGuard>>) -> Self {
+        self.transmit_guard = guard.into();
         self
     }
 
@@ -145,16 +155,27 @@ where
             }
         }
 
-        let Self { client, request, config, send_progress } = self;
+        let Self { client, request, config, send_progress, transmit_guard } = self;
 
         Box::pin(async move {
-            let res =
-                Box::pin(client.send_inner(request.clone(), config, send_progress.clone())).await;
+            let res = Box::pin(client.send_inner_guarded(
+                request.clone(),
+                config,
+                send_progress.clone(),
+                transmit_guard.clone().map(|guard| (guard, TransmitReason::Initial)),
+            ))
+            .await;
 
             if let Err(e) = &res
                 && let RetryRequest::Yes = handle_unknown_token_error(e, &client).await?
             {
-                return Box::pin(client.send_inner(request, config, send_progress)).await;
+                return Box::pin(client.send_inner_guarded(
+                    request,
+                    config,
+                    send_progress,
+                    transmit_guard.map(|guard| (guard, TransmitReason::AuthResend)),
+                ))
+                .await;
             }
 
             res

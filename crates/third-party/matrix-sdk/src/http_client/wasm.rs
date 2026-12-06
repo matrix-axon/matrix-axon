@@ -18,7 +18,11 @@ use eyeball::SharedObservable;
 use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpResponseError};
 
 use super::{HttpClient, TransmissionProgress, response_to_http_response};
-use crate::{config::RequestConfig, error::HttpError};
+use crate::{
+    config::RequestConfig,
+    error::HttpError,
+    transmit_guard::{SharedTransmitGuard, TransmitReason},
+};
 
 impl HttpClient {
     pub(super) async fn send_request<R>(
@@ -26,11 +30,15 @@ impl HttpClient {
         request: http::Request<Bytes>,
         _config: RequestConfig,
         _send_progress: SharedObservable<TransmissionProgress>,
+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
     ) -> Result<R, HttpError>
     where
         R: IncomingResponse,
         HttpError: From<FromHttpResponseError<R::EndpointError>>,
     {
+        // There are no retries on wasm, so this is the only transmission.
+        super::guard_transmission(transmit_guard.as_ref(), &request, 1).await?;
+
         tracing::debug!("Sending request");
 
         let request = reqwest::Request::try_from(request)?;

@@ -92,6 +92,13 @@ pub enum HttpError {
     /// [`HttpError`] into an [`Arc`] to be able to clone it.
     #[error(transparent)]
     Cached(Arc<HttpError>),
+
+    /// The request's [`TransmitGuard`] refused a transmission, so that
+    /// transmission never reached the transport.
+    ///
+    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
+    #[error("the transmit guard refused the request: {0}")]
+    TransmitRefused(crate::transmit_guard::TransmitGuardError),
 }
 
 #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines

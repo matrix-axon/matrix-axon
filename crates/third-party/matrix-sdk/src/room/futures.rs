@@ -48,6 +48,7 @@ use crate::{
     Result, TransmissionProgress,
     attachment::AttachmentConfig,
     config::RequestConfig,
+    transmit_guard::SharedTransmitGuard,
     utils::{IntoRawMessageLikeEventContent, IntoRawStateEventContent},
 };
 
@@ -226,6 +227,47 @@ impl<'a> SendRawMessageLikeEvent<'a> {
         self
     }
 
+    /// Prepare the event without sending it.
+    ///
+    /// This runs every step of sending the event that comes before the
+    /// request to the homeserver: it checks that the room is joined, picks the
+    /// transaction ID, and, if the room is encrypted, syncs the members,
+    /// queries their keys, shares the room key and encrypts the content.
+    ///
+    /// The returned [`PreparedRawMessageLikeEvent`] reports the decision taken
+    /// (encrypted or not) and can be awaited to send the event, optionally
+    /// with a [`TransmitGuard`] that runs immediately before the request
+    /// reaches the transport. Awaiting a `SendRawMessageLikeEvent` directly is
+    /// the same as preparing it and then sending the prepared event.
+    ///
+    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
+    pub async fn prepare(self) -> Result<PreparedRawMessageLikeEvent<'a>> {
+        let Self {
+            room,
+            event_type,
+            content,
+            tracing_span,
+            transaction_id,
+            request_config,
+            #[cfg(feature = "unstable-msc4354")]
+            sticky_duration,
+        } = self;
+
+        let prepared = prepare_message_like_event(room, event_type, content, transaction_id)
+            .instrument(tracing_span.clone())
+            .await?;
+
+        Ok(PreparedRawMessageLikeEvent {
+            room,
+            prepared,
+            tracing_span,
+            request_config,
+            transmit_guard: None,
+            #[cfg(feature = "unstable-msc4354")]
+            sticky_duration,
+        })
+    }
+
     /// Send the event as a delayed event ([MSC4140]) instead of sending it
     /// right away.
     ///
@@ -258,21 +300,79 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
     boxed_into_future!(extra_bounds: 'a);
 
     fn into_future(self) -> Self::IntoFuture {
+        Box::pin(async move { self.prepare().await?.await })
+    }
+}
+
+/// A message-like event that has been prepared for sending, returned by
+/// [`SendRawMessageLikeEvent::prepare`].
+///
+/// Await it to send the event.
+#[allow(missing_debug_implementations)]
+pub struct PreparedRawMessageLikeEvent<'a> {
+    room: &'a Room,
+    prepared: PreparedMessageLikeEvent<'a>,
+    tracing_span: Span,
+    request_config: Option<RequestConfig>,
+    transmit_guard: Option<SharedTransmitGuard>,
+    #[cfg(feature = "unstable-msc4354")]
+    sticky_duration: Option<StickyDurationMs>,
+}
+
+impl PreparedRawMessageLikeEvent<'_> {
+    /// The transaction ID the event will be sent with.
+    pub fn transaction_id(&self) -> &TransactionId {
+        &self.prepared.txn_id
+    }
+
+    /// The event type that will be sent: `m.room.encrypted` if the content
+    /// was encrypted.
+    pub fn event_type(&self) -> &str {
+        self.prepared.event_type
+    }
+
+    /// Whether preparation encrypted the content.
+    ///
+    /// This is the encryption decision the event will be sent with, which can
+    /// differ from an earlier reading of the room's encryption state.
+    pub fn is_encrypted(&self) -> bool {
+        self.prepared.encryption_info.is_some()
+    }
+
+    /// The encryption info, if preparation encrypted the content.
+    pub fn encryption_info(&self) -> Option<&EncryptionInfo> {
+        self.prepared.encryption_info.as_ref()
+    }
+
+    /// Run `guard` immediately before each transmission of the room event
+    /// request, after it has been serialized.
+    ///
+    /// If the guard refuses, the request does not reach the transport and
+    /// sending fails with [`HttpError::TransmitRefused`].
+    ///
+    /// [`HttpError::TransmitRefused`]: crate::HttpError::TransmitRefused
+    pub fn with_transmit_guard(mut self, guard: SharedTransmitGuard) -> Self {
+        self.transmit_guard = Some(guard);
+        self
+    }
+}
+
+impl<'a> IntoFuture for PreparedRawMessageLikeEvent<'a> {
+    type Output = Result<SendMessageLikeEventResult>;
+    boxed_into_future!(extra_bounds: 'a);
+
+    fn into_future(self) -> Self::IntoFuture {
         let Self {
             room,
-            event_type,
-            content,
+            prepared: PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info },
             tracing_span,
-            transaction_id,
             request_config,
+            transmit_guard,
             #[cfg(feature = "unstable-msc4354")]
             sticky_duration,
         } = self;
 
         let fut = async move {
-            let PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info } =
-                prepare_message_like_event(room, event_type, content, transaction_id).await?;
-
             let request = send_message_event::v3::Request::new_raw(
                 room.room_id().to_owned(),
                 txn_id,
@@ -282,7 +382,12 @@ impl<'a> IntoFuture for SendRawMessageLikeEvent<'a> {
             #[cfg(feature = "unstable-msc4354")]
             let request = assign!(request, { sticky_duration_ms: sticky_duration });
 
-            let response = room.client.send(request).with_request_config(request_config).await?;
+            let response = room
+                .client
+                .send(request)
+                .with_request_config(request_config)
+                .with_transmit_guard(transmit_guard)
+                .await?;
 
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
             info!("Sent event in room");

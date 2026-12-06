@@ -1,0 +1,598 @@
+--- a/src/client/futures.rs
++++ b/src/client/futures.rs
+@@ -34,6 +34,7 @@
+     error::{HttpError, HttpResult},
+     http_client::{SupportedAuthScheme, SupportedPathBuilder},
+     media::MediaError,
++    transmit_guard::{SharedTransmitGuard, TransmitReason},
+ };
+ 
+ /// `IntoFuture` returned by [`Client::send`].
+@@ -43,6 +44,7 @@
+     pub(crate) request: R,
+     pub(crate) config: Option<RequestConfig>,
+     pub(crate) send_progress: SharedObservable<TransmissionProgress>,
++    pub(crate) transmit_guard: Option<SharedTransmitGuard>,
+ }
+ 
+ impl<R> SendRequest<R> {
+@@ -67,6 +69,14 @@
+         self
+     }
+ 
++    /// Run `guard` immediately before each transmission of this request.
++    ///
++    /// See [`TransmitGuard`](crate::transmit_guard::TransmitGuard).
++    pub fn with_transmit_guard(mut self, guard: impl Into<Option<SharedTransmitGuard>>) -> Self {
++        self.transmit_guard = guard.into();
++        self
++    }
++
+     /// Get a subscriber to observe the progress of sending the request body.
+     pub fn subscribe_to_send_progress(&self) -> Subscriber<TransmissionProgress> {
+         self.send_progress.subscribe()
+@@ -145,16 +155,27 @@
+             }
+         }
+ 
+-        let Self { client, request, config, send_progress } = self;
++        let Self { client, request, config, send_progress, transmit_guard } = self;
+ 
+         Box::pin(async move {
+-            let res =
+-                Box::pin(client.send_inner(request.clone(), config, send_progress.clone())).await;
++            let res = Box::pin(client.send_inner_guarded(
++                request.clone(),
++                config,
++                send_progress.clone(),
++                transmit_guard.clone().map(|guard| (guard, TransmitReason::Initial)),
++            ))
++            .await;
+ 
+             if let Err(e) = &res
+                 && let RetryRequest::Yes = handle_unknown_token_error(e, &client).await?
+             {
+-                return Box::pin(client.send_inner(request, config, send_progress)).await;
++                return Box::pin(client.send_inner_guarded(
++                    request,
++                    config,
++                    send_progress,
++                    transmit_guard.map(|guard| (guard, TransmitReason::AuthResend)),
++                ))
++                .await;
+             }
+ 
+             res
+--- a/src/client/mod.rs
++++ b/src/client/mod.rs
+@@ -134,6 +134,7 @@
+     send_queue::{SendQueue, SendQueueData},
+     sliding_sync::Version as SlidingSyncVersion,
+     sync::{RoomUpdate, SyncResponse},
++    transmit_guard::{SharedTransmitGuard, TransmitReason},
+ };
+ #[cfg(feature = "e2e-encryption")]
+ use crate::{
+@@ -2381,6 +2382,7 @@
+             request,
+             config: None,
+             send_progress: Default::default(),
++            transmit_guard: None,
+         }
+     }
+ 
+@@ -2397,6 +2399,25 @@
+         for<'a> <Request::PathBuilder as PathBuilder>::Input<'a>: SendOutsideWasm + SyncOutsideWasm,
+         HttpError: From<FromHttpResponseError<Request::EndpointError>>,
+     {
++        self.send_inner_guarded(request, config, send_progress, None).await
++    }
++
++    /// [`Self::send_inner`], running `transmit_guard` before each
++    /// transmission.
++    pub(crate) async fn send_inner_guarded<Request>(
++        &self,
++        request: Request,
++        config: Option<RequestConfig>,
++        send_progress: SharedObservable<TransmissionProgress>,
++        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
++    ) -> HttpResult<Request::IncomingResponse>
++    where
++        Request: OutgoingRequest + Debug,
++        Request::Authentication: SupportedAuthScheme,
++        Request::PathBuilder: SupportedPathBuilder,
++        for<'a> <Request::PathBuilder as PathBuilder>::Input<'a>: SendOutsideWasm + SyncOutsideWasm,
++        HttpError: From<FromHttpResponseError<Request::EndpointError>>,
++    {
+         let homeserver = self.homeserver().to_string();
+         let access_token = self.access_token();
+         let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
+@@ -2407,13 +2428,14 @@
+         let result = self
+             .inner
+             .http_client
+-            .send(
++            .send_guarded(
+                 request,
+                 config,
+                 homeserver,
+                 access_token.as_deref(),
+                 path_builder_input,
+                 send_progress,
++                transmit_guard,
+             )
+             .await;
+ 
+@@ -6157,6 +6179,7 @@
+             request: upload_request,
+             config: None,
+             send_progress: SharedObservable::new(TransmissionProgress::default()),
++            transmit_guard: None,
+         };
+         let media_request = SendMediaUploadRequest::new(request);
+ 
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -92,6 +92,13 @@
+     /// [`HttpError`] into an [`Arc`] to be able to clone it.
+     #[error(transparent)]
+     Cached(Arc<HttpError>),
++
++    /// The request's [`TransmitGuard`] refused a transmission, so that
++    /// transmission never reached the transport.
++    ///
++    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
++    #[error("the transmit guard refused the request: {0}")]
++    TransmitRefused(crate::transmit_guard::TransmitGuardError),
+ }
+ 
+ #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
+--- a/src/http_client/mod.rs
++++ b/src/http_client/mod.rs
+@@ -38,7 +38,12 @@
+ use tokio::sync::{Semaphore, SemaphorePermit};
+ use tracing::{Instrument, debug, error, field::debug, trace};
+ 
+-use crate::{HttpResult, config::RequestConfig, error::HttpError};
++use crate::{
++    HttpResult,
++    config::RequestConfig,
++    error::HttpError,
++    transmit_guard::{SharedTransmitGuard, TransmitAttempt, TransmitReason},
++};
+ 
+ #[cfg(not(target_family = "wasm"))]
+ mod native;
+@@ -155,13 +160,47 @@
+         R::Authentication: SupportedAuthScheme,
+         HttpError: From<FromHttpResponseError<R::EndpointError>>,
+     {
++        self.send_guarded(
++            request,
++            config,
++            homeserver,
++            access_token,
++            path_builder_input,
++            send_progress,
++            None,
++        )
++    }
++
++    /// [`Self::send`], running `transmit_guard` before each transmission.
++    #[allow(clippy::too_many_arguments)]
++    pub(crate) fn send_guarded<R>(
++        &self,
++        request: R,
++        config: Option<RequestConfig>,
++        homeserver: String,
++        access_token: Option<&str>,
++        path_builder_input: <R::PathBuilder as path_builder::PathBuilder>::Input<'_>,
++        send_progress: SharedObservable<TransmissionProgress>,
++        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
++    ) -> impl Future<Output = Result<R::IncomingResponse, HttpError>>
++    where
++        R: OutgoingRequest + Debug,
++        R::Authentication: SupportedAuthScheme,
++        HttpError: From<FromHttpResponseError<R::EndpointError>>,
++    {
+         let config = config.unwrap_or(self.request_config);
+ 
+         async move {
+             let request = self
+                 .serialize_request(request, config, homeserver, access_token, path_builder_input)
+                 .map_err(HttpError::IntoHttp)?;
+-            self.send_http_request::<R::IncomingResponse>(request, config, send_progress).await
++            self.send_http_request::<R::IncomingResponse>(
++                request,
++                config,
++                send_progress,
++                transmit_guard,
++            )
++            .await
+         }
+         .instrument(make_span(self, &config))
+     }
+@@ -182,8 +221,9 @@
+         let config = config.unwrap_or(self.request_config);
+ 
+         async move {
+-            let response =
+-                self.send_http_request::<RawResponse>(request, config, Default::default()).await?;
++            let response = self
++                .send_http_request::<RawResponse>(request, config, Default::default(), None)
++                .await?;
+             Ok(response.0)
+         }
+         .instrument(make_span(self, &config))
+@@ -194,6 +234,7 @@
+         request: http::Request<Bytes>,
+         config: RequestConfig,
+         send_progress: SharedObservable<TransmissionProgress>,
++        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
+     ) -> Result<R, HttpError>
+     where
+         R: IncomingResponse,
+@@ -245,7 +286,8 @@
+         // There's a bunch of state in send_request, factor out a pinned
+         // inner future to reduce the size of futures that await this
+         // function.
+-        match Box::pin(self.send_request::<R>(request, config, send_progress)).await {
++        match Box::pin(self.send_request::<R>(request, config, send_progress, transmit_guard)).await
++        {
+             Ok(response) => {
+                 log_got_response();
+                 Ok(response)
+@@ -274,6 +316,25 @@
+     )
+ }
+ 
++/// Run `transmit_guard`, if any, for the `retry_number`th transmission of
++/// `request` (counting from 1).
++async fn guard_transmission(
++    transmit_guard: Option<&(SharedTransmitGuard, TransmitReason)>,
++    request: &http::Request<Bytes>,
++    retry_number: u64,
++) -> Result<(), HttpError> {
++    let Some((guard, reason)) = transmit_guard else {
++        return Ok(());
++    };
++    let reason = if retry_number > 1 { TransmitReason::Retry } else { *reason };
++    let attempt = TransmitAttempt {
++        reason,
++        method: request.method().clone(),
++        path: request.uri().path().to_owned(),
++    };
++    guard.before_transmit(attempt).await.map_err(HttpError::TransmitRefused)
++}
++
+ /// The raw body of a response to a request sent with
+ /// [`HttpClient::send_raw()`].
+ struct RawResponse(Vec<u8>);
+--- a/src/http_client/native.rs
++++ b/src/http_client/native.rs
+@@ -30,11 +30,15 @@
+ use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpResponseError};
+ use tracing::{debug, info, warn};
+ 
+-use super::{DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, response_to_http_response};
++use super::{
++    DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, guard_transmission,
++    response_to_http_response,
++};
+ use crate::{
+     HttpResult,
+     config::RequestConfig,
+     error::{HttpError, RetryKind},
++    transmit_guard::{SharedTransmitGuard, TransmitReason},
+ };
+ 
+ impl HttpClient {
+@@ -43,6 +47,7 @@
+         request: http::Request<Bytes>,
+         config: RequestConfig,
+         send_progress: SharedObservable<TransmissionProgress>,
++        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
+     ) -> HttpResult<R>
+     where
+         R: IncomingResponse,
+@@ -149,6 +154,15 @@
+         let send_request = || {
+             let send_progress = send_progress.clone();
+             async {
++                // Ask the guard before every transmission, retries included,
++                // after the request has been serialized and as late as
++                // possible before the transport sees it.
++                guard_transmission(
++                    transmit_guard.as_ref(),
++                    &request,
++                    retry_count.load(Ordering::SeqCst),
++                )
++                .await?;
+                 let response = send_request_inner(
+                     &self.inner,
+                     &request,
+--- a/src/http_client/wasm.rs
++++ b/src/http_client/wasm.rs
+@@ -18,7 +18,11 @@
+ use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpResponseError};
+ 
+ use super::{HttpClient, TransmissionProgress, response_to_http_response};
+-use crate::{config::RequestConfig, error::HttpError};
++use crate::{
++    config::RequestConfig,
++    error::HttpError,
++    transmit_guard::{SharedTransmitGuard, TransmitReason},
++};
+ 
+ impl HttpClient {
+     pub(super) async fn send_request<R>(
+@@ -26,11 +30,15 @@
+         request: http::Request<Bytes>,
+         _config: RequestConfig,
+         _send_progress: SharedObservable<TransmissionProgress>,
++        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
+     ) -> Result<R, HttpError>
+     where
+         R: IncomingResponse,
+         HttpError: From<FromHttpResponseError<R::EndpointError>>,
+     {
++        // There are no retries on wasm, so this is the only transmission.
++        super::guard_transmission(transmit_guard.as_ref(), &request, 1).await?;
++
+         tracing::debug!("Sending request");
+ 
+         let request = reqwest::Request::try_from(request)?;
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -65,6 +65,7 @@
+ }
+ pub mod sliding_sync;
+ pub mod sync;
++pub mod transmit_guard;
+ #[cfg(feature = "experimental-widgets")]
+ pub mod widget;
+ 
+--- a/src/room/futures.rs
++++ b/src/room/futures.rs
+@@ -48,6 +48,7 @@
+     Result, TransmissionProgress,
+     attachment::AttachmentConfig,
+     config::RequestConfig,
++    transmit_guard::SharedTransmitGuard,
+     utils::{IntoRawMessageLikeEventContent, IntoRawStateEventContent},
+ };
+ 
+@@ -226,6 +227,47 @@
+         self
+     }
+ 
++    /// Prepare the event without sending it.
++    ///
++    /// This runs every step of sending the event that comes before the
++    /// request to the homeserver: it checks that the room is joined, picks the
++    /// transaction ID, and, if the room is encrypted, syncs the members,
++    /// queries their keys, shares the room key and encrypts the content.
++    ///
++    /// The returned [`PreparedRawMessageLikeEvent`] reports the decision taken
++    /// (encrypted or not) and can be awaited to send the event, optionally
++    /// with a [`TransmitGuard`] that runs immediately before the request
++    /// reaches the transport. Awaiting a `SendRawMessageLikeEvent` directly is
++    /// the same as preparing it and then sending the prepared event.
++    ///
++    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
++    pub async fn prepare(self) -> Result<PreparedRawMessageLikeEvent<'a>> {
++        let Self {
++            room,
++            event_type,
++            content,
++            tracing_span,
++            transaction_id,
++            request_config,
++            #[cfg(feature = "unstable-msc4354")]
++            sticky_duration,
++        } = self;
++
++        let prepared = prepare_message_like_event(room, event_type, content, transaction_id)
++            .instrument(tracing_span.clone())
++            .await?;
++
++        Ok(PreparedRawMessageLikeEvent {
++            room,
++            prepared,
++            tracing_span,
++            request_config,
++            transmit_guard: None,
++            #[cfg(feature = "unstable-msc4354")]
++            sticky_duration,
++        })
++    }
++
+     /// Send the event as a delayed event ([MSC4140]) instead of sending it
+     /// right away.
+     ///
+@@ -258,21 +300,79 @@
+     boxed_into_future!(extra_bounds: 'a);
+ 
+     fn into_future(self) -> Self::IntoFuture {
++        Box::pin(async move { self.prepare().await?.await })
++    }
++}
++
++/// A message-like event that has been prepared for sending, returned by
++/// [`SendRawMessageLikeEvent::prepare`].
++///
++/// Await it to send the event.
++#[allow(missing_debug_implementations)]
++pub struct PreparedRawMessageLikeEvent<'a> {
++    room: &'a Room,
++    prepared: PreparedMessageLikeEvent<'a>,
++    tracing_span: Span,
++    request_config: Option<RequestConfig>,
++    transmit_guard: Option<SharedTransmitGuard>,
++    #[cfg(feature = "unstable-msc4354")]
++    sticky_duration: Option<StickyDurationMs>,
++}
++
++impl PreparedRawMessageLikeEvent<'_> {
++    /// The transaction ID the event will be sent with.
++    pub fn transaction_id(&self) -> &TransactionId {
++        &self.prepared.txn_id
++    }
++
++    /// The event type that will be sent: `m.room.encrypted` if the content
++    /// was encrypted.
++    pub fn event_type(&self) -> &str {
++        self.prepared.event_type
++    }
++
++    /// Whether preparation encrypted the content.
++    ///
++    /// This is the encryption decision the event will be sent with, which can
++    /// differ from an earlier reading of the room's encryption state.
++    pub fn is_encrypted(&self) -> bool {
++        self.prepared.encryption_info.is_some()
++    }
++
++    /// The encryption info, if preparation encrypted the content.
++    pub fn encryption_info(&self) -> Option<&EncryptionInfo> {
++        self.prepared.encryption_info.as_ref()
++    }
++
++    /// Run `guard` immediately before each transmission of the room event
++    /// request, after it has been serialized.
++    ///
++    /// If the guard refuses, the request does not reach the transport and
++    /// sending fails with [`HttpError::TransmitRefused`].
++    ///
++    /// [`HttpError::TransmitRefused`]: crate::HttpError::TransmitRefused
++    pub fn with_transmit_guard(mut self, guard: SharedTransmitGuard) -> Self {
++        self.transmit_guard = Some(guard);
++        self
++    }
++}
++
++impl<'a> IntoFuture for PreparedRawMessageLikeEvent<'a> {
++    type Output = Result<SendMessageLikeEventResult>;
++    boxed_into_future!(extra_bounds: 'a);
++
++    fn into_future(self) -> Self::IntoFuture {
+         let Self {
+             room,
+-            event_type,
+-            content,
++            prepared: PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info },
+             tracing_span,
+-            transaction_id,
+             request_config,
++            transmit_guard,
+             #[cfg(feature = "unstable-msc4354")]
+             sticky_duration,
+         } = self;
+ 
+         let fut = async move {
+-            let PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info } =
+-                prepare_message_like_event(room, event_type, content, transaction_id).await?;
+-
+             let request = send_message_event::v3::Request::new_raw(
+                 room.room_id().to_owned(),
+                 txn_id,
+@@ -282,7 +382,12 @@
+             #[cfg(feature = "unstable-msc4354")]
+             let request = assign!(request, { sticky_duration_ms: sticky_duration });
+ 
+-            let response = room.client.send(request).with_request_config(request_config).await?;
++            let response = room
++                .client
++                .send(request)
++                .with_request_config(request_config)
++                .with_transmit_guard(transmit_guard)
++                .await?;
+ 
+             Span::current().record("event_id", tracing::field::debug(&response.event_id));
+             info!("Sent event in room");
+--- a/src/transmit_guard.rs
++++ b/src/transmit_guard.rs
+@@ -0,0 +1,83 @@
++// Copyright 2026 The Matrix.org Foundation C.I.C.
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++//     http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++//! A caller-supplied check that runs immediately before a request is handed
++//! to the HTTP transport.
++//!
++//! A caller that must record, durably, that it is about to send a
++//! non-idempotent request (for example, a room event whose transaction ID the
++//! homeserver may have forgotten by the time of a retry) can attach a
++//! [`TransmitGuard`]. The guard runs after the request has been serialized,
++//! with its final method and path, and the transport is not reached unless
++//! the guard succeeds. It runs again before every further transmission of the
++//! same request, and is told why that transmission is happening.
++
++use std::{error::Error as StdError, fmt, sync::Arc};
++
++use matrix_sdk_common::{BoxFuture, SendOutsideWasm, SyncOutsideWasm};
++
++/// Why a request is about to be handed to the transport.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub enum TransmitReason {
++    /// The first transmission of this request.
++    Initial,
++    /// A resend after the homeserver rejected the previous transmission's
++    /// access token with `M_UNKNOWN_TOKEN` and the SDK refreshed the token.
++    ///
++    /// The previous transmission received an explicit rejection, so the
++    /// homeserver did not act on it.
++    AuthResend,
++    /// A retry, under the request's [`RequestConfig`], of a transmission that
++    /// failed. The earlier transmission may or may not have reached the
++    /// homeserver.
++    ///
++    /// [`RequestConfig`]: crate::config::RequestConfig
++    Retry,
++}
++
++/// The transmission a [`TransmitGuard`] is asked to allow.
++#[derive(Clone, Debug)]
++#[non_exhaustive]
++pub struct TransmitAttempt {
++    /// Why this transmission is happening.
++    pub reason: TransmitReason,
++    /// The HTTP method of the serialized request.
++    pub method: http::Method,
++    /// The path of the serialized request, without its query string.
++    pub path: String,
++}
++
++/// The error a [`TransmitGuard`] refuses a transmission with.
++pub type TransmitGuardError = Box<dyn StdError + Send + Sync>;
++
++/// A check that must succeed before a request reaches the transport.
++///
++/// See the [module documentation](self).
++pub trait TransmitGuard: fmt::Debug + SendOutsideWasm + SyncOutsideWasm {
++    /// Allow or refuse `attempt`.
++    ///
++    /// The request is not handed to the transport until the returned future
++    /// resolves, and never if it resolves to an error. The error is returned
++    /// to the caller as [`HttpError::TransmitRefused`].
++    ///
++    /// [`HttpError::TransmitRefused`]: crate::HttpError::TransmitRefused
++    fn before_transmit(
++        &self,
++        attempt: TransmitAttempt,
++    ) -> BoxFuture<'_, Result<(), TransmitGuardError>>;
++}
++
++/// A shared [`TransmitGuard`].
++pub type SharedTransmitGuard = Arc<dyn TransmitGuard>;

@@ -30,11 +30,15 @@ use reqwest::tls;
 use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpResponseError};
 use tracing::{debug, info, warn};
 
-use super::{DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, response_to_http_response};
+use super::{
+    DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, guard_transmission,
+    response_to_http_response,
+};
 use crate::{
     HttpResult,
     config::RequestConfig,
     error::{HttpError, RetryKind},
+    transmit_guard::{SharedTransmitGuard, TransmitReason},
 };
 
 impl HttpClient {
@@ -43,6 +47,7 @@ impl HttpClient {
         request: http::Request<Bytes>,
         config: RequestConfig,
         send_progress: SharedObservable<TransmissionProgress>,
+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
     ) -> HttpResult<R>
     where
         R: IncomingResponse,
@@ -149,6 +154,15 @@ impl HttpClient {
         let send_request = || {
             let send_progress = send_progress.clone();
             async {
+                // Ask the guard before every transmission, retries included,
+                // after the request has been serialized and as late as
+                // possible before the transport sees it.
+                guard_transmission(
+                    transmit_guard.as_ref(),
+                    &request,
+                    retry_count.load(Ordering::SeqCst),
+                )
+                .await?;
                 let response = send_request_inner(
                     &self.inner,
                     &request,

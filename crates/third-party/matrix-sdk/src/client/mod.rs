@@ -134,6 +134,7 @@ use crate::{
     send_queue::{SendQueue, SendQueueData},
     sliding_sync::Version as SlidingSyncVersion,
     sync::{RoomUpdate, SyncResponse},
+    transmit_guard::{SharedTransmitGuard, TransmitReason},
 };
 #[cfg(feature = "e2e-encryption")]
 use crate::{
@@ -2381,6 +2382,7 @@ impl Client {
             request,
             config: None,
             send_progress: Default::default(),
+            transmit_guard: None,
         }
     }
 
@@ -2389,6 +2391,25 @@ impl Client {
         request: Request,
         config: Option<RequestConfig>,
         send_progress: SharedObservable<TransmissionProgress>,
+    ) -> HttpResult<Request::IncomingResponse>
+    where
+        Request: OutgoingRequest + Debug,
+        Request::Authentication: SupportedAuthScheme,
+        Request::PathBuilder: SupportedPathBuilder,
+        for<'a> <Request::PathBuilder as PathBuilder>::Input<'a>: SendOutsideWasm + SyncOutsideWasm,
+        HttpError: From<FromHttpResponseError<Request::EndpointError>>,
+    {
+        self.send_inner_guarded(request, config, send_progress, None).await
+    }
+
+    /// [`Self::send_inner`], running `transmit_guard` before each
+    /// transmission.
+    pub(crate) async fn send_inner_guarded<Request>(
+        &self,
+        request: Request,
+        config: Option<RequestConfig>,
+        send_progress: SharedObservable<TransmissionProgress>,
+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
     ) -> HttpResult<Request::IncomingResponse>
     where
         Request: OutgoingRequest + Debug,
@@ -2407,13 +2428,14 @@ impl Client {
         let result = self
             .inner
             .http_client
-            .send(
+            .send_guarded(
                 request,
                 config,
                 homeserver,
                 access_token.as_deref(),
                 path_builder_input,
                 send_progress,
+                transmit_guard,
             )
             .await;
 
@@ -6157,6 +6179,7 @@ pub(crate) mod tests {
             request: upload_request,
             config: None,
             send_progress: SharedObservable::new(TransmissionProgress::default()),
+            transmit_guard: None,
         };
         let media_request = SendMediaUploadRequest::new(request);
 

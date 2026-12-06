@@ -65,6 +65,7 @@ pub mod futures {
 }
 pub mod sliding_sync;
 pub mod sync;
+pub mod transmit_guard;
 #[cfg(feature = "experimental-widgets")]
 pub mod widget;
 
