@@ -1314,6 +1314,108 @@ describe('RoomPage', () => {
     ])
   })
 
+  it.each([
+    { accountId: ACCOUNT, roomId: '!other:hs' },
+    { accountId: '6b53f7f0-0000-4000-8000-000000000002', roomId: ROOM },
+  ])(
+    'clears blocked edit recovery when navigating to $accountId/$roomId',
+    async ({ accountId, roomId }) => {
+      const edits = vi.fn(() =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'verified_user_changed_identity',
+              message: 'Trust refused',
+            },
+            user_ids: ['@changed:hs'],
+          },
+          { status: 409 },
+        ),
+      )
+      const withdraw = vi.fn(() => new HttpResponse(null, { status: 204 }))
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/capabilities`, () =>
+          HttpResponse.json({ data: {} }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          () => HttpResponse.json({ data: [] }),
+        ),
+        http.put(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/events/:eventId`,
+          edits,
+        ),
+        http.post(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/users/:userId/identity/withdraw_verification`,
+          withdraw,
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${accountId}/rooms/${encodeURIComponent(roomId)}/timeline`,
+          () =>
+            HttpResponse.json({
+              data: {
+                events: [
+                  event('$destination', T0, {
+                    account_id: accountId,
+                    room_id: roomId,
+                  }),
+                ],
+                next_cursor: null,
+              },
+            }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${accountId}/rooms/:roomId/threads`,
+          () => HttpResponse.json({ data: [] }),
+        ),
+      )
+      const { findByRole, findByText, getByRole, queryByRole, queryByText } =
+        renderRoom([event('$mine', T0, { sender: '@me:hs' })], {
+          rooms: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: '@me:hs',
+              room_id: ROOM,
+              name: 'Ops',
+            },
+            {
+              account_id: accountId,
+              account_user_id: '@me:hs',
+              room_id: roomId,
+              name: 'Destination',
+            },
+          ] as RoomDto[],
+        })
+      fireEvent.keyDown(await findByRole('textbox', { name: 'Message Ops' }), {
+        key: 'ArrowUp',
+      })
+      const composer = getByRole('textbox', { name: 'Message Ops' })
+      fireEvent.input(composer, { target: { value: 'Edit from another room' } })
+      fireEvent.keyDown(composer, { key: 'Enter' })
+      await findByRole('button', { name: 'Review blocked send' })
+
+      window.history.pushState(
+        null,
+        '',
+        `/${accountId}/rooms/${encodeURIComponent(roomId)}`,
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+      await findByText('body of $destination')
+
+      expect(queryByRole('button', { name: 'Review blocked send' })).toBeNull()
+      expect(queryByText('Editing', { exact: true })).toBeNull()
+      expect(
+        (
+          getByRole('textbox', {
+            name: 'Message Destination',
+          }) as HTMLTextAreaElement
+        ).value,
+      ).toBe('')
+      expect(edits).toHaveBeenCalledTimes(1)
+      expect(withdraw).not.toHaveBeenCalled()
+    },
+  )
+
   it('uses live account verification for withheld keys and own-identity alerts', async () => {
     const services = testServices()
     let ownChanged = false

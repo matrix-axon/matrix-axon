@@ -1,6 +1,14 @@
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { createApiClient } from '../api/client'
 import { createMediaService } from '../media/media-service'
 import { createTimelineStore, type EventDto } from './timeline'
@@ -34,7 +42,7 @@ beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => server.resetHandlers())
 afterAll(() => server.close())
 
-function makeStore(threadRoot?: string) {
+function makeStores() {
   const auth = {
     getToken: () => 'tok-test',
     onAuthFailure: () => {},
@@ -42,7 +50,12 @@ function makeStore(threadRoot?: string) {
   }
   const api = createApiClient(auth, BASE_URL)
   const media = createMediaService({ auth, baseUrl: BASE_URL })
-  return createTimelineStore(api, media, ACCOUNT, ROOM, threadRoot)
+  return (threadRoot?: string) =>
+    createTimelineStore(api, media, ACCOUNT, ROOM, threadRoot)
+}
+
+function makeStore(threadRoot?: string) {
+  return makeStores()(threadRoot)
 }
 
 describe('send', () => {
@@ -450,6 +463,96 @@ describe('toggleReaction', () => {
     expect(await failure?.retry()).toBe(true)
     expect(store.reactionTrustFailure.value).toBeNull()
     expect(submitted).toEqual([{ key: '👍' }, { key: '👍' }])
+  })
+
+  it.each(['room', 'thread'])(
+    'joins an in-flight reaction from the %s',
+    async (surface) => {
+      let markPosted!: () => void
+      const posted = new Promise<void>((resolve) => {
+        markPosted = resolve
+      })
+      let finishRequest!: () => void
+      const finish = new Promise<void>((resolve) => {
+        finishRequest = resolve
+      })
+      const post = vi.fn(async () => {
+        if (post.mock.calls.length === 1) {
+          markPosted()
+          await finish
+          return HttpResponse.json({ data: { event_id: '$rx' } })
+        }
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'own_device_not_cross_signed',
+              message: 'Trust refused',
+            },
+          },
+          { status: 409 },
+        )
+      })
+      server.use(
+        http.post(`${ROOM_EVENT_PATH}/reactions`, post),
+        http.get(EVENTS_PATH, () =>
+          HttpResponse.json({ data: event('$a', 100) }),
+        ),
+      )
+      const buildStore = makeStores()
+      const store = buildStore()
+      const other = surface === 'room' ? store : buildStore('$a')
+      const target = event('$a', 100)
+      const first = store.toggleReaction(target, '👍')
+      await posted
+      const second = other.toggleReaction(target, '👍')
+      finishRequest()
+
+      expect(await Promise.all([first, second])).toEqual([true, true])
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(store.reactionTrustFailure.value).toBeNull()
+      expect(other.reactionTrustFailure.value).toBeNull()
+    },
+  )
+
+  it('keeps the shared reaction in flight while either view refreshes', async () => {
+    let markRefresh!: () => void
+    const refreshing = new Promise<void>((resolve) => {
+      markRefresh = resolve
+    })
+    let finishRefresh!: () => void
+    const finish = new Promise<void>((resolve) => {
+      finishRefresh = resolve
+    })
+    const post = vi.fn(() => HttpResponse.json({ data: { event_id: '$rx' } }))
+    const refresh = vi.fn(async () => {
+      if (refresh.mock.calls.length === 2) {
+        markRefresh()
+        await finish
+      }
+      return HttpResponse.json({ data: event('$a', 100) })
+    })
+    server.use(
+      http.post(`${ROOM_EVENT_PATH}/reactions`, post),
+      http.get(EVENTS_PATH, refresh),
+    )
+
+    const buildStore = makeStores()
+    const room = buildStore()
+    const thread = buildStore('$a')
+    const target = event('$a', 100)
+    const first = room.toggleReaction(target, '👍')
+    const second = thread.toggleReaction(target, '👍')
+    await refreshing
+    await Promise.race([first, second])
+    const third = thread.toggleReaction(target, '👍')
+    finishRefresh()
+
+    expect(await Promise.all([first, second, third])).toEqual([
+      true,
+      true,
+      true,
+    ])
+    expect(post).toHaveBeenCalledTimes(1)
   })
 
   it('redacts my reaction event when toggling off', async () => {

@@ -181,16 +181,28 @@ export function useMessageComposer(options: MessageComposerOptions): {
     rooms,
     roomTitles,
     ownUserId,
+    attachmentScope,
     onMutation,
   } = options
-  const [action, setActionState] = useState<ComposerAction | null>(null)
-  const currentTimeline = useRef<TimelineStore | null>(timeline)
+  // RoomPage stays mounted across navigation. Only expose actions and
+  // failed edits from this visit, including the first render of a new room.
+  const scope = useMemo(
+    () => ({ timeline, accountId, attachmentScope }),
+    [timeline, accountId, attachmentScope],
+  )
+  const [scopedAction, setScopedAction] = useState<{
+    scope: typeof scope
+    action: ComposerAction
+  } | null>(null)
+  const action = scopedAction?.scope === scope ? scopedAction.action : null
+  const activeScope = useRef<typeof scope | null>(scope)
   useLayoutEffect(() => {
-    currentTimeline.current = timeline
+    activeScope.current = scope
+    setScopedAction((current) => (current?.scope === scope ? current : null))
     return () => {
-      currentTimeline.current = null
+      activeScope.current = null
     }
-  }, [timeline])
+  }, [scope])
   const capabilities = options.linkPreviews?.capabilities
   // Edit mode reads the server's answer as it opens, and asks again when the
   // answer is not known yet (ADR 0132 § 8).
@@ -207,9 +219,10 @@ export function useMessageComposer(options: MessageComposerOptions): {
           },
         }
       }
-      setActionState(next)
+      if (activeScope.current === scope)
+        setScopedAction(next === null ? null : { scope, action: next })
     },
-    [capabilities],
+    [capabilities, scope],
   )
   // A yes that comes while such an edit is open upgrades it: a new action,
   // so the composer re-seeds its cards from the message, keeping the text.
@@ -221,11 +234,11 @@ export function useMessageComposer(options: MessageComposerOptions): {
       editAnswer !== true
     )
       return
-    setActionState({
+    setAction({
       ...action,
       previews: { ...action.previews, supported: true, pending: undefined },
     })
-  }, [action, editAnswer])
+  }, [action, editAnswer, setAction])
   const editInlineEmoji = useMemo(
     () =>
       action?.kind === 'edit'
@@ -444,6 +457,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
     // Dismiss the reply/edit mode immediately — don't hold the banner hostage
     // to the network round trip; the timeline renders the pending/failed
     // outcome.
+    if (activeScope.current !== scope) return false
     const current = action
     setAction(null)
     const senderId = ownUserId ?? undefined
@@ -470,6 +484,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
     }
     const formatted = await formatComposerBody(body, inlineEmoji)
     if (current?.kind === 'edit') {
+      if (activeScope.current !== scope) return false
       // Previews only against a server that keeps them; otherwise the field
       // is left out, as before ADR 0132 § 8.
       const draft = previews?.draft
@@ -500,7 +515,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
           },
         }),
       })
-      if (!ok && currentTimeline.current === timeline) {
+      if (!ok && activeScope.current === scope) {
         // A failed edit has no retryable echo (sends do), so re-open edit
         // mode carrying the text the user typed — the error banner alone
         // would silently discard it (WCR-10) — and, with previews, the

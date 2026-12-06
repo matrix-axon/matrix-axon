@@ -48,9 +48,20 @@ export type StickerSend = Pick<
 >
 
 type ReactionTrustFailure = {
+  eventId: string
+  key: string
   failure: SendTrustFailure
   retry: () => Promise<boolean>
 }
+
+type ReactionFlight = {
+  sent: Promise<boolean>
+  views: Map<Signal<ReactionTrustFailure | null>, Promise<boolean>>
+}
+
+// A thread root can be reacted to from both the room and thread timelines.
+// Share only active sends, partitioned by the API client and reaction target.
+const reactionFlights = new WeakMap<ApiClient, Map<string, ReactionFlight>>()
 
 export type LocalEchoStatus = 'pending' | 'failed'
 
@@ -1998,13 +2009,57 @@ export function createTimelineStore(
     return failures === 0
   }
 
-  async function sendReaction(
+  function sendReaction(
     eventId: string,
     key: string,
     shortcode: string | null,
+  ): Promise<boolean> {
+    const target = JSON.stringify([accountId, roomId, eventId, key])
+    let batches = reactionFlights.get(api)
+    if (batches === undefined) {
+      batches = new Map()
+      reactionFlights.set(api, batches)
+    }
+    const flights = batches
+    let flight = flights.get(target)
+    if (flight === undefined) {
+      // Register before dispatch changes any reactive state. The initiating
+      // timeline owns failure and retry, and each view refreshes on success.
+      const attempt = ++reactionAttempt
+      flight = {
+        sent: Promise.resolve().then(() =>
+          dispatchReaction(eventId, key, shortcode, attempt),
+        ),
+        views: new Map(),
+      }
+      flights.set(target, flight)
+      reactionTrustFailure.value = null
+    }
+
+    const { sent, views } = flight
+    const existing = views.get(reactionTrustFailure)
+    if (existing !== undefined) return existing
+
+    const done = sent
+      .then(async (ok) => {
+        if (ok) await confirmReaction(eventId, key)
+        return ok
+      })
+      .finally(() => {
+        views.delete(reactionTrustFailure)
+        // Keep the send registered until each view has reconciled its tally.
+        if (views.size === 0) flights.delete(target)
+      })
+    views.set(reactionTrustFailure, done)
+    return done
+  }
+
+  async function dispatchReaction(
+    eventId: string,
+    key: string,
+    shortcode: string | null,
+    attempt: number,
   ) {
-    const attempt = ++reactionAttempt
-    reactionTrustFailure.value = null
     const result = await mutateWithResult(() =>
       api.POST(
         '/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}/reactions',
@@ -2018,18 +2073,27 @@ export function createTimelineStore(
     )
     if (!result.ok) {
       if (result.trustFailure !== undefined && attempt === reactionAttempt) {
-        reactionTrustFailure.value = {
+        const refused: ReactionTrustFailure = {
+          eventId,
+          key,
           failure: result.trustFailure,
           retry: () =>
-            attempt === reactionAttempt && reactionTrustFailure.peek() !== null
+            reactionTrustFailure.peek() === refused
               ? sendReaction(eventId, key, shortcode)
               : Promise.resolve(false),
         }
+        reactionTrustFailure.value = refused
       }
       return false
     }
-    await refreshEvent(eventId)
     return true
+  }
+
+  async function confirmReaction(eventId: string, key: string) {
+    const refused = reactionTrustFailure.peek()
+    if (refused?.eventId === eventId && refused.key === key)
+      reactionTrustFailure.value = null
+    await refreshEvent(eventId)
   }
 
   return {

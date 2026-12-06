@@ -1121,8 +1121,8 @@ describe('reactions', () => {
 
     fireEvent.click((await findAllByRole('button', { name: 'React' }))[0])
     fireEvent.click(await findByRole('button', { name: '👍' }))
-    await waitFor(() => expect(posted).toEqual({ key: '👍' }))
-    expect(clearSearch).toHaveBeenCalledOnce()
+    await waitFor(() => expect(clearSearch).toHaveBeenCalledOnce())
+    expect(posted).toEqual({ key: '👍' })
 
     // The refreshed row now shows my chip; clicking it redacts my reaction.
     fireEvent.click(await findByText('👍 1'))
