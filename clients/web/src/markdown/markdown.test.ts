@@ -26,6 +26,17 @@ describe('markdownToHtmlIfFormatted', () => {
     expect(markdownToHtmlIfFormatted('# heading')).toBe('<h1>heading</h1>')
   })
 
+  it('preserves line breaks around links and other inline formatting', () => {
+    expect(
+      markdownToHtmlIfFormatted('First line\nSecond line\nhttps://example.org'),
+    ).toBe(
+      '<p>First line<br>Second line<br><a href="https://example.org">https://example.org</a></p>',
+    )
+    expect(markdownToHtmlIfFormatted('**First line**\nSecond line')).toBe(
+      '<p><strong>First line</strong><br>Second line</p>',
+    )
+  })
+
   it('converts lists, quotes, and fenced code blocks', () => {
     expect(markdownToHtmlIfFormatted('- a\n- b')).toContain('<ul>')
     expect(markdownToHtmlIfFormatted('> quoted')).toContain('<blockquote>')
@@ -72,6 +83,12 @@ describe('markdownToPlainText', () => {
   it('keeps raw HTML-looking prose as text', () => {
     expect(markdownToPlainText('**x** <script>alert(1)</script>')).toBe(
       'x <script>alert(1)</script>',
+    )
+  })
+
+  it('uses a space for each rendered line break', () => {
+    expect(markdownToPlainText('first\nsecond  \nthird')).toBe(
+      'first second third',
     )
   })
 })
