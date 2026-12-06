@@ -138,10 +138,10 @@ pub struct PendingUtd {
     pub trust_refused: bool,
 }
 
-/// A bounded page of trust-refused events in `events.id` order.
-pub struct TrustRefusedBatch {
-    pub rows: Vec<PendingUtd>,
-    pub last_id: i64,
+/// A trust-refused event paired with its `events.id` pagination key.
+pub struct TrustRefusedEvent {
+    pub id: i64,
+    pub event: PendingUtd,
 }
 
 /// One row's reason for [`Store::record_utd_reasons`].
@@ -830,14 +830,14 @@ impl Store {
         Ok(rows)
     }
 
-    /// Select a bounded batch of rows the SDK refused due to sender trust.
+    /// Select a bounded batch in `events.id` order of rows the SDK refused due to sender trust.
     /// With a sender, the sender index avoids scanning the rest of the account.
     pub async fn trust_refused_batch(
         &self,
         account_id: Uuid,
         sender: Option<&str>,
         after_id: i64,
-    ) -> Result<Option<TrustRefusedBatch>, StoreError> {
+    ) -> Result<Vec<TrustRefusedEvent>, StoreError> {
         let sender_filter = if sender.is_some() {
             "AND sender = $4"
         } else {
@@ -856,17 +856,15 @@ impl Store {
         if let Some(sender) = sender {
             query = query.bind(sender);
         }
-        let rows = query.fetch_all(&self.maintenance_pool).await?;
-        let Some(last) = rows.last() else {
-            return Ok(None);
-        };
-        Ok(Some(TrustRefusedBatch {
-            last_id: last.try_get("id")?,
-            rows: rows
-                .iter()
-                .map(<PendingUtd as sqlx_core::from_row::FromRow<'_, PgRow>>::from_row)
-                .collect::<Result<_, _>>()?,
-        }))
+        Ok(query
+            .try_map(|row: PgRow| {
+                Ok(TrustRefusedEvent {
+                    id: row.try_get("id")?,
+                    event: sqlx_core::from_row::FromRow::from_row(&row)?,
+                })
+            })
+            .fetch_all(&self.maintenance_pool)
+            .await?)
     }
 
     /// Load pending UTDs for the startup sweep. The default excludes rows

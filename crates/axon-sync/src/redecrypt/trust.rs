@@ -1,19 +1,20 @@
 //! Drivers for retries after changes to sender trust or account policy (ADR 0136).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::future::Future;
 use std::time::Duration;
 
-use axon_store::{StoreError, TrustRefusedBatch};
+use axon_store::{PendingUtd, StoreError};
 use futures_util::{stream, stream::BoxStream, StreamExt};
 use matrix_sdk::{ruma::OwnedUserId, Client};
 use tokio_util::sync::CancellationToken;
 
-use super::{redecrypt_rows, RedecryptContext};
+use super::{redecrypt_rows, RedecryptContext, RedecryptSummary};
 
 const DEBOUNCE: Duration = Duration::from_secs(1);
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+const ACCOUNT_RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 
 type SenderUpdates = BoxStream<'static, Vec<OwnedUserId>>;
 
@@ -181,13 +182,18 @@ async fn retry_senders(
                 .trust_refused_batch(account_id, Some(sender.as_str()), after_id)
                 .await
             {
-                Ok(Some(batch)) => {
-                    after_id = batch.last_id;
+                Ok(batch) => {
+                    let Some(last) = batch.last() else { break };
+                    after_id = last.id;
                     counts
-                        .retry_batch(client, ctx, batch, Some(sender.as_str()))
+                        .retry_batch(
+                            client,
+                            ctx,
+                            batch.into_iter().map(|row| row.event).collect(),
+                            Some(sender.as_str()),
+                        )
                         .await;
                 }
-                Ok(None) => break,
                 Err(error) => {
                     tracing::warn!(%account_id, %sender, %error, "failed to load trust-refused messages for sender");
                     break;
@@ -204,6 +210,7 @@ async fn retry_account(client: &Client, ctx: &RedecryptContext<'_>, cancel: &Can
     let account_id = ctx.account_id;
     let mut counts = RetryCounts::default();
     let mut started = false;
+    let mut delay = RETRY_DELAY;
     loop {
         let result = tokio::select! {
             biased;
@@ -211,24 +218,34 @@ async fn retry_account(client: &Client, ctx: &RedecryptContext<'_>, cancel: &Can
             result = resume_account(client, ctx, &mut counts, &mut started) => result,
         };
         match result {
-            Ok(()) => {
+            Ok(AccountPass::Finished) => {
                 if started {
                     counts.log_run(account_id, "policy_disabled", "finished");
                 }
                 return;
             }
+            Ok(AccountPass::WaitingForEvents) => {
+                tracing::debug!(%account_id, "account trust retry paused; some event attempts are still pending");
+            }
             Err(error) => {
                 tracing::warn!(%account_id, %error, "account trust retry paused; will resume from checkpoint");
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(RETRY_DELAY) => {},
-                }
             }
         }
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep(delay) => {},
+        }
+        delay = (delay * 2).min(ACCOUNT_RETRY_MAX_DELAY);
     }
     if started {
         counts.log_run(account_id, "policy_disabled", "interrupted");
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum AccountPass {
+    Finished,
+    WaitingForEvents,
 }
 
 async fn resume_account(
@@ -236,36 +253,58 @@ async fn resume_account(
     ctx: &RedecryptContext<'_>,
     counts: &mut RetryCounts,
     started: &mut bool,
-) -> Result<(), StoreError> {
+) -> Result<AccountPass, StoreError> {
     let RedecryptContext {
         store, account_id, ..
     } = *ctx;
     let Some(mut cursor) = store.trust_refused_retry_cursor(account_id).await? else {
-        return Ok(());
+        return Ok(AccountPass::Finished);
     };
     *started = true;
+    let mut scan_after = cursor;
+    let mut blocked = false;
     loop {
-        let next = match store.trust_refused_batch(account_id, None, cursor).await? {
-            Some(batch) => {
-                let last_id = batch.last_id;
-                // A crash or shutdown mid-batch leaves the cursor alone. The
-                // next run selects only rows that are still refused.
-                counts.retry_batch(client, ctx, batch, None).await;
-                Some(last_id)
+        let batch = store
+            .trust_refused_batch(account_id, None, scan_after)
+            .await?;
+        let Some(last) = batch.last() else {
+            break;
+        };
+        scan_after = last.id;
+        let (keys, events): (Vec<_>, Vec<_>) = batch
+            .into_iter()
+            .map(|row| ((row.id, row.event.event_id.clone()), row.event))
+            .unzip();
+        let summary = counts.retry_batch(client, ctx, events, None).await;
+        // Leave the durable cursor before the first row without a stored
+        // attempt. Keep scanning in memory so a room that is still missing
+        // cannot hold up independent rooms later in the backlog.
+        if !blocked {
+            let stored: HashSet<_> = summary.attempted_event_ids.into_iter().collect();
+            let next = keys
+                .into_iter()
+                .take_while(|(_, event_id)| stored.contains(event_id))
+                .last()
+                .map_or(cursor, |(id, _)| id);
+            blocked = next < scan_after;
+            if next != cursor {
+                if !store
+                    .checkpoint_trust_refused_retry(account_id, cursor, Some(next))
+                    .await?
+                {
+                    return Ok(AccountPass::Finished);
+                }
+                cursor = next;
             }
-            None => None,
-        };
-        if !store
-            .checkpoint_trust_refused_retry(account_id, cursor, next)
-            .await?
-        {
-            return Ok(());
         }
-        let Some(next) = next else {
-            return Ok(());
-        };
-        cursor = next;
     }
+    if blocked {
+        return Ok(AccountPass::WaitingForEvents);
+    }
+    store
+        .checkpoint_trust_refused_retry(account_id, cursor, None)
+        .await?;
+    Ok(AccountPass::Finished)
 }
 
 #[derive(Default)]
@@ -280,18 +319,19 @@ impl RetryCounts {
         &mut self,
         client: &Client,
         ctx: &RedecryptContext<'_>,
-        batch: TrustRefusedBatch,
+        rows: Vec<PendingUtd>,
         sender: Option<&str>,
-    ) {
-        let selected = batch.rows.len();
+    ) -> RedecryptSummary {
+        let selected = rows.len();
         // A trust refusal means the SDK had the session. Reuse the normal
         // queue's decryption, transactional back-fill and live notification.
-        let summary = redecrypt_rows(client, ctx, batch.rows, None, None).await;
+        let summary = redecrypt_rows(client, ctx, rows, None, None).await;
         self.selected += selected;
         self.decrypted += summary.decrypted;
         self.still_refused += summary.still_refused;
-        tracing::info!(account_id = %ctx.account_id, sender, selected, decrypted = summary.decrypted,
+        tracing::info!(account_id = %ctx.account_id, sender, selected, stored_attempts = summary.attempted_event_ids.len(), decrypted = summary.decrypted,
             still_refused = summary.still_refused, "trust-refused message retry batch finished");
+        summary
     }
 
     fn log_run(&self, account_id: uuid::Uuid, trigger: &str, outcome: &str) {
@@ -302,10 +342,225 @@ impl RetryCounts {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::user_id;
-    use tokio::sync::{mpsc, Notify};
+    use std::sync::Arc;
+
+    use axon_core::{DatabaseConfig, DatabaseTimeouts, LiveFrame};
+    use axon_store::Store;
+    use axum::{extract::Path, routing::post, Json, Router};
+    use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+    use matrix_sdk::ruma::{room_id, user_id, RoomId};
+    use matrix_sdk_base::crypto::store::{types::Changes, CryptoStore, MemoryStore};
+    use matrix_sdk_base::crypto::vodozemac::megolm::{GroupSession, SessionConfig};
+    use matrix_sdk_base::store::StoreConfig;
+    use serde_json::json;
+    use tokio::sync::{broadcast, mpsc, Notify};
+    use uuid::Uuid;
 
     use super::*;
+    use crate::redecrypt::backup_gate_tests::client_with_homeserver;
+    use crate::redecrypt::key_arrival_tests::{encrypted_event, inbound_session};
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn trust_refused_retry_survives_cold_rooms_and_failed_writes() {
+        let store = Store::connect_with_config(&DatabaseConfig {
+            url: std::env::var("DATABASE_URL").unwrap(),
+            max_connections: 3,
+            timeouts: DatabaseTimeouts {
+                lock_secs: 1,
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+        let account_id = store
+            .upsert_account(
+                &format!("@trust-{}:localhost", Uuid::new_v4()),
+                "https://hs.example.org",
+            )
+            .await
+            .unwrap()
+            .account_id;
+        store
+            .set_exclude_insecure_devices(account_id, true)
+            .await
+            .unwrap();
+        store
+            .set_exclude_insecure_devices(account_id, false)
+            .await
+            .unwrap();
+        let bulk = store.with_bulk_writes();
+        let (live_tx, mut live_rx) = broadcast::channel(256);
+        let ctx = RedecryptContext {
+            store: &bulk,
+            account_id,
+            index: None,
+            live_tx: &live_tx,
+        };
+
+        let crypto_store = Arc::new(MemoryStore::new());
+        let builder = Client::builder().store_config(
+            StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+                .crypto_store(Arc::clone(&crypto_store)),
+        );
+        let app = Router::new().route(
+            "/_matrix/client/v3/rooms/{room_id}/join",
+            post(|Path(room_id): Path<String>| async move { Json(json!({"room_id": room_id})) }),
+        );
+        let client = client_with_homeserver(builder, app).await;
+        let ready = room_id!("!ready:localhost");
+        let cold = room_id!("!cold:localhost");
+        let mut ready_outbound = GroupSession::new(SessionConfig::version_1());
+        let mut cold_outbound = GroupSession::new(SessionConfig::version_1());
+        let ready_key = inbound_session(ready, &ready_outbound);
+        let cold_key = inbound_session(cold, &cold_outbound);
+        let ready_sender_key = ready_key.sender_key().to_base64();
+        let cold_sender_key = cold_key.sender_key().to_base64();
+        crypto_store
+            .save_changes(Changes {
+                inbound_group_sessions: vec![ready_key, cold_key],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let prefix = insert_refused(
+            &store,
+            account_id,
+            ready,
+            "$prefix",
+            &mut ready_outbound,
+            &ready_sender_key,
+        )
+        .await;
+        insert_refused(
+            &store,
+            account_id,
+            ready,
+            "$locked",
+            &mut ready_outbound,
+            &ready_sender_key,
+        )
+        .await;
+        // Fill the first batch with rows awaiting hydration. The next page
+        // contains a ready room, and must be processed before that gap clears.
+        for i in 0..126 {
+            insert_refused(
+                &store,
+                account_id,
+                cold,
+                &format!("$cold-{i}"),
+                &mut cold_outbound,
+                &cold_sender_key,
+            )
+            .await;
+        }
+        insert_refused(
+            &store,
+            account_id,
+            ready,
+            "$later-page",
+            &mut ready_outbound,
+            &ready_sender_key,
+        )
+        .await;
+
+        let mut counts = RetryCounts::default();
+        let mut started = false;
+        assert_eq!(
+            resume_account(&client, &ctx, &mut counts, &mut started)
+                .await
+                .unwrap(),
+            AccountPass::WaitingForEvents
+        );
+        assert_eq!(
+            store.trust_refused_retry_cursor(account_id).await.unwrap(),
+            Some(0)
+        );
+
+        client.join_room_by_id(ready).await.unwrap();
+        let mut lock = store.pool().begin().await.unwrap();
+        sqlx_core::query::query(
+            "SELECT id FROM events WHERE account_id = $1 AND event_id = '$locked' FOR UPDATE",
+        )
+        .bind(account_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+        assert_eq!(
+            resume_account(&client, &ctx, &mut counts, &mut started)
+                .await
+                .unwrap(),
+            AccountPass::WaitingForEvents
+        );
+        assert_eq!(
+            store.trust_refused_retry_cursor(account_id).await.unwrap(),
+            Some(prefix)
+        );
+        assert!(store
+            .get_event(account_id, "$locked")
+            .await
+            .unwrap()
+            .unwrap()
+            .content
+            .is_none());
+        assert!(store
+            .get_event(account_id, "$cold-0")
+            .await
+            .unwrap()
+            .unwrap()
+            .content
+            .is_none());
+        assert!(store
+            .get_event(account_id, "$later-page")
+            .await
+            .unwrap()
+            .unwrap()
+            .content
+            .is_some());
+        lock.rollback().await.unwrap();
+
+        client.join_room_by_id(cold).await.unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            retry_account(&client, &ctx, &CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            store.trust_refused_retry_cursor(account_id).await.unwrap(),
+            None
+        );
+        assert!(store
+            .trust_refused_batch(account_id, None, 0)
+            .await
+            .unwrap()
+            .is_empty());
+        let mut decrypted = BTreeSet::new();
+        while let Ok(LiveFrame::EventDecrypted(frame)) = live_rx.try_recv() {
+            assert!(decrypted.insert(frame.event_id));
+        }
+        assert_eq!(decrypted.len(), 129);
+        assert!(decrypted.contains("$locked"));
+        assert!(decrypted.contains("$cold-0"));
+    }
+
+    async fn insert_refused(
+        store: &Store,
+        account_id: Uuid,
+        room: &RoomId,
+        event_id: &str,
+        outbound: &mut GroupSession,
+        sender_key: &str,
+    ) -> i64 {
+        let raw = encrypted_event(room, event_id, outbound, sender_key);
+        sqlx_core::query_scalar::query_scalar(
+            "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event, utd_reason) \
+             VALUES ($1, $2, $3, '@unknown:localhost', 1, 'm.room.encrypted', $4, 'sender_not_trusted') RETURNING id",
+        )
+        .bind(account_id).bind(event_id).bind(room.as_str()).bind(raw)
+        .fetch_one(store.pool()).await.unwrap()
+    }
 
     #[tokio::test(start_paused = true)]
     async fn deduplicates_bursts_and_keeps_reading_while_a_retry_runs() {
