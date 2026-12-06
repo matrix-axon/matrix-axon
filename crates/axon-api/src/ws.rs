@@ -25,6 +25,9 @@
 //! `account_data.changed` carries persisted Matrix account data (`m.tag`,
 //! `m.direct`, …; ADR 0103). `preferences.changed` carries instance-wide
 //! preference writes (`space_order`, `message_gestures`).
+//! `notification_settings.changed` names an account whose push rules changed,
+//! from any client, so open clients re-read its notification settings (ADR
+//! 0145).
 //!
 //! Delivery is **best-effort live tail**, not a replay: a client sees events
 //! that arrive after it connects, and uses the HTTP read API for history. The
@@ -356,6 +359,15 @@ impl From<SyncStateFrame> for SyncStateFramePayload {
     }
 }
 
+/// The `type` tag for a change to an account's push rules (ADR 0145 § 1).
+const NOTIFICATION_SETTINGS_CHANGED: &str = "notification_settings.changed";
+
+/// The wire payload for a `notification_settings.changed` frame: empty. The
+/// envelope's `account_id` names the account; a client re-reads the
+/// notification settings it displays. Raw `m.push_rules` stays off the bus.
+#[derive(Debug, Serialize)]
+struct NotificationSettingsFramePayload {}
+
 /// The `type` tag for a newly persisted (or refreshed) pending invite
 /// (ADR 0091).
 const INVITE_ADDED: &str = "invite.added";
@@ -622,6 +634,11 @@ fn encode_frame(frame: LiveFrame) -> Result<String, serde_json::Error> {
             kind: ACCOUNT_DATA_CHANGED,
             account_id: frame.account_id,
             payload: AccountDataFramePayload::from(frame),
+        }),
+        LiveFrame::NotificationSettingsChanged(frame) => serde_json::to_string(&WsEnvelope {
+            kind: NOTIFICATION_SETTINGS_CHANGED,
+            account_id: frame.account_id,
+            payload: NotificationSettingsFramePayload {},
         }),
         LiveFrame::PreferencesChanged(frame) => serde_json::to_string(&WsEnvelope {
             kind: PREFERENCES_CHANGED,
@@ -1094,6 +1111,17 @@ mod tests {
             v["payload"],
             serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse"]})
         );
+    }
+
+    #[test]
+    fn notification_settings_changed_frame_wire_shape() {
+        let account_id = Uuid::new_v4();
+        let v = decode(LiveFrame::NotificationSettingsChanged(
+            axon_core::NotificationSettingsFrame { account_id },
+        ));
+        assert_eq!(v["type"], "notification_settings.changed");
+        assert_eq!(v["account_id"], account_id.to_string());
+        assert_eq!(v["payload"], serde_json::json!({}));
     }
 
     #[test]

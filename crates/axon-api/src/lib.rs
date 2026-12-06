@@ -104,7 +104,7 @@ pub use search::{
 };
 pub use sender::{
     AccountActionsSender, EphemeralSender, LeaveOutcome, MembershipSender, MessageSender,
-    PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
+    NotificationSettingsSender, PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
 };
 pub use state::{AppState, BasePathSetupError, BootstrapConfig, ManagementConfig, WebClientConfig};
 pub use sync_state::SyncStateProvider;
@@ -713,6 +713,20 @@ fn routes(state: AppState) -> Router {
         .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/power_levels",
             put(routes::power_levels::set_power_levels).get(routes::power_levels::get_power_levels),
+        )
+        // Notification settings (ADR 0145 § 1): each room's mode and the
+        // account's defaults, all Matrix push rules written through
+        // matrix-sdk's `NotificationSettings`. Writes answer with the
+        // settings after the write, so the PUTs return data, not `{}`.
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/notification-mode",
+            get(routes::notification_settings::get_room_notification_mode)
+                .put(routes::notification_settings::set_room_notification_mode),
+        )
+        .route(
+            "/v1/accounts/{account_id}/notification-settings",
+            get(routes::notification_settings::get_notification_settings)
+                .put(routes::notification_settings::set_notification_settings),
         )
         // Account actions (ADR 0068, M19f): this account's own display name
         // and avatar, reading any user's profile, this account's ignore

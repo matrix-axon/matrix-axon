@@ -1,7 +1,7 @@
 //! Composition-root adapter: binds `axon-sync`'s concrete [`SdkGateway`] to
 //! `axon-api`'s [`MessageSender`], [`EphemeralSender`], [`MembershipSender`],
-//! [`RoomEntrySender`], [`RoomSettingsSender`], [`PowerLevelsSender`], and
-//! [`AccountActionsSender`] ports.
+//! [`RoomEntrySender`], [`RoomSettingsSender`], [`PowerLevelsSender`],
+//! [`NotificationSettingsSender`], and [`AccountActionsSender`] ports.
 //!
 //! `axon-api` and `axon-sync` never depend on each other; this binary is the one
 //! place that knows both, so the adapter lives here. It delegates each call to
@@ -15,12 +15,13 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axon_api::{
     AccountActionsSender, EphemeralSender, Formatted, LeaveOutcome, MediaAttachment,
-    MembershipSender, MessageSender, PowerLevelsSender, Relation, RoomEntrySender,
-    RoomSettingsSender, SendError,
+    MembershipSender, MessageSender, NotificationSettingsSender, PowerLevelsSender, Relation,
+    RoomEntrySender, RoomSettingsSender, SendError,
 };
 use axon_core::{
-    CreateRoomRequest, MatrixProfile, MediaSend, PowerLevelChanges, PublicRoomsPage,
-    PublicRoomsQuery, ResolvedPowerLevels,
+    AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest,
+    MatrixProfile, MediaSend, PowerLevelChanges, PublicRoomsPage, PublicRoomsQuery,
+    ResolvedPowerLevels, RoomNotificationSetting, RoomNotificationState,
 };
 use axon_sync::{GatewayError, GatewayLeaveOutcome, InteractiveCall, MediaSendBounds, SdkGateway};
 use uuid::Uuid;
@@ -691,6 +692,69 @@ impl PowerLevelsSender for GatewayAdapter {
             self.membership_mutation_timeout,
             "power_levels",
             self.gateway.power_levels(account_id, room_id),
+        )
+        .await
+    }
+}
+
+// Push-rule reads and writes are local to the homeserver, like a room
+// state write, so they share the membership-mutation bound (ADR 0121). The
+// largest, a change to all four account defaults, is eight small requests.
+#[async_trait]
+impl NotificationSettingsSender for GatewayAdapter {
+    async fn room_notification_mode(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<RoomNotificationState, SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "room_notification_mode",
+            self.gateway.room_notification_mode(account_id, room_id),
+        )
+        .await
+    }
+
+    async fn set_room_notification_mode(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        setting: RoomNotificationSetting,
+    ) -> Result<RoomNotificationState, SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "set_room_notification_mode",
+            self.gateway
+                .set_room_notification_mode(account_id, room_id, setting),
+        )
+        .await
+    }
+
+    async fn notification_settings(
+        &self,
+        account_id: Uuid,
+    ) -> Result<AccountNotificationSettings, SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "notification_settings",
+            self.gateway.notification_settings(account_id),
+        )
+        .await
+    }
+
+    async fn set_notification_settings(
+        &self,
+        account_id: Uuid,
+        change: AccountNotificationSettingsChange,
+    ) -> Result<AccountNotificationSettings, SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "set_notification_settings",
+            self.gateway.set_notification_settings(account_id, change),
         )
         .await
     }

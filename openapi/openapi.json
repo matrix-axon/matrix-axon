@@ -2789,6 +2789,208 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/notification-settings": {
+      "get": {
+        "tags": [
+          "notification-settings"
+        ],
+        "summary": "Get notification settings",
+        "description": "The account's default notification mode for each kind of room: group or\none-to-one (exactly two members), each encrypted or not.",
+        "operationId": "get_notification_settings",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account's notification settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NotificationSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "notification-settings"
+        ],
+        "summary": "Set notification settings",
+        "description": "Change the account's default notification modes. Only the defaults named\nchange. A default is `all` or `mentions_and_keywords`: Matrix cannot store\na default of `mute`. Answers with the settings as they stand after the\nwrite. Each default is its own homeserver write, so a failure part-way may\nleave the earlier ones written; read the settings again after an error.",
+        "operationId": "set_notification_settings",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetNotificationSettingsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Settings set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NotificationSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, an unknown field, or a default of `mute` or `default`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); the write may still take effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/profile/avatar": {
       "put": {
         "tags": [
@@ -5646,6 +5848,236 @@
           },
           "504": {
             "description": "The homeserver did not answer in time (ADR 0121); a write may still take effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/rooms/{room_id}/notification-mode": {
+      "get": {
+        "tags": [
+          "notification-settings"
+        ],
+        "summary": "Get a room's notification mode",
+        "description": "The room's own notification setting (`default` when it has none) and the\nmode in force. The room must be joined.",
+        "operationId": "get_room_notification_mode",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The room's notification mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RoomNotificationModeDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, or the room is not joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "notification-settings"
+        ],
+        "summary": "Set a room's notification mode",
+        "description": "Give the room a notification mode of its own, or `default` to delete the\nroom's own push rules so the account default for its kind applies. The\nroom must be joined. Answers with the mode as it stands after the write.",
+        "operationId": "set_room_notification_mode",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRoomNotificationModeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Mode set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RoomNotificationModeDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, an unknown field, or the room is not joined",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); the write may still take effect",
             "content": {
               "application/json": {
                 "schema": {
@@ -12704,6 +13136,27 @@
           }
         }
       },
+      "ApiResponse_NotificationSettingsDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).",
+            "required": [
+              "defaults"
+            ],
+            "properties": {
+              "defaults": {
+                "$ref": "#/components/schemas/NotificationDefaultsDto"
+              }
+            }
+          }
+        }
+      },
       "ApiResponse_PowerLevelsDto": {
         "type": "object",
         "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
@@ -13276,6 +13729,33 @@
               },
               "server_acl": {
                 "$ref": "#/components/schemas/CachedRoomMetadata_RoomServerAclMetadata"
+              }
+            }
+          }
+        }
+      },
+      "ApiResponse_RoomNotificationModeDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "Response for `GET`/`PUT …/rooms/{room_id}/notification-mode` (ADR 0145\n§ 1).",
+            "required": [
+              "mode",
+              "effective_mode"
+            ],
+            "properties": {
+              "effective_mode": {
+                "$ref": "#/components/schemas/NotificationModeDto",
+                "description": "The mode in force. For a room on `default`, the account default for\nthe room's kind: one-to-one (exactly two members) or group, encrypted\nor not."
+              },
+              "mode": {
+                "$ref": "#/components/schemas/RoomNotificationSettingDto",
+                "description": "The room's own setting, or `default`."
               }
             }
           }
@@ -16093,6 +16573,14 @@
           }
         }
       },
+      "DefaultNotificationModeDto": {
+        "type": "string",
+        "description": "A mode an account default can hold (ADR 0145 § 1). matrix-sdk stores a\ndefault as the actions of one predefined push rule, so it cannot store\n`mute`; a request naming `mute` or `default` is a `400`.",
+        "enum": [
+          "all",
+          "mentions_and_keywords"
+        ]
+      },
       "DetailRefreshDto": {
         "type": "object",
         "description": "The state of attempts to refresh a cached value, separate from the value\nitself, so a failed refresh leaves usable stale data visible.",
@@ -16614,6 +17102,49 @@
           }
         ],
         "description": "Flattened enable-backup 200 body: `AccountDto` plus what this request did."
+      },
+      "EncryptionDefaultsChangeRequest": {
+        "type": "object",
+        "description": "A change to the defaults for one kind of room. An absent field keeps its\ndefault.",
+        "properties": {
+          "encrypted": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DefaultNotificationModeDto"
+              }
+            ]
+          },
+          "unencrypted": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DefaultNotificationModeDto"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "EncryptionDefaultsDto": {
+        "type": "object",
+        "description": "An account default for encrypted and unencrypted rooms of one kind.",
+        "required": [
+          "encrypted",
+          "unencrypted"
+        ],
+        "properties": {
+          "encrypted": {
+            "$ref": "#/components/schemas/DefaultNotificationModeDto"
+          },
+          "unencrypted": {
+            "$ref": "#/components/schemas/DefaultNotificationModeDto"
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",
@@ -18108,6 +18639,72 @@
         },
         "additionalProperties": false
       },
+      "NotificationDefaultsChangeRequest": {
+        "type": "object",
+        "description": "A change to the account defaults. An absent kind keeps its defaults.",
+        "properties": {
+          "group": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EncryptionDefaultsChangeRequest"
+              }
+            ]
+          },
+          "one_to_one": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EncryptionDefaultsChangeRequest"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "NotificationDefaultsDto": {
+        "type": "object",
+        "description": "The account's default room modes, by kind of room (ADR 0145 § 1).",
+        "required": [
+          "group",
+          "one_to_one"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/EncryptionDefaultsDto",
+            "description": "Rooms that do not have exactly two members."
+          },
+          "one_to_one": {
+            "$ref": "#/components/schemas/EncryptionDefaultsDto",
+            "description": "Rooms with exactly two members."
+          }
+        }
+      },
+      "NotificationModeDto": {
+        "type": "string",
+        "description": "The notification mode in force for a room (ADR 0145 § 1).",
+        "enum": [
+          "all",
+          "mentions_and_keywords",
+          "mute"
+        ]
+      },
+      "NotificationSettingsDto": {
+        "type": "object",
+        "description": "Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).",
+        "required": [
+          "defaults"
+        ],
+        "properties": {
+          "defaults": {
+            "$ref": "#/components/schemas/NotificationDefaultsDto"
+          }
+        }
+      },
       "OAuthErrorBody": {
         "type": "object",
         "description": "`POST /v1/oauth/token`'s error body (RFC 6749 §5.2).",
@@ -19253,6 +19850,34 @@
           }
         }
       },
+      "RoomNotificationModeDto": {
+        "type": "object",
+        "description": "Response for `GET`/`PUT …/rooms/{room_id}/notification-mode` (ADR 0145\n§ 1).",
+        "required": [
+          "mode",
+          "effective_mode"
+        ],
+        "properties": {
+          "effective_mode": {
+            "$ref": "#/components/schemas/NotificationModeDto",
+            "description": "The mode in force. For a room on `default`, the account default for\nthe room's kind: one-to-one (exactly two members) or group, encrypted\nor not."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/RoomNotificationSettingDto",
+            "description": "The room's own setting, or `default`."
+          }
+        }
+      },
+      "RoomNotificationSettingDto": {
+        "type": "string",
+        "description": "A room's own notification setting (ADR 0145 § 1): one of matrix-sdk's\nroom modes, or `default` for no rule of the room's own.",
+        "enum": [
+          "all",
+          "mentions_and_keywords",
+          "mute",
+          "default"
+        ]
+      },
       "RoomPredecessorMetadata": {
         "type": "object",
         "required": [
@@ -19767,6 +20392,23 @@
           }
         }
       },
+      "SetNotificationSettingsRequest": {
+        "type": "object",
+        "description": "Request body for `PUT …/notification-settings` (ADR 0145 § 1): only the\nsettings named change. Unknown fields are a `400`, so a setting this server\ndoes not know is refused rather than dropped.",
+        "properties": {
+          "defaults": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationDefaultsChangeRequest"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
       "SetRoomAvatarRequest": {
         "type": "object",
         "description": "Request body for setting a room's avatar (`PUT …/rooms/{room_id}/avatar`;\nADR 0068 M19d). Takes an already-staged upload id, mirroring\n[`SendMediaRequest`]'s `upload_id` — Axon has no route that hands a\nclient an `mxc://` URI to reference directly, so avatar-set reuses the\nsame staged-upload flow as sending media.",
@@ -19792,6 +20434,19 @@
             "type": "string"
           }
         }
+      },
+      "SetRoomNotificationModeRequest": {
+        "type": "object",
+        "description": "Request body for `PUT …/rooms/{room_id}/notification-mode` (ADR 0145\n§ 1). Unknown fields are a `400`, so a setting this server does not know\nis refused rather than dropped.",
+        "required": [
+          "mode"
+        ],
+        "properties": {
+          "mode": {
+            "$ref": "#/components/schemas/RoomNotificationSettingDto"
+          }
+        },
+        "additionalProperties": false
       },
       "SetRoomTagRequest": {
         "type": "object",
@@ -20849,6 +21504,10 @@
     {
       "name": "power-levels",
       "description": "Role thresholds and per-user power levels for a room"
+    },
+    {
+      "name": "notification-settings",
+      "description": "Room notification modes and the account's default modes, as Matrix push rules"
     },
     {
       "name": "account-actions",

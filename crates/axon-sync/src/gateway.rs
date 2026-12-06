@@ -19,9 +19,11 @@ use std::sync::{Arc, Mutex};
 use axon_store::Store;
 
 use axon_core::{
-    AccountDataFrame, CreateRoomRequest, Formatted, LiveFrame, MatrixProfile, MediaAttachment,
-    MediaSend, MediaSendKind, PowerLevelChanges, PublicRoomSummary, PublicRoomsPage,
-    PublicRoomsQuery, Relation, ResolvedPowerLevels, ResolvedUserLevel, RoomPreset,
+    AccountDataFrame, AccountNotificationSettings, AccountNotificationSettingsChange,
+    CreateRoomRequest, Formatted, LiveFrame, MatrixProfile, MediaAttachment, MediaSend,
+    MediaSendKind, PowerLevelChanges, PublicRoomSummary, PublicRoomsPage, PublicRoomsQuery,
+    Relation, ResolvedPowerLevels, ResolvedUserLevel, RoomNotificationSetting,
+    RoomNotificationState, RoomPreset,
 };
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
@@ -87,7 +89,7 @@ use crate::upload_limits::UploadRefusals;
 ///
 /// A refusal to collect the room key's recipients under insecure-device
 /// exclusion becomes [`GatewayError::TrustRefused`] (ADR 0136 decision 7).
-fn map_sdk_err(err: matrix_sdk::Error) -> GatewayError {
+pub(crate) fn map_sdk_err(err: matrix_sdk::Error) -> GatewayError {
     if let Some(refusal) = trust_refusal(&err) {
         return GatewayError::TrustRefused(refusal);
     }
@@ -2703,6 +2705,58 @@ impl SdkGateway {
         )
         .await;
         Ok(())
+    }
+
+    /// This room's notification setting and the mode in force (ADR 0145
+    /// § 1), read from the client's shared push-rule view.
+    pub async fn room_notification_mode(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<RoomNotificationState, GatewayError> {
+        let room = self.room(account_id, room_id).await?;
+        crate::notification_settings::ensure_joined(&room)?;
+        let settings = room.notifications().get(&room.client()).await;
+        crate::notification_settings::room_state(&settings, &room).await
+    }
+
+    /// Give this room `setting` (ADR 0145 § 1) through matrix-sdk's
+    /// `NotificationSettings`, then read the result back from the same view,
+    /// which has already applied the write.
+    pub async fn set_room_notification_mode(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        setting: RoomNotificationSetting,
+    ) -> Result<RoomNotificationState, GatewayError> {
+        let room = self.room(account_id, room_id).await?;
+        crate::notification_settings::ensure_joined(&room)?;
+        let settings = room.notifications().get(&room.client()).await;
+        crate::notification_settings::set_room(&settings, &room, setting).await?;
+        crate::notification_settings::room_state(&settings, &room).await
+    }
+
+    /// This account's notification settings (ADR 0145 § 1).
+    pub async fn notification_settings(
+        &self,
+        account_id: Uuid,
+    ) -> Result<AccountNotificationSettings, GatewayError> {
+        let client = self.manager.get_or_connect(account_id).await?;
+        let settings = client.notifications().get(&client).await;
+        Ok(crate::notification_settings::account(&settings).await)
+    }
+
+    /// Apply `change` to this account's notification settings (ADR 0145
+    /// § 1) and read them back.
+    pub async fn set_notification_settings(
+        &self,
+        account_id: Uuid,
+        change: AccountNotificationSettingsChange,
+    ) -> Result<AccountNotificationSettings, GatewayError> {
+        let client = self.manager.get_or_connect(account_id).await?;
+        let settings = client.notifications().get(&client).await;
+        crate::notification_settings::set_account(&settings, change).await?;
+        Ok(crate::notification_settings::account(&settings).await)
     }
 
     /// Set this room's power levels — role thresholds (`ban`/`invite`/`kick`/
@@ -5963,7 +6017,7 @@ mod disowned_room_tests {
 
     /// Serve `router` on an ephemeral loopback port, mirroring `discovery.rs`'s
     /// and `engine.rs`'s harnesses.
-    async fn serve(router: Router) -> SocketAddr {
+    pub(super) async fn serve(router: Router) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -5994,7 +6048,10 @@ mod disowned_room_tests {
     /// is exactly the production shape here: Sliding Sync had evicted these
     /// rooms from the SDK's map, so `leave` takes the raw client-server
     /// fallback.
-    async fn gateway_for(addr: SocketAddr, account_id: Uuid) -> (SdkGateway, ClientManager) {
+    pub(super) async fn gateway_for(
+        addr: SocketAddr,
+        account_id: Uuid,
+    ) -> (SdkGateway, ClientManager) {
         // Without retry disabled the SDK retries a 5xx for the whole default
         // retry window, so the tests below that answer 5xx would spend it
         // before asserting anything.
@@ -6291,5 +6348,257 @@ mod disowned_room_tests {
         let gates = manager.homeserver_gates().snapshot();
         assert_eq!(gates.len(), 1, "{gates:?}");
         assert_eq!(gates[0].limit, 1, "{gates:?}");
+    }
+}
+
+/// ADR 0145 § 1 through a real [`SdkGateway`] and matrix-sdk's
+/// `NotificationSettings`, against a stand-in homeserver that records each
+/// push-rule write. The client is shared with [`disowned_room_tests`]'s
+/// harness; it joins one room and has no synced push rules, so its rules
+/// start as the server defaults.
+#[cfg(test)]
+mod notification_settings_tests {
+    use std::sync::{Arc, Mutex};
+
+    use axon_core::{
+        AccountNotificationSettingsChange, DefaultNotificationMode, NotificationDefaultsChange,
+        RoomNotificationMode, RoomNotificationSetting, RoomNotificationState,
+    };
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router};
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::disowned_room_tests::{gateway_for, serve};
+    use super::*;
+
+    const ROOM: &str = "!notify:localhost";
+
+    type Writes = Arc<Mutex<Vec<(Method, String)>>>;
+
+    /// A homeserver that lets the client join [`ROOM`], says the room is not
+    /// encrypted, and accepts every push-rule write, recording it.
+    fn homeserver(writes: Writes) -> Router {
+        Router::new().fallback(move |method: Method, uri: Uri| {
+            let writes = writes.clone();
+            async move {
+                let path = uri.path().to_owned();
+                if path.contains("/join") {
+                    return Json(json!({ "room_id": ROOM })).into_response();
+                }
+                if path.contains("/pushrules/") {
+                    writes.lock().unwrap().push((method, path));
+                    return Json(json!({})).into_response();
+                }
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "errcode": "M_NOT_FOUND", "error": "absent" })),
+                )
+                    .into_response()
+            }
+        })
+    }
+
+    async fn joined(writes: Writes) -> (SdkGateway, ClientManager, Uuid) {
+        let account_id = Uuid::new_v4();
+        let addr = serve(homeserver(writes)).await;
+        let (gateway, manager) = gateway_for(addr, account_id).await;
+        manager
+            .cached(account_id)
+            .expect("injected client")
+            .join_room_by_id(&RoomId::parse(ROOM).unwrap())
+            .await
+            .expect("join");
+        (gateway, manager, account_id)
+    }
+
+    fn state(
+        setting: RoomNotificationSetting,
+        effective: RoomNotificationMode,
+    ) -> RoomNotificationState {
+        RoomNotificationState { setting, effective }
+    }
+
+    /// The write and every later read go through one view, so a read right
+    /// after a write sees it before sync echoes the rules. A fresh view per
+    /// call would read the stale stored rules here, and would skip a later
+    /// write that it wrongly thought was already in place.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_room_mode_reads_back_at_once_and_default_deletes_it() {
+        let writes = Writes::default();
+        let (gateway, _manager, account_id) = joined(writes.clone()).await;
+        let rule_path = format!("/_matrix/client/v3/pushrules/global/override/{ROOM}");
+
+        assert_eq!(
+            gateway
+                .room_notification_mode(account_id, ROOM)
+                .await
+                .unwrap(),
+            state(
+                RoomNotificationSetting::Default,
+                RoomNotificationMode::AllMessages
+            ),
+            "server-default rules: a group room notifies for every message"
+        );
+
+        let mute = RoomNotificationSetting::Mode(RoomNotificationMode::Mute);
+        let after = gateway
+            .set_room_notification_mode(account_id, ROOM, mute)
+            .await
+            .unwrap();
+        assert_eq!(after, state(mute, RoomNotificationMode::Mute));
+        assert_eq!(
+            gateway
+                .room_notification_mode(account_id, ROOM)
+                .await
+                .unwrap(),
+            after,
+            "a later read sees the write without waiting for sync"
+        );
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            &[(Method::PUT, rule_path.clone())],
+            "mute is the SDK's override rule named by the room"
+        );
+
+        writes.lock().unwrap().clear();
+        let mentions = RoomNotificationSetting::Mode(RoomNotificationMode::MentionsAndKeywordsOnly);
+        assert_eq!(
+            gateway
+                .set_room_notification_mode(account_id, ROOM, mentions)
+                .await
+                .unwrap(),
+            state(mentions, RoomNotificationMode::MentionsAndKeywordsOnly)
+        );
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            &[
+                (
+                    Method::PUT,
+                    format!("/_matrix/client/v3/pushrules/global/room/{ROOM}")
+                ),
+                (Method::DELETE, rule_path.clone()),
+            ],
+            "the room rule replaces the mute rule"
+        );
+
+        writes.lock().unwrap().clear();
+        assert_eq!(
+            gateway
+                .set_room_notification_mode(account_id, ROOM, RoomNotificationSetting::Default)
+                .await
+                .unwrap(),
+            state(
+                RoomNotificationSetting::Default,
+                RoomNotificationMode::AllMessages
+            )
+        );
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            &[(
+                Method::DELETE,
+                format!("/_matrix/client/v3/pushrules/global/room/{ROOM}")
+            )],
+            "default deletes the room's own rule"
+        );
+
+        writes.lock().unwrap().clear();
+        gateway
+            .set_room_notification_mode(account_id, ROOM, RoomNotificationSetting::Default)
+            .await
+            .unwrap();
+        assert!(
+            writes.lock().unwrap().is_empty(),
+            "a room already on default needs no write"
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn an_unknown_room_is_not_found() {
+        let (gateway, _manager, account_id) = joined(Writes::default()).await;
+        let err = gateway
+            .room_notification_mode(account_id, "!elsewhere:localhost")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GatewayError::RoomNotFound(_)), "{err:?}");
+    }
+
+    /// Only the kinds whose default changes are written, and the room's
+    /// effective mode follows its kind's default.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn account_defaults_write_only_what_changes() {
+        let writes = Writes::default();
+        let (gateway, _manager, account_id) = joined(writes.clone()).await;
+
+        let before = gateway.notification_settings(account_id).await.unwrap();
+        for kind in axon_core::RoomKind::ALL {
+            assert_eq!(
+                before.defaults.get(kind),
+                DefaultNotificationMode::AllMessages,
+                "{kind:?}"
+            );
+        }
+
+        let change = AccountNotificationSettingsChange {
+            defaults: NotificationDefaultsChange {
+                group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
+                // Already the default: no write.
+                group_encrypted: Some(DefaultNotificationMode::AllMessages),
+                ..Default::default()
+            },
+        };
+        let after = gateway
+            .set_notification_settings(account_id, change)
+            .await
+            .unwrap();
+        assert_eq!(
+            after.defaults.group_unencrypted,
+            DefaultNotificationMode::MentionsAndKeywordsOnly
+        );
+        assert_eq!(
+            after.defaults.group_encrypted,
+            DefaultNotificationMode::AllMessages
+        );
+        assert_eq!(
+            after.defaults.one_to_one_unencrypted,
+            DefaultNotificationMode::AllMessages
+        );
+        assert_eq!(
+            gateway.notification_settings(account_id).await.unwrap(),
+            after
+        );
+
+        let written = writes.lock().unwrap().clone();
+        assert!(
+            written.iter().all(|(_, path)| path.contains("/underride/")),
+            "{written:?}"
+        );
+        assert!(
+            written.iter().any(|(method, path)| *method == Method::PUT
+                && path.ends_with("/underride/.m.rule.message/actions")),
+            "{written:?}"
+        );
+        assert!(
+            !written
+                .iter()
+                .any(|(_, path)| path.contains(".m.rule.encrypted/")),
+            "an unchanged default is not written: {written:?}"
+        );
+
+        assert_eq!(
+            gateway
+                .room_notification_mode(account_id, ROOM)
+                .await
+                .unwrap(),
+            state(
+                RoomNotificationSetting::Default,
+                RoomNotificationMode::MentionsAndKeywordsOnly
+            ),
+            "an unencrypted group room on default follows its kind's new default"
+        );
     }
 }

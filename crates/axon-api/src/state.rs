@@ -32,7 +32,7 @@ use crate::room_identity::RoomIdentityService;
 use crate::search::SearchQuery;
 use crate::sender::{
     AccountActionsSender, EphemeralSender, LeaveOutcome, MembershipSender, MessageSender,
-    PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
+    NotificationSettingsSender, PowerLevelsSender, RoomEntrySender, RoomSettingsSender, SendError,
 };
 use crate::sync_state::{NoSyncState, SyncStateProvider};
 use crate::sync_status::{NoSyncStatus, SyncStatusProvider};
@@ -113,6 +113,12 @@ pub struct AppState {
     /// that don't inject one keep compiling; the binary overrides it via
     /// [`with_power_levels`](Self::with_power_levels).
     pub power_levels: Arc<dyn PowerLevelsSender>,
+    /// Notification-settings port for the room-mode and account-default
+    /// routes (ADR 0145 § 1). Defaults to a no-op so tests and non-sync
+    /// configurations that don't inject one keep compiling; the binary
+    /// overrides it via
+    /// [`with_notification_settings`](Self::with_notification_settings).
+    pub notification_settings: Arc<dyn NotificationSettingsSender>,
     /// Account-actions port for the profile/ignore-list/directory-search
     /// routes (ADR 0068 M19f). Defaults to a no-op so tests and non-sync
     /// configurations that don't inject one keep compiling; the binary
@@ -470,6 +476,7 @@ impl AppState {
             room_entry: Arc::new(NoopRoomEntrySender),
             room_settings: Arc::new(NoopRoomSettingsSender),
             power_levels: Arc::new(NoopPowerLevelsSender),
+            notification_settings: Arc::new(NoopNotificationSettingsSender),
             account_actions: Arc::new(NoopAccountActionsSender),
             lifecycle,
             matrix_oauth_acquire: Arc::new(NoopMatrixOAuthQrAcquire),
@@ -678,6 +685,17 @@ impl AppState {
     /// tests that don't touch these routes keep the default no-op.
     pub fn with_power_levels(mut self, power_levels: Arc<dyn PowerLevelsSender>) -> Self {
         self.power_levels = power_levels;
+        self
+    }
+
+    /// Inject the notification-settings port (ADR 0145 § 1). The binary
+    /// calls this with an adapter over the sync engine's gateway; tests that
+    /// don't touch these routes keep the default no-op.
+    pub fn with_notification_settings(
+        mut self,
+        notification_settings: Arc<dyn NotificationSettingsSender>,
+    ) -> Self {
+        self.notification_settings = notification_settings;
         self
     }
 
@@ -1053,6 +1071,52 @@ impl PowerLevelsSender for NoopPowerLevelsSender {
     }
 }
 
+/// The default `notification_settings` port when the binary hasn't injected
+/// one: [`AppState::new`] always sets this, and only a caller invoking
+/// [`AppState::with_notification_settings`] replaces it with a real adapter.
+struct NoopNotificationSettingsSender;
+
+impl NoopNotificationSettingsSender {
+    fn unavailable() -> SendError {
+        SendError::Unavailable("notification-settings port is not configured".to_owned())
+    }
+}
+
+#[async_trait::async_trait]
+impl NotificationSettingsSender for NoopNotificationSettingsSender {
+    async fn room_notification_mode(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+    ) -> Result<axon_core::RoomNotificationState, SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn set_room_notification_mode(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+        _setting: axon_core::RoomNotificationSetting,
+    ) -> Result<axon_core::RoomNotificationState, SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn notification_settings(
+        &self,
+        _account_id: uuid::Uuid,
+    ) -> Result<axon_core::AccountNotificationSettings, SendError> {
+        Err(Self::unavailable())
+    }
+
+    async fn set_notification_settings(
+        &self,
+        _account_id: uuid::Uuid,
+        _change: axon_core::AccountNotificationSettingsChange,
+    ) -> Result<axon_core::AccountNotificationSettings, SendError> {
+        Err(Self::unavailable())
+    }
+}
+
 /// The default `account_actions` port when the binary hasn't injected one:
 /// [`AppState::new`] always sets this, and only a caller invoking
 /// [`AppState::with_account_actions`] replaces it with a real adapter.
@@ -1259,6 +1323,12 @@ impl FromRef<AppState> for Arc<dyn RoomEntrySender> {
 impl FromRef<AppState> for Arc<dyn RoomSettingsSender> {
     fn from_ref(state: &AppState) -> Arc<dyn RoomSettingsSender> {
         state.room_settings.clone()
+    }
+}
+
+impl FromRef<AppState> for Arc<dyn NotificationSettingsSender> {
+    fn from_ref(state: &AppState) -> Arc<dyn NotificationSettingsSender> {
+        state.notification_settings.clone()
     }
 }
 
