@@ -37,7 +37,8 @@ Usage: axon-demo-tui --manifest PATH [options]
   --manifest PATH        manifest of a stack brought up with --corpus (required)
   --scene NAME           scene to play; default `tour` (see --list-scenes)
   --list-scenes          print the scene names and exit
-  --pace FACTOR          multiply every dwell; default 1.0 (0 = no dwells)
+  --pace FACTOR          multiply every dwell and typing gap; default 1.0
+                         (0 = no dwells, instant typing)
   --timeout SECONDS      per-wait deadline; default 30
   --image-protocol NAME  sixel | kitty | iterm2 | halfblocks
                          default: from this terminal's environment, else sixel

@@ -29,11 +29,62 @@ const FALLBACK_CELL: (u16, u16) = (8, 16);
 /// lands, so `WaitSent` would wait forever for text it can already see.
 const INPUT_ROWS: usize = 3;
 
+/// Mean gap between keystrokes: roughly 55 words a minute, a comfortable
+/// speed for someone who is watching the screen while they type.
+const KEY_GAP_MS: u64 = 110;
+
+/// Beat between the last character of a command and Enter, so the viewer can
+/// read what is about to run.
+const PRE_ENTER: Duration = Duration::from_millis(450);
+
+/// Type `text` one character at a time with human-looking timing.
+///
+/// Gaps are deterministic (a hash of the position, no RNG) so two recordings of
+/// the same scene look the same, but uneven: each key varies by about +/-40%,
+/// word and punctuation boundaries take longer, and there is a short pause
+/// before the first key. `pace` scales every gap like it does dwells, so
+/// `--pace 0` still types instantly for a quick correctness run.
+fn type_like_human(driver: &mut PtyDriver, text: &str, pace: f32) -> anyhow::Result<()> {
+    let pace = pace.max(0.0);
+    if pace == 0.0 {
+        return driver.type_text(text);
+    }
+    std::thread::sleep(Duration::from_millis(250).mul_f32(pace));
+    let mut buf = [0u8; 4];
+    for (index, ch) in text.chars().enumerate() {
+        driver.send_bytes(ch.encode_utf8(&mut buf).as_bytes())?;
+        std::thread::sleep(keystroke_gap(index, ch).mul_f32(pace));
+    }
+    Ok(())
+}
+
+/// Delay after typing `ch` as the `index`th character.
+fn keystroke_gap(index: usize, ch: char) -> Duration {
+    // SplitMix-style scramble of the index into a stable pseudo-random value.
+    let mut x = (index as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    // 60%..140% of the mean.
+    let jitter = 60 + (x % 81);
+    let mut ms = KEY_GAP_MS * jitter / 100;
+    match ch {
+        ' ' => ms += 60,
+        ',' | '.' | '!' | '?' | ';' | ':' => ms += 140,
+        _ => {}
+    }
+    // Now and then, a hesitation mid-word.
+    if (x >> 8).is_multiple_of(17) {
+        ms += 220;
+    }
+    Duration::from_millis(ms)
+}
+
 pub struct Config {
     pub manifest: PathBuf,
     pub scene: String,
-    /// Multiplies every scripted dwell. Waits are unaffected: they are
-    /// correctness gates, not pacing.
+    /// Multiplies every scripted dwell and every typing gap. Waits are
+    /// unaffected: they are correctness gates, not pacing.
     pub pace: f32,
     /// Per-wait deadline.
     pub timeout: Duration,
@@ -203,12 +254,13 @@ fn drive(
         let at = || format!("scene {}, step {}/{total}", scene.name, index + 1);
         match step {
             Step::Command(command) => {
-                driver.type_text(command)?;
+                type_like_human(driver, command, config.pace)?;
+                std::thread::sleep(PRE_ENTER.mul_f32(config.pace.max(0.0)));
                 driver.press_enter()?;
                 log.note(format!("command {command}"));
             }
             Step::Type(text) => {
-                driver.type_text(text)?;
+                type_like_human(driver, text, config.pace)?;
                 log.note(format!("type {text:?}"));
             }
             Step::Key(name, bytes) => {
@@ -284,7 +336,8 @@ fn quit(
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    driver.type_text("/quit")?;
+    type_like_human(driver, "/quit", config.pace)?;
+    std::thread::sleep(PRE_ENTER.mul_f32(config.pace.max(0.0)));
     driver.press_enter()?;
     let status = driver
         .wait_for_exit(config.timeout)
@@ -406,5 +459,23 @@ impl ScratchDirs {
         if !self.keep {
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keystroke_gaps_look_human_and_are_stable() {
+        for (index, ch) in "driving up from the south side".chars().enumerate() {
+            let gap = keystroke_gap(index, ch);
+            assert!(gap >= Duration::from_millis(60), "{index} {ch:?}: {gap:?}");
+            assert!(gap <= Duration::from_millis(600), "{index} {ch:?}: {gap:?}");
+            assert_eq!(gap, keystroke_gap(index, ch));
+        }
+        let distinct: std::collections::HashSet<_> =
+            (0..30).map(|i| keystroke_gap(i, 'a')).collect();
+        assert!(distinct.len() > 5, "gaps should vary");
     }
 }
