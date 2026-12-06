@@ -340,12 +340,18 @@ for (const target of ['$gallery-a', '$gallery-b']) {
     await expect
       .poll(() => item.evaluate((el) => getComputedStyle(el).outlineWidth))
       .toBe('2px')
-    const centered = await item.evaluate((el) => {
-      const view = el.closest('.timeline')!.getBoundingClientRect()
-      const rect = el.getBoundingClientRect()
-      return rect.bottom > view.top && rect.top < view.bottom
-    })
-    expect(centered).toBe(true)
+    // Polled, not read once: the outline above only proves the class landed, and
+    // a one-shot read can run before the jump's scroll has settled. It failed
+    // that way once on webkit-desktop in CI (2026-12-04) and passed on retry.
+    await expect
+      .poll(() =>
+        item.evaluate((el) => {
+          const view = el.closest('.timeline')!.getBoundingClientRect()
+          const rect = el.getBoundingClientRect()
+          return rect.bottom > view.top && rect.top < view.bottom
+        }),
+      )
+      .toBe(true)
     await page.screenshot({
       path: testInfo.outputPath('collapsed-highlight.png'),
     })

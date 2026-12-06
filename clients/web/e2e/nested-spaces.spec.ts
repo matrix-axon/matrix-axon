@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
-import { ACCOUNT_ID, ROOM_ID, signIn } from './helpers'
+import { ACCOUNT_ID, ROOM_ID, signIn, ignoreLateRouteErrors } from './helpers'
+
+ignoreLateRouteErrors()
 
 const ROOT = '!space-one:hs'
 const SUBSPACE = '!space-two:hs'

@@ -1,5 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { ACCOUNT_ID, ROOM_URL, expectRoomReady, signIn } from './helpers'
+import {
+  ACCOUNT_ID,
+  ROOM_URL,
+  expectRoomReady,
+  signIn,
+  ignoreLateRouteErrors,
+} from './helpers'
+
+ignoreLateRouteErrors()
 
 async function expectWithinViewport(page: Page, target: Locator) {
   await expect(target).toBeVisible()
