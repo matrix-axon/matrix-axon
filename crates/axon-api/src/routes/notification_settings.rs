@@ -106,6 +106,8 @@ pub async fn get_room_notification_mode(
 /// Give the room a notification mode of its own, or `default` to delete the
 /// room's own push rules so the account default for its kind applies. The
 /// room must be joined. Answers with the mode as it stands after the write.
+/// Writes to one account's notification settings take turns, so two at once
+/// cannot leave a room with both a mute rule and another mode's rule.
 #[utoipa::path(
     put,
     path = "/v1/accounts/{account_id}/rooms/{room_id}/notification-mode",
@@ -118,7 +120,8 @@ pub async fn get_room_notification_mode(
         (status = 200, description = "Mode set", body = ApiResponse<RoomNotificationModeDto>),
         (status = 400, description = "Malformed request, an unknown field, or the room is not joined", body = crate::response::ErrorResponse),
         (status = 404, description = "Account or room not found", body = crate::response::ErrorResponse),
-        (status = 502, description = "Upstream homeserver error", body = crate::response::ErrorResponse),
+        (status = 409, description = "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again", body = crate::response::ErrorResponse),
+        (status = 502, description = "Upstream homeserver error. The write may already have taken effect: setting `default` deletes the room's rules before the room's kind is read for `effective_mode`", body = crate::response::ErrorResponse),
         (status = 504, description = "The homeserver did not answer in time (ADR 0121); the write may still take effect", body = crate::response::ErrorResponse),
         (status = 503, description = "Account not reachable", body = crate::response::ErrorResponse),
     ),
@@ -202,7 +205,8 @@ pub async fn get_notification_settings(
         (status = 200, description = "Settings set", body = ApiResponse<NotificationSettingsDto>),
         (status = 400, description = "Malformed request, an unknown field, or a default of `mute` or `default`", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
-        (status = 502, description = "Upstream homeserver error", body = crate::response::ErrorResponse),
+        (status = 409, description = "The write landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`); read the settings again", body = crate::response::ErrorResponse),
+        (status = 502, description = "Upstream homeserver error. Defaults named before the failing one may already be written; read the settings again", body = crate::response::ErrorResponse),
         (status = 504, description = "The homeserver did not answer in time (ADR 0121); the write may still take effect", body = crate::response::ErrorResponse),
         (status = 503, description = "Account not reachable", body = crate::response::ErrorResponse),
     ),

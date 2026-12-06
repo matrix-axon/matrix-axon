@@ -355,6 +355,11 @@ impl From<crate::sender::SendError> for ApiError {
                 "previews_changed",
                 "the message's link previews changed since this edit began; reload it and edit again",
             ),
+            SendError::PushRulesChanged => ApiError::new(
+                StatusCode::CONFLICT,
+                "push_rules_changed",
+                "the account's push rules changed during the write; read the settings again",
+            ),
             SendError::NotFound(msg) => ApiError::not_found(msg),
             SendError::Forbidden(msg) => ApiError::forbidden(msg),
             SendError::Unavailable(msg) => ApiError::service_unavailable(msg),

@@ -2721,8 +2721,10 @@ impl SdkGateway {
     }
 
     /// Give this room `setting` (ADR 0145 § 1) through matrix-sdk's
-    /// `NotificationSettings`, then read the result back from the same view,
-    /// which has already applied the write.
+    /// `NotificationSettings`, under the view's write lock, and read the
+    /// result back from the same view, which has already applied the write.
+    /// [`GatewayError::PushRulesChanged`] when sync kept replacing the rules
+    /// under the write.
     pub async fn set_room_notification_mode(
         &self,
         account_id: Uuid,
@@ -2731,9 +2733,7 @@ impl SdkGateway {
     ) -> Result<RoomNotificationState, GatewayError> {
         let room = self.room(account_id, room_id).await?;
         crate::notification_settings::ensure_joined(&room)?;
-        let settings = room.notifications().get(&room.client()).await;
-        crate::notification_settings::set_room(&settings, &room, setting).await?;
-        crate::notification_settings::room_state(&settings, &room).await
+        crate::notification_settings::set_room(room.notifications(), &room, setting).await
     }
 
     /// This account's notification settings (ADR 0145 § 1).
@@ -2742,8 +2742,7 @@ impl SdkGateway {
         account_id: Uuid,
     ) -> Result<AccountNotificationSettings, GatewayError> {
         let client = self.manager.get_or_connect(account_id).await?;
-        let settings = client.notifications().get(&client).await;
-        Ok(crate::notification_settings::account(&settings).await)
+        Ok(crate::notification_settings::account_settings(client.notifications(), &client).await)
     }
 
     /// Apply `change` to this account's notification settings (ADR 0145
@@ -2754,9 +2753,7 @@ impl SdkGateway {
         change: AccountNotificationSettingsChange,
     ) -> Result<AccountNotificationSettings, GatewayError> {
         let client = self.manager.get_or_connect(account_id).await?;
-        let settings = client.notifications().get(&client).await;
-        crate::notification_settings::set_account(&settings, change).await?;
-        Ok(crate::notification_settings::account(&settings).await)
+        crate::notification_settings::set_account(client.notifications(), &client, change).await
     }
 
     /// Set this room's power levels — role thresholds (`ban`/`invite`/`kick`/
@@ -6377,11 +6374,22 @@ mod notification_settings_tests {
 
     type Writes = Arc<Mutex<Vec<(Method, String)>>>;
 
+    /// How the stand-in homeserver behaves beyond recording writes.
+    #[derive(Clone, Copy, Default)]
+    struct Behavior {
+        /// How long each push-rule write takes to answer.
+        write_delay: std::time::Duration,
+        /// Fail the room's encryption-state lookup with a `500` instead of
+        /// the `404` that reads as unencrypted.
+        encryption_lookup_fails: bool,
+    }
+
     /// A homeserver that lets the client join [`ROOM`], says the room is not
     /// encrypted, and accepts every push-rule write, recording it.
-    fn homeserver(writes: Writes) -> Router {
+    fn homeserver(writes: Writes, behavior: Behavior, lookups: Arc<Mutex<u32>>) -> Router {
         Router::new().fallback(move |method: Method, uri: Uri| {
             let writes = writes.clone();
+            let lookups = lookups.clone();
             async move {
                 let path = uri.path().to_owned();
                 if path.contains("/join") {
@@ -6389,7 +6397,18 @@ mod notification_settings_tests {
                 }
                 if path.contains("/pushrules/") {
                     writes.lock().unwrap().push((method, path));
+                    tokio::time::sleep(behavior.write_delay).await;
                     return Json(json!({})).into_response();
+                }
+                if path.contains("/state/m.room.encryption") {
+                    *lookups.lock().unwrap() += 1;
+                    if behavior.encryption_lookup_fails {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "errcode": "M_UNKNOWN", "error": "boom" })),
+                        )
+                            .into_response();
+                    }
                 }
                 (
                     StatusCode::NOT_FOUND,
@@ -6401,8 +6420,16 @@ mod notification_settings_tests {
     }
 
     async fn joined(writes: Writes) -> (SdkGateway, ClientManager, Uuid) {
+        joined_with(writes, Behavior::default(), Arc::default()).await
+    }
+
+    async fn joined_with(
+        writes: Writes,
+        behavior: Behavior,
+        lookups: Arc<Mutex<u32>>,
+    ) -> (SdkGateway, ClientManager, Uuid) {
         let account_id = Uuid::new_v4();
-        let addr = serve(homeserver(writes)).await;
+        let addr = serve(homeserver(writes, behavior, lookups)).await;
         let (gateway, manager) = gateway_for(addr, account_id).await;
         manager
             .cached(account_id)
@@ -6600,5 +6627,104 @@ mod notification_settings_tests {
             ),
             "an unencrypted group room on default follows its kind's new default"
         );
+    }
+
+    /// Review of the first draft: two overlapping writes each built their
+    /// delete list from the same snapshot, so neither removed the other's
+    /// rule and the room kept a mute rule beside an all-messages one, which
+    /// reads as muted. Under the view's write lock the second write sees the
+    /// first, replaces its rule, and the room ends on the later mode.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn overlapping_room_writes_take_turns() {
+        let writes = Writes::default();
+        let behavior = Behavior {
+            write_delay: std::time::Duration::from_millis(200),
+            ..Behavior::default()
+        };
+        let (gateway, _manager, account_id) =
+            joined_with(writes.clone(), behavior, Arc::default()).await;
+        let mute = RoomNotificationSetting::Mode(RoomNotificationMode::Mute);
+        let all = RoomNotificationSetting::Mode(RoomNotificationMode::AllMessages);
+
+        let (first, second) = tokio::join!(
+            gateway.set_room_notification_mode(account_id, ROOM, mute),
+            gateway.set_room_notification_mode(account_id, ROOM, all),
+        );
+        assert_eq!(first.unwrap(), state(mute, RoomNotificationMode::Mute));
+        assert_eq!(
+            second.unwrap(),
+            state(all, RoomNotificationMode::AllMessages)
+        );
+        assert_eq!(
+            gateway
+                .room_notification_mode(account_id, ROOM)
+                .await
+                .unwrap(),
+            state(all, RoomNotificationMode::AllMessages),
+            "the later write wins"
+        );
+        assert!(
+            writes.lock().unwrap().contains(&(
+                Method::DELETE,
+                format!("/_matrix/client/v3/pushrules/global/override/{ROOM}")
+            )),
+            "the second write deletes the first's mute rule: {:?}",
+            writes.lock().unwrap()
+        );
+    }
+
+    /// Review of the first draft: a mode of the room's own needs no
+    /// encryption lookup, so a failing lookup cannot turn a write that landed
+    /// into an error. Only `default` needs the room's kind, and its write
+    /// still stands when the lookup fails afterwards.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn only_a_room_on_default_needs_its_encryption_state() {
+        let writes = Writes::default();
+        let lookups = Arc::new(Mutex::new(0));
+        let behavior = Behavior {
+            encryption_lookup_fails: true,
+            ..Behavior::default()
+        };
+        let (gateway, _manager, account_id) =
+            joined_with(writes.clone(), behavior, lookups.clone()).await;
+        let mute = RoomNotificationSetting::Mode(RoomNotificationMode::Mute);
+
+        assert_eq!(
+            gateway
+                .set_room_notification_mode(account_id, ROOM, mute)
+                .await
+                .unwrap(),
+            state(mute, RoomNotificationMode::Mute)
+        );
+        assert_eq!(
+            gateway
+                .room_notification_mode(account_id, ROOM)
+                .await
+                .unwrap(),
+            state(mute, RoomNotificationMode::Mute)
+        );
+        assert_eq!(
+            *lookups.lock().unwrap(),
+            0,
+            "a mode of its own needs no kind"
+        );
+
+        writes.lock().unwrap().clear();
+        let err = gateway
+            .set_room_notification_mode(account_id, ROOM, RoomNotificationSetting::Default)
+            .await
+            .expect_err("the default's effective mode needs the encryption state");
+        assert!(!matches!(err, GatewayError::PushRulesChanged), "{err:?}");
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            &[(
+                Method::DELETE,
+                format!("/_matrix/client/v3/pushrules/global/override/{ROOM}")
+            )],
+            "the write landed before the lookup failed"
+        );
+        assert!(*lookups.lock().unwrap() > 0);
     }
 }
