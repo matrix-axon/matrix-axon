@@ -3,6 +3,21 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.1 - 2026-12-07
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(server): read and set room notification modes and account defaults by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1371
+* feat: retry trust-refused Matrix messages by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1372
+#### Bug Fixes
+* fix: preserve line breaks in formatted web messages by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1370
+* fix(sync): keep syncing after declining an invite (backport an upstream SDK fix) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1388
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.0...v0.3.1
+
 ## v0.3.0 - 2026-12-05
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
