@@ -209,6 +209,10 @@ describe('Exclude insecure devices', () => {
     const alice = within(
       await findByRole('dialog', { name: 'Exclude insecure devices' }),
     )
+    const status = alice.getByRole('status', {
+      name: 'Exclude insecure devices status',
+    })
+    expect(status.textContent).toBe('Off')
     expect(alice.getByText(ALICE.user_id)).toBeTruthy()
     expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
     expect(
@@ -228,6 +232,8 @@ describe('Exclude insecure devices', () => {
     expect(await alice.findByText('@old-bridge:hs')).toBeTruthy()
     expect(writes).toEqual([])
     fireEvent.click(alice.getByRole('button', { name: 'Enable' }))
+    expect(alice.getByText('Saving…')).toBeTruthy()
+    expect(status.textContent).toBe('Off')
     expect(await alice.findByRole('alert')).toBeTruthy()
     expect(
       alice.getByText(/2 rooms have members with affected devices/),
@@ -240,9 +246,10 @@ describe('Exclude insecure devices', () => {
     expect(writes).toEqual([{ enabled: true, acknowledgement_token: 'before' }])
 
     fireEvent.click(alice.getByRole('button', { name: 'Enable' }))
-    await waitFor(() =>
-      expect(alice.getByRole('status').textContent).toBe('On'),
-    )
+    await waitFor(() => {
+      expect(status.textContent).toBe('On')
+      expect(alice.queryByText('Saving…')).toBeNull()
+    })
     expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
     expect(alice.queryByRole('button', { name: 'Review impact' })).toBeNull()
     fireEvent.click(alice.getByRole('button', { name: 'Turn off' }))
@@ -253,9 +260,10 @@ describe('Exclude insecure devices', () => {
         { enabled: false },
       ]),
     )
-    await waitFor(() =>
-      expect(alice.getByRole('status').textContent).toBe('Off'),
-    )
+    await waitFor(() => {
+      expect(status.textContent).toBe('Off')
+      expect(alice.queryByText('Saving…')).toBeNull()
+    })
     fireEvent.click(alice.getByRole('button', { name: 'Close' }))
     expect(queryByRole('dialog')).toBeNull()
     fireEvent.click(bobButton)
@@ -263,7 +271,10 @@ describe('Exclude insecure devices', () => {
       await findByRole('dialog', { name: 'Exclude insecure devices' }),
     )
     expect(bob.getByText(BOB.user_id)).toBeTruthy()
-    expect(bob.getByRole('status').textContent).toBe('Off')
+    expect(
+      bob.getByRole('status', { name: 'Exclude insecure devices status' })
+        .textContent,
+    ).toBe('Off')
     expect(bob.queryByText('@new-bridge:hs')).toBeNull()
   })
 
@@ -313,7 +324,10 @@ describe('Exclude insecure devices', () => {
         enabled: true,
         acknowledgement_token: 'empty',
       })
-      expect(setting.getByRole('status').textContent).toBe('Off')
+      expect(
+        setting.getByRole('status', { name: 'Exclude insecure devices status' })
+          .textContent,
+      ).toBe('Off')
       fireEvent.click(
         setting.getByRole('button', { name: 'Verify this device' }),
       )

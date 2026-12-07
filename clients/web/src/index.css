@@ -5439,6 +5439,22 @@ span.composer-attachment-thumb {
   overflow-wrap: anywhere;
 }
 
+.insecure-devices-dialog .overlay-head {
+  gap: 0.75rem;
+}
+
+.insecure-devices-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.insecure-devices-heading .badge {
+  flex: none;
+  font-weight: 600;
+}
+
 .room-identity-review ul {
   padding-inline-start: 1.25rem;
 }

@@ -378,6 +378,22 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await opener.click()
   const setting = page.getByRole('dialog', { name: 'Exclude insecure devices' })
   const close = setting.getByRole('button', { name: 'Close' })
+  const title = setting.getByRole('heading', {
+    name: 'Exclude insecure devices',
+  })
+  const status = setting.getByRole('status', {
+    name: 'Exclude insecure devices status',
+  })
+  await expect(status).toHaveText('Off')
+  const titleBox = (await title.boundingBox())!
+  const statusBox = (await status.boundingBox())!
+  const closeBox = (await close.boundingBox())!
+  expect(statusBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width)
+  expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(closeBox.x)
+  expect(statusBox.y + statusBox.height / 2).toBeGreaterThan(titleBox.y)
+  expect(statusBox.y + statusBox.height / 2).toBeLessThan(
+    titleBox.y + titleBox.height,
+  )
   const explanation = setting.getByText(/^If enabled, Axon/)
   const msc = setting.getByRole('link', { name: 'MSC4153' })
   const review = setting.getByRole('button', { name: 'Review impact' })
@@ -436,7 +452,7 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await setting.getByRole('button', { name: 'Hide rooms' }).click()
   await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
   await confirm.click()
-  await expect(setting.getByRole('status')).toHaveText('On')
-  await setting.getByRole('button', { name: 'Close' }).click()
+  await expect(status).toHaveText('On')
+  await close.click()
   await expect(opener).toBeFocused()
 })

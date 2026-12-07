@@ -209,15 +209,11 @@ function InsecureDevicesDialog({
   }
   const controls = (
     <>
-      <p role="status">
-        {busy === 'read'
-          ? 'Checking affected rooms…'
-          : busy === 'write'
-            ? 'Saving…'
-            : enabled
-              ? 'On'
-              : 'Off'}
-      </p>
+      <div role="status">
+        {busy !== null && (
+          <p>{busy === 'read' ? 'Checking affected rooms…' : 'Saving…'}</p>
+        )}
+      </div>
       {problem !== null && (
         <p class="error" role="alert">
           {problem.message}
@@ -347,7 +343,16 @@ function InsecureDevicesDialog({
       >
         <div class="overlay-panel insecure-devices-dialog">
           <div class="overlay-head">
-            <h2 id={titleId}>Exclude insecure devices</h2>
+            <div class="insecure-devices-heading">
+              <h2 id={titleId}>Exclude insecure devices</h2>
+              <span
+                class={enabled ? 'badge state-active' : 'badge'}
+                role="status"
+                aria-label="Exclude insecure devices status"
+              >
+                {enabled ? 'On' : 'Off'}
+              </span>
+            </div>
             <button
               ref={closeButton}
               type="button"
