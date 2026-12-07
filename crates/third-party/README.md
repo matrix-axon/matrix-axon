@@ -58,6 +58,6 @@ Axon declines an invite with `Room::leave()`, which forgets an invited room.
 The homeserver then reports the room as left in the next sliding-sync response, the room-list pass fails on that error without committing its position, and offline mode restarts the same pass indefinitely ([issue 1387](https://github.com/matrix-axon/matrix-axon/issues/1387)).
 The patch removes the room's state together with its caches.
 
-`crates/axon-sync/tests/declined_invite_event_cache.rs` drives the real `SyncService` against the SDK's mock homeserver through a declined invite and fails on the unpatched release.
+`crates/axon-sync/tests/declined_invite_event_cache.rs` drives the real `SyncService` against a loopback stand-in homeserver through a declined invite and fails on the unpatched release.
 Run `cargo test -p axon-sync --test declined_invite_event_cache`.
 Remove the vendored `matrix-sdk` once a released SDK includes the fix and that test passes against it.
