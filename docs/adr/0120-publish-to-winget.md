@@ -8,11 +8,11 @@ Builds on ADR 0119 (Windows signing) and follows the Homebrew publishing job in 
 ADR 0119 signs the Windows executables and the Tauri installer on `v*` tags.
 The release carries three Windows deliverables:
 
-| Application   | Release asset                                                                     | Shape                                     |
-| ------------- | --------------------------------------------------------------------------------- | ----------------------------------------- |
-| axon-server   | `axon-server-windows.zip` (`axon-server.exe`, `THIRDPARTY`, `LICENSE.md`, flat)   | zip of one signed console executable      |
-| axon-tui      | `axon-tui-windows.zip` (`axon-tui.exe`, `THIRDPARTY`, `LICENSE.md`, flat)         | zip of one signed console executable      |
-| desktop shell | `Axon_<version>_x64-setup.exe`                                                    | signed Tauri NSIS installer, per-user     |
+| Application   | Release asset                                                                   | Shape                                 |
+| ------------- | ------------------------------------------------------------------------------- | ------------------------------------- |
+| axon-server   | `axon-server-windows.zip` (`axon-server.exe`, `THIRDPARTY`, `LICENSE.md`, flat) | zip of one signed console executable  |
+| axon-tui      | `axon-tui-windows.zip` (`axon-tui.exe`, `THIRDPARTY`, `LICENSE.md`, flat)       | zip of one signed console executable  |
+| desktop shell | `Axon_<version>_x64-setup.exe`                                                  | signed Tauri NSIS installer, per-user |
 
 `axon-windows.zip` bundles the first two and is not packaged.
 Everything is x64 only.
@@ -32,11 +32,11 @@ A `release: published` trigger therefore fires before the other workflow's asset
 
 ### Three packages, one per application
 
-| Identifier              | Source                     | Installer type                          |
-| ----------------------- | -------------------------- | --------------------------------------- |
-| `MatrixAxon.AxonServer` | `axon-server-windows.zip`  | `zip`, nested `portable`, alias `axon-server` |
-| `MatrixAxon.AxonTui`    | `axon-tui-windows.zip`     | `zip`, nested `portable`, alias `axon-tui`    |
-| `MatrixAxon.Axon`       | `Axon_<version>_x64-setup.exe` | `nullsoft`, `/S`, `Scope: user`     |
+| Identifier              | Source                         | Installer type                                |
+| ----------------------- | ------------------------------ | --------------------------------------------- |
+| `MatrixAxon.AxonServer` | `axon-server-windows.zip`      | `zip`, nested `portable`, alias `axon-server` |
+| `MatrixAxon.AxonTui`    | `axon-tui-windows.zip`         | `zip`, nested `portable`, alias `axon-tui`    |
+| `MatrixAxon.Axon`       | `Axon_<version>_x64-setup.exe` | `nullsoft`, `/S`, `Scope: user`               |
 
 The server is a portable package.
 It registers no service and creates no configuration directory, which matches how the zip and the Homebrew formula already treat it.
@@ -78,7 +78,8 @@ Submitting to winget does not make a build "released": the GitHub Release remain
 
 ## Decided
 
-1. **Publisher.** `Publisher:` is a free-form string in the manifest, and it is `matrix-axon`.
+1. **Publisher.** `Publisher:` is a free-form string in the manifest, and it is `matrixaxon`, the same string the installer registers in Apps & features.
+   A winget-pkgs reviewer asked that it match the registry exactly; `matrix-axon` and `matrixaxon` normalize to the same value, but an exact match is what they want in new manifests.
    The identifier prefix is `MatrixAxon`.
    The certificate signs as `CN=Adam Kessel`, so the signer and the winget publisher differ; the winget-pkgs validation pipeline accepted that difference in all three first submissions.
 2. **Fork owner.** The `matrix-axon` organization.
@@ -93,15 +94,18 @@ Submitting to winget does not make a build "released": the GitHub Release remain
    Every template carries `PrivacyUrl: https://matrixaxon.org/privacy/`.
    The desktop template has no VCRedist dependency: 454185 merged without one and nobody has reported a missing runtime, but a clean-machine install of the desktop app has not been tested for it.
    Add the dependency if that test fails.
+7. **0.3.1 submissions.** 454178 and 454182 were closed by mistake and resubmitted at 0.3.1, with the dependency, as [498936](https://github.com/microsoft/winget-pkgs/pull/498936) (`MatrixAxon.AxonServer`) and [498937](https://github.com/microsoft/winget-pkgs/pull/498937) (`MatrixAxon.AxonTui`).
+   The desktop app's 0.3.1 is [498911](https://github.com/microsoft/winget-pkgs/pull/498911), a new version of the package 454185 created.
+   All three were approved by a moderator; their manifests are exactly what `render.sh` produces from these templates for v0.3.1.
 
 ## Open
 
-1. **Installer publisher string.** Tauri defaults `bundle.publisher` to the second element of the identifier, which would be `matrixaxon`.
-   This change sets it to `matrix-axon` so the installer's uninstall entry matches the manifest's `Publisher:`.
-   The installer in 454185 was built by hand from v0.1.10 and registers `Publisher` = `matrixaxon` under the uninstall key `Axon` (read from a Windows install), not `matrix-axon`; v0.1.11 is the first tag build with the setting.
-   Until then, the manifest's `Publisher:` and the installed app's differ for 0.1.10, which the winget-pkgs pipeline accepted but which may affect how `winget list` and `winget upgrade` match an installed Axon to the package.
-   Tauri's NSIS template also keys the stored install directory on the publisher, so installing over an older build should be checked to land in the same folder (issue 753).
-2. **Merge, then the update job.** 454178 and 454182 are open pending the dependency fix and are updated to a newer version rather than patched at 0.1.10.
+1. **Installer publisher string.** `bundle.publisher` in `tauri.conf.json` is `matrixaxon`, which is also Tauri's default (the second element of the identifier `org.matrixaxon.axon`); it is set explicitly so a change of identifier cannot change it.
+   The hand-built 0.1.10 installer registered `matrixaxon`.
+   v0.1.11 through v0.3.1 were built with `matrix-axon`, so those installs register `matrix-axon` until they are upgraded; the reviewer says the two normalize to the same value, and `ProductCode` does not depend on the publisher.
+   Tauri's NSIS template also keys the stored install directory on the publisher.
+   An upgrade from a `matrixaxon` build to a `matrix-axon` one was checked on Windows and kept its folder; the reverse, from v0.3.1 to the next release, still needs the same check (issue 753).
+2. **Merge, then the update job.** The three 0.3.1 pull requests are approved and wait for Microsoft's publish pipeline.
    The `cross-build.yml` job that submits later versions with `wingetcreate update` is not written yet, and needs the `WINGET_TOKEN` secret.
 
 ## Consequences

@@ -63,7 +63,8 @@ Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall |
 ```
 
 `PSChildName` should be `Axon`.
-`Publisher` is `matrixaxon` for the hand-built 0.1.10 installer, whose build predates `bundle.publisher`, and should be `matrix-axon` from v0.1.11.
+`Publisher` should be `matrixaxon`, the same as the manifests' `Publisher:`.
+Installers from v0.1.11 through v0.3.1 register `matrix-axon` instead (ADR 0120).
 A local-manifest install is not matched to the community-source package, so `winget list Axon` shows `ARP\User\X64\Axon` whether or not the manifest carries `ProductCode`; that listing does not test it.
 The field can only be checked once a version that carries it is in `winget-pkgs`: install it with `winget install MatrixAxon.Axon`, then `winget list --id MatrixAxon.Axon` should show the package and `winget upgrade` should offer later versions.
 Also install over an older build, if one is around, and confirm it lands in the same folder (ADR 0120).

@@ -53,9 +53,18 @@ It listens on this machine only; the same output says how to reach it from other
 
 ### Windows
 
-Download `axon-server-windows.zip` from the release page.
-It is the server with the web client built in.
 The [Docker stack](../deploy/README.md) is the simpler way to run the server on Windows, because it also provides the PostgreSQL database.
+
+To run it natively, install it with [winget](https://learn.microsoft.com/windows/package-manager/winget/):
+
+```powershell
+winget install MatrixAxon.AxonServer
+```
+
+This puts `axon-server` on your `PATH` (open a new terminal first), installs the Microsoft Visual C++ runtime it needs, and leaves configuring and starting the server, and providing PostgreSQL, to you.
+`winget upgrade MatrixAxon.AxonServer` updates it.
+Or download `axon-server-windows.zip` from the release page.
+Either way it is the server with the web client built in.
 
 ### From source
 
@@ -85,6 +94,12 @@ On macOS you can instead use Homebrew:
 
 ```sh
 brew install --cask matrix-axon/tap/axon
+```
+
+On Windows you can instead use winget, which also keeps it up to date with `winget upgrade`:
+
+```powershell
+winget install MatrixAxon.Axon
 ```
 
 On first launch the app asks for your Axon server's address: `http://<host>:8080` for the Docker stack, or your Tailscale or TLS hostname.
@@ -144,6 +159,14 @@ On macOS:
 ```sh
 brew install matrix-axon/tap/axon-tui
 ```
+
+On Windows:
+
+```powershell
+winget install MatrixAxon.AxonTui
+```
+
+This puts `axon-tui` on your `PATH` (open a new terminal first) and installs the Microsoft Visual C++ runtime it needs.
 
 On other systems, download `axon-tui` for your platform from the release page.
 
