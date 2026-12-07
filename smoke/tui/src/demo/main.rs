@@ -31,13 +31,19 @@ use std::time::Duration;
 
 use anyhow::{bail, Context};
 
+/// Largest `--pace`. Every dwell and typing gap is scaled by it, and
+/// `Duration::mul_f32` panics on overflow, so an absurd value has to be refused
+/// up front with a message instead.
+const MAX_PACE: f32 = 100.0;
+
 const USAGE: &str = "\
 Usage: axon-demo-tui --manifest PATH [options]
 
   --manifest PATH        manifest of a stack brought up with --corpus (required)
   --scene NAME           scene to play; default `tour` (see --list-scenes)
   --list-scenes          print the scene names and exit
-  --pace FACTOR          multiply every dwell; default 1.0 (0 = no dwells)
+  --pace FACTOR          multiply every dwell and typing gap; default 1.0, at most 100
+                         (0 = no dwells, instant typing)
   --timeout SECONDS      per-wait deadline; default 30
   --image-protocol NAME  sixel | kitty | iterm2 | halfblocks
                          default: from this terminal's environment, else sixel
@@ -74,8 +80,8 @@ fn parse_args() -> anyhow::Result<Option<Args>> {
                 pace = value("--pace")?
                     .parse()
                     .context("--pace expects a number, e.g. 1.5")?;
-                if !pace.is_finite() || pace < 0.0 {
-                    bail!("--pace must be zero or greater");
+                if !pace.is_finite() || !(0.0..=MAX_PACE).contains(&pace) {
+                    bail!("--pace must be between 0 and {MAX_PACE}");
                 }
             }
             "--timeout" => {
