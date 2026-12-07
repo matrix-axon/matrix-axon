@@ -1,9 +1,10 @@
-# Temporary Matrix SDK base patches
+# Temporary Matrix SDK patches
 
-Axon vendors only `matrix-sdk-base` 0.20.0, from upstream revision `bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b`.
-The crates.io release archive SHA-256 is `a267449937fe6d4bf51c9d99140d38bd112b0c92436f1d918c67996a5715c69e`.
-The SDK, SDK UI, and base dependency are pinned to 0.20.0; Cargo's root patch selects this source for all consumers.
-This directory is a server dependency, excluded from workspace membership.
+Axon vendors `matrix-sdk-base` 0.20.0 and `matrix-sdk` 0.20.0, both from upstream revision `bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b`.
+The crates.io release archive SHA-256 is `a267449937fe6d4bf51c9d99140d38bd112b0c92436f1d918c67996a5715c69e` for `matrix-sdk-base` and `7c85e754bb692451d5bbd9658d8a1901d3b9095db0cde5093f51873ea2b3a0b9` for `matrix-sdk`.
+The SDK, SDK UI, and base dependency are pinned to 0.20.0; Cargo's root patch selects these sources for all consumers.
+Both directories are server dependencies, excluded from workspace membership.
+The `matrix-sdk-base` patches are described first; the `matrix-sdk` patch is under [Forgetting a room's event cache](#forgetting-a-rooms-event-cache).
 
 `member-count-provenance.patch` contains the member-count changes relative to that release.
 Apply `encryption-state-monotonic.patch` afterward for the encryption-state correction below.
@@ -44,3 +45,19 @@ The preview send path fetches state directly before permitting plaintext, becaus
 This was reproduced against Synapse with a newly created encrypted room: its state reported Megolm while the SDK uploaded a plaintext preview.
 The regression `cargo test -p axon-sync --lib preview_encryption_refreshes` covers stale plaintext caches, fresh absence, failed state requests, and an older negative response after positive evidence.
 On an SDK upgrade, verify both fresh state lookups and monotonic encryption evidence before removing this correction.
+
+## Forgetting a room's event cache
+
+`matrix-sdk-forget-room.patch` contains every change to `matrix-sdk`'s `src/` relative to the 0.20.0 release.
+It is upstream [matrix-org/matrix-rust-sdk#7511](https://github.com/matrix-org/matrix-rust-sdk/pull/7511) (merged 2026-11-30, after 0.20.0) without its changelog entry and integration test; it applies to 0.20.0 without fuzz.
+The vendored manifest drops the `[[test]]` target, as the upstream integration tests are omitted; the Apache-2.0 `LICENSE` is the one shipped with `matrix-sdk-base` from the same repository.
+Check the patch with `patch -p1` against a clean copy of the release: it must reproduce `src/` exactly.
+
+In 0.20.0, `EventCache::forget_room` removes a room's cache object but leaves its cache state registered, so creating the room's cache again fails with `CacheStateAlreadyExists` for the life of the `Client` ([matrix-org/matrix-rust-sdk#7442](https://github.com/matrix-org/matrix-rust-sdk/issues/7442)).
+Axon declines an invite with `Room::leave()`, which forgets an invited room.
+The homeserver then reports the room as left in the next sliding-sync response, the room-list pass fails on that error without committing its position, and offline mode restarts the same pass indefinitely ([issue 1387](https://github.com/matrix-axon/matrix-axon/issues/1387)).
+The patch removes the room's state together with its caches.
+
+`crates/axon-sync/tests/declined_invite_event_cache.rs` drives the real `SyncService` against a loopback stand-in homeserver through a declined invite and fails on the unpatched release.
+Run `cargo test -p axon-sync --test declined_invite_event_cache`.
+Remove the vendored `matrix-sdk` once a released SDK includes the fix and that test passes against it.
