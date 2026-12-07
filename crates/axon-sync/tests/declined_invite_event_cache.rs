@@ -12,9 +12,10 @@
 //! without it.
 //!
 //! The homeserver is a loopback stand-in. It answers sliding sync as Synapse
-//! does after a decline: a client that asks again from the same `pos` gets the
-//! same update again. It answers `/versions` at once, as Synapse does, which
-//! is what lets offline mode restart the failing pass straight away.
+//! does: it sends each update once, and again only to a client that asks from
+//! the same `pos`, so a client that fails to process the leave gets it again.
+//! It answers `/versions` at once, as Synapse does, which is what lets offline
+//! mode restart the failing pass straight away.
 
 use std::{
     collections::HashMap,
@@ -44,22 +45,51 @@ use serde_json::{json, Value};
 const ROOM: &str = "!declined:localhost";
 const ME: &str = "@me:localhost";
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum Phase {
     /// The room is an invite.
+    #[default]
     Invited,
     /// The invite was declined; the next room-list pass reports the leave.
     Declined,
 }
 
+/// One room-list update, sent as Synapse sends it: in the next response, and
+/// again only to a request from the same `pos`, because a client that asks
+/// from it again has not accepted the update.
+#[derive(Default)]
+struct Update {
+    /// The `pos` the update was first sent after; `Some(None)` if it was sent
+    /// in answer to the connection's first request.
+    sent_after: Mutex<Option<Option<String>>>,
+    times_sent: AtomicUsize,
+}
+
+impl Update {
+    /// Whether the response to a request from `since` carries the update.
+    fn send_after(&self, since: &Option<String>) -> bool {
+        let mut sent_after = self.sent_after.lock().unwrap();
+        let send = match &*sent_after {
+            None => {
+                *sent_after = Some(since.clone());
+                true
+            }
+            Some(first) => first == since,
+        };
+        if send {
+            self.times_sent.fetch_add(1, Ordering::SeqCst);
+        }
+        send
+    }
+}
+
+#[derive(Default)]
 struct Homeserver {
     phase: Mutex<Phase>,
-    /// The room-list `pos` the leave update was first sent after, so a client
-    /// that asks again from it gets the same update, as from Synapse.
-    leave_from_pos: Mutex<Option<String>>,
+    invite: Update,
+    leave: Update,
     room_list_pos: AtomicUsize,
     encryption_pos: AtomicUsize,
-    leave_updates_sent: AtomicUsize,
     /// The client asked from a position after the leave update.
     leave_acknowledged: AtomicBool,
 }
@@ -74,6 +104,7 @@ impl Homeserver {
 
         let phase = *self.phase.lock().unwrap();
         let rooms = match phase {
+            Phase::Invited if !self.invite.send_after(&since) => json!({}),
             Phase::Invited => json!({
                 ROOM: {
                     "initial": true,
@@ -95,16 +126,7 @@ impl Homeserver {
                 }
             }),
             Phase::Declined => {
-                let mut from = self.leave_from_pos.lock().unwrap();
-                let resend = match &*from {
-                    None => {
-                        *from = since.clone();
-                        true
-                    }
-                    Some(first) => since.as_ref() == Some(first),
-                };
-                if resend {
-                    self.leave_updates_sent.fetch_add(1, Ordering::SeqCst);
+                if self.leave.send_after(&since) {
                     let leave = json!({
                         "type": "m.room.member",
                         "state_key": ME,
@@ -205,14 +227,7 @@ async fn client_for(addr: SocketAddr) -> Client {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn declining_an_invite_keeps_sync_running() {
-    let homeserver = Arc::new(Homeserver {
-        phase: Mutex::new(Phase::Invited),
-        leave_from_pos: Mutex::new(None),
-        room_list_pos: AtomicUsize::new(0),
-        encryption_pos: AtomicUsize::new(0),
-        leave_updates_sent: AtomicUsize::new(0),
-        leave_acknowledged: AtomicBool::new(false),
-    });
+    let homeserver = Arc::new(Homeserver::default());
     let client = client_for(serve(homeserver.clone()).await).await;
     let room_id = room_id!("!declined:localhost");
 
@@ -238,7 +253,8 @@ async fn declining_an_invite_keeps_sync_running() {
     .await
     .expect("the invite never arrived");
 
-    // Decline it, as `Gateway::leave` does.
+    // Decline it, as `Gateway::leave` does. The invite is not sent again, so
+    // no response can bring the room back before the leave update.
     client.get_room(room_id).unwrap().leave().await.unwrap();
     *homeserver.phase.lock().unwrap() = Phase::Declined;
 
@@ -261,7 +277,8 @@ async fn declining_an_invite_keeps_sync_running() {
         }
     })
     .await;
-    let leave_updates = homeserver.leave_updates_sent.load(Ordering::SeqCst);
+    let acknowledged = homeserver.leave_acknowledged.load(Ordering::SeqCst);
+    let leave_updates = homeserver.leave.times_sent.load(Ordering::SeqCst);
     let room_state = client.get_room(room_id).map(|room| room.state());
     sync_service.stop().await;
     watcher.abort();
@@ -272,6 +289,9 @@ async fn declining_an_invite_keeps_sync_running() {
         "sync went offline {offline} times after the invite was declined \
          (the leave update was sent {leave_updates} times)"
     );
-    assert_eq!(leave_updates, 1, "the leave update was never acknowledged");
+    assert!(
+        acknowledged,
+        "the client never moved past the leave update (sent {leave_updates} times)"
+    );
     assert_eq!(room_state, Some(RoomState::Left));
 }
