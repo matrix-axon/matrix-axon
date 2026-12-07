@@ -73,7 +73,8 @@ run() {
   rc=$?
 }
 
-calls() { grep -c "^$1" "$work/calls" || true; }
+# A whole-word prefix: "gh issue comment 5" must not count "gh issue comment 56".
+calls() { grep -cE "^$1( |$)" "$work/calls" || true; }
 
 expect_calls() { # name pattern count
   local got
@@ -105,6 +106,12 @@ expect_ok "red, one open"
 expect_calls "red, one open" "gh issue create" 0
 expect_calls "red, one open" "gh issue comment 5" 1
 expect_calls "red, one open" "curl" 0
+
+# The issue number is matched whole: a comment on #56 is not one on #5.
+run WEB_E2E_RESULT=failure IPHONE_RESULT=success LIST='[{"number":56,"title":"web-e2e is failing on main"}]'
+expect_ok "red, #56 open"
+expect_calls "red, #56 open" "gh issue comment 56" 1
+expect_calls "red, #56 open" "gh issue comment 5" 0
 
 # A near-match title is a different issue: it does not count as open.
 run WEB_E2E_RESULT=failure IPHONE_RESULT=failure LIST="$NEAR"
@@ -200,6 +207,40 @@ jobs 1:failure
 run WEB_E2E_RESULT=failure IPHONE_RESULT=success
 expect_ok "no summary"
 expect_calls "no summary" "gh issue create" 1
+
+# An error outside any test (the mock server would not start, global setup threw)
+# is a failure, even when a test was also flaky.
+jobs 1:failure
+summary 1 "$(printf '  1 error was not a part of any test, see above for details\n  1 flaky\n    [a] › c\n  300 passed (9m)')"
+run WEB_E2E_RESULT=failure IPHONE_RESULT=success
+expect_ok "error outside a test"
+expect_calls "error outside a test" "gh issue create" 1
+summary 1 "$(printf '  2 errors were not a part of any test, see above for details\n  1 flaky\n    [a] › c\n  12 did not run')"
+run WEB_E2E_RESULT=failure IPHONE_RESULT=success
+expect_ok "errors outside a test"
+expect_calls "errors outside a test" "gh issue create" 1
+
+# Tests that did not run are a failure.
+summary 1 "$(printf '  1 flaky\n    [a] › c\n  12 did not run\n  300 passed (9m)')"
+run WEB_E2E_RESULT=failure IPHONE_RESULT=success
+expect_ok "did not run"
+expect_calls "did not run" "gh issue create" 1
+
+# A red job whose summary names no flaky test failed for some other reason (the
+# flaky-policy reporter failing the run itself): a failure.
+summary 1 "$(printf '  21 skipped\n  328 passed (9.8m)')"
+run WEB_E2E_RESULT=failure IPHONE_RESULT=success
+expect_ok "passed only"
+expect_calls "passed only" "gh issue create" 1
+
+# An untitled annotation beside the summary (a runner message) is skipped over,
+# so a flake is still a flake.
+jq -n --arg m "$(printf '%b' "$FLAKY")" \
+  '[{"title":null,"message":"Process completed with exit code 1."},
+    {"title":"Playwright Run Summary","message":$m}]' >"$fx/ann-1.json"
+run WEB_E2E_RESULT=failure IPHONE_RESULT=success
+expect_ok "untitled annotation"
+expect_calls "untitled annotation" "gh issue" 0
 
 # Jobs that passed or were skipped are not read, whatever they say.
 jobs 1:success 2:failure 3:skipped

@@ -26,10 +26,13 @@
 # infrastructure crash). Only the first is a regression worth an issue; a flake
 # is already a failed job and a line in the run summary. So when every failed job
 # reports only flaky tests, this does nothing. It reads that from the Playwright
-# run-summary annotation each failed job leaves. A job with no such annotation
-# (the build broke, the browser would not install), or any trouble reading it,
-# counts as a real failure: those are never flakes, and a missed alert is worse
-# than a spurious one.
+# run-summary annotation each failed job leaves. A job counts as flaky only when
+# its summary names flaky tests and nothing worse. Anything else counts as a real
+# failure: no annotation (the build broke, the browser would not install), an
+# error outside any test (the mock server or global setup), a summary with no
+# flaky line at all (the flaky-policy reporter failing the run itself), or any
+# trouble reading it. Those are never flakes, and a missed alert is worse than a
+# spurious one.
 #
 # A notification is sent only when the issue is first opened. The issue is the
 # running record, and a message per red push is what teaches people to mute the
@@ -67,10 +70,14 @@ hard_failure() {
   [[ -n $ids ]] || return 0
   for id in $ids; do
     annotations=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$id/annotations" --paginate) || return 0
-    summary=$(jq -r '.[] | select(.title | test("Playwright Run Summary")) | .message' <<<"$annotations") || return 0
+    # Runner annotations ("Process completed with exit code 1.") may have no title.
+    summary=$(jq -r '.[] | select((.title // "") | test("Playwright Run Summary")) | .message' <<<"$annotations") || return 0
     [[ -n $summary ]] || return 0
-    # "  1 failed" / "  1 interrupted" headline a test that never passed.
-    if grep -Eq '^ *[0-9]+ (failed|interrupted)' <<<"$summary"; then
+    # A flaky job says "  1 flaky" (Playwright's own summary lines)...
+    grep -Eq '^ *[0-9]+ flaky$' <<<"$summary" || return 0
+    # ...and none of the lines for a test that never passed, a test that never
+    # ran, or an error outside any test.
+    if grep -Eq '^ *[0-9]+ (failed|interrupted|did not run)$|^ *[0-9]+ errors? (was|were) not a part of any test' <<<"$summary"; then
       return 0
     fi
   done
@@ -83,7 +90,7 @@ if [[ $state == red ]] && ! hard_failure; then
 fi
 
 failing=()
-[[ $WEB_E2E_RESULT == failure ]] && failing+=("desktop lanes (chromium, firefox, webkit-desktop, chromium-prefixed)")
+[[ $WEB_E2E_RESULT == failure ]] && failing+=("one or more desktop lanes (chromium, firefox, webkit-desktop, chromium-prefixed)")
 [[ $IPHONE_RESULT == failure ]] && failing+=("webkit-iphone")
 failing_list=$(printf '%s, ' "${failing[@]:-}")
 failing_list=${failing_list%, }
