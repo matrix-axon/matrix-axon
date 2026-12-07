@@ -1534,6 +1534,10 @@ h2 {
   flex-wrap: wrap;
 }
 
+.account-card-actions > button {
+  padding-inline: 0.4rem;
+}
+
 .account-add {
   margin-top: 1rem;
 }
@@ -2803,11 +2807,6 @@ p.timeline-edge {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-}
-
-.insecure-devices-setting {
-  min-inline-size: 0;
-  overflow-wrap: anywhere;
 }
 
 .local-echo-status .ghost {
@@ -5417,6 +5416,10 @@ span.composer-attachment-thumb {
 
 .room-identity-review {
   max-width: 28rem;
+  overflow-wrap: anywhere;
+}
+
+.insecure-devices-dialog {
   overflow-wrap: anywhere;
 }
 

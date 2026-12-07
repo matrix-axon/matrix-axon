@@ -42,9 +42,9 @@ test('outbound SAS from Accounts: pick a sibling, compare emoji, complete', asyn
   await page.setViewportSize({ width: 1400, height: 900 })
   await page.goto('/accounts')
   await expect(
-    page.getByRole('button', { name: 'Verify this device' }).first(),
+    page.getByRole('button', { name: 'Verify device' }).first(),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'Verify this device' }).first().click()
+  await page.getByRole('button', { name: 'Verify device' }).first().click()
   await page.getByRole('button', { name: /Element/ }).click()
   const dialog = page.getByRole('dialog', { name: /Verifying/ })
   await expect(dialog).toBeVisible()
@@ -90,7 +90,7 @@ test('Escape parks a live flow on /accounts and the chip restores it', async ({
   await signIn(page)
   await page.setViewportSize({ width: 1400, height: 900 })
   await page.goto('/accounts')
-  await page.getByRole('button', { name: 'Verify this device' }).first().click()
+  await page.getByRole('button', { name: 'Verify device' }).first().click()
   await page.getByRole('button', { name: /Element/ }).click()
   const dialog = page.getByRole('dialog', { name: /Verifying/ })
   await expect(dialog).toBeVisible()

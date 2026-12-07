@@ -4,9 +4,11 @@ import { appUrl } from '../app-base'
 
 export function AccountTrustActions({
   account,
+  onVerify,
   onRecover,
 }: {
   account: Account
+  onVerify?: () => void
   onRecover?: () => void
 }) {
   const { verification } = useServices()
@@ -16,12 +18,13 @@ export function AccountTrustActions({
       <button
         type="button"
         class="ghost"
-        onClick={() =>
+        onClick={() => {
+          onVerify?.()
           verification.openPicker({
             accountId: account.account_id,
             ownDeviceId: account.device_id || null,
           })
-        }
+        }}
       >
         Verify this device
       </button>

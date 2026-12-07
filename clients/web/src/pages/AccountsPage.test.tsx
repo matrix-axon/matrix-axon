@@ -195,17 +195,22 @@ describe('Exclude insecure devices', () => {
         return HttpResponse.json({ data: { enabled } })
       }),
     )
-    const { findAllByRole, getAllByRole } = renderPage(() => [
+    const { findAllByRole, findByRole, queryByRole } = renderPage(() => [
       { ...ALICE, exclude_insecure_devices: enabled },
       { ...BOB, state: 'active', exclude_insecure_devices: false },
       CAROL,
     ])
-    const [alice, bob] = (
-      await findAllByRole('group', { name: 'Exclude insecure devices' })
-    ).map((setting) => within(setting))
+    const [aliceButton, bobButton] = await findAllByRole('button', {
+      name: 'Exclude insecure devices',
+    })
+    expect(queryByRole('dialog')).toBeNull()
+    fireEvent.click(aliceButton)
+    const alice = within(
+      await findByRole('dialog', { name: 'Exclude insecure devices' }),
+    )
+    expect(alice.getByText(ALICE.user_id)).toBeTruthy()
     fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
     expect(await alice.findByText('@old-bridge:hs')).toBeTruthy()
-    expect(bob.queryByText('@old-bridge:hs')).toBeNull()
     expect(writes).toEqual([])
     fireEvent.click(alice.getByRole('button', { name: 'Turn on' }))
     expect(await alice.findByText('@new-bridge:hs')).toBeTruthy()
@@ -214,12 +219,10 @@ describe('Exclude insecure devices', () => {
     expect(writes).toEqual([{ enabled: true, acknowledgement_token: 'before' }])
 
     fireEvent.click(alice.getByRole('button', { name: 'Turn on' }))
-    const currentAlice = () =>
-      within(getAllByRole('group', { name: 'Exclude insecure devices' })[0])
     await waitFor(() =>
-      expect(currentAlice().getByRole('status').textContent).toBe('On'),
+      expect(alice.getByRole('status').textContent).toBe('On'),
     )
-    fireEvent.click(currentAlice().getByRole('button', { name: 'Turn off' }))
+    fireEvent.click(alice.getByRole('button', { name: 'Turn off' }))
     await waitFor(() =>
       expect(writes).toEqual([
         { enabled: true, acknowledgement_token: 'before' },
@@ -227,7 +230,18 @@ describe('Exclude insecure devices', () => {
         { enabled: false },
       ]),
     )
+    await waitFor(() =>
+      expect(alice.getByRole('status').textContent).toBe('Off'),
+    )
+    fireEvent.click(alice.getByRole('button', { name: 'Close' }))
+    expect(queryByRole('dialog')).toBeNull()
+    fireEvent.click(bobButton)
+    const bob = within(
+      await findByRole('dialog', { name: 'Exclude insecure devices' }),
+    )
+    expect(bob.getByText(BOB.user_id)).toBeTruthy()
     expect(bob.getByRole('status').textContent).toBe('Off')
+    expect(bob.queryByText('@new-bridge:hs')).toBeNull()
   })
 
   it.each(['own_device_not_cross_signed', 'own_identity_not_verified'])(
@@ -250,16 +264,24 @@ describe('Exclude insecure devices', () => {
           )
         }),
       )
-      const { findByRole, findByLabelText, services } = renderPage([
-        { ...ALICE, exclude_insecure_devices: false },
-      ])
-      const setting = within(
-        await findByRole('group', { name: 'Exclude insecure devices' }),
+      const { findByRole, findByLabelText, queryByRole, services } = renderPage(
+        [{ ...ALICE, exclude_insecure_devices: false }],
       )
-      fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
-      expect(await setting.findByText(/No affected rooms/)).toBeTruthy()
-      fireEvent.click(setting.getByRole('button', { name: 'Turn on' }))
-      expect(await setting.findByRole('alert')).toBeTruthy()
+      const opener = await findByRole('button', {
+        name: 'Exclude insecure devices',
+      })
+      const open = async () => {
+        fireEvent.click(opener)
+        const setting = within(
+          await findByRole('dialog', { name: 'Exclude insecure devices' }),
+        )
+        fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+        expect(await setting.findByText(/No affected rooms/)).toBeTruthy()
+        fireEvent.click(setting.getByRole('button', { name: 'Turn on' }))
+        expect(await setting.findByRole('alert')).toBeTruthy()
+        return setting
+      }
+      const setting = await open()
       expect(requestBody).toEqual({
         enabled: true,
         acknowledgement_token: 'empty',
@@ -271,8 +293,12 @@ describe('Exclude insecure devices', () => {
       expect(services.verification.picker.value?.accountId).toBe(
         ALICE.account_id,
       )
-      fireEvent.click(setting.getByRole('button', { name: 'Recover keys' }))
-      expect(await findByLabelText('Recovery key')).toBeTruthy()
+      expect(queryByRole('dialog')).toBeNull()
+      const reopened = await open()
+      fireEvent.click(reopened.getByRole('button', { name: 'Recover keys' }))
+      const recovery = await findByLabelText('Recovery key')
+      expect(queryByRole('dialog')).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(recovery))
     },
   )
 })
@@ -303,16 +329,14 @@ describe('AccountsPage', () => {
     expect(getByText('deactivated')).toBeTruthy()
   })
 
-  it('offers Verify this device on an active account', async () => {
+  it('offers Verify device on an active account', async () => {
     const { findByRole } = renderPage([{ ...ALICE, device_id: 'AXON' }])
-    expect(
-      await findByRole('button', { name: 'Verify this device' }),
-    ).toBeTruthy()
+    expect(await findByRole('button', { name: 'Verify device' })).toBeTruthy()
   })
 
-  it('Verify this device requests the shell picker instead of mounting one', async () => {
+  it('Verify device requests the shell picker instead of mounting one', async () => {
     const { findByRole, queryByRole, services } = renderPage()
-    fireEvent.click(await findByRole('button', { name: 'Verify this device' }))
+    fireEvent.click(await findByRole('button', { name: 'Verify device' }))
     expect(
       queryByRole('dialog', { name: 'Verify with another device' }),
     ).toBeNull()
@@ -365,7 +389,7 @@ describe('AccountsPage', () => {
     expect(
       (
         (await findByRole('button', {
-          name: 'Verify this device',
+          name: 'Verify device',
         })) as HTMLButtonElement
       ).title,
     ).toMatch(/emoji verification .*with one of your other Matrix sessions/i)

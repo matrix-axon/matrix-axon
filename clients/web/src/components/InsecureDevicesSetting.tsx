@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useId, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   apiErrorCode,
   apiErrorMessage,
@@ -6,22 +6,88 @@ import {
 } from '../api/client'
 import type { components } from '../api/schema'
 import { useServices } from '../services'
+import { useShortcuts } from '../shortcuts'
 import type { Account } from '../stores/accounts'
 import { AccountTrustActions } from './AccountTrustActions'
+import { BodyPortal } from './BodyPortal'
+import { useModalFocus } from './use-modal-focus'
 
 type Impact = components['schemas']['InsecureDeviceImpactDto']
 
-export function InsecureDevicesSetting({
+export function InsecureDevicesButton({
   account,
   disabled,
   onRecover,
+  recoveryTarget,
 }: {
   account: Account
   disabled: boolean
   onRecover: () => void
+  recoveryTarget: () => HTMLInputElement | null
+}) {
+  const [open, setOpen] = useState(false)
+  const opener = useRef<HTMLButtonElement>(null)
+  const recovering = useRef(false)
+  const enabled = account.exclude_insecure_devices
+  if (
+    enabled === undefined ||
+    account.state === 'deleting' ||
+    (account.state !== 'active' && !enabled)
+  )
+    return null
+
+  return (
+    <>
+      <button
+        ref={opener}
+        type="button"
+        aria-haspopup="dialog"
+        disabled={disabled}
+        onClick={() => {
+          recovering.current = false
+          setOpen(true)
+        }}
+      >
+        Exclude insecure devices
+      </button>
+      {open && (
+        <InsecureDevicesDialog
+          account={account}
+          disabled={disabled}
+          onClose={() => setOpen(false)}
+          restoreTo={() =>
+            (recovering.current ? recoveryTarget() : null) ?? opener.current
+          }
+          onRecover={() => {
+            recovering.current = true
+            setOpen(false)
+            onRecover()
+          }}
+        />
+      )}
+    </>
+  )
+}
+
+function InsecureDevicesDialog({
+  account,
+  disabled,
+  onClose,
+  onRecover,
+  restoreTo,
+}: {
+  account: Account
+  disabled: boolean
+  onClose: () => void
+  onRecover: () => void
+  restoreTo: () => HTMLElement | null
 }) {
   const { accounts, api, rooms } = useServices()
-  const inFlight = useRef(false)
+  const titleId = useId()
+  const { containerRef } = useModalFocus<HTMLDivElement>({ restoreTo })
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const read = useRef<AbortController | null>(null)
+  const saving = useRef(false)
   const impactSummary = useRef<HTMLParagraphElement>(null)
   const [busy, setBusy] = useState<'read' | 'write' | null>(null)
   const [impact, setImpact] = useState<Impact | null>(null)
@@ -33,26 +99,39 @@ export function InsecureDevicesSetting({
   const accountId = account.account_id
   const path = { account_id: accountId }
   const active = account.state === 'active'
+  const working = disabled || busy !== null
   useLayoutEffect(() => {
+    if (busy !== null) return
     if (impact !== null) impactSummary.current?.focus()
-  }, [impact])
-  if (
-    enabled === undefined ||
-    account.state === 'deleting' ||
-    (!active && !enabled)
+    else closeButton.current?.focus()
+  }, [busy, impact])
+  useLayoutEffect(() => () => read.current?.abort(), [])
+
+  const close = () => {
+    if (!saving.current) onClose()
+  }
+  useShortcuts(
+    {
+      Escape: (event) => {
+        event.preventDefault()
+        close()
+      },
+    },
+    { whileTyping: true, capture: true },
   )
-    return null
 
   const readImpact = async () => {
-    if (inFlight.current) return
-    inFlight.current = true
+    if (read.current !== null || saving.current) return
+    const controller = new AbortController()
+    read.current = controller
     setBusy('read')
     setProblem(null)
     try {
       const { data, error } = await api.GET(
         '/v1/accounts/{account_id}/exclude_insecure_devices/impact',
-        { params: { path } },
+        { params: { path }, signal: controller.signal },
       )
+      if (controller.signal.aborted) return
       if (data !== undefined) setImpact(data.data)
       else
         setProblem({
@@ -60,16 +139,17 @@ export function InsecureDevicesSetting({
           code: apiErrorCode(error),
         })
     } catch (cause) {
-      setProblem({ message: requestFailureMessage(cause), code: null })
+      if (!controller.signal.aborted)
+        setProblem({ message: requestFailureMessage(cause), code: null })
     } finally {
-      inFlight.current = false
-      setBusy(null)
+      read.current = null
+      if (!controller.signal.aborted) setBusy(null)
     }
   }
 
   const save = async (reviewed: Impact | null) => {
-    if (inFlight.current) return
-    inFlight.current = true
+    if (saving.current || read.current !== null) return
+    saving.current = true
     setBusy('write')
     setProblem(null)
     try {
@@ -112,7 +192,7 @@ export function InsecureDevicesSetting({
       // The server may have saved the setting before the connection dropped.
       await accounts.refresh()
     } finally {
-      inFlight.current = false
+      saving.current = false
       setBusy(null)
     }
   }
@@ -123,12 +203,8 @@ export function InsecureDevicesSetting({
     )
     return room?.display_name ?? room?.name ?? roomId
   }
-  return (
-    <fieldset
-      class="insecure-devices-setting"
-      disabled={disabled || busy !== null}
-    >
-      <legend>Exclude insecure devices</legend>
+  const controls = (
+    <>
       <p role="status">
         {busy === 'read'
           ? 'Checking affected rooms…'
@@ -144,16 +220,29 @@ export function InsecureDevicesSetting({
         </p>
       )}
       {active &&
+        !working &&
         (problem?.code === 'own_device_not_cross_signed' ||
           problem?.code === 'own_identity_not_verified') && (
-          <AccountTrustActions account={account} onRecover={onRecover} />
+          <AccountTrustActions
+            account={account}
+            onVerify={onClose}
+            onRecover={onRecover}
+          />
         )}
       {enabled ? (
-        <button type="button" onClick={() => void save(null)}>
+        <button
+          type="button"
+          disabled={working}
+          onClick={() => void save(null)}
+        >
           Turn off
         </button>
       ) : impact === null ? (
-        <button type="button" onClick={() => void readImpact()}>
+        <button
+          type="button"
+          disabled={working}
+          onClick={() => void readImpact()}
+        >
           Review impact
         </button>
       ) : (
@@ -186,12 +275,17 @@ export function InsecureDevicesSetting({
                 </ul>
               </>
             )}
-            <button type="button" onClick={() => void save(impact)}>
+            <button
+              type="button"
+              disabled={working}
+              onClick={() => void save(impact)}
+            >
               Turn on
             </button>{' '}
             <button
               type="button"
               class="ghost"
+              disabled={working}
               onClick={() => {
                 setImpact(null)
                 setProblem(null)
@@ -202,6 +296,35 @@ export function InsecureDevicesSetting({
           </div>
         )
       )}
-    </fieldset>
+    </>
+  )
+
+  return (
+    <BodyPortal>
+      <div
+        ref={containerRef}
+        class="overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+      >
+        <div class="overlay-panel insecure-devices-dialog">
+          <div class="overlay-head">
+            <h2 id={titleId}>Exclude insecure devices</h2>
+            <button
+              ref={closeButton}
+              type="button"
+              class="ghost"
+              aria-disabled={busy === 'write'}
+              onClick={close}
+            >
+              Close
+            </button>
+          </div>
+          <p class="muted">{account.user_id}</p>
+          {controls}
+        </div>
+      </div>
+    </BodyPortal>
   )
 }

@@ -328,18 +328,62 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
 
   await signIn(page)
   await page.goto('/accounts')
-  const setting = page.getByRole('group', { name: 'Exclude insecure devices' })
+  const opener = page.getByRole('button', { name: 'Exclude insecure devices' })
+  await expect(opener).toBeVisible()
+  const actions = page.locator('.card-actions').filter({ has: opener })
+  const lastActions = await actions.getByRole('button').allTextContents()
+  const index = lastActions.indexOf('Exclude insecure devices')
+  expect(lastActions.slice(index - 1, index + 2)).toEqual([
+    'Enable backup',
+    'Exclude insecure devices',
+    'Log out',
+  ])
+  const bounds = await actions.evaluate((row) => {
+    const buttons = [...row.querySelectorAll('button')]
+    const enable = buttons.findIndex(
+      (button) => button.textContent === 'Enable backup',
+    )
+    return {
+      width: row.clientWidth,
+      overflow: row.scrollWidth - row.clientWidth,
+      tops: buttons.slice(enable, enable + 3).map((button) => button.offsetTop),
+    }
+  })
+  expect(bounds.overflow).toBe(0)
+  if (page.viewportSize()!.width >= 1024)
+    expect(new Set(bounds.tops).size).toBe(1)
+  test.info().annotations.push({
+    type: 'account action row',
+    description: `${bounds.width}px wide, ${new Set(bounds.tops).size} lines for the three actions`,
+  })
+  await opener.click()
+  const setting = page.getByRole('dialog', { name: 'Exclude insecure devices' })
+  const close = setting.getByRole('button', { name: 'Close' })
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(
+    setting.getByRole('button', { name: 'Review impact' }),
+  ).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(setting).toHaveCount(0)
+  await expect(opener).toBeFocused()
+  await opener.click()
+  await expectWithinViewport(page, setting.locator('.overlay-panel'))
   await setting.getByRole('button', { name: 'Review impact' }).click()
   await expect(setting.getByText(room, { exact: true })).toBeVisible()
   await expect(setting.getByText(member, { exact: true })).toBeVisible()
   expect(
-    await setting.evaluate(
-      (element) => element.scrollWidth <= element.clientWidth,
-    ),
+    await setting
+      .locator('.overlay-panel')
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true)
   const confirm = setting.getByRole('button', { name: 'Turn on' })
   await confirm.scrollIntoViewIfNeeded()
   await expectWithinViewport(page, confirm)
   await confirm.click()
   await expect(setting.getByRole('status')).toHaveText('On')
+  await setting.getByRole('button', { name: 'Close' }).click()
+  await expect(opener).toBeFocused()
 })

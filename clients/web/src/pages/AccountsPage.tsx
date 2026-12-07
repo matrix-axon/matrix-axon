@@ -9,7 +9,7 @@ import {
   recoverHonestyNotice,
 } from '../backup'
 import { OWN_IDENTITY_WARNING } from '../components/AccountTrustActions'
-import { InsecureDevicesSetting } from '../components/InsecureDevicesSetting'
+import { InsecureDevicesButton } from '../components/InsecureDevicesSetting'
 import { CopyableText } from '../components/CopyableText'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../components/NoticeBanner'
@@ -388,7 +388,7 @@ function AccountCard({
         </p>
       )}
 
-      <div class="card-actions">
+      <div class="card-actions account-card-actions">
         {account.state === 'deactivated' && (
           <button
             type="button"
@@ -420,7 +420,7 @@ function AccountCard({
                 })
               }
             >
-              Verify this device
+              Verify device
             </button>
             {accountFlows.length > 0 && (
               <button
@@ -458,15 +458,27 @@ function AccountCard({
                 Enable backup
               </button>
             )}
-            <button
-              type="button"
-              disabled={busy}
-              title={LOG_OUT_HINT}
-              onClick={() => void accounts.logout(id)}
-            >
-              Log out
-            </button>
           </>
+        )}
+        <InsecureDevicesButton
+          key={account.state}
+          account={account}
+          disabled={busy}
+          recoveryTarget={() => recoveryInput.current}
+          onRecover={() => {
+            setSecretForm('recover')
+            setSecretKey('')
+          }}
+        />
+        {account.state === 'active' && (
+          <button
+            type="button"
+            disabled={busy}
+            title={LOG_OUT_HINT}
+            onClick={() => void accounts.logout(id)}
+          >
+            Log out
+          </button>
         )}
         {account.state !== 'deleting' &&
           (confirmingDelete ? (
@@ -500,16 +512,6 @@ function AccountCard({
             </button>
           ))}
       </div>
-
-      <InsecureDevicesSetting
-        key={`${account.state}:${account.exclude_insecure_devices}`}
-        account={account}
-        disabled={busy}
-        onRecover={() => {
-          setSecretForm('recover')
-          setSecretKey('')
-        }}
-      />
 
       {secretForm === 'recover' && account.state === 'active' && (
         <>

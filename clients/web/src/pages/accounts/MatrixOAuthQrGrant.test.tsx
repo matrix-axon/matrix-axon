@@ -218,11 +218,14 @@ describe('MatrixOAuthQrGrant', () => {
     expect(
       await findByText(/camera denied.*Choose an image instead/i),
     ).toBeTruthy()
-    fireEvent.change(getByLabelText('Choose QR image'), {
-      target: {
-        files: [new File(['qr'], 'element-x.png', { type: 'image/png' })],
-      },
+    const imageInput = getByLabelText('Choose QR image') as HTMLInputElement
+    Object.defineProperty(imageInput, 'files', {
+      configurable: true,
+      value: [new File(['qr'], 'element-x.png', { type: 'image/png' })],
     })
+    // Match the browser's file selection event sequence.
+    imageInput.dispatchEvent(new Event('input', { bubbles: true }))
+    imageInput.dispatchEvent(new Event('change', { bubbles: true }))
 
     await waitFor(() => expect(scanBody).toEqual({ qr_code_data: 'AAH-_w' }))
     expect(await findByText('42')).toBeTruthy()
