@@ -1,5 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
-import { ROOM_URL, active, expectLive, signIn } from './helpers'
+import {
+  ROOM_URL,
+  active,
+  expectLive,
+  expectRoomListReady,
+  signIn,
+} from './helpers'
 
 /**
  * The sidebar has to stay readable on the screens people actually use.
@@ -203,10 +209,16 @@ test('arrow-key focus stays visible on the room links', async ({ page }) => {
   // cannot. Live means first paint and effects have flushed, same as the
   // dedicated Ctrl-K coverage in `shortcuts.spec.ts`.
   await expectLive(page)
+  // ArrowDown steps through the rooms that are rendered, and does nothing
+  // before there are any. Live says the socket is up, not that the list has
+  // loaded, so wait for rows or the key can land on an empty list and leave the
+  // focus on the filter (firefox, CI 2026-12-06).
+  await expectRoomListReady(page)
 
   await page.keyboard.press('Control+k')
   await expect.poll(() => active(page)).toContain('Filter by name')
   await page.keyboard.press('ArrowDown')
+  await expect.poll(() => active(page)).toContain('room-link')
 
   const outline = await page.evaluate(() => {
     const el = document.activeElement as HTMLElement

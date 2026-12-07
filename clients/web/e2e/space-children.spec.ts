@@ -1,5 +1,13 @@
 import { expect, test, type Page } from '@playwright/test'
-import { ACCOUNT_ID, ROOM_ID, ROOM_URL, signIn } from './helpers'
+import {
+  ACCOUNT_ID,
+  ROOM_ID,
+  ROOM_URL,
+  signIn,
+  ignoreLateRouteErrors,
+} from './helpers'
+
+ignoreLateRouteErrors()
 
 /**
  * Room Information for a space (ADR 0133 decisions 6–8): children page from
