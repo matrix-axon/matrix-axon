@@ -4,7 +4,10 @@ import {
   expectLive,
   expectPaneCenterUncovered,
   signIn,
+  ignoreLateRouteErrors,
 } from './helpers'
+
+ignoreLateRouteErrors()
 
 const ROOT = '!space-one:hs'
 const INTERMEDIARY = '!discovered-1:e2e.test'

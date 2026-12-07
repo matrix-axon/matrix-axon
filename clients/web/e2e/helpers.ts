@@ -49,6 +49,32 @@ export async function signIn(page: Page): Promise<void> {
   )
 }
 
+/**
+ * Stop this spec's route handlers from failing a test they outlive.
+ *
+ * A `page.route` handler that calls `route.fetch()` and then awaits more work
+ * (`response.json()`, a `fulfill`) can still be running when its test ends. The
+ * context is torn down under it, the handler throws `apiResponse.json: Response
+ * has been disposed`, and Playwright files that against whichever test is
+ * current: the handler's own, or the next one in the worker. Measured on WebKit
+ * with a handler that outlives its test by 20-250ms: every test that follows an
+ * unprotected one failed, and none failed once each was unrouted. In CI this
+ * was `nested-spaces.spec.ts` flaking on both WebKit lanes.
+ *
+ * `unrouteAll({ behavior: 'ignoreErrors' })` is the documented remedy: it
+ * removes the handlers and drops errors from ones still in flight. A page's
+ * `unrouteAll` leaves its context's handlers alone, so both are cleared: a
+ * `context.route` handler can outlive its test the same way. Call this once at
+ * the top level of any spec whose handlers do async work after
+ * `route.fetch()`; it registers an `afterEach` for the file.
+ */
+export function ignoreLateRouteErrors(): void {
+  test.afterEach(async ({ page }) => {
+    await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await page.context().unrouteAll({ behavior: 'ignoreErrors' })
+  })
+}
+
 /** Select the documented chord for the platform modeled by a Playwright project. */
 export function shortcutForProject(
   projectName: string,

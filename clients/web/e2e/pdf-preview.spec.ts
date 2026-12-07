@@ -1,6 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { ACCOUNT_ID, ROOM_ID, ROOM_URL, signIn } from './helpers'
+import {
+  ACCOUNT_ID,
+  ROOM_ID,
+  ROOM_URL,
+  signIn,
+  ignoreLateRouteErrors,
+} from './helpers'
+
+ignoreLateRouteErrors()
 
 // Use the shipping policy, so this exercises the restriction that a plain
 // browser build lacks. No shell IPC is needed: media still arrives through the

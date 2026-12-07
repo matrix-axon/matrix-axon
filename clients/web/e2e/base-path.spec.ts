@@ -8,7 +8,10 @@ import {
   shortcutForProject,
   signIn,
   storageKey,
+  ignoreLateRouteErrors,
 } from './helpers'
+
+ignoreLateRouteErrors()
 
 /**
  * Serving under a base path (ADR 0144 §§ 3-4, 8). Every case runs on both
