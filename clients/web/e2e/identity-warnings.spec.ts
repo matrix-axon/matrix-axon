@@ -378,11 +378,28 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await opener.click()
   const setting = page.getByRole('dialog', { name: 'Exclude insecure devices' })
   const close = setting.getByRole('button', { name: 'Close' })
+  const explanation = setting.getByText(/^If enabled, Axon/)
+  const msc = setting.getByRole('link', { name: 'MSC4153' })
+  const review = setting.getByRole('button', { name: 'Review impact' })
+  const count = setting.getByText(
+    `${affectedRooms.length} rooms have members with affected devices.`,
+    { exact: false },
+  )
+  const showRooms = setting.getByRole('button', { name: 'Show rooms' })
+  await expect(explanation).toBeVisible()
+  await expect(msc).toHaveAttribute(
+    'href',
+    'https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md',
+  )
+  await expect(review).toBeVisible()
+  await expect(count).toHaveCount(0)
+  await expect(showRooms).toHaveCount(0)
+
   await expect(close).toBeFocused()
   await page.keyboard.press('Tab')
-  await expect(
-    setting.getByRole('button', { name: 'Review impact' }),
-  ).toBeFocused()
+  await expect(msc).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(review).toBeFocused()
   await page.keyboard.press('Tab')
   await expect(close).toBeFocused()
   await page.keyboard.press('Escape')
@@ -390,28 +407,19 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await expect(opener).toBeFocused()
   await opener.click()
   await expectWithinViewport(page, setting.locator('.overlay-panel'))
-  await setting.getByRole('button', { name: 'Review impact' }).click()
+  await review.click()
+  await expect(count).toBeFocused()
+  await expect(review).toHaveCount(0)
+  await expect(explanation).toBeVisible()
   const confirm = setting.getByRole('button', { name: 'Enable', exact: true })
   await expectWithinViewport(page, confirm)
   await expectWithinViewport(
     page,
     setting.getByRole('button', { name: 'Cancel', exact: true }),
   )
-  const summary = setting.getByText(/^If enabled, Axon/)
   expect((await confirm.boundingBox())!.y).toBeLessThan(
-    (await summary.boundingBox())!.y,
+    (await explanation.boundingBox())!.y,
   )
-  await expect(
-    setting.getByText(
-      `${affectedRooms.length} rooms have members with affected devices.`,
-      { exact: false },
-    ),
-  ).toBeVisible()
-  await expect(setting.getByRole('link', { name: 'MSC4153' })).toHaveAttribute(
-    'href',
-    'https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md',
-  )
-  const showRooms = setting.getByRole('button', { name: 'Show rooms' })
   await expect(showRooms).toHaveAttribute('aria-expanded', 'false')
   await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
   await showRooms.click()

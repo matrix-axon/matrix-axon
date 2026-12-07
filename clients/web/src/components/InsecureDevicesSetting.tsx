@@ -241,57 +241,62 @@ function InsecureDevicesDialog({
         >
           Turn off
         </button>
-      ) : impact === null ? (
-        <button
-          type="button"
-          disabled={working}
-          onClick={() => void readImpact()}
-        >
-          Review impact
-        </button>
       ) : (
-        active && (
-          <div>
-            <div class="card-actions">
-              <button
-                type="button"
-                disabled={working}
-                onClick={() => void save(impact)}
-              >
-                Enable
-              </button>
-              <button
-                type="button"
-                class="ghost"
-                disabled={working}
-                onClick={() => {
-                  setImpact(null)
-                  setProblem(null)
-                }}
-              >
-                Cancel
-              </button>
-            </div>
+        active &&
+        impact !== null && (
+          <div class="card-actions">
+            <button
+              type="button"
+              disabled={working}
+              onClick={() => void save(impact)}
+            >
+              Enable
+            </button>
+            <button
+              type="button"
+              class="ghost"
+              disabled={working}
+              onClick={() => {
+                setImpact(null)
+                setProblem(null)
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        )
+      )}
+      <p>
+        If enabled, Axon will stop sharing room keys with devices that have not
+        been cross-signed and may refuse new messages from them. This means
+        users who have unverified devices will no longer see your messages in
+        encrypted rooms. This behavior is required by a Matrix specification
+        change called{' '}
+        <a
+          href="https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          MSC4153
+        </a>
+        , part of the &quot;Invisible Crypto&quot; initiative.
+      </p>
+      <p>
+        Messages decrypted before you enable this feature will stay visible.
+      </p>
+      {!enabled &&
+        active &&
+        (impact === null ? (
+          <button
+            type="button"
+            disabled={working}
+            onClick={() => void readImpact()}
+          >
+            Review impact
+          </button>
+        ) : (
+          <>
             <p ref={impactSummary} tabIndex={-1}>
-              If enabled, Axon will stop sharing room keys with devices that
-              have not been cross-signed and may refuse new messages from them.
-              This means users who have unverified devices will no longer see
-              your messages in encrypted rooms. This behavior is required by a
-              Matrix specification change called{' '}
-              <a
-                href="https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                MSC4153
-              </a>
-              , part of the &quot;Invisible Crypto&quot; initiative.
-            </p>
-            <p>
-              Messages decrypted before you enable this feature will stay
-              visible.
-            </p>
-            <p>
               {impact.rooms.length === 1
                 ? '1 room has'
                 : `${impact.rooms.length} rooms have`}{' '}
@@ -326,9 +331,8 @@ function InsecureDevicesDialog({
                   </ul>
                 ))}
             </div>
-          </div>
-        )
-      )}
+          </>
+        ))}
     </>
   )
 

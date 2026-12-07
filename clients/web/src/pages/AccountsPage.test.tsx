@@ -210,6 +210,14 @@ describe('Exclude insecure devices', () => {
       await findByRole('dialog', { name: 'Exclude insecure devices' }),
     )
     expect(alice.getByText(ALICE.user_id)).toBeTruthy()
+    expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
+    expect(
+      alice.getByText(
+        'Messages decrypted before you enable this feature will stay visible.',
+      ),
+    ).toBeTruthy()
+    expect(alice.queryByText(/members with affected devices/)).toBeNull()
+    expect(alice.queryByRole('button', { name: 'Enable' })).toBeNull()
     fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
     const showRooms = await alice.findByRole('button', { name: 'Show rooms' })
     expect(
@@ -235,6 +243,8 @@ describe('Exclude insecure devices', () => {
     await waitFor(() =>
       expect(alice.getByRole('status').textContent).toBe('On'),
     )
+    expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
+    expect(alice.queryByRole('button', { name: 'Review impact' })).toBeNull()
     fireEvent.click(alice.getByRole('button', { name: 'Turn off' }))
     await waitFor(() =>
       expect(writes).toEqual([
