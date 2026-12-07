@@ -186,6 +186,7 @@ describe('Exclude insecure devices', () => {
                 acknowledgement_token: 'after',
                 rooms: [
                   { room_id: '!new:hs', member_user_ids: ['@new-bridge:hs'] },
+                  { room_id: '!another:hs', member_user_ids: ['@member:hs'] },
                 ],
               },
             },
@@ -210,15 +211,27 @@ describe('Exclude insecure devices', () => {
     )
     expect(alice.getByText(ALICE.user_id)).toBeTruthy()
     fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
+    const showRooms = await alice.findByRole('button', { name: 'Show rooms' })
+    expect(
+      alice.getByText(/1 room has members with affected devices/),
+    ).toBeTruthy()
+    expect(alice.queryByText('@old-bridge:hs')).toBeNull()
+    fireEvent.click(showRooms)
     expect(await alice.findByText('@old-bridge:hs')).toBeTruthy()
     expect(writes).toEqual([])
-    fireEvent.click(alice.getByRole('button', { name: 'Turn on' }))
+    fireEvent.click(alice.getByRole('button', { name: 'Enable' }))
+    expect(await alice.findByRole('alert')).toBeTruthy()
+    expect(
+      alice.getByText(/2 rooms have members with affected devices/),
+    ).toBeTruthy()
+    expect(alice.queryByText('@new-bridge:hs')).toBeNull()
+    fireEvent.click(alice.getByRole('button', { name: 'Show rooms' }))
     expect(await alice.findByText('@new-bridge:hs')).toBeTruthy()
     expect(alice.getByRole('alert').textContent).toMatch(/impact changed/)
     expect(alice.queryByText('@old-bridge:hs')).toBeNull()
     expect(writes).toEqual([{ enabled: true, acknowledgement_token: 'before' }])
 
-    fireEvent.click(alice.getByRole('button', { name: 'Turn on' }))
+    fireEvent.click(alice.getByRole('button', { name: 'Enable' }))
     await waitFor(() =>
       expect(alice.getByRole('status').textContent).toBe('On'),
     )
@@ -276,8 +289,12 @@ describe('Exclude insecure devices', () => {
           await findByRole('dialog', { name: 'Exclude insecure devices' }),
         )
         fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
-        expect(await setting.findByText(/No affected rooms/)).toBeTruthy()
-        fireEvent.click(setting.getByRole('button', { name: 'Turn on' }))
+        expect(
+          await setting.findByText(
+            /0 rooms have members with affected devices/,
+          ),
+        ).toBeTruthy()
+        fireEvent.click(setting.getByRole('button', { name: 'Enable' }))
         expect(await setting.findByRole('alert')).toBeTruthy()
         return setting
       }

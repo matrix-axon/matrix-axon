@@ -84,6 +84,7 @@ function InsecureDevicesDialog({
 }) {
   const { accounts, api, rooms } = useServices()
   const titleId = useId()
+  const roomsId = useId()
   const { containerRef } = useModalFocus<HTMLDivElement>({ restoreTo })
   const closeButton = useRef<HTMLButtonElement>(null)
   const read = useRef<AbortController | null>(null)
@@ -91,6 +92,7 @@ function InsecureDevicesDialog({
   const impactSummary = useRef<HTMLParagraphElement>(null)
   const [busy, setBusy] = useState<'read' | 'write' | null>(null)
   const [impact, setImpact] = useState<Impact | null>(null)
+  const [showRooms, setShowRooms] = useState(false)
   const [problem, setProblem] = useState<{
     message: string
     code: string | null
@@ -126,6 +128,7 @@ function InsecureDevicesDialog({
     read.current = controller
     setBusy('read')
     setProblem(null)
+    setShowRooms(false)
     try {
       const { data, error } = await api.GET(
         '/v1/accounts/{account_id}/exclude_insecure_devices/impact',
@@ -176,6 +179,7 @@ function InsecureDevicesDialog({
         response.status === 409 &&
         code === 'impact_acknowledgement_required'
       ) {
+        setShowRooms(false)
         setImpact(error && 'impact' in error ? (error.impact ?? null) : null)
         setProblem({
           message:
@@ -248,51 +252,80 @@ function InsecureDevicesDialog({
       ) : (
         active && (
           <div>
+            <div class="card-actions">
+              <button
+                type="button"
+                disabled={working}
+                onClick={() => void save(impact)}
+              >
+                Enable
+              </button>
+              <button
+                type="button"
+                class="ghost"
+                disabled={working}
+                onClick={() => {
+                  setImpact(null)
+                  setProblem(null)
+                }}
+              >
+                Cancel
+              </button>
+            </div>
             <p ref={impactSummary} tabIndex={-1}>
-              Axon will stop sharing room keys with devices that have not been
-              cross-signed and may refuse new messages from them. Previously
-              decrypted messages stay visible.
+              If enabled, Axon will stop sharing room keys with devices that
+              have not been cross-signed and may refuse new messages from them.
+              This means users who have unverified devices will no longer see
+              your messages in encrypted rooms. This behavior is required by a
+              Matrix specification change called{' '}
+              <a
+                href="https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                MSC4153
+              </a>
+              , part of the &quot;Invisible Crypto&quot; initiative.
             </p>
-            {impact.rooms.length === 0 ? (
-              <p>No affected rooms found in Axon’s device lists.</p>
-            ) : (
-              <>
-                <p>
-                  These encrypted rooms have members with affected devices. Bots
-                  and bridges in this list may stop working.
-                </p>
-                <ul>
-                  {impact.rooms.map((room) => (
-                    <li key={room.room_id}>
-                      <strong>{roomName(room.room_id)}</strong>
-                      <ul>
-                        {room.member_user_ids.map((userId) => (
-                          <li key={userId}>{userId}</li>
-                        ))}
-                      </ul>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
+            <p>
+              Messages decrypted before you enable this feature will stay
+              visible.
+            </p>
+            <p>
+              {impact.rooms.length === 1
+                ? '1 room has'
+                : `${impact.rooms.length} rooms have`}{' '}
+              members with affected devices. Select &quot;Show Rooms&quot; to
+              show affected rooms and the members of those rooms with unverified
+              devices.
+            </p>
             <button
               type="button"
-              disabled={working}
-              onClick={() => void save(impact)}
+              aria-expanded={showRooms}
+              aria-controls={roomsId}
+              onClick={() => setShowRooms(!showRooms)}
             >
-              Turn on
-            </button>{' '}
-            <button
-              type="button"
-              class="ghost"
-              disabled={working}
-              onClick={() => {
-                setImpact(null)
-                setProblem(null)
-              }}
-            >
-              Cancel
+              {showRooms ? 'Hide rooms' : 'Show rooms'}
             </button>
+            <div id={roomsId} hidden={!showRooms}>
+              {showRooms &&
+                (impact.rooms.length === 0 ? (
+                  <p>No affected rooms found in Axon’s device lists.</p>
+                ) : (
+                  <ul>
+                    {impact.rooms.map((room) => (
+                      <li key={room.room_id}>
+                        <strong>{roomName(room.room_id)}</strong>
+                        <ul>
+                          {room.member_user_ids.map((userId) => (
+                            <li key={userId}>{userId}</li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                ))}
+            </div>
           </div>
         )
       )}

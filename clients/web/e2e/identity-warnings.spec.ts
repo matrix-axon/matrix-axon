@@ -294,6 +294,13 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
 }) => {
   const room = `!${'room'.repeat(32)}:hs`
   const member = `@${'bridge'.repeat(23)}:hs`
+  const affectedRooms = [
+    { room_id: room, member_user_ids: [member] },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      room_id: `!affected-${index}:hs`,
+      member_user_ids: [`@affected-${index}:hs`],
+    })),
+  ]
   let enabled = false
   await page.route('**/v1/accounts', async (route) => {
     const response = await route.fetch()
@@ -311,7 +318,7 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
         json: {
           data: {
             acknowledgement_token: 'reviewed',
-            rooms: [{ room_id: room, member_user_ids: [member] }],
+            rooms: affectedRooms,
           },
         },
       }),
@@ -384,16 +391,42 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await opener.click()
   await expectWithinViewport(page, setting.locator('.overlay-panel'))
   await setting.getByRole('button', { name: 'Review impact' }).click()
+  const confirm = setting.getByRole('button', { name: 'Enable', exact: true })
+  await expectWithinViewport(page, confirm)
+  await expectWithinViewport(
+    page,
+    setting.getByRole('button', { name: 'Cancel', exact: true }),
+  )
+  const summary = setting.getByText(/^If enabled, Axon/)
+  expect((await confirm.boundingBox())!.y).toBeLessThan(
+    (await summary.boundingBox())!.y,
+  )
+  await expect(
+    setting.getByText(
+      `${affectedRooms.length} rooms have members with affected devices.`,
+      { exact: false },
+    ),
+  ).toBeVisible()
+  await expect(setting.getByRole('link', { name: 'MSC4153' })).toHaveAttribute(
+    'href',
+    'https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md',
+  )
+  const showRooms = setting.getByRole('button', { name: 'Show rooms' })
+  await expect(showRooms).toHaveAttribute('aria-expanded', 'false')
+  await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
+  await showRooms.click()
   await expect(setting.getByText(room, { exact: true })).toBeVisible()
   await expect(setting.getByText(member, { exact: true })).toBeVisible()
+  await expect(
+    setting.getByText('@affected-11:hs', { exact: true }),
+  ).toBeVisible()
   expect(
     await setting
       .locator('.overlay-panel')
       .evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true)
-  const confirm = setting.getByRole('button', { name: 'Turn on' })
-  await confirm.scrollIntoViewIfNeeded()
-  await expectWithinViewport(page, confirm)
+  await setting.getByRole('button', { name: 'Hide rooms' }).click()
+  await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
   await confirm.click()
   await expect(setting.getByRole('status')).toHaveText('On')
   await setting.getByRole('button', { name: 'Close' }).click()
