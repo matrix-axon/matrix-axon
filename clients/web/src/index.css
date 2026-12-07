@@ -1538,6 +1538,22 @@ h2 {
   padding-inline: 0.4rem;
 }
 
+.default-account-picker label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.default-account-picker select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.default-account-picker p {
+  margin-block: 0.25rem 0.75rem;
+}
+
 .account-add {
   margin-top: 1rem;
 }

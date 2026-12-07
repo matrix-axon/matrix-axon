@@ -1,10 +1,12 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   ACCOUNT_ID,
+  ACCOUNT_ID_2,
   ROOM_URL,
   expectRoomReady,
-  signIn,
   ignoreLateRouteErrors,
+  signIn,
+  storageKey,
 } from './helpers'
 
 ignoreLateRouteErrors()
@@ -330,6 +332,20 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await page.goto('/accounts')
   const opener = page.getByRole('button', { name: 'Exclude insecure devices' })
   await expect(opener).toBeVisible()
+  const defaultAccount = page.getByRole('combobox', { name: 'Default account' })
+  await expect(defaultAccount).toBeVisible()
+  expect(
+    await defaultAccount.evaluate((picker) => picker.closest('.card') === null),
+  ).toBe(true)
+  await defaultAccount.selectOption(ACCOUNT_ID_2)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? '{}').activeAccountId,
+        storageKey('axon.settings'),
+      ),
+    )
+    .toBe(ACCOUNT_ID_2)
   const actions = page.locator('.card-actions').filter({ has: opener })
   const lastActions = await actions.getByRole('button').allTextContents()
   const index = lastActions.indexOf('Exclude insecure devices')
@@ -340,21 +356,17 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   ])
   const bounds = await actions.evaluate((row) => {
     const buttons = [...row.querySelectorAll('button')]
-    const enable = buttons.findIndex(
-      (button) => button.textContent === 'Enable backup',
-    )
     return {
       width: row.clientWidth,
       overflow: row.scrollWidth - row.clientWidth,
-      tops: buttons.slice(enable, enable + 3).map((button) => button.offsetTop),
+      lines: new Set(buttons.map((button) => button.offsetTop)).size,
     }
   })
   expect(bounds.overflow).toBe(0)
-  if (page.viewportSize()!.width >= 1024)
-    expect(new Set(bounds.tops).size).toBe(1)
+  if (page.viewportSize()!.width >= 1024) expect(bounds.lines).toBe(1)
   test.info().annotations.push({
     type: 'account action row',
-    description: `${bounds.width}px wide, ${new Set(bounds.tops).size} lines for the three actions`,
+    description: `${bounds.width}px wide, ${bounds.lines} lines for the account buttons`,
   })
   await opener.click()
   const setting = page.getByRole('dialog', { name: 'Exclude insecure devices' })

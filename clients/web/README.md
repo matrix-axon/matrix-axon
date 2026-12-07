@@ -9,7 +9,7 @@ the centralized `/accounts` portal.
 
 **Status (through M-W10, plus M19-W1 through M19-W4 and M19-W6):** a usable read/write client — SSO sign-in
 through Axon OAuth Path A with token-paste fallback, the full account
-lifecycle on the unified `/accounts` page (account list, active-account choice,
+lifecycle on the unified `/accounts` page (account list, default account,
 status, recovery, megolm backup snapshot and enable, logout, reactivation,
 deletion, and password acquisition),
 Matrix OAuth QR account acquisition (display or selectable-camera/image scan,
@@ -255,6 +255,11 @@ Inline custom insertion is for regular messages; slash commands retain their own
 Received inline images use the authenticated media proxy and stay at text-line size.
 Custom images remain accessible through sent messages even after their pack changes when the server supports durable inline-media references.
 On older servers, availability can depend on the current pack or the media being referenced by another supported event.
+
+### Default Matrix account
+
+When several Matrix accounts are signed in, **Default account** on the Accounts page sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
+**Automatic** uses the first signed-in account.
 
 ### Decryption and identity warnings
 

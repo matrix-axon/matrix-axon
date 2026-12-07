@@ -1,5 +1,12 @@
 import { signal } from '@preact/signals'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { useLocation } from 'preact-iso'
 import {
   BACKUP_ALREADY_UPLOADING_HINT,
@@ -31,8 +38,8 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
 /**
  * The account lifecycle page (ADR 0046, M-W3): list with state and
  * sync-readiness, login (add or reactivate), logout, recover, megolm backup
- * snapshot and enable (ADR 0098), delete-with-confirm, and the active-account
- * switch persisted in settings.
+ * snapshot and enable (ADR 0098), delete-with-confirm, and the saved default
+ * account for actions outside a room.
  */
 export function AccountsPage() {
   const { query } = useLocation()
@@ -105,8 +112,7 @@ export function AccountsPage() {
     <div class="page accounts-page">
       <h1>Accounts</h1>
       <p class="muted">
-        Add Matrix accounts, choose the active account, and manage verification
-        and recovery from one place.
+        Add Matrix accounts and manage verification and recovery.
       </p>
       <ErrorBanner error={accounts.error} />
       {accounts.loading.value ? (
@@ -114,16 +120,19 @@ export function AccountsPage() {
       ) : accounts.accounts.value.length === 0 ? (
         <p>No accounts yet — add one below.</p>
       ) : (
-        <ul class="cards">
-          {accounts.accounts.value.map((account) => (
-            <AccountCard
-              key={account.account_id}
-              account={account}
-              openRecovery={query.recover === account.account_id}
-              onReactivate={beginReactivation}
-            />
-          ))}
-        </ul>
+        <>
+          <DefaultAccountPicker />
+          <ul class="cards">
+            {accounts.accounts.value.map((account) => (
+              <AccountCard
+                key={account.account_id}
+                account={account}
+                openRecovery={query.recover === account.account_id}
+                onReactivate={beginReactivation}
+              />
+            ))}
+          </ul>
+        </>
       )}
       <MatrixOAuthQrGrant />
       <AccountAcquisition
@@ -134,6 +143,45 @@ export function AccountsPage() {
         onSuccess={finishReactivation}
       />
       <ServerStatus />
+    </div>
+  )
+}
+
+function DefaultAccountPicker() {
+  const { accounts, settings } = useServices()
+  const hintId = useId()
+  const signedIn = accounts.accounts.value.filter(
+    (account) => account.state === 'active',
+  )
+  if (signedIn.length < 2) return null
+
+  const preferred = settings.activeAccountId.value
+  const selected =
+    signedIn.find((account) => account.account_id === preferred)?.account_id ??
+    ''
+  return (
+    <div class="default-account-picker">
+      <label>
+        Default account
+        <select
+          value={selected}
+          aria-describedby={hintId}
+          onChange={(event) =>
+            (settings.activeAccountId.value = event.currentTarget.value || null)
+          }
+        >
+          <option value="">Automatic</option>
+          {signedIn.map((account) => (
+            <option key={account.account_id} value={account.account_id}>
+              {account.user_id}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p id={hintId} class="muted">
+        Preselected for room discovery and used to open Matrix room links from
+        outside a room.
+      </p>
     </div>
   )
 }
@@ -212,7 +260,7 @@ function AccountCard({
   openRecovery: boolean
   onReactivate: (account: Account) => void
 }) {
-  const { accounts, settings, api, verification } = useServices()
+  const { accounts, api, verification } = useServices()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [secretForm, setSecretForm] = useState<'recover' | 'enable' | null>(
     null,
@@ -242,7 +290,6 @@ function AccountCard({
   const busy = pending !== null
   const recovering = pending?.kind === 'recover' && pending.accountId === id
   const enabling = pending?.kind === 'enable-backup' && pending.accountId === id
-  const isActiveChoice = settings.activeAccountId.value === id
   const keyValid = isValidRecoveryKey(secretKey)
   const enableKeyOk = secretKey.trim() === '' || keyValid
   const snapshot = account.backup
@@ -400,15 +447,6 @@ function AccountCard({
         )}
         {account.state === 'active' && (
           <>
-            <label class="switch">
-              <input
-                type="radio"
-                name="active-account"
-                checked={isActiveChoice}
-                onChange={() => (settings.activeAccountId.value = id)}
-              />
-              use this account
-            </label>
             <button
               type="button"
               disabled={busy}

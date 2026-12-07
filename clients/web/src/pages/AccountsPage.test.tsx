@@ -1878,13 +1878,32 @@ describe('AccountsPage', () => {
     expect(window.location.pathname).toBe('/accounts')
   })
 
-  it('the account switch persists to settings', async () => {
-    const { services, findAllByLabelText } = renderPage([ALICE, BOB])
-    const [radio] = await findAllByLabelText('use this account')
+  it('sets or clears a default from the signed-in accounts', async () => {
+    const { services, findByRole, queryByRole } = renderPage([
+      ALICE,
+      { ...BOB, state: 'active' },
+      CAROL,
+    ])
+    const picker = (await findByRole('combobox', {
+      name: 'Default account',
+    })) as HTMLSelectElement
 
-    fireEvent.click(radio)
+    expect(picker.value).toBe('')
+    expect(queryByRole('option', { name: CAROL.user_id })).toBeNull()
+    picker.value = BOB.account_id
+    picker.dispatchEvent(new Event('input', { bubbles: true }))
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(services.settings.activeAccountId.value).toBe(BOB.account_id)
+    picker.value = ''
+    picker.dispatchEvent(new Event('input', { bubbles: true }))
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(services.settings.activeAccountId.value).toBeNull()
+  })
 
-    expect(services.settings.activeAccountId.value).toBe(ALICE.account_id)
+  it('hides the default picker when only one account is signed in', async () => {
+    const { findByText, queryByRole } = renderPage([ALICE, BOB])
+    await findByText(ALICE.user_id)
+    expect(queryByRole('combobox', { name: 'Default account' })).toBeNull()
   })
 
   it('surfaces and dismisses a load error', async () => {
