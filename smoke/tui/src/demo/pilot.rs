@@ -37,31 +37,67 @@ const KEY_GAP_MS: u64 = 110;
 /// read what is about to run.
 const PRE_ENTER: Duration = Duration::from_millis(450);
 
-/// Type `text` one character at a time with human-looking timing.
+/// Type `text` one character at a time with human-looking timing, then press
+/// Enter if `enter` is set.
 ///
-/// Gaps are deterministic (a hash of the position, no RNG) so two recordings of
-/// the same scene look the same, but uneven: each key varies by about +/-40%,
-/// word and punctuation boundaries take longer, and there is a short pause
-/// before the first key. `pace` scales every gap like it does dwells, so
-/// `--pace 0` still types instantly for a quick correctness run.
-fn type_like_human(driver: &mut PtyDriver, text: &str, pace: f32) -> anyhow::Result<()> {
-    let pace = pace.max(0.0);
-    if pace == 0.0 {
-        return driver.type_text(text);
-    }
-    std::thread::sleep(Duration::from_millis(250).mul_f32(pace));
-    let mut buf = [0u8; 4];
-    for (index, ch) in text.chars().enumerate() {
-        driver.send_bytes(ch.encode_utf8(&mut buf).as_bytes())?;
-        std::thread::sleep(keystroke_gap(index, ch).mul_f32(pace));
-    }
-    Ok(())
+/// Gaps are deterministic (a hash of the text and the position, no RNG) so two
+/// recordings of the same scene look the same, but uneven: each key varies by
+/// about +/-40%, word and punctuation boundaries take longer, and there is a
+/// short pause before the first key. Different strings get different rhythms.
+/// `pace` scales every gap like it does dwells, so `--pace 0` still types
+/// instantly for a quick correctness run.
+///
+/// The whole sequence goes out under one hold of the PTY writer lock, so the
+/// developer's forwarded stdin cannot land in the middle of the line.
+fn type_like_human(
+    driver: &mut PtyDriver,
+    text: &str,
+    pace: f32,
+    enter: bool,
+) -> anyhow::Result<()> {
+    driver.send_paced(&typing_steps(text, pace, enter))
 }
 
-/// Delay after typing `ch` as the `index`th character.
-fn keystroke_gap(index: usize, ch: char) -> Duration {
-    // SplitMix-style scramble of the index into a stable pseudo-random value.
-    let mut x = (index as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+/// The writes and pauses that type `text`; see [`type_like_human`].
+fn typing_steps(text: &str, pace: f32, enter: bool) -> Vec<(Vec<u8>, Duration)> {
+    let pace = pace.max(0.0);
+    let mut steps = Vec::new();
+    if pace == 0.0 {
+        let mut bytes = text.as_bytes().to_vec();
+        if enter {
+            bytes.push(b'\r');
+        }
+        steps.push((bytes, Duration::ZERO));
+        return steps;
+    }
+    let seed = text_seed(text);
+    steps.push((Vec::new(), Duration::from_millis(250).mul_f32(pace)));
+    let last = text.chars().count().saturating_sub(1);
+    for (index, ch) in text.chars().enumerate() {
+        let mut gap = keystroke_gap(seed, index, ch);
+        if enter && index == last {
+            gap += PRE_ENTER;
+        }
+        steps.push((ch.to_string().into_bytes(), gap.mul_f32(pace)));
+    }
+    if enter {
+        steps.push((b"\r".to_vec(), Duration::ZERO));
+    }
+    steps
+}
+
+/// FNV-1a over the text: a stable per-string seed for the typing rhythm.
+fn text_seed(text: &str) -> u64 {
+    text.bytes().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01B3)
+    })
+}
+
+/// Delay after typing `ch` as the `index`th character of the string `seed`
+/// identifies.
+fn keystroke_gap(seed: u64, index: usize, ch: char) -> Duration {
+    // SplitMix-style scramble into a stable pseudo-random value.
+    let mut x = seed.wrapping_add((index as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
     x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     x ^= x >> 31;
@@ -254,13 +290,11 @@ fn drive(
         let at = || format!("scene {}, step {}/{total}", scene.name, index + 1);
         match step {
             Step::Command(command) => {
-                type_like_human(driver, command, config.pace)?;
-                std::thread::sleep(PRE_ENTER.mul_f32(config.pace.max(0.0)));
-                driver.press_enter()?;
+                type_like_human(driver, command, config.pace, true)?;
                 log.note(format!("command {command}"));
             }
             Step::Type(text) => {
-                type_like_human(driver, text, config.pace)?;
+                type_like_human(driver, text, config.pace, false)?;
                 log.note(format!("type {text:?}"));
             }
             Step::Key(name, bytes) => {
@@ -336,9 +370,7 @@ fn quit(
             std::thread::sleep(Duration::from_millis(100));
         }
     }
-    type_like_human(driver, "/quit", config.pace)?;
-    std::thread::sleep(PRE_ENTER.mul_f32(config.pace.max(0.0)));
-    driver.press_enter()?;
+    type_like_human(driver, "/quit", config.pace, true)?;
     let status = driver
         .wait_for_exit(config.timeout)
         .context("axon-tui did not exit after /quit")?;
@@ -468,14 +500,50 @@ mod tests {
 
     #[test]
     fn keystroke_gaps_look_human_and_are_stable() {
-        for (index, ch) in "driving up from the south side".chars().enumerate() {
-            let gap = keystroke_gap(index, ch);
+        let text = "driving up from the south side";
+        let seed = text_seed(text);
+        for (index, ch) in text.chars().enumerate() {
+            let gap = keystroke_gap(seed, index, ch);
             assert!(gap >= Duration::from_millis(60), "{index} {ch:?}: {gap:?}");
             assert!(gap <= Duration::from_millis(600), "{index} {ch:?}: {gap:?}");
-            assert_eq!(gap, keystroke_gap(index, ch));
+            assert_eq!(gap, keystroke_gap(seed, index, ch));
         }
         let distinct: std::collections::HashSet<_> =
-            (0..30).map(|i| keystroke_gap(i, 'a')).collect();
+            (0..30).map(|i| keystroke_gap(seed, i, 'a')).collect();
         assert!(distinct.len() > 5, "gaps should vary");
+    }
+
+    #[test]
+    fn different_strings_get_different_rhythms() {
+        let rhythm = |text: &str| -> Vec<Duration> {
+            typing_steps(text, 1.0, false)
+                .into_iter()
+                .map(|(_, gap)| gap)
+                .collect()
+        };
+        // Same first eight characters, so only the seed can tell them apart.
+        let (room, sort) = (rhythm("/room aaaa"), rhythm("/room bbbb"));
+        assert_ne!(room[..8], sort[..8]);
+        assert_eq!(room, rhythm("/room aaaa"));
+    }
+
+    #[test]
+    fn typing_steps_spell_the_text_and_press_enter() {
+        let spelled = |steps: &[(Vec<u8>, Duration)]| -> Vec<u8> {
+            steps.iter().flat_map(|(bytes, _)| bytes.clone()).collect()
+        };
+        assert_eq!(
+            spelled(&typing_steps("héllo", 1.0, false)),
+            "héllo".as_bytes()
+        );
+        assert_eq!(spelled(&typing_steps("/quit", 1.0, true)), b"/quit\r");
+        // Pace zero is one instant write, Enter included.
+        let instant = typing_steps("/quit", 0.0, true);
+        assert_eq!(instant, vec![(b"/quit\r".to_vec(), Duration::ZERO)]);
+        // Enter waits a beat after the last key and then fires immediately.
+        let steps = typing_steps("/quit", 1.0, true);
+        let (last_key, enter) = (&steps[steps.len() - 2], &steps[steps.len() - 1]);
+        assert!(last_key.1 >= PRE_ENTER);
+        assert_eq!(enter, &(b"\r".to_vec(), Duration::ZERO));
     }
 }

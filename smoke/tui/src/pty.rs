@@ -48,6 +48,27 @@ impl PtyInput {
         writer.flush().context("flush pty")?;
         Ok(())
     }
+
+    /// Write each chunk, then sleep for its paired delay, holding the writer
+    /// lock for the whole sequence.
+    ///
+    /// A scripted line typed with pauses between keys must not have anything
+    /// else spliced into it: the developer's forwarded stdin (a stray key, a
+    /// late terminal report) goes through this same lock, so with a lock per
+    /// chunk it could land between two scripted characters and corrupt the
+    /// command. Holding the lock defers those bytes until the sequence is
+    /// done. The cost is that a forwarded Ctrl-C waits for it too.
+    pub fn send_paced(&self, steps: &[(Vec<u8>, Duration)]) -> anyhow::Result<()> {
+        let mut writer = self.writer.lock().expect("writer lock");
+        for (bytes, delay) in steps {
+            if !bytes.is_empty() {
+                writer.write_all(bytes).context("write to pty")?;
+                writer.flush().context("flush pty")?;
+            }
+            std::thread::sleep(*delay);
+        }
+        Ok(())
+    }
 }
 
 pub struct PtyDriver {
@@ -263,6 +284,11 @@ impl PtyDriver {
         self.input().send_bytes(bytes)
     }
 
+    /// [`PtyInput::send_paced`] on this driver's keyboard.
+    pub fn send_paced(&mut self, steps: &[(Vec<u8>, Duration)]) -> anyhow::Result<()> {
+        self.input().send_paced(steps)
+    }
+
     /// A handle another thread can type through. See [`PtyInput`].
     pub fn input(&self) -> PtyInput {
         PtyInput {
@@ -424,4 +450,45 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for SharedBuf {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn paced_sequence_is_not_interleaved_with_other_writers() {
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        let input = PtyInput {
+            writer: Arc::new(Mutex::new(Box::new(SharedBuf(Arc::clone(&sink))))),
+        };
+        let pause = Duration::from_millis(80);
+        let steps = vec![
+            (b"a".to_vec(), pause),
+            (b"b".to_vec(), pause),
+            (b"c".to_vec(), pause),
+        ];
+        let typist = {
+            let input = input.clone();
+            std::thread::spawn(move || input.send_paced(&steps).unwrap())
+        };
+        // Stdin forwarding, arriving while the scripted line is mid-flight.
+        std::thread::sleep(Duration::from_millis(120));
+        input.send_bytes(b"X").unwrap();
+        typist.join().unwrap();
+        assert_eq!(&*sink.lock().unwrap(), b"abcX");
+    }
 }
