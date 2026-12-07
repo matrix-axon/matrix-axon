@@ -37,7 +37,15 @@ pub enum TransmitReason {
     /// access token with `M_UNKNOWN_TOKEN` and the SDK refreshed the token.
     ///
     /// The previous transmission received an explicit rejection, so the
-    /// homeserver did not act on it.
+    /// homeserver did not act on that transmission. The SDK runs the
+    /// request's [`RequestConfig`] retries before it handles
+    /// `M_UNKNOWN_TOKEN`, so if the guard allowed a [`TransmitReason::Retry`]
+    /// of the same request earlier, an earlier transmission may still have
+    /// reached the homeserver. A guard sees every transmission and can track
+    /// this itself; one that refuses every `Retry` knows the rejected
+    /// transmission was the only one.
+    ///
+    /// [`RequestConfig`]: crate::config::RequestConfig
     AuthResend,
     /// A retry, under the request's [`RequestConfig`], of a transmission that
     /// failed. The earlier transmission may or may not have reached the

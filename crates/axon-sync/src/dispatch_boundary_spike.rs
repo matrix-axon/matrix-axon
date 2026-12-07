@@ -58,6 +58,10 @@ enum PutReply {
     BadGateway,
     /// Store the event, then answer too late for the client's timeout.
     StoreThenStall,
+    /// Store the event, then answer with a 4xx, as when a reverse proxy gives
+    /// up after forwarding the request: an HTML page, or a Matrix error body
+    /// with this `errcode`.
+    StoreThenClientError(StatusCode, Option<&'static str>),
 }
 
 /// A homeserver that records every request, in order, alongside every guard
@@ -165,6 +169,13 @@ impl Homeserver {
                     self.stored.lock().unwrap().push(txn.clone());
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     json_response(StatusCode::OK, json!({ "event_id": format!("$ev-{txn}") }))
+                }
+                PutReply::StoreThenClientError(status, errcode) => {
+                    self.stored.lock().unwrap().push(txn.clone());
+                    match errcode {
+                        Some(errcode) => matrix_error(status, errcode, "timed out"),
+                        None => (status, "<html><body>proxy error</body></html>").into_response(),
+                    }
                 }
             };
         }
@@ -476,6 +487,9 @@ fn classify(error: &HttpError, marker: Marker) -> Settled {
     match error {
         // The resend follows an explicit `M_UNKNOWN_TOKEN` rejection, which
         // this error replaced: the homeserver did not act on the request.
+        // This holds only because the guard refuses every `Retry`, so the
+        // rejected transmission was the only one. A worker that lets the SDK
+        // retry must settle this case as unknown instead.
         HttpError::TransmitRefused {
             reason: TransmitReason::AuthResend,
             ..
@@ -486,9 +500,19 @@ fn classify(error: &HttpError, marker: Marker) -> Settled {
         HttpError::TransmitRefused { .. } => return Settled::OutcomeUnknown,
         _ => {}
     }
-    match error.as_client_api_error().map(|e| e.status_code.as_u16()) {
-        Some(status) if (400..500).contains(&status) => Settled::Rejected,
-        // 5xx, timeouts, resets: the event may exist.
+    // Only a Matrix error (a JSON `errcode`) proves that the homeserver
+    // itself refused the event. A reverse proxy's 4xx, such as a `408` or an
+    // HTML page, can come after it forwarded the request, and a `408` is a
+    // timeout whatever its body.
+    match error.as_client_api_error() {
+        Some(api_error)
+            if api_error.status_code.is_client_error()
+                && api_error.status_code != StatusCode::REQUEST_TIMEOUT
+                && error.client_api_error_kind().is_some() =>
+        {
+            Settled::Rejected
+        }
+        // 5xx, non-Matrix 4xx, timeouts, resets: the event may exist.
         _ => Settled::OutcomeUnknown,
     }
 }
@@ -969,6 +993,43 @@ async fn explicit_rejection_settles_as_rejected() {
 
     assert_eq!(settled, Settled::Rejected);
     assert_eq!(homeserver.event_puts().len(), 1);
+}
+
+/// A 4xx that is not a Matrix error, or any `408`, does not prove the
+/// homeserver refused the event, so it settles as unknown, not as a definite
+/// failure.
+#[tokio::test]
+async fn proxy_client_error_after_forwarding_is_unknown() {
+    for (status, errcode) in [
+        (StatusCode::REQUEST_TIMEOUT, None),
+        (StatusCode::BAD_REQUEST, None),
+        (StatusCode::REQUEST_TIMEOUT, Some("M_UNKNOWN")),
+    ] {
+        let homeserver = Arc::new(Homeserver::default());
+        let client = synced_client(
+            &homeserver,
+            vec![joined_room_sync("s1", initial_state(false))],
+        )
+        .await;
+        homeserver
+            .puts
+            .lock()
+            .unwrap()
+            .push_back(PutReply::StoreThenClientError(status, errcode));
+        let guard = DispatchGuard::new(&homeserver);
+
+        let settled = dispatch(
+            &room(&client),
+            &guard,
+            false,
+            &TransactionId::new(),
+            no_retry(),
+        )
+        .await;
+
+        assert_eq!(settled, Settled::OutcomeUnknown, "{status} {errcode:?}");
+        assert_eq!(homeserver.stored.lock().unwrap().len(), 1);
+    }
 }
 
 /// A second dispatch of an attempt whose marker is committed never reaches

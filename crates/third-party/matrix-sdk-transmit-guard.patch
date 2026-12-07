@@ -133,7 +133,7 @@
  
 --- a/src/error.rs
 +++ b/src/error.rs
-@@ -92,6 +92,27 @@
+@@ -92,6 +92,29 @@
      /// [`HttpError`] into an [`Arc`] to be able to clone it.
      #[error(transparent)]
      Cached(Arc<HttpError>),
@@ -144,7 +144,9 @@
 +    /// `reason` is the reason the refused transmission was for. A refused
 +    /// [`TransmitReason::AuthResend`] follows an explicit `M_UNKNOWN_TOKEN`
 +    /// rejection, which this error replaces, so the homeserver did not act on
-+    /// the request. A refused [`TransmitReason::Retry`] follows a transmission
++    /// the rejected transmission. That proves the request had no effect only
++    /// if the guard allowed no [`TransmitReason::Retry`] of it before the
++    /// rejection. A refused [`TransmitReason::Retry`] follows a transmission
 +    /// of unknown outcome.
 +    ///
 +    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
@@ -246,7 +248,21 @@
      ) -> Result<R, HttpError>
      where
          R: IncomingResponse,
-@@ -245,7 +286,8 @@
+@@ -234,7 +275,12 @@
+             debug!("Got response");
+         }
+         fn log_error(e: &HttpError) {
+-            error!("Error while sending request: {e:?}");
++            // A refusal is the guard working as intended, not a failure.
++            if let HttpError::TransmitRefused { .. } = e {
++                debug!("Transmit guard refused the request: {e}");
++            } else {
++                error!("Error while sending request: {e:?}");
++            }
+         }
+ 
+         record_request_uri_and_size(&request);
+@@ -245,7 +291,8 @@
          // There's a bunch of state in send_request, factor out a pinned
          // inner future to reduce the size of futures that await this
          // function.
@@ -256,7 +272,7 @@
              Ok(response) => {
                  log_got_response();
                  Ok(response)
-@@ -274,6 +316,28 @@
+@@ -274,6 +321,28 @@
      )
  }
  
@@ -529,7 +545,7 @@
              info!("Sent event in room");
 --- a/src/transmit_guard.rs
 +++ b/src/transmit_guard.rs
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,92 @@
 +// Copyright 2026 The Matrix.org Foundation C.I.C.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -569,7 +585,15 @@
 +    /// access token with `M_UNKNOWN_TOKEN` and the SDK refreshed the token.
 +    ///
 +    /// The previous transmission received an explicit rejection, so the
-+    /// homeserver did not act on it.
++    /// homeserver did not act on that transmission. The SDK runs the
++    /// request's [`RequestConfig`] retries before it handles
++    /// `M_UNKNOWN_TOKEN`, so if the guard allowed a [`TransmitReason::Retry`]
++    /// of the same request earlier, an earlier transmission may still have
++    /// reached the homeserver. A guard sees every transmission and can track
++    /// this itself; one that refuses every `Retry` knows the rejected
++    /// transmission was the only one.
++    ///
++    /// [`RequestConfig`]: crate::config::RequestConfig
 +    AuthResend,
 +    /// A retry, under the request's [`RequestConfig`], of a transmission that
 +    /// failed. The earlier transmission may or may not have reached the

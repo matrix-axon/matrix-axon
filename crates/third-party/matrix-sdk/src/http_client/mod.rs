@@ -275,7 +275,12 @@ impl HttpClient {
             debug!("Got response");
         }
         fn log_error(e: &HttpError) {
-            error!("Error while sending request: {e:?}");
+            // A refusal is the guard working as intended, not a failure.
+            if let HttpError::TransmitRefused { .. } = e {
+                debug!("Transmit guard refused the request: {e}");
+            } else {
+                error!("Error while sending request: {e:?}");
+            }
         }
 
         record_request_uri_and_size(&request);

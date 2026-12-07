@@ -90,6 +90,7 @@ Run the guard for the final room-event request only.
 It must commit the marker successfully for the current attempt before the transport may proceed, and refuse any transmission the SDK reports as a `Retry`.
 It allows an `AuthResend`, which the SDK makes only after an `M_UNKNOWN_TOKEN` rejection and a successful refresh, unless logout has blocked new event requests.
 The error the SDK returns for a refused transmission records its reason: a refused `AuthResend` leaves the explicit rejection as the proof, so the attempt settles `failed`, while a refused `Retry` leaves the earlier outcome unknown.
+That proof depends on refusing every `Retry`: the SDK runs its retries before it handles `M_UNKNOWN_TOKEN`, so an allowed retry would let an earlier transmission of unknown outcome precede the rejection.
 Use a server-derived Matrix transaction ID (`axon-media-async-<send_id>-<attempt>`) and pass it via `with_transaction_id`.
 An explicitly retried, definitively failed attempt gets a fresh Matrix transaction ID, while an auth resend within an attempt keeps its ID.
 Keep the SDK's room-event encryption and disable transient network retries on this send with `RequestConfig::disable_retry()`.
@@ -99,6 +100,7 @@ Axon's durable record is what prevents a second dispatch after an ambiguous firs
 
 Commit `sent` on a valid success response.
 Only a local failure known to precede the event request or an upstream response that proves rejection can produce `failed`.
+A 4xx response proves rejection only if its body is a Matrix error with an `errcode` and its status is not `408`; a reverse proxy can return an HTML or other non-Matrix 4xx, or time out, after forwarding the request.
 A timeout, dropped connection, ambiguous upstream error or restart after the dispatch marker becomes `outcome_unknown` unless success or definitive failure has already been recorded.
 This includes the small crash window between committing the marker and handing the prepared request to the transport.
 The worker never dispatches that send again after an unknown outcome.
@@ -168,14 +170,26 @@ No event is sent when the original's upload fails.
 Reuse ADR 0142 § 6's hand-built content and SDK event send for every relation shape, including normal replies, thread members and replies in threads.
 Keep the kind, filename, plain and formatted caption, dimensions, duration, reply mentions, thumbnail and bundled link previews.
 Use `url` and `thumbnail_url` in plain rooms and `file` and `thumbnail_file` in encrypted rooms.
-Use the SDK's room encryption state as the source of truth for both uploads and the event.
-Use its first reading to choose how to upload, then read the exact encryption decision from the prepared event (`PreparedRawMessageLikeEvent::is_encrypted`).
-Proceed to the dispatch marker only if the prepared event and all its media sources agree with that decision.
-If SDK preparation sees that the room gained encryption during a plain upload, discard the prepared content and re-upload the original and any attached thumbnails and bundled preview images as ciphertext.
+Use the SDK's room encryption state for both uploads and the event, but never trust a cached plaintext reading on its own.
+The SDK's `latest_encryption_state()`, which event preparation also reads, reuses a cached `NotEncrypted`.
+A stale cache can therefore make a plaintext upload and a plaintext preparation agree in a room that is encrypted, sending the event and media in clear.
+Use the SDK's first reading to choose how to upload, then after the uploads run these steps in order:
+
+1. If any media source was uploaded in plaintext, look up the room's encryption state from the homeserver afresh, as the preview send path does (`fresh_room_encryption`), persisting positive evidence where preparation reads it.
+   A failed lookup is a definite pre-dispatch failure.
+   Ciphertext media are themselves the evidence that the room is encrypted, so an all-encrypted send needs no lookup.
+2. Prepare the event and read its exact encryption decision from `PreparedRawMessageLikeEvent::is_encrypted`.
+3. Compare that decision with the media and with the evidence.
+   The room is known to be encrypted if the SDK had observed encryption, the fresh lookup reports it, or any media source is ciphertext.
+   If preparation reports plaintext for a room known to be encrypted, fail before dispatch as a downgrade and keep the media encrypted.
+   Otherwise the prepared event and every media source must agree with its decision.
+4. Commit the dispatch marker and send only after these checks pass.
+
+If the fresh lookup or SDK preparation shows that the room gained encryption during a plain upload, discard the prepared content and re-upload the original and any attached thumbnails and bundled preview images as ciphertext.
 Leave the earlier plaintext objects unreferenced under the homeserver's retention policy.
-Rebuild the content with encrypted media descriptors and prepare the event again before committing the dispatch marker.
+Rebuild the content with encrypted media descriptors and run the steps again before committing the dispatch marker.
 For sending, encryption stays enabled once the SDK has observed it, as described in the [Matrix encryption guide](https://matrix.org/docs/matrix-concepts/end-to-end-encryption/#handling-an-m-room-encryption-state-event).
-If preparation ever reports plaintext for a room already known to be encrypted, fail before dispatch and keep the media encrypted.
+The spike's `dispatch` in `crates/axon-sync/src/dispatch_boundary_spike.rs` shows this order.
 The original's upload can run alongside bounded image thumbnail generation.
 A rejected thumbnail upload still permits sending the original under ADR 0142 § 6.
 
@@ -265,7 +279,7 @@ Document how the staging budget competes for space with the separate media cache
    - Exercise concurrent duplicate POSTs, a lost `202` on any attempt, replacement staged IDs, and stale or conflicting retry selectors. Verify an unknown send cannot allocate another attempt even when `retry_of` names its current attempt.
    - Exercise encryption setup failure, process death during key preparation, process death immediately after committing the dispatch marker, and success with a lost Matrix response. Assert at most one event across crash and replay cases with upstream transaction deduplication disabled.
    - Recover after losing WebSocket updates and exercise both logout outcomes. Confirm a matching sync event can resolve the send during the bounded drain, and an unresolved send closes permanently and retires its persisted echo even if a new device later sees the event.
-   - Test plaintext and encrypted uploads, decryption and hashes, all relation shapes, and preview and thumbnail failure. Enable encryption mid-upload and verify that the single dispatched event refers only to encrypted media, with a simulated SDK downgrade failing before dispatch. Measure peak memory with a 500 MB file and with the worker pool full, including a slow reader.
+   - Test plaintext and encrypted uploads, decryption and hashes, all relation shapes, and preview and thumbnail failure. Enable encryption mid-upload and verify that the single dispatched event refers only to encrypted media, with a simulated SDK downgrade failing before dispatch. Leave a stale cached `NotEncrypted` for a room that the homeserver reports as encrypted and verify that the fresh lookup forces encrypted re-upload, and that a failed lookup settles as a pre-dispatch failure. Measure peak memory with a 500 MB file and with the worker pool full, including a slow reader.
    - Verify ingress and egress stall cancellation, a progressing upload exceeding the former deadline, and a homeserver finalization delay that succeeds with a longer response timeout. Show that a response timeout is retryable and produces zero room-event PUTs.
    - Fill the staging budget with queued and failed jobs, restart, and verify that queue expiry, shorter retry retention and the sweeper restore capacity. Exercise the staging quota's own `503` message and the legacy response with existing clients.
 5. **Shell upload transport** ([921](https://github.com/matrix-axon/matrix-axon/issues/921)) and **web upload progress and stall handling** ([422](https://github.com/matrix-axon/matrix-axon/issues/422)). Stream slices through the native bridge with backpressure and cancellation. Use browser upload progress on the staging leg, using XHR where necessary, and show the subsequent async send state from the server. Confirm bounded memory on Android and iOS before lifting their cap.

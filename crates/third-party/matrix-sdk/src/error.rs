@@ -99,7 +99,9 @@ pub enum HttpError {
     /// `reason` is the reason the refused transmission was for. A refused
     /// [`TransmitReason::AuthResend`] follows an explicit `M_UNKNOWN_TOKEN`
     /// rejection, which this error replaces, so the homeserver did not act on
-    /// the request. A refused [`TransmitReason::Retry`] follows a transmission
+    /// the rejected transmission. That proves the request had no effect only
+    /// if the guard allowed no [`TransmitReason::Retry`] of it before the
+    /// rejection. A refused [`TransmitReason::Retry`] follows a transmission
     /// of unknown outcome.
     ///
     /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
