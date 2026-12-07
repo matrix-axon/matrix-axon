@@ -85,9 +85,14 @@ Submitting to winget does not make a build "released": the GitHub Release remain
 3. **Server is portable only.** A service installer is a separate decision.
 4. **Job location.** `cross-build.yml`.
 5. **First submissions.** Made by hand at version 0.1.10 from the `matrix-axon/winget-pkgs` fork, using `packaging/winget/render.sh` and its README: [454178](https://github.com/microsoft/winget-pkgs/pull/454178) (`MatrixAxon.AxonServer`), [454182](https://github.com/microsoft/winget-pkgs/pull/454182) (`MatrixAxon.AxonTui`) and [454185](https://github.com/microsoft/winget-pkgs/pull/454185) (`MatrixAxon.Axon`).
-   Each passed `winget validate`, a local `winget install --manifest`, and the winget-pkgs pipeline, and is awaiting moderator review.
+   Each passed `winget validate`, a local `winget install --manifest`, and the winget-pkgs pipeline.
+   454185 merged on 2026-12-07; the reviewer asked for a VCRedist dependency on the other two (see item 6).
    The hashes in the three submitted manifests matched the live v0.1.10 release assets when last compared; the hand-uploaded installer must not be replaced while 454185 is open.
    The tag build for v0.1.10 attached no installer (the verify step failed, fixed by the CI change that follows it), so the installer in 454185 is a signed build uploaded to that release by hand.
+6. **VCRedist dependency and privacy URL.** The server and TUI manifests declare `Microsoft.VCRedist.2015+.x64` under `Dependencies:` because a winget-pkgs reviewer found they need it on a clean machine.
+   Every template carries `PrivacyUrl: https://matrixaxon.org/privacy/`.
+   The desktop template has no VCRedist dependency: 454185 merged without one and nobody has reported a missing runtime, but a clean-machine install of the desktop app has not been tested for it.
+   Add the dependency if that test fails.
 
 ## Open
 
@@ -96,7 +101,7 @@ Submitting to winget does not make a build "released": the GitHub Release remain
    The installer in 454185 was built by hand from v0.1.10 and registers `Publisher` = `matrixaxon` under the uninstall key `Axon` (read from a Windows install), not `matrix-axon`; v0.1.11 is the first tag build with the setting.
    Until then, the manifest's `Publisher:` and the installed app's differ for 0.1.10, which the winget-pkgs pipeline accepted but which may affect how `winget list` and `winget upgrade` match an installed Axon to the package.
    Tauri's NSIS template also keys the stored install directory on the publisher, so installing over an older build should be checked to land in the same folder (issue 753).
-2. **Merge, then the update job.** The three pull requests are in moderator review.
+2. **Merge, then the update job.** 454178 and 454182 are open pending the dependency fix and are updated to a newer version rather than patched at 0.1.10.
    The `cross-build.yml` job that submits later versions with `wingetcreate update` is not written yet, and needs the `WINGET_TOKEN` secret.
 
 ## Consequences
