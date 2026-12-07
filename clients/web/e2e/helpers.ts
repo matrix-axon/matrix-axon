@@ -62,13 +62,16 @@ export async function signIn(page: Page): Promise<void> {
  * was `nested-spaces.spec.ts` flaking on both WebKit lanes.
  *
  * `unrouteAll({ behavior: 'ignoreErrors' })` is the documented remedy: it
- * removes the handlers and drops errors from ones still in flight. Call this
- * once at the top level of any spec whose handlers do async work after
+ * removes the handlers and drops errors from ones still in flight. A page's
+ * `unrouteAll` leaves its context's handlers alone, so both are cleared: a
+ * `context.route` handler can outlive its test the same way. Call this once at
+ * the top level of any spec whose handlers do async work after
  * `route.fetch()`; it registers an `afterEach` for the file.
  */
 export function ignoreLateRouteErrors(): void {
   test.afterEach(async ({ page }) => {
     await page.unrouteAll({ behavior: 'ignoreErrors' })
+    await page.context().unrouteAll({ behavior: 'ignoreErrors' })
   })
 }
 
