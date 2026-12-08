@@ -1604,10 +1604,10 @@ THIS SOFTWARE.
       - rustix 1.1.4
       - rustversion 1.0.22
       - semver 1.0.28
-      - serde 1.0.229
+      - serde 1.0.230
       - serde_bytes 0.11.19
-      - serde_core 1.0.229
-      - serde_derive 1.0.229
+      - serde_core 1.0.230
+      - serde_derive 1.0.230
       - serde_html_form 0.4.1
       - serde_json 1.0.157
       - serde_path_to_error 0.1.20
