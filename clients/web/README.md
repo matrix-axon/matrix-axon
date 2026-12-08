@@ -719,7 +719,7 @@ provider can still slot in later behind the same seam.
 | `pnpm check:api`                    | Check generated API types for drift                                                                                                             |
 | `pnpm test`                         | Vitest, single run                                                                                                                              |
 | `pnpm test:watch`                   | Vitest, watch mode                                                                                                                              |
-| `pnpm test:e2e`                     | Playwright e2e suite (Chromium; CI also gates Firefox and desktop WebKit, then runs iPhone-profile WebKit after a web change merges to `main`)  |
+| `pnpm test:e2e`                     | Playwright e2e suite (Chromium; CI also gates Firefox, desktop WebKit and iPhone-profile WebKit)                                                |
 | `pnpm test:e2e:prefixed`            | The prefixed lane (ADR 0144): a bundle relocated to `/axon` by `scripts/relocate-web.sh`, served there by the mock (`AXON_E2E_BASE_PATH=/axon`) |
 | `pnpm test:e2e:perf`                | The ADR 0071 timeline→room-list perf spec, also under WebKit (sets `PERF=1`, which gates the extra WebKit project in `playwright.config.ts`)    |
 | `pnpm demo`                         | Record the ADR 0086 demo videos against a seeded local stack (needs `DEMO_MANIFEST`; see § Demo recording)                                      |
@@ -744,7 +744,7 @@ pnpm exec playwright test --project=chromium
 pnpm exec playwright test --project=firefox
 pnpm exec playwright test --project=webkit-desktop
 
-# The iPhone 13 WebKit profile (the post-merge lane).
+# The iPhone 13 WebKit profile (a CI lane on every web PR).
 MOBILE_E2E=1 pnpm exec playwright test --project=webkit-iphone
 
 # Under a base path (ADR 0144): only the base-aware specs, against a bundle

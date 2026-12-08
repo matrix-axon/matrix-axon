@@ -143,12 +143,16 @@ jobs:
           if-no-files-found: ignore
 
   web-e2e-iphone:
-    # Runs on the main push gate as before, plus manual dispatch when the
-    # `projects` input asks for it (either `all` or the lane by name).
+    # Runs on every push and pull request this workflow triggers on, and on a
+    # manual dispatch when the `projects` input asks for it (either `all` or the
+    # lane by name). It was `main`-only, and a spec that cannot pass at the
+    # iPhone viewport then merged green and failed five `main` pushes in a row
+    # before anyone looked. It costs one extra ~10 minute runner per web PR; a
+    # mobile regression found after merge costs more.
     if: |
-      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'workflow_dispatch' &&
-        (github.event.inputs.projects == 'all' || github.event.inputs.projects == 'webkit-iphone'))
+      github.event_name != 'workflow_dispatch' ||
+      github.event.inputs.projects == 'all' ||
+      github.event.inputs.projects == 'webkit-iphone'
     runs-on: ubuntu-latest
 
     defaults:
@@ -190,6 +194,42 @@ jobs:
           path: clients/web/test-results/
           retention-days: 7
           if-no-files-found: ignore
+
+  # A red `main` needs somewhere to be seen. Nobody watches a push the way they
+  # watch a PR, so this opens one tracking issue (and posts to the notification
+  # room) when either job fails, comments while it stays red, and closes the
+  # issue when both pass. A job whose only failures are tests that passed on
+  # retry is a flake, not a regression, and opens nothing. A cancelled or skipped
+  # job, e.g. one superseded by a newer push, says nothing either way. See
+  # scripts/ci/web-e2e-main-status.sh.
+  #
+  # `continue-on-error`: a reporter outage (issues disabled on a fork, the
+  # webhook down) must not turn a run green-or-red on its own account.
+  main-status:
+    needs: [web-e2e, web-e2e-iphone]
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: read
+      issues: write
+      # Read the run's failed jobs and their Playwright summary annotations, to
+      # tell a regression from a test that passed on retry.
+      actions: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Report the lanes' state on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY_URL: ${{ secrets.NOTIFY_URL }}
+          NOTIFY_TOKEN: ${{ secrets.NOTIFY_TOKEN }}
+          WEB_E2E_RESULT: ${{ needs.web-e2e.result }}
+          IPHONE_RESULT: ${{ needs.web-e2e-iphone.result }}
+        run: scripts/ci/web-e2e-main-status.sh
 
   # `type: choice` only constrains the web UI — a workflow_dispatch fired via
   # the REST/GraphQL API can send any string for `projects`. An unrecognized
