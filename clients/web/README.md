@@ -268,9 +268,13 @@ If a sender withholds keys from Axon's unverified device, use **Verify this devi
 Verification can help with new messages.
 Recovering older messages depends on whether their keys are available in backup.
 
-In **Accounts**, select **Exclude insecure devices** on the account card to open its device trust settings.
-The setting requires cross-signed devices for encrypted messaging on that Matrix account.
+Each account card in **Accounts** shows whether **Exclude insecure devices** is **On** or **Off** when the server supports the setting.
+Select **Exclude insecure devices** on the card to open its device trust settings.
+With the setting on, Axon still sends an encrypted event to the room and shares its keys only with cross-signed devices.
+Room members can read new messages on their cross-signed devices even if they also have devices that Axon excludes.
 Select **Review impact** to see the affected room count, then select **Show rooms** for the list of encrypted rooms and members.
+You can review the list while the setting is on or off.
+The list reflects the device information Axon has for the account.
 Check the list before selecting **Enable**, especially if those rooms use bots or bridges.
 If that list changes before you confirm, review the updated list and confirm again.
 Previously decrypted messages stay visible, and new messages Axon declines to decrypt because of sender trust are labeled **sender not trusted**.

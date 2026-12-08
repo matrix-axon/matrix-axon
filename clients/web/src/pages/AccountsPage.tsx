@@ -16,7 +16,10 @@ import {
   recoverHonestyNotice,
 } from '../backup'
 import { OWN_IDENTITY_WARNING } from '../components/AccountTrustActions'
-import { InsecureDevicesButton } from '../components/InsecureDevicesSetting'
+import {
+  InsecureDevicesButton,
+  InsecureDevicesStatus,
+} from '../components/InsecureDevicesSetting'
 import { CopyableText } from '../components/CopyableText'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../components/NoticeBanner'
@@ -426,6 +429,12 @@ function AccountCard({
         <div class="card-meta backup-snapshot">
           <div>{snapshotLines.megolm}</div>
           <div>{snapshotLines.secretStorage}</div>
+        </div>
+      )}
+      {account.exclude_insecure_devices !== undefined && (
+        <div class="card-meta">
+          Exclude insecure devices{' '}
+          <InsecureDevicesStatus enabled={account.exclude_insecure_devices} />
         </div>
       )}
 

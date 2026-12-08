@@ -204,6 +204,12 @@ describe('Exclude insecure devices', () => {
     const [aliceButton, bobButton] = await findAllByRole('button', {
       name: 'Exclude insecure devices',
     })
+    const cardStatus = (button: HTMLElement) =>
+      within(button.closest('li')!).getByRole('status', {
+        name: 'Exclude insecure devices status',
+      })
+    expect(cardStatus(aliceButton).textContent).toBe('Off')
+    expect(cardStatus(bobButton).textContent).toBe('Off')
     expect(queryByRole('dialog')).toBeNull()
     fireEvent.click(aliceButton)
     const alice = within(
@@ -251,7 +257,13 @@ describe('Exclude insecure devices', () => {
       expect(alice.queryByText('Saving…')).toBeNull()
     })
     expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
-    expect(alice.queryByRole('button', { name: 'Review impact' })).toBeNull()
+    expect(cardStatus(aliceButton).textContent).toBe('On')
+    expect(cardStatus(bobButton).textContent).toBe('Off')
+    fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
+    fireEvent.click(await alice.findByRole('button', { name: 'Show rooms' }))
+    expect(alice.getByText('@old-bridge:hs')).toBeTruthy()
+    expect(alice.queryByRole('button', { name: 'Enable' })).toBeNull()
+    expect(writes).toHaveLength(2)
     fireEvent.click(alice.getByRole('button', { name: 'Turn off' }))
     await waitFor(() =>
       expect(writes).toEqual([
@@ -264,6 +276,7 @@ describe('Exclude insecure devices', () => {
       expect(status.textContent).toBe('Off')
       expect(alice.queryByText('Saving…')).toBeNull()
     })
+    expect(cardStatus(aliceButton).textContent).toBe('Off')
     fireEvent.click(alice.getByRole('button', { name: 'Close' }))
     expect(queryByRole('dialog')).toBeNull()
     fireEvent.click(bobButton)

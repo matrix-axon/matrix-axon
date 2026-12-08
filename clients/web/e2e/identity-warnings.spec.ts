@@ -353,7 +353,13 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
       ),
     )
     .toBe(ACCOUNT_ID_2)
-  const actions = page.locator('.card-actions').filter({ has: opener })
+  const card = page.locator('.card').filter({ has: opener })
+  const cardStatus = card.getByRole('status', {
+    name: 'Exclude insecure devices status',
+  })
+  await expect(cardStatus).toHaveText('Off')
+  await expectWithinViewport(page, cardStatus)
+  const actions = card.locator('.card-actions')
   const lastActions = await actions.getByRole('button').allTextContents()
   const index = lastActions.indexOf('Exclude insecure devices')
   expect(lastActions.slice(index - 1, index + 2)).toEqual([
@@ -455,4 +461,10 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await expect(status).toHaveText('On')
   await close.click()
   await expect(opener).toBeFocused()
+  await expect(cardStatus).toHaveText('On')
+  await opener.click()
+  await review.click()
+  await showRooms.click()
+  await expect(setting.getByText(member, { exact: true })).toBeVisible()
+  await expect(confirm).toHaveCount(0)
 })

@@ -14,6 +14,18 @@ import { useModalFocus } from './use-modal-focus'
 
 type Impact = components['schemas']['InsecureDeviceImpactDto']
 
+export function InsecureDevicesStatus({ enabled }: { enabled: boolean }) {
+  return (
+    <span
+      class={enabled ? 'badge state-active' : 'badge'}
+      role="status"
+      aria-label="Exclude insecure devices status"
+    >
+      {enabled ? 'On' : 'Off'}
+    </span>
+  )
+}
+
 export function InsecureDevicesButton({
   account,
   disabled,
@@ -280,8 +292,7 @@ function InsecureDevicesDialog({
       <p>
         Messages decrypted before you enable this feature will stay visible.
       </p>
-      {!enabled &&
-        active &&
+      {active &&
         (impact === null ? (
           <button
             type="button"
@@ -345,13 +356,7 @@ function InsecureDevicesDialog({
           <div class="overlay-head">
             <div class="insecure-devices-heading">
               <h2 id={titleId}>Exclude insecure devices</h2>
-              <span
-                class={enabled ? 'badge state-active' : 'badge'}
-                role="status"
-                aria-label="Exclude insecure devices status"
-              >
-                {enabled ? 'On' : 'Off'}
-              </span>
+              <InsecureDevicesStatus enabled={enabled === true} />
             </div>
             <button
               ref={closeButton}
