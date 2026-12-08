@@ -2260,7 +2260,7 @@ third-party/chromium/LICENSE.
       - serde_core 1.0.229
       - serde_derive 1.0.229
       - serde_derive_internals 0.29.1
-      - serde_json 1.0.151
+      - serde_json 1.0.157
       - serde_repr 0.1.21
       - servo_arc 0.4.3
       - syn 1.0.109
