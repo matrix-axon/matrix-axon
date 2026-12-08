@@ -91,6 +91,7 @@ It must commit the marker successfully for the current attempt before the transp
 It allows an `AuthResend`, which the SDK makes only after an `M_UNKNOWN_TOKEN` rejection and a successful refresh, unless logout has blocked new event requests.
 The error the SDK returns for a refused transmission records its reason: a refused `AuthResend` leaves the explicit rejection as the proof, so the attempt settles `failed`, while a refused `Retry` leaves the earlier outcome unknown.
 That proof depends on refusing every `Retry`: the SDK runs its retries before it handles `M_UNKNOWN_TOKEN`, so an allowed retry would let an earlier transmission of unknown outcome precede the rejection.
+The worker records whether its guard allowed any `Retry` and settles a refused `AuthResend` as `outcome_unknown` if it did, so relaxing the guard's policy cannot turn an unknown outcome into a retryable failure.
 Use a server-derived Matrix transaction ID (`axon-media-async-<send_id>-<attempt>`) and pass it via `with_transaction_id`.
 An explicitly retried, definitively failed attempt gets a fresh Matrix transaction ID, while an auth resend within an attempt keeps its ID.
 Keep the SDK's room-event encryption and disable transient network retries on this send with `RequestConfig::disable_retry()`.

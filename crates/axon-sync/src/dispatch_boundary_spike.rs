@@ -329,6 +329,13 @@ struct DispatchGuard {
     fail_marker_write: AtomicBool,
     /// Logout has begun: no new event request, including an auth resend.
     logout_started: AtomicBool,
+    /// A relaxed policy that lets the SDK retry. ADR 0143 refuses every
+    /// `Retry`; tests set this to show what `classify` must do if a worker
+    /// ever allows one.
+    allow_retries: AtomicBool,
+    /// Whether this guard has allowed any `Retry`, so a transmission of
+    /// unknown outcome may precede a later explicit rejection.
+    retry_allowed: AtomicBool,
 }
 
 impl DispatchGuard {
@@ -338,11 +345,17 @@ impl DispatchGuard {
             marker: Mutex::default(),
             fail_marker_write: AtomicBool::new(false),
             logout_started: AtomicBool::new(false),
+            allow_retries: AtomicBool::new(false),
+            retry_allowed: AtomicBool::new(false),
         })
     }
 
     fn marker(&self) -> Marker {
         *self.marker.lock().unwrap()
+    }
+
+    fn retry_allowed(&self) -> bool {
+        self.retry_allowed.load(Ordering::SeqCst)
     }
 
     fn decide(&self, attempt: &TransmitAttempt) -> Result<(), TransmitGuardError> {
@@ -362,6 +375,12 @@ impl DispatchGuard {
                 if self.logout_started.load(Ordering::SeqCst) {
                     return Err("logout began".into());
                 }
+                Ok(())
+            }
+            (TransmitReason::Retry, Marker::Dispatched)
+                if self.allow_retries.load(Ordering::SeqCst) =>
+            {
+                self.retry_allowed.store(true, Ordering::SeqCst);
                 Ok(())
             }
             (reason, state) => Err(format!("refusing {reason:?} with marker {state:?}").into()),
@@ -471,7 +490,9 @@ async fn dispatch(
     let shared: matrix_sdk::transmit_guard::SharedTransmitGuard = guard.clone();
     match prepared.with_transmit_guard(shared).await {
         Ok(result) => Settled::Sent(result.response.event_id),
-        Err(matrix_sdk::Error::Http(error)) => classify(&error, guard.marker()),
+        Err(matrix_sdk::Error::Http(error)) => {
+            classify(&error, guard.marker(), guard.retry_allowed())
+        }
         // Errors from the send step that are not HTTP errors cannot have
         // reached the transport, but only if no marker was committed.
         Err(_) if guard.marker() == Marker::NotDispatched => Settled::PreDispatchFailure,
@@ -479,22 +500,29 @@ async fn dispatch(
     }
 }
 
-fn classify(error: &HttpError, marker: Marker) -> Settled {
+/// `retry_allowed` is whether the guard allowed any `Retry` of this attempt.
+fn classify(error: &HttpError, marker: Marker, retry_allowed: bool) -> Settled {
     if marker == Marker::NotDispatched {
         // The guard refused or failed before the first transmission.
         return Settled::PreDispatchFailure;
     }
     match error {
         // The resend follows an explicit `M_UNKNOWN_TOKEN` rejection, which
-        // this error replaced: the homeserver did not act on the request.
-        // This holds only because the guard refuses every `Retry`, so the
-        // rejected transmission was the only one. A worker that lets the SDK
-        // retry must settle this case as unknown instead.
+        // this error replaced: the homeserver did not act on the rejected
+        // transmission. That proves nothing was stored only if it was the
+        // only transmission. The SDK runs its retries before it handles the
+        // rejection, so after an allowed `Retry` an earlier transmission of
+        // unknown outcome may have stored the event.
         HttpError::TransmitRefused {
             reason: TransmitReason::AuthResend,
             ..
         }
-        | HttpError::RefreshToken(_) => return Settled::Rejected,
+        | HttpError::RefreshToken(_) => {
+            return match retry_allowed {
+                false => Settled::Rejected,
+                true => Settled::OutcomeUnknown,
+            };
+        }
         // The earlier transmission's outcome is unknown, so a refused retry is
         // too. So is a refused repeat of the first transmission.
         HttpError::TransmitRefused { .. } => return Settled::OutcomeUnknown,
@@ -964,6 +992,52 @@ async fn refused_auth_resend_settles_as_rejected_after_one_put() {
             .any(|line| line.starts_with("GUARD AuthResend") && line.ends_with("refuse")),
         "{log:#?}"
     );
+}
+
+/// If the guard ever allowed a `Retry`, a refused resend after a later
+/// `M_UNKNOWN_TOKEN` is unknown, not rejected: the retried transmission's
+/// predecessor may have stored the event. ADR 0143's guard never allows a
+/// `Retry`; this pins what `classify` does if that policy is relaxed.
+#[tokio::test]
+async fn refused_auth_resend_after_an_allowed_retry_is_unknown() {
+    let homeserver = Arc::new(Homeserver::default());
+    let client = synced_client(
+        &homeserver,
+        vec![joined_room_sync("s1", initial_state(false))],
+    )
+    .await;
+    homeserver
+        .puts
+        .lock()
+        .unwrap()
+        .extend([PutReply::BadGateway, PutReply::UnknownToken]);
+    let guard = DispatchGuard::new(&homeserver);
+    guard.allow_retries.store(true, Ordering::SeqCst);
+    guard.logout_started.store(true, Ordering::SeqCst);
+    let retrying = RequestConfig::new()
+        .retry_limit(3)
+        .timeout(Duration::from_secs(2));
+
+    let settled = dispatch(
+        &room(&client),
+        &guard,
+        false,
+        &TransactionId::new(),
+        retrying,
+    )
+    .await;
+
+    assert_eq!(settled, Settled::OutcomeUnknown, "{:#?}", homeserver.log());
+    assert!(guard.retry_allowed());
+    assert_eq!(homeserver.event_puts().len(), 2, "{:#?}", homeserver.log());
+    let guarded: Vec<_> = homeserver
+        .log()
+        .into_iter()
+        .filter(|line| line.starts_with("GUARD"))
+        .collect();
+    assert_eq!(guarded.len(), 3, "{guarded:#?}");
+    assert!(guarded[1].starts_with("GUARD Retry") && guarded[1].ends_with("allow"));
+    assert!(guarded[2].starts_with("GUARD AuthResend") && guarded[2].ends_with("refuse"));
 }
 
 /// An explicit refusal of the event settles as a definite failure.
