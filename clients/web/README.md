@@ -273,6 +273,7 @@ Select **Exclude insecure devices** on the card to open its device trust setting
 With the setting on, Axon still sends an encrypted event to the room and shares its keys only with cross-signed devices.
 Room members can read new messages on their cross-signed devices even if they also have devices that Axon excludes.
 Select **Review impact** to see the affected room count, then select **Show rooms** for the list of encrypted rooms and members.
+Select a room name to open that room under the account you are reviewing.
 You can review the list while the setting is on or off.
 The list reflects the device information Axon has for the account.
 Check the list before selecting **Enable**, especially if those rooms use bots or bridges.

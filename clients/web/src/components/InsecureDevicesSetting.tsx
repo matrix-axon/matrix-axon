@@ -5,6 +5,8 @@ import {
   requestFailureMessage,
 } from '../api/client'
 import type { components } from '../api/schema'
+import { appUrl } from '../app-base'
+import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import { useShortcuts } from '../shortcuts'
 import type { Account } from '../stores/accounts'
@@ -327,7 +329,13 @@ function InsecureDevicesDialog({
                   <ul>
                     {impact.rooms.map((room) => (
                       <li key={room.room_id}>
-                        <strong>{roomName(room.room_id)}</strong>
+                        <a
+                          href={appUrl(
+                            localRoomPath(accountId, room.room_id, null),
+                          )}
+                        >
+                          {roomName(room.room_id)}
+                        </a>
                         <ul>
                           {room.member_user_ids.map((userId) => (
                             <li key={userId}>{userId}</li>

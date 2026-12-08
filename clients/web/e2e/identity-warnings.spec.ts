@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   ACCOUNT_ID,
   ACCOUNT_ID_2,
+  ROOM_ID,
   ROOM_URL,
   expectRoomReady,
   ignoreLateRouteErrors,
@@ -295,6 +296,7 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   const room = `!${'room'.repeat(32)}:hs`
   const member = `@${'bridge'.repeat(23)}:hs`
   const affectedRooms = [
+    { room_id: ROOM_ID, member_user_ids: ['@member:hs'] },
     { room_id: room, member_user_ids: [member] },
     ...Array.from({ length: 12 }, (_, index) => ({
       room_id: `!affected-${index}:hs`,
@@ -445,7 +447,9 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await expect(showRooms).toHaveAttribute('aria-expanded', 'false')
   await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
   await showRooms.click()
-  await expect(setting.getByText(room, { exact: true })).toBeVisible()
+  await expect(
+    setting.getByRole('link', { name: room, exact: true }),
+  ).toBeVisible()
   await expect(setting.getByText(member, { exact: true })).toBeVisible()
   await expect(
     setting.getByText('@affected-11:hs', { exact: true }),
@@ -455,6 +459,16 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
       .locator('.overlay-panel')
       .evaluate((element) => element.scrollWidth <= element.clientWidth),
   ).toBe(true)
+  await setting.getByRole('link', { name: 'E2E Room', exact: true }).click()
+  await expect(page).toHaveURL(
+    (url) => decodeURIComponent(url.pathname) === decodeURIComponent(ROOM_URL),
+  )
+  await expectRoomReady(page)
+  expect(enabled).toBe(false)
+  await page.evaluate(() => history.back())
+  await opener.click()
+  await review.click()
+  await showRooms.click()
   await setting.getByRole('button', { name: 'Hide rooms' }).click()
   await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
   await confirm.click()
