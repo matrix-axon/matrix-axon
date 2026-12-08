@@ -26,6 +26,12 @@ const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
 const APNS_JWT_TTL: Duration = Duration::from_secs(50 * 60);
 const FCM_REFRESH_SLACK: Duration = Duration::from_secs(60);
 const BODY_CAP: usize = 64 * 1024;
+/// How long to leave an APNs environment alone after Apple says the provider
+/// key is not valid for it. The key's scope is fixed when it is created in the
+/// developer portal and the config is read once at startup, so the answer does
+/// not change while the process runs. The hour only bounds how long a wrong
+/// answer could stick, and re-probes at most that often.
+const APNS_ENVIRONMENT_COOLDOWN: Duration = Duration::from_secs(60 * 60);
 
 /// What a send is about, for its log lines. The badge-only push is about the
 /// device, not a room.
@@ -210,6 +216,69 @@ pub(crate) struct LiveTransport {
     fcm_refresh: tokio::sync::Mutex<()>,
     apns_warned: AtomicBool,
     fcm_warned: AtomicBool,
+    apns_environment_refused: EnvironmentRefusals,
+}
+
+/// When each APNs environment last refused the provider key. Sends to it are
+/// skipped until the cooldown passes.
+#[derive(Default)]
+struct EnvironmentRefusals(Mutex<[Option<Instant>; 2]>);
+
+impl EnvironmentRefusals {
+    fn is_refused(&self, environment: ApnsEnvironment, now: Instant) -> bool {
+        let refused = self.0.lock().expect("apns environment lock");
+        refused[environment.slot()]
+            .is_some_and(|at| now.saturating_duration_since(at) < APNS_ENVIRONMENT_COOLDOWN)
+    }
+
+    /// Record a refusal. Returns `true` when it is the first since the
+    /// cooldown last ran out, so the caller logs it once.
+    fn record(&self, environment: ApnsEnvironment, now: Instant) -> bool {
+        let mut refused = self.0.lock().expect("apns environment lock");
+        let slot = &mut refused[environment.slot()];
+        let first =
+            slot.is_none_or(|at| now.saturating_duration_since(at) >= APNS_ENVIRONMENT_COOLDOWN);
+        *slot = Some(now);
+        first
+    }
+}
+
+/// The two APNs hosts, indexed for `apns_environment_refused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApnsEnvironment {
+    Sandbox,
+    Production,
+}
+
+impl ApnsEnvironment {
+    fn parse(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("sandbox") => Some(Self::Sandbox),
+            Some("production") => Some(Self::Production),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Sandbox => "sandbox",
+            Self::Production => "production",
+        }
+    }
+
+    fn host(self) -> &'static str {
+        match self {
+            Self::Sandbox => "https://api.sandbox.push.apple.com",
+            Self::Production => "https://api.push.apple.com",
+        }
+    }
+
+    fn slot(self) -> usize {
+        match self {
+            Self::Sandbox => 0,
+            Self::Production => 1,
+        }
+    }
 }
 
 impl LiveTransport {
@@ -223,6 +292,7 @@ impl LiveTransport {
             fcm_refresh: tokio::sync::Mutex::new(()),
             apns_warned: AtomicBool::new(false),
             fcm_warned: AtomicBool::new(false),
+            apns_environment_refused: EnvironmentRefusals::default(),
         }
     }
 
@@ -607,17 +677,25 @@ impl LiveTransport {
         headers: ApnsHeaders<'_>,
         body: Vec<u8>,
     ) -> Result<ProviderVerdict, ProviderFailure> {
-        let host = match target.environment.as_deref() {
-            Some("sandbox") => "https://api.sandbox.push.apple.com",
-            Some("production") => "https://api.push.apple.com",
-            _ => {
-                tracing::warn!(
-                    registration_id = %target.id,
-                    "APNs registration has no environment; skipping"
-                );
-                return Ok(ProviderVerdict::Keep);
-            }
+        let Some(environment) = ApnsEnvironment::parse(target.environment.as_deref()) else {
+            tracing::warn!(
+                registration_id = %target.id,
+                "APNs registration has no environment; skipping"
+            );
+            return Ok(ProviderVerdict::Keep);
         };
+        if self
+            .apns_environment_refused
+            .is_refused(environment, Instant::now())
+        {
+            tracing::debug!(
+                registration_id = %target.id,
+                environment = environment.name(),
+                "APNs key was refused for this environment; skipping send"
+            );
+            return Ok(ProviderVerdict::Keep);
+        }
+        let host = environment.host();
         let jwt = self.apns_jwt(apns)?;
         let url = format!("{host}/3/device/{}", form_encode(&target.token));
         let request_headers = apns_request_headers(&apns.bundle_id, headers);
@@ -626,8 +704,42 @@ impl LiveTransport {
         if apns_provider_token_rejected(status, &response_body) {
             self.invalidate_apns_jwt();
         }
-        log_provider_response("APNs", target.id, subject, status, &response_body);
+        if apns_environment_rejected(status, &response_body) {
+            self.refuse_apns_environment(apns, environment, target.id);
+        } else {
+            log_provider_response("APNs", target.id, subject, status, &response_body);
+        }
         Ok(apns_verdict(status, &response_body, target.updated_at))
+    }
+
+    /// Record that `environment` refused the key, and say so once per cooldown.
+    ///
+    /// A registration is not at fault when this happens, so none is deleted. A
+    /// key that is only valid for one environment fails every send to the
+    /// other, such as a dev build's `sandbox` registration after the key was
+    /// created for production only. Deleting on this answer would also wipe
+    /// every healthy registration the day a wrong key is deployed.
+    fn refuse_apns_environment(
+        &self,
+        apns: &LoadedApns,
+        environment: ApnsEnvironment,
+        registration_id: Uuid,
+    ) {
+        if self
+            .apns_environment_refused
+            .record(environment, Instant::now())
+        {
+            tracing::warn!(
+                registration_id = %registration_id,
+                environment = environment.name(),
+                key_id = %apns.key_id,
+                cooldown_minutes = APNS_ENVIRONMENT_COOLDOWN.as_secs() / 60,
+                "APNs rejected the provider key for this environment \
+                 (BadEnvironmentKeyInToken); skipping sends to it. Use a key whose \
+                 environment is \"Sandbox & Production\", or delete the stale \
+                 registrations"
+            );
+        }
     }
 
     fn invalidate_apns_jwt(&self) {
@@ -868,6 +980,13 @@ where
 
 /// `true` when APNs rejected the provider JWT itself. The cached token must
 /// be dropped so the next wake mints a new one. The registration stays.
+/// `BadEnvironmentKeyInToken`: the key's environment does not match the host.
+///
+/// Unlike an expired or invalid token this is not fixed by minting a new JWT.
+fn apns_environment_rejected(status: u16, body: &[u8]) -> bool {
+    status == 403 && parse_reason(body).reason.as_deref() == Some("BadEnvironmentKeyInToken")
+}
+
 fn apns_provider_token_rejected(status: u16, body: &[u8]) -> bool {
     status == 403
         && matches!(
@@ -978,6 +1097,56 @@ mod tests {
             400,
             br#"{"reason":"ExpiredProviderToken"}"#
         ));
+    }
+
+    #[test]
+    fn a_wrong_environment_key_is_kept_and_not_retried_with_a_new_jwt() {
+        let body = br#"{"reason":"BadEnvironmentKeyInToken"}"#;
+        assert!(apns_environment_rejected(403, body));
+        assert!(!apns_environment_rejected(
+            403,
+            br#"{"reason":"InvalidProviderToken"}"#
+        ));
+        assert!(!apns_environment_rejected(400, body));
+        // A new JWT cannot change the key's environment, so none is minted.
+        assert!(!apns_provider_token_rejected(403, body));
+        // The registration is not at fault: a wrong key must not wipe devices.
+        assert_eq!(apns_verdict(403, body, updated()), ProviderVerdict::Keep);
+    }
+
+    #[test]
+    fn a_refused_environment_is_skipped_until_the_cooldown_ends() {
+        let refusals = EnvironmentRefusals::default();
+        let start = Instant::now();
+        assert!(!refusals.is_refused(ApnsEnvironment::Sandbox, start));
+        assert!(refusals.record(ApnsEnvironment::Sandbox, start));
+        assert!(refusals.is_refused(ApnsEnvironment::Sandbox, start));
+        // The other environment is unaffected.
+        assert!(!refusals.is_refused(ApnsEnvironment::Production, start));
+        let almost = start + APNS_ENVIRONMENT_COOLDOWN - Duration::from_secs(1);
+        assert!(refusals.is_refused(ApnsEnvironment::Sandbox, almost));
+        // After the cooldown one send probes again, and a second refusal is
+        // logged again because it is the first of a new cooldown.
+        let after = start + APNS_ENVIRONMENT_COOLDOWN;
+        assert!(!refusals.is_refused(ApnsEnvironment::Sandbox, after));
+        assert!(refusals.record(ApnsEnvironment::Sandbox, after));
+        assert!(refusals.is_refused(ApnsEnvironment::Sandbox, after));
+        // A refusal inside a cooldown is not "first" and extends nothing new.
+        assert!(!refusals.record(ApnsEnvironment::Sandbox, after + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn an_unknown_environment_is_not_an_apns_host() {
+        assert_eq!(
+            ApnsEnvironment::parse(Some("sandbox")),
+            Some(ApnsEnvironment::Sandbox)
+        );
+        assert_eq!(
+            ApnsEnvironment::parse(Some("production")),
+            Some(ApnsEnvironment::Production)
+        );
+        assert_eq!(ApnsEnvironment::parse(Some("staging")), None);
+        assert_eq!(ApnsEnvironment::parse(None), None);
     }
 
     #[test]

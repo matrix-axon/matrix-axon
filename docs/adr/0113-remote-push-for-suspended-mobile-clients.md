@@ -519,6 +519,9 @@ FCM status `UNREGISTERED` (HTTP 404) deletes that registration.
 FCM `INVALID_ARGUMENT` does not: the same status covers a bad token and a bad payload, and a payload bug must not wipe the device.
 A `403`, including FCM `SENDER_ID_MISMATCH`, does not delete.
 A wrong server key must not wipe every device.
+An APNs `403` with reason `BadEnvironmentKeyInToken` means the provider key is not valid for that host, such as a production-only key used for a `sandbox` registration from a debug build.
+A new JWT cannot fix it and the registration is not at fault, so it is kept.
+The server logs one warning and sends nothing to that environment for an hour, then probes again with the next send, so a stale registration costs one line an hour instead of one per push.
 `429` and FCM `QUOTA_EXCEEDED` do not delete and do not retry inside the sync loop.
 
 ### Delivery

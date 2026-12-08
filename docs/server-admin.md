@@ -63,6 +63,9 @@ A provider whose every field is empty stays off.
 A provider that is only partly set fails while the configuration is loading, before Axon contacts the database.
 A key file that cannot be read, or a private key that is not that provider's key type, also stops startup.
 Key files are regular files of at most 16 KiB, owner-only on Unix, same as the Apple sign-in key, and that sign-in key stays under `[oauth.providers.apple]`.
+An APNs key made for one environment only is refused by the other host with `BadEnvironmentKeyInToken`, which is what a debug build's `sandbox` registration gets from a production-only key.
+Axon logs one warning naming the key and the environment, keeps the registrations, and sends nothing to that environment for an hour before it probes again.
+Create the key with the "Sandbox & Production" environment if debug builds should receive pushes, or delete the stale `sandbox` registrations.
 The environment names are `AXON_PUSH__APNS__PRIVATE_KEY`, `AXON_PUSH__APNS__PRIVATE_KEY_PATH`, `AXON_PUSH__FCM__PRIVATE_KEY`, and the same shape for the other fields.
 
 The Matrix OAuth session foundation for Axon's own homeserver sessions is configured separately under `sync.matrix_oauth` (ADR 0097).
