@@ -3,6 +3,7 @@ import { useLocation } from 'preact-iso'
 import { useServices } from '../services'
 import { nativePreviewLinks } from '../preview-links'
 import { LinkPreviews } from '../components/LinkPreviews'
+import { SendTrustRecovery } from '../components/SendTrustRecovery'
 import { shareCompleted, shareOperations } from '../incoming-share/types'
 import type { ShareOperation } from '../incoming-share/types'
 import type { IncomingShareStore } from '../incoming-share/store'
@@ -108,6 +109,7 @@ export function PendingSharesPage() {
       </section>
     )
   const record = store.selected.value
+  const blockedSend = store.blockedSend.value
   const busy = store.busy.value
   const reviewError =
     record === null && store.pending.value.some((item) => item.id === reviewId)
@@ -659,6 +661,21 @@ export function PendingSharesPage() {
           {store.error.value !== null && (
             <p class="pending-share-exit-error">{store.error.value}</p>
           )}
+          {blockedSend !== null &&
+            blockedSend.shareId === record.id &&
+            record.accountId !== undefined &&
+            record.roomId !== undefined && (
+              <div class="trust-warning">
+                <SendTrustRecovery
+                  key={record.id}
+                  accountId={record.accountId}
+                  roomId={record.roomId}
+                  failure={blockedSend.failure}
+                  disabled={busy}
+                  onRetry={() => store.send(blockedSend)}
+                />
+              </div>
+            )}
           {empty && !complete && <p role="status">Nothing to send.</p>}
           <div class="pending-share-actions">
             {busy && (

@@ -36,6 +36,7 @@ import {
   type SubmittedPreviews,
 } from './Composer'
 import { ErrorBanner } from './ErrorBanner'
+import { ReactionTrustRecovery } from './SendTrustRecovery'
 import {
   LINKED_EVENT_MESSAGES,
   LINKED_THREAD_ROOT_MISSING,
@@ -772,6 +773,12 @@ export function ThreadPanel({
       </div>
 
       <ErrorBanner error={thread.error} />
+      <ReactionTrustRecovery
+        key={JSON.stringify([accountId, roomId, thread.threadRoot])}
+        timeline={thread}
+        accountId={accountId}
+        roomId={roomId}
+      />
       <LinkedEventNotice
         message={
           hiddenTarget
@@ -977,10 +984,15 @@ export function ThreadPanel({
         }
         key={
           action?.kind === 'edit'
-            ? action.event.event_id
+            ? `edit:${accountId}:${roomId}:${rootId}:${action.event.event_id}`
             : `send:${accountId}:${roomId}:${rootId}`
         }
         banner={composerBanner}
+        editTrustRecovery={
+          action?.kind === 'edit' && action.trustFailure !== undefined
+            ? { accountId, roomId, failure: action.trustFailure }
+            : undefined
+        }
         onEditLast={editLast}
         initialValue={
           action?.kind === 'edit'

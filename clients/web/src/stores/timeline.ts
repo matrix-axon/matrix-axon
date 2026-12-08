@@ -6,6 +6,7 @@ import {
   type Signal,
 } from '@preact/signals'
 import { apiErrorMessage, inBackground, type ApiClient } from '../api/client'
+import { sendTrustFailure, type SendTrustFailure } from '../api/send-trust'
 import type { components } from '../api/schema'
 import { markdownToHtmlIfFormatted } from '../markdown/markdown'
 import { randomId } from '../random-id'
@@ -45,6 +46,22 @@ export type StickerSend = Pick<
   components['schemas']['SendStickerRequest'],
   'body' | 'url' | 'info'
 >
+
+type ReactionTrustFailure = {
+  eventId: string
+  key: string
+  failure: SendTrustFailure
+  retry: () => Promise<boolean>
+}
+
+type ReactionFlight = {
+  sent: Promise<{ ok: true } | { ok: false; trustFailure?: SendTrustFailure }>
+  views: Map<Signal<ReactionTrustFailure | null>, Promise<boolean>>
+}
+
+// A thread root can be reacted to from both the room and thread timelines.
+// Share only active sends, partitioned by the API client and reaction target.
+const reactionFlights = new WeakMap<ApiClient, Map<string, ReactionFlight>>()
 
 export type LocalEchoStatus = 'pending' | 'failed'
 
@@ -105,6 +122,7 @@ type SendOptions = {
    */
   linkPreviews?: readonly OutgoingLinkPreview[]
   progress?: SendProgress
+  onTrustFailure?: (failure: SendTrustFailure) => void
   replyTo?: string
   threadRoot?: string
   /** The local account's Matrix user id, for the local echo's sender. */
@@ -152,6 +170,7 @@ export type TimelineEvent = EventDto & {
      * clients.
      */
     previewsRejected?: true
+    trustFailure?: SendTrustFailure
   }
 }
 
@@ -351,6 +370,7 @@ export interface TimelineStore {
     body: string,
     options?: {
       formattedBody?: string | null
+      onTrustFailure?: (failure: SendTrustFailure) => void
       linkPreviews?: readonly EditLinkPreview[]
       onPreviewFailure?: (
         kind: 'rejected' | 'changed',
@@ -358,6 +378,8 @@ export interface TimelineStore {
       ) => void
     },
   ): Promise<boolean>
+  /** The last reaction refused by the account's device trust policy. */
+  reactionTrustFailure: Signal<ReactionTrustFailure | null>
   /** Redact an event. */
   redact(eventId: string): Promise<boolean>
   /** Send an existing pack image as a standalone sticker. */
@@ -518,6 +540,8 @@ export function createTimelineStore(
   const reachedStart = signal(false)
   const reachedEnd = signal(true)
   const error = signal<string | null>(null)
+  const reactionTrustFailure = signal<ReactionTrustFailure | null>(null)
+  let reactionAttempt = 0
   const replyTargets = signal<ReadonlyMap<string, EventDto>>(new Map())
   /** Reply-target ids already resolved or in flight (misses included). */
   const requestedTargets = new Set<string>()
@@ -1343,7 +1367,12 @@ export function createTimelineStore(
     progress?: SendProgress,
   ): Promise<
     | { ok: true; eventId: string }
-    | { ok: false; status?: number; code?: unknown }
+    | {
+        ok: false
+        status?: number
+        code?: unknown
+        trustFailure?: SendTrustFailure
+      }
   > {
     // Persistence must succeed BEFORE the request starts. A response received
     // before its event id is persisted remains dispatching on disk.
@@ -1357,6 +1386,8 @@ export function createTimelineStore(
       if (apiError !== undefined || data === undefined) {
         const code = (apiError as { error?: { code?: unknown } } | undefined)
           ?.error?.code
+        const status = response?.status
+        const trustFailure = sendTrustFailure(status, apiError)
         const codes: Record<number, string[]> = {
           400: ['bad_request'],
           401: ['unauthorized'],
@@ -1365,13 +1396,14 @@ export function createTimelineStore(
           413: ['event_too_large', 'preview_too_large', 'payload_too_large'],
         }
         const definite =
-          response !== undefined &&
-          typeof code === 'string' &&
-          codes[response.status]?.includes(code) === true
+          trustFailure !== undefined ||
+          (status !== undefined &&
+            typeof code === 'string' &&
+            codes[status]?.includes(code) === true)
         if (progress !== undefined)
           await progress(definite ? 'failed' : 'unknown')
         error.value = apiErrorMessage(apiError)
-        return { ok: false, status: response?.status, code }
+        return { ok: false, status, code, trustFailure }
       }
       error.value = null
       if (progress !== undefined) await progress('sent', data.data.event_id)
@@ -1469,7 +1501,11 @@ export function createTimelineStore(
 
   /** Mark a pending echo failed. Its body/options — and, for media, its `File`
    *  — are retained, so Retry has everything it needs. */
-  function failEcho(localId: string, previewsRejected = false): void {
+  function failEcho(
+    localId: string,
+    trustFailure?: SendTrustFailure,
+    previewsRejected = false,
+  ): void {
     events.value = events.value.map((event) =>
       event.event_id === localId
         ? {
@@ -1477,6 +1513,7 @@ export function createTimelineStore(
             localEcho: {
               ...event.localEcho!,
               status: 'failed' as const,
+              ...(trustFailure !== undefined && { trustFailure }),
               ...(previewsRejected && { previewsRejected: true as const }),
             },
           }
@@ -1590,11 +1627,25 @@ export function createTimelineStore(
     }, options.progress)
 
     if (!result.ok) {
-      failEcho(
-        localId,
-        options.linkPreviews !== undefined &&
-          isPreviewRejection(result.status, result.code),
-      )
+      if (
+        result.trustFailure !== undefined &&
+        options.onTrustFailure !== undefined
+      ) {
+        // Native shares have their own draft and delivery state. Route
+        // their trust retry through that state, without a second retry button.
+        events.value = dropEchoes(
+          events.value,
+          (event) => event.event_id === localId,
+        )
+        options.onTrustFailure(result.trustFailure)
+      } else {
+        failEcho(
+          localId,
+          result.trustFailure,
+          options.linkPreviews !== undefined &&
+            isPreviewRejection(result.status, result.code),
+        )
+      }
       return false
     }
     await reconcileEcho(localId, result.eventId)
@@ -1636,7 +1687,7 @@ export function createTimelineStore(
       }),
     )
     if (!result.ok) {
-      failEcho(localId)
+      failEcho(localId, result.trustFailure)
       return false
     }
     await reconcileEcho(localId, result.eventId)
@@ -1667,6 +1718,8 @@ export function createTimelineStore(
   ): Promise<boolean> {
     const result = await dispatchMedia(uploadId, caption, options)
     if (result.ok) await refreshEvent(result.eventId)
+    else if (result.trustFailure !== undefined)
+      options.onTrustFailure?.(result.trustFailure)
     return result.ok
   }
 
@@ -1887,7 +1940,7 @@ export function createTimelineStore(
         (info !== null || thumbnailUploadId !== undefined)
       )
         patchMediaPlan(localId, { sent: { info: null, thumbnail: false } })
-      failEcho(localId)
+      failEcho(localId, result.trustFailure)
       return false
     }
     await reconcileEcho(localId, result.eventId)
@@ -1954,6 +2007,96 @@ export function createTimelineStore(
       error.value = `${failures} of ${files.length} files failed to send`
     }
     return failures === 0
+  }
+
+  function sendReaction(
+    eventId: string,
+    key: string,
+    shortcode: string | null,
+  ): Promise<boolean> {
+    const target = JSON.stringify([accountId, roomId, eventId, key])
+    let batches = reactionFlights.get(api)
+    if (batches === undefined) {
+      batches = new Map()
+      reactionFlights.set(api, batches)
+    }
+    const flights = batches
+    let flight = flights.get(target)
+    const joined = flight !== undefined
+    if (flight === undefined) {
+      // Register before dispatch changes any reactive state. The initiating
+      // timeline owns failure and retry, and each view refreshes on success.
+      flight = {
+        sent: Promise.resolve().then(() =>
+          dispatchReaction(eventId, key, shortcode),
+        ),
+        views: new Map(),
+      }
+      flights.set(target, flight)
+    }
+
+    const { sent, views } = flight
+    const existing = views.get(reactionTrustFailure)
+    if (existing !== undefined) return existing
+
+    const attempt = ++reactionAttempt
+    const done = sent
+      .then(async (result) => {
+        if (result.ok) {
+          await confirmReaction(eventId, key)
+          return true
+        }
+        if (result.trustFailure !== undefined && attempt === reactionAttempt) {
+          if (joined) {
+            error.value = 'Reaction blocked by a verification problem.'
+          } else {
+            const refused: ReactionTrustFailure = {
+              eventId,
+              key,
+              failure: result.trustFailure,
+              retry: () =>
+                reactionTrustFailure.peek() === refused
+                  ? sendReaction(eventId, key, shortcode)
+                  : Promise.resolve(false),
+            }
+            reactionTrustFailure.value = refused
+          }
+        }
+        return false
+      })
+      .finally(() => {
+        views.delete(reactionTrustFailure)
+        // Keep the send registered until each view has reconciled its tally.
+        if (views.size === 0) flights.delete(target)
+      })
+    views.set(reactionTrustFailure, done)
+    reactionTrustFailure.value = null
+    return done
+  }
+
+  function dispatchReaction(
+    eventId: string,
+    key: string,
+    shortcode: string | null,
+  ) {
+    return mutateWithResult(() =>
+      api.POST(
+        '/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}/reactions',
+        {
+          params: {
+            path: { account_id: accountId, room_id: roomId, event_id: eventId },
+          },
+          body: { key, ...(shortcode === null ? {} : { shortcode }) },
+        },
+      ),
+    )
+  }
+
+  async function confirmReaction(eventId: string, key: string) {
+    const refused = reactionTrustFailure.peek()
+    if (refused?.eventId === eventId && refused.key === key)
+      reactionTrustFailure.value = null
+    await refreshEvent(eventId)
   }
 
   return {
@@ -2027,6 +2170,7 @@ export function createTimelineStore(
     },
 
     threadRoot,
+    reactionTrustFailure,
     send,
     sendStagedMedia,
     sendMedia,
@@ -2035,7 +2179,7 @@ export function createTimelineStore(
 
     async retrySend(localId) {
       const failed = events.value.find((event) => event.event_id === localId)
-      if (failed?.localEcho === undefined) {
+      if (failed?.localEcho?.status !== 'failed') {
         return false
       }
       const {
@@ -2105,6 +2249,8 @@ export function createTimelineStore(
     },
 
     dispose() {
+      reactionAttempt++
+      reactionTrustFailure.value = null
       events.value = dropEchoes(
         events.value,
         (event) => event.localEcho !== undefined,
@@ -2145,6 +2291,8 @@ export function createTimelineStore(
         )
       })
       if (!result.ok) {
+        if (result.trustFailure !== undefined)
+          options.onTrustFailure?.(result.trustFailure)
         if (previews !== undefined) {
           if (result.status === 409 && result.code === 'previews_changed')
             options.onPreviewFailure?.('changed', await refreshEvent(eventId))
@@ -2192,39 +2340,28 @@ export function createTimelineStore(
           : reactionShortcode(shortcode ?? mine?.shortcode)
       const myReactionId =
         mine?.me === true ? mine.my_event_ids?.[0] : undefined
+      if (myReactionId === undefined)
+        return sendReaction(event.event_id, key, name)
+
+      reactionAttempt++
+      reactionTrustFailure.value = null
+      // The raw m.reaction rows are collapsed out of the timeline, so the
+      // existing reaction event id is the only handle for withdrawing it.
       const ok = await mutate(() =>
-        myReactionId !== undefined
-          ? // Withdraw: redact my reaction event (the raw m.reaction rows are
-            // collapsed out of the timeline, so this is the only handle).
-            api.DELETE(
-              '/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}',
-              {
-                params: {
-                  path: {
-                    account_id: accountId,
-                    room_id: roomId,
-                    event_id: myReactionId,
-                  },
-                },
+        api.DELETE(
+          '/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}',
+          {
+            params: {
+              path: {
+                account_id: accountId,
+                room_id: roomId,
+                event_id: myReactionId,
               },
-            )
-          : api.POST(
-              '/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}/reactions',
-              {
-                params: {
-                  path: {
-                    account_id: accountId,
-                    room_id: roomId,
-                    event_id: event.event_id,
-                  },
-                },
-                body: { key, ...(name === null ? {} : { shortcode: name }) },
-              },
-            ),
+            },
+          },
+        ),
       )
-      if (ok) {
-        await refreshEvent(event.event_id)
-      }
+      if (ok) await refreshEvent(event.event_id)
       return ok
     },
 

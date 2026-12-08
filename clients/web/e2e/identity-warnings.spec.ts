@@ -1,10 +1,13 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import {
   ACCOUNT_ID,
+  ACCOUNT_ID_2,
+  ROOM_ID,
   ROOM_URL,
   expectRoomReady,
-  signIn,
   ignoreLateRouteErrors,
+  signIn,
+  storageKey,
 } from './helpers'
 
 ignoreLateRouteErrors()
@@ -189,7 +192,7 @@ test('own-identity recovery opens in place and keeps the room draft', async ({
     hasText: 'Your Matrix identity changed.',
   })
   await expect(
-    warning.getByRole('button', { name: 'Verify this device' }),
+    warning.getByRole('button', { name: 'Verify device' }),
   ).toBeVisible()
   const draft = 'Draft before opening account recovery'
   await page.getByRole('textbox', { name: /^Message/ }).fill(draft)
@@ -214,4 +217,278 @@ test('own-identity recovery opens in place and keeps the room draft', async ({
     'data-identity-review-test',
     'same-document',
   )
+})
+
+test('a trust-refused send retries only after the reviewed identities are withdrawn', async ({
+  page,
+}) => {
+  const identity = {
+    user_id: `@${'long-matrix-id'.repeat(7)}:hs`,
+    kind: 'verification_violation',
+    fingerprint: 'a'.repeat(64),
+  }
+  const unrelated = { ...identity, user_id: '@unrelated:hs' }
+  let warnings = [identity, unrelated]
+  const sends: unknown[] = []
+  const withdrawals: unknown[] = []
+  await page.route('**/v1/accounts/*/rooms/*/info', (route) =>
+    route.fulfill({ json: { data: { identity_changes: warnings } } }),
+  )
+  await page.route(
+    '**/v1/accounts/*/users/*/identity/withdraw_verification',
+    (route) => {
+      const user = decodeURIComponent(
+        new URL(route.request().url()).pathname.split('/').at(-3)!,
+      )
+      withdrawals.push([user, route.request().postDataJSON()])
+      warnings = warnings.filter((change) => change.user_id !== user)
+      return route.fulfill({ status: 204 })
+    },
+  )
+  await page.route('**/v1/accounts/*/rooms/*/send', (route) => {
+    sends.push(route.request().postDataJSON())
+    return identity === warnings[0]
+      ? route.fulfill({
+          status: 409,
+          json: {
+            error: {
+              code: 'verified_user_changed_identity',
+              message: 'Trust refused',
+            },
+            user_ids: [identity.user_id],
+          },
+        })
+      : route.fulfill({ json: { data: { event_id: '$trust-retry' } } })
+  })
+
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectRoomReady(page)
+  const message = 'Keep this message for the trust retry.'
+  await page.getByRole('textbox', { name: /^Message/ }).fill(message)
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await page.getByRole('button', { name: 'Review blocked send' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Review blocked send' })
+  await expectWithinViewport(page, dialog.locator('.overlay-panel'))
+  await expect(dialog.getByText(identity.user_id)).toBeVisible()
+  await expect(dialog.getByText(unrelated.user_id)).toHaveCount(0)
+  expect(withdrawals).toEqual([])
+  expect(sends).toHaveLength(1)
+
+  const action = dialog.getByRole('button', {
+    name: 'Withdraw verification and send',
+  })
+  await action.scrollIntoViewIfNeeded()
+  await expectWithinViewport(page, action)
+  await action.click()
+  await expect.poll(() => sends.length).toBe(2)
+  expect(sends[1]).toEqual(sends[0])
+  expect(sends[1]).toMatchObject({ body: message })
+  expect(withdrawals).toEqual([
+    [identity.user_id, { fingerprint: identity.fingerprint }],
+  ])
+  await expect(dialog).toHaveCount(0)
+})
+
+test('the account impact review wraps long Matrix IDs and keeps confirmation reachable', async ({
+  page,
+}) => {
+  const room = `!${'room'.repeat(32)}:hs`
+  const member = `@${'bridge'.repeat(23)}:hs`
+  const affectedRooms = [
+    { room_id: ROOM_ID, member_user_ids: ['@member:hs'] },
+    { room_id: room, member_user_ids: [member] },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      room_id: `!affected-${index}:hs`,
+      member_user_ids: [`@affected-${index}:hs`],
+    })),
+  ]
+  let enabled = false
+  await page.route('**/v1/accounts', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    const account = body.data.find(
+      (row: { account_id: string }) => row.account_id === ACCOUNT_ID,
+    )
+    account.exclude_insecure_devices = enabled
+    account.backup = {
+      exists_on_server: false,
+      this_device_uploading: false,
+      backup_state: 'unknown',
+      recovery_state: 'disabled',
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await page.route(
+    `**/v1/accounts/${ACCOUNT_ID}/exclude_insecure_devices/impact`,
+    (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            acknowledgement_token: 'reviewed',
+            rooms: affectedRooms,
+          },
+        },
+      }),
+  )
+  await page.route(
+    `**/v1/accounts/${ACCOUNT_ID}/exclude_insecure_devices`,
+    (route) => {
+      expect(route.request().postDataJSON()).toEqual({
+        enabled: true,
+        acknowledgement_token: 'reviewed',
+      })
+      enabled = true
+      return route.fulfill({ json: { data: { enabled } } })
+    },
+  )
+
+  await signIn(page)
+  await page.goto('/accounts')
+  const opener = page.getByRole('button', { name: 'Exclude insecure devices' })
+  await expect(opener).toBeVisible()
+  const defaultAccount = page.getByRole('combobox', { name: 'Default account' })
+  await expect(defaultAccount).toBeVisible()
+  expect(
+    await defaultAccount.evaluate((picker) => picker.closest('.card') === null),
+  ).toBe(true)
+  await defaultAccount.selectOption(ACCOUNT_ID_2)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (key) => JSON.parse(localStorage.getItem(key) ?? '{}').activeAccountId,
+        storageKey('axon.settings'),
+      ),
+    )
+    .toBe(ACCOUNT_ID_2)
+  const card = page.locator('.card').filter({ has: opener })
+  const cardStatus = card.getByRole('status', {
+    name: 'Exclude insecure devices status',
+  })
+  await expect(cardStatus).toHaveText('Off')
+  await expectWithinViewport(page, cardStatus)
+  const secretStorage = card.getByRole('status', { name: '4S status' })
+  await expect(secretStorage).toHaveText('Off')
+  await expect(secretStorage).toHaveClass('badge')
+  await expectWithinViewport(page, secretStorage)
+  const actions = card.locator('.card-actions')
+  const lastActions = await actions.getByRole('button').allTextContents()
+  const index = lastActions.indexOf('Exclude insecure devices')
+  expect(lastActions.slice(index - 1, index + 2)).toEqual([
+    'Enable backup',
+    'Exclude insecure devices',
+    'Log out',
+  ])
+  const bounds = await actions.evaluate((row) => {
+    const buttons = [...row.querySelectorAll('button')]
+    return {
+      width: row.clientWidth,
+      overflow: row.scrollWidth - row.clientWidth,
+      lines: new Set(buttons.map((button) => button.offsetTop)).size,
+    }
+  })
+  expect(bounds.overflow).toBe(0)
+  if (page.viewportSize()!.width >= 1024) expect(bounds.lines).toBe(1)
+  test.info().annotations.push({
+    type: 'account action row',
+    description: `${bounds.width}px wide, ${bounds.lines} lines for the account buttons`,
+  })
+  await opener.click()
+  const setting = page.getByRole('dialog', { name: 'Exclude insecure devices' })
+  const close = setting.getByRole('button', { name: 'Close' })
+  const title = setting.getByRole('heading', {
+    name: 'Exclude insecure devices',
+  })
+  const status = setting.getByRole('status', {
+    name: 'Exclude insecure devices status',
+  })
+  await expect(status).toHaveText('Off')
+  const titleBox = (await title.boundingBox())!
+  const statusBox = (await status.boundingBox())!
+  const closeBox = (await close.boundingBox())!
+  expect(statusBox.x).toBeGreaterThanOrEqual(titleBox.x + titleBox.width)
+  expect(statusBox.x + statusBox.width).toBeLessThanOrEqual(closeBox.x)
+  expect(statusBox.y + statusBox.height / 2).toBeGreaterThan(titleBox.y)
+  expect(statusBox.y + statusBox.height / 2).toBeLessThan(
+    titleBox.y + titleBox.height,
+  )
+  const explanation = setting.getByText(/^If enabled, Axon/)
+  const msc = setting.getByRole('link', { name: 'MSC4153' })
+  const review = setting.getByRole('button', { name: 'Review impact' })
+  const count = setting.getByText(
+    `${affectedRooms.length} rooms have members with affected devices.`,
+    { exact: false },
+  )
+  const showRooms = setting.getByRole('button', { name: 'Show rooms' })
+  await expect(explanation).toBeVisible()
+  await expect(msc).toHaveAttribute(
+    'href',
+    'https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4153-invisible-crypto.md',
+  )
+  await expect(review).toBeVisible()
+  await expect(count).toHaveCount(0)
+  await expect(showRooms).toHaveCount(0)
+
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(msc).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(review).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(close).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(setting).toHaveCount(0)
+  await expect(opener).toBeFocused()
+  await opener.click()
+  await expectWithinViewport(page, setting.locator('.overlay-panel'))
+  await review.click()
+  await expect(count).toBeFocused()
+  await expect(review).toHaveCount(0)
+  await expect(explanation).toBeVisible()
+  const confirm = setting.getByRole('button', { name: 'Enable', exact: true })
+  await expectWithinViewport(page, confirm)
+  await expectWithinViewport(
+    page,
+    setting.getByRole('button', { name: 'Cancel', exact: true }),
+  )
+  expect((await confirm.boundingBox())!.y).toBeLessThan(
+    (await explanation.boundingBox())!.y,
+  )
+  await expect(showRooms).toHaveAttribute('aria-expanded', 'false')
+  await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
+  await showRooms.click()
+  await expect(
+    setting.getByRole('link', { name: room, exact: true }),
+  ).toBeVisible()
+  await expect(setting.getByText(member, { exact: true })).toBeVisible()
+  await expect(
+    setting.getByText('@affected-11:hs', { exact: true }),
+  ).toBeVisible()
+  expect(
+    await setting
+      .locator('.overlay-panel')
+      .evaluate((element) => element.scrollWidth <= element.clientWidth),
+  ).toBe(true)
+  await setting.getByRole('link', { name: 'E2E Room', exact: true }).click()
+  await expect(page).toHaveURL(
+    (url) => decodeURIComponent(url.pathname) === decodeURIComponent(ROOM_URL),
+  )
+  await expectRoomReady(page)
+  expect(enabled).toBe(false)
+  await page.evaluate(() => history.back())
+  await opener.click()
+  await review.click()
+  await showRooms.click()
+  await setting.getByRole('button', { name: 'Hide rooms' }).click()
+  await expect(setting.getByText(room, { exact: true })).toHaveCount(0)
+  await confirm.click()
+  await expect(status).toHaveText('On')
+  await close.click()
+  await expect(opener).toBeFocused()
+  await expect(cardStatus).toHaveText('On')
+  await opener.click()
+  await review.click()
+  await showRooms.click()
+  await expect(setting.getByText(member, { exact: true })).toBeVisible()
+  await expect(confirm).toHaveCount(0)
 })

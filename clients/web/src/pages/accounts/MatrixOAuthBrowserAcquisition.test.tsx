@@ -205,7 +205,7 @@ describe('browser sign-in on the Accounts page', () => {
       ),
     )
     const page = renderPage([carol, ALICE])
-    await page.findByText('@carol:example.org')
+    await page.findByText('@carol:example.org', { selector: 'strong' })
     await start(page)
 
     await page.findByText(/not verified yet/)

@@ -9,7 +9,7 @@ the centralized `/accounts` portal.
 
 **Status (through M-W10, plus M19-W1 through M19-W4 and M19-W6):** a usable read/write client — SSO sign-in
 through Axon OAuth Path A with token-paste fallback, the full account
-lifecycle on the unified `/accounts` page (account list, active-account choice,
+lifecycle on the unified `/accounts` page (account list, default account,
 status, recovery, megolm backup snapshot and enable, logout, reactivation,
 deletion, and password acquisition),
 Matrix OAuth QR account acquisition (display or selectable-camera/image scan,
@@ -256,12 +256,30 @@ Received inline images use the authenticated media proxy and stay at text-line s
 Custom images remain accessible through sent messages even after their pack changes when the server supports durable inline-media references.
 On older servers, availability can depend on the current pack or the media being referenced by another supported event.
 
+### Default Matrix account
+
+When several Matrix accounts are signed in, **Default account** on the Accounts page sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
+**Automatic** uses the first signed-in account.
+
 ### Decryption and identity warnings
 
 The room and thread timelines show the reason Axon could not decrypt a message when the server provides it (ADR 0136).
-If a sender withholds keys from Axon's unverified device, use **Verify this device** or **Recover keys** for that Matrix account.
+If a sender withholds keys from Axon's unverified device, use **Verify device** or **Recover keys** for that Matrix account.
 Verification can help with new messages.
 Recovering older messages depends on whether their keys are available in backup.
+
+Each account card in **Accounts** shows whether **Exclude insecure devices** is **On** or **Off** when the server supports the setting.
+Select **Exclude insecure devices** on the card to open its device trust settings.
+With the setting on, Axon still sends an encrypted event to the room and shares its keys only with cross-signed devices.
+Room members can read new messages on their cross-signed devices even if they also have devices that Axon excludes.
+Select **Review impact** to see the affected room count, then select **Show rooms** for the list of encrypted rooms and members.
+Select a room name to open that room under the account you are reviewing.
+You can review the list while the setting is on or off.
+The list reflects the device information Axon has for the account.
+Check the list before selecting **Enable**, especially if those rooms use bots or bridges.
+If that list changes before you confirm, review the updated list and confirm again.
+Previously decrypted messages stay visible, and new messages Axon declines to decrypt because of sender trust are labeled **sender not trusted**.
+If a member's previously verified identity changes and blocks your send, verify the member again or review the changes and choose **Withdraw verification and send**.
 
 When a room member's identity changes, **Review identity changes** is available above the room and beside the room and thread composers.
 Accept a new identity for a member you had not verified, or withdraw your previous verification for a verified member whose identity changed.

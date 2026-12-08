@@ -2293,7 +2293,7 @@ describe('shell keyboard shortcuts (ADR 0078)', () => {
     )
     const services = testServices()
     const { findByRole, queryByRole } = render(<App services={services} />)
-    fireEvent.click(await findByRole('button', { name: 'Verify this device' }))
+    fireEvent.click(await findByRole('button', { name: 'Verify device' }))
     expect(
       await findByRole('dialog', { name: 'Verify with another device' }),
     ).toBeTruthy()

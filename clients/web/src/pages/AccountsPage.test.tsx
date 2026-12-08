@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { LocationProvider } from 'preact-iso'
@@ -149,6 +155,273 @@ function renderPage(
   return { services, ...utils }
 }
 
+describe('Exclude insecure devices', () => {
+  const path = `${TEST_BASE_URL}/v1/accounts/${ALICE.account_id}/exclude_insecure_devices`
+
+  it('reviews impact per account and requires a second confirmation for a stale token', async () => {
+    let enabled = false
+    const writes: unknown[] = []
+    server.use(
+      http.get(`${path}/impact`, () =>
+        HttpResponse.json({
+          data: {
+            acknowledgement_token: 'before',
+            rooms: [
+              { room_id: '!old:hs', member_user_ids: ['@old-bridge:hs'] },
+            ],
+          },
+        }),
+      ),
+      http.put(path, async ({ request }) => {
+        const body = (await request.json()) as { enabled: boolean }
+        writes.push(body)
+        if (writes.length === 1)
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'impact_acknowledgement_required',
+                message: 'stale',
+              },
+              impact: {
+                acknowledgement_token: 'after',
+                rooms: [
+                  { room_id: '!new:hs', member_user_ids: ['@new-bridge:hs'] },
+                  { room_id: '!another:hs', member_user_ids: ['@member:hs'] },
+                ],
+              },
+            },
+            { status: 409 },
+          )
+        enabled = body.enabled
+        return HttpResponse.json({ data: { enabled } })
+      }),
+    )
+    const { findAllByRole, findByRole, queryByRole } = renderPage(() => [
+      { ...ALICE, exclude_insecure_devices: enabled },
+      { ...BOB, state: 'active', exclude_insecure_devices: false },
+      CAROL,
+    ])
+    const [aliceButton, bobButton] = await findAllByRole('button', {
+      name: 'Exclude insecure devices',
+    })
+    const cardStatus = (button: HTMLElement) =>
+      within(button.closest('li')!).getByRole('status', {
+        name: 'Exclude insecure devices status',
+      })
+    expect(cardStatus(aliceButton).textContent).toBe('Off')
+    expect(cardStatus(bobButton).textContent).toBe('Off')
+    expect(queryByRole('dialog')).toBeNull()
+    fireEvent.click(aliceButton)
+    const alice = within(
+      await findByRole('dialog', { name: 'Exclude insecure devices' }),
+    )
+    const status = alice.getByRole('status', {
+      name: 'Exclude insecure devices status',
+    })
+    expect(status.textContent).toBe('Off')
+    expect(alice.getByText(ALICE.user_id)).toBeTruthy()
+    expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
+    expect(
+      alice.getByText(
+        'Messages decrypted before you enable this feature will stay visible.',
+      ),
+    ).toBeTruthy()
+    expect(alice.queryByText(/members with affected devices/)).toBeNull()
+    expect(alice.queryByRole('button', { name: 'Enable' })).toBeNull()
+    fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
+    const showRooms = await alice.findByRole('button', { name: 'Show rooms' })
+    expect(
+      alice.getByText(/1 room has members with affected devices/),
+    ).toBeTruthy()
+    expect(alice.queryByText('@old-bridge:hs')).toBeNull()
+    fireEvent.click(showRooms)
+    expect(await alice.findByText('@old-bridge:hs')).toBeTruthy()
+    expect(writes).toEqual([])
+    fireEvent.click(alice.getByRole('button', { name: 'Enable' }))
+    expect(alice.getByText('Saving…')).toBeTruthy()
+    expect(status.textContent).toBe('Off')
+    expect(await alice.findByRole('alert')).toBeTruthy()
+    expect(
+      alice.getByText(/2 rooms have members with affected devices/),
+    ).toBeTruthy()
+    expect(alice.queryByText('@new-bridge:hs')).toBeNull()
+    fireEvent.click(alice.getByRole('button', { name: 'Show rooms' }))
+    expect(await alice.findByText('@new-bridge:hs')).toBeTruthy()
+    expect(alice.getByRole('alert').textContent).toMatch(/impact changed/)
+    expect(alice.queryByText('@old-bridge:hs')).toBeNull()
+    expect(writes).toEqual([{ enabled: true, acknowledgement_token: 'before' }])
+
+    fireEvent.click(alice.getByRole('button', { name: 'Enable' }))
+    await waitFor(() => {
+      expect(status.textContent).toBe('On')
+      expect(alice.queryByText('Saving…')).toBeNull()
+    })
+    expect(alice.getByRole('link', { name: 'MSC4153' })).toBeTruthy()
+    expect(cardStatus(aliceButton).textContent).toBe('On')
+    expect(cardStatus(bobButton).textContent).toBe('Off')
+    fireEvent.click(alice.getByRole('button', { name: 'Review impact' }))
+    fireEvent.click(await alice.findByRole('button', { name: 'Show rooms' }))
+    expect(alice.getByText('@old-bridge:hs')).toBeTruthy()
+    expect(alice.queryByRole('button', { name: 'Enable' })).toBeNull()
+    expect(writes).toHaveLength(2)
+    fireEvent.click(alice.getByRole('button', { name: 'Turn off' }))
+    await waitFor(() =>
+      expect(writes).toEqual([
+        { enabled: true, acknowledgement_token: 'before' },
+        { enabled: true, acknowledgement_token: 'after' },
+        { enabled: false },
+      ]),
+    )
+    await waitFor(() => {
+      expect(status.textContent).toBe('Off')
+      expect(alice.queryByText('Saving…')).toBeNull()
+    })
+    expect(cardStatus(aliceButton).textContent).toBe('Off')
+    fireEvent.click(alice.getByRole('button', { name: 'Close' }))
+    expect(queryByRole('dialog')).toBeNull()
+    fireEvent.click(bobButton)
+    const bob = within(
+      await findByRole('dialog', { name: 'Exclude insecure devices' }),
+    )
+    expect(bob.getByText(BOB.user_id)).toBeTruthy()
+    expect(
+      bob.getByRole('status', { name: 'Exclude insecure devices status' })
+        .textContent,
+    ).toBe('Off')
+    expect(bob.queryByText('@new-bridge:hs')).toBeNull()
+  })
+
+  it.each([{ impact: null }, {}])(
+    'requires a fresh review when the conflict provides no replacement impact (%j)',
+    async (payload) => {
+      let reads = 0
+      let enabled = false
+      const writes: unknown[] = []
+      server.use(
+        http.get(`${path}/impact`, () =>
+          HttpResponse.json({
+            data: {
+              acknowledgement_token: `review-${++reads}`,
+              rooms: [],
+            },
+          }),
+        ),
+        http.put(path, async ({ request }) => {
+          writes.push(await request.json())
+          if (writes.length === 1)
+            return HttpResponse.json(
+              {
+                error: {
+                  code: 'impact_acknowledgement_required',
+                  message: 'stale',
+                },
+                ...payload,
+              },
+              { status: 409 },
+            )
+          enabled = true
+          return HttpResponse.json({ data: { enabled } })
+        }),
+      )
+      const { findByRole } = renderPage(() => [
+        { ...ALICE, exclude_insecure_devices: enabled },
+      ])
+      fireEvent.click(
+        await findByRole('button', { name: 'Exclude insecure devices' }),
+      )
+      const setting = within(
+        await findByRole('dialog', { name: 'Exclude insecure devices' }),
+      )
+      fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+      fireEvent.click(await setting.findByRole('button', { name: 'Enable' }))
+
+      expect((await setting.findByRole('alert')).textContent).toMatch(
+        /Select Review impact again/,
+      )
+      expect(setting.queryByRole('button', { name: 'Enable' })).toBeNull()
+      expect(setting.queryByRole('button', { name: 'Show rooms' })).toBeNull()
+      expect(reads).toBe(1)
+      fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+      fireEvent.click(await setting.findByRole('button', { name: 'Enable' }))
+
+      await waitFor(() =>
+        expect(
+          setting.getByRole('status', {
+            name: 'Exclude insecure devices status',
+          }).textContent,
+        ).toBe('On'),
+      )
+      expect(writes).toEqual([
+        { enabled: true, acknowledgement_token: 'review-1' },
+        { enabled: true, acknowledgement_token: 'review-2' },
+      ])
+    },
+  )
+
+  it.each(['own_device_not_cross_signed', 'own_identity_not_verified'])(
+    'offers verification and recovery after %s with an empty impact',
+    async (code) => {
+      let requestBody: unknown
+      server.use(
+        http.get(`${path}/impact`, () =>
+          HttpResponse.json({
+            data: { acknowledgement_token: 'empty', rooms: [] },
+          }),
+        ),
+        http.put(path, async ({ request }) => {
+          requestBody = await request.json()
+          return HttpResponse.json(
+            {
+              error: { code, message: 'Verify your account before enabling.' },
+            },
+            { status: 409 },
+          )
+        }),
+      )
+      const { findByRole, findByLabelText, queryByRole, services } = renderPage(
+        [{ ...ALICE, exclude_insecure_devices: false }],
+      )
+      const opener = await findByRole('button', {
+        name: 'Exclude insecure devices',
+      })
+      const open = async () => {
+        fireEvent.click(opener)
+        const setting = within(
+          await findByRole('dialog', { name: 'Exclude insecure devices' }),
+        )
+        fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+        expect(
+          await setting.findByText(
+            /0 rooms have members with affected devices/,
+          ),
+        ).toBeTruthy()
+        fireEvent.click(setting.getByRole('button', { name: 'Enable' }))
+        expect(await setting.findByRole('alert')).toBeTruthy()
+        return setting
+      }
+      const setting = await open()
+      expect(requestBody).toEqual({
+        enabled: true,
+        acknowledgement_token: 'empty',
+      })
+      expect(
+        setting.getByRole('status', { name: 'Exclude insecure devices status' })
+          .textContent,
+      ).toBe('Off')
+      fireEvent.click(setting.getByRole('button', { name: 'Verify device' }))
+      expect(services.verification.picker.value?.accountId).toBe(
+        ALICE.account_id,
+      )
+      expect(queryByRole('dialog')).toBeNull()
+      const reopened = await open()
+      fireEvent.click(reopened.getByRole('button', { name: 'Recover keys' }))
+      const recovery = await findByLabelText('Recovery key')
+      expect(queryByRole('dialog')).toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(recovery))
+    },
+  )
+})
+
 it('opens only the linked account’s recovery form and shows its own-identity warning', async () => {
   window.history.replaceState(null, '', `/accounts?recover=${ALICE.account_id}`)
   const { findByLabelText, getAllByLabelText, getByText } = renderPage([
@@ -175,16 +448,14 @@ describe('AccountsPage', () => {
     expect(getByText('deactivated')).toBeTruthy()
   })
 
-  it('offers Verify this device on an active account', async () => {
+  it('offers Verify device on an active account', async () => {
     const { findByRole } = renderPage([{ ...ALICE, device_id: 'AXON' }])
-    expect(
-      await findByRole('button', { name: 'Verify this device' }),
-    ).toBeTruthy()
+    expect(await findByRole('button', { name: 'Verify device' })).toBeTruthy()
   })
 
-  it('Verify this device requests the shell picker instead of mounting one', async () => {
+  it('Verify device requests the shell picker instead of mounting one', async () => {
     const { findByRole, queryByRole, services } = renderPage()
-    fireEvent.click(await findByRole('button', { name: 'Verify this device' }))
+    fireEvent.click(await findByRole('button', { name: 'Verify device' }))
     expect(
       queryByRole('dialog', { name: 'Verify with another device' }),
     ).toBeNull()
@@ -237,7 +508,7 @@ describe('AccountsPage', () => {
     expect(
       (
         (await findByRole('button', {
-          name: 'Verify this device',
+          name: 'Verify device',
         })) as HTMLButtonElement
       ).title,
     ).toMatch(/emoji verification .*with one of your other Matrix sessions/i)
@@ -261,23 +532,39 @@ describe('AccountsPage', () => {
   })
 
   it('shows the megolm backup snapshot independently of verified', async () => {
-    const { findByText, getByText } = renderPage()
+    const { findByText, getAllByRole } = renderPage()
 
     expect(
       await findByText(
         'Megolm backup: on homeserver; this device uploading; state enabled',
       ),
     ).toBeTruthy()
-    expect(
-      getByText('Matrix Server-Side Secret Storage (4S): enabled'),
-    ).toBeTruthy()
+    const [aliceStatus, bobStatus] = getAllByRole('status', {
+      name: '4S status',
+    })
+    expect(aliceStatus.textContent).toBe('On')
+    expect(aliceStatus.classList.contains('state-active')).toBe(true)
+    expect(bobStatus.textContent).toBe('Unknown')
     expect(document.querySelector('.badge.backup-uploading')?.textContent).toBe(
       'backup',
     )
   })
 
+  it('distinguishes disabled and incomplete 4S on account cards', async () => {
+    const { findAllByRole } = renderPage([
+      { ...ALICE, backup: { ...ENABLED_BACKUP, recovery_state: 'disabled' } },
+      { ...BOB, backup: { ...UNKNOWN_BACKUP, recovery_state: 'incomplete' } },
+    ])
+    const badges = await findAllByRole('status', { name: '4S status' })
+    expect(badges.map((badge) => badge.textContent)).toEqual([
+      'Off',
+      'Incomplete',
+    ])
+    expect(badges.every((badge) => badge.className === 'badge')).toBe(true)
+  })
+
   it('does not treat 4S-enabled verified as keys recovered when backup is missing', async () => {
-    const { findByText, getByText, queryByText } = renderPage([
+    const { findByText, getByText, getByRole, queryByText } = renderPage([
       {
         ...ALICE,
         backup: {
@@ -292,9 +579,7 @@ describe('AccountsPage', () => {
     expect(await findByText('verified')).toBeTruthy()
     expect(getByText('no backup')).toBeTruthy()
     expect(getByText(/none on homeserver/)).toBeTruthy()
-    expect(
-      getByText('Matrix Server-Side Secret Storage (4S): enabled'),
-    ).toBeTruthy()
+    expect(getByRole('status', { name: '4S status' }).textContent).toBe('On')
     expect(queryByText(/keys recovered/i)).toBeNull()
   })
 
@@ -1726,13 +2011,32 @@ describe('AccountsPage', () => {
     expect(window.location.pathname).toBe('/accounts')
   })
 
-  it('the account switch persists to settings', async () => {
-    const { services, findAllByLabelText } = renderPage([ALICE, BOB])
-    const [radio] = await findAllByLabelText('use this account')
+  it('sets or clears a default from the signed-in accounts', async () => {
+    const { services, findByRole, queryByRole } = renderPage([
+      ALICE,
+      { ...BOB, state: 'active' },
+      CAROL,
+    ])
+    const picker = (await findByRole('combobox', {
+      name: 'Default account',
+    })) as HTMLSelectElement
 
-    fireEvent.click(radio)
+    expect(picker.value).toBe('')
+    expect(queryByRole('option', { name: CAROL.user_id })).toBeNull()
+    picker.value = BOB.account_id
+    picker.dispatchEvent(new Event('input', { bubbles: true }))
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(services.settings.activeAccountId.value).toBe(BOB.account_id)
+    picker.value = ''
+    picker.dispatchEvent(new Event('input', { bubbles: true }))
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+    expect(services.settings.activeAccountId.value).toBeNull()
+  })
 
-    expect(services.settings.activeAccountId.value).toBe(ALICE.account_id)
+  it('hides the default picker when only one account is signed in', async () => {
+    const { findByText, queryByRole } = renderPage([ALICE, BOB])
+    await findByText(ALICE.user_id)
+    expect(queryByRole('combobox', { name: 'Default account' })).toBeNull()
   })
 
   it('surfaces and dismisses a load error', async () => {

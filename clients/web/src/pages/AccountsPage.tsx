@@ -1,17 +1,26 @@
 import { signal } from '@preact/signals'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { useLocation } from 'preact-iso'
 import {
   BACKUP_ALREADY_UPLOADING_HINT,
   backupBadge,
-  backupSnapshotLines,
   enableBackupNotice,
+  megolmBackupStatus,
   recoverHonestyNotice,
 } from '../backup'
 import { OWN_IDENTITY_WARNING } from '../components/AccountTrustActions'
+import { InsecureDevicesButton } from '../components/InsecureDevicesSetting'
 import { CopyableText } from '../components/CopyableText'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../components/NoticeBanner'
+import { SettingStatusBadge } from '../components/SettingStatusBadge'
 import { isValidRecoveryKey } from '../recovery-key'
 import { useServices } from '../services'
 import {
@@ -30,8 +39,8 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
 /**
  * The account lifecycle page (ADR 0046, M-W3): list with state and
  * sync-readiness, login (add or reactivate), logout, recover, megolm backup
- * snapshot and enable (ADR 0098), delete-with-confirm, and the active-account
- * switch persisted in settings.
+ * snapshot and enable (ADR 0098), delete-with-confirm, and the saved default
+ * account for actions outside a room.
  */
 export function AccountsPage() {
   const { query } = useLocation()
@@ -104,8 +113,7 @@ export function AccountsPage() {
     <div class="page accounts-page">
       <h1>Accounts</h1>
       <p class="muted">
-        Add Matrix accounts, choose the active account, and manage verification
-        and recovery from one place.
+        Add Matrix accounts and manage verification and recovery.
       </p>
       <ErrorBanner error={accounts.error} />
       {accounts.loading.value ? (
@@ -113,16 +121,19 @@ export function AccountsPage() {
       ) : accounts.accounts.value.length === 0 ? (
         <p>No accounts yet — add one below.</p>
       ) : (
-        <ul class="cards">
-          {accounts.accounts.value.map((account) => (
-            <AccountCard
-              key={account.account_id}
-              account={account}
-              openRecovery={query.recover === account.account_id}
-              onReactivate={beginReactivation}
-            />
-          ))}
-        </ul>
+        <>
+          <DefaultAccountPicker />
+          <ul class="cards">
+            {accounts.accounts.value.map((account) => (
+              <AccountCard
+                key={account.account_id}
+                account={account}
+                openRecovery={query.recover === account.account_id}
+                onReactivate={beginReactivation}
+              />
+            ))}
+          </ul>
+        </>
       )}
       <MatrixOAuthQrGrant />
       <AccountAcquisition
@@ -133,6 +144,45 @@ export function AccountsPage() {
         onSuccess={finishReactivation}
       />
       <ServerStatus />
+    </div>
+  )
+}
+
+function DefaultAccountPicker() {
+  const { accounts, settings } = useServices()
+  const hintId = useId()
+  const signedIn = accounts.accounts.value.filter(
+    (account) => account.state === 'active',
+  )
+  if (signedIn.length < 2) return null
+
+  const preferred = settings.activeAccountId.value
+  const selected =
+    signedIn.find((account) => account.account_id === preferred)?.account_id ??
+    ''
+  return (
+    <div class="default-account-picker">
+      <label>
+        Default account
+        <select
+          value={selected}
+          aria-describedby={hintId}
+          onChange={(event) =>
+            (settings.activeAccountId.value = event.currentTarget.value || null)
+          }
+        >
+          <option value="">Automatic</option>
+          {signedIn.map((account) => (
+            <option key={account.account_id} value={account.account_id}>
+              {account.user_id}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p id={hintId} class="muted">
+        Preselected for room discovery and used to open Matrix room links from
+        outside a room.
+      </p>
     </div>
   )
 }
@@ -160,6 +210,13 @@ const VERIFY_DEVICE_HINT =
 
 const RECOVER_KEYS_HINT =
   'Import Matrix Server-Side Secret Storage (4S) with a recovery key. That unlocks megolm backup so stored encrypted messages can decrypt, and verifies this Axon device when cross-signing keys are present. Messages stay undecryptable if those session keys were never uploaded to backup.'
+
+const secretStorageStatus = {
+  enabled: 'On',
+  disabled: 'Off',
+  incomplete: 'Incomplete',
+  unknown: 'Unknown',
+} as const
 
 const LOG_OUT_HINT =
   'Log out of Axon while keeping the local archive. Sign in again later to resume. A new login creates a fresh Matrix device.'
@@ -211,7 +268,7 @@ function AccountCard({
   openRecovery: boolean
   onReactivate: (account: Account) => void
 }) {
-  const { accounts, settings, api, verification } = useServices()
+  const { accounts, api, verification } = useServices()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [secretForm, setSecretForm] = useState<'recover' | 'enable' | null>(
     null,
@@ -225,8 +282,8 @@ function AccountCard({
     }
   }, [openRecovery])
   useEffect(() => {
-    if (openRecovery && secretForm === 'recover') recoveryInput.current?.focus()
-  }, [openRecovery, secretForm])
+    if (secretForm === 'recover') recoveryInput.current?.focus()
+  }, [secretForm])
   const [displayName, setDisplayName] = useState<string | null>(null)
   // Per-card recover / enable outcome, held in a signal so it survives the
   // form closing on success; `NoticeBanner` reads and dismisses it (same idiom
@@ -241,13 +298,10 @@ function AccountCard({
   const busy = pending !== null
   const recovering = pending?.kind === 'recover' && pending.accountId === id
   const enabling = pending?.kind === 'enable-backup' && pending.accountId === id
-  const isActiveChoice = settings.activeAccountId.value === id
   const keyValid = isValidRecoveryKey(secretKey)
   const enableKeyOk = secretKey.trim() === '' || keyValid
   const snapshot = account.backup
   const badge = snapshot !== undefined ? backupBadge(snapshot) : null
-  const snapshotLines =
-    snapshot !== undefined ? backupSnapshotLines(snapshot) : null
   const alreadyUploading = snapshot?.this_device_uploading === true
 
   const openSecretForm = (kind: 'recover' | 'enable') => {
@@ -374,10 +428,25 @@ function AccountCard({
           </CopyableText>
         </div>
       )}
-      {snapshotLines !== null && (
+      {snapshot !== undefined && (
         <div class="card-meta backup-snapshot">
-          <div>{snapshotLines.megolm}</div>
-          <div>{snapshotLines.secretStorage}</div>
+          <div>{megolmBackupStatus(snapshot)}</div>
+          <div>
+            Matrix Server-Side Secret Storage (4S){' '}
+            <SettingStatusBadge
+              label="4S status"
+              status={secretStorageStatus[snapshot.recovery_state] ?? 'Unknown'}
+            />
+          </div>
+        </div>
+      )}
+      {account.exclude_insecure_devices !== undefined && (
+        <div class="card-meta">
+          Exclude insecure devices{' '}
+          <SettingStatusBadge
+            label="Exclude insecure devices status"
+            status={account.exclude_insecure_devices ? 'On' : 'Off'}
+          />
         </div>
       )}
 
@@ -387,7 +456,7 @@ function AccountCard({
         </p>
       )}
 
-      <div class="card-actions">
+      <div class="card-actions account-card-actions">
         {account.state === 'deactivated' && (
           <button
             type="button"
@@ -399,15 +468,6 @@ function AccountCard({
         )}
         {account.state === 'active' && (
           <>
-            <label class="switch">
-              <input
-                type="radio"
-                name="active-account"
-                checked={isActiveChoice}
-                onChange={() => (settings.activeAccountId.value = id)}
-              />
-              use this account
-            </label>
             <button
               type="button"
               disabled={busy}
@@ -419,7 +479,7 @@ function AccountCard({
                 })
               }
             >
-              Verify this device
+              Verify device
             </button>
             {accountFlows.length > 0 && (
               <button
@@ -457,15 +517,27 @@ function AccountCard({
                 Enable backup
               </button>
             )}
-            <button
-              type="button"
-              disabled={busy}
-              title={LOG_OUT_HINT}
-              onClick={() => void accounts.logout(id)}
-            >
-              Log out
-            </button>
           </>
+        )}
+        <InsecureDevicesButton
+          key={account.state}
+          account={account}
+          disabled={busy}
+          recoveryTarget={() => recoveryInput.current}
+          onRecover={() => {
+            setSecretForm('recover')
+            setSecretKey('')
+          }}
+        />
+        {account.state === 'active' && (
+          <button
+            type="button"
+            disabled={busy}
+            title={LOG_OUT_HINT}
+            onClick={() => void accounts.logout(id)}
+          >
+            Log out
+          </button>
         )}
         {account.state !== 'deleting' &&
           (confirmingDelete ? (

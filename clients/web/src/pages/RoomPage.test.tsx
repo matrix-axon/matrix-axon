@@ -1179,6 +1179,243 @@ describe('RoomPage', () => {
     expect(recover.getAttribute('href')).toBe('/accounts')
   })
 
+  it('labels a trust-refused event until a timeline reread returns its plaintext', async () => {
+    const events = [
+      event('$refused', T0, {
+        type: 'm.room.encrypted',
+        content: null,
+        body: null,
+        utd_reason: {
+          kind: 'sender_not_trusted',
+          verification_level: 'unsigned_device',
+        },
+      }),
+    ]
+    const { services, findByText, queryByRole, queryByText } =
+      renderRoom(events)
+    expect(await findByText('sender not trusted')).toBeTruthy()
+    expect(await findByText(/sender’s device was not signed/)).toBeTruthy()
+    expect(queryByRole('link', { name: 'Recover keys' })).toBeNull()
+
+    events[0] = event('$refused', T0, {
+      body: 'Recovered after sender verification',
+    })
+    await services.timelines.acquire(ACCOUNT, ROOM).loadLatest()
+    expect(await findByText('Recovered after sender verification')).toBeTruthy()
+    expect(queryByText('sender not trusted')).toBeNull()
+  })
+
+  it('retains a refused edit when an identity changes during review', async () => {
+    const recipient = {
+      user_id: '@changed:hs',
+      kind: 'verification_violation',
+      fingerprint: 'a'.repeat(64),
+    }
+    const editBodies: unknown[] = []
+    const withdrawals: unknown[] = []
+    let saved = false
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/info`,
+        () =>
+          HttpResponse.json({
+            data: { identity_changes: saved ? [] : [recipient] },
+          }),
+      ),
+      http.put(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/events/:eventId`,
+        async ({ request }) => {
+          editBodies.push(await request.json())
+          return saved
+            ? HttpResponse.json({ data: { event_id: '$replacement' } })
+            : HttpResponse.json(
+                {
+                  error: {
+                    code: 'verified_user_changed_identity',
+                    message: 'Trust refused',
+                  },
+                  user_ids: [recipient.user_id],
+                },
+                { status: 409 },
+              )
+        },
+      ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/users/:userId/identity/withdraw_verification`,
+        async ({ request }) => {
+          withdrawals.push(await request.json())
+          if (withdrawals.length === 1) {
+            recipient.fingerprint = 'b'.repeat(64)
+            return HttpResponse.json(
+              {
+                error: {
+                  code: 'conflict',
+                  message: 'The identity warning changed.',
+                },
+              },
+              { status: 409 },
+            )
+          }
+          saved = true
+          return new HttpResponse(null, { status: 204 })
+        },
+      ),
+      http.get(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/events/:eventId`, () =>
+        HttpResponse.json({
+          data: event('$mine', T0, {
+            body: 'My edited text',
+            sender: '@me:hs',
+          }),
+        }),
+      ),
+    )
+    const { findByText, getByRole, findByRole } = renderRoom([
+      event('$mine', T0, { sender: '@me:hs' }),
+    ])
+    await findByText('body of $mine')
+    fireEvent.keyDown(await findByRole('textbox', { name: 'Message Ops' }), {
+      key: 'ArrowUp',
+    })
+    const composer = getByRole('textbox', { name: 'Message Ops' })
+    fireEvent.input(composer, { target: { value: 'My edited text' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    fireEvent.click(await findByRole('button', { name: 'Review blocked send' }))
+    const dialog = within(
+      await findByRole('dialog', { name: 'Review blocked send' }),
+    )
+    fireEvent.click(
+      await dialog.findByRole('button', {
+        name: 'Withdraw verification and send',
+      }),
+    )
+    expect(await dialog.findByText(/identity warning changed/)).toBeTruthy()
+    expect(editBodies).toHaveLength(1)
+    expect(
+      (getByRole('textbox', { name: 'Message Ops' }) as HTMLTextAreaElement)
+        .value,
+    ).toBe('My edited text')
+
+    fireEvent.click(dialog.getByRole('button', { name: 'Close' }))
+    fireEvent.click(getByRole('button', { name: 'Review blocked send' }))
+    const rereview = within(
+      await findByRole('dialog', { name: 'Review blocked send' }),
+    )
+    fireEvent.click(
+      await rereview.findByRole('button', {
+        name: 'Withdraw verification and send',
+      }),
+    )
+    expect(await findByText('My edited text')).toBeTruthy()
+    expect(editBodies).toHaveLength(2)
+    expect(editBodies[1]).toEqual(editBodies[0])
+    expect(withdrawals).toEqual([
+      { fingerprint: 'a'.repeat(64) },
+      { fingerprint: 'b'.repeat(64) },
+    ])
+  })
+
+  it.each([
+    { accountId: ACCOUNT, roomId: '!other:hs' },
+    { accountId: '6b53f7f0-0000-4000-8000-000000000002', roomId: ROOM },
+  ])(
+    'clears blocked edit recovery when navigating to $accountId/$roomId',
+    async ({ accountId, roomId }) => {
+      const edits = vi.fn(() =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'verified_user_changed_identity',
+              message: 'Trust refused',
+            },
+            user_ids: ['@changed:hs'],
+          },
+          { status: 409 },
+        ),
+      )
+      const withdraw = vi.fn(() => new HttpResponse(null, { status: 204 }))
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/capabilities`, () =>
+          HttpResponse.json({ data: {} }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          () => HttpResponse.json({ data: [] }),
+        ),
+        http.put(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/events/:eventId`,
+          edits,
+        ),
+        http.post(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/users/:userId/identity/withdraw_verification`,
+          withdraw,
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${accountId}/rooms/${encodeURIComponent(roomId)}/timeline`,
+          () =>
+            HttpResponse.json({
+              data: {
+                events: [
+                  event('$destination', T0, {
+                    account_id: accountId,
+                    room_id: roomId,
+                  }),
+                ],
+                next_cursor: null,
+              },
+            }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${accountId}/rooms/:roomId/threads`,
+          () => HttpResponse.json({ data: [] }),
+        ),
+      )
+      const { findByRole, findByText, getByRole, queryByRole, queryByText } =
+        renderRoom([event('$mine', T0, { sender: '@me:hs' })], {
+          rooms: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: '@me:hs',
+              room_id: ROOM,
+              name: 'Ops',
+            },
+            {
+              account_id: accountId,
+              account_user_id: '@me:hs',
+              room_id: roomId,
+              name: 'Destination',
+            },
+          ] as RoomDto[],
+        })
+      fireEvent.keyDown(await findByRole('textbox', { name: 'Message Ops' }), {
+        key: 'ArrowUp',
+      })
+      const composer = getByRole('textbox', { name: 'Message Ops' })
+      fireEvent.input(composer, { target: { value: 'Edit from another room' } })
+      fireEvent.keyDown(composer, { key: 'Enter' })
+      await findByRole('button', { name: 'Review blocked send' })
+
+      window.history.pushState(
+        null,
+        '',
+        `/${accountId}/rooms/${encodeURIComponent(roomId)}`,
+      )
+      window.dispatchEvent(new PopStateEvent('popstate'))
+      await findByText('body of $destination')
+
+      expect(queryByRole('button', { name: 'Review blocked send' })).toBeNull()
+      expect(queryByText('Editing', { exact: true })).toBeNull()
+      expect(
+        (
+          getByRole('textbox', {
+            name: 'Message Destination',
+          }) as HTMLTextAreaElement
+        ).value,
+      ).toBe('')
+      expect(edits).toHaveBeenCalledTimes(1)
+      expect(withdraw).not.toHaveBeenCalled()
+    },
+  )
+
   it('uses live account verification for withheld keys and own-identity alerts', async () => {
     const services = testServices()
     let ownChanged = false
@@ -1213,7 +1450,7 @@ describe('RoomPage', () => {
       { services },
     )
     expect(await findByText(/sender’s app does not share keys/)).toBeTruthy()
-    fireEvent.click(getByRole('button', { name: 'Verify this device' }))
+    fireEvent.click(getByRole('button', { name: 'Verify device' }))
     expect(services.verification.picker.value).toEqual({
       accountId: ACCOUNT,
       ownDeviceId: 'AXON',

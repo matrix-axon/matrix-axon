@@ -40,6 +40,7 @@ import {
 } from '../components/RoomIdentityWarning'
 import { roomDetailsKey } from '../stores/room-details'
 import { RoomInfoPanel } from '../components/RoomInfoPanel'
+import { ReactionTrustRecovery } from '../components/SendTrustRecovery'
 import { UserInfoPanel } from '../components/UserInfoPanel'
 import type { OpenUserHandler } from '../components/UserOpenTarget'
 import { ThreadPanel } from '../components/ThreadPanel'
@@ -2468,6 +2469,12 @@ export function RoomPage() {
       />
 
       <ErrorBanner error={timeline.error} />
+      <ReactionTrustRecovery
+        key={JSON.stringify([accountId, roomId, timeline.threadRoot])}
+        timeline={timeline}
+        accountId={accountId}
+        roomId={roomId}
+      />
       <LinkedEventNotice
         message={
           shownLinkProblem === null
@@ -2570,7 +2577,7 @@ export function RoomPage() {
             // the same room viewed through a different account.
             key={
               action?.kind === 'edit'
-                ? action.event.event_id
+                ? `edit:${accountId}:${roomId}:${action.event.event_id}`
                 : `send:${accountId}:${roomId}`
             }
             placeholder={
@@ -2589,6 +2596,11 @@ export function RoomPage() {
             // pending leave or forget is store state and shows again after.
             status={roomEntryStatus ?? membershipStatus ?? undefined}
             banner={composerBanner}
+            editTrustRecovery={
+              action?.kind === 'edit' && action.trustFailure !== undefined
+                ? { accountId, roomId, failure: action.trustFailure }
+                : undefined
+            }
             onEditLast={editLast}
             onFocus={pinLiveTimelineAfterComposerFocus}
             focusRequest={composerFocus.value}

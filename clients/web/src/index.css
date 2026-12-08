@@ -1534,6 +1534,26 @@ h2 {
   flex-wrap: wrap;
 }
 
+.account-card-actions > button {
+  padding-inline: 0.4rem;
+}
+
+.default-account-picker label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.default-account-picker select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.default-account-picker p {
+  margin-block: 0.25rem 0.75rem;
+}
+
 .account-add {
   margin-top: 1rem;
 }
@@ -2789,6 +2809,17 @@ p.timeline-edge {
 
 .local-echo-status.error {
   color: var(--danger);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.local-echo-status.error,
+.send-trust-recovery {
+  flex-wrap: wrap;
+}
+
+.send-trust-recovery {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
@@ -5402,6 +5433,26 @@ span.composer-attachment-thumb {
 .room-identity-review {
   max-width: 28rem;
   overflow-wrap: anywhere;
+}
+
+.insecure-devices-dialog {
+  overflow-wrap: anywhere;
+}
+
+.insecure-devices-dialog .overlay-head {
+  gap: 0.75rem;
+}
+
+.insecure-devices-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.insecure-devices-heading .badge {
+  flex: none;
+  font-weight: 600;
 }
 
 .room-identity-review ul {

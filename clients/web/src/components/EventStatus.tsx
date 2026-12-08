@@ -10,6 +10,7 @@ import { copyText, type CopySource } from '../copy-text'
 import { matrixToEventLink } from '../matrix-to'
 import type { TimeFormat } from '../stores/settings'
 import type { TimelineEvent, TimelineStore } from '../stores/timeline'
+import { SendTrustRecovery } from './SendTrustRecovery'
 
 const DESKTOP_DOUBLE_CLICK_MS = 300
 /**
@@ -396,6 +397,14 @@ export function FailedSend({
       {event.localEcho.previewsRejected
         ? 'Failed to send: the server refused its link previews. Retry sends it without them.'
         : 'Failed to send'}
+      {event.localEcho.trustFailure !== undefined && (
+        <SendTrustRecovery
+          accountId={event.account_id}
+          roomId={event.room_id}
+          failure={event.localEcho.trustFailure}
+          onRetry={() => timeline.retrySend(event.event_id)}
+        />
+      )}
       <button
         type="button"
         class="ghost"

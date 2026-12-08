@@ -1,12 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { apiErrorMessage } from '../api/client'
-import type { components } from '../api/schema'
+import { acknowledgeIdentity, type IdentityChange } from '../api/send-trust'
 import { useServices } from '../services'
 import { useShortcuts } from '../shortcuts'
 import { BodyPortal } from './BodyPortal'
 import { useModalFocus } from './use-modal-focus'
-
-type IdentityChange = components['schemas']['RoomIdentityChangeDto']
 
 export function RoomIdentityWarning({
   count,
@@ -96,16 +93,8 @@ export function RoomIdentityReview({
     setBusy(true)
     setFeedback(null)
     try {
-      const { error, response } = await api.POST(
-        withdraw
-          ? '/v1/accounts/{account_id}/users/{user_id}/identity/withdraw_verification'
-          : '/v1/accounts/{account_id}/users/{user_id}/identity/accept',
-        {
-          params: { path: { account_id: accountId, user_id: warning.user_id } },
-          body: { fingerprint: warning.fingerprint },
-        },
-      )
-      if (response.ok) {
+      const result = await acknowledgeIdentity(api, accountId, warning)
+      if (result.ok) {
         nextActionIndex.current = index
         const snapshot = latestWarnings.current
         setAcknowledged((current) => ({
@@ -122,9 +111,9 @@ export function RoomIdentityReview({
             : 'New identity accepted.',
         })
       } else {
-        setFeedback({ error: true, message: apiErrorMessage(error) })
+        setFeedback({ error: true, message: result.message })
       }
-      if (response.ok || response.status === 409 || response.status === 404) {
+      if (result.ok || result.status === 409 || result.status === 404) {
         roomDetails.refreshInfo(accountId, roomId)
       }
     } catch (cause) {
