@@ -3,6 +3,28 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.2 - 2026-12-08
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* chore(dependencies): update serde_json to eliminate RUSTSEC-2026-0649 and -0650 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1395
+#### Features
+* feat(web): add per-account insecure device exclusion and send recovery by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1385
+* feat(server): report withheld room keys on outgoing events by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1398
+* feat(web): show when Axon withholds an outgoing room key by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1399
+#### Documentation
+* docs(winget): match the publisher to the registry, add the VCRedist dependency, and document installing with winget by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1393
+#### Dependencies
+* chore(deps): vendor matrix-sdk with a prepare step and a transmit guard for the async-send dispatch boundary by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1378
+#### Build and CI
+* ci(web): run the iPhone e2e lane on pull requests and report a red main by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1381
+* ci(winget): open winget-pkgs pull requests from the release workflow by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1394
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.1...v0.3.2
+
 ## v0.3.1 - 2026-12-07
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
