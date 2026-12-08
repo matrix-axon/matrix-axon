@@ -2904,7 +2904,8 @@ p.timeline-edge {
   flex-wrap: wrap;
 }
 
-button.room-key-withheld-badge {
+button.room-key-withheld-badge,
+button.room-key-withheld-badge:hover:not(:disabled) {
   flex: none;
   background: transparent;
   border-color: var(--warn);

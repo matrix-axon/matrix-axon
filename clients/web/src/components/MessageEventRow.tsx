@@ -667,8 +667,8 @@ export function MessageEventRow({
             Axon withheld this room key from {withheld.device_count}{' '}
             {withheld.device_count === 1 ? 'device' : 'devices'} across{' '}
             {withheld.user_count}{' '}
-            {withheld.user_count === 1 ? 'room member' : 'room members'} when
-            you sent this message.
+            {withheld.user_count === 1 ? 'Matrix account' : 'Matrix accounts'}{' '}
+            when you sent this message. This can include your own devices.
           </p>
         )}
         {replyTo !== null && (
