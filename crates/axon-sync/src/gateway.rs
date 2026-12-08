@@ -3836,6 +3836,97 @@ mod tests {
         (room, server)
     }
 
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn outgoing_key_report_requires_matching_ciphertext_for_a_transaction() {
+        use axum::{extract::Path, routing, Json, Router};
+        use matrix_sdk::ruma::api::client::message::send_message_event;
+        use matrix_sdk_base::crypto::RoomKeyWithheld;
+        use std::sync::{Arc, Mutex};
+
+        let lookups = Arc::new(Mutex::new(Vec::new()));
+        let requested = lookups.clone();
+        let router = Router::new()
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/join",
+                routing::post(|| async { Json(json!({"room_id":"!preview:localhost"})) }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/event/{event_id}",
+                routing::get(move |Path((room_id, event_id)): Path<(String, String)>| {
+                    requested.lock().unwrap().push(event_id.clone());
+                    async move {
+                        if event_id == "$timeout" {
+                            return std::future::pending().await;
+                        }
+                        let ciphertext = if event_id == "$match" {
+                            "this-attempt"
+                        } else {
+                            "earlier-attempt"
+                        };
+                        Json(json!({
+                            "type": "m.room.encrypted",
+                            "room_id": room_id,
+                            "event_id": event_id,
+                            "sender": "@preview:localhost",
+                            "origin_server_ts": 1,
+                            "content": { "ciphertext": ciphertext }
+                        }))
+                    }
+                }),
+            );
+        let (room, server) = preview_test_room(router).await;
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+        let store = axon_store::Store::connect(&url, 5).await.unwrap();
+        let account = store
+            .upsert_account(
+                &format!("@withheld-{}:localhost", uuid::Uuid::new_v4()),
+                "https://hs.example.org",
+            )
+            .await
+            .unwrap();
+        let account_id = account.account_id;
+        let manager =
+            crate::manager::ClientManager::new(store.clone(), axon_core::SyncConfig::default());
+        let (live, _) = tokio::sync::broadcast::channel(16);
+        let gateway = super::SdkGateway::new(manager, store.clone(), live);
+
+        for (event_id, expected) in [
+            ("$match", Some((3, 2))),
+            ("$replay", None),
+            ("$timeout", None),
+        ] {
+            // Inject the send acknowledgement and its SDK report. The replay
+            // verification still uses the real SDK HTTP client and store.
+            let sent = super::SendMessageLikeEventResult {
+                response: send_message_event::v3::Response::new(event_id.try_into().unwrap()),
+                encryption_info: None,
+                room_key_withheld: Some(RoomKeyWithheld {
+                    device_count: 3,
+                    user_count: 2,
+                }),
+                withheld_transaction_ciphertext: Some("this-attempt".into()),
+            };
+            assert_eq!(
+                gateway
+                    .finish_outgoing_send(account_id, &room, sent, true)
+                    .await,
+                event_id
+            );
+            assert_eq!(
+                store
+                    .outgoing_room_key_withheld(account_id, room.room_id().as_str(), event_id)
+                    .await
+                    .unwrap(),
+                expected,
+                "{event_id}"
+            );
+        }
+        assert_eq!(*lookups.lock().unwrap(), ["$match", "$replay", "$timeout"]);
+        store.delete_account_row(account_id).await.unwrap();
+        server.abort();
+    }
+
     /// ADR 0143 section 6: an upload refused as too large is told apart and
     /// recorded against the account. The homeserver's (or a proxy's) `413`,
     /// whatever its body, asks for a fresh lookup; the SDK's own refusal

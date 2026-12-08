@@ -197,8 +197,6 @@ pub struct TimelineCursor {
 /// ciphertext sibling) still hold the original data.
 #[derive(Debug, Clone)]
 pub struct TimelineRow {
-    /// Positive, outbound key-sharing decision recorded for this event.
-    pub room_key_withheld: Option<(i64, i64)>,
     /// The row's monotonic store id (the cursor tiebreaker).
     pub id: i64,
     /// Matrix event ID.
@@ -243,6 +241,8 @@ pub struct TimelineRow {
     /// an event with content, a redacted event, and a UTD with no recorded
     /// reason (one stored before reasons were kept, until its next attempt).
     pub utd_reason: Option<axon_core::UtdReason>,
+    /// Positive, outbound key-sharing decision recorded for this event.
+    pub room_key_withheld: Option<(i64, i64)>,
     /// Relation aggregation (M8), resolved at read time. `true` when at least one
     /// *valid* `m.replace` edit (authored by the original sender, not redacted)
     /// targets this event; the row's [`content`](Self::content) /
@@ -298,9 +298,6 @@ impl TimelineRow {
 impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineRow {
     fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
         Ok(TimelineRow {
-            room_key_withheld: row
-                .try_get::<Option<i64>, _>("withheld_device_count")?
-                .zip(row.try_get::<Option<i64>, _>("withheld_user_count")?),
             id: row.try_get("id")?,
             event_id: row.try_get("event_id")?,
             room_id: row.try_get("room_id")?,
@@ -321,6 +318,9 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineRow {
                 row.try_get::<Option<String>, _>("utd_reason_detail")?
                     .as_deref(),
             ),
+            room_key_withheld: row
+                .try_get::<Option<i64>, _>("withheld_device_count")?
+                .zip(row.try_get::<Option<i64>, _>("withheld_user_count")?),
             edited: row.try_get("edited")?,
             edit_count: row.try_get("edit_count")?,
             latest_edit_ts: row.try_get("latest_edit_ts")?,
@@ -1042,8 +1042,6 @@ impl Store {
         Ok(changed)
     }
 
-    /// Read a room's timeline, newest first, with redaction masking.
-    ///
     /// Record what the identity-based sharing policy withheld on a successful send.
     pub async fn record_outgoing_room_key_withheld(
         &self,
@@ -1086,6 +1084,8 @@ impl Store {
         .await?)
     }
 
+    /// Read a room's timeline, newest first, with redaction masking.
+    ///
     /// Returns up to `limit` events in `room_id` for `account_id`, ordered
     /// reverse-chronologically by `(origin_ts, id)`. Pass `before = None` for the
     /// most recent page, then the [`cursor`](TimelineRow::cursor) of the last row

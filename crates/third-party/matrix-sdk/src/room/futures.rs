@@ -59,7 +59,7 @@ pub struct SendMessageLikeEventResult {
     pub response: send_message_event::v3::Response,
     /// The encryption info, if the event was encrypted
     pub encryption_info: Option<EncryptionInfo>,
-    /// The SDK deliberately withheld the room key from these recipients.
+    /// Counts of devices and users excluded by the identity-based sharing policy.
     #[cfg(feature = "e2e-encryption")]
     pub room_key_withheld: Option<matrix_sdk_base::crypto::RoomKeyWithheld>,
     /// Ciphertext sent with an explicit transaction ID when keys were withheld.

@@ -19801,7 +19801,7 @@
           "user_count": {
             "type": "integer",
             "format": "int64",
-            "description": "Distinct Matrix users with at least one excluded device."
+            "description": "Distinct Matrix users with at least one excluded device, including the\nsending user if any of their devices were excluded."
           }
         }
       },

@@ -6964,7 +6964,8 @@ export interface components {
             device_count: number;
             /**
              * Format: int64
-             * @description Distinct Matrix users with at least one excluded device.
+             * @description Distinct Matrix users with at least one excluded device, including the
+             *     sending user if any of their devices were excluded.
              */
             user_count: number;
         };

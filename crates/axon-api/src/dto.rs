@@ -445,10 +445,6 @@ impl From<RoomInvite> for InviteDto {
 /// events; `redacted` is the convenience flag derived from `redaction_event_id`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct EventDto {
-    /// Room key exclusions recorded by Axon when it sent this encrypted event.
-    /// Omitted when there is no recorded positive decision.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub room_key_withheld: Option<RoomKeyWithheldDto>,
     /// Axon account this event belongs to.
     pub account_id: Uuid,
     /// Matrix event ID.
@@ -528,6 +524,10 @@ pub struct EventDto {
     /// all: re-read the event for its content rather than showing "unable to
     /// decrypt".
     pub utd_reason: Option<UtdReasonDto>,
+    /// Room key exclusions recorded by Axon when it sent this encrypted event.
+    /// Omitted when there is no recorded positive decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_key_withheld: Option<RoomKeyWithheldDto>,
     /// Relation aggregation (M8): `true` when at least one valid `m.replace` edit
     /// targets this event, in which case `content`/`body` above are already the
     /// latest edited values (the standalone edit events are stripped from the
@@ -557,7 +557,6 @@ impl From<axon_core::LiveEvent> for EventDto {
     /// the redaction fields are always unset here.
     fn from(e: axon_core::LiveEvent) -> Self {
         EventDto {
-            room_key_withheld: None,
             account_id: e.account_id,
             event_id: e.event_id,
             room_id: e.room_id,
@@ -575,6 +574,7 @@ impl From<axon_core::LiveEvent> for EventDto {
             redaction_arrival_order: None,
             sender_trust: e.sender_trust,
             utd_reason: e.utd_reason.map(UtdReasonDto::from),
+            room_key_withheld: None,
             // A live frame is a raw, pre-aggregation event: edits/reactions arrive
             // as their own later events and are resolved by the read API, not here.
             edited: false,
@@ -682,12 +682,6 @@ impl EventDto {
     /// from the request path because the store row doesn't carry it.
     pub fn from_row(account_id: Uuid, row: TimelineRow) -> Self {
         EventDto {
-            room_key_withheld: row.room_key_withheld.map(|(device_count, user_count)| {
-                RoomKeyWithheldDto {
-                    device_count,
-                    user_count,
-                }
-            }),
             account_id,
             event_id: row.event_id,
             room_id: row.room_id,
@@ -705,6 +699,12 @@ impl EventDto {
             redaction_arrival_order: row.redaction_arrival_order,
             sender_trust: row.sender_trust,
             utd_reason: row.utd_reason.map(UtdReasonDto::from),
+            room_key_withheld: row.room_key_withheld.map(|(device_count, user_count)| {
+                RoomKeyWithheldDto {
+                    device_count,
+                    user_count,
+                }
+            }),
             edited: row.edited,
             edit_count: row.edit_count,
             latest_edit_ts: row.latest_edit_ts,
@@ -721,7 +721,8 @@ impl EventDto {
 pub struct RoomKeyWithheldDto {
     /// Devices from which Axon withheld the room key.
     pub device_count: i64,
-    /// Distinct Matrix users with at least one excluded device.
+    /// Distinct Matrix users with at least one excluded device, including the
+    /// sending user if any of their devices were excluded.
     pub user_count: i64,
 }
 

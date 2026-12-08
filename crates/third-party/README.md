@@ -105,4 +105,14 @@ The hooks carry counts from the identity-based recipient selection for the outbo
 The counts apply to each send even when the SDK reuses a Megolm session and suppresses duplicate withheld notices.
 A transaction replay may return an earlier event ID, so Axon compares the event's ciphertext with the send attempt before associating a new report.
 No recipient IDs or key material reach the reporting API.
+
+On SDK upgrades, apply the crypto patch to `crates/matrix-sdk-crypto` in an upstream SDK source checkout at the pinned revision.
+The source checkout provides the upstream test fixtures omitted from the published crate.
+From the upstream workspace root, run:
+
+```sh
+cargo test -p matrix-sdk-crypto --lib test_capture_room_key_withheld_for_reused_session
+```
+
+The regression checks that counts survive reuse of a Megolm session after the withheld notices have been sent, and that a later sharing pass clears the report when no devices are excluded.
 Remove these patches once the SDK exposes equivalent per-send information.
