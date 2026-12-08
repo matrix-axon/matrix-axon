@@ -88,15 +88,15 @@ Submitting to winget does not make a build "released": the GitHub Release remain
 5. **First submissions.** Made by hand at version 0.1.10 from the `matrix-axon/winget-pkgs` fork, using `packaging/winget/render.sh` and its README: [454178](https://github.com/microsoft/winget-pkgs/pull/454178) (`MatrixAxon.AxonServer`), [454182](https://github.com/microsoft/winget-pkgs/pull/454182) (`MatrixAxon.AxonTui`) and [454185](https://github.com/microsoft/winget-pkgs/pull/454185) (`MatrixAxon.Axon`).
    Each passed `winget validate`, a local `winget install --manifest`, and the winget-pkgs pipeline.
    454185 merged on 2026-12-07; the reviewer asked for a VCRedist dependency on the other two (see item 6).
-   The hashes in the three submitted manifests matched the live v0.1.10 release assets when last compared; the hand-uploaded installer must not be replaced while 454185 is open.
+   The hashes in the three submitted manifests matched the live v0.1.10 release assets when last compared; the hand-uploaded installer must not be replaced, because the merged 454185 manifest pins its hash and a replacement would break `winget install` of 0.1.10.
    The tag build for v0.1.10 attached no installer (the verify step failed, fixed by the CI change that follows it), so the installer in 454185 is a signed build uploaded to that release by hand.
 6. **VCRedist dependency and privacy URL.** The server and TUI manifests declare `Microsoft.VCRedist.2015+.x64` under `Dependencies:` because a winget-pkgs reviewer found they need it on a clean machine.
    Every template carries `PrivacyUrl: https://matrixaxon.org/privacy/`.
-   The desktop template has no VCRedist dependency: 454185 merged without one and nobody has reported a missing runtime, but a clean-machine install of the desktop app has not been tested for it.
+   The desktop template has no VCRedist dependency: 454185 merged without one and nobody has reported a missing runtime, but a clean-machine install of the desktop app has not been tested for it (issue 1402).
    Add the dependency if that test fails.
 7. **0.3.1 submissions.** 454178 and 454182 were closed by mistake and resubmitted at 0.3.1, with the dependency, as [498936](https://github.com/microsoft/winget-pkgs/pull/498936) (`MatrixAxon.AxonServer`) and [498937](https://github.com/microsoft/winget-pkgs/pull/498937) (`MatrixAxon.AxonTui`).
    The desktop app's 0.3.1 is [498911](https://github.com/microsoft/winget-pkgs/pull/498911), a new version of the package 454185 created.
-   All three were approved by a moderator; their manifests are exactly what `render.sh` produces from these templates for v0.3.1.
+   All three were approved by a moderator and merged on 2026-12-07; their manifests are exactly what `render.sh` produces from these templates for v0.3.1.
 
 ## Open
 
@@ -104,8 +104,9 @@ Submitting to winget does not make a build "released": the GitHub Release remain
    The hand-built 0.1.10 installer registered `matrixaxon`.
    v0.1.11 through v0.3.1 were built with `matrix-axon`, so those installs register `matrix-axon` until they are upgraded; the reviewer says the two normalize to the same value, and `ProductCode` does not depend on the publisher.
    Tauri's NSIS template also keys the stored install directory on the publisher.
-   An upgrade from a `matrixaxon` build to a `matrix-axon` one was checked on Windows and kept its folder; the reverse, from v0.3.1 to the next release, still needs the same check (issue 753).
-2. **Merge, then the update job.** The three 0.3.1 pull requests are approved and wait for Microsoft's publish pipeline.
+   An upgrade from a `matrixaxon` build to a `matrix-axon` one was checked on Windows and kept its folder; the reverse, from v0.3.1 to the next release, still needs the same check (issue 1401).
+   If the folder is not kept or two Apps & features entries appear, the fallback is to revert `bundle.publisher` to `matrix-axon`.
+2. **The update job.** The three 0.3.1 pull requests have merged.
    The `cross-build.yml` job that submits later versions with `wingetcreate update` is not written yet, and needs the `WINGET_TOKEN` secret.
 
 ## Consequences
