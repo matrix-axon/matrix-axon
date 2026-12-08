@@ -1,6 +1,7 @@
 # ADR 0147 — Accept messages encrypted by cross-signed bridge devices
 
-**Status:** Proposed. Design and spike for [issue #1066](https://github.com/matrix-axon/matrix-axon/issues/1066).
+**Status:** Proposed.
+Design and spike for [issue #1066](https://github.com/matrix-axon/matrix-axon/issues/1066).
 
 ## Context
 
@@ -28,10 +29,12 @@ Only after those checks, decrypt the individual event with `InboundGroupSession:
 The SDK's lower-level API still checks the plaintext room ID.
 Keep the SDK's `MismatchedSender` metadata and continue to leave the claimed sender's device ID empty.
 The displayed event needs the warning until there is verified permission for that sender.
-[MSC4350](https://github.com/matrix-org/matrix-spec-proposals/pull/4350) proposes signed delegation for appservices. It can be assessed separately when supported.
+[MSC4350](https://github.com/matrix-org/matrix-spec-proposals/pull/4350) proposes signed delegation for appservices.
+It can be assessed separately when supported.
 
 The SDK continues to apply `IdentityBasedStrategy` for sends and to own ordinary receive decisions, including the legacy-session exemption.
-Axon will hold a reference to the account's crypto store through the public `ClientBuilder::store_config` API. The same store serves the existing client and the fallback.
+Axon will hold a reference to the account's crypto store through the public `ClientBuilder::store_config` API.
+The same store serves the existing client and the fallback.
 Production integration will need to preserve the current encrypted SQLite stores, pool settings, and account lifecycle.
 
 ## Spike result
@@ -39,7 +42,8 @@ Production integration will need to preserve the current encrypted SQLite stores
 The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) passes the client's public APIs a shared in-memory crypto store and seeds a Megolm session representing one received directly from a bridge.
 It uses real SDK device signatures and strict room decryption.
 The selected bridge's unsigned device cannot recover the event.
-After cross-signing, the standard path still reports a trust refusal. The fallback recovers the same message with Axon's `mismatched_sender` verdict.
+After cross-signing, the standard path still reports a trust refusal.
+The fallback recovers the same message with Axon's `mismatched_sender` verdict.
 Selecting another bridge, substituting an imported session, or deleting the originating device leaves the refusal in place.
 The test exercises Axon's event representation and warning metadata without enabling production message acceptance.
 
@@ -51,7 +55,8 @@ cargo test --locked -p axon-sync --lib bridge_spike
 
 A local crypto patch can make the decision at the SDK's existing trust check, where it would automatically reach SDK sync and explicit decryption.
 The first spike showed that this works while preserving `MismatchedSender`.
-Axon already vendors `matrix-sdk-crypto` for room-key withholding. A production bridge patch would add a policy API and more trust logic to maintain on each SDK upgrade.
+Axon already vendors `matrix-sdk-crypto` for room-key withholding.
+A production bridge patch would add a policy API and more trust logic to maintain on each SDK upgrade.
 Upstream support could eventually replace the fallback, with delivery dependent on SDK review and release timing.
 
 A filter applied after account-wide `Untrusted` decryption would hand plaintext to the SDK's processors and caches before Axon decides which events to persist or serve.
@@ -60,8 +65,16 @@ A scoped fallback keeps those decisions in the SDK and handles just the refused 
 
 ## Before enabling Phase 2
 
-- Define account and room configuration for the expected bridge. Exercise key arrival before and after cross-signing, identity rotation, revocation, and restarts against the real persistent crypto store.
-- Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption. Preserve the warning alongside accepted content wherever it is persisted or published. Check each encrypted bundled event independently, including edits that replace what the timeline displays.
-- Make the sender-mismatch warning visible in the web and TUI before enabling acceptance. Web Matrix-link cards already display the verdict. Verify the timelines and other message displays in client changes.
-- Handle stored trust refusals when the bot becomes cross-signed or the room's bridge policy changes. The current sender-scoped retry selects by the event's claimed sender, which is often a ghost account. Verify bounded retries and live delivery on recovery.
-- Exercise sending and receiving with a cross-signed bridge and an unsigned control on a disposable bridge deployment. Deployment self-signing is an operator action.
+- Define account and room configuration for the expected bridge.
+  Exercise key arrival before and after cross-signing, identity rotation, revocation, and restarts against the real persistent crypto store.
+- Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
+  Preserve the warning alongside accepted content wherever it is persisted or published.
+  Check each encrypted bundled event independently, including edits that replace what the timeline displays.
+- Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
+  Web Matrix-link cards already display the verdict.
+  Verify the timelines and other message displays in client changes.
+- Handle stored trust refusals when the bot becomes cross-signed or the room's bridge policy changes.
+  The current sender-scoped retry selects by the event's claimed sender, which is often a ghost account.
+  Verify bounded retries and live delivery on recovery.
+- Exercise sending and receiving with a cross-signed bridge and an unsigned control on a disposable bridge deployment.
+  Deployment self-signing is an operator action.
