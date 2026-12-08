@@ -124,4 +124,7 @@ TAG=v0.3.2 packaging/winget/publish-winget.sh --dry-run   # no token, no writes
 
 It skips a package that `winget-pkgs` already has at that version or newer, or that has an open pull request for that version, so it is safe to re-run.
 To re-run a release, dispatch `cross-build.yml` with `winget_tag` set to the tag and the build inputs unchecked.
+The script and templates come from the ref the workflow is dispatched from, not from the tag, so dispatch it from the tag to render exactly what that release shipped; the pull request body links the commit actually used.
+A failure on one package does not stop the others: the rest are still submitted and the job then fails, and a re-run skips what already has a pull request.
 `WINGET_TOKEN` is a classic personal access token with `public_repo` scope, belonging to someone who can push to `matrix-axon/winget-pkgs` and has signed the Microsoft CLA.
+The script un-exports it on start, so `render.sh` and the read-only `gh` calls do not inherit it; only the writes to the fork and the pull request call carry it.

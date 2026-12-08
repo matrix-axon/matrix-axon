@@ -19,7 +19,8 @@
 #
 # WINGET_TOKEN is a classic personal access token with public_repo, able to
 # push to the fork. It is used only for writes; reads use gh's own login
-# (GH_TOKEN in CI).
+# (GH_TOKEN in CI). The script un-exports it on start, so only gh_write's gh
+# calls see it in their environment.
 #
 # Dry run (no token, no writes): check, render, and print what would be
 # submitted.
@@ -79,6 +80,9 @@ fi
 if [ -n "${WINGET_TOKEN:-}" ]; then
 	WINGET_TOKEN=${WINGET_TOKEN//$'\r'/}
 	WINGET_TOKEN=${WINGET_TOKEN//$'\n'/}
+	# Keep it a shell variable only, so render.sh and gh read calls do not
+	# inherit it; gh_write passes it to gh alone.
+	export -n WINGET_TOKEN
 fi
 
 version=${TAG#v}
@@ -126,10 +130,12 @@ open_pr() {
 
 # Poll the release for an asset: $1 name, $2 attempts, $3 seconds between.
 wait_for_asset() {
-	local attempt=1
+	local attempt=1 names
 	while [ "$attempt" -le "$2" ]; do
-		if gh release view "$TAG" --repo "$repo" --json assets --jq '.assets[].name' |
-			grep -Fxq "$1"; then
+		# Capture the list first: grep -q exits at its first match, and under
+		# pipefail a still-writing gh would then read as "not found".
+		if names=$(gh release view "$TAG" --repo "$repo" --json assets --jq '.assets[].name') &&
+			grep -Fxq "$1" <<<"$names"; then
 			return 0
 		fi
 		echo "waiting for $1 on $TAG (attempt $attempt of $2)" >&2
@@ -145,18 +151,22 @@ fork_synced=0
 # its own; nothing should ever be committed there.
 sync_fork() {
 	[ "$fork_synced" -eq 1 ] && return 0
-	gh_write api -X POST "repos/$fork/merge-upstream" -f branch=master --jq .message
+	gh_write api -X POST "repos/$fork/merge-upstream" -f branch=master --jq .message || return 1
 	fork_synced=1
 }
 
 pr_body() {
 	local pkg=$1 kind=$2
+	# The templates come from the checkout this run uses, which on a manual
+	# run is the dispatching ref and not necessarily $TAG.
+	local ref
+	ref=$(git -C "$here" rev-parse HEAD 2>/dev/null) || ref=$TAG
 	cat <<EOF
 ## 📖 Description
 
 $kind \`MatrixAxon.$pkg\` $version, from the Axon [$TAG release](https://github.com/$repo/releases/tag/$TAG).
 
-Opened by the Axon release workflow. The manifests are rendered from the templates in [\`packaging/winget\`](https://github.com/$repo/tree/$TAG/packaging/winget), with the installer hash computed from the release asset. The workflow does not run \`winget validate\` or \`winget install\`, so those boxes are not ticked.
+Opened by the Axon release workflow. The manifests are rendered from the templates in [\`packaging/winget\`](https://github.com/$repo/tree/$ref/packaging/winget), with the installer hash computed from the release asset. The workflow does not run \`winget validate\` or \`winget install\`, so those boxes are not ticked.
 
 ## ✅ Checklist
 
@@ -181,33 +191,38 @@ submit() {
 	local path_prefix="manifests/m/MatrixAxon/$pkg/$version"
 	local base base_tree tree commit f
 
-	sync_fork
-	base=$(gh_write api "repos/$fork/git/ref/heads/master" --jq .object.sha)
-	base_tree=$(gh_write api "repos/$fork/git/commits/$base" --jq .tree.sha)
+	# The caller runs this in an || list, where set -e does not apply, so
+	# every step reports its own failure.
+	sync_fork || return 1
+	base=$(gh_write api "repos/$fork/git/ref/heads/master" --jq .object.sha) || return 1
+	base_tree=$(gh_write api "repos/$fork/git/commits/$base" --jq .tree.sha) || return 1
 
 	for f in "$dir"/*.yaml; do
 		jq -n --arg path "$path_prefix/$(basename "$f")" --rawfile content "$f" \
 			'{path: $path, mode: "100644", type: "blob", content: $content}'
-	done | jq -s --arg base "$base_tree" '{base_tree: $base, tree: .}' >"$work/tree.json"
-	tree=$(gh_write api "repos/$fork/git/trees" --input "$work/tree.json" --jq .sha)
+	done | jq -s --arg base "$base_tree" '{base_tree: $base, tree: .}' >"$work/tree.json" || return 1
+	tree=$(gh_write api "repos/$fork/git/trees" --input "$work/tree.json" --jq .sha) || return 1
 
 	jq -n --arg message "$title" --arg tree "$tree" --arg parent "$base" \
-		'{message: $message, tree: $tree, parents: [$parent]}' >"$work/commit.json"
-	commit=$(gh_write api "repos/$fork/git/commits" --input "$work/commit.json" --jq .sha)
+		'{message: $message, tree: $tree, parents: [$parent]}' >"$work/commit.json" || return 1
+	commit=$(gh_write api "repos/$fork/git/commits" --input "$work/commit.json" --jq .sha) || return 1
 
-	# A branch left by an earlier run that never opened its pull request is
-	# moved to the new commit.
-	if gh_write api "repos/$fork/git/refs" -f "ref=refs/heads/$branch" -f "sha=$commit" \
-		--silent 2>/dev/null; then
-		:
-	else
+	# A branch left by an earlier run that never opened its pull request
+	# answers 422 "Reference already exists" and is moved to the new commit;
+	# any other error (auth, rate limit) is reported as it is.
+	if ! gh_write api "repos/$fork/git/refs" -f "ref=refs/heads/$branch" -f "sha=$commit" \
+		--silent 2>"$work/ref.err"; then
+		if ! grep -q 'HTTP 422' "$work/ref.err"; then
+			cat "$work/ref.err" >&2
+			return 1
+		fi
 		gh_write api -X PATCH "repos/$fork/git/refs/heads/$branch" \
-			-f "sha=$commit" -F force=true --silent
+			-f "sha=$commit" -F force=true --silent || return 1
 	fi
 
 	jq -n --arg title "$title" --arg head "$fork_owner:$branch" --rawfile body "$work/body.md" \
 		'{title: $title, head: $head, base: "master", body: $body}' \
-		>"$work/pr.json"
+		>"$work/pr.json" || return 1
 	gh_write api "repos/$upstream/pulls" --input "$work/pr.json" --jq .html_url
 }
 
@@ -223,8 +238,12 @@ for app in "${apps[@]}"; do
 		;;
 	esac
 
-	versions=$(published_versions "$pkg")
-	if printf '%s\n' "$versions" | grep -Fxq "$version"; then
+	if ! versions=$(published_versions "$pkg"); then
+		echo "could not list MatrixAxon.$pkg in $upstream; going on to the next package" >&2
+		failed=1
+		continue
+	fi
+	if grep -Fxq "$version" <<<"$versions"; then
 		echo "MatrixAxon.$pkg $version is already in $upstream; skipping"
 		continue
 	fi
@@ -245,7 +264,11 @@ for app in "${apps[@]}"; do
 		continue
 	fi
 
-	REPO=$repo TAG=$TAG "$here/render.sh" "$work/out" "$app"
+	if ! REPO=$repo TAG=$TAG "$here/render.sh" "$work/out" "$app"; then
+		echo "could not render MatrixAxon.$pkg $version; going on to the next package" >&2
+		failed=1
+		continue
+	fi
 	dir="$work/out/manifests/m/MatrixAxon/$pkg/$version"
 	if [ -n "$newest" ]; then
 		kind="New version:" desc="New version of"
@@ -260,7 +283,10 @@ for app in "${apps[@]}"; do
 		ls "$dir"
 		continue
 	fi
-	submit "$pkg" "$dir" "$title"
+	if ! submit "$pkg" "$dir" "$title"; then
+		echo "could not submit MatrixAxon.$pkg $version; going on to the next package" >&2
+		failed=1
+	fi
 done
 
 exit "$failed"
