@@ -197,6 +197,8 @@ pub struct TimelineCursor {
 /// ciphertext sibling) still hold the original data.
 #[derive(Debug, Clone)]
 pub struct TimelineRow {
+    /// Positive, outbound key-sharing decision recorded for this event.
+    pub room_key_withheld: Option<(i64, i64)>,
     /// The row's monotonic store id (the cursor tiebreaker).
     pub id: i64,
     /// Matrix event ID.
@@ -296,6 +298,9 @@ impl TimelineRow {
 impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineRow {
     fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
         Ok(TimelineRow {
+            room_key_withheld: row
+                .try_get::<Option<i64>, _>("withheld_device_count")?
+                .zip(row.try_get::<Option<i64>, _>("withheld_user_count")?),
             id: row.try_get("id")?,
             event_id: row.try_get("event_id")?,
             room_id: row.try_get("room_id")?,
@@ -443,6 +448,8 @@ pub(crate) static TIMELINE_SELECT: LazyLock<String> = LazyLock::new(|| {
             e.relates_to, e.redacts, r.event_id AS redaction_event_id, \
             r.id AS redaction_arrival_order, \
             sd.sender_trust, \
+            withheld.device_count AS withheld_device_count, \
+            withheld.user_count AS withheld_user_count, \
             CASE WHEN r.event_id IS NULL AND e.content IS NULL THEN e.utd_reason END \
                 AS utd_reason, \
             CASE WHEN r.event_id IS NULL AND e.content IS NULL THEN e.utd_reason_detail END \
@@ -460,6 +467,9 @@ pub(crate) static TIMELINE_SELECT: LazyLock<String> = LazyLock::new(|| {
          ORDER BY rr.id DESC \
          LIMIT 1 \
      ) r ON TRUE \
+     LEFT JOIN outgoing_room_key_withheld withheld \
+         ON withheld.account_id = e.account_id AND withheld.event_id = e.event_id \
+         AND withheld.room_id = e.room_id AND r.event_id IS NULL \
      {latest_edit} \
      LEFT JOIN LATERAL ( \
          SELECT jsonb_object_agg(grp.key, grp.tally) AS reactions \
@@ -1034,6 +1044,48 @@ impl Store {
 
     /// Read a room's timeline, newest first, with redaction masking.
     ///
+    /// Record what the identity-based sharing policy withheld on a successful send.
+    pub async fn record_outgoing_room_key_withheld(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event_id: &str,
+        (device_count, user_count): (i64, i64),
+    ) -> Result<(), StoreError> {
+        sqlx_core::query::query(
+            "INSERT INTO outgoing_room_key_withheld \
+                 (account_id, room_id, event_id, device_count, user_count) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (account_id, event_id) DO NOTHING",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(event_id)
+        .bind(device_count)
+        .bind(user_count)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Read an accepted send's report even if its event has yet to sync.
+    pub async fn outgoing_room_key_withheld(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event_id: &str,
+    ) -> Result<Option<(i64, i64)>, StoreError> {
+        Ok(sqlx_core::query_as::query_as(
+            "SELECT device_count, user_count FROM outgoing_room_key_withheld \
+             WHERE account_id = $1 AND room_id = $2 AND event_id = $3",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(event_id)
+        .fetch_optional(&self.read_pool)
+        .await?)
+    }
+
     /// Returns up to `limit` events in `room_id` for `account_id`, ordered
     /// reverse-chronologically by `(origin_ts, id)`. Pass `before = None` for the
     /// most recent page, then the [`cursor`](TimelineRow::cursor) of the last row

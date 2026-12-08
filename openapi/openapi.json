@@ -12610,6 +12610,17 @@
                 "type": "string",
                 "description": "Matrix room ID."
               },
+              "room_key_withheld": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RoomKeyWithheldDto",
+                    "description": "Room key exclusions recorded by Axon when it sent this encrypted event.\nOmitted when there is no recorded positive decision."
+                  }
+                ]
+              },
               "sender": {
                 "type": "string",
                 "description": "Matrix user ID of the sender."
@@ -13865,6 +13876,17 @@
               "event_id": {
                 "type": "string",
                 "description": "The created Matrix event id."
+              },
+              "room_key_withheld": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RoomKeyWithheldDto",
+                    "description": "Room key exclusions recorded for this outgoing event, if any."
+                  }
+                ]
               }
             }
           }
@@ -14527,6 +14549,17 @@
                 "room_id": {
                   "type": "string",
                   "description": "Matrix room ID."
+                },
+                "room_key_withheld": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RoomKeyWithheldDto",
+                      "description": "Room key exclusions recorded by Axon when it sent this encrypted event.\nOmitted when there is no recorded positive decision."
+                    }
+                  ]
                 },
                 "sender": {
                   "type": "string",
@@ -17313,6 +17346,17 @@
             "type": "string",
             "description": "Matrix room ID."
           },
+          "room_key_withheld": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoomKeyWithheldDto",
+                "description": "Room key exclusions recorded by Axon when it sent this encrypted event.\nOmitted when there is no recorded positive decision."
+              }
+            ]
+          },
           "sender": {
             "type": "string",
             "description": "Matrix user ID of the sender."
@@ -19741,6 +19785,26 @@
           }
         }
       },
+      "RoomKeyWithheldDto": {
+        "type": "object",
+        "description": "Counts from the sender's identity-based key sharing policy at send time.",
+        "required": [
+          "device_count",
+          "user_count"
+        ],
+        "properties": {
+          "device_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Devices from which Axon withheld the room key."
+          },
+          "user_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Distinct Matrix users with at least one excluded device."
+          }
+        }
+      },
       "RoomListResponse": {
         "type": "object",
         "description": "`GET /v1/rooms`: the room list, in full or as a delta (ADR 0134).\n\n`data` keeps its meaning from before the delta existed, the listed rooms,\nso a client that ignores the other fields still reads a full list. The\nother fields sit beside `data` rather than inside it for that reason.",
@@ -20326,6 +20390,17 @@
           "event_id": {
             "type": "string",
             "description": "The created Matrix event id."
+          },
+          "room_key_withheld": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoomKeyWithheldDto",
+                "description": "Room key exclusions recorded for this outgoing event, if any."
+              }
+            ]
           }
         }
       },

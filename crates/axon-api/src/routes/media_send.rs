@@ -554,7 +554,7 @@ where
                 }
             }
         }
-        return Ok(ApiResponse::new(SendResultDto { event_id }));
+        return Ok(ApiResponse::new(SendResultDto::new(event_id)));
     }
 }
 

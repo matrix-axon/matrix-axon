@@ -434,6 +434,7 @@ mod tests {
         body: Option<&str>,
     ) -> TimelineRow {
         TimelineRow {
+            room_key_withheld: None,
             id: 1,
             event_id: "$e".to_owned(),
             room_id: "!r".to_owned(),

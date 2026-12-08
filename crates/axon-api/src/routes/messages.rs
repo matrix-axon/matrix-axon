@@ -22,10 +22,39 @@ use crate::response::{ApiError, ApiResponse};
 use crate::sender::MessageSender;
 use crate::uploads::StagedUploadService;
 
-use super::media_send::{self, MediaFields};
+use super::media_send::{self, deduplicated, MediaFields};
 
 /// The only `format` Matrix defines for `formatted_body`.
 const HTML_FORMAT: &str = "org.matrix.custom.html";
+
+async fn include_room_key_withheld(
+    mut response: ApiResponse<SendResultDto>,
+    store: &axon_store::Store,
+    account_id: Uuid,
+    room_id: &str,
+) -> ApiResponse<SendResultDto> {
+    let event_id = &response.data.event_id;
+    let lookup = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        store.outgoing_room_key_withheld(account_id, room_id, event_id),
+    )
+    .await;
+    match lookup {
+        Ok(Ok(counts)) => {
+            response.data.room_key_withheld =
+                counts.map(
+                    |(device_count, user_count)| crate::dto::RoomKeyWithheldDto {
+                        device_count,
+                        user_count,
+                    },
+                );
+        }
+        failure => {
+            tracing::warn!(%account_id, %room_id, %event_id, ?failure, "could not read outbound key report");
+        }
+    }
+    response
+}
 
 /// Send a sticker
 ///
@@ -52,6 +81,7 @@ const HTML_FORMAT: &str = "org.matrix.custom.html";
 )]
 pub async fn send_sticker(
     State(sender): State<Arc<dyn MessageSender>>,
+    State(store): State<axon_store::Store>,
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Json(req): Json<crate::dto::SendStickerRequest>,
 ) -> Result<ApiResponse<SendResultDto>, ApiError> {
@@ -74,7 +104,13 @@ pub async fn send_sticker(
         .send_sticker(account_id, &room_id, &sticker, relation)
         .await?;
     tracing::info!(%account_id, %room_id, %event_id, "sticker sent");
-    Ok(ApiResponse::new(SendResultDto { event_id }))
+    Ok(include_room_key_withheld(
+        ApiResponse::new(SendResultDto::new(event_id)),
+        &store,
+        account_id,
+        &room_id,
+    )
+    .await)
 }
 
 /// Validate and pair a request's optional `format` / `formatted_body` into a
@@ -126,20 +162,22 @@ pub(super) fn formatted<'a>(
 pub async fn send_message(
     State(sender): State<Arc<dyn MessageSender>>,
     State(uploads): State<Arc<dyn StagedUploadService>>,
+    State(store): State<axon_store::Store>,
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Json(req): Json<SendMessageRequest>,
 ) -> Result<ApiResponse<SendResultDto>, ApiError> {
     if req.url_previews.is_some() {
-        return super::bundled_previews::send(
+        let response = super::bundled_previews::send(
             sender,
             uploads,
             account_id,
-            room_id,
+            room_id.clone(),
             req.into(),
             None,
             None,
         )
-        .await;
+        .await?;
+        return Ok(include_room_key_withheld(response, &store, account_id, &room_id).await);
     }
     let fmt = formatted(&req.format, &req.formatted_body)?;
     let relation = Relation {
@@ -149,7 +187,13 @@ pub async fn send_message(
     let event_id = sender
         .send_message(account_id, &room_id, &req.body, fmt, relation)
         .await?;
-    Ok(ApiResponse::new(SendResultDto { event_id }))
+    Ok(include_room_key_withheld(
+        ApiResponse::new(SendResultDto::new(event_id)),
+        &store,
+        account_id,
+        &room_id,
+    )
+    .await)
 }
 
 /// Send media
@@ -201,6 +245,7 @@ pub async fn send_media(
     State(sender): State<Arc<dyn MessageSender>>,
     State(uploads): State<Arc<dyn StagedUploadService>>,
     State(thumbnailer): State<Option<Arc<dyn crate::SendThumbnailer>>>,
+    State(store): State<axon_store::Store>,
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Json(req): Json<SendMediaRequest>,
 ) -> Result<ApiResponse<SendResultDto>, ApiError> {
@@ -211,7 +256,7 @@ pub async fn send_media(
         let request = super::bundled_previews::Request::from(req);
         request.validate()?;
         let task_uploads = uploads.clone();
-        return media_send::deduplicated(&*uploads, account_id, &room_id, &fields, |txn| {
+        let response = deduplicated(&*uploads, account_id, &room_id, &fields, |txn| {
             super::bundled_previews::send(
                 sender,
                 task_uploads,
@@ -222,7 +267,8 @@ pub async fn send_media(
                 thumbnailer,
             )
         })
-        .await;
+        .await?;
+        return Ok(include_room_key_withheld(response, &store, account_id, &room_id).await);
     }
     formatted(&req.format, &req.formatted_body)?;
     // An empty caption is no caption, as on the edit path (`set_media_caption`
@@ -240,7 +286,7 @@ pub async fn send_media(
     let task_uploads = uploads.clone();
     let task_room = room_id.clone();
     let task_fields = fields.clone();
-    media_send::deduplicated(&*uploads, account_id, &room_id, &fields, |txn| async move {
+    let response = deduplicated(&*uploads, account_id, &room_id, &fields, |txn| async move {
         let (uploads, room_id, fields) = (task_uploads, task_room, task_fields);
         // One task owns every claim, the send and the settlement, so a client
         // that disconnects cannot strand an upload as `sending` (ADR 0142
@@ -304,7 +350,7 @@ pub async fn send_media(
                         total_elapsed_ms = started_at.elapsed().as_millis(),
                         "send_media completed"
                     );
-                    Ok(ApiResponse::new(SendResultDto { event_id }))
+                    Ok(ApiResponse::new(SendResultDto::new(event_id)))
                 }
                 Err(error) => {
                     let (status, code) = error.diagnostics();
@@ -324,7 +370,8 @@ pub async fn send_media(
         .await
         .map_err(|_| ApiError::internal())?
     })
-    .await
+    .await?;
+    Ok(include_room_key_withheld(response, &store, account_id, &room_id).await)
 }
 
 /// Edit a message
@@ -392,9 +439,7 @@ pub async fn redact_event(
     let redaction_id = sender
         .redact(account_id, &room_id, &event_id, q.reason.as_deref())
         .await?;
-    Ok(ApiResponse::new(SendResultDto {
-        event_id: redaction_id,
-    }))
+    Ok(ApiResponse::new(SendResultDto::new(redaction_id)))
 }
 
 /// React to an event
@@ -434,7 +479,5 @@ pub async fn react(
     let reaction_id = sender
         .react_with_shortcode(account_id, &room_id, &event_id, &req.key, shortcode)
         .await?;
-    Ok(ApiResponse::new(SendResultDto {
-        event_id: reaction_id,
-    }))
+    Ok(ApiResponse::new(SendResultDto::new(reaction_id)))
 }

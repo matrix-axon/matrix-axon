@@ -1,0 +1,209 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -108,7 +108,7 @@
+ pub use matrix_sdk_qrcode;
+ pub use olm::{Account, CrossSigningStatus, EncryptionSettings, Session};
+ use serde::{Deserialize, Serialize};
+-pub use session_manager::CollectStrategy;
++pub use session_manager::{CollectStrategy, RoomKeyWithheld};
+ pub use store::{
+     CryptoStoreError, SecretImportError, SecretInfo,
+     types::{CrossSigningKeyExport, TrackedUser},
+--- a/src/machine/mod.rs
++++ b/src/machine/mod.rs
+@@ -123,6 +123,9 @@
+ #[derive(Debug, Serialize)]
+ /// The result of encrypting a room event.
+ pub struct RawEncryptionResult {
++    /// Devices excluded by the identity-based key-sharing policy for this send.
++    #[serde(skip)]
++    pub room_key_withheld: Option<crate::RoomKeyWithheld>,
+     /// The encrypted event content.
+     pub content: Raw<RoomEncryptedEventContent>,
+     /// Information about the encryption that was performed.
+@@ -1245,9 +1248,10 @@
+         event_type: &str,
+         content: &Raw<AnyMessageLikeEventContent>,
+     ) -> MegolmResult<RawEncryptionResult> {
+-        self.inner.group_session_manager.encrypt(room_id, event_type, content).await.map(|result| {
++        self.inner.group_session_manager.encrypt(room_id, event_type, content).await.map(|(result, room_key_withheld)| {
+             RawEncryptionResult {
+                 content: result.content,
++                room_key_withheld,
+                 encryption_info: self
+                     .own_encryption_info(result.algorithm, result.session_id.to_string()),
+             }
+--- a/src/olm/group_sessions/outbound.rs
++++ b/src/olm/group_sessions/outbound.rs
+@@ -210,6 +210,7 @@
+     shared: Arc<AtomicBool>,
+     invalidated: Arc<AtomicBool>,
+     settings: Arc<EncryptionSettings>,
++    pub(crate) room_key_withheld: Arc<StdRwLock<Option<crate::RoomKeyWithheld>>>,
+     shared_with_set: Arc<StdRwLock<ShareInfoSet>>,
+     to_share_with_set: Arc<StdRwLock<ToShareMap>>,
+ }
+@@ -389,6 +390,7 @@
+             shared: Arc::new(AtomicBool::new(false)),
+             invalidated: Arc::new(AtomicBool::new(false)),
+             settings: Arc::new(settings),
++            room_key_withheld: Default::default(),
+             shared_with_set: Default::default(),
+             to_share_with_set: Default::default(),
+         })
+@@ -831,6 +833,7 @@
+             shared: AtomicBool::from(pickle.shared).into(),
+             invalidated: AtomicBool::from(pickle.invalidated).into(),
+             settings: pickle.settings,
++            room_key_withheld: Default::default(),
+             shared_with_set: Arc::new(StdRwLock::new(pickle.shared_with_set)),
+             to_share_with_set: Arc::new(StdRwLock::new(pickle.requests)),
+         })
+--- a/src/session_manager/mod.rs
++++ b/src/session_manager/mod.rs
+@@ -15,7 +15,7 @@
+ mod group_sessions;
+ mod sessions;
+ 
+-pub use group_sessions::CollectStrategy;
++pub use group_sessions::{CollectStrategy, RoomKeyWithheld};
+ #[cfg(feature = "experimental-send-custom-to-device")]
+ pub(crate) use group_sessions::split_devices_for_share_strategy;
+ pub(crate) use group_sessions::{
+--- a/src/session_manager/group_sessions/mod.rs
++++ b/src/session_manager/group_sessions/mod.rs
+@@ -65,6 +65,15 @@
+     },
+ };
+ 
++/// Counts of devices and users excluded by the identity-based key-sharing policy.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub struct RoomKeyWithheld {
++    /// Number of devices excluded.
++    pub device_count: usize,
++    /// Number of distinct users with excluded devices.
++    pub user_count: usize,
++}
++
+ #[derive(Clone, Debug)]
+ pub(crate) struct GroupSessionCache {
+     store: Store,
+@@ -212,19 +221,20 @@
+         room_id: &RoomId,
+         event_type: &str,
+         content: &Raw<AnyMessageLikeEventContent>,
+-    ) -> MegolmResult<OutboundGroupSessionEncryptionResult> {
++    ) -> MegolmResult<(OutboundGroupSessionEncryptionResult, Option<RoomKeyWithheld>)> {
+         let session =
+             self.sessions.get_or_load(room_id).await.expect("Session wasn't created nor shared");
+ 
+         assert!(!session.expired(), "Session expired");
+ 
++        let report = *session.room_key_withheld.read();
+         let result = session.encrypt(event_type, content).await;
+ 
+         let mut changes = Changes::default();
+         changes.outbound_group_sessions.push(session);
+         self.store.save_changes(changes).await?;
+ 
+-        Ok(result)
++        Ok((result, report))
+     }
+ 
+     /// Encrypts a state event for the given room using its outbound group
+@@ -731,6 +741,21 @@
+         let CollectRecipientsResult { should_rotate, devices, mut withheld_devices } =
+             self.collect_session_recipients(users, &encryption_settings, &outbound).await?;
+ 
++        let mut report = None;
++        if encryption_settings.sharing_strategy == CollectStrategy::IdentityBasedStrategy {
++            let mut users = BTreeSet::new();
++            let mut device_count = 0;
++            for (device, code) in &withheld_devices {
++                if *code == WithheldCode::Unverified {
++                    users.insert(device.user_id());
++                    device_count += 1;
++                }
++            }
++            if device_count != 0 {
++                report = Some(RoomKeyWithheld { device_count, user_count: users.len() });
++            }
++        }
++
+         let outbound = self
+             .maybe_rotate_group_session(
+                 should_rotate,
+@@ -806,6 +831,7 @@
+             );
+         }
+ 
++        *outbound.room_key_withheld.write() = report;
+         Ok(requests)
+     }
+ 
+--- a/src/session_manager/group_sessions/share_strategy.rs
++++ b/src/session_manager/group_sessions/share_strategy.rs
+@@ -2892,6 +2892,63 @@
+         assert_eq!(code, &WithheldCode::Unverified);
+     }
+ 
++    #[async_test]
++    async fn test_capture_room_key_withheld_for_reused_session() {
++        use ruma::{
++            api::client::to_device::send_event_to_device::v3::Response,
++            events::{ToDeviceEventType, room::message::RoomMessageEventContent},
++        };
++
++        use crate::RoomKeyWithheld;
++
++        let machine = test_machine().await;
++        import_known_users_to_test_machine(&machine).await;
++        let room = room_id!("!withheld:localhost");
++        let users = [KeyDistributionTestData::dave_id(), KeyDistributionTestData::dan_id()];
++        let mut first_session = None;
++
++        for reused in [false, true] {
++            let requests = machine
++                .share_room_key(room, users.into_iter(), identity_based_strategy_settings())
++                .await
++                .unwrap();
++            if reused {
++                assert!(requests.iter().all(|request| {
++                    request.event_type != ToDeviceEventType::RoomKeyWithheld
++                }));
++            }
++            for request in requests {
++                machine.mark_request_as_sent(&request.txn_id, &Response::new()).await.unwrap();
++            }
++
++            let encrypted = machine
++                .encrypt_room_event(room, RoomMessageEventContent::text_plain("hello"))
++                .await
++                .unwrap();
++            let session_id = encrypted.encryption_info.session_id().unwrap();
++            if reused {
++                assert_eq!(first_session.as_deref(), Some(session_id));
++            } else {
++                first_session = Some(session_id.to_owned());
++            }
++            assert_eq!(encrypted.room_key_withheld, Some(RoomKeyWithheld { device_count: 2, user_count: 2 }));
++        }
++
++        // A later sharing pass with an empty withheld set must clear the report.
++        let requests = machine
++            .share_room_key(room, iter::empty(), identity_based_strategy_settings())
++            .await
++            .unwrap();
++        for request in requests {
++            machine.mark_request_as_sent(&request.txn_id, &Response::new()).await.unwrap();
++        }
++        let encrypted = machine
++            .encrypt_room_event(room, RoomMessageEventContent::text_plain("hello"))
++            .await
++            .unwrap();
++        assert_eq!(encrypted.room_key_withheld, None);
++    }
++
+     /// Test key sharing with the identity-based strategy with different states
+     /// of our own verification.
+     #[async_test]

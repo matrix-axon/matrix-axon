@@ -207,6 +207,10 @@ Gateway sends map the SDK's recipient-collection errors to a 409 with a stable c
 
 These can only occur with the setting on.
 
+A successful send can also include `room_key_withheld` with counts of devices and users excluded by the identity-based sharing policy.
+The same report is available on stored timeline and event reads, so a client can display it after a reload.
+The counts reflect Axon's decision at send time. Devices may obtain the key later.
+
 ### 8. Phase 1: refused messages stay undecryptable, and are retried when trust changes
 
 A message the SDK refuses under `CrossSignedOrLegacy` is stored like any other undecryptable event, with `utd_reason` `sender_not_trusted`.

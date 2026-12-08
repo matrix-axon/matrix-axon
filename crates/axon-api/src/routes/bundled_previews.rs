@@ -190,7 +190,7 @@ pub(super) async fn send(
                 } else {
                     tracing::info!(%account_id, %room_id, %event_id, preview_count, elapsed_ms, "sent message with bundled previews");
                 }
-                Ok(ApiResponse::new(crate::dto::SendResultDto { event_id }))
+                Ok(ApiResponse::new(crate::dto::SendResultDto::new(event_id)))
             }
             Err(error) => {
                 let (status, code) = error.diagnostics();
@@ -305,7 +305,7 @@ pub(super) async fn edit(
             let (status, code) = error.diagnostics();
             tracing::debug!(%account_id, %room_id, status, code, "edit failed; upload cleanup attempted");
         }
-        result.map(|event_id| ApiResponse::new(crate::dto::SendResultDto { event_id }))
+        result.map(|event_id| ApiResponse::new(crate::dto::SendResultDto::new(event_id)))
     })
     .await
     .map_err(|_| ApiError::internal())?

@@ -445,6 +445,10 @@ impl From<RoomInvite> for InviteDto {
 /// events; `redacted` is the convenience flag derived from `redaction_event_id`.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct EventDto {
+    /// Room key exclusions recorded by Axon when it sent this encrypted event.
+    /// Omitted when there is no recorded positive decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_key_withheld: Option<RoomKeyWithheldDto>,
     /// Axon account this event belongs to.
     pub account_id: Uuid,
     /// Matrix event ID.
@@ -553,6 +557,7 @@ impl From<axon_core::LiveEvent> for EventDto {
     /// the redaction fields are always unset here.
     fn from(e: axon_core::LiveEvent) -> Self {
         EventDto {
+            room_key_withheld: None,
             account_id: e.account_id,
             event_id: e.event_id,
             room_id: e.room_id,
@@ -677,6 +682,12 @@ impl EventDto {
     /// from the request path because the store row doesn't carry it.
     pub fn from_row(account_id: Uuid, row: TimelineRow) -> Self {
         EventDto {
+            room_key_withheld: row.room_key_withheld.map(|(device_count, user_count)| {
+                RoomKeyWithheldDto {
+                    device_count,
+                    user_count,
+                }
+            }),
             account_id,
             event_id: row.event_id,
             room_id: row.room_id,
@@ -703,6 +714,15 @@ impl EventDto {
             reactions: row.reactions.and_then(|v| serde_json::from_value(v).ok()),
         }
     }
+}
+
+/// Counts from the sender's identity-based key sharing policy at send time.
+#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
+pub struct RoomKeyWithheldDto {
+    /// Devices from which Axon withheld the room key.
+    pub device_count: i64,
+    /// Distinct Matrix users with at least one excluded device.
+    pub user_count: i64,
 }
 
 /// Why an event could not be decrypted (ADR 0136 decision 2).
@@ -1434,6 +1454,18 @@ pub struct RedactQuery {
 pub struct SendResultDto {
     /// The created Matrix event id.
     pub event_id: String,
+    /// Room key exclusions recorded for this outgoing event, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room_key_withheld: Option<RoomKeyWithheldDto>,
+}
+
+impl SendResultDto {
+    pub(crate) fn new(event_id: String) -> Self {
+        Self {
+            event_id,
+            room_key_withheld: None,
+        }
+    }
 }
 
 /// Request body for marking a room read (`POST …/rooms/{room_id}/read`; ADR
@@ -3500,6 +3532,7 @@ mod tests {
 
     fn redacted_row() -> TimelineRow {
         TimelineRow {
+            room_key_withheld: None,
             id: 10,
             event_id: "$gone:localhost".into(),
             room_id: "!room:localhost".into(),
