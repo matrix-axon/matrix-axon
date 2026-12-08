@@ -467,23 +467,39 @@ describe('AccountsPage', () => {
   })
 
   it('shows the megolm backup snapshot independently of verified', async () => {
-    const { findByText, getByText } = renderPage()
+    const { findByText, getAllByRole } = renderPage()
 
     expect(
       await findByText(
         'Megolm backup: on homeserver; this device uploading; state enabled',
       ),
     ).toBeTruthy()
-    expect(
-      getByText('Matrix Server-Side Secret Storage (4S): enabled'),
-    ).toBeTruthy()
+    const [aliceStatus, bobStatus] = getAllByRole('status', {
+      name: '4S status',
+    })
+    expect(aliceStatus.textContent).toBe('On')
+    expect(aliceStatus.classList.contains('state-active')).toBe(true)
+    expect(bobStatus.textContent).toBe('Unknown')
     expect(document.querySelector('.badge.backup-uploading')?.textContent).toBe(
       'backup',
     )
   })
 
+  it('distinguishes disabled and incomplete 4S on account cards', async () => {
+    const { findAllByRole } = renderPage([
+      { ...ALICE, backup: { ...ENABLED_BACKUP, recovery_state: 'disabled' } },
+      { ...BOB, backup: { ...UNKNOWN_BACKUP, recovery_state: 'incomplete' } },
+    ])
+    const badges = await findAllByRole('status', { name: '4S status' })
+    expect(badges.map((badge) => badge.textContent)).toEqual([
+      'Off',
+      'Incomplete',
+    ])
+    expect(badges.every((badge) => badge.className === 'badge')).toBe(true)
+  })
+
   it('does not treat 4S-enabled verified as keys recovered when backup is missing', async () => {
-    const { findByText, getByText, queryByText } = renderPage([
+    const { findByText, getByText, getByRole, queryByText } = renderPage([
       {
         ...ALICE,
         backup: {
@@ -498,9 +514,7 @@ describe('AccountsPage', () => {
     expect(await findByText('verified')).toBeTruthy()
     expect(getByText('no backup')).toBeTruthy()
     expect(getByText(/none on homeserver/)).toBeTruthy()
-    expect(
-      getByText('Matrix Server-Side Secret Storage (4S): enabled'),
-    ).toBeTruthy()
+    expect(getByRole('status', { name: '4S status' }).textContent).toBe('On')
     expect(queryByText(/keys recovered/i)).toBeNull()
   })
 

@@ -311,6 +311,12 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
       (row: { account_id: string }) => row.account_id === ACCOUNT_ID,
     )
     account.exclude_insecure_devices = enabled
+    account.backup = {
+      exists_on_server: false,
+      this_device_uploading: false,
+      backup_state: 'unknown',
+      recovery_state: 'disabled',
+    }
     await route.fulfill({ response, json: body })
   })
   await page.route(
@@ -361,6 +367,10 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   })
   await expect(cardStatus).toHaveText('Off')
   await expectWithinViewport(page, cardStatus)
+  const secretStorage = card.getByRole('status', { name: '4S status' })
+  await expect(secretStorage).toHaveText('Off')
+  await expect(secretStorage).toHaveClass('badge')
+  await expectWithinViewport(page, secretStorage)
   const actions = card.locator('.card-actions')
   const lastActions = await actions.getByRole('button').allTextContents()
   const index = lastActions.indexOf('Exclude insecure devices')

@@ -25,14 +25,9 @@ export interface BackupBadge {
 }
 
 /**
- * Honest `/status`-style lines for `AccountDto.backup` (ADR 0098).
- * Mirrors TUI `account_backup_status_lines` in `clients/tui/src/ui.rs`.
- * `recovery_state` is 4S completeness, not history-key import.
+ * Megolm line for `AccountDto.backup` (ADR 0098), matching TUI `/status`.
  */
-export function backupSnapshotLines(backup: BackupSnapshot): {
-  megolm: string
-  secretStorage: string
-} {
+export function megolmBackupStatus(backup: BackupSnapshot): string {
   const exists =
     backup.exists_on_server === true
       ? 'on homeserver'
@@ -42,10 +37,7 @@ export function backupSnapshotLines(backup: BackupSnapshot): {
   const uploading = backup.this_device_uploading
     ? 'this device uploading'
     : 'this device not uploading'
-  return {
-    megolm: `Megolm backup: ${exists}; ${uploading}; state ${backup.backup_state}`,
-    secretStorage: `Matrix Server-Side Secret Storage (4S): ${backup.recovery_state}`,
-  }
+  return `Megolm backup: ${exists}; ${uploading}; state ${backup.backup_state}`
 }
 
 /**

@@ -3,8 +3,8 @@ import {
   BACKUP_ALREADY_UPLOADING_HINT,
   backupActionMessage,
   backupBadge,
-  backupSnapshotLines,
   enableBackupNotice,
+  megolmBackupStatus,
   recoverHonestyNotice,
   type BackupSnapshot,
 } from './backup'
@@ -37,20 +37,13 @@ const UNKNOWN: BackupSnapshot = {
   recovery_state: 'unknown',
 }
 
-describe('backupSnapshotLines', () => {
-  it('matches the TUI /status split of megolm backup vs 4S', () => {
-    expect(backupSnapshotLines(UPLOADING)).toEqual({
-      megolm:
-        'Megolm backup: on homeserver; this device uploading; state enabled',
-      secretStorage: 'Matrix Server-Side Secret Storage (4S): enabled',
-    })
-    expect(backupSnapshotLines(NONE_ON_SERVER).megolm).toContain(
-      'none on homeserver',
+describe('megolmBackupStatus', () => {
+  it('describes homeserver backup and local upload state', () => {
+    expect(megolmBackupStatus(UPLOADING)).toBe(
+      'Megolm backup: on homeserver; this device uploading; state enabled',
     )
-    expect(backupSnapshotLines(UNKNOWN).megolm).toContain('existence unknown')
-    expect(backupSnapshotLines(UNKNOWN).secretStorage).toBe(
-      'Matrix Server-Side Secret Storage (4S): unknown',
-    )
+    expect(megolmBackupStatus(NONE_ON_SERVER)).toContain('none on homeserver')
+    expect(megolmBackupStatus(UNKNOWN)).toContain('existence unknown')
   })
 })
 

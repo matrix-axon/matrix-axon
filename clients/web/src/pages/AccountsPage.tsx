@@ -11,18 +11,16 @@ import { useLocation } from 'preact-iso'
 import {
   BACKUP_ALREADY_UPLOADING_HINT,
   backupBadge,
-  backupSnapshotLines,
   enableBackupNotice,
+  megolmBackupStatus,
   recoverHonestyNotice,
 } from '../backup'
 import { OWN_IDENTITY_WARNING } from '../components/AccountTrustActions'
-import {
-  InsecureDevicesButton,
-  InsecureDevicesStatus,
-} from '../components/InsecureDevicesSetting'
+import { InsecureDevicesButton } from '../components/InsecureDevicesSetting'
 import { CopyableText } from '../components/CopyableText'
 import { ErrorBanner } from '../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../components/NoticeBanner'
+import { SettingStatusBadge } from '../components/SettingStatusBadge'
 import { isValidRecoveryKey } from '../recovery-key'
 import { useServices } from '../services'
 import {
@@ -213,6 +211,13 @@ const VERIFY_DEVICE_HINT =
 const RECOVER_KEYS_HINT =
   'Import Matrix Server-Side Secret Storage (4S) with a recovery key. That unlocks megolm backup so stored encrypted messages can decrypt, and verifies this Axon device when cross-signing keys are present. Messages stay undecryptable if those session keys were never uploaded to backup.'
 
+const secretStorageStatus = {
+  enabled: 'On',
+  disabled: 'Off',
+  incomplete: 'Incomplete',
+  unknown: 'Unknown',
+} as const
+
 const LOG_OUT_HINT =
   'Log out of Axon while keeping the local archive. Sign in again later to resume. A new login creates a fresh Matrix device.'
 
@@ -297,8 +302,6 @@ function AccountCard({
   const enableKeyOk = secretKey.trim() === '' || keyValid
   const snapshot = account.backup
   const badge = snapshot !== undefined ? backupBadge(snapshot) : null
-  const snapshotLines =
-    snapshot !== undefined ? backupSnapshotLines(snapshot) : null
   const alreadyUploading = snapshot?.this_device_uploading === true
 
   const openSecretForm = (kind: 'recover' | 'enable') => {
@@ -425,16 +428,25 @@ function AccountCard({
           </CopyableText>
         </div>
       )}
-      {snapshotLines !== null && (
+      {snapshot !== undefined && (
         <div class="card-meta backup-snapshot">
-          <div>{snapshotLines.megolm}</div>
-          <div>{snapshotLines.secretStorage}</div>
+          <div>{megolmBackupStatus(snapshot)}</div>
+          <div>
+            Matrix Server-Side Secret Storage (4S){' '}
+            <SettingStatusBadge
+              label="4S status"
+              status={secretStorageStatus[snapshot.recovery_state] ?? 'Unknown'}
+            />
+          </div>
         </div>
       )}
       {account.exclude_insecure_devices !== undefined && (
         <div class="card-meta">
           Exclude insecure devices{' '}
-          <InsecureDevicesStatus enabled={account.exclude_insecure_devices} />
+          <SettingStatusBadge
+            label="Exclude insecure devices status"
+            status={account.exclude_insecure_devices ? 'On' : 'Off'}
+          />
         </div>
       )}
 
