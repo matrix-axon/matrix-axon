@@ -26,7 +26,7 @@ export function AccountTrustActions({
           })
         }}
       >
-        Verify this device
+        Verify device
       </button>
       {onRecover === undefined ? (
         <a href={appUrl(`/accounts?${query}`)}>Recover keys</a>

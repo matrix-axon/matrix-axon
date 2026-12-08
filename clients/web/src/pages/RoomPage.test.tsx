@@ -1450,7 +1450,7 @@ describe('RoomPage', () => {
       { services },
     )
     expect(await findByText(/sender’s app does not share keys/)).toBeTruthy()
-    fireEvent.click(getByRole('button', { name: 'Verify this device' }))
+    fireEvent.click(getByRole('button', { name: 'Verify device' }))
     expect(services.verification.picker.value).toEqual({
       accountId: ACCOUNT,
       ownDeviceId: 'AXON',

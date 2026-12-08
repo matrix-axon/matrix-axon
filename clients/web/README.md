@@ -264,7 +264,7 @@ When several Matrix accounts are signed in, **Default account** on the Accounts 
 ### Decryption and identity warnings
 
 The room and thread timelines show the reason Axon could not decrypt a message when the server provides it (ADR 0136).
-If a sender withholds keys from Axon's unverified device, use **Verify this device** or **Recover keys** for that Matrix account.
+If a sender withholds keys from Axon's unverified device, use **Verify device** or **Recover keys** for that Matrix account.
 Verification can help with new messages.
 Recovering older messages depends on whether their keys are available in backup.
 

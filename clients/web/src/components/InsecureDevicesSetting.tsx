@@ -182,11 +182,15 @@ function InsecureDevicesDialog({
         response.status === 409 &&
         code === 'impact_acknowledgement_required'
       ) {
+        const currentImpact =
+          error && 'impact' in error ? (error.impact ?? null) : null
         setShowRooms(false)
-        setImpact(error && 'impact' in error ? (error.impact ?? null) : null)
+        setImpact(currentImpact)
         setProblem({
           message:
-            'The impact changed. Review the current impact before enabling.',
+            currentImpact === null
+              ? 'Select Review impact again to check which rooms would be affected.'
+              : 'The impact changed. Review the current impact before enabling.',
           code,
         })
       } else {

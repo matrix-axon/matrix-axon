@@ -514,6 +514,48 @@ describe('toggleReaction', () => {
     },
   )
 
+  it.each(['open', 'closed'])(
+    'reports a shared trust refusal to the joining thread when it is %s',
+    async (state) => {
+      let finishRequest!: () => void
+      const finish = new Promise<void>((resolve) => {
+        finishRequest = resolve
+      })
+      const post = vi.fn(async () => {
+        await finish
+        return HttpResponse.json(
+          {
+            error: {
+              code: 'own_device_not_cross_signed',
+              message: 'Trust refused',
+            },
+          },
+          { status: 409 },
+        )
+      })
+      server.use(http.post(`${ROOM_EVENT_PATH}/reactions`, post))
+      const buildStore = makeStores()
+      const room = buildStore()
+      const thread = buildStore('$a')
+      const target = event('$a', 100)
+
+      const first = room.toggleReaction(target, '👍')
+      const second = thread.toggleReaction(target, '👍')
+      if (state === 'closed') thread.dispose()
+      finishRequest()
+
+      expect(await Promise.all([first, second])).toEqual([false, false])
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(room.reactionTrustFailure.value?.failure).toEqual({
+        code: 'own_device_not_cross_signed',
+      })
+      expect(thread.reactionTrustFailure.value).toBeNull()
+      expect(thread.error.value).toBe(
+        state === 'open' ? 'Reaction blocked by a verification problem.' : null,
+      )
+    },
+  )
+
   it('keeps the shared reaction in flight while either view refreshes', async () => {
     let markRefresh!: () => void
     const refreshing = new Promise<void>((resolve) => {

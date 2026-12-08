@@ -291,6 +291,73 @@ describe('Exclude insecure devices', () => {
     expect(bob.queryByText('@new-bridge:hs')).toBeNull()
   })
 
+  it.each([{ impact: null }, {}])(
+    'requires a fresh review when the conflict provides no replacement impact (%j)',
+    async (payload) => {
+      let reads = 0
+      let enabled = false
+      const writes: unknown[] = []
+      server.use(
+        http.get(`${path}/impact`, () =>
+          HttpResponse.json({
+            data: {
+              acknowledgement_token: `review-${++reads}`,
+              rooms: [],
+            },
+          }),
+        ),
+        http.put(path, async ({ request }) => {
+          writes.push(await request.json())
+          if (writes.length === 1)
+            return HttpResponse.json(
+              {
+                error: {
+                  code: 'impact_acknowledgement_required',
+                  message: 'stale',
+                },
+                ...payload,
+              },
+              { status: 409 },
+            )
+          enabled = true
+          return HttpResponse.json({ data: { enabled } })
+        }),
+      )
+      const { findByRole } = renderPage(() => [
+        { ...ALICE, exclude_insecure_devices: enabled },
+      ])
+      fireEvent.click(
+        await findByRole('button', { name: 'Exclude insecure devices' }),
+      )
+      const setting = within(
+        await findByRole('dialog', { name: 'Exclude insecure devices' }),
+      )
+      fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+      fireEvent.click(await setting.findByRole('button', { name: 'Enable' }))
+
+      expect((await setting.findByRole('alert')).textContent).toMatch(
+        /Select Review impact again/,
+      )
+      expect(setting.queryByRole('button', { name: 'Enable' })).toBeNull()
+      expect(setting.queryByRole('button', { name: 'Show rooms' })).toBeNull()
+      expect(reads).toBe(1)
+      fireEvent.click(setting.getByRole('button', { name: 'Review impact' }))
+      fireEvent.click(await setting.findByRole('button', { name: 'Enable' }))
+
+      await waitFor(() =>
+        expect(
+          setting.getByRole('status', {
+            name: 'Exclude insecure devices status',
+          }).textContent,
+        ).toBe('On'),
+      )
+      expect(writes).toEqual([
+        { enabled: true, acknowledgement_token: 'review-1' },
+        { enabled: true, acknowledgement_token: 'review-2' },
+      ])
+    },
+  )
+
   it.each(['own_device_not_cross_signed', 'own_identity_not_verified'])(
     'offers verification and recovery after %s with an empty impact',
     async (code) => {
@@ -341,9 +408,7 @@ describe('Exclude insecure devices', () => {
         setting.getByRole('status', { name: 'Exclude insecure devices status' })
           .textContent,
       ).toBe('Off')
-      fireEvent.click(
-        setting.getByRole('button', { name: 'Verify this device' }),
-      )
+      fireEvent.click(setting.getByRole('button', { name: 'Verify device' }))
       expect(services.verification.picker.value?.accountId).toBe(
         ALICE.account_id,
       )

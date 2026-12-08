@@ -192,7 +192,7 @@ test('own-identity recovery opens in place and keeps the room draft', async ({
     hasText: 'Your Matrix identity changed.',
   })
   await expect(
-    warning.getByRole('button', { name: 'Verify this device' }),
+    warning.getByRole('button', { name: 'Verify device' }),
   ).toBeVisible()
   const draft = 'Draft before opening account recovery'
   await page.getByRole('textbox', { name: /^Message/ }).fill(draft)
