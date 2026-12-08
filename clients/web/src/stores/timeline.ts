@@ -597,8 +597,10 @@ export function createTimelineStore(
    * invisible and nothing waits on a load that may not come back.
    */
   const liveLog: { seq: number; event: EventDto }[] = []
-  // A send response can arrive before the timeline has the event to annotate.
-  const pendingKeyReports = new Map<
+  // A send response can arrive before a live frame, or while the reader is
+  // in history. Keep one page's worth of recent reports so a later page or
+  // refetch can preserve the badge even if the server read omits the report.
+  const recentKeyReports = new Map<
     string,
     NonNullable<EventDto['room_key_withheld']>
   >()
@@ -778,13 +780,24 @@ export function createTimelineStore(
       error.value = null
       return settled({
         // Server order is newest-first; display order is oldest-first.
-        events: [...data.data.events].reverse(),
+        events: data.data.events.map((event) => withKeyReport(event)).reverse(),
         next: data.data.next_cursor ?? null,
       })
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : String(cause)
       return settled(null)
     }
+  }
+
+  function withKeyReport(
+    event: EventDto,
+    previousReport?: EventDto['room_key_withheld'],
+  ): EventDto {
+    if (event.redacted || event.room_key_withheld != null) return event
+    const report = previousReport ?? recentKeyReports.get(event.event_id)
+    return report === undefined
+      ? event
+      : { ...event, room_key_withheld: report }
   }
 
   function resolveReplyTargets(slice: EventDto[]): void {
@@ -1245,10 +1258,11 @@ export function createTimelineStore(
     if (data === undefined) {
       return
     }
-    const fresh = data.data
-    events.value = events.value.map((event) =>
-      event.event_id === eventId ? fresh : event,
-    )
+    const loaded = events.value
+    const index = loaded.findIndex((event) => event.event_id === eventId)
+    const fresh = withKeyReport(data.data, loaded[index]?.room_key_withheld)
+    if (index !== -1)
+      events.value = loaded.map((event, i) => (i === index ? fresh : event))
     return fresh
   }
 
@@ -1312,17 +1326,10 @@ export function createTimelineStore(
     }
     const list = events.value
     const idx = list.findIndex((e) => e.event_id === event.event_id)
-    const report =
-      event.room_key_withheld ??
-      pendingKeyReports.get(event.event_id) ??
-      list[idx]?.room_key_withheld
-    if (!event.redacted && report != null) {
-      event = { ...event, room_key_withheld: report }
-    }
-    pendingKeyReports.delete(event.event_id)
     if (idx !== -1) {
       // Known id: replace in place (live edit/redact, or own send reconciled).
-      events.value = list.map((e, i) => (i === idx ? event : e))
+      const fresh = withKeyReport(event, list[idx].room_key_withheld)
+      events.value = list.map((e, i) => (i === idx ? fresh : e))
       return
     }
     if (!reachedEnd.value) {
@@ -1332,6 +1339,7 @@ export function createTimelineStore(
       // to it. Known-id replacements above still apply to loaded rows.
       return
     }
+    event = withKeyReport(event)
     // New event: drop a pending local echo it confirms (own-send live race,
     // where the broadcast beats this client's own reconcile), then append.
     // Only the *first* match: one frame confirms one send, and two quick
@@ -1577,22 +1585,16 @@ export function createTimelineStore(
     { eventId, roomKeyWithheld }: SentEvent,
   ): Promise<void> {
     if (roomKeyWithheld != null) {
-      const existing = events.value.find((event) => event.event_id === eventId)
-      if (existing !== undefined) {
-        if (!existing.redacted) {
-          events.value = events.value.map((event) =>
-            event.event_id === eventId
-              ? { ...event, room_key_withheld: roomKeyWithheld }
-              : event,
-          )
-        }
-      } else {
-        pendingKeyReports.set(eventId, roomKeyWithheld)
-        if (pendingKeyReports.size > PAGE_LIMIT) {
-          const oldest = pendingKeyReports.keys().next().value
-          if (oldest !== undefined) pendingKeyReports.delete(oldest)
-        }
+      recentKeyReports.set(eventId, roomKeyWithheld)
+      if (recentKeyReports.size > PAGE_LIMIT) {
+        const oldest = recentKeyReports.keys().next().value
+        if (oldest !== undefined) recentKeyReports.delete(oldest)
       }
+      const loaded = events.value
+      if (loaded.some((event) => event.event_id === eventId))
+        events.value = loaded.map((event) =>
+          event.event_id === eventId ? withKeyReport(event) : event,
+        )
     }
     let data
     try {
@@ -1614,11 +1616,7 @@ export function createTimelineStore(
     // match can miss — e.g. the echo's sender was '' because rooms hadn't loaded
     // when the send was made), replacing the echo would put the same event_id in
     // the slice twice. Drop the echo instead (WCR-07).
-    pendingKeyReports.delete(eventId)
-    const confirmed =
-      !data.data.redacted && roomKeyWithheld != null
-        ? { ...data.data, room_key_withheld: roomKeyWithheld }
-        : data.data
+    const confirmed = withKeyReport(data.data)
     const alreadyAppended = events.value.some(
       (event) => event.event_id === confirmed.event_id,
     )
