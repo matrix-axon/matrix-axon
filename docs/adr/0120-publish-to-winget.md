@@ -1,6 +1,6 @@
 # ADR 0120 — Publish axon-server, axon-tui and the desktop client to winget
 
-**Status:** Accepted; partly implemented. The first submissions are made (Decided item 5); the `cross-build.yml` update job and its `WINGET_TOKEN` secret are not written yet. Tracked in [issue 728](https://github.com/matrix-axon/matrix-axon/issues/728); the installer checks that remain are [issue 753](https://github.com/matrix-axon/matrix-axon/issues/753).
+**Status:** Accepted; implemented. The first submissions were made by hand (Decided items 5 and 7), and the `winget` job in `cross-build.yml` submits every later stable release. Tracked in [issue 728](https://github.com/matrix-axon/matrix-axon/issues/728); the installer checks that remain are [issue 753](https://github.com/matrix-axon/matrix-axon/issues/753).
 Builds on ADR 0119 (Windows signing) and follows the Homebrew publishing job in `cross-build.yml`.
 
 ## Context
@@ -45,28 +45,33 @@ A native installer for the server is a separate decision.
 ### Manifests are templates in the repository
 
 `packaging/winget/<app>/*.yaml.tmpl` hold the version, installer and `en-US` locale manifests with `@@VERSION@@`, `@@TAG@@`, `@@SHA256@@` and `@@RELEASE_DATE@@` placeholders, in the style of `packaging/homebrew/*.tmpl`.
-They are reviewed with the code, used for the one-time first submission, and give CI something to run `winget validate` against.
+They are reviewed with the code, used for the first submissions, and rendered by the release job for every later version.
 
-Steady-state releases do not render them.
-`wingetcreate update` takes the previous manifest in `winget-pkgs` as the base, which keeps whatever the winget moderators adjusted, and only changes the version, URLs and hashes.
+Every release renders them; nothing reads the previous manifest in `winget-pkgs`.
+A change a winget moderator asks for therefore has to be made in the templates, or the next release undoes it.
+That happened once (the VCRedist dependency and the publisher string), and the 0.3.1 manifests the moderators approved are byte-for-byte what the templates render.
 
 ### Automate updates in a tag-driven job, not a release event
 
-A job runs once per stable `v*` tag on `windows-latest`, after the three assets exist:
+A job runs once per stable `v*` tag, after the three assets exist, and runs `packaging/winget/publish-winget.sh`:
 
-- It waits for the two zips and the installer the way `publish-tap.sh` waits for its assets (bounded retries on `gh release download`), rather than depending on a workflow the job cannot see.
-- It computes nothing itself: `wingetcreate update <id> --version <v> --urls <asset-url> --submit` downloads the installers and hashes them.
-- `alpha-*` and `beta-*` tags and a tag older than the version already in `winget-pkgs` are skipped, as in `publish-tap.sh`.
+- It waits for the two zips and the installer the way `publish-tap.sh` waits for its assets (bounded polling of the release), rather than depending on a workflow the job cannot see.
+- `render.sh` downloads each asset, hashes it, and fills the templates, exactly as for the hand submissions.
+- It commits the three manifest files to a new branch of the fork through the GitHub API, after syncing the fork's `master` with `microsoft/winget-pkgs`, and opens the pull request through the API. `winget-pkgs` is far too large to clone for three files.
+- `alpha-*` and `beta-*` tags are skipped, and so is a package that `winget-pkgs` already has at that version or newer, or that has an open pull request for that version. Re-running a tag is therefore safe.
 - It runs in a concurrency group of its own so two tags pushed together do not race, and takes a `workflow_dispatch` tag input to re-run a missed release.
 
-It is a job in `cross-build.yml`, beside `homebrew-tap`, with the same tag and manual-run conditions.
+It is a job in `cross-build.yml`, beside `homebrew-tap`, with the same tag and manual-run conditions, on `ubuntu-latest`.
 The installer is attached by `desktop-build.yml`, so like the Homebrew job's disk-image wait, the asset wait is what orders it after ADR 0119's signed installer, not `needs:`.
-It runs on `windows-latest` because `wingetcreate` is a Windows tool.
+If the installer has not appeared after 20 minutes, the job submits the server and TUI and then fails, so the missing desktop submission is visible; a re-run of the same tag submits it.
+
+`wingetcreate update` was the first plan and was rejected.
+As far as is known it forks `winget-pkgs` under the token owner's account, not the organization's; it needs a Windows runner; and it starts from the previous manifest in `winget-pkgs` rather than the reviewed templates, so a template change would not reach the next release.
+The pull request body reproduces the `winget-pkgs` template and ticks only what the job did: it does not run `winget validate` or `winget install`.
 
 ### Authentication
 
-`wingetcreate --submit` opens a pull request from a fork of `microsoft/winget-pkgs`.
-The fork is `matrix-axon/winget-pkgs`.
+Pull requests come from a fork of `microsoft/winget-pkgs`, which is `matrix-axon/winget-pkgs`.
 The token must be able to push to that fork and open pull requests on `microsoft/winget-pkgs`, and is stored as a repository secret (`WINGET_TOKEN`).
 A fine-grained token is limited to resources of one owner and so cannot open pull requests against `microsoft`'s repository, so this is a classic personal access token with `public_repo`, belonging to a member of the `matrix-axon` organization who can push to the fork.
 That is a long-lived credential; it is scoped as narrowly as GitHub allows and rotated with the other release secrets.
@@ -106,8 +111,8 @@ Submitting to winget does not make a build "released": the GitHub Release remain
    Tauri's NSIS template also keys the stored install directory on the publisher.
    An upgrade from a `matrixaxon` build to a `matrix-axon` one was checked on Windows and kept its folder; the reverse, from v0.3.1 to the next release, still needs the same check (issue 1401).
    If the folder is not kept or two Apps & features entries appear, the fallback is to revert `bundle.publisher` to `matrix-axon`.
-2. **The update job.** The three 0.3.1 pull requests have merged.
-   The `cross-build.yml` job that submits later versions with `wingetcreate update` is not written yet, and needs the `WINGET_TOKEN` secret.
+2. **First automated submission.** The job's write path (fork sync, commit, branch, pull request) has not run yet; the next stable release is its first real run.
+   Its checks and rendering were exercised with `--dry-run` against v0.3.0 and v0.3.1.
 
 ## Consequences
 

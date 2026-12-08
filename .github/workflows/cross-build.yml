@@ -65,6 +65,14 @@ on:
         description: "Existing stable release tag to publish (vX.Y.Z). Used only for a manual run; a tag push publishes that tag. Leave empty to skip the tap on a manual run."
         type: string
         default: ""
+      winget:
+        description: "Open winget-pkgs pull requests"
+        type: boolean
+        default: true
+      winget_tag:
+        description: "Existing stable release tag to submit to winget (vX.Y.Z). Used only for a manual run; a tag push submits that tag. Leave empty to skip winget on a manual run."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -590,3 +598,51 @@ jobs:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           GH_TOKEN: ${{ github.token }}
         run: packaging/homebrew/publish-tap.sh
+
+  # Opens microsoft/winget-pkgs pull requests for MatrixAxon.AxonServer,
+  # MatrixAxon.AxonTui and MatrixAxon.Axon from the matrix-axon/winget-pkgs
+  # fork (ADR 0120), rendering packaging/winget's templates from the release.
+  # Gated like homebrew-tap: a tag push submits only after the release job
+  # succeeds, and a manual run with winget_tag set submits that existing
+  # release. beta-*/alpha-* tags are not submitted. A package that winget-pkgs
+  # already has at that version or newer, or that has an open pull request
+  # for it, is skipped, so re-running is safe. The desktop installer comes
+  # from desktop-build.yml; if it has not appeared after 20 minutes the job
+  # submits the server and TUI and fails, and a later run of the same tag
+  # submits the desktop app.
+  winget:
+    name: Open winget-pkgs pull requests
+    needs: release
+    if: >-
+      always() &&
+      !cancelled() &&
+      github.event.inputs.winget != 'false' &&
+      (
+        (
+          github.ref_type == 'tag' &&
+          startsWith(github.ref_name, 'v') &&
+          needs.release.result == 'success'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          github.event.inputs.winget_tag != '' &&
+          (needs.release.result == 'success' || needs.release.result == 'skipped')
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    # One run at a time: two tags pushed together would otherwise race to
+    # sync the fork and open pull requests for the same packages.
+    concurrency:
+      group: winget
+      cancel-in-progress: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Open pull requests on microsoft/winget-pkgs
+        env:
+          TAG: ${{ github.event.inputs.winget_tag != '' && github.event.inputs.winget_tag || github.ref_name }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: packaging/winget/publish-winget.sh

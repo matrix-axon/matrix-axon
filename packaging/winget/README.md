@@ -8,7 +8,9 @@ Templates for the three Windows packages, and `render.sh`, which fills them from
 | `MatrixAxon.AxonTui`    | `axon-tui-windows.zip`         | portable, alias `axon-tui`    |
 | `MatrixAxon.Axon`       | `Axon_<version>_x64-setup.exe` | NSIS installer, per user      |
 
-CI does not use these yet. Steady-state releases will go through `wingetcreate update` (ADR 0120); this directory exists for the first submission of each package, which an update tool cannot do.
+The `winget` job in `.github/workflows/cross-build.yml` runs `publish-winget.sh` for every stable release, which renders these templates and opens one pull request per package on `microsoft/winget-pkgs` (ADR 0120).
+A change a winget moderator asks for belongs in the templates, or the next release undoes it.
+The steps below are for submitting by hand, as the first version of each package was.
 
 ## First submission
 
@@ -109,4 +111,20 @@ The title format is `New package: Publisher.Name version X.Y.Z`. The first contr
 - An automated pipeline downloads the installer, runs Defender and SmartScreen, and installs it in a sandbox. The PR is labeled with the outcome; `ValidationFailureGuide.md` in `winget-pkgs` explains the labels.
 - A moderator reviews new packages by hand, which can take days. Answer comments on the PR; push fixes as new commits.
 - Do not replace or re-upload a release asset once its manifest is submitted: the hash would no longer match.
-- `wingetcreate submit` is an alternative, but as far as I know it pushes to a fork owned by the token's user rather than the organization's, which is why this document does it with `git` and `gh`.
+- `wingetcreate submit` is an alternative, but as far as is known it pushes to a fork owned by the token's user rather than the organization's, which is why this document does it with `git` and `gh`.
+
+## Automated submissions
+
+`publish-winget.sh` is what the release workflow runs:
+
+```sh
+TAG=v0.3.2 WINGET_TOKEN=... packaging/winget/publish-winget.sh [axon-server axon-tui axon]
+TAG=v0.3.2 packaging/winget/publish-winget.sh --dry-run   # no token, no writes
+```
+
+It skips a package that `winget-pkgs` already has at that version or newer, or that has an open pull request for that version, so it is safe to re-run.
+To re-run a release, dispatch `cross-build.yml` with `winget_tag` set to the tag and the build inputs unchecked.
+The script and templates come from the ref the workflow is dispatched from, not from the tag, so dispatch it from the tag to render exactly what that release shipped; the pull request body links the commit actually used.
+A failure on one package does not stop the others: the rest are still submitted and the job then fails, and a re-run skips what already has a pull request.
+`WINGET_TOKEN` is a classic personal access token with `public_repo` scope, belonging to someone who can push to `matrix-axon/winget-pkgs` and has signed the Microsoft CLA.
+The script un-exports it on start, so `render.sh` and the read-only `gh` calls do not inherit it; only the writes to the fork and the pull request call carry it.
