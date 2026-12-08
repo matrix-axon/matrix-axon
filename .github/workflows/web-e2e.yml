@@ -200,7 +200,8 @@ jobs:
   # room) when either job fails, comments while it stays red, and closes the
   # issue when both pass. A job whose only failures are tests that passed on
   # retry is a flake, not a regression, and opens nothing. A cancelled or skipped
-  # job, e.g. one superseded by a newer push, says nothing either way. See scripts/ci/web-e2e-main-status.sh.
+  # job, e.g. one superseded by a newer push, says nothing either way. See
+  # scripts/ci/web-e2e-main-status.sh.
   #
   # `continue-on-error`: a reporter outage (issues disabled on a fork, the
   # webhook down) must not turn a run green-or-red on its own account.
