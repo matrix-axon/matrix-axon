@@ -3,9 +3,8 @@
 //! These drive the real router with a [`StubSender`] in place of the SDK
 //! gateway, so they assert routing, request decoding, the success envelope, and
 //! `SendError` → HTTP-status mapping **without** a homeserver. `AppState` needs a
-//! `Store` to build (the read handlers share the router), so like the other API
-//! tests they connect to Postgres and are `#[ignore]`d by default — the store is
-//! never queried by these handlers:
+//! `Store` to build, so like the other API tests they connect to Postgres and
+//! are `#[ignore]`d by default:
 //!
 //! ```sh
 //! docker compose up -d postgres
@@ -291,6 +290,39 @@ async fn send(
         serde_json::from_slice(&bytes).expect("json body")
     };
     (status, json)
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn send_reports_recorded_room_key_exclusions() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@withheld-{}:localhost", Uuid::new_v4()),
+            "https://hs.example.org",
+        )
+        .await
+        .unwrap()
+        .account_id;
+    let room = "!room:localhost";
+    let app = app(store.clone(), Arc::new(StubSender::ok("$sent")));
+    let uri = format!("/v1/accounts/{account}/rooms/{room}/send");
+    let body = json!({"body":"hello"});
+    let (status, response) = send(&app, "POST", &uri, Some(body.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response, json!({"data":{"event_id":"$sent"}}));
+
+    store
+        .record_outgoing_room_key_withheld(account, room, "$sent", (3, 2))
+        .await
+        .unwrap();
+    let (status, response) = send(&app, "POST", &uri, Some(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        response,
+        json!({"data":{"event_id":"$sent","room_key_withheld":{"device_count":3,"user_count":2}}})
+    );
+    store.delete_account_row(account).await.unwrap();
 }
 
 /// An edit's previews (ADR 0132 section 8): `keep` entries and new ones reach

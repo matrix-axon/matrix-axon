@@ -21,6 +21,80 @@ use uuid::Uuid;
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn outgoing_key_withholding_survives_send_before_sync_and_is_scoped() {
+    let store = common::migrated_store().await;
+    let sender = common::test_account(&store, "outgoing-key-withheld").await;
+    let other = common::test_account(&store, "other-key-withheld").await;
+    let room_id = "!key-withheld:localhost";
+    let event_id = "$outbound-key-withheld:localhost";
+    store
+        .record_outgoing_room_key_withheld(sender, room_id, event_id, (3, 2))
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .outgoing_room_key_withheld(sender, room_id, event_id)
+            .await
+            .unwrap(),
+        Some((3, 2))
+    );
+    assert_eq!(
+        store
+            .outgoing_room_key_withheld(other, room_id, event_id)
+            .await
+            .unwrap(),
+        None
+    );
+    let pool = common::raw_pool().await;
+    sqlx_core::query::query(
+        "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event)
+         SELECT account_id, $3, $4, '@alice:localhost', 1, 'm.room.message', '{}'
+         FROM accounts WHERE account_id IN ($1, $2)",
+    )
+    .bind(sender)
+    .bind(other)
+    .bind(event_id)
+    .bind(room_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    store
+        .record_outgoing_room_key_withheld(sender, room_id, event_id, (1, 1))
+        .await
+        .unwrap();
+    let page = store
+        .room_timeline(sender, room_id, None, 10)
+        .await
+        .unwrap();
+    assert_eq!(page[0].room_key_withheld, Some((3, 2)));
+    assert_eq!(
+        store
+            .get_event(other, event_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .room_key_withheld,
+        None
+    );
+    sqlx_core::query::query("DELETE FROM events WHERE account_id = $1 AND event_id = $2")
+        .bind(sender)
+        .bind(event_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .outgoing_room_key_withheld(sender, room_id, event_id)
+            .await
+            .unwrap(),
+        None
+    );
+    common::cleanup_account(&pool, sender).await;
+    common::cleanup_account(&pool, other).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
     let store = common::migrated_store().await;
     let account = common::test_account(&store, "trust-retry").await;

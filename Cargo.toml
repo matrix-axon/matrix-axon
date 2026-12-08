@@ -30,6 +30,7 @@ exclude = [
     "clients/web/src-tauri",
     "crates/third-party/matrix-sdk",
     "crates/third-party/matrix-sdk-base",
+    "crates/third-party/matrix-sdk-crypto",
 ]
 
 [workspace.package]
@@ -171,3 +172,4 @@ dotenvy            = { version = "0.15" }
 [patch.crates-io]
 matrix-sdk = { path = "crates/third-party/matrix-sdk" }
 matrix-sdk-base = { path = "crates/third-party/matrix-sdk-base" }
+matrix-sdk-crypto = { path = "crates/third-party/matrix-sdk-crypto" }

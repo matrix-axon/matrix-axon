@@ -28,12 +28,13 @@ use axon_core::{
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
 };
+use matrix_sdk::room::futures::SendMessageLikeEventResult;
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::client::membership::leave_room;
 use matrix_sdk::ruma::api::client::profile::{AvatarUrl, DisplayName};
-use matrix_sdk::ruma::api::client::room::{create_room, Visibility};
+use matrix_sdk::ruma::api::client::room::{create_room, get_room_event, Visibility};
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::directory::Filter;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
@@ -64,6 +65,7 @@ use matrix_sdk::{Client, Room, RoomState};
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::Duration;
 use uuid::Uuid;
 
 use axon_core::insecure_devices::SendTrustRefusal;
@@ -1074,7 +1076,7 @@ async fn send_with_previews_in_room(
     attachment: Option<MediaSend>,
     txn_id: Option<&str>,
     mut clock: MediaClock,
-) -> Result<String, GatewayError> {
+) -> Result<SendMessageLikeEventResult, GatewayError> {
     use axon_core::link_preview;
     link_preview::preflight(
         message.body,
@@ -1179,8 +1181,7 @@ async fn send_with_previews_in_room(
             if let Some(txn_id) = &txn_id {
                 send = send.with_transaction_id(txn_id);
             }
-            let response = send.await.map_err(map_preview_send_err(account_id, room))?;
-            Ok(response.response.event_id.to_string())
+            send.await.map_err(map_preview_send_err(account_id, room))
         })
         .await
 }
@@ -1481,7 +1482,7 @@ async fn send_media_in_room(
     relation: Relation<'_>,
     txn_id: Option<&str>,
     mut clock: MediaClock,
-) -> Result<String, GatewayError> {
+) -> Result<SendMessageLikeEventResult, GatewayError> {
     let attachment = &send.attachment;
     let content_type = effective_mime(attachment.kind, attachment.content_type.as_deref())?;
     attachment_info(attachment)?;
@@ -1527,8 +1528,7 @@ async fn send_media_in_room(
             if let Some(txn_id) = txn_id {
                 send = send.with_transaction_id(media_transaction_id(room.room_id(), txn_id));
             }
-            let resp = send.await.map_err(map_send_err(account_id, room))?;
-            Ok(resp.response.event_id.to_string())
+            send.await.map_err(map_send_err(account_id, room))
         })
         .await
 }
@@ -1843,6 +1843,78 @@ impl SdkGateway {
             .ok_or_else(|| GatewayError::RoomNotFound(room_id.to_owned()))
     }
 
+    async fn finish_outgoing_send(
+        &self,
+        account_id: Uuid,
+        room: &Room,
+        sent: SendMessageLikeEventResult,
+        has_explicit_transaction: bool,
+    ) -> String {
+        let event_id = sent.response.event_id;
+        let Some(report) = sent.room_key_withheld else {
+            return event_id.to_string();
+        };
+        let room_id = room.room_id();
+        if has_explicit_transaction {
+            // Matrix can return the event ID of an earlier attempt. A fresh
+            // local key-sharing decision belongs to the returned event only if
+            // the homeserver kept this attempt's ciphertext.
+            let Some(ciphertext) = sent.withheld_transaction_ciphertext else {
+                return event_id.to_string();
+            };
+            let request = get_room_event::v3::Request::new(room_id.to_owned(), event_id.clone());
+            let event = tokio::time::timeout(Duration::from_millis(750), async {
+                room.client().send(request).await
+            })
+            .await;
+            let event = match event {
+                Ok(Ok(event)) => event,
+                Ok(Err(error)) => {
+                    let status = error
+                        .as_client_api_error()
+                        .map(|error| error.status_code.as_u16());
+                    tracing::warn!(%account_id, %room_id, %event_id, status, "event lookup failed for outbound key report");
+                    return event_id.to_string();
+                }
+                Err(_) => {
+                    tracing::warn!(%account_id, %room_id, %event_id, "event lookup timed out for outbound key report");
+                    return event_id.to_string();
+                }
+            };
+            let content = event.event.get_field::<Value>("content").ok().flatten();
+            let Some(returned_ciphertext) = content
+                .as_ref()
+                .and_then(|content| content.get("ciphertext"))
+                .and_then(Value::as_str)
+            else {
+                tracing::warn!(%account_id, %room_id, %event_id, "event lookup returned no ciphertext for outbound key report");
+                return event_id.to_string();
+            };
+            if returned_ciphertext != ciphertext {
+                tracing::debug!(%account_id, %room_id, %event_id, "no ciphertext match for outbound key report");
+                return event_id.to_string();
+            }
+        }
+        let counts = (
+            i64::try_from(report.device_count).unwrap_or(i64::MAX),
+            i64::try_from(report.user_count).unwrap_or(i64::MAX),
+        );
+        let write = tokio::time::timeout(
+            Duration::from_millis(250),
+            self.store.record_outgoing_room_key_withheld(
+                account_id,
+                room_id.as_str(),
+                event_id.as_str(),
+                counts,
+            ),
+        )
+        .await;
+        if !matches!(&write, Ok(Ok(()))) {
+            tracing::warn!(%account_id, %room_id, %event_id, result = ?write, "could not record outbound key report");
+        }
+        event_id.to_string()
+    }
+
     /// Send an `m.room.message`. `body` is the plain-text content; `formatted`,
     /// when present, adds the rich-text rendering (`format` + `formatted_body`).
     /// `relation`, when set, attaches an `m.relates_to` (a reply and/or thread
@@ -1865,9 +1937,13 @@ impl SdkGateway {
         // Boxed as a trait object: the send future is deep enough that,
         // nested once more inside the server's adapter, proving it `Send`
         // overflows the compiler's recursion limit.
-        send_with_previews_in_room(&room, account_id, message, attachment, txn_id, clock)
-            .boxed()
-            .await
+        let sent =
+            send_with_previews_in_room(&room, account_id, message, attachment, txn_id, clock)
+                .boxed()
+                .await?;
+        Ok(self
+            .finish_outgoing_send(account_id, &room, sent, txn_id.is_some())
+            .await)
     }
 
     pub async fn send_message(
@@ -1892,7 +1968,9 @@ impl SdkGateway {
                 .send(content)
                 .await
                 .map_err(map_send_err(account_id, &room))?;
-            return Ok(resp.response.event_id.to_string());
+            return Ok(self
+                .finish_outgoing_send(account_id, &room, resp, false)
+                .await);
         }
 
         // A relation is requested: build a raw envelope with `m.relates_to`,
@@ -1904,7 +1982,9 @@ impl SdkGateway {
             .send_raw("m.room.message", content)
             .await
             .map_err(map_send_err(account_id, &room))?;
-        Ok(resp.response.event_id.to_string())
+        Ok(self
+            .finish_outgoing_send(account_id, &room, resp, false)
+            .await)
     }
 
     /// Send a sticker through the SDK's normal encryption-aware event path.
@@ -1921,7 +2001,9 @@ impl SdkGateway {
             .send_raw("m.sticker", content)
             .await
             .map_err(map_send_err(account_id, &room))?;
-        Ok(response.response.event_id.to_string())
+        Ok(self
+            .finish_outgoing_send(account_id, &room, response, false)
+            .await)
     }
 
     /// Send a staged media attachment as an `m.image`, `m.file`, `m.video` or
@@ -1956,7 +2038,7 @@ impl SdkGateway {
         let room = clock.run(self.room(account_id, room_id)).await?;
         let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed for the same reason as `send_with_previews`.
-        send_media_in_room(
+        let sent = send_media_in_room(
             (&room, account_id),
             attachment,
             caption,
@@ -1966,7 +2048,10 @@ impl SdkGateway {
             clock,
         )
         .boxed()
-        .await
+        .await?;
+        Ok(self
+            .finish_outgoing_send(account_id, &room, sent, txn_id.is_some())
+            .await)
     }
 
     /// Edit a message by sending an `m.replace` replacement of `event_id`.
@@ -3761,6 +3846,113 @@ mod tests {
         (room, server)
     }
 
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn outgoing_key_report_requires_matching_ciphertext_for_a_transaction() {
+        use axum::{
+            extract::Path, http::StatusCode, response::IntoResponse, routing, Json, Router,
+        };
+        use matrix_sdk::ruma::api::client::message::send_message_event;
+        use matrix_sdk_base::crypto::RoomKeyWithheld;
+        use std::sync::{Arc, Mutex};
+
+        let lookups = Arc::new(Mutex::new(Vec::new()));
+        let requested = lookups.clone();
+        let router = Router::new()
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/join",
+                routing::post(|| async { Json(json!({"room_id":"!preview:localhost"})) }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/event/{event_id}",
+                routing::get(move |Path((room_id, event_id)): Path<(String, String)>| {
+                    requested.lock().unwrap().push(event_id.clone());
+                    async move {
+                        if event_id == "$timeout" {
+                            return std::future::pending().await;
+                        }
+                        if event_id == "$unavailable" {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(
+                                    json!({"errcode": "M_NOT_FOUND", "error": "event unavailable"}),
+                                ),
+                            )
+                                .into_response();
+                        }
+                        let ciphertext = if event_id == "$match" {
+                            "this-attempt"
+                        } else {
+                            "earlier-attempt"
+                        };
+                        Json(json!({
+                            "type": "m.room.encrypted",
+                            "room_id": room_id,
+                            "event_id": event_id,
+                            "sender": "@preview:localhost",
+                            "origin_server_ts": 1,
+                            "content": { "ciphertext": ciphertext }
+                        }))
+                        .into_response()
+                    }
+                }),
+            );
+        let (room, server) = preview_test_room(router).await;
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+        let store = axon_store::Store::connect(&url, 5).await.unwrap();
+        let account = store
+            .upsert_account(
+                &format!("@withheld-{}:localhost", uuid::Uuid::new_v4()),
+                "https://hs.example.org",
+            )
+            .await
+            .unwrap();
+        let account_id = account.account_id;
+        let manager =
+            crate::manager::ClientManager::new(store.clone(), axon_core::SyncConfig::default());
+        let (live, _) = tokio::sync::broadcast::channel(16);
+        let gateway = super::SdkGateway::new(manager, store.clone(), live);
+
+        for (event_id, expected) in [
+            ("$match", Some((3, 2))),
+            ("$replay", None),
+            ("$unavailable", None),
+            ("$timeout", None),
+        ] {
+            // Inject the send acknowledgement and its SDK report. The replay
+            // verification still uses the real SDK HTTP client and store.
+            let sent = super::SendMessageLikeEventResult {
+                response: send_message_event::v3::Response::new(event_id.try_into().unwrap()),
+                encryption_info: None,
+                room_key_withheld: Some(RoomKeyWithheld {
+                    device_count: 3,
+                    user_count: 2,
+                }),
+                withheld_transaction_ciphertext: Some("this-attempt".into()),
+            };
+            assert_eq!(
+                gateway
+                    .finish_outgoing_send(account_id, &room, sent, true)
+                    .await,
+                event_id
+            );
+            assert_eq!(
+                store
+                    .outgoing_room_key_withheld(account_id, room.room_id().as_str(), event_id)
+                    .await
+                    .unwrap(),
+                expected,
+                "{event_id}"
+            );
+        }
+        assert_eq!(
+            *lookups.lock().unwrap(),
+            ["$match", "$replay", "$unavailable", "$timeout"]
+        );
+        store.delete_account_row(account_id).await.unwrap();
+        server.abort();
+    }
+
     /// ADR 0143 section 6: an upload refused as too large is told apart and
     /// recorded against the account. The homeserver's (or a proxy's) `413`,
     /// whatever its body, asks for a fresh lookup; the SDK's own refusal
@@ -4105,7 +4297,7 @@ mod tests {
                 )
                 .await
                 .unwrap_or_else(|e| panic!("{kind:?} {reply_to:?} {thread_root:?}: {e:?}"));
-                assert_eq!(event_id, "$sent:localhost");
+                assert_eq!(event_id.response.event_id.as_str(), "$sent:localhost");
 
                 let (upload, content) = {
                     let mut seen = seen.lock().unwrap();
@@ -5038,7 +5230,7 @@ mod tests {
         )
         .await
         .expect("a valid send");
-        assert_eq!(event_id, "$sent:localhost");
+        assert_eq!(event_id.response.event_id.as_str(), "$sent:localhost");
         {
             let mut seen = seen.lock().unwrap();
             assert_eq!(seen.uploads.len(), 2, "{:?}", seen.uploads);

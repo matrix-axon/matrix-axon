@@ -3254,6 +3254,7 @@ export interface components {
                 relates_to?: Record<string, never> | null;
                 /** @description Matrix room ID. */
                 room_id: string;
+                room_key_withheld?: null | components["schemas"]["RoomKeyWithheldDto"];
                 /** @description Matrix user ID of the sender. */
                 sender: string;
                 /**
@@ -3854,6 +3855,7 @@ export interface components {
             data: {
                 /** @description The created Matrix event id. */
                 event_id: string;
+                room_key_withheld?: null | components["schemas"]["RoomKeyWithheldDto"];
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -4242,6 +4244,7 @@ export interface components {
                 relates_to?: Record<string, never> | null;
                 /** @description Matrix room ID. */
                 room_id: string;
+                room_key_withheld?: null | components["schemas"]["RoomKeyWithheldDto"];
                 /** @description Matrix user ID of the sender. */
                 sender: string;
                 /**
@@ -5565,6 +5568,7 @@ export interface components {
             relates_to?: Record<string, never> | null;
             /** @description Matrix room ID. */
             room_id: string;
+            room_key_withheld?: null | components["schemas"]["RoomKeyWithheldDto"];
             /** @description Matrix user ID of the sender. */
             sender: string;
             /**
@@ -6951,6 +6955,20 @@ export interface components {
             room_id?: string | null;
             type: string;
         };
+        /** @description Counts from the sender's identity-based key sharing policy at send time. */
+        RoomKeyWithheldDto: {
+            /**
+             * Format: int64
+             * @description Devices from which Axon withheld the room key.
+             */
+            device_count: number;
+            /**
+             * Format: int64
+             * @description Distinct Matrix users with at least one excluded device, including the
+             *     sending user if any of their devices were excluded.
+             */
+            user_count: number;
+        };
         /**
          * @description `GET /v1/rooms`: the room list, in full or as a delta (ADR 0134).
          *
@@ -7345,6 +7363,7 @@ export interface components {
         SendResultDto: {
             /** @description The created Matrix event id. */
             event_id: string;
+            room_key_withheld?: null | components["schemas"]["RoomKeyWithheldDto"];
         };
         /** @description Send an existing MXC image as an `m.sticker`, without uploading it again. */
         SendStickerRequest: {

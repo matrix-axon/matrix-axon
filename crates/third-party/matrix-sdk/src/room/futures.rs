@@ -59,6 +59,13 @@ pub struct SendMessageLikeEventResult {
     pub response: send_message_event::v3::Response,
     /// The encryption info, if the event was encrypted
     pub encryption_info: Option<EncryptionInfo>,
+    /// Counts of devices and users excluded by the identity-based sharing policy.
+    #[cfg(feature = "e2e-encryption")]
+    pub room_key_withheld: Option<matrix_sdk_base::crypto::RoomKeyWithheld>,
+    /// Ciphertext sent with an explicit transaction ID when keys were withheld.
+    /// Callers can compare it with the returned event on a transaction replay.
+    #[cfg(feature = "e2e-encryption")]
+    pub withheld_transaction_ciphertext: Option<String>,
 }
 
 /// Future returned by [`Room::send`].
@@ -253,6 +260,8 @@ impl<'a> SendRawMessageLikeEvent<'a> {
             sticky_duration,
         } = self;
 
+        #[cfg(feature = "e2e-encryption")]
+        let explicit_transaction = transaction_id.is_some();
         let prepared = prepare_message_like_event(room, event_type, content, transaction_id)
             .instrument(tracing_span.clone())
             .await?;
@@ -263,6 +272,8 @@ impl<'a> SendRawMessageLikeEvent<'a> {
             tracing_span,
             request_config,
             transmit_guard: None,
+            #[cfg(feature = "e2e-encryption")]
+            explicit_transaction,
             #[cfg(feature = "unstable-msc4354")]
             sticky_duration,
         })
@@ -315,6 +326,8 @@ pub struct PreparedRawMessageLikeEvent<'a> {
     tracing_span: Span,
     request_config: Option<RequestConfig>,
     transmit_guard: Option<SharedTransmitGuard>,
+    #[cfg(feature = "e2e-encryption")]
+    explicit_transaction: bool,
     #[cfg(feature = "unstable-msc4354")]
     sticky_duration: Option<StickyDurationMs>,
 }
@@ -364,15 +377,32 @@ impl<'a> IntoFuture for PreparedRawMessageLikeEvent<'a> {
     fn into_future(self) -> Self::IntoFuture {
         let Self {
             room,
-            prepared: PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info },
+            prepared:
+                PreparedMessageLikeEvent {
+                    txn_id,
+                    event_type,
+                    content,
+                    encryption_info,
+                    #[cfg(feature = "e2e-encryption")]
+                    room_key_withheld,
+                },
             tracing_span,
             request_config,
             transmit_guard,
+            #[cfg(feature = "e2e-encryption")]
+            explicit_transaction,
             #[cfg(feature = "unstable-msc4354")]
             sticky_duration,
         } = self;
 
         let fut = async move {
+            #[cfg(feature = "e2e-encryption")]
+            let withheld_transaction_ciphertext =
+                if explicit_transaction && room_key_withheld.is_some() {
+                    content.get_field::<String>("ciphertext").ok().flatten()
+                } else {
+                    None
+                };
             let request = send_message_event::v3::Request::new_raw(
                 room.room_id().to_owned(),
                 txn_id,
@@ -392,7 +422,14 @@ impl<'a> IntoFuture for PreparedRawMessageLikeEvent<'a> {
             Span::current().record("event_id", tracing::field::debug(&response.event_id));
             info!("Sent event in room");
 
-            Ok(SendMessageLikeEventResult { response, encryption_info })
+            Ok(SendMessageLikeEventResult {
+                response,
+                encryption_info,
+                #[cfg(feature = "e2e-encryption")]
+                room_key_withheld,
+                #[cfg(feature = "e2e-encryption")]
+                withheld_transaction_ciphertext,
+            })
         };
 
         Box::pin(fut.instrument(tracing_span))
@@ -444,7 +481,7 @@ impl<'a> IntoFuture for SendDelayedRawMessageLikeEvent<'a> {
         } = self;
 
         let fut = async move {
-            let PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info: _ } =
+            let PreparedMessageLikeEvent { txn_id, event_type, content, .. } =
                 prepare_message_like_event(room, event_type, content, transaction_id).await?;
 
             let request = send_delayed_event::msc4140::Request::new_raw(
@@ -477,6 +514,8 @@ struct PreparedMessageLikeEvent<'a> {
     content: Raw<AnyMessageLikeEventContent>,
     /// The encryption info, if the content was encrypted.
     encryption_info: Option<EncryptionInfo>,
+    #[cfg(feature = "e2e-encryption")]
+    room_key_withheld: Option<matrix_sdk_base::crypto::RoomKeyWithheld>,
 }
 
 /// The steps shared by every way of sending a message-like event: check that
@@ -499,6 +538,8 @@ async fn prepare_message_like_event<'a>(
 
     #[cfg(feature = "e2e-encryption")]
     let mut encryption_info: Option<EncryptionInfo> = None;
+    #[cfg(feature = "e2e-encryption")]
+    let mut room_key_withheld = None;
     #[cfg(not(feature = "e2e-encryption"))]
     let encryption_info: Option<EncryptionInfo> = None;
 
@@ -523,6 +564,7 @@ async fn prepare_message_like_event<'a>(
             let result = olm.encrypt_room_event_raw(room.room_id(), event_type, &content).await?;
             content = result.content.cast();
             encryption_info = Some(result.encryption_info);
+            room_key_withheld = result.room_key_withheld;
             event_type = "m.room.encrypted";
         }
     } else {
@@ -530,7 +572,14 @@ async fn prepare_message_like_event<'a>(
         trace!("Sending plaintext event because the room is NOT encrypted.");
     }
 
-    Ok(PreparedMessageLikeEvent { txn_id, event_type, content, encryption_info })
+    Ok(PreparedMessageLikeEvent {
+        txn_id,
+        event_type,
+        content,
+        encryption_info,
+        #[cfg(feature = "e2e-encryption")]
+        room_key_withheld,
+    })
 }
 
 /// Future returned by [`Room::send_attachment`].

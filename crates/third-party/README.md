@@ -2,9 +2,9 @@
 
 Axon vendors `matrix-sdk-base` 0.20.0 and `matrix-sdk` 0.20.0, both from upstream revision `bc1c5da3fbd63c4e9eaa8679bb60c36a8ec58c3b`.
 The crates.io release archive SHA-256 is `a267449937fe6d4bf51c9d99140d38bd112b0c92436f1d918c67996a5715c69e` for `matrix-sdk-base` and `7c85e754bb692451d5bbd9658d8a1901d3b9095db0cde5093f51873ea2b3a0b9` for `matrix-sdk`.
-The SDK, SDK UI, and base dependency are pinned to 0.20.0; Cargo's root patch selects these sources for all consumers.
-Both directories are server dependencies, excluded from workspace membership.
-The `matrix-sdk-base` patches are described first; the `matrix-sdk` patches are under [Forgetting a room's event cache](#forgetting-a-rooms-event-cache) and [Dispatch boundary for asynchronous send](#dispatch-boundary-for-asynchronous-send).
+The SDK, SDK UI, base, and crypto dependencies are pinned to 0.20.0.
+Cargo's root patch selects these sources for all consumers.
+The vendored directories are server dependencies, excluded from workspace membership.
 
 `member-count-provenance.patch` contains the member-count changes relative to that release.
 Apply `encryption-state-monotonic.patch` afterward for the encryption-state correction below.
@@ -48,10 +48,11 @@ On an SDK upgrade, verify both fresh state lookups and monotonic encryption evid
 
 ## Forgetting a room's event cache
 
-`matrix-sdk-forget-room.patch` is the first of the two `matrix-sdk` patches; it changes only `src/event_cache/`.
+`matrix-sdk-forget-room.patch` is the first `matrix-sdk` patch; it changes only `src/event_cache/`.
 It is upstream [matrix-org/matrix-rust-sdk#7511](https://github.com/matrix-org/matrix-rust-sdk/pull/7511) (merged 2026-11-30, after 0.20.0) without its changelog entry and integration test; it applies to 0.20.0 without fuzz.
 The vendored manifest drops the `[[test]]` target, as the upstream integration tests are omitted; the Apache-2.0 `LICENSE` is the one shipped with `matrix-sdk-base` from the same repository.
-Check the patches with `patch -p1` against a clean copy of the release, this one first and then `matrix-sdk-transmit-guard.patch`: together they must reproduce `src/` exactly.
+Check the patches with `patch -p1` against a clean copy of the release, in this order: `matrix-sdk-forget-room.patch`, `matrix-sdk-transmit-guard.patch`, and `room-key-withheld-sdk.patch`.
+Together they must reproduce `src/` exactly.
 
 In 0.20.0, `EventCache::forget_room` removes a room's cache object but leaves its cache state registered, so creating the room's cache again fails with `CacheStateAlreadyExists` for the life of the `Client` ([matrix-org/matrix-rust-sdk#7442](https://github.com/matrix-org/matrix-rust-sdk/issues/7442)).
 Axon declines an invite with `Room::leave()`, which forgets an invited room.
@@ -65,7 +66,7 @@ Remove the vendored `matrix-sdk` once a released SDK includes the fix and that t
 ## Dispatch boundary for asynchronous send
 
 `matrix-sdk-transmit-guard.patch` is the second `matrix-sdk` patch, applied after `matrix-sdk-forget-room.patch`; the two touch disjoint files.
-Regenerate it by diffing each file it changes against the registry copy, and check both patches together as described in the previous section.
+Regenerate it by diffing each file it changes against the registry copy, and check the SDK patches together as described in the previous section.
 
 ADR 0143 needs to commit a durable dispatch marker after the SDK has prepared a room event and before the final `PUT` can reach the transport ([issue 1260](https://github.com/matrix-axon/matrix-axon/issues/1260)).
 Released 0.20.0 and upstream `main` (checked 2026-12-06) run preparation and dispatch in one `Room::send_raw` future, the preparation helpers and the Olm machine are private, and no upstream issue or pull request proposes a hook.
@@ -94,3 +95,25 @@ Owner: [@ajkessel](https://github.com/ajkessel), an `axon-sync` maintainer in th
 The owner re-applies and re-runs the spike tests on every `matrix-sdk` upgrade, decides when to propose the two APIs upstream (not yet proposed), and removes the patch once a released SDK offers an equivalent boundary.
 `prepare()` reads the encryption state through `latest_encryption_state()`, which reuses a cached `NotEncrypted`, so the worker must also run the fresh lookup that the preview path uses (`fresh_room_encryption`) before preparing, and refuse any disagreement; the spike's `dispatch` shows the order.
 On an upgrade, also check that preparation is still the only step before the event request, that the token-refresh resend is still the only automatic resend besides `RequestConfig` retries, and that the upstream unit and integration tests pass against the patched crate.
+
+## Outbound room key withholding
+
+Axon also vendors `matrix-sdk-crypto` 0.20.0 from the same revision.
+The crates.io release archive SHA-256 is `bd0e813e43b1fae639f7907702a3f65a963e2deac86b31ba56351469af91ba31`.
+Apply `room-key-withheld-crypto.patch` to that crate and `room-key-withheld-sdk.patch` to the SDK.
+The hooks carry counts from the identity-based recipient selection for the outbound session that encrypted the event.
+The counts come from the most recent sharing pass for that session, including when the SDK suppresses duplicate withheld notices.
+Concurrent sends can share a session, so a send can observe counts refreshed by another sharing pass for that session.
+A transaction replay may return an earlier event ID, so Axon compares the event's ciphertext with the send attempt before associating a new report.
+No recipient IDs or key material reach the reporting API.
+
+On SDK upgrades, apply the crypto patch to `crates/matrix-sdk-crypto` in an upstream SDK source checkout at the pinned revision.
+The source checkout provides the upstream test fixtures omitted from the published crate.
+From the upstream workspace root, run:
+
+```sh
+cargo test -p matrix-sdk-crypto --lib test_capture_room_key_withheld_for_reused_session
+```
+
+The regression checks that counts survive reuse of a Megolm session after the withheld notices have been sent, and that a later sharing pass clears the report when no devices are excluded.
+Remove these patches once the SDK exposes equivalent per-send information.
