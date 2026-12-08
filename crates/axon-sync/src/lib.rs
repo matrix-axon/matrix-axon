@@ -25,6 +25,8 @@ mod bounded_body;
 mod client;
 mod devices;
 mod discovery;
+#[cfg(test)]
+mod dispatch_boundary_spike;
 mod display_names;
 mod engine;
 mod error;

@@ -38,7 +38,12 @@ use ruma::api::{
 use tokio::sync::{Semaphore, SemaphorePermit};
 use tracing::{Instrument, debug, error, field::debug, trace};
 
-use crate::{HttpResult, config::RequestConfig, error::HttpError};
+use crate::{
+    HttpResult,
+    config::RequestConfig,
+    error::HttpError,
+    transmit_guard::{SharedTransmitGuard, TransmitAttempt, TransmitReason},
+};
 
 #[cfg(not(target_family = "wasm"))]
 mod native;
@@ -155,13 +160,47 @@ impl HttpClient {
         R::Authentication: SupportedAuthScheme,
         HttpError: From<FromHttpResponseError<R::EndpointError>>,
     {
+        self.send_guarded(
+            request,
+            config,
+            homeserver,
+            access_token,
+            path_builder_input,
+            send_progress,
+            None,
+        )
+    }
+
+    /// [`Self::send`], running `transmit_guard` before each transmission.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn send_guarded<R>(
+        &self,
+        request: R,
+        config: Option<RequestConfig>,
+        homeserver: String,
+        access_token: Option<&str>,
+        path_builder_input: <R::PathBuilder as path_builder::PathBuilder>::Input<'_>,
+        send_progress: SharedObservable<TransmissionProgress>,
+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
+    ) -> impl Future<Output = Result<R::IncomingResponse, HttpError>>
+    where
+        R: OutgoingRequest + Debug,
+        R::Authentication: SupportedAuthScheme,
+        HttpError: From<FromHttpResponseError<R::EndpointError>>,
+    {
         let config = config.unwrap_or(self.request_config);
 
         async move {
             let request = self
                 .serialize_request(request, config, homeserver, access_token, path_builder_input)
                 .map_err(HttpError::IntoHttp)?;
-            self.send_http_request::<R::IncomingResponse>(request, config, send_progress).await
+            self.send_http_request::<R::IncomingResponse>(
+                request,
+                config,
+                send_progress,
+                transmit_guard,
+            )
+            .await
         }
         .instrument(make_span(self, &config))
     }
@@ -182,8 +221,9 @@ impl HttpClient {
         let config = config.unwrap_or(self.request_config);
 
         async move {
-            let response =
-                self.send_http_request::<RawResponse>(request, config, Default::default()).await?;
+            let response = self
+                .send_http_request::<RawResponse>(request, config, Default::default(), None)
+                .await?;
             Ok(response.0)
         }
         .instrument(make_span(self, &config))
@@ -194,6 +234,7 @@ impl HttpClient {
         request: http::Request<Bytes>,
         config: RequestConfig,
         send_progress: SharedObservable<TransmissionProgress>,
+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
     ) -> Result<R, HttpError>
     where
         R: IncomingResponse,
@@ -234,7 +275,12 @@ impl HttpClient {
             debug!("Got response");
         }
         fn log_error(e: &HttpError) {
-            error!("Error while sending request: {e:?}");
+            // A refusal is the guard working as intended, not a failure.
+            if let HttpError::TransmitRefused { .. } = e {
+                debug!("Transmit guard refused the request: {e}");
+            } else {
+                error!("Error while sending request: {e:?}");
+            }
         }
 
         record_request_uri_and_size(&request);
@@ -245,7 +291,8 @@ impl HttpClient {
         // There's a bunch of state in send_request, factor out a pinned
         // inner future to reduce the size of futures that await this
         // function.
-        match Box::pin(self.send_request::<R>(request, config, send_progress)).await {
+        match Box::pin(self.send_request::<R>(request, config, send_progress, transmit_guard)).await
+        {
             Ok(response) => {
                 log_got_response();
                 Ok(response)
@@ -272,6 +319,28 @@ fn make_span(client: &HttpClient, config: &RequestConfig) -> tracing::Span {
         response_size = tracing::field::Empty,
         sentry_event_id = tracing::field::Empty
     )
+}
+
+/// Run `transmit_guard`, if any, for the `retry_number`th transmission of
+/// `request` (counting from 1).
+async fn guard_transmission(
+    transmit_guard: Option<&(SharedTransmitGuard, TransmitReason)>,
+    request: &http::Request<Bytes>,
+    retry_number: u64,
+) -> Result<(), HttpError> {
+    let Some((guard, reason)) = transmit_guard else {
+        return Ok(());
+    };
+    let reason = if retry_number > 1 { TransmitReason::Retry } else { *reason };
+    let attempt = TransmitAttempt {
+        reason,
+        method: request.method().clone(),
+        path: request.uri().path().to_owned(),
+    };
+    guard
+        .before_transmit(attempt)
+        .await
+        .map_err(|source| HttpError::TransmitRefused { reason, source })
 }
 
 /// The raw body of a response to a request sent with

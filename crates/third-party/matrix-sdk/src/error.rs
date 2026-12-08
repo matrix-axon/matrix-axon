@@ -92,6 +92,29 @@ pub enum HttpError {
     /// [`HttpError`] into an [`Arc`] to be able to clone it.
     #[error(transparent)]
     Cached(Arc<HttpError>),
+
+    /// The request's [`TransmitGuard`] refused a transmission, so that
+    /// transmission never reached the transport.
+    ///
+    /// `reason` is the reason the refused transmission was for. A refused
+    /// [`TransmitReason::AuthResend`] follows an explicit `M_UNKNOWN_TOKEN`
+    /// rejection, which this error replaces, so the homeserver did not act on
+    /// the rejected transmission. That proves the request had no effect only
+    /// if the guard allowed no [`TransmitReason::Retry`] of it before the
+    /// rejection. A refused [`TransmitReason::Retry`] follows a transmission
+    /// of unknown outcome.
+    ///
+    /// [`TransmitGuard`]: crate::transmit_guard::TransmitGuard
+    /// [`TransmitReason::AuthResend`]: crate::transmit_guard::TransmitReason::AuthResend
+    /// [`TransmitReason::Retry`]: crate::transmit_guard::TransmitReason::Retry
+    #[error("the transmit guard refused a {reason:?} transmission: {source}")]
+    TransmitRefused {
+        /// Why the refused transmission was about to happen.
+        reason: crate::transmit_guard::TransmitReason,
+        /// The guard's error.
+        #[source]
+        source: crate::transmit_guard::TransmitGuardError,
+    },
 }
 
 #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
