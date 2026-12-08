@@ -56,6 +56,8 @@ use uuid::Uuid;
 use crate::homeserver_gate::{Caller, GateError, HomeserverGate, Outcome};
 use tokio::time::error::Elapsed;
 
+#[cfg(test)]
+mod bridge_spike;
 pub(crate) mod trust;
 
 /// Bound on one room's key-backup download, retries and the local key import
