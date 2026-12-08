@@ -22,6 +22,97 @@ async function expectWithinViewport(page: Page, target: Locator) {
   expect(box.y + box.height).toBeLessThanOrEqual(viewport.height)
 }
 
+test('outgoing messages show the withheld key report after sending and reloading', async ({
+  page,
+}) => {
+  const body = 'This room key was withheld from some devices'
+  const report = { device_count: 3, user_count: 2 }
+  const event = {
+    account_id: ACCOUNT_ID,
+    room_id: ROOM_ID,
+    event_id: '$outgoing-withheld',
+    sender: '@me:hs',
+    type: 'm.room.message',
+    body,
+    content: { msgtype: 'm.text', body },
+    origin_ts: 3_000,
+    arrival_order: 3_000,
+    state_key: null,
+    redacted: false,
+    edited: false,
+    edit_count: 0,
+    relates_to: null,
+  }
+  let sent = false
+  await page.route('**/v1/accounts/*/rooms/*/timeline*', (route) =>
+    sent
+      ? route.fulfill({
+          json: {
+            data: {
+              events: [
+                { ...event, room_key_withheld: report },
+                {
+                  ...event,
+                  event_id: '$incoming-fixture',
+                  origin_ts: 2_000,
+                  arrival_order: 2_000,
+                  sender: '@alice:hs',
+                  body: 'Incoming message fixture',
+                  content: {
+                    msgtype: 'm.text',
+                    body: 'Incoming message fixture',
+                  },
+                  room_key_withheld: report,
+                },
+              ],
+              next_cursor: null,
+            },
+          },
+        })
+      : route.continue(),
+  )
+  await page.route('**/v1/accounts/*/events/*', (route) =>
+    decodeURIComponent(route.request().url()).endsWith(event.event_id)
+      ? route.fulfill({ json: { data: event } })
+      : route.continue(),
+  )
+  await page.route('**/v1/accounts/*/rooms/*/send', (route) => {
+    sent = true
+    return route.fulfill({
+      json: { data: { event_id: event.event_id, room_key_withheld: report } },
+    })
+  })
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectRoomReady(page)
+  await page.getByRole('textbox', { name: /^Message/ }).fill(body)
+  const badge = page
+    .locator('.event-row', { hasText: body })
+    .getByRole('button', {
+      name: 'Room key withheld',
+    })
+  await expect(badge).toHaveCount(0)
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect(badge).toBeVisible()
+  await badge.scrollIntoViewIfNeeded()
+  await expectWithinViewport(page, badge)
+  const details = page.getByText(/from 3 devices across 2 room members/)
+  await expect(details).toBeHidden()
+  await badge.press('Enter')
+  await expect(badge).toHaveAttribute('aria-expanded', 'true')
+  await expect(details).toBeVisible()
+  await expectWithinViewport(page, details)
+  await badge.click()
+  await expect(details).toBeHidden()
+
+  await page.evaluate(() => location.reload())
+  await expect(badge).toBeVisible()
+  await expect(page.getByText('Incoming message fixture')).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Room key withheld' }),
+  ).toHaveCount(1)
+})
+
 test('identity warnings leave room sending available and the review dialog fits', async ({
   page,
 }) => {

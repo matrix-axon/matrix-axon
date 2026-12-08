@@ -42,6 +42,11 @@ export type SendProgress = (
 
 export type EventDto = components['schemas']['EventDto']
 
+type SentEvent = {
+  eventId: string
+  roomKeyWithheld: EventDto['room_key_withheld']
+}
+
 export type StickerSend = Pick<
   components['schemas']['SendStickerRequest'],
   'body' | 'url' | 'info'
@@ -592,6 +597,11 @@ export function createTimelineStore(
    * invisible and nothing waits on a load that may not come back.
    */
   const liveLog: { seq: number; event: EventDto }[] = []
+  // A send response can arrive before the timeline has the event to annotate.
+  const pendingKeyReports = new Map<
+    string,
+    NonNullable<EventDto['room_key_withheld']>
+  >()
   /** The arrival sequence of the newest live event logged. */
   let liveSeq = 0
   /** Rows `ingestLive` appended since `takeLiveAppended` last drained it. */
@@ -1302,6 +1312,14 @@ export function createTimelineStore(
     }
     const list = events.value
     const idx = list.findIndex((e) => e.event_id === event.event_id)
+    const report =
+      event.room_key_withheld ??
+      pendingKeyReports.get(event.event_id) ??
+      list[idx]?.room_key_withheld
+    if (!event.redacted && report != null) {
+      event = { ...event, room_key_withheld: report }
+    }
+    pendingKeyReports.delete(event.event_id)
     if (idx !== -1) {
       // Known id: replace in place (live edit/redact, or own send reconciled).
       events.value = list.map((e, i) => (i === idx ? event : e))
@@ -1357,16 +1375,16 @@ export function createTimelineStore(
     }
   }
 
-  /** Like `mutate`, but also returns the success payload's `event_id`. */
+  /** Like `mutate`, but also returns the accepted send's event ID and report. */
   async function mutateWithResult(
     call: () => Promise<{
-      data?: { data: { event_id: string } }
+      data?: { data: components['schemas']['SendResultDto'] }
       error?: unknown
       response?: Response
     }>,
     progress?: SendProgress,
   ): Promise<
-    | { ok: true; eventId: string }
+    | ({ ok: true } & SentEvent)
     | {
         ok: false
         status?: number
@@ -1407,7 +1425,11 @@ export function createTimelineStore(
       }
       error.value = null
       if (progress !== undefined) await progress('sent', data.data.event_id)
-      return { ok: true, eventId: data.data.event_id }
+      return {
+        ok: true,
+        eventId: data.data.event_id,
+        roomKeyWithheld: data.data.room_key_withheld,
+      }
     } catch (cause) {
       // A failed durable completion may have followed a real success. Keep
       // its dispatch intent for recovery, never turn it into safe retry.
@@ -1552,8 +1574,26 @@ export function createTimelineStore(
    */
   async function reconcileEcho(
     localId: string,
-    eventId: string,
+    { eventId, roomKeyWithheld }: SentEvent,
   ): Promise<void> {
+    if (roomKeyWithheld != null) {
+      const existing = events.value.find((event) => event.event_id === eventId)
+      if (existing !== undefined) {
+        if (!existing.redacted) {
+          events.value = events.value.map((event) =>
+            event.event_id === eventId
+              ? { ...event, room_key_withheld: roomKeyWithheld }
+              : event,
+          )
+        }
+      } else {
+        pendingKeyReports.set(eventId, roomKeyWithheld)
+        if (pendingKeyReports.size > PAGE_LIMIT) {
+          const oldest = pendingKeyReports.keys().next().value
+          if (oldest !== undefined) pendingKeyReports.delete(oldest)
+        }
+      }
+    }
     let data
     try {
       ;({ data } = await api.GET(
@@ -1574,7 +1614,11 @@ export function createTimelineStore(
     // match can miss — e.g. the echo's sender was '' because rooms hadn't loaded
     // when the send was made), replacing the echo would put the same event_id in
     // the slice twice. Drop the echo instead (WCR-07).
-    const confirmed = data.data
+    pendingKeyReports.delete(eventId)
+    const confirmed =
+      !data.data.redacted && roomKeyWithheld != null
+        ? { ...data.data, room_key_withheld: roomKeyWithheld }
+        : data.data
     const alreadyAppended = events.value.some(
       (event) => event.event_id === confirmed.event_id,
     )
@@ -1648,7 +1692,7 @@ export function createTimelineStore(
       }
       return false
     }
-    await reconcileEcho(localId, result.eventId)
+    await reconcileEcho(localId, result)
     return true
   }
 
@@ -1690,7 +1734,7 @@ export function createTimelineStore(
       failEcho(localId, result.trustFailure)
       return false
     }
-    await reconcileEcho(localId, result.eventId)
+    await reconcileEcho(localId, result)
     return true
   }
 
@@ -1943,7 +1987,7 @@ export function createTimelineStore(
       failEcho(localId, result.trustFailure)
       return false
     }
-    await reconcileEcho(localId, result.eventId)
+    await reconcileEcho(localId, result)
     return true
   }
 

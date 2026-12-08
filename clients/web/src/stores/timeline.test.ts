@@ -1613,9 +1613,12 @@ describe('ingestLive', () => {
   })
 
   it('drops a pending local echo the live event confirms (own-send race)', async () => {
+    const report = { device_count: 3, user_count: 2 }
     server.use(
       http.post(SEND_PATH, () =>
-        HttpResponse.json({ data: { event_id: '$real' } }),
+        HttpResponse.json({
+          data: { event_id: '$real', room_key_withheld: report },
+        }),
       ),
       // The reconcile GET misses, so the echo is still pending when the live
       // frame for the same send arrives.
@@ -1631,6 +1634,12 @@ describe('ingestLive', () => {
     )
     expect(store.events.value.map((e) => e.event_id)).toEqual(['$real'])
     expect(store.events.value[0].localEcho).toBeUndefined()
+    expect(store.events.value[0].room_key_withheld).toEqual(report)
+
+    store.ingestLive(
+      event('$real', 999, { sender: '@alice:hs', body: 'hello' }),
+    )
+    expect(store.events.value[0].room_key_withheld).toEqual(report)
   })
 
   it('one frame confirms only one of two identical pending echoes (WCR-07)', async () => {
