@@ -263,6 +263,10 @@ When several Matrix accounts are signed in, **Default account** on the Accounts 
 
 ### Decryption and identity warnings
 
+On your outgoing messages, **Room key withheld** shows that Axon excluded one or more devices when sharing that message's room key.
+Select the badge to see how many devices and Matrix accounts were affected at send time.
+The counts can include your own devices.
+
 The room and thread timelines show the reason Axon could not decrypt a message when the server provides it (ADR 0136).
 If a sender withholds keys from Axon's unverified device, use **Verify device** or **Recover keys** for that Matrix account.
 Verification can help with new messages.

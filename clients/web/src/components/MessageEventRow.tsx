@@ -2,6 +2,7 @@ import { EmojiPicker } from './EmojiPicker'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -324,6 +325,8 @@ export function MessageEventRow({
   onMutation?: () => void
 }) {
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [withheldDetailsOpen, setWithheldDetailsOpen] = useState(false)
+  const withheldDetailsId = useId()
   // Sender tooltips share one position above the message's reaction row.
   // A focused chip must yield when the pointer enters another chip.
   const [reactionTooltipKey, setReactionTooltipKey] = useState<string | null>(
@@ -343,6 +346,7 @@ export function MessageEventRow({
   const replyTo = inReplyToId(event)
   const threadSummary = threads?.summaries.value.get(event.event_id)
   const own = ownUserId !== null && event.sender === ownUserId
+  const withheld = own && !event.redacted ? event.room_key_withheld : null
   const pending = event.localEcho?.status === 'pending'
   const failed = event.localEcho?.status === 'failed'
   const editable = isEditable(event, ownUserId)
@@ -530,6 +534,17 @@ export function MessageEventRow({
             touchHoldEnabled={touchHoldEnabled}
             cancelPendingLinkCopyRef={cancelTimestampLinkCopy}
           />
+          {withheld != null && (
+            <button
+              type="button"
+              class="badge room-key-withheld-badge"
+              aria-expanded={withheldDetailsOpen}
+              aria-controls={withheldDetailsId}
+              onClick={() => setWithheldDetailsOpen(!withheldDetailsOpen)}
+            >
+              Room key withheld
+            </button>
+          )}
           <FailedSend event={event} timeline={timeline} />
           {event.edited && (
             <button
@@ -643,6 +658,19 @@ export function MessageEventRow({
             </span>
           )}
         </div>
+        {withheld != null && (
+          <p
+            class="room-key-withheld-details"
+            id={withheldDetailsId}
+            hidden={!withheldDetailsOpen}
+          >
+            Axon withheld this room key from {withheld.device_count}{' '}
+            {withheld.device_count === 1 ? 'device' : 'devices'} across{' '}
+            {withheld.user_count}{' '}
+            {withheld.user_count === 1 ? 'Matrix account' : 'Matrix accounts'}{' '}
+            when you sent this message. This can include your own devices.
+          </p>
+        )}
         {replyTo !== null && (
           <ReplyContext
             accountId={accountId}

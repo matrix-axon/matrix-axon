@@ -693,6 +693,34 @@ describe('createTimelineStore', () => {
       })
     }
 
+    it('keeps a send report when its live frame arrives outside the slice', async () => {
+      const report = { device_count: 3, user_count: 2 }
+      const sent = event('$sent', 200, { body: 'hello' })
+      server.use(
+        pagedTimeline([event('$old', 100), sent]),
+        http.post(SEND_PATH, () =>
+          HttpResponse.json({
+            data: { event_id: sent.event_id, room_key_withheld: report },
+          }),
+        ),
+        http.get(EVENT_PATH, () => new HttpResponse(null, { status: 404 })),
+      )
+      const store = makeStore()
+      await store.jumpTo(100)
+      expect(store.atEnd.value).toBe(false)
+      await store.send('hello', { senderId: '@alice:hs' })
+      store.ingestLive(sent)
+      expect(
+        store.events.value.some((row) => row.event_id === sent.event_id),
+      ).toBe(false)
+
+      await store.loadNewer()
+      const loaded = store.events.value.find(
+        (row) => row.event_id === sent.event_id,
+      )
+      expect(loaded?.room_key_withheld).toEqual(report)
+    })
+
     it('jumpTo clears atEnd; loadNewer appends the contiguous newer run', async () => {
       const all = [event('$1', 100), event('$2', 200), event('$3', 300)]
       server.use(pagedTimeline(all))
@@ -1613,9 +1641,12 @@ describe('ingestLive', () => {
   })
 
   it('drops a pending local echo the live event confirms (own-send race)', async () => {
+    const report = { device_count: 3, user_count: 2 }
     server.use(
       http.post(SEND_PATH, () =>
-        HttpResponse.json({ data: { event_id: '$real' } }),
+        HttpResponse.json({
+          data: { event_id: '$real', room_key_withheld: report },
+        }),
       ),
       // The reconcile GET misses, so the echo is still pending when the live
       // frame for the same send arrives.
@@ -1631,6 +1662,45 @@ describe('ingestLive', () => {
     )
     expect(store.events.value.map((e) => e.event_id)).toEqual(['$real'])
     expect(store.events.value[0].localEcho).toBeUndefined()
+    expect(store.events.value[0].room_key_withheld).toEqual(report)
+
+    store.ingestLive(
+      event('$real', 999, { sender: '@alice:hs', body: 'hello' }),
+    )
+    expect(store.events.value[0].room_key_withheld).toEqual(report)
+  })
+
+  it('carries the send report through a single-event refetch and hides it on redaction', async () => {
+    const report = { device_count: 3, user_count: 2 }
+    let sent = event('$real', 100, { body: 'hello' })
+    server.use(
+      http.post(SEND_PATH, () =>
+        HttpResponse.json({
+          data: { event_id: sent.event_id, room_key_withheld: report },
+        }),
+      ),
+      http.get(EVENT_PATH, () => HttpResponse.json({ data: sent })),
+    )
+    const store = makeStore()
+    await store.send('hello', { senderId: '@alice:hs' })
+
+    sent = { ...sent, body: 'edited', edited: true }
+    store.ingestLive(
+      event('$edit', 101, {
+        relates_to: { rel_type: 'm.replace', event_id: sent.event_id },
+      }),
+    )
+    await vi.waitFor(() => expect(store.events.value[0].body).toBe('edited'))
+    expect(store.events.value[0].room_key_withheld).toEqual(report)
+
+    sent = { ...sent, body: null, redacted: true }
+    store.ingestLive(
+      event('$edit-again', 102, {
+        relates_to: { rel_type: 'm.replace', event_id: sent.event_id },
+      }),
+    )
+    await vi.waitFor(() => expect(store.events.value[0].redacted).toBe(true))
+    expect(store.events.value[0].room_key_withheld).toBeUndefined()
   })
 
   it('one frame confirms only one of two identical pending echoes (WCR-07)', async () => {

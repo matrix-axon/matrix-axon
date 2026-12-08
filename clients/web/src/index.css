@@ -2900,6 +2900,24 @@ p.timeline-edge {
   min-width: 0;
 }
 
+.event-head:has(> .room-key-withheld-badge) {
+  flex-wrap: wrap;
+}
+
+button.room-key-withheld-badge,
+button.room-key-withheld-badge:hover:not(:disabled) {
+  flex: none;
+  background: transparent;
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.room-key-withheld-details {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0.25rem 0;
+}
+
 .event-sender {
   min-width: 0;
   overflow: hidden;
