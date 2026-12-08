@@ -210,7 +210,9 @@ These can only occur with the setting on.
 A successful send can also include `room_key_withheld` with counts of devices and users excluded by the identity-based sharing policy.
 Axon records the report on a best-effort basis after the homeserver accepts the original send.
 Stored timeline and event reads include the report when it was recorded, so clients can display it after a reload.
-The counts can include the sender's own devices and reflect Axon's decision at send time.
+The counts can include the sender's own devices.
+They reflect the most recent sharing pass for the Megolm session when the SDK encrypts the event.
+A concurrent send in the same session can refresh the counts before encryption reads them.
 Devices may obtain the key later.
 Edits do not generate a report or change the original message's counts.
 

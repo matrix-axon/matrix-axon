@@ -1867,20 +1867,30 @@ impl SdkGateway {
                 room.client().send(request).await
             })
             .await;
-            let matched = event.is_ok_and(|result| {
-                result.is_ok_and(|result| {
-                    result
-                        .event
-                        .get_field::<Value>("content")
-                        .ok()
-                        .flatten()
-                        .is_some_and(|content| {
-                            content.get("ciphertext").and_then(Value::as_str)
-                                == Some(ciphertext.as_str())
-                        })
-                })
-            });
-            if !matched {
+            let event = match event {
+                Ok(Ok(event)) => event,
+                Ok(Err(error)) => {
+                    let status = error
+                        .as_client_api_error()
+                        .map(|error| error.status_code.as_u16());
+                    tracing::warn!(%account_id, %room_id, %event_id, status, "event lookup failed for outbound key report");
+                    return event_id.to_string();
+                }
+                Err(_) => {
+                    tracing::warn!(%account_id, %room_id, %event_id, "event lookup timed out for outbound key report");
+                    return event_id.to_string();
+                }
+            };
+            let content = event.event.get_field::<Value>("content").ok().flatten();
+            let Some(returned_ciphertext) = content
+                .as_ref()
+                .and_then(|content| content.get("ciphertext"))
+                .and_then(Value::as_str)
+            else {
+                tracing::warn!(%account_id, %room_id, %event_id, "event lookup returned no ciphertext for outbound key report");
+                return event_id.to_string();
+            };
+            if returned_ciphertext != ciphertext {
                 tracing::debug!(%account_id, %room_id, %event_id, "no ciphertext match for outbound key report");
                 return event_id.to_string();
             }
@@ -3839,7 +3849,9 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn outgoing_key_report_requires_matching_ciphertext_for_a_transaction() {
-        use axum::{extract::Path, routing, Json, Router};
+        use axum::{
+            extract::Path, http::StatusCode, response::IntoResponse, routing, Json, Router,
+        };
         use matrix_sdk::ruma::api::client::message::send_message_event;
         use matrix_sdk_base::crypto::RoomKeyWithheld;
         use std::sync::{Arc, Mutex};
@@ -3859,6 +3871,15 @@ mod tests {
                         if event_id == "$timeout" {
                             return std::future::pending().await;
                         }
+                        if event_id == "$unavailable" {
+                            return (
+                                StatusCode::NOT_FOUND,
+                                Json(
+                                    json!({"errcode": "M_NOT_FOUND", "error": "event unavailable"}),
+                                ),
+                            )
+                                .into_response();
+                        }
                         let ciphertext = if event_id == "$match" {
                             "this-attempt"
                         } else {
@@ -3872,6 +3893,7 @@ mod tests {
                             "origin_server_ts": 1,
                             "content": { "ciphertext": ciphertext }
                         }))
+                        .into_response()
                     }
                 }),
             );
@@ -3894,6 +3916,7 @@ mod tests {
         for (event_id, expected) in [
             ("$match", Some((3, 2))),
             ("$replay", None),
+            ("$unavailable", None),
             ("$timeout", None),
         ] {
             // Inject the send acknowledgement and its SDK report. The replay
@@ -3922,7 +3945,10 @@ mod tests {
                 "{event_id}"
             );
         }
-        assert_eq!(*lookups.lock().unwrap(), ["$match", "$replay", "$timeout"]);
+        assert_eq!(
+            *lookups.lock().unwrap(),
+            ["$match", "$replay", "$unavailable", "$timeout"]
+        );
         store.delete_account_row(account_id).await.unwrap();
         server.abort();
     }

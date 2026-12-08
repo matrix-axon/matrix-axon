@@ -102,7 +102,8 @@ Axon also vendors `matrix-sdk-crypto` 0.20.0 from the same revision.
 The crates.io release archive SHA-256 is `bd0e813e43b1fae639f7907702a3f65a963e2deac86b31ba56351469af91ba31`.
 Apply `room-key-withheld-crypto.patch` to that crate and `room-key-withheld-sdk.patch` to the SDK.
 The hooks carry counts from the identity-based recipient selection for the outbound session that encrypted the event.
-The counts apply to each send even when the SDK reuses a Megolm session and suppresses duplicate withheld notices.
+The counts come from the most recent sharing pass for that session, including when the SDK suppresses duplicate withheld notices.
+Concurrent sends can share a session, so a send can observe counts refreshed by another sharing pass for that session.
 A transaction replay may return an earlier event ID, so Axon compares the event's ciphertext with the send attempt before associating a new report.
 No recipient IDs or key material reach the reporting API.
 
