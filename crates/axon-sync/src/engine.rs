@@ -1502,6 +1502,10 @@ pub(crate) fn mark_room_state_changes(
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Metadata);
     }
+    if event_type == "m.room.pinned_events" && state_key.is_empty() {
+        ctx.room_details
+            .mark(room_id.as_str(), RoomDetailSource::Pinned);
+    }
     let graph_change = match event_type {
         "m.space.child" | "m.space.parent" => true,
         "m.room.create" | "m.room.tombstone" | "m.room.power_levels" => state_key.is_empty(),

@@ -836,6 +836,7 @@ mod tests {
         let sources = [
             axon_core::RoomDetailSource::Metadata,
             axon_core::RoomDetailSource::SpaceGraph,
+            axon_core::RoomDetailSource::Pinned,
         ];
         assert_eq!(
             room_details.take_pending()[room_id.as_str()],

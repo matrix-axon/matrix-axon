@@ -337,6 +337,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn preexisting_pins_hydrate_and_an_empty_update_clears_them() {
+        use axon_core::{LiveFrame, RoomDetailSource};
         use axon_store::{NewEvent, Store};
 
         let store = Store::connect(&std::env::var("DATABASE_URL").unwrap(), 5)
@@ -418,25 +419,26 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let cancel = CancellationToken::new();
+        let ctx = persist_context(store.clone(), &account);
+        let mut frames = ctx.live_tx.subscribe();
+        let flusher = tokio::spawn(crate::room_details::run(
+            ctx.room_details.clone(),
+            cancel.clone(),
+        ));
         let worker = tokio::spawn(run(
             client(address).await,
-            persist_context(store.clone(), &account),
+            ctx,
             HomeserverGate::for_test(),
             cancel.clone(),
         ));
         let result = tokio::time::timeout(Duration::from_secs(5), async {
-            for (expected_state, expected_pinned) in [(pin_id, &[message_id][..]), (clear_id, &[])]
-            {
-                loop {
-                    let row = store
-                        .room_state(account.account_id, room_id, "m.room.pinned_events", "")
-                        .await
-                        .unwrap();
-                    if row.is_some_and(|row| row.event_id == expected_state) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
+            for expected_pinned in [&[message_id][..], &[]] {
+                let LiveFrame::RoomDetailsChanged(frame) = frames.recv().await.unwrap() else {
+                    panic!("expected a room-details change");
+                };
+                assert_eq!(frame.account_id, account.account_id);
+                assert_eq!(frame.room_id, room_id);
+                assert_eq!(frame.sources, [RoomDetailSource::Pinned].into());
                 let events = pinned().await.unwrap();
                 let pinned_ids: Vec<_> =
                     events.iter().map(|event| event.event_id.as_str()).collect();
@@ -447,9 +449,12 @@ mod tests {
         .await;
         cancel.cancel();
         worker.await.unwrap();
+        flusher.await.unwrap();
         server.abort();
         store.delete_account_row(account.account_id).await.unwrap();
-        result.expect("supplementary sync delivers the current pin and the subsequent unpin");
+        result.expect(
+            "supplementary sync commits and announces the current pin and subsequent unpin",
+        );
     }
 
     #[test]

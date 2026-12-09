@@ -15,14 +15,14 @@ up three more (issue #404):
 
 - **Pinned messages** (`m.room.pinned_events`): resolvable, and ADR 0074
   already treats pin/unpin as notice-worthy in the timeline, but there is no
-  way to read the *current* pinned set.
+  way to read the _current_ pinned set.
 - **Room info** (`m.room.join_rules`, `m.room.history_visibility`,
   `m.room.guest_access`, `m.room.encryption`): four small singleton reads
   answering "what kind of room is this," none reachable today.
 - **Tombstone / upgrade chain** (`m.room.tombstone` successor,
   `m.room.create.predecessor`): the store already reads `m.room.tombstone`
   internally to hide upgraded rooms from `list_rooms`
-  (`crates/axon-store/src/rooms.rs`), but never tells the client *why* a room
+  (`crates/axon-store/src/rooms.rs`), but never tells the client _why_ a room
   disappeared or where it went.
 
 `axon-api` has one precedent for this shape — `GET
@@ -76,11 +76,10 @@ Four read surfaces, all under `/v1/accounts/{account_id}/rooms/{room_id}/`:
    The existing `purge_on_leave` ingestion rules still apply to departed rooms.
    An explicit empty `pinned` array clears the list.
    The endpoint resolves pins from Axon's stored timeline.
+   After a change to the stored singleton commits, `room_details.changed` names the `pinned` source so an open client can re-read the list.
 
-   Web Room Information re-reads `/pinned` when the panel opens or the WebSocket reconnects.
-   It also re-reads when a pin event arrives via the live timeline (ADR 0133).
-   A panel opened before supplementary sync stores the pin state can keep showing an empty list until one of those refreshes.
-   Refreshing an open panel when supplementary state arrives requires a server notification and a web handler that re-reads `/pinned`.
+   Clients should re-read `/pinned` on the `pinned` notification, when opening the view, and on reconnect.
+   Clients that only refresh on opening, reconnect, or a live timeline pin event can keep showing an empty list until one of those refreshes.
 
 3. **`info`** — bundles `join_rules`, `history_visibility`, `guest_access`,
    `encryption` as one read, each an independent singleton `room_state`

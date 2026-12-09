@@ -308,9 +308,9 @@ struct RoomDetailsFramePayload {
     /// `space_hierarchy` (`GET …/space/hierarchy` of this room, a space),
     /// `discovery` (`GET …/discovery` of this room, an unjoined room),
     /// `identity_changes` (`GET …/info`), `space_graph` (the account's
-    /// `GET …/spaces/graph`), and `space_browse` (the root's
+    /// `GET …/spaces/graph`), `space_browse` (the root's
     /// `GET …/space/browse` and the account's cached discovered memberships),
-    /// in that order.
+    /// and `pinned` (`GET …/pinned`), in that order.
     /// Clients ignore values they do not know. Route `space_graph` by the
     /// envelope's account ID alone. Its room ID names one affected room.
     sources: Vec<&'static str>,
@@ -327,6 +327,7 @@ fn room_detail_source(source: RoomDetailSource) -> &'static str {
         RoomDetailSource::IdentityChanges => "identity_changes",
         RoomDetailSource::SpaceGraph => "space_graph",
         RoomDetailSource::SpaceBrowse => "space_browse",
+        RoomDetailSource::Pinned => "pinned",
     }
 }
 
@@ -1094,6 +1095,7 @@ mod tests {
             account_id,
             room_id: "!r:localhost".to_owned(),
             sources: [
+                RoomDetailSource::Pinned,
                 RoomDetailSource::SpaceBrowse,
                 RoomDetailSource::SpaceGraph,
                 RoomDetailSource::IdentityChanges,
@@ -1109,7 +1111,7 @@ mod tests {
         assert_eq!(v["account_id"], account_id.to_string());
         assert_eq!(
             v["payload"],
-            serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse"]})
+            serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse", "pinned"]})
         );
     }
 
