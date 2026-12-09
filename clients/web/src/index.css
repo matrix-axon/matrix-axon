@@ -1930,6 +1930,28 @@ a.button-like {
   background: var(--bg-raised);
 }
 
+/* Touch targets: the 28px × is too small to hit reliably on a phone (Apple's
+   HIG minimum is 44pt). On coarse pointers the field grows to 44px and the
+   button fills its right end; the glyph keeps its size. */
+@media (pointer: coarse) {
+  .name-filter {
+    min-height: 44px;
+    padding-right: 2.9rem;
+  }
+
+  .name-filter-clear {
+    /* Span the input box exactly; `input` carries a 0.15rem top margin. */
+    top: 0.15rem;
+    right: 0;
+    bottom: 0;
+    width: 44px;
+    height: auto;
+    min-height: 0;
+    border-radius: 6px;
+    transform: none;
+  }
+}
+
 .sort-select {
   display: inline-flex;
   align-items: center;
