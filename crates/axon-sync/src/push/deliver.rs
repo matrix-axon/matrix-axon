@@ -233,12 +233,18 @@ impl EnvironmentRefusals {
 
     /// Record a refusal. Returns `true` when it is the first since the
     /// cooldown last ran out, so the caller logs it once.
+    ///
+    /// Only that first refusal starts the cooldown. One that lands inside it
+    /// comes from a send already in flight when the first was recorded, and
+    /// must not push the end out by however late it arrived.
     fn record(&self, environment: ApnsEnvironment, now: Instant) -> bool {
         let mut refused = self.0.lock().expect("apns environment lock");
         let slot = &mut refused[environment.slot()];
         let first =
             slot.is_none_or(|at| now.saturating_duration_since(at) >= APNS_ENVIRONMENT_COOLDOWN);
-        *slot = Some(now);
+        if first {
+            *slot = Some(now);
+        }
         first
     }
 }
@@ -739,6 +745,12 @@ impl LiveTransport {
                  environment is \"Sandbox & Production\", or delete the stale \
                  registrations"
             );
+        } else {
+            tracing::debug!(
+                registration_id = %registration_id,
+                environment = environment.name(),
+                "APNs refused the key for this environment; send was already in flight"
+            );
         }
     }
 
@@ -978,8 +990,6 @@ where
         .copied()
 }
 
-/// `true` when APNs rejected the provider JWT itself. The cached token must
-/// be dropped so the next wake mints a new one. The registration stays.
 /// `BadEnvironmentKeyInToken`: the key's environment does not match the host.
 ///
 /// Unlike an expired or invalid token this is not fixed by minting a new JWT.
@@ -987,6 +997,8 @@ fn apns_environment_rejected(status: u16, body: &[u8]) -> bool {
     status == 403 && parse_reason(body).reason.as_deref() == Some("BadEnvironmentKeyInToken")
 }
 
+/// `true` when APNs rejected the provider JWT itself. The cached token must
+/// be dropped so the next wake mints a new one. The registration stays.
 fn apns_provider_token_rejected(status: u16, body: &[u8]) -> bool {
     status == 403
         && matches!(
@@ -1131,8 +1143,15 @@ mod tests {
         assert!(!refusals.is_refused(ApnsEnvironment::Sandbox, after));
         assert!(refusals.record(ApnsEnvironment::Sandbox, after));
         assert!(refusals.is_refused(ApnsEnvironment::Sandbox, after));
-        // A refusal inside a cooldown is not "first" and extends nothing new.
+        // A refusal inside a cooldown is not "first", and it does not push the
+        // end of the cooldown out: an in-flight send that started before the
+        // first refusal lands late, and must not extend it by its lateness.
         assert!(!refusals.record(ApnsEnvironment::Sandbox, after + Duration::from_secs(1)));
+        assert!(refusals.is_refused(
+            ApnsEnvironment::Sandbox,
+            after + APNS_ENVIRONMENT_COOLDOWN - Duration::from_secs(1)
+        ));
+        assert!(!refusals.is_refused(ApnsEnvironment::Sandbox, after + APNS_ENVIRONMENT_COOLDOWN));
     }
 
     #[test]
