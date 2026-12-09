@@ -22,8 +22,7 @@ use crate::engine::{
     mark_room_state_changes, parse_raw_json, state_redaction_evidence, PersistContext,
 };
 
-/// Singleton state used by room details, room lists, and spaces.
-/// Never request a member list or enumerate state keys.
+/// Singleton state types covered by redaction hints and repair.
 pub(crate) const STATE_TYPES: &[&str] = &[
     "m.room.canonical_alias",
     "m.room.create",
@@ -40,9 +39,8 @@ pub(crate) const STATE_TYPES: &[&str] = &[
     "m.room.pinned_events",
 ];
 
-/// The [`STATE_TYPES`] only the supplementary connection requests (ADR 0126),
-/// so the SDK cache may never hold them and repair falls back to the stored
-/// tuple.
+/// Guest access and server ACL are requested by supplementary sync (ADR 0126).
+/// Repair checks the stored tuple for these types when the SDK cache has no copy.
 const SUPPLEMENTARY_STATE_TYPES: &[&str] = &["m.room.guest_access", "m.room.server_acl"];
 // Keyed space links can also arrive only through supplementary sync. Repair
 // their stored forms without enumerating the SDK's state keys.
