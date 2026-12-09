@@ -69,6 +69,18 @@ Four read surfaces, all under `/v1/accounts/{account_id}/rooms/{room_id}/`:
    as `Vec<EventDto>` — no new DTO needed. The pinned id list is likewise
    capped (reusing `events.rs`'s existing `RELATION_READ_CAP`) before it drives
    the join, for the same reason.
+
+   Supplementary Sliding Sync requests current `m.room.pinned_events` state for non-invite rooms.
+   The same connection receives subsequent changes.
+   This includes pins set before the account joined.
+   The existing `purge_on_leave` ingestion rules still apply to departed rooms.
+   An explicit empty `pinned` array clears the list.
+   The endpoint resolves pins from Axon's stored timeline.
+   After a change to the stored singleton commits, `room_details.changed` names the `pinned` source so an open client can re-read the list.
+
+   Clients should re-read `/pinned` on the `pinned` notification, when opening the view, and on reconnect.
+   Clients that only refresh on opening, reconnect, or a live timeline pin event can keep showing an empty list until one of those refreshes.
+
 3. **`info`** — bundles `join_rules`, `history_visibility`, `guest_access`,
    `encryption` as one read, each an independent singleton `room_state`
    lookup.
@@ -109,8 +121,9 @@ read addition — separate follow-up work per client once the endpoints exist.
   intended path for `join_rules`/`history_visibility`/`guest_access`/
   `encryption`; a future need for genuinely arbitrary state types can still
   revisit Tier 2, but these four are now covered by typed reads instead.
-- No schema migration, no change to ingestion — this is a read-projection
-  change only, like ADR 0074.
+- The original read projections required no schema migration or ingestion change.
+- Each account's supplementary connection requests one additional singleton per non-invite room.
+  The sync position lives in memory, so the first sweep after a process restart fetches current pin state again.
 - Landing all four together in one PR trades some of the "each PR reviewable
   in isolation" benefit the issue called for, for lower combined overhead;
   future room-state gaps of this shape should default back to one-PR-per-type

@@ -521,6 +521,7 @@ A `room_details.changed` WebSocket frame tells a client which room or account re
 | `identity_changes`   | `GET …/info`               | A room member warning appears, changes, or clears. Transitions between `null` and `[]` are visible on read                                                                       |
 | `space_graph`        | `GET …/spaces/graph`       | A space link or the account's join, visibility, or parent-claim evidence changed                                                                                                 |
 | `space_browse`       | `GET …/space/browse`       | An explicit nested crawl updated the frame's joined root. Re-read `GET …/spaces/discovered` for cached sidebar memberships.                                                      |
+| `pinned`             | `GET …/pinned`             | The room's stored `m.room.pinned_events` singleton changed.                                                                                                                      |
 
 An acquisition job also publishes its source when it ends if a read reported it as `queued` or `running`, so a panel showing a refresh in progress learns it finished even when nothing changed.
 A job dropped from a full queue publishes its source only if a read had seen it.

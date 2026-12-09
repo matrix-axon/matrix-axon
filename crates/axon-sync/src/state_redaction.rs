@@ -22,7 +22,7 @@ use crate::engine::{
     mark_room_state_changes, parse_raw_json, state_redaction_evidence, PersistContext,
 };
 
-/// Metadata plus the display state shared by /info, room lists, and spaces.
+/// Singleton state types covered by redaction hints and repair.
 /// Never request a member list or enumerate state keys.
 pub(crate) const STATE_TYPES: &[&str] = &[
     "m.room.canonical_alias",
@@ -37,11 +37,11 @@ pub(crate) const STATE_TYPES: &[&str] = &[
     "m.room.topic",
     "m.room.avatar",
     "m.room.tombstone",
+    "m.room.pinned_events",
 ];
 
-/// The [`STATE_TYPES`] only the supplementary connection requests (ADR 0126),
-/// so the SDK cache may never hold them and repair falls back to the stored
-/// tuple.
+/// Guest access and server ACL are requested by supplementary sync (ADR 0126).
+/// Repair checks the stored tuple for these types when the SDK cache has no copy.
 const SUPPLEMENTARY_STATE_TYPES: &[&str] = &["m.room.guest_access", "m.room.server_acl"];
 // Keyed space links can also arrive only through supplementary sync. Repair
 // their stored forms without enumerating the SDK's state keys.
@@ -252,10 +252,9 @@ async fn cached_state(
     }
 }
 
-/// Redact Axon's stored tuples of `event_types`, which the SDK cache never
-/// held, for each stored redaction event that targets one (ADR 0126). The
-/// supplementary connection is the only source of these tuples and never
-/// redelivers a redacted target, so nothing else would apply the redaction.
+/// Redact Axon's stored tuples of `event_types` when a stored redaction event
+/// targets one and the SDK cache may lack its current form (ADR 0126).
+/// The supplementary connection does not redeliver a target on redaction.
 /// This is what the SDK store does to the state it holds: ruma's `redact`
 /// under the room's version rules, with the same trust in a synced redaction.
 async fn reconcile_stored_state(
@@ -381,21 +380,24 @@ async fn reconcile_room(
     check_space_links: bool,
     after: &mut Option<RepairCursor>,
 ) {
-    let mut missing = Vec::new();
+    // Pins can come from an explicit SDK room subscription as well as
+    // supplementary sync. A cached SDK event can predate the current tuple,
+    // so also check the persisted pins directly after applying SDK evidence.
+    // Keep pins in the periodic sweep as well as the hint path so a redaction
+    // seen before its pin state arrives can still be repaired.
+    let mut stored_types = vec!["m.room.pinned_events"];
     for event_type in STATE_TYPES {
         match cached_state(ctx, client, room_id, event_type).await {
             Cached::Redacted(ev, value) => apply(ctx, room_id, event_type, &ev, &value).await,
             Cached::Missing if SUPPLEMENTARY_STATE_TYPES.contains(event_type) => {
-                missing.push(*event_type);
+                stored_types.push(*event_type);
             }
             Cached::Missing | Cached::Unusable => {}
         }
     }
     // Singleton repairs run ahead of bounded space-link paging on every
     // pass. A singleton hint may arrive after this room's link cursor moved.
-    if !missing.is_empty() {
-        reconcile_stored_state(ctx, client, room_id, &missing, &mut None).await;
-    }
+    reconcile_stored_state(ctx, client, room_id, &stored_types, &mut None).await;
     if check_space_links {
         reconcile_stored_state(ctx, client, room_id, SPACE_LINK_TYPES, after).await;
     } else {
@@ -783,12 +785,11 @@ mod tests {
         );
     }
 
-    /// Guest access and server ACL can reach Axon only through the
-    /// supplementary connection, so the SDK cache never holds them. A synced
-    /// redaction must still prune them and announce the change (ADR 0126).
+    /// A synced redaction must prune supplementary state even if the SDK
+    /// cache is missing it or holds a superseded event (ADR 0126).
     #[tokio::test]
     #[ignore = "requires Postgres"]
-    async fn supplementary_only_state_is_redacted_without_an_sdk_copy() {
+    async fn supplementary_state_is_redacted_with_missing_or_stale_sdk_state() {
         let (ctx, client, room_id, mut state_redaction_rx) = repair_fixture().await;
         let (store, room_details) = (&ctx.store, &ctx.room_details);
         // The supplementary transport's projection; the SDK never sees these.
@@ -804,6 +805,12 @@ mod tests {
                 "",
                 "$acl:localhost",
                 json!({"allow": ["*"], "deny": ["evil.example"], "allow_ip_literals": false}),
+            ),
+            (
+                "m.room.pinned_events",
+                "",
+                "$pins:localhost",
+                json!({"pinned": ["$message:localhost"]}),
             ),
             (
                 "m.space.child",
@@ -832,6 +839,7 @@ mod tests {
         let sources = [
             axon_core::RoomDetailSource::Metadata,
             axon_core::RoomDetailSource::SpaceGraph,
+            axon_core::RoomDetailSource::Pinned,
         ];
         assert_eq!(
             room_details.take_pending()[room_id.as_str()],
@@ -840,10 +848,19 @@ mod tests {
         // Nothing to repair before a redaction is stored.
         reconcile_room(&ctx, &client, &room_id, true, &mut None).await;
         assert!(room_details.take_pending().is_empty());
+        // A previous explicit subscription left older pins in the SDK cache.
+        let older_pins = json!({"type":"m.room.pinned_events", "state_key":"",
+            "event_id":"$older-pins:localhost", "sender":"@alice:localhost",
+            "origin_server_ts":9, "content":{"pinned":[]}});
+        let raw: Raw<AnySyncStateEvent> = Raw::from_json_string(older_pins.to_string()).unwrap();
+        let mut changes = StateChanges::default();
+        changes.add_state_event(&room_id, raw.deserialize().unwrap(), raw);
+        client.state_store().save_changes(&changes).await.unwrap();
         // The primary connection persists the timeline redactions.
         for (redaction_id, target) in [
             ("$redact-guest:localhost", "$guest:localhost"),
             ("$redact-acl:localhost", "$acl:localhost"),
+            ("$redact-pins:localhost", "$pins:localhost"),
             ("$redact-child:localhost", "$child:localhost"),
             ("$redact-parent:localhost", "$parent:localhost"),
         ] {
@@ -883,6 +900,12 @@ mod tests {
                 "",
                 "$acl:localhost",
                 "$redact-acl:localhost",
+            ),
+            (
+                "m.room.pinned_events",
+                "",
+                "$pins:localhost",
+                "$redact-pins:localhost",
             ),
             (
                 "m.space.child",
