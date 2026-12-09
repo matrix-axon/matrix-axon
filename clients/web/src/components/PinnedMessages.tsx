@@ -116,8 +116,22 @@ function pinnedMessagePreview(event: EventDto): string {
   const content = event.content as Record<string, unknown> | null | undefined
   const body =
     event.body ?? (typeof content?.body === 'string' ? content.body : '')
-  return (
+  const preview =
     textWithSpoilersWithheld(content) ??
-    (withoutReplyFallback(body, content ?? {}).trim() || event.type)
-  )
+    withoutReplyFallback(body, content ?? {}).trim()
+  if (preview) return preview
+
+  if (event.type === 'm.sticker') return 'Sticker'
+  switch (content?.msgtype) {
+    case 'm.image':
+      return 'Image'
+    case 'm.audio':
+      return 'Audio message'
+    case 'm.video':
+      return 'Video'
+    case 'm.file':
+      return 'Attachment'
+    default:
+      return 'Message'
+  }
 }

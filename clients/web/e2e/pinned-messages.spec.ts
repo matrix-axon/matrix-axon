@@ -141,18 +141,25 @@ test('pin changes and reconnects refresh the active room', async ({ page }) => {
       },
     })
   })
-  const publishPins = (roomId: string) =>
+  const publishPinTimelineEvent = () =>
     socket!.send(
       JSON.stringify({
         type: 'timeline.event',
         account_id: ACCOUNT_ID,
         payload: {
           ...message(3, ''),
-          room_id: roomId,
           type: 'm.room.pinned_events',
           state_key: '',
           content: { pinned: pinned.map((event) => event.event_id) },
         },
+      }),
+    )
+  const publishPinsChanged = () =>
+    socket!.send(
+      JSON.stringify({
+        type: 'room_details.changed',
+        account_id: ACCOUNT_ID,
+        payload: { room_id: ROOM_ID, sources: ['pinned'] },
       }),
     )
 
@@ -164,15 +171,11 @@ test('pin changes and reconnects refresh the active room', async ({ page }) => {
   const pins = page.locator('#timeline-pinned-messages')
   await expect(show).toBeHidden()
   pinned = [first]
-  socket!.send(
-    JSON.stringify({
-      type: 'room_details.changed',
-      account_id: ACCOUNT_ID,
-      payload: { room_id: ROOM_ID, sources: ['pinned'] },
-    }),
-  )
+  publishPinTimelineEvent()
+  publishPinsChanged()
   await show.click()
   await expect(pins.getByText('First pin')).toBeVisible()
+  expect(pinReads).toBe(2)
 
   pinned = [second]
   socket!.close({ code: 1012 })
@@ -199,13 +202,18 @@ test('pin changes and reconnects refresh the active room', async ({ page }) => {
   await expect(pins.getByText('Pin received after reconnect')).toBeVisible()
 
   pinned = []
-  publishPins(ROOM_ID)
+  publishPinsChanged()
   await expect(pins).toBeHidden()
   await expect(show).toBeHidden()
-  pinned = [first]
-  publishPins(ROOM_ID)
+  pinned = [{ ...message(4, ''), type: 'm.sticker' }]
+  publishPinsChanged()
   await expect(show).toBeVisible()
   await expect(pins).toBeHidden()
+  await show.click()
+  await expect(pins.getByText('Sticker', { exact: true })).toBeVisible()
+  await expect(
+    pins.getByRole('link', { name: /^Jump to message from .+\. Sticker$/ }),
+  ).toBeVisible()
 })
 
 test('a pinned message refreshes in both views when its plaintext arrives', async ({

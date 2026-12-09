@@ -129,6 +129,7 @@ export function usePinnedMessages(
     const stopFrames = live.subscribe((frame) => {
       if (frame.accountId !== accountId) return
       const change = roomDetailsChange(frame)
+      // The server emits this for both timeline state and supplementary sync.
       if (change?.roomId === roomId && change.sources.has('pinned')) {
         void refresh()
         return
@@ -140,10 +141,7 @@ export function usePinnedMessages(
       }
       const event = timelineEvent(frame)
       if (event?.room_id !== roomId) return
-      if (event.type === 'm.room.pinned_events' && event.state_key === '') {
-        void refresh()
-        return
-      }
+      if (event.type === 'm.room.pinned_events') return
       if (event.type === 'm.room.redaction') {
         pinChanged(redactsEventId(event), true)
         return
