@@ -58,7 +58,19 @@ General is also the conventional name for the page Settings opens on, so it can 
 - Everything on today's `/accounts` page except Axon status: default account, account cards, QR sign-in approval, add account.
 - Linked sign-ins, including Sign in with Apple.
 - Server: the current server and Change server (packaged builds only, as today).
-- Sign out, from today's Session panel. It becomes "Sign out of Axon", and the text beside it says this ends Axon's session in this browser or app. Logging out of a Matrix account stays a separate action on each account card. Sign out and Change server sit next to each other, because both end the Axon session.
+- Sign out, from today's Session panel.
+
+Three controls on this page end a session, and each says which one:
+
+| Control                        | Label                       | Text beside it                                                                                                                                                                              |
+| ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Session panel                  | **Sign out of Axon**        | Ends Axon's session in this browser or app and clears what it cached here. Your Matrix accounts stay signed in on the Axon server and keep syncing.                                         |
+| Server panel (packaged builds) | **Change Axon server**      | Signs you out of Axon here, then lets you choose another server. Your Matrix accounts stay on this server; another server has its own. You sign in again even if you come back to this one. |
+| Each account card              | **Log out of this account** | Axon stops syncing this Matrix account and ends its Matrix session. The messages Axon stored are kept until you sign in again or delete the account. Other accounts are not affected.       |
+
+The account card's hint changes because today it begins "Log out of Axon", which would read as the same action as Sign out of Axon.
+Sign out of Axon and Change Axon server sit together at the bottom of the page under a "This device" heading, apart from the account cards.
+The wording above is the intent: the implementation may tighten it, but each control must keep naming the session it ends.
 
 **Notifications**
 
@@ -67,9 +79,11 @@ General is also the conventional name for the page Settings opens on, so it can 
 
 **Advanced**
 
-- Debug: developer mode, performance instrumentation and the live readout, telemetry, iOS keyboard drift correction. The Debug panel currently hides these behind a "Debug" disclosure button. That button goes: choosing the Advanced page is already the opt-in.
 - Axon status, moved from the Accounts page.
 - About: web client version, build time, install ID and the update check, moved from the footer.
+- Today's Debug options, in two sections of their own. The Debug panel hides them behind a "Debug" disclosure button. The button goes, because choosing the Advanced page is already the opt-in, but each section keeps its own heading and today's explanatory text:
+  - **Performance diagnostics:** performance instrumentation, the live readout, keeping performance summaries on this device, and Copy, Share and Clear. The summaries stay with instrumentation rather than in a section of their own, because keeping them requires instrumentation to be on. Their text keeps saying what is stored (timings and failed requests, no room or account identifiers), that it stays on this device unless you copy or share it, and that sign-out clears it.
+  - **Developer options:** developer mode and iOS keyboard drift correction. Both change what ordinary use looks like, so this section comes last on the page, where someone checking the version or Axon status does not pass it.
 
 **On every page**
 
@@ -97,6 +111,13 @@ The exception is first run.
 While there is no active account, the shell keeps sending the user to the Accounts page, now `/settings/accounts`.
 The page keeps today's full-width `utility` layout there and hides the settings menu, because an empty room list beside it helps nobody and the other pages would send the user straight back.
 `layoutMode` takes whether an active account exists as a second argument to make this choice.
+
+The first-run rule and the `/accounts` redirect of § 5 must not race.
+The first-run rule exempts both `/settings/accounts` and `/accounts`, so it leaves a user with no active account who opens `/accounts?recover=…` alone, and only the `/accounts` redirect acts: it replaces the history entry with `/settings/accounts` and the same query string.
+Whichever runs first, the user lands once on `/settings/accounts`, with the query intact and no loop.
+When the first-run rule redirects from any other path it drops that path's query string, as it does today: the query belonged to a page the user could not open.
+Tests cover `/accounts?recover=<id>` both with and without an active account.
+
 Because Server is now on the Accounts page, a packaged build with no Matrix account can reach Change server for the first time.
 
 ### 5. Old paths keep working
@@ -115,17 +136,18 @@ Settings keys in `stores/settings.ts` do not change: this ADR moves controls, no
 
 ### 7. Delivery
 
-Two web PRs, so the first diff contains moves only:
+Three web PRs, so each diff has one kind of change:
 
 1. **Split without visible change.** Move each panel into the module for the page it will live on, and have `/settings` and `/accounts` render those modules in today's order. Existing tests should pass unchanged, apart from import paths.
-2. **New routes and navigation.** The four routes, the menu and tab row, the `/accounts` redirect, the layout change of § 4, the moves of § 2, the Debug disclosure and footer changes, and the reworded Sign out panel. Update the e2e specs (about a dozen navigate to `/settings` or `/accounts`), and update the `/accounts` mentions in `docs/client-parity.md`, `docs/integration-testing.md`, `docs/server-admin.md` and `docs/demo-coverage.md` ("Settings → Sharing" becomes "Settings → General → Sharing").
+2. **Routes and navigation.** The four routes, the menu and tab row, the `/accounts` redirect and its interaction with the first-run rule, and the layout change of § 4. Each page renders the modules step 1 made for it, so panels change pages here but not content. Update the e2e specs (about a dozen navigate to `/settings` or `/accounts`), and update the `/accounts` mentions in `docs/client-parity.md`, `docs/integration-testing.md`, `docs/server-admin.md` and `docs/demo-coverage.md` ("Settings → Sharing" becomes "Settings → General → Sharing").
+3. **Panel changes.** The badge's move from Install app to Notifications, the Advanced sections that replace the Debug disclosure, About and the footer, the session wording of § 2, and the storage note on each page.
 
 ## Consequences
 
 - Each page is short enough to read without scrolling far, and the Notifications page has room for ADR 0145's per-account defaults. Those will need an account picker or one section per account. That design belongs to ADR 0145's web step, not here.
 - Reaching Accounts still takes two clicks or taps: Settings, then the Accounts tab or menu entry, where today it is Settings, then Manage accounts. It no longer needs a scroll to find the button.
-- Signing out, changing server, linked sign-ins and Matrix accounts are on one page. Each needs wording that says which session it ends.
-- Developer options are visible to anyone who opens Advanced, with no extra disclosure. They were always reachable; the name of the page now does the warning the button used to do.
+- Signing out, changing server, linked sign-ins and Matrix accounts are on one page. § 2 gives each control that ends a session wording that names the session.
+- Developer options are visible to anyone who opens Advanced, with no extra disclosure. They were always reachable; the page name, their own heading and their place at the bottom of the page now do the warning the button used to do.
 - The menu has a place for status badges (for example, an account that needs verification) if that is wanted later. This ADR adds none.
 - Tests and docs that use `/accounts` keep passing through the redirect until they are updated. Delivery step 2 updates them anyway, so the redirect is only for links outside the repository.
 
