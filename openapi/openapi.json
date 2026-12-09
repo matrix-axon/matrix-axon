@@ -6115,7 +6115,7 @@
           "rooms"
         ],
         "summary": "List pinned messages",
-        "description": "List the room's currently pinned messages (`m.room.pinned_events`),\nresolved and hydrated exactly like any other timeline read (redaction\nmasking, edit collapse, reaction tally) rather than a raw event-id list\n(issue #404, ADR 0084). Order follows the pinned list's own array order. An\nunknown `account_id`/`room_id`, or a room with no pinned state, yields an\nempty list (200), not a 404.",
+        "description": "List the room's currently pinned messages (`m.room.pinned_events`),\nresolved and hydrated exactly like any other timeline read (redaction\nmasking, edit collapse, reaction tally) rather than a raw event-id list\n(issue #404, ADR 0084). Order follows the pinned list's own array order. An\nunknown `account_id`/`room_id`, or a room with no pinned state, yields an\nempty list (200), not a 404.\nRe-read on a `room_details.changed` WebSocket frame for this account and\nroom whose `sources` include `pinned`. References to events outside Axon's\nstored timeline are omitted. Later arrival of a referenced event does not\nemit a `pinned` notification by itself.",
         "operationId": "room_pinned",
         "parameters": [
           {

@@ -51,6 +51,8 @@ pub enum RoomDetailSource {
     SpaceGraph,
     /// An explicit nested space crawl changed its root's browse cache or status.
     SpaceBrowse,
+    /// `GET …/pinned`: the room's pinned-event state changed.
+    Pinned,
 }
 
 /// The order an absence job confirms a room's missing metadata types (ADR

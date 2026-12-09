@@ -808,6 +808,10 @@ pub async fn space_parents(
 /// (issue #404, ADR 0084). Order follows the pinned list's own array order. An
 /// unknown `account_id`/`room_id`, or a room with no pinned state, yields an
 /// empty list (200), not a 404.
+/// Re-read on a `room_details.changed` WebSocket frame for this account and
+/// room whose `sources` include `pinned`. References to events outside Axon's
+/// stored timeline are omitted. Later arrival of a referenced event does not
+/// emit a `pinned` notification by itself.
 #[utoipa::path(
     get,
     path = "/v1/accounts/{account_id}/rooms/{room_id}/pinned",
