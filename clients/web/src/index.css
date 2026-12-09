@@ -1945,9 +1945,17 @@ a.button-like {
    HIG minimum is 44pt). On coarse pointers the field grows to 44px and the
    button fills its right end; the glyph keeps its size. */
 @media (pointer: coarse) {
+  .name-filter-shell {
+    /* One size for the button and for the room the text leaves for it. The
+       button is in px (a touch target does not shrink with the root font
+       size), so the padding must not be in rem: below a 16px root it would
+       drop under 44px and the typed text would run beneath the button. */
+    --name-filter-clear-size: 44px;
+  }
+
   .name-filter {
-    min-height: 44px;
-    padding-right: 2.9rem;
+    min-height: var(--name-filter-clear-size);
+    padding-right: calc(var(--name-filter-clear-size) + 0.15rem);
   }
 
   .name-filter-clear {
@@ -1955,7 +1963,7 @@ a.button-like {
     top: 0.15rem;
     right: 0;
     bottom: 0;
-    width: 44px;
+    width: var(--name-filter-clear-size);
     height: auto;
     min-height: 0;
     border-radius: 6px;
