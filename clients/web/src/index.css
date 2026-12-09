@@ -1000,9 +1000,14 @@ body {
   }
 
   /* The scrollbar still owns its narrow gutter, but the room rows do not need
-     a second full padding column before the draggable pane edge. */
+     a second full padding column before the draggable pane edge. Only a
+     classic scrollbar has a gutter, though: overlay scrollbars (iPadOS, macOS
+     by default) reserve none, and with no padding at all the filter box, the
+     Account select and the rows ran flush against the divider. A half-width
+     inset keeps them clear of it, and sits beside a classic gutter without
+     being noticed. */
   .room-list-pane {
-    padding-right: 0;
+    padding-right: 0.5rem;
   }
 }
 

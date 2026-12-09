@@ -98,6 +98,48 @@ for (const viewport of VIEWPORTS) {
   })
 }
 
+/**
+ * The room list drops its right padding on wide layouts and lets the scrollbar
+ * gutter stand in for it. Overlay scrollbars (iPadOS, macOS, headless
+ * browsers) reserve no gutter, so the filter box and every other control ran
+ * flush against the divider. 360px is the narrowest sidebar the user can pick,
+ * where the controls fill the pane.
+ */
+test('the room list controls keep a gap from the pane divider', async ({
+  page,
+}) => {
+  await page.setViewportSize(VIEWPORTS[2])
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      'axon.settings',
+      JSON.stringify({ version: 1, sidebarWidth: 360 }),
+    ),
+  )
+  await openRooms(page)
+
+  const gaps = await page.evaluate(() => {
+    const divider = document
+      .querySelector<HTMLElement>('#room-sidebar')!
+      .getBoundingClientRect().right
+    return [
+      '.name-filter',
+      '.room-controls .account-select select',
+      '.room-controls .room-control-row',
+      '.room-list-pane a.room-link',
+    ].map((selector) => {
+      const el = document.querySelector<HTMLElement>(selector)!
+      return { selector, gap: divider - el.getBoundingClientRect().right }
+    })
+  })
+
+  for (const { selector, gap } of gaps) {
+    expect(
+      gap,
+      `${selector} is ${gap}px from the divider`,
+    ).toBeGreaterThanOrEqual(6)
+  }
+})
+
 test('a long room name ellipsizes rather than starving the badges', async ({
   page,
 }) => {
