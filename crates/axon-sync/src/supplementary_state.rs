@@ -1,6 +1,7 @@
 //! Isolated state-only Sliding Sync transport for state the primary
-//! `SyncService` does not request: room image packs and their hierarchy
-//! (ADR 0124), and guest access and server ACL (ADR 0126).
+//! `SyncService` does not request for the full room list: room image packs and
+//! their hierarchy (ADR 0124), guest access and server ACL (ADR 0126), and
+//! pinned messages (ADR 0084).
 //!
 //! Never submit these responses to SDK sync processing: a second SDK connection
 //! can otherwise overwrite room summaries and pagination owned by SyncService.
@@ -34,6 +35,8 @@ const REQUIRED_STATE: &[(&str, &str)] = &[
     ("m.room.member", "$ME"),
     ("m.room.guest_access", ""),
     ("m.room.server_acl", ""),
+    // The SDK only requests current pins on explicit room subscriptions.
+    ("m.room.pinned_events", ""),
 ];
 
 /// The connection and list names. The position lives in memory only, so a
@@ -282,7 +285,7 @@ mod tests {
     use matrix_sdk::store::RoomLoadSettings;
     use matrix_sdk::{SessionMeta, SessionTokens};
     use serde_json::{json, Value};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     async fn client(address: std::net::SocketAddr) -> Client {
@@ -311,6 +314,142 @@ mod tests {
             .await
             .unwrap();
         client
+    }
+
+    fn persist_context(store: axon_store::Store, account: &axon_store::Account) -> PersistContext {
+        let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
+        let (live_tx, _) = tokio::sync::broadcast::channel(8);
+        let room_details =
+            crate::room_details::RoomDetailsChanges::new(account.account_id, live_tx.clone());
+        PersistContext {
+            store,
+            account_id: account.account_id,
+            live_tx,
+            index: None,
+            local_user_id: Arc::from(account.user_id.as_str()),
+            purge_on_leave: false,
+            state_redaction_tx,
+            room_details,
+            gaps: None,
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn preexisting_pins_hydrate_and_an_empty_update_clears_them() {
+        use axon_store::{NewEvent, Store};
+
+        let store = Store::connect(&std::env::var("DATABASE_URL").unwrap(), 5)
+            .await
+            .unwrap();
+        let account = store
+            .upsert_account(
+                &format!("@pins-{}:localhost", Uuid::new_v4()),
+                "https://hs.example.org",
+            )
+            .await
+            .unwrap();
+        let room_id = "!pins:localhost";
+        let message_id = "$message:localhost";
+        let pin_id = "$pin:localhost";
+        let clear_id = "$clear:localhost";
+        let message = json!({"type":"m.room.message","sender":account.user_id,
+            "event_id":message_id,"origin_server_ts":1,"content":{"msgtype":"m.text","body":"Pinned"}});
+        let pin = json!({"type":"m.room.pinned_events","state_key":"","sender":account.user_id,
+            "event_id":pin_id,"origin_server_ts":2,"content":{"pinned":[message_id]}});
+        let clear = json!({"type":"m.room.pinned_events","state_key":"","sender":account.user_id,
+            "event_id":clear_id,"origin_server_ts":3,"content":{"pinned":[]}});
+
+        // Reproduce a room whose history was already backfilled, leaving both
+        // events in the archive and no current pin state for the read endpoint.
+        for raw in [&message, &pin] {
+            store
+                .upsert_event(&NewEvent {
+                    event_id: raw["event_id"].as_str().unwrap(),
+                    account_id: account.account_id,
+                    room_id,
+                    sender: &account.user_id,
+                    origin_ts: raw["origin_server_ts"].as_i64().unwrap(),
+                    event_type: raw["type"].as_str().unwrap(),
+                    content: Some(raw["content"].clone()),
+                    raw_event: raw.clone(),
+                    megolm_session_id: None,
+                    redacts: None,
+                    relates_to: None,
+                    decrypted_body_text: None,
+                })
+                .await
+                .unwrap();
+        }
+        let pinned = || store.pinned_events(account.account_id, room_id);
+        assert!(pinned().await.unwrap().is_empty());
+
+        let unpin = Arc::new(AtomicBool::new(false));
+        let app = Router::new().fallback({
+            let unpin = unpin.clone();
+            move |request: Request| {
+                let state = if unpin.load(Ordering::SeqCst) {
+                    clear.clone()
+                } else {
+                    pin.clone()
+                };
+                async move {
+                    if !request.uri().path().ends_with("/sync") {
+                        return axum::http::StatusCode::NOT_FOUND.into_response();
+                    }
+                    let body = axum::body::to_bytes(request.into_body(), 8192)
+                        .await
+                        .unwrap();
+                    let body: Value = serde_json::from_slice(&body).unwrap();
+                    let required_state =
+                        body["lists"]["state"]["required_state"].as_array().unwrap();
+                    let state = if required_state.contains(&json!(["m.room.pinned_events", ""])) {
+                        vec![state]
+                    } else {
+                        vec![]
+                    };
+                    Json(json!({"pos":"1","lists":{"state":{"count":1}},
+                        "rooms":{(room_id):{"required_state": state}}}))
+                    .into_response()
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn(run(
+            client(address).await,
+            persist_context(store.clone(), &account),
+            HomeserverGate::for_test(),
+            cancel.clone(),
+        ));
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            for (expected_state, expected_pinned) in [(pin_id, &[message_id][..]), (clear_id, &[])]
+            {
+                loop {
+                    let row = store
+                        .room_state(account.account_id, room_id, "m.room.pinned_events", "")
+                        .await
+                        .unwrap();
+                    if row.is_some_and(|row| row.event_id == expected_state) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let events = pinned().await.unwrap();
+                let pinned_ids: Vec<_> =
+                    events.iter().map(|event| event.event_id.as_str()).collect();
+                assert_eq!(pinned_ids, expected_pinned);
+                unpin.store(true, Ordering::SeqCst);
+            }
+        })
+        .await;
+        cancel.cancel();
+        worker.await.unwrap();
+        server.abort();
+        store.delete_account_row(account.account_id).await.unwrap();
+        result.expect("supplementary sync delivers the current pin and the subsequent unpin");
     }
 
     #[test]
@@ -401,21 +540,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = client(address).await;
-        let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
-        let (live_tx, _) = tokio::sync::broadcast::channel(8);
-        let room_details =
-            crate::room_details::RoomDetailsChanges::new(account.account_id, live_tx.clone());
-        let ctx = PersistContext {
-            store: store.clone(),
-            account_id: account.account_id,
-            live_tx,
-            index: None,
-            local_user_id: Arc::from(account.user_id.as_str()),
-            purge_on_leave: false,
-            state_redaction_tx,
-            room_details,
-            gaps: None,
-        };
+        let ctx = persist_context(store.clone(), &account);
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(run(
             client.clone(),
@@ -504,21 +629,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = client(address).await;
-        let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
-        let (live_tx, _) = tokio::sync::broadcast::channel(8);
-        let room_details =
-            crate::room_details::RoomDetailsChanges::new(account.account_id, live_tx.clone());
-        let ctx = PersistContext {
-            store: store.clone(),
-            account_id: account.account_id,
-            live_tx,
-            index: None,
-            local_user_id: Arc::from(account.user_id.as_str()),
-            purge_on_leave: false,
-            state_redaction_tx,
-            room_details: room_details.clone(),
-            gaps: None,
-        };
+        let ctx = persist_context(store.clone(), &account);
+        let room_details = ctx.room_details.clone();
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(run(client, ctx, HomeserverGate::for_test(), cancel.clone()));
         let stored = tokio::time::timeout(Duration::from_secs(5), async {
@@ -673,7 +785,8 @@ mod tests {
                 ["m.room.power_levels", ""],
                 ["m.room.member", "$ME"],
                 ["m.room.guest_access", ""],
-                ["m.room.server_acl", ""]
+                ["m.room.server_acl", ""],
+                ["m.room.pinned_events", ""]
             ])
         );
         assert_eq!(events.len(), 2);

@@ -69,6 +69,12 @@ Four read surfaces, all under `/v1/accounts/{account_id}/rooms/{room_id}/`:
    as `Vec<EventDto>` — no new DTO needed. The pinned id list is likewise
    capped (reusing `events.rs`'s existing `RELATION_READ_CAP`) before it drives
    the join, for the same reason.
+
+   The supplementary Sliding Sync connection requests the current `m.room.pinned_events` singleton for joined rooms on startup and receives subsequent changes.
+   This includes pins set before the account joined.
+   An explicit empty `pinned` array clears the list.
+   The endpoint resolves references from Axon's stored timeline, so a message becomes visible once Axon has it.
+
 3. **`info`** — bundles `join_rules`, `history_visibility`, `guest_access`,
    `encryption` as one read, each an independent singleton `room_state`
    lookup.
@@ -109,8 +115,7 @@ read addition — separate follow-up work per client once the endpoints exist.
   intended path for `join_rules`/`history_visibility`/`guest_access`/
   `encryption`; a future need for genuinely arbitrary state types can still
   revisit Tier 2, but these four are now covered by typed reads instead.
-- No schema migration, no change to ingestion — this is a read-projection
-  change only, like ADR 0074.
+- The original read projections required no schema migration or ingestion change.
 - Landing all four together in one PR trades some of the "each PR reviewable
   in isolation" benefit the issue called for, for lower combined overhead;
   future room-state gaps of this shape should default back to one-PR-per-type
