@@ -2451,13 +2451,12 @@ button.ghost.pin:hover {
 .room-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 
 .room-head h1 {
   margin: 0;
+  min-width: 0;
 }
 
 @media (max-width: 47.99rem) {
@@ -2510,6 +2509,101 @@ button.ghost.pin:hover {
 .room-title-button[aria-expanded='true']::after {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+button.pinned-messages-toggle {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  inline-size: 2rem;
+  block-size: 2rem;
+  margin: 0;
+  padding: 0;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+
+button.pinned-messages-toggle:hover:not(:disabled) {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+}
+
+button.pinned-messages-toggle[aria-expanded='true'],
+button.pinned-messages-toggle[aria-expanded='true']:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+button.pinned-messages-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.timeline-pinned-messages:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 0.45rem;
+  max-block-size: min(40%, 18rem);
+  margin-block-start: 0.4rem;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+  background: var(--accent-soft);
+}
+
+.timeline-pinned-messages h2 {
+  margin: 0;
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+
+.timeline-pinned-messages .error {
+  margin: 0;
+}
+
+.timeline-pinned-messages .pinned-message-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.pinned-message-list {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pinned-message-list > li {
+  min-inline-size: 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 0.45rem;
+  background: var(--panel);
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+
+.pinned-message-list p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  margin: 0.2rem 0 0.4rem;
+  white-space: pre-wrap;
+}
+
+.pinned-message-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.65rem;
+  color: var(--muted);
+  font-size: 0.8rem;
 }
 
 /* Stands in for `.timeline` until the first page lands, so it takes the same

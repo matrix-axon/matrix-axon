@@ -1,5 +1,6 @@
 import { createContext } from 'preact'
 import { useContext } from 'preact/hooks'
+import type { PinnedMessagesToggleProps } from './components/PinnedMessages'
 
 export interface ShellActions {
   jumpAction: (() => void) | null
@@ -7,7 +8,11 @@ export interface ShellActions {
   openUnreadThreads(): void
   roomTitle: string | null
   roomInfoAction: (() => void) | null
-  setRoomChrome(title: string | null, action: (() => void) | null): void
+  setRoomChrome(
+    title: string | null,
+    action: (() => void) | null,
+    pinned?: PinnedMessagesToggleProps | null,
+  ): void
 }
 
 export const ShellActionsContext = createContext<ShellActions>({

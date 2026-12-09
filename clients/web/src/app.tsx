@@ -41,6 +41,10 @@ import {
   withSearchParam,
 } from './search-tokens'
 import { ShellActionsContext } from './shell-actions'
+import {
+  PinnedMessagesToggle,
+  type PinnedMessagesToggleProps,
+} from './components/PinnedMessages'
 import { AccountsPage } from './pages/AccountsPage'
 import { NotFound } from './pages/NotFound'
 import { RoomPage } from './pages/RoomPage'
@@ -912,7 +916,8 @@ function ShellChrome() {
   const [roomChrome, setRoomChromeState] = useState<{
     title: string | null
     action: (() => void) | null
-  }>({ title: null, action: null })
+    pinned: PinnedMessagesToggleProps | null
+  }>({ title: null, action: null, pinned: null })
   const singlePane = useMediaQuery(SINGLE_PANE_QUERY)
   // The search overlay is URL-addressed (ADR 0066): mounted while `?search=`
   // is present (even empty), so a shared link restores it and Back closes it.
@@ -1057,8 +1062,12 @@ function ShellChrome() {
     setJumpActionState(() => action)
   }, [])
   const setRoomChrome = useCallback(
-    (title: string | null, action: (() => void) | null) => {
-      setRoomChromeState({ title, action })
+    (
+      title: string | null,
+      action: (() => void) | null,
+      pinned: PinnedMessagesToggleProps | null = null,
+    ) => {
+      setRoomChromeState({ title, action, pinned })
     },
     [],
   )
@@ -1481,6 +1490,9 @@ function ShellChrome() {
                 <span>{roomChrome.title ?? 'Room'}</span>
               </button>
               <ConnectionIndicator />
+              {roomChrome.pinned !== null && (
+                <PinnedMessagesToggle {...roomChrome.pinned} />
+              )}
             </div>
           )}
           {mode === 'room' && jumpAction !== null && !singlePane && (

@@ -91,6 +91,11 @@ If account availability is unknown or a saved account is unavailable, the list t
 Enable Favs to reorder favorites with drag-and-drop, Alt+Up/Down, or the Reorder controls.
 Turning Favs off exits reorder mode and retains native room-link dragging.
 
+When a room has pinned messages, use the pushpin beside its room information button to show or hide previews above the timeline.
+Room Information also lists the previews.
+Select **Jump to message** on a preview to open the original message in context.
+Both views update when Axon syncs pin changes or decrypts a pinned message.
+
 Attachment cards show captions across their full width, with an icon-only Download control at the top right.
 Click or tap a previewable card, or activate its filename with Enter or Space, to open the shared media viewer; there is no separate Preview button.
 Text and audio previews use the same viewer as PDF and video, with Escape, Close, or the backdrop returning to the card.

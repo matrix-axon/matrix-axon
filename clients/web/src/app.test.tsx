@@ -28,7 +28,7 @@ import type { EventDto } from './stores/timeline'
 import {
   discoveredRoom,
   roomDiscovery,
-  emptyRoomInfoHandler,
+  roomPageReadHandlers,
   spaceReadHandlers,
 } from './test/room-details'
 import { memoryStorage } from './test/memory-storage'
@@ -55,7 +55,7 @@ const ACCOUNT_DTO: Account = {
 
 const server = setupServer(
   ...spaceReadHandlers(TEST_BASE_URL),
-  emptyRoomInfoHandler(TEST_BASE_URL),
+  ...roomPageReadHandlers(TEST_BASE_URL),
   http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
     HttpResponse.json({ data: [ACCOUNT_DTO] }),
   ),

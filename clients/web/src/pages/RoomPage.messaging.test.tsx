@@ -23,7 +23,7 @@ import { roomKey } from '../stores/room-list'
 import { LEAVE_PENDING_MESSAGE } from '../stores/rooms'
 import { SINGLE_PANE_QUERY } from '../layout'
 import type { EventDto } from '../stores/timeline'
-import { emptyRoomInfoHandler } from '../test/room-details'
+import { roomPageReadHandlers } from '../test/room-details'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { RoomPage } from './RoomPage'
 
@@ -100,7 +100,7 @@ function event(id: string, ts: number, overrides: object = {}): EventDto {
 }
 
 const server = setupServer(
-  emptyRoomInfoHandler(TEST_BASE_URL),
+  ...roomPageReadHandlers(TEST_BASE_URL),
   http.get(
     `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/emoji-packs`,
     () =>

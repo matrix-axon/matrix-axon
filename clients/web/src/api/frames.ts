@@ -9,7 +9,8 @@ export type EventDto = components['schemas']['EventDto']
  * The `type` tag is kept as an opaque string so the router (M-W6, ADR 0061)
  * can dispatch by tag and silently ignore kinds this client predates — a new
  * server frame type reaches no handler until one is added, rather than
- * breaking decode. Known tags today: `timeline.event`, `verification.*`,
+ * breaking decode. Known tags today: `timeline.event`,
+ * `timeline.event_decrypted`, `verification.*`,
  * `sender_trust.violation`, `device_state.changed`, `ephemeral.passthrough`,
  * `unread_counts.changed`, `room_display_name.changed`, `invite.added`,
  * `invite.removed`, `account_data.changed`, `preferences.changed`,
@@ -26,6 +27,9 @@ export interface LiveFrame {
 
 /** The `type` tag for a live timeline event (`ws.rs` `TIMELINE_EVENT`). */
 export const TIMELINE_EVENT = 'timeline.event'
+
+/** A stored event acquired plaintext and can be re-read. */
+export const TIMELINE_EVENT_DECRYPTED = 'timeline.event_decrypted'
 
 /** The `type` tag for a per-device state change (`ws.rs` `DEVICE_STATE_CHANGED`). */
 export const DEVICE_STATE_CHANGED = 'device_state.changed'
@@ -143,6 +147,7 @@ export interface RoomDisplayNameChange {
  * - `space_hierarchy`: `GET …/space/hierarchy` (the frame's room is the space)
  * - `space_graph` and `space_browse`: account-wide sidebar reads
  * - `discovery`: `GET …/discovery` (the frame's room is the unjoined room)
+ * - `pinned`: `GET …/pinned`
  */
 export type RoomDetailSource =
   | 'metadata'
@@ -153,6 +158,7 @@ export type RoomDetailSource =
   | 'space_graph'
   | 'space_browse'
   | 'discovery'
+  | 'pinned'
 
 const ROOM_DETAIL_SOURCES: ReadonlySet<string> = new Set<RoomDetailSource>([
   'metadata',
@@ -163,6 +169,7 @@ const ROOM_DETAIL_SOURCES: ReadonlySet<string> = new Set<RoomDetailSource>([
   'space_graph',
   'space_browse',
   'discovery',
+  'pinned',
 ])
 
 /**
@@ -216,6 +223,26 @@ export function timelineEvent(frame: LiveFrame): EventDto | null {
     return null
   }
   return frame.payload as EventDto
+}
+
+/** The stored event a `timeline.event_decrypted` frame invalidates. */
+export function timelineEventDecrypted(
+  frame: LiveFrame,
+): { roomId: string; eventId: string } | null {
+  if (
+    frame.type !== TIMELINE_EVENT_DECRYPTED ||
+    typeof frame.payload !== 'object' ||
+    frame.payload === null
+  ) {
+    return null
+  }
+  const { room_id: roomId, event_id: eventId } = frame.payload as Record<
+    string,
+    unknown
+  >
+  return typeof roomId === 'string' && typeof eventId === 'string'
+    ? { roomId, eventId }
+    : null
 }
 
 /**
