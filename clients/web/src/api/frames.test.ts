@@ -17,7 +17,9 @@ import {
   roomDisplayNameChange,
   ROOM_DISPLAY_NAME_CHANGED,
   timelineEvent,
+  timelineEventDecrypted,
   TIMELINE_EVENT,
+  TIMELINE_EVENT_DECRYPTED,
   unreadCountsChange,
   UNREAD_COUNTS_CHANGED,
   verificationFrame,
@@ -84,6 +86,28 @@ describe('timelineEvent', () => {
   it('returns null when the payload is not an object', () => {
     expect(
       timelineEvent({ type: TIMELINE_EVENT, accountId: 'a', payload: null }),
+    ).toBeNull()
+  })
+})
+
+describe('timelineEventDecrypted', () => {
+  it('extracts the room and event IDs from the decryption notification', () => {
+    const frame = decodeFrame(
+      envelope(TIMELINE_EVENT_DECRYPTED, 'acct-1', {
+        room_id: '!r:hs',
+        event_id: '$e',
+        arrival_order: 7,
+      }),
+    )!
+    expect(timelineEventDecrypted(frame)).toEqual({
+      roomId: '!r:hs',
+      eventId: '$e',
+    })
+    expect(
+      timelineEventDecrypted({ ...frame, type: TIMELINE_EVENT }),
+    ).toBeNull()
+    expect(
+      timelineEventDecrypted({ ...frame, payload: { room_id: '!r:hs' } }),
     ).toBeNull()
   })
 })
@@ -368,7 +392,7 @@ describe('roomDetailsChange', () => {
     // `crates/axon-api/src/ws.rs`.
     const frame = detailsFrame({
       room_id: '!r:hs',
-      sources: ['metadata', 'member_counts', 'homeserver_details'],
+      sources: ['metadata', 'member_counts', 'homeserver_details', 'pinned'],
     })
     expect(frame.accountId).toBe('acct-1')
     const change = roomDetailsChange(frame)
@@ -377,6 +401,7 @@ describe('roomDetailsChange', () => {
       'metadata',
       'member_counts',
       'homeserver_details',
+      'pinned',
     ])
   })
 

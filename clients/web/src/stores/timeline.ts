@@ -496,7 +496,7 @@ export function isRoomUnreadEvent(event: EventDto): boolean {
 }
 
 /** The event id a raw redaction event redacts, when the live payload exposes it. */
-function redactsEventId(event: EventDto): string | null {
+export function redactsEventId(event: EventDto): string | null {
   if (event.type !== 'm.room.redaction') {
     return null
   }

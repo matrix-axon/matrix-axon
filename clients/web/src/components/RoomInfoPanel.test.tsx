@@ -113,7 +113,6 @@ function handlers(
         ? unavailable()
         : HttpResponse.json({ data: homeserverDetailsDto() }),
     ),
-    http.get(`${base}/pinned`, () => HttpResponse.json({ data: [] })),
     http.get(`${base}/space/children`, () => HttpResponse.json({ data: [] })),
     http.get(`${base}/space/hierarchy`, () =>
       HttpResponse.json({ data: hierarchyPage([]) }),
@@ -156,6 +155,8 @@ function powerLevels(myLevel: number) {
   }
 }
 
+const NO_PINNED_MESSAGES = { events: [], error: null }
+
 function renderPanel(
   roomId: string,
   extra: Partial<RoomDto> = {},
@@ -167,6 +168,7 @@ function renderPanel(
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={roomId}
           room={room(roomId, roomId === FIRST ? 'First' : 'Second', extra)}
@@ -182,6 +184,7 @@ function renderPanel(
       <ServicesContext.Provider value={services}>
         <LocationProvider>
           <RoomInfoPanel
+            pinnedMessages={NO_PINNED_MESSAGES}
             accountId={ACCOUNT}
             roomId={next}
             room={room(next, next === FIRST ? 'First' : 'Second')}
@@ -855,6 +858,7 @@ it('confirms before discarding unsaved changes on close', async () => {
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={FIRST}
           room={room(FIRST, 'First')}
@@ -1130,6 +1134,7 @@ it('does not write back a field someone else changed while the editor was open',
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={FIRST}
           room={room(FIRST, name)}
@@ -1185,6 +1190,7 @@ it('stops offering to discard once the save is in flight', async () => {
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={FIRST}
           room={room(FIRST, 'First')}
@@ -1273,6 +1279,7 @@ it('does not treat a DM peer picture as the room avatar', async () => {
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={DM}
           room={services.rooms.rooms.value[0]}
@@ -1315,6 +1322,7 @@ function renderSwitchable(onClose = () => {}) {
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={roomId}
           room={room(roomId, name)}
@@ -1360,6 +1368,7 @@ it('confirms before a member DM discards an unsaved edit', async () => {
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={FIRST}
           room={room(FIRST, 'First')}
@@ -1524,6 +1533,7 @@ it('does not infer a parent from a removed cached space relationship', async () 
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={FIRST}
           room={room(FIRST, 'First')}
@@ -1820,6 +1830,7 @@ it('does not read homeserver details for a room missing from the joined list', a
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={FIRST}
           room={undefined}
@@ -1882,6 +1893,7 @@ it('never renders details the store holds for a different room', () => {
     <ServicesContext.Provider value={{ ...services, roomDetails: stuck }}>
       <LocationProvider>
         <RoomInfoPanel
+          pinnedMessages={NO_PINNED_MESSAGES}
           accountId={ACCOUNT}
           roomId={SECOND}
           room={room(SECOND, 'Second')}

@@ -10,11 +10,13 @@ type Schemas = components['schemas']
 export type RoomMetadataDto = Schemas['RoomMetadataDto']
 export type RoomHomeserverDetailsDto = Schemas['RoomHomeserverDetailsDto']
 
-/** A room with no identity warnings or additional room info to render. */
-export function emptyRoomInfoHandler(baseUrl: string) {
-  return http.get(`${baseUrl}/v1/accounts/:accountId/rooms/:roomId/info`, () =>
-    HttpResponse.json({ data: {} }),
-  )
+/** Default room-page reads with no identity warnings or pinned messages. */
+export function roomPageReadHandlers(baseUrl: string) {
+  const room = `${baseUrl}/v1/accounts/:accountId/rooms/:roomId`
+  return [
+    http.get(`${room}/info`, () => HttpResponse.json({ data: {} })),
+    http.get(`${room}/pinned`, () => HttpResponse.json({ data: [] })),
+  ]
 }
 
 const IDLE = { state: 'idle' as const }

@@ -39,6 +39,11 @@ import {
   RoomIdentityWarning,
 } from '../components/RoomIdentityWarning'
 import { roomDetailsKey } from '../stores/room-details'
+import { usePinnedMessages } from '../stores/use-pinned-messages'
+import {
+  PinnedMessagesToggle,
+  TimelinePinnedMessages,
+} from '../components/PinnedMessages'
 import { RoomInfoPanel } from '../components/RoomInfoPanel'
 import { ReactionTrustRecovery } from '../components/SendTrustRecovery'
 import { UserInfoPanel } from '../components/UserInfoPanel'
@@ -323,6 +328,8 @@ export function RoomPage() {
     string | null
   >(null)
   const [roomInfoOpen, setRoomInfoOpen] = useState(false)
+  const pins = usePinnedMessages(accountId, roomId, signedIn, roomInfoOpen)
+  const { refreshAfterDecryption } = pins
   const [identityReviewRoom, setIdentityReviewRoom] = useState<string | null>(
     null,
   )
@@ -1503,10 +1510,19 @@ export function RoomPage() {
           }
           if ((data?.data.decrypted ?? 0) > 0) {
             void timeline.loadLatest()
+            // The socket may have missed the decryption notification.
+            refreshAfterDecryption()
           }
         }),
     )
-  }, [api, accountId, timeline, timeline.events.value, timeline.loading.value])
+  }, [
+    api,
+    accountId,
+    refreshAfterDecryption,
+    timeline,
+    timeline.events.value,
+    timeline.loading.value,
+  ])
 
   const room = rooms.rooms.value.find(
     (candidate) =>
@@ -1525,6 +1541,23 @@ export function RoomPage() {
     (candidate) => candidate.account_id === accountId,
   )
   const detailsKey = roomDetailsKey(accountId, roomId)
+  const hasPinnedMessages = pins.hasMessages.value
+  const pinnedMessages =
+    hasPinnedMessages || roomInfoOpen ? pins.snapshot.value : null
+  const [pinnedMessagesOpen, setPinnedMessagesOpen] = useState(false)
+  useLayoutEffect(() => {
+    setPinnedMessagesOpen(false)
+  }, [detailsKey, hasPinnedMessages])
+  const pinnedToggle = useMemo(
+    () =>
+      hasPinnedMessages
+        ? {
+            expanded: pinnedMessagesOpen,
+            onToggle: () => setPinnedMessagesOpen((open) => !open),
+          }
+        : null,
+    [hasPinnedMessages, pinnedMessagesOpen],
+  )
   const watchIdentity = signedIn && room !== undefined
   useEffect(() => () => roomDetails.watchInfo(null), [roomDetails])
   useEffect(() => {
@@ -2303,10 +2336,10 @@ export function RoomPage() {
     [userInfoUserId],
   )
 
-  useEffect(() => {
-    setRoomChrome(title, openRoomInfo)
+  useLayoutEffect(() => {
+    setRoomChrome(title, openRoomInfo, pinnedToggle)
     return () => setRoomChrome(null, null)
-  }, [openRoomInfo, setRoomChrome, title])
+  }, [openRoomInfo, pinnedToggle, setRoomChrome, title])
 
   const navigateBackOneMobilePane = () => {
     perfMark('room-page:mobile-back', {
@@ -2456,6 +2489,7 @@ export function RoomPage() {
             <span>{title}</span>
           </button>
         </h1>
+        {pinnedToggle !== null && <PinnedMessagesToggle {...pinnedToggle} />}
       </header>
       {account?.state === 'active' && account.own_identity_changed === true && (
         <div class="trust-warning">
@@ -2511,6 +2545,14 @@ export function RoomPage() {
             <div class="drop-overlay" aria-hidden="true">
               <p>Drop to attach</p>
             </div>
+          )}
+          {hasPinnedMessages && pinnedMessages?.events != null && (
+            <TimelinePinnedMessages
+              events={pinnedMessages.events}
+              members={members}
+              open={pinnedMessagesOpen}
+              error={pinnedMessages.error}
+            />
           )}
           {timeline.loading.value ? (
             <p class="timeline-loading">Loading messages…</p>
@@ -2715,13 +2757,14 @@ export function RoomPage() {
             onClose={() => closeUserInfo('opener')}
           />
         )}
-        {roomInfoOpen && (
+        {roomInfoOpen && pinnedMessages !== null && (
           <RoomInfoPanel
             accountId={accountId}
             roomId={roomId}
             room={room}
             roomTitles={rooms.titles.value}
             members={members}
+            pinnedMessages={pinnedMessages}
             onClose={() => setRoomInfoOpen(false)}
           />
         )}

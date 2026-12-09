@@ -13,6 +13,7 @@ import { parseUserIdList } from '../matrix-user'
 import { maySetRoomState, powerLevelCaution } from '../room-power'
 import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
+import type { PinnedMessages } from '../stores/use-pinned-messages'
 import {
   memberDisplay,
   membershipLabel,
@@ -62,6 +63,7 @@ import {
 } from './room-details-format'
 import { Lightbox, LightboxImage } from './Lightbox'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
+import { PinnedMessageList } from './PinnedMessages'
 import { useLinkedRoomEntry } from './linked-room-entry'
 import { RoomSettingsForm } from './RoomSettingsForm'
 import { SpaceBrowsePanel } from './SpaceBrowsePanel'
@@ -69,20 +71,17 @@ import { ErrorBanner } from './ErrorBanner'
 import { useModalFocus } from './use-modal-focus'
 import { useStartDm } from './use-start-dm'
 import { UserAvatar } from './UserAvatar'
-import { appUrl } from '../app-base'
 
 type RoomUpgradeDto = components['schemas']['RoomUpgradeDto']
 type SpaceParentDto = components['schemas']['SpaceParentDto']
 type SpaceParentLink = Omit<SpaceParentDto, 'via'> & { via: ParentRoutes }
 type PowerLevelsDto = components['schemas']['PowerLevelsDto']
-type EventDto = components['schemas']['EventDto']
 
-type RoomStateKey = 'pinned' | 'parents' | 'upgrade' | 'powerLevels'
+type RoomStateKey = 'parents' | 'upgrade' | 'powerLevels'
 
 interface RoomStateSlice {
   /** `accountId/roomId` the rest of this slice was loaded for. */
   key: string
-  pinned: readonly EventDto[] | null
   parents: readonly SpaceParentDto[] | null
   upgrade: RoomUpgradeDto | null
   powerLevels: PowerLevelsDto | null
@@ -92,7 +91,6 @@ interface RoomStateSlice {
 function emptyRoomState(key: string): RoomStateSlice {
   return {
     key,
-    pinned: null,
     parents: null,
     upgrade: null,
     powerLevels: null,
@@ -113,6 +111,7 @@ export function RoomInfoPanel({
   room,
   roomTitles,
   members,
+  pinnedMessages,
   onClose,
 }: {
   accountId: string
@@ -120,6 +119,7 @@ export function RoomInfoPanel({
   room: RoomDto | undefined
   roomTitles: ReadonlyMap<string, string>
   members: MembersStore
+  pinnedMessages: PinnedMessages
   onClose: () => void
 }) {
   const location = useLocation()
@@ -154,9 +154,8 @@ export function RoomInfoPanel({
   const [leaveBusy, setLeaveBusy] = useState(false)
   // `RoomPage` deliberately keeps one panel instance across room navigation, so
   // this state has to be keyed by room itself: without it, switching rooms with
-  // the drawer open leaves the previous room's encryption, access and pinned
-  // messages on screen until the new fetches land — and indefinitely if they
-  // fail. The key is compared during render so no stale frame is ever shown.
+  // the drawer open leaves the previous room's state on screen until the new
+  // fetches land. Comparing the key during render keeps that state out of view.
   const roomStateKey = `${accountId}/${roomId}`
   const [loadedState, setRoomState] = useState<RoomStateSlice>(() =>
     emptyRoomState(roomStateKey),
@@ -408,10 +407,6 @@ export function RoomInfoPanel({
       params: { path: { account_id: accountId, room_id: roomId } },
     }
     load(
-      'pinned',
-      api.GET('/v1/accounts/{account_id}/rooms/{room_id}/pinned', params),
-    )
-    load(
       'parents',
       api.GET(
         '/v1/accounts/{account_id}/rooms/{room_id}/space/parents',
@@ -444,7 +439,6 @@ export function RoomInfoPanel({
         // naming `metadata` when the stored tuple changes (ADR 0133). So are
         // a space's children, which it re-reads on `m.space.child` itself.
         [
-          'm.room.pinned_events',
           'm.space.parent',
           'm.room.tombstone',
           'm.room.create',
@@ -926,28 +920,19 @@ export function RoomInfoPanel({
 
       <section class="room-info-section" aria-labelledby="room-info-pinned">
         <h3 id="room-info-pinned">Pinned messages</h3>
-        {roomState.errors.pinned !== undefined ? (
+        {pinnedMessages.error !== null && (
           <p class="error" role="alert">
-            {roomState.errors.pinned}
+            {pinnedMessages.error}
           </p>
-        ) : roomState.pinned === null ? (
-          <p class="muted">Loading pinned messages…</p>
-        ) : roomState.pinned.length === 0 ? (
+        )}
+        {pinnedMessages.events === null ? (
+          pinnedMessages.error === null && (
+            <p class="muted">Loading pinned messages…</p>
+          )
+        ) : pinnedMessages.events.length === 0 ? (
           <p class="muted">No pinned messages.</p>
         ) : (
-          <ol class="pinned-message-list">
-            {roomState.pinned.map((event) => (
-              <li key={event.event_id}>
-                <a
-                  href={appUrl(
-                    localRoomPath(accountId, roomId, event.event_id),
-                  )}
-                >
-                  {event.sender}: {eventSummary(event)}
-                </a>
-              </li>
-            ))}
-          </ol>
+          <PinnedMessageList events={pinnedMessages.events} members={members} />
         )}
       </section>
 
@@ -1565,14 +1550,6 @@ function DiscardSettingsDialog({
       </div>
     </BodyPortal>
   )
-}
-
-function eventSummary(event: EventDto): string {
-  if (typeof event.content === 'object' && event.content !== null) {
-    const body = (event.content as { body?: unknown }).body
-    if (typeof body === 'string' && body.trim() !== '') return body
-  }
-  return event.type
 }
 
 function LeaveRoomDialog({

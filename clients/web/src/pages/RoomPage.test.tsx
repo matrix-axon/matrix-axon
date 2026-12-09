@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -28,7 +29,11 @@ import { RECEIPT_DEBOUNCE_MS } from '../stores/ephemeral-sender'
 import { LEAVE_PENDING_MESSAGE } from '../stores/rooms'
 import { TIMELINE_STORE_LIMIT } from '../stores/timeline-cache'
 import { memoryStorage } from '../test/memory-storage'
-import { emptyRoomInfoHandler } from '../test/room-details'
+import {
+  homeserverDetailsDto,
+  metadataDto,
+  roomPageReadHandlers,
+} from '../test/room-details'
 import { TEST_BASE_URL, UNKNOWN_BACKUP, testServices } from '../test/services'
 import { RoomPage } from './RoomPage'
 
@@ -79,9 +84,24 @@ function member(
 
 const DAY = 86_400_000
 const T0 = Date.UTC(2026, 5, 1, 12, 0, 0)
+const ROOM_PATH = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId`
 
 const server = setupServer(
-  emptyRoomInfoHandler(TEST_BASE_URL),
+  ...roomPageReadHandlers(TEST_BASE_URL),
+  http.get(`${ROOM_PATH}/space/parents`, () => HttpResponse.json({ data: [] })),
+  http.get(`${ROOM_PATH}/upgrade`, () =>
+    HttpResponse.json({ data: { upgraded_from: null, tombstoned_to: null } }),
+  ),
+  http.get(
+    `${ROOM_PATH}/power_levels`,
+    () => new HttpResponse(null, { status: 404 }),
+  ),
+  http.get(`${ROOM_PATH}/metadata`, () =>
+    HttpResponse.json({ data: metadataDto() }),
+  ),
+  http.get(`${ROOM_PATH}/homeserver_details`, () =>
+    HttpResponse.json({ data: homeserverDetailsDto() }),
+  ),
   // Threads are refreshed on every room mount; empty by default.
   http.get(
     `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/threads`,
@@ -603,10 +623,6 @@ describe('RoomPage', () => {
       http.get(
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/spaces/discovered`,
         () => HttpResponse.json({ data: { memberships: [] } }),
-      ),
-      http.get(
-        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/space/parents`,
-        () => HttpResponse.json({ data: [] }),
       ),
     )
     const { findByLabelText, findByRole } = renderRoom([event('$1', T0)], {
@@ -1848,14 +1864,24 @@ describe('RoomPage', () => {
 
   it('re-hides a redacted root when a live redaction removes its last reply', async () => {
     let replyCount = 1
+    const root = event('$gone', T0 + 1, {
+      redacted: true,
+      content: null,
+      body: null,
+      redaction_event_id: '$r',
+    })
     server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/events/${encodeURIComponent(root.event_id)}`,
+        () => HttpResponse.json({ data: root }),
+      ),
       http.get(
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/threads`,
         () =>
           HttpResponse.json({
             data: [
               {
-                root_event_id: '$gone',
+                root_event_id: root.event_id,
                 reply_count: replyCount,
                 latest_reply_event_id: '$reply',
                 latest_reply_ts: T0 + 2,
@@ -1864,14 +1890,7 @@ describe('RoomPage', () => {
           }),
       ),
     )
-    const { services, container } = renderRoom([
-      event('$gone', T0 + 1, {
-        redacted: true,
-        content: null,
-        body: null,
-        redaction_event_id: '$r',
-      }),
-    ])
+    const { services, container } = renderRoom([root])
     services.settings.hideRedactedEvents.value = true
     await waitFor(() =>
       expect(container.querySelector('[data-event-id="$gone"]')).not.toBeNull(),
@@ -2002,7 +2021,9 @@ describe('RoomPage', () => {
     expect(queryByText('unsupported event: m.call.invite')).toBeNull()
     expect(queryByRole('button', { name: 'Inspect' })).toBeNull()
 
-    services.settings.developerMode.value = true
+    await act(() => {
+      services.settings.developerMode.value = true
+    })
     expect(await findByText('unsupported event: m.call.invite')).toBeTruthy()
     fireEvent.click(await findByRole('button', { name: 'Inspect' }))
 
@@ -2027,7 +2048,9 @@ describe('RoomPage', () => {
       }),
     ])
 
-    services.settings.developerMode.value = true
+    await act(() => {
+      services.settings.developerMode.value = true
+    })
     expect(await findByText('unsupported event: m.call.invite')).toBeTruthy()
     fireEvent.click(await findByRole('button', { name: 'Inspect' }))
     const inspector = await findByRole('region', {
