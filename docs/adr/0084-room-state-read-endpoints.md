@@ -15,14 +15,14 @@ up three more (issue #404):
 
 - **Pinned messages** (`m.room.pinned_events`): resolvable, and ADR 0074
   already treats pin/unpin as notice-worthy in the timeline, but there is no
-  way to read the _current_ pinned set.
+  way to read the *current* pinned set.
 - **Room info** (`m.room.join_rules`, `m.room.history_visibility`,
   `m.room.guest_access`, `m.room.encryption`): four small singleton reads
   answering "what kind of room is this," none reachable today.
 - **Tombstone / upgrade chain** (`m.room.tombstone` successor,
   `m.room.create.predecessor`): the store already reads `m.room.tombstone`
   internally to hide upgraded rooms from `list_rooms`
-  (`crates/axon-store/src/rooms.rs`), but never tells the client _why_ a room
+  (`crates/axon-store/src/rooms.rs`), but never tells the client *why* a room
   disappeared or where it went.
 
 `axon-api` has one precedent for this shape — `GET

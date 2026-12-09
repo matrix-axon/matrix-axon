@@ -432,6 +432,9 @@ mod tests {
             cancel.clone(),
         ));
         let result = tokio::time::timeout(Duration::from_secs(5), async {
+            // Polls can replay the same pin tuple before we request the unpin.
+            // Identical writes must not enqueue a duplicate frame between
+            // the initial pin and the unpin.
             for expected_pinned in [&[message_id][..], &[]] {
                 let LiveFrame::RoomDetailsChanged(frame) = frames.recv().await.unwrap() else {
                     panic!("expected a room-details change");

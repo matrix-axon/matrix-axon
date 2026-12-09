@@ -23,6 +23,7 @@ use crate::engine::{
 };
 
 /// Singleton state types covered by redaction hints and repair.
+/// Never request a member list or enumerate state keys.
 pub(crate) const STATE_TYPES: &[&str] = &[
     "m.room.canonical_alias",
     "m.room.create",
@@ -382,6 +383,8 @@ async fn reconcile_room(
     // Pins can come from an explicit SDK room subscription as well as
     // supplementary sync. A cached SDK event can predate the current tuple,
     // so also check the persisted pins directly after applying SDK evidence.
+    // Keep pins in the periodic sweep as well as the hint path so a redaction
+    // seen before its pin state arrives can still be repaired.
     let mut stored_types = vec!["m.room.pinned_events"];
     for event_type in STATE_TYPES {
         match cached_state(ctx, client, room_id, event_type).await {
