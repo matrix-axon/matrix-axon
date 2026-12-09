@@ -987,10 +987,16 @@ body {
   max-width: none;
 }
 
+/* Reorder, Sort and Rooms must share one row at the narrowest sidebar
+   (`popup-bounds.spec.ts`), and that row has barely any width to spare. The
+   pane's right inset costs it 0.5rem, so the gap between controls gives back
+   slightly more than that: 2 gaps x 0.3rem. `space-between` still spreads the
+   controls out whenever the sidebar is wider than this minimum. */
 .sidebar .room-control-row {
   justify-content: space-between;
   flex-wrap: wrap;
   min-width: 0;
+  column-gap: 0.35rem;
   row-gap: 0.35rem;
 }
 
