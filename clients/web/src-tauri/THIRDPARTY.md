@@ -2255,10 +2255,10 @@ third-party/chromium/LICENSE.
       - rustc-hash 2.1.3
       - rustix 1.1.4
       - semver 1.0.28
-      - serde 1.0.229
+      - serde 1.0.230
       - serde-untagged 0.1.9
-      - serde_core 1.0.229
-      - serde_derive 1.0.229
+      - serde_core 1.0.230
+      - serde_derive 1.0.230
       - serde_derive_internals 0.29.1
       - serde_json 1.0.157
       - serde_repr 0.1.21
