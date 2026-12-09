@@ -987,10 +987,16 @@ body {
   max-width: none;
 }
 
+/* Reorder, Sort and Rooms must share one row at the narrowest sidebar
+   (`popup-bounds.spec.ts`), and that row has barely any width to spare. The
+   pane's right inset costs it 0.5rem, so the gap between controls gives back
+   slightly more than that: 2 gaps x 0.3rem. `space-between` still spreads the
+   controls out whenever the sidebar is wider than this minimum. */
 .sidebar .room-control-row {
   justify-content: space-between;
   flex-wrap: wrap;
   min-width: 0;
+  column-gap: 0.35rem;
   row-gap: 0.35rem;
 }
 
@@ -1000,9 +1006,14 @@ body {
   }
 
   /* The scrollbar still owns its narrow gutter, but the room rows do not need
-     a second full padding column before the draggable pane edge. */
+     a second full padding column before the draggable pane edge. Only a
+     classic scrollbar has a gutter, though: overlay scrollbars (iPadOS, macOS
+     by default) reserve none, and with no padding at all the filter box, the
+     Account select and the rows ran flush against the divider. A half-width
+     inset keeps them clear of it, and sits beside a classic gutter without
+     being noticed. */
   .room-list-pane {
-    padding-right: 0;
+    padding-right: 0.5rem;
   }
 }
 
@@ -1928,6 +1939,36 @@ a.button-like {
 .name-filter-clear:focus-visible {
   color: var(--fg);
   background: var(--bg-raised);
+}
+
+/* Touch targets: the 28px × is too small to hit reliably on a phone (Apple's
+   HIG minimum is 44pt). On coarse pointers the field grows to 44px and the
+   button fills its right end; the glyph keeps its size. */
+@media (pointer: coarse) {
+  .name-filter-shell {
+    /* One size for the button and for the room the text leaves for it. The
+       button is in px (a touch target does not shrink with the root font
+       size), so the padding must not be in rem: below a 16px root it would
+       drop under 44px and the typed text would run beneath the button. */
+    --name-filter-clear-size: 44px;
+  }
+
+  .name-filter {
+    min-height: var(--name-filter-clear-size);
+    padding-right: calc(var(--name-filter-clear-size) + 0.15rem);
+  }
+
+  .name-filter-clear {
+    /* Span the input box exactly; `input` carries a 0.15rem top margin. */
+    top: 0.15rem;
+    right: 0;
+    bottom: 0;
+    width: var(--name-filter-clear-size);
+    height: auto;
+    min-height: 0;
+    border-radius: 6px;
+    transform: none;
+  }
 }
 
 .sort-select {
