@@ -1,7 +1,7 @@
 # ADR 0147 — Accept messages encrypted by cross-signed bridge devices
 
 **Status:** Proposed.
-Design and spike for [issue #1066](https://github.com/matrix-axon/matrix-axon/issues/1066).
+Design and spike for the bridge work in [issue #1066](https://github.com/matrix-axon/matrix-axon/issues/1066).
 
 ## Context
 
@@ -17,6 +17,9 @@ The refusal carries the claimed sender and ciphertext, while the mismatch alone 
 Matrix permits a client to accept such a message when the session creator's device is cross-signed and requires a warning unless the client can verify that the bridge has permission to encrypt for that user. [Matrix Client-Server API](https://spec.matrix.org/latest/client-server-api/#end-to-end-encryption)
 
 ## Decision
+
+ADR 0136 calls the opt-in trust policies Phase 1 and bridge support Phase 2.
+This ADR records the design and spike for Phase 2, ahead of production integration and activation.
 
 Keep the SDK's strict decryption in place and use the public crypto APIs for a separate Axon fallback.
 The fallback runs only when strict decryption refuses a message as `MismatchedSender` and the receiving account has selected a bridge for that room.
@@ -35,6 +38,7 @@ It can be assessed separately when supported.
 The SDK continues to apply `IdentityBasedStrategy` for sends and to own ordinary receive decisions, including the legacy-session exemption.
 Axon will hold a reference to the account's crypto store through the public `ClientBuilder::store_config` API.
 The same store serves the existing client and the fallback.
+Derive the room and crypto-store access from one account-owned handle so session and identity lookups always use the receiving account.
 Production integration will need to preserve the current encrypted SQLite stores, pool settings, and account lifecycle.
 
 ## Spike result
@@ -44,7 +48,9 @@ It uses real SDK device signatures and strict room decryption.
 The selected bridge's unsigned device cannot recover the event.
 After cross-signing, the standard path still reports a trust refusal.
 The fallback recovers the same message with Axon's `mismatched_sender` verdict.
-Selecting another bridge, substituting an imported session, or deleting the originating device leaves the refusal in place.
+Selecting another bridge, substituting an imported or forwarded session, or deleting the originating device leaves the refusal in place.
+A bridge identity rotation blocks recovery even when the device is cross-signed by the replacement identity.
+Withdrawing prior verification restores eligibility.
 The test exercises Axon's event representation and warning metadata without enabling production message acceptance.
 
 ```sh
@@ -54,7 +60,7 @@ cargo test --locked -p axon-sync --lib bridge_spike
 ## Alternatives
 
 A local crypto patch can make the decision at the SDK's existing trust check, where it would automatically reach SDK sync and explicit decryption.
-The first spike showed that this works while preserving `MismatchedSender`.
+An out-of-tree prototype explored this approach and preserved `MismatchedSender` in its SDK tests.
 Axon already vendors `matrix-sdk-crypto` for room-key withholding.
 A production bridge patch would add a policy API and more trust logic to maintain on each SDK upgrade.
 Upstream support could eventually replace the fallback, with delivery dependent on SDK review and release timing.
@@ -65,11 +71,16 @@ A scoped fallback keeps those decisions in the SDK and handles just the refused 
 
 ## Before enabling Phase 2
 
+The production integration is tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
+
 - Define account and room configuration for the expected bridge.
   Exercise key arrival before and after cross-signing, identity rotation, revocation, and restarts against the real persistent crypto store.
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.
+- Define which event types the fallback accepts and how it handles duplicates and replays across those paths.
+  The spike accepts `m.room.message` only.
+  Audit the checks and side effects of machine-level decryption before using the lower-level API in production.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict.
   Verify the timelines and other message displays in client changes.

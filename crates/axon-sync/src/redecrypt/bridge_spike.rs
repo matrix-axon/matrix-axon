@@ -10,7 +10,7 @@ use matrix_sdk::deserialized_responses::{
 };
 use matrix_sdk::ruma::{device_id, room_id, user_id, DeviceKeyAlgorithm, UserId};
 use matrix_sdk::{Client, Room};
-use matrix_sdk_base::crypto::olm::{InboundGroupSession, SenderData};
+use matrix_sdk_base::crypto::olm::{ForwarderData, InboundGroupSession, SenderData};
 use matrix_sdk_base::crypto::store::{
     types::{Changes, DeviceChanges},
     CryptoStore, MemoryStore,
@@ -22,7 +22,10 @@ use matrix_sdk_base::crypto::types::{
     requests::AnyOutgoingRequest, DeviceKeys, EventEncryptionAlgorithm, SigningKey,
 };
 use matrix_sdk_base::crypto::vodozemac::megolm::{GroupSession, SessionConfig};
-use matrix_sdk_base::crypto::{DecryptionSettings, DeviceData, OlmMachine, TrustRequirement};
+use matrix_sdk_base::crypto::{
+    DecryptionSettings, DeviceData, OlmMachine, RoomIdentityProvider, TrustRequirement,
+    UserIdentity,
+};
 use matrix_sdk_base::store::StoreConfig;
 use serde_json::{json, Value};
 
@@ -118,6 +121,18 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
                 Json(keys.lock().unwrap().clone())
             }),
         )
+        .route(
+            "/_matrix/client/v3/keys/upload",
+            post(|| async { Json(json!({"one_time_key_counts": {}})) }),
+        )
+        .route(
+            "/_matrix/client/v3/keys/device_signing/upload",
+            post(|| async { Json(json!({})) }),
+        )
+        .route(
+            "/_matrix/client/v3/keys/signatures/upload",
+            post(|| async { Json(json!({"failures": {}})) }),
+        )
         .fallback(move || async move { Json(json!({ "room_id": room_id })) })
         .with_state(Arc::clone(&keys_response));
     let client = client_with_homeserver(builder, app).await;
@@ -167,18 +182,9 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
             .is_none()
     );
 
-    let bootstrap = bridge.bootstrap_cross_signing(false).await.unwrap();
-    let upload = bootstrap.upload_keys_req.unwrap();
-    let AnyOutgoingRequest::KeysUpload(upload) = upload.request() else {
-        panic!("expected signed bridge device keys");
-    };
-    let signing = bootstrap.upload_signing_keys_req;
-    *keys_response.lock().unwrap() = json!({
-        "device_keys": { bridge.user_id(): { bridge.device_id(): upload.device_keys } },
-        "master_keys": { bridge.user_id(): signing.master_key },
-        "self_signing_keys": { bridge.user_id(): signing.self_signing_key },
-    });
-    client
+    let initial_keys = bridge_key_query(&bridge, false).await;
+    *keys_response.lock().unwrap() = initial_keys;
+    let identity = client
         .encryption()
         .request_user_identity(bridge.user_id())
         .await
@@ -202,7 +208,21 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
     assert!(info.sender_device.is_none());
 
     let imported = InboundGroupSession::from_export(&session.export().await).unwrap();
-    for (replacement, allowed) in [(imported, false), (session, true)] {
+    // Vary the forwarding metadata independently of the import flag so both
+    // checks are tested even if the SDK normally sets both on forwarded keys.
+    let mut forwarded = session.clone();
+    let forwarder = SenderData::sender_unverified(
+        user_id!("@forwarder:localhost"),
+        device_id!("FORWARDER"),
+        identity.master_key().get_first_key().unwrap(),
+    );
+    forwarded.forwarder_data = Some(ForwarderData::try_from(&forwarder).unwrap());
+    assert!(!forwarded.has_been_imported());
+    for (provenance, replacement, allowed) in [
+        ("imported", imported, false),
+        ("forwarded", forwarded, false),
+        ("direct", session, true),
+    ] {
         store
             .save_changes(Changes {
                 inbound_group_sessions: vec![replacement],
@@ -215,9 +235,57 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
                 .await
                 .is_some(),
             allowed,
-            "recovery requires a directly received session"
+            "unexpected recovery decision for {provenance} session"
         );
     }
+
+    let encryption = client.encryption();
+    encryption.bootstrap_cross_signing(None).await.unwrap();
+    let own = room.user_identity(client.user_id().unwrap()).await.unwrap();
+    let UserIdentity::Own(own) = own else {
+        panic!("expected the client's own identity");
+    };
+    own.verify().await.unwrap();
+    let peer = room.user_identity(bridge.user_id()).await.unwrap();
+    let UserIdentity::Other(peer) = peer else {
+        panic!("expected the bridge identity");
+    };
+    let signed = peer.verify().await.unwrap();
+    let (_, signed_master) = signed.signed_keys[bridge.user_id()].iter().next().unwrap();
+    keys_response.lock().unwrap()["master_keys"][bridge.user_id().as_str()] =
+        serde_json::from_str(signed_master.get()).unwrap();
+    assert!(encryption
+        .request_user_identity(bridge.user_id())
+        .await
+        .unwrap()
+        .unwrap()
+        .is_verified());
+
+    let rotated_keys = bridge_key_query(&bridge, true).await;
+    *keys_response.lock().unwrap() = rotated_keys;
+    let rotated = encryption
+        .request_user_identity(bridge.user_id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(rotated.has_verification_violation());
+    assert!(encryption
+        .get_device(bridge.user_id(), bridge.device_id())
+        .await
+        .unwrap()
+        .unwrap()
+        .is_cross_signed_by_owner());
+    assert!(
+        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
+            .await
+            .is_none()
+    );
+    rotated.withdraw_verification().await.unwrap();
+    assert!(
+        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
+            .await
+            .is_some()
+    );
 
     keys_response.lock().unwrap()["device_keys"][bridge.user_id().as_str()] = json!({});
     client
@@ -231,4 +299,18 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
             .await
             .is_none()
     );
+}
+
+async fn bridge_key_query(bridge: &OlmMachine, reset: bool) -> Value {
+    let bootstrap = bridge.bootstrap_cross_signing(reset).await.unwrap();
+    let upload = bootstrap.upload_keys_req.unwrap();
+    let AnyOutgoingRequest::KeysUpload(upload) = upload.request() else {
+        panic!("expected signed bridge device keys");
+    };
+    let signing = bootstrap.upload_signing_keys_req;
+    json!({
+        "device_keys": { bridge.user_id(): { bridge.device_id(): upload.device_keys } },
+        "master_keys": { bridge.user_id(): signing.master_key },
+        "self_signing_keys": { bridge.user_id(): signing.self_signing_key },
+    })
 }
