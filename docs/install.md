@@ -210,5 +210,8 @@ With the client installed, open [this link to add the repository](https://fdroid
 It serves the same APK, so you can move between the download and F-Droid without uninstalling.
 A new release can take a day or so to appear there after its APK is published.
 
+If F-Droid shows "Signature mismatch, can't install" on a version, the Axon already on your device was signed with a different key: it came from the Play Store, or is an APK from before 0.2.4.
+Android won't update an app across keys, so uninstall Axon, install it again from F-Droid, and sign in again.
+
 A Play Store beta build is available, and anyone can [opt in to the closed test](https://play.google.com/apps/testing/org.matrixaxon.axon).
 Once we have sufficient beta testers, we'll be able to push a release version.
