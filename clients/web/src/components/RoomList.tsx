@@ -901,6 +901,10 @@ export function RoomList() {
               class="name-filter-clear"
               aria-label="Clear room filter"
               title="Clear room filter"
+              // Keep focus (and the on-screen keyboard) in the input: a tap
+              // that blurs it first can reflow the sidebar under the finger
+              // and drop the click.
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 setNameQuery(null)
                 filterInput.current?.focus()

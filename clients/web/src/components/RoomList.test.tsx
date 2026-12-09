@@ -1309,6 +1309,22 @@ describe('RoomList keyboard shortcuts (ADR 0078)', () => {
     expect(document.activeElement).toBe(filter)
   })
 
+  it('does not let the clear button take focus from the filter on press', async () => {
+    const { findByText, getByLabelText, getByRole } = renderPage()
+    await findByText('Ops')
+    const filter = getByLabelText('Filter by name') as HTMLInputElement
+    fireEvent.input(filter, { target: { value: 'ops' } })
+
+    // A default-prevented mousedown is what stops the focus shift (and the
+    // iOS keyboard collapse) that makes the tap miss. fireEvent returns
+    // false when the event was cancelled.
+    const notCancelled = fireEvent.mouseDown(
+      getByRole('button', { name: 'Clear room filter' }),
+    )
+
+    expect(notCancelled).toBe(false)
+  })
+
   it('Escape clears a non-empty room filter before asking for the composer', async () => {
     const { services, findByText, getByLabelText } = renderPage()
     await findByText('Ops')
