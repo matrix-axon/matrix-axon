@@ -3,6 +3,25 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.3 - 2026-12-10
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* update serde by minor version since package was yanked by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1412
+#### Bug Fixes
+* fix(server): stop sending to an APNs environment the key is not valid for by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1409
+* fix(sync): load existing pins for Room Information by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1413
+* fix(web): make the room filter easier to use on touch devices by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1414
+#### Documentation
+* docs: define patch-free MSC4153 bridge support by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1410
+* docs(adr): 0148 split web Settings into four pages by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1411
+* docs(install): explain F-Droid "Signature mismatch, can't install" by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1415
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.2...v0.3.3
+
 ## v0.3.2 - 2026-12-08
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
