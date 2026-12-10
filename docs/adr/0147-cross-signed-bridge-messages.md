@@ -1,7 +1,7 @@
 # ADR 0147 — Accept messages encrypted by cross-signed bridge devices
 
-**Status:** Accepted.
-Production integration is tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
+**Status** — Design accepted.
+Production activation requires the work listed below.
 
 ## Context
 
@@ -73,6 +73,8 @@ It would also require Axon to reproduce the SDK's ordinary receive policy and le
 A scoped fallback keeps those decisions in the SDK and handles just the refused bridge message.
 
 ## Before enabling Phase 2
+
+Production integration and activation requirements are tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
 
 - Define account and room configuration for the expected bridge.
   Carry the shared crypto handle through the installed client lifecycle and derive the fallback's room from that client.

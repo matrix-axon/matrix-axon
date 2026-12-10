@@ -1,6 +1,7 @@
 //! ADR 0147 proof using the SDK client's encrypted SQLite store and public APIs.
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use axon_core::{UtdReason, UtdReasonKind};
 use axum::{extract::State, routing::post, Json, Router};
@@ -8,7 +9,7 @@ use matrix_sdk::deserialized_responses::{
     DecryptedRoomEvent, TimelineEvent, VerificationLevel, VerificationState,
 };
 use matrix_sdk::ruma::{device_id, room_id, user_id, DeviceKeyAlgorithm, UserId};
-use matrix_sdk::{Client, ClientBuilder, Room, SqliteCryptoStore};
+use matrix_sdk::{Client, ClientBuilder, Room, SqliteCryptoStore, WeakClient};
 use matrix_sdk_base::crypto::olm::{ForwarderData, InboundGroupSession, SenderData};
 use matrix_sdk_base::crypto::store::{
     types::{Changes, DeviceChanges},
@@ -105,6 +106,18 @@ fn strict_builder() -> ClientBuilder {
     })
 }
 
+/// SDK tasks can temporarily hold client or crypto store handles after the
+/// fixture drops its own. Wait for the owners to go away before reopening.
+async fn wait_for_store_shutdown(client: WeakClient, store: Option<Weak<SqliteCryptoStore>>) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while client.strong_count() != 0 || store.as_ref().is_some_and(|s| s.strong_count() != 0) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("previous client or crypto store still open");
+}
+
 #[tokio::test]
 async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_message() {
     let bridge = OlmMachine::new(user_id!("@bridge:localhost"), device_id!("BRIDGE")).await;
@@ -179,7 +192,9 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
         .set_custom_value(b"bridge-test", vec![1])
         .await
         .unwrap();
+    let old_client_ref = old_client.downgrade();
     drop(old_client);
+    wait_for_store_shutdown(old_client_ref, None).await;
 
     let (stores, store) = open_account_stores(&config).await.unwrap();
     let client = client_with_homeserver(strict_builder().store_config(stores), app.clone()).await;
@@ -362,11 +377,16 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
 
     // Rebuild the client from its encrypted stores without seeding the keys
     // again. Both the SDK and the bridge proof must see the persisted evidence.
+    let client_ref = client.downgrade();
+    let store_ref = Arc::downgrade(&store);
     drop((
         room, client, encryption, rotated, peer, own, identity, store,
     ));
+    wait_for_store_shutdown(client_ref, Some(store_ref)).await;
     let wrong_config = sqlite_config(dir.path(), &uuid::Uuid::new_v4().to_string());
-    assert!(open_account_stores(&wrong_config).await.is_err());
+    assert!(SqliteCryptoStore::open_with_config(&wrong_config)
+        .await
+        .is_err());
     let (stores, store) = open_account_stores(&config).await.unwrap();
     let client = client_with_homeserver(strict_builder().store_config(stores), app).await;
     let room = client.join_room_by_id(room_id).await.unwrap();

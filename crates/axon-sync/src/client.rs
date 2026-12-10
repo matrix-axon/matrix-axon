@@ -112,6 +112,8 @@ pub(crate) fn preview_http_client() -> Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
+const STORE_LOCK_CONFIG: CrossProcessLockConfig = CrossProcessLockConfig::SingleProcess;
+
 fn configure_client_builder(
     builder: ClientBuilder,
     handle_refresh_tokens: bool,
@@ -120,7 +122,7 @@ fn configure_client_builder(
     let builder = builder
         .user_agent(user_agent())
         .with_encryption_settings(production_encryption_settings())
-        .cross_process_store_config(CrossProcessLockConfig::SingleProcess);
+        .cross_process_store_config(STORE_LOCK_CONFIG);
     let builder = if exclude_insecure_devices {
         builder
             .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
@@ -204,9 +206,9 @@ pub(crate) fn sqlite_config(data_dir: &Path, store_key: &str) -> SqliteStoreConf
         .journal_size_limit(SQLITE_JOURNAL_SIZE_LIMIT)
 }
 
-/// Open the same four SQLite stores as the SDK builder. ADR 0147 also needs
-/// the crypto handle, so pass that same instance to the SDK instead of opening
-/// a second pool on its database.
+/// Mirror the SDK builder's SQLite setup so ADR 0147 can share the crypto store
+/// instance. The explicit store config needs the same lock setting as the
+/// builder because it bypasses the builder's SQLite setup.
 pub(crate) async fn open_account_stores(
     config: &SqliteStoreConfig,
 ) -> Result<(StoreConfig, Arc<SqliteCryptoStore>), ClientBuildError> {
@@ -217,7 +219,7 @@ pub(crate) async fn open_account_stores(
         SqliteCryptoStore::open_with_config(config),
     )?;
     let crypto = Arc::new(crypto);
-    let stores = StoreConfig::new(CrossProcessLockConfig::SingleProcess)
+    let stores = StoreConfig::new(STORE_LOCK_CONFIG)
         .state_store(state)
         .event_cache_store(event_cache)
         .media_store(media)
@@ -230,6 +232,8 @@ async fn build_account_client(
     data_dir: &Path,
     store_key: &str,
 ) -> Result<Client, SyncError> {
+    // The SDK owns its clone. Only the bridge proof uses the extra handle
+    // today. The production fallback will carry it with the installed client.
     let (stores, _) = open_account_stores(&sqlite_config(data_dir, store_key))
         .await
         .map_err(sdk_err)?;
