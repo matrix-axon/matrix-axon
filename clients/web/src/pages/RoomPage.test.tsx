@@ -1192,7 +1192,7 @@ describe('RoomPage', () => {
     const recover = getByRole('link', {
       name: 'Recover keys',
     }) as HTMLAnchorElement
-    expect(recover.getAttribute('href')).toBe('/accounts')
+    expect(recover.getAttribute('href')).toBe('/settings/accounts')
   })
 
   it('labels a trust-refused event until a timeline reread returns its plaintext', async () => {

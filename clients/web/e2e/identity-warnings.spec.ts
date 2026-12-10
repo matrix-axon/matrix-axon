@@ -292,7 +292,9 @@ test('own-identity recovery opens in place and keeps the room draft', async ({
     document.documentElement.dataset.identityReviewTest = 'same-document'
   })
   await warning.getByRole('link', { name: 'Recover keys' }).click()
-  await expect(page).toHaveURL(new RegExp(`/accounts\\?recover=${ACCOUNT_ID}$`))
+  await expect(page).toHaveURL(
+    new RegExp(`/settings/accounts\\?recover=${ACCOUNT_ID}$`),
+  )
   const recoveryKey = page.getByLabel('Recovery key', { exact: true })
   await expect(recoveryKey).toHaveCount(1)
   await expect(recoveryKey).toBeFocused()
@@ -436,7 +438,7 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   )
 
   await signIn(page)
-  await page.goto('/accounts')
+  await page.goto('/settings/accounts')
   const opener = page.getByRole('button', { name: 'Exclude insecure devices' })
   await expect(opener).toBeVisible()
   const defaultAccount = page.getByRole('combobox', { name: 'Default account' })

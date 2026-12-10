@@ -74,7 +74,7 @@ test('the same hold blanks the list once the cache is turned off', async ({
   await expect(page.getByText('E2E Room')).toBeVisible()
   await waitForRoomListCache(page)
 
-  await page.goto(appUrl('/settings'))
+  await page.goto(appUrl('/settings/general'))
   const toggle = page.getByLabel('Keep the room list on this device')
   await expect(toggle).toBeChecked()
   await toggle.uncheck()

@@ -4,6 +4,20 @@ import { CopyableText } from '../../components/CopyableText'
 import { browserReloadEnvironment, reloadNow } from '../../reload'
 import { useServices } from '../../services'
 import { formatTelemetry } from '../../stores/telemetry'
+import { ServerStatus } from './ServerStatus'
+
+/**
+ * Settings → Advanced (ADR 0148 § 2): diagnostics, server status and version
+ * details.
+ */
+export function AdvancedPage() {
+  return (
+    <>
+      <ServerStatus />
+      <DebugSettings />
+    </>
+  )
+}
 
 /**
  * The web client's version and build time, and this install's ID: what a bug

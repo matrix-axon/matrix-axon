@@ -310,7 +310,7 @@ Logs contain account IDs, request phases, HTTP status and stable outcome categor
 ### Composer authoring
 
 The web client's room and thread composers ([ADR 0132](adr/0132-composer-link-previews.md)) are one client of this contract, and follow it as follows.
-Settings → Link previews is per device: `off`, `device` or `device+homeserver`.
+Settings → General → Link previews is per device: `off`, `device` or `device+homeserver`.
 The shell builds cards on the device with its restricted fetcher; a browser cannot, so it offers only `off` and the homeserver on request.
 The composer calls generation only from a card's **Try homeserver** button, once per link, never automatically.
 A plain `http://` link gets no card, since only HTTPS links do ([ADR 0132 section 1](adr/0132-composer-link-previews.md#1-the-composer-authors-bundled-previews-up-to-three-per-message)); while previews are on, a complete one the user added gets a short note saying so instead, wherever an `https://` link would have got a card.

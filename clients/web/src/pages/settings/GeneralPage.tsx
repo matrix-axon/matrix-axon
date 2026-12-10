@@ -30,6 +30,7 @@ import type {
   TimeFormat,
 } from '../../stores/settings'
 import { AppIconBadgeFields } from './NotificationsPage'
+import { SettingsStorageNote } from './shared'
 
 const THEMES: { value: Theme; label: string }[] = [
   { value: 'system', label: 'System' },
@@ -156,6 +157,26 @@ export function LinkPreviewSettings() {
         the links stay as links. This device only.
       </p>
     </section>
+  )
+}
+
+/**
+ * Settings → General (ADR 0148 § 2): how Axon looks and behaves on this
+ * device. The page Settings opens on in the two-pane layout.
+ */
+export function GeneralPage() {
+  const { platform } = useServices()
+  return (
+    <>
+      <ThemeSettings />
+      <MessageSettings />
+      <LinkPreviewSettings />
+      <RoomSettings />
+      <MatrixLinkSettings />
+      {platform.browserCanAdoptApp && <InstallAppSettings />}
+      <SharingSettings />
+      <SettingsStorageNote />
+    </>
   )
 }
 

@@ -14,6 +14,21 @@ import {
 import { PUSH_DISCLOSURES, type PushDisclosure } from '../../push/registration'
 import { useServices } from '../../services'
 
+/**
+ * Settings → Notifications (ADR 0148 § 2): what alerts you and how. A browser
+ * still shows the app icon badge under General's install panel until the badge
+ * moves here (ADR 0148 § 7, step 3).
+ */
+export function NotificationsPage() {
+  const { platform } = useServices()
+  return (
+    <>
+      <MessageNotificationSettings />
+      {!platform.browserCanAdoptApp && <AppIconSettings />}
+    </>
+  )
+}
+
 const PUSH_DISCLOSURE_LABELS: Record<PushDisclosure, string> = {
   activity: 'New activity',
   sender_and_room: 'Sender and room',

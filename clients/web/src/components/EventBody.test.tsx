@@ -52,7 +52,7 @@ describe('EventBody UTD placeholder', () => {
     const recover = getByRole('link', {
       name: 'Recover keys',
     }) as HTMLAnchorElement
-    expect(recover.getAttribute('href')).toBe('/accounts')
+    expect(recover.getAttribute('href')).toBe('/settings/accounts')
     expect(recover.title).toBe(UTD_RECOVER_HINT)
   })
 

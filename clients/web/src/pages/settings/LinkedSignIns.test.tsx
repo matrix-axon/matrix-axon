@@ -418,7 +418,7 @@ describe('a change the server wants a fresh sign-in for', () => {
     const pending = JSON.parse(
       pendingStorage.getItem('axon.oauth.pending') ?? '{}',
     ) as { state: string; returnTo?: string }
-    expect(pending.returnTo).toBe('/settings')
+    expect(pending.returnTo).toBe('/settings/accounts')
     expect(routes.deletes).toHaveLength(1)
 
     // The sign-in comes back; in a shell, as a deep link into this same page.

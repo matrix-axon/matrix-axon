@@ -231,7 +231,7 @@ test('settings autosave the Axon-wide bindings and restore them after reload', a
     'gesture settings require the opt-in iPhone WebKit project',
   )
   await signIn(page)
-  await page.goto('/settings')
+  await page.goto('/settings/general')
 
   const bindingRow = page.locator('.message-gesture-bindings label').first()
   const iphoneViewport = page.viewportSize()
@@ -313,9 +313,25 @@ test('settings autosave the Axon-wide bindings and restore them after reload', a
     page.getByText(/Native text selection and link previews/),
   ).toBeVisible()
 
+  // A Settings page swipes back to the Settings menu, as its back link and
+  // the browser's Back do (ADR 0148 § 3). The menu is not mounted behind the
+  // page, so the page slides alone.
   const settingsPane = page.locator('.settings-back-pane')
-  const foregroundPane = page.locator('.shell-body > main')
   const roomList = page.locator('#room-sidebar')
+  await swipeRight(settingsPane, async () => {
+    await expect(roomList).not.toBeVisible()
+    await expect(settingsPane).toHaveCSS(
+      'transform',
+      /matrix\(1, 0, 0, 1, 35, 0\)/,
+    )
+  })
+  await expect(page).toHaveURL('/settings')
+  await expect(
+    page.getByRole('navigation', { name: 'Settings' }).getByRole('link'),
+  ).toHaveCount(4)
+
+  // The menu swipes back to the room list, as Settings always has.
+  const foregroundPane = page.locator('.shell-body > main')
   await expect(roomList).not.toBeVisible()
   await swipeRight(settingsPane, async () => {
     await expect(roomList).toBeVisible()
@@ -637,7 +653,7 @@ test('desktop preserves selection and supports timestamp and message double-clic
   await expect(row.locator('.reaction-chip')).toContainText('👍')
   await expect(row).not.toHaveClass(/actions-open/)
 
-  await page.goto('/settings')
+  await page.goto('/settings/general')
   await expect(page.getByLabel('Double tap')).toHaveValue('react')
   await page.getByLabel('Double tap').selectOption('')
   await expect(page.getByText('Gestures saved')).toBeVisible()

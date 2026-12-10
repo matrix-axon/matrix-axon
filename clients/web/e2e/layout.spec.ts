@@ -263,7 +263,8 @@ test('narrow: the room list fills the single-pane viewport', async ({
 // content inside stays where `main`'s padding put it.
 for (const [label, path, content] of [
   ['room', ROOM_URL, '.room-stream'],
-  ['settings', '/settings', '.settings-back-pane'],
+  ['settings menu', '/settings', '.settings-back-pane'],
+  ['settings page', '/settings/general', '.settings-back-pane'],
 ] as const) {
   test(`narrow: the ${label} swipe-back surface reaches the screen edge`, async ({
     page,
@@ -588,7 +589,7 @@ test('standalone iOS thread composer stays on screen when keyboard is dismissed'
 test('utility pages are full-width with no sidebar', async ({ page }) => {
   await signIn(page)
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.goto('/accounts')
+  await page.goto('/licenses')
 
   await expect(page.locator('.shell-body')).toHaveClass(/mode-utility/)
   expect(await shown(page, '.sidebar')).toBe('hidden')

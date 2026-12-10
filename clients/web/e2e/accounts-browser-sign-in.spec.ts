@@ -11,7 +11,7 @@ async function moveFlow(page: Page, query: string): Promise<void> {
 
 async function startBrowserSignIn(page: Page): Promise<void> {
   await signIn(page)
-  await page.goto('/accounts')
+  await page.goto('/settings/accounts')
   // The mock keeps one flow for every spec and project that shares it.
   await moveFlow(page, '')
   await page.getByRole('tab', { name: 'Sign in with browser' }).click()
@@ -43,7 +43,7 @@ test('the sign-in link opens in a new tab and the page finishes by itself', asyn
   // `noopener`: the authorization page gets no handle on the Axon tab.
   expect(await approval.evaluate(() => window.opener)).toBeNull()
   // The Axon tab is still Axon, and still waiting.
-  expect(new URL(page.url()).pathname).toBe('/accounts')
+  expect(new URL(page.url()).pathname).toBe('/settings/accounts')
   await approval.close()
 
   await moveFlow(page, '?stage=done')
@@ -52,7 +52,7 @@ test('the sign-in link opens in a new tab and the page finishes by itself', asyn
   await expect(link).toHaveCount(0)
   await expect(page.getByText('WXYZ-1234')).toHaveCount(0)
   // Unlike QR sign-in, it does not leave for the room list.
-  expect(new URL(page.url()).pathname).toBe('/accounts')
+  expect(new URL(page.url()).pathname).toBe('/settings/accounts')
 })
 
 test('a reload during the wait comes back to the same sign-in', async ({
@@ -118,7 +118,7 @@ test('starting again in another tab replaces the open sign-in and says so', asyn
   // A second tab knows nothing of the first one's flow: its own start
   // replaces it, as after a closed tab or a lost response.
   const other = await context.newPage()
-  await other.goto('/accounts')
+  await other.goto('/settings/accounts')
   await other.getByRole('tab', { name: 'Sign in with browser' }).click()
   await other.getByLabel('Matrix user ID').fill('@me:hs')
   await other.getByRole('button', { name: 'Start browser sign-in' }).click()

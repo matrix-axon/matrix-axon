@@ -5,12 +5,13 @@ self-contained: it is not a Cargo workspace member and has its own pnpm
 lockfile.
 
 Authenticated Axon sessions with no active Matrix account always default to
-the centralized `/accounts` portal.
+Settings → Accounts (`/settings/accounts`). The old `/accounts` path
+redirects there and keeps its query string.
 
 **Status (through M-W10, plus M19-W1 through M19-W4 and M19-W6):** a usable read/write client — SSO sign-in
 through Axon OAuth Path A with token-paste fallback, the full account
-lifecycle on the unified `/accounts` page (account list, default account,
-status, recovery, megolm backup snapshot and enable, logout, reactivation,
+lifecycle on the Settings → Accounts page (account list, default account,
+recovery, megolm backup snapshot and enable, logout, reactivation,
 deletion, and password acquisition),
 Matrix OAuth QR account acquisition (display or selectable-camera/image scan,
 check codes, authorization, reload resume, and cancellation) plus trusted-account
@@ -77,7 +78,7 @@ offline-first content cache (ADR 0085: warm per-room timeline stores across
 room switches in one session, plus a durable IndexedDB copy of the room list
 that paints before `/v1/rooms` answers and reconciles in place, marked
 "Updating…" until it does — room metadata only, no message bodies; on by
-default and switchable off under Settings → Room list, which also erases what
+default and switchable off under Settings → General → Rooms, which also erases what
 was stored).
 
 The room list's **Favs** toggle keeps favorites at the top in their custom order while the remaining rooms follow the selected sort.
@@ -130,7 +131,7 @@ Cards never fetch the linked webpage or an external image URL.
 The iOS [native Share Extension](../../docs/ios-sharing.md) and [pending-share recovery surface](../../docs/ios-sharing-foundation.md) provide explicit preview generation, removal, and durable recovery.
 
 The room and thread composers build preview cards for the links you add ([ADR 0132](../../docs/adr/0132-composer-link-previews.md)), up to three per message, and send the cards you keep with the message.
-**Settings → Link previews** chooses who may build them, per device.
+**Settings → General → Link previews** chooses who may build them, per device.
 In the app, the default is **On this device**: Axon reads the page from your device when you add a link, through the shell's own restricted fetcher, before you send.
 **On this device, or your homeserver when you ask** adds a **Try homeserver** button to a card the device could not fill; choosing it shows the link to your homeserver, even in an encrypted room.
 A browser cannot read other sites, so it offers only **Off** (the default) and **Your homeserver, when you ask**.
@@ -143,7 +144,7 @@ The iOS extension also accepts single/multiple photos with an optional first-pho
 Formatted messages containing spoilers omit preview cards, even after the spoiler is revealed.
 Malformed or oversized preview metadata is ignored.
 
-On touch devices, Settings → Messages configures double tap, touch and hold,
+On touch devices, Settings → General → Messages configures double tap, touch and hold,
 and swipe left as unique bindings for reply, thread, reaction, edit, or delete.
 The default preset reacts with 👍 on double tap, opens a thread on hold, and
 replies on swipe left; swipe right always keeps its mobile back-navigation
@@ -263,7 +264,7 @@ On older servers, availability can depend on the current pack or the media being
 
 ### Default Matrix account
 
-When several Matrix accounts are signed in, **Default account** on the Accounts page sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
+When several Matrix accounts are signed in, **Default account** on Settings → Accounts sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
 **Automatic** uses the first signed-in account.
 
 ### Decryption and identity warnings
@@ -455,7 +456,7 @@ implementation must normalise or refuse alike: the server, `base-path.ts` and
 
 ### Build identity
 
-The Settings page shows the bundle's build identity so testers can confirm which
+Every Settings page shows the bundle's build identity so testers can confirm which
 copied client they are seeing. It reads `release+version` — for example
 `0.1.0+ab12cd34ef56`:
 
@@ -663,7 +664,7 @@ native_audiences = ["org.matrixaxon.axon"]
 
 Native Apple only finds an Apple ID that is already linked to the owner. Link
 one from the app: sign in any other way (a token from `axon token issue`, or
-Google or Microsoft), then Settings → Linked sign-ins → Link an Apple ID.
+Google or Microsoft), then Settings → Accounts → Linked sign-ins → Link an Apple ID.
 Linking is by Apple's subject alone, never by email.
 
 The same Settings panel lists every linked sign-in and unlinks one (ADR 0109,

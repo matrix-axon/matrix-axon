@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks'
+import { SETTINGS_ACCOUNTS_PATH, settingsPageOf } from './settings-paths'
 
 /**
  * Which of the three shell layouts the current path wants (ADR 0062):
@@ -22,18 +23,28 @@ export const SINGLE_PANE_QUERY = '(max-width: 47.99rem)'
 
 const ROOM_PATH = /^\/[^/]+\/rooms\/.+/
 
-export function layoutMode(path: string): LayoutMode {
+/**
+ * `firstRun` is whether the shell is holding the user on the Accounts page
+ * because no account is active (`awaitingFirstAccount` in `stores/accounts`).
+ * Every Settings page is `room-entry`, except that one while first run holds
+ * the user there: an empty room list beside it helps nobody (ADR 0148 § 4).
+ */
+export function layoutMode(path: string, firstRun: boolean): LayoutMode {
   if (ROOM_PATH.test(path)) {
     return 'room'
   }
   if (path === '/') {
     return 'rooms'
   }
+  if (settingsPageOf(path) !== null) {
+    return firstRun && path === SETTINGS_ACCOUNTS_PATH
+      ? 'utility'
+      : 'room-entry'
+  }
   return path === '/rooms/discover' ||
     path === '/rooms/dm' ||
     path === '/rooms/create' ||
-    path === '/invites' ||
-    path === '/settings'
+    path === '/invites'
     ? 'room-entry'
     : 'utility'
 }

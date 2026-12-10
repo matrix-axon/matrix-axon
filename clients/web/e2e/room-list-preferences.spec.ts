@@ -115,7 +115,7 @@ test('typing in a stale tab preserves another tab’s sort, Favs, and theme pref
     .getByRole('combobox', { name: 'Sort', exact: true })
     .selectOption('az')
   await page.getByRole('button', { name: 'Favs', exact: true }).click()
-  await page.goto('/settings')
+  await page.goto('/settings/general')
   await page.getByRole('radio', { name: 'Dark', exact: true }).check()
   await other.getByRole('searchbox', { name: 'Filter by name' }).fill('E2E')
   // This reload also verifies the pagehide flush inside the save debounce.

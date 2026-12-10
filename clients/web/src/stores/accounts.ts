@@ -19,6 +19,22 @@ export function hasActiveAccount(accounts: readonly Account[]): boolean {
 }
 
 /**
+ * Whether the shell is in first run: the account list has loaded, without an
+ * error, and holds no active account. While this holds, the shell keeps the
+ * user on the Accounts page (ADR 0148 § 4). A list still loading is not first
+ * run, so a reload with an active account never flashes the first-run layout.
+ */
+export function awaitingFirstAccount(
+  store: Pick<AccountsStore, 'loading' | 'error' | 'accounts'>,
+): boolean {
+  return (
+    !store.loading.value &&
+    store.error.value === null &&
+    !hasActiveAccount(store.accounts.value)
+  )
+}
+
+/**
  * Outcome of a recover call. `verified` is the cross-signing state the server
  * re-derives and returns on success (ADR 0026); it is orthogonal to megolm
  * backup (ADR 0098). `backupAction` is what this recover did about backup —

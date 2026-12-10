@@ -45,12 +45,19 @@ import {
   PinnedMessagesToggle,
   type PinnedMessagesToggleProps,
 } from './components/PinnedMessages'
-import { AccountsPage } from './pages/settings/AccountsPage'
 import { NotFound } from './pages/NotFound'
 import { RoomPage } from './pages/RoomPage'
 import { InvitesPage } from './pages/InvitesPage'
 import { RoomsIndex } from './pages/RoomsIndex'
-import { SettingsPage } from './pages/settings/SettingsPage'
+import {
+  LegacyAccountsRedirect,
+  SettingsPage,
+} from './pages/settings/SettingsPage'
+import {
+  LEGACY_ACCOUNTS_PATH,
+  SETTINGS_ACCOUNTS_PATH,
+  settingsPageOf,
+} from './settings-paths'
 import { PendingSharesPage } from './pages/PendingSharesPage'
 import { applyAppBadge } from './app-badge'
 import { BUILD_INFO } from './build-info'
@@ -100,7 +107,7 @@ import {
   SPACES_PANE_WIDTH_MIN,
 } from './stores/settings'
 import { adjacentSpace } from './stores/spaces'
-import { hasActiveAccount, type Account } from './stores/accounts'
+import { awaitingFirstAccount, type Account } from './stores/accounts'
 import { flowKey } from './stores/verification'
 import type { RoomEntryResult, RoomsStore } from './stores/rooms'
 import {
@@ -898,7 +905,8 @@ function ShellChrome() {
   const pendingShareCount = incomingShares?.pending.value.length ?? 0
   const pendingSharesUnavailable = incomingShares?.unavailable.value ?? false
   const sharingSessionError = incomingShares?.sessionError.value ?? null
-  const mode = layoutMode(path)
+  const firstRun = awaitingFirstAccount(accounts)
+  const mode = layoutMode(path, firstRun)
   perfMark('shell:render', { path, mode })
   const collapsed = settings.sidebarCollapsed.value
   const sidebarWidth = settings.sidebarWidth.value
@@ -955,7 +963,6 @@ function ShellChrome() {
       location.route(withoutSearchParam(location.url), true)
     }
   }, [exclusiveModal, searchOpen, location])
-  const activeAccountExists = hasActiveAccount(accounts.accounts.value)
   const accountsLoading = accounts.loading.value
   const accountsError = accounts.error.value
   const roomListLoading = rooms.loading.value
@@ -1139,16 +1146,19 @@ function ShellChrome() {
       void accounts.refresh()
     }
   }, [accounts, accountsLoading])
+  // First run (ADR 0148 § 4). `/accounts` is exempt as well as the page
+  // itself: its own redirect carries the query string (`?recover=…`) across,
+  // and this one would drop it. The query of any other path is dropped on
+  // purpose: it belonged to a page the user could not open.
   useEffect(() => {
     if (
-      !accountsLoading &&
-      accountsError === null &&
-      !activeAccountExists &&
-      path !== '/accounts'
+      firstRun &&
+      path !== SETTINGS_ACCOUNTS_PATH &&
+      path !== LEGACY_ACCOUNTS_PATH
     ) {
-      location.route('/accounts', true)
+      location.route(SETTINGS_ACCOUNTS_PATH, true)
     }
-  }, [accountsError, accountsLoading, activeAccountExists, location, path])
+  }, [firstRun, location, path])
   useEffect(() => {
     const raw =
       typeof query.matrixLink === 'string'
@@ -1437,8 +1447,11 @@ function ShellChrome() {
         event.preventDefault()
         location.route('/rooms/dm')
       },
+      // Closes Settings from any of its pages, not one step back to the phone
+      // menu (ADR 0148 § 3). Not in first run, where `/` sends the user
+      // straight back.
       Escape: (event) => {
-        if (path !== '/settings') {
+        if (settingsPageOf(path) === null || firstRun) {
           return
         }
         event.preventDefault()
@@ -1725,8 +1738,15 @@ function ShellChrome() {
               <Route path="/rooms/create" component={RoomsIndex} />
               <Route path="/rooms/dm" component={RoomsIndex} />
               <Route path="/invites" component={InvitesPage} />
-              <Route path="/accounts" component={AccountsPage} />
+              <Route
+                path={LEGACY_ACCOUNTS_PATH}
+                component={LegacyAccountsRedirect}
+              />
               <Route path="/settings" component={SettingsPage} />
+              <Route path="/settings/general" component={SettingsPage} />
+              <Route path="/settings/accounts" component={SettingsPage} />
+              <Route path="/settings/notifications" component={SettingsPage} />
+              <Route path="/settings/advanced" component={SettingsPage} />
               <Route path="/pending-shares" component={PendingSharesPage} />
               <Route path="/licenses" component={LicensesPage} />
               <Route path="/privacy" component={PrivacyPage} />

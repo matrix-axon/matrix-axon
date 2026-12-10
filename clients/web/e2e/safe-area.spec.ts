@@ -318,8 +318,10 @@ test('a scrolling utility page keeps the bottom inset `main` owns', async ({
   await signIn(page)
   await applySafeAreas(page, insets)
   await page.setViewportSize({ width: 402, height: 874 })
-  await page.goto('/settings')
-  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await page.goto('/settings/general')
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'General' }),
+  ).toBeVisible()
 
   const padding = await page.evaluate(() =>
     Number.parseFloat(

@@ -5807,6 +5807,96 @@ span.composer-attachment-thumb {
   font-size: 0.85rem;
 }
 
+/* Settings pages (ADR 0148 § 3). The pane is about 28rem wide at the two-pane
+   breakpoint, so the tab row scrolls sideways rather than wrap, and the swipe
+   back gesture already leaves a horizontal scroller alone. */
+.settings-tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0 0 1rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+
+.settings-tabs a {
+  flex: none;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.settings-tabs a:hover {
+  color: var(--fg);
+}
+
+.settings-tabs a[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings-menu {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-menu a {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.settings-menu a:hover {
+  border-color: var(--accent);
+}
+
+.settings-menu-icon {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--accent);
+}
+
+.settings-menu-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.1rem;
+}
+
+.settings-menu-name {
+  font-weight: 600;
+}
+
+.settings-menu-summary {
+  font-size: 0.85rem;
+}
+
+.settings-menu-chevron {
+  flex: none;
+  color: var(--muted);
+  font-size: 1.25rem;
+}
+
+.settings-back-link {
+  display: inline-block;
+  margin-bottom: 0.5rem;
+  text-decoration: none;
+}
+
 .install-steps {
   margin: 0;
   padding-left: 1.35rem;

@@ -104,7 +104,7 @@ Changing a URL invalidates its previous card.
 Rendering cards never performs a webpage lookup or downloads an external image URL.
 
 **Keep draft in Axon** saves local work without sending it.
-Open Axon → **Pending shares** (also available in **Settings → Sharing** when the inbox is empty) to resume it under the [shared recovery policy](ios-sharing-foundation.md).
+Open Axon → **Pending shares** (also available in **Settings → General → Sharing** when the inbox is empty) to resume it under the [shared recovery policy](ios-sharing-foundation.md).
 The inbox holds at most 20 pending shares, including failed imports retained from earlier attempts.
 If it is full, send or explicitly discard existing drafts before sharing again; Axon preserves those drafts rather than dropping them to make room.
 The extension reports the full inbox separately from oversized source text.
