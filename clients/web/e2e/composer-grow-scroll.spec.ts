@@ -125,9 +125,19 @@ test('a growing composer leaves a reader scrolled into history alone', async ({
     await composer.pressSequentially(line)
   }
 
-  expect(
-    await page.evaluate(
-      () => document.querySelector<HTMLElement>('.timeline')!.scrollTop,
-    ),
-  ).toBe(scrollTop)
+  // Watch the position over several frames, not one read: a wrongful re-pin
+  // goes through `scheduleResizePin`, which scrolls a frame *after* the resize,
+  // so it can land after a read taken straight after the last keystroke. Once
+  // it lands the reader is at the bottom and stays there, so a stretch of
+  // unchanged frames covers it.
+  const positions = await page.evaluate(async () => {
+    const timeline = document.querySelector<HTMLElement>('.timeline')!
+    const seen: number[] = []
+    for (let frame = 0; frame < 10; frame++) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      seen.push(timeline.scrollTop)
+    }
+    return seen
+  })
+  expect(positions).toEqual(positions.map(() => scrollTop))
 })
