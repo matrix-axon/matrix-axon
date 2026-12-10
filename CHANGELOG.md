@@ -3,6 +3,20 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.4 - 2026-12-10
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* update css-what to resolve CVE-2026-141400 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1427
+#### Bug Fixes
+* fix(web): keep the newest message in view while the phone composer grows by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1430
+* fix(web): render user pills with the member's display name by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1431
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.3...v0.3.4
+
 ## v0.3.3 - 2026-12-10
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
