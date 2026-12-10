@@ -120,8 +120,11 @@ async fn generation_requires_explicit_authenticated_valid_account_request() {
     ] {
         assert_eq!(send(&router, method, &uri, body, auth).await.0, expected);
     }
+    // Links a body cannot carry, so no preview may name them. A closing
+    // parenthesis that pairs with one in the link, as in
+    // `https://en.wikipedia.org/wiki/Foo_(bar)`, is the link's own.
     for url in [
-        "https://en.wikipedia.org/wiki/Foo_(bar)",
+        "https://example.org/Foo)",
         "https://example.org/?",
         "https://example.org/<foo>",
     ] {
