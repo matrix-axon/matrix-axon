@@ -236,6 +236,56 @@ describe('Settings pages (ADR 0148)', () => {
     expect(await findByRole('heading', { name: 'Axon status' })).toBeTruthy()
   })
 
+  it('stacks a phone page over the menu its back swipe reveals, hidden until then', () => {
+    asSinglePane()
+    const { container } = settingsAt('/settings/advanced', testServices())
+
+    const surface = container.querySelector('.settings-back-surface')!
+    expect(surface.classList.contains('settings-stacked')).toBe(true)
+    const menu = surface.querySelector<HTMLElement>('.settings-back-menu')!
+    // Before the page in the DOM, so the page paints over it.
+    expect(
+      menu.nextElementSibling?.classList.contains('settings-back-pane'),
+    ).toBe(true)
+    expect(menu.hidden).toBe(true)
+    expect(
+      within(menu)
+        .getAllByRole('link', { hidden: true })
+        .slice(0, 4)
+        .map((link) => link.getAttribute('href')),
+    ).toEqual([
+      '/settings/general',
+      '/settings/accounts',
+      '/settings/notifications',
+      '/settings/advanced',
+    ])
+  })
+
+  it.each([
+    ['the phone menu', '/settings', true],
+    ['a page beside the room list', '/settings/advanced', false],
+  ])('does not stack %s', (_name, path, singlePane) => {
+    if (singlePane) {
+      asSinglePane()
+    }
+    const { container } = settingsAt(path, testServices())
+
+    expect(container.querySelector('.settings-stacked')).toBeNull()
+    expect(container.querySelector('.settings-back-menu')).toBeNull()
+  })
+
+  it('does not stack first run on a phone, which has no menu to go back to', async () => {
+    asSinglePane()
+    const { container, findByText } = settingsAt(
+      '/settings/accounts',
+      testServices({ platform: { defaultApiBaseUrl: null } }),
+    )
+
+    expect(await findByText('No accounts yet — add one below.')).toBeTruthy()
+    expect(container.querySelector('.settings-stacked')).toBeNull()
+    expect(container.querySelector('.settings-back-menu')).toBeNull()
+  })
+
   it('shows the Accounts page alone in first run, with Change server and Sign out', async () => {
     const services = testServices({
       platform: { defaultApiBaseUrl: null },

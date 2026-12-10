@@ -40,7 +40,11 @@ const PAGES: Record<SettingsPageId, () => preact.JSX.Element> = {
  *   General without rewriting the URL, so widening a window on the phone menu
  *   does not add a history entry.
  * - Single-pane layout: `/settings` is a menu of the four pages, and each page
- *   has a link back to it.
+ *   has a link back to it. A page is stacked over the menu: each is one screen
+ *   tall and scrolls itself, the way `main` does over the room list, so a back
+ *   swipe moves a screen-sized pane and reveals the menu it lands on. Sliding
+ *   the whole page instead, as tall as its content, was visibly slower on a
+ *   phone than the room swipe.
  * - First run: the Accounts page alone, with no way to the other pages, which
  *   would only send the user back (§ 4).
  */
@@ -49,6 +53,7 @@ export function SettingsPage() {
   const { accounts } = useServices()
   const singlePane = useMediaQuery(SINGLE_PANE_QUERY)
   const settingsPane = useRef<HTMLDivElement>(null)
+  const settingsMenu = useRef<HTMLDivElement>(null)
   const requested = settingsPageOf(location.path)
   const firstRun =
     awaitingFirstAccount(accounts) && location.path === SETTINGS_ACCOUNTS_PATH
@@ -59,6 +64,7 @@ export function SettingsPage() {
         : 'general'
       : requested
   const onMenu = page === null
+  const stacked = singlePane && !onMenu && !firstRun
 
   const mobileSwipeBack = useMobileSwipeBack<HTMLDivElement>({
     getPresentation: (surface) => {
@@ -69,24 +75,35 @@ export function SettingsPage() {
       if (onMenu) {
         return roomListBackPresentation(surface, settingsPane.current)
       }
-      // The menu is not mounted behind a page, so the page slides alone.
-      return settingsPane.current === null
-        ? null
-        : { foreground: settingsPane.current }
+      const foreground = settingsPane.current
+      const destination = settingsMenu.current
+      if (foreground === null) {
+        return null
+      }
+      return destination === null ? { foreground } : { foreground, destination }
     },
     onBack: () => location.route(onMenu ? '/' : SETTINGS_PATH),
   })
 
   return (
-    <div class="settings-back-surface mobile-back-surface" {...mobileSwipeBack}>
+    <div
+      class={`settings-back-surface mobile-back-surface${stacked ? ' settings-stacked' : ''}`}
+      {...mobileSwipeBack}
+    >
+      {stacked && (
+        // Behind the page, and `hidden` until a back swipe reveals it: the
+        // swipe's destination class overrides `hidden` in the stylesheet, and
+        // the hook makes it inert while it shows.
+        <div ref={settingsMenu} class="settings-back-menu" hidden>
+          <div class="page settings-page">
+            <SettingsMenuScreen />
+          </div>
+        </div>
+      )}
       <div ref={settingsPane} class="settings-back-pane">
         <div class="page settings-page">
           {page === null ? (
-            <>
-              <h1>Settings</h1>
-              <SettingsMenu />
-              <SettingsFooter />
-            </>
+            <SettingsMenuScreen />
           ) : (
             <SettingsPageFrame
               page={page}
@@ -97,6 +114,16 @@ export function SettingsPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+function SettingsMenuScreen() {
+  return (
+    <>
+      <h1>Settings</h1>
+      <SettingsMenu />
+      <SettingsFooter />
+    </>
   )
 }
 

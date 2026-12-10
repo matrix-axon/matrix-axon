@@ -311,7 +311,7 @@ test('the composer drops the bottom inset while the soft keyboard is up', async 
   expect(await composerPadding()).toBeCloseTo(resting, 0)
 })
 
-test('a scrolling utility page keeps the bottom inset `main` owns', async ({
+test('a scrolling Settings page keeps the bottom inset on its scroller', async ({
   page,
 }) => {
   const insets = { top: 62, right: 0, bottom: 34, left: 0 }
@@ -323,12 +323,32 @@ test('a scrolling utility page keeps the bottom inset `main` owns', async ({
     page.getByRole('heading', { level: 1, name: 'General' }),
   ).toBeVisible()
 
-  const padding = await page.evaluate(() =>
-    Number.parseFloat(
-      getComputedStyle(document.querySelector('.shell main')!).paddingBottom,
-    ),
-  )
-  expect(padding).toBeGreaterThanOrEqual(insets.bottom)
+  // On a phone the page scrolls itself, stacked over the menu, and `main`
+  // hands it the inset; elsewhere `main` scrolls and keeps it. Whichever
+  // scrolls must carry it, or the last control sits under the home indicator.
+  const scroller = await page.evaluate(() => {
+    // The visible heading: the menu behind the page has one too.
+    const heading = [...document.querySelectorAll('h1')].find(
+      (h1) => h1.getClientRects().length > 0,
+    )
+    let node = heading?.parentElement ?? null
+    while (
+      node !== null &&
+      !/auto|scroll/.test(getComputedStyle(node).overflowY)
+    ) {
+      node = node.parentElement
+    }
+    return node === null
+      ? null
+      : {
+          className: node.className,
+          paddingBottom: Number.parseFloat(
+            getComputedStyle(node).paddingBottom,
+          ),
+        }
+  })
+  expect(scroller?.className).toContain('settings-back-pane')
+  expect(scroller?.paddingBottom).toBeGreaterThanOrEqual(insets.bottom)
 })
 
 /**
