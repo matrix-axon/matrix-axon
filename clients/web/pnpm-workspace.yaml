@@ -43,6 +43,19 @@ overrides:
   # cross-spawn past the vulnerable version. This is unlikely to impact Axon,
   # but will allow the code to pass pnpm audit.
   'cross-spawn': '^7.1.0'
+  # CVE-2026-141400: css-what is a CSS selector parser. From 2.0.0 until 8.1.0,
+  # applications that pass untrusted selectors to parse can exhaust the JavaScript
+  # call stack when deeply nested selector-valued pseudo-classes such as :is(),
+  # :not(), :has() or :where() are parsed recursively.
+  # The resulting RangeError can fail a request or terminate the process if the
+  # application does not catch it. This issue is fixed in version 8.1.0.
+  # css-what is only reached at build time (vite-prerender-plugin ->
+  # node-html-parser -> css-select@5). css-select 5 is CommonJS and declares
+  # css-what ^6, so this override forces it onto css-what 8, which is ESM-only and
+  # requires Node >= 20.19 (loaded via require(esm)). Drop this override once
+  # node-html-parser or vite-prerender-plugin adopts css-select 7.x, which depends
+  # on css-what ^8 directly.
+  'css-what': '^8.1.0'
 
 # audit warnings to ignore (at least temporarily)
 audit:
