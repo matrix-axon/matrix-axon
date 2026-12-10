@@ -14,6 +14,7 @@
 
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -24,12 +25,13 @@ use matrix_sdk::{
         matrix::MatrixSession,
         oauth::{ClientId, OAuthSession, UserSession},
     },
-    config::RequestConfig,
+    config::{RequestConfig, StoreConfig},
     cross_process_lock::CrossProcessLockConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
     ruma::OwnedUserId,
     store::RoomLoadSettings,
-    Client, ClientBuildError, ClientBuilder, SessionMeta, SessionTokens, SqliteStoreConfig,
+    Client, ClientBuildError, ClientBuilder, SessionMeta, SessionTokens, SqliteCryptoStore,
+    SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore, SqliteStoreConfig,
 };
 
 use matrix_sdk_base::crypto::{CollectStrategy, DecryptionSettings, TrustRequirement};
@@ -110,6 +112,8 @@ pub(crate) fn preview_http_client() -> Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
+const STORE_LOCK_CONFIG: CrossProcessLockConfig = CrossProcessLockConfig::SingleProcess;
+
 fn configure_client_builder(
     builder: ClientBuilder,
     handle_refresh_tokens: bool,
@@ -118,7 +122,7 @@ fn configure_client_builder(
     let builder = builder
         .user_agent(user_agent())
         .with_encryption_settings(production_encryption_settings())
-        .cross_process_store_config(CrossProcessLockConfig::SingleProcess);
+        .cross_process_store_config(STORE_LOCK_CONFIG);
     let builder = if exclude_insecure_devices {
         builder
             .with_room_key_recipient_strategy(CollectStrategy::IdentityBasedStrategy)
@@ -195,11 +199,45 @@ const SQLITE_JOURNAL_SIZE_LIMIT: u32 = 2 * 1024 * 1024;
 /// for *more* disk reads — the wrong direction for the spinning-disk and
 /// parity-RAID deployments this tuning is aimed at. The win here is bounding the
 /// pool, not starving each connection.
-fn sqlite_config(data_dir: &Path, store_key: &str) -> SqliteStoreConfig {
+pub(crate) fn sqlite_config(data_dir: &Path, store_key: &str) -> SqliteStoreConfig {
     SqliteStoreConfig::new(data_dir)
         .passphrase(Some(store_key))
         .pool_max_size(SQLITE_POOL_MAX_SIZE)
         .journal_size_limit(SQLITE_JOURNAL_SIZE_LIMIT)
+}
+
+/// Mirror the SDK builder's SQLite setup so ADR 0147 can share the crypto store
+/// instance. The explicit store config needs the same lock setting as the
+/// builder because it bypasses the builder's SQLite setup.
+pub(crate) async fn open_account_stores(
+    config: &SqliteStoreConfig,
+) -> Result<(StoreConfig, Arc<SqliteCryptoStore>), ClientBuildError> {
+    let (state, event_cache, media, crypto) = tokio::try_join!(
+        SqliteStateStore::open_with_config(config),
+        SqliteEventCacheStore::open_with_config(config),
+        SqliteMediaStore::open_with_config(config),
+        SqliteCryptoStore::open_with_config(config),
+    )?;
+    let crypto = Arc::new(crypto);
+    let stores = StoreConfig::new(STORE_LOCK_CONFIG)
+        .state_store(state)
+        .event_cache_store(event_cache)
+        .media_store(media)
+        .crypto_store(Arc::clone(&crypto));
+    Ok((stores, crypto))
+}
+
+async fn build_account_client(
+    builder: ClientBuilder,
+    data_dir: &Path,
+    store_key: &str,
+) -> Result<Client, SyncError> {
+    // The SDK owns its clone. Only the bridge proof uses the extra handle
+    // today. The production fallback will carry it with the installed client.
+    let (stores, _) = open_account_stores(&sqlite_config(data_dir, store_key))
+        .await
+        .map_err(sdk_err)?;
+    builder.store_config(stores).build().await.map_err(sdk_err)
 }
 
 /// Build a [`Client`] for `account` and restore its stored session, returning
@@ -243,15 +281,16 @@ async fn restore_account_client(
     let data_dir = config.data_dir.join(account.account_id.to_string());
     create_store_dir(&data_dir).await?;
 
-    let client = client_builder(
-        &account.homeserver_url,
-        account.auth_kind == AccountAuthKind::OAuth,
-        account.exclude_insecure_devices,
+    let client = build_account_client(
+        client_builder(
+            &account.homeserver_url,
+            account.auth_kind == AccountAuthKind::OAuth,
+            account.exclude_insecure_devices,
+        ),
+        &data_dir,
+        store_key,
     )
-    .sqlite_store_with_config_and_cache_path(sqlite_config(&data_dir, store_key), None::<&Path>)
-    .build()
-    .await
-    .map_err(sdk_err)?;
+    .await?;
     restore(&client, account, session).await?;
     Ok(client)
 }
@@ -288,14 +327,12 @@ pub(crate) async fn login_new_device(
     let backup = config.data_dir.join(format!("{}.prev", account.account_id));
 
     with_staged_store_dir(&data_dir, &backup, || async {
-        let client = client_builder(&account.homeserver_url, false, false)
-            .sqlite_store_with_config_and_cache_path(
-                sqlite_config(&data_dir, store_key),
-                None::<&Path>,
-            )
-            .build()
-            .await
-            .map_err(sdk_err)?;
+        let client = build_account_client(
+            client_builder(&account.homeserver_url, false, false),
+            &data_dir,
+            store_key,
+        )
+        .await?;
 
         let response = client
             .matrix_auth()
@@ -387,14 +424,12 @@ pub(crate) async fn import_token_new_device(
     let backup = config.data_dir.join(format!("{}.prev", account.account_id));
 
     with_staged_store_dir(&data_dir, &backup, || async {
-        let client = client_builder(&account.homeserver_url, false, false)
-            .sqlite_store_with_config_and_cache_path(
-                sqlite_config(&data_dir, store_key),
-                None::<&Path>,
-            )
-            .build()
-            .await
-            .map_err(sdk_err)?;
+        let client = build_account_client(
+            client_builder(&account.homeserver_url, false, false),
+            &data_dir,
+            store_key,
+        )
+        .await?;
 
         // `restore` reads the device id off the `Account` it's given (not the
         // DB row, which has none yet for a fresh identity) — supply it via a
