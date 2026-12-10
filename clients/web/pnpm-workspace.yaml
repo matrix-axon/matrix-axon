@@ -49,6 +49,12 @@ overrides:
   # :not(), :has() or :where() are parsed recursively.
   # The resulting RangeError can fail a request or terminate the process if the
   # application does not catch it. This issue is fixed in version 8.1.0.
+  # css-what is only reached at build time (vite-prerender-plugin ->
+  # node-html-parser -> css-select@5). css-select 5 is CommonJS and declares
+  # css-what ^6, so this override forces it onto css-what 8, which is ESM-only and
+  # requires Node >= 20.19 (loaded via require(esm)). Drop this override once
+  # node-html-parser or vite-prerender-plugin adopts css-select 7.x, which depends
+  # on css-what ^8 directly.
   'css-what': '^8.1.0'
 
 # audit warnings to ignore (at least temporarily)
