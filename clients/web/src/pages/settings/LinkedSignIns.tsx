@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
-import { apiErrorCode, apiErrorMessage } from '../api/client'
-import type { components } from '../api/schema'
-import { OAuthStepUpRequiredError } from '../auth/oauth'
-import { NativeSignInCancelled } from '../platform'
-import { useServices } from '../services'
-import { appSessionStorage } from '../app-base'
+import { apiErrorCode, apiErrorMessage } from '../../api/client'
+import type { components } from '../../api/schema'
+import { OAuthStepUpRequiredError } from '../../auth/oauth'
+import { NativeSignInCancelled } from '../../platform'
+import { useServices } from '../../services'
+import { appSessionStorage } from '../../app-base'
 
 type Identity = components['schemas']['OauthIdentityDto']
 

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { useLocation } from 'preact-iso'
-import { CopyableText, useCopyFeedback } from '../../components/CopyableText'
-import { ErrorBanner } from '../../components/ErrorBanner'
-import { useServices } from '../../services'
-import { hasActiveAccount } from '../../stores/accounts'
+import { CopyableText, useCopyFeedback } from '../../../components/CopyableText'
+import { ErrorBanner } from '../../../components/ErrorBanner'
+import { useServices } from '../../../services'
+import { hasActiveAccount } from '../../../stores/accounts'
 import {
   isTerminalMatrixOAuthBrowserFlow,
   type MatrixOAuthBrowserFlow,
-} from '../../stores/matrix-oauth-browser'
+} from '../../../stores/matrix-oauth-browser'
 import { safeVerificationUri } from './MatrixOAuthQrAcquisition'
 
 const STAGE_SUMMARIES: Record<MatrixOAuthBrowserFlow['stage'], string> = {

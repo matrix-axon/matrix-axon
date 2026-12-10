@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
-import { ErrorBanner } from '../../components/ErrorBanner'
-import { useServices } from '../../services'
-import type { Account } from '../../stores/accounts'
+import { ErrorBanner } from '../../../components/ErrorBanner'
+import { useServices } from '../../../services'
+import type { Account } from '../../../stores/accounts'
 import {
   isTerminalMatrixOAuthQrFlow,
   type MatrixOAuthQrGrantFlow,
-} from '../../stores/matrix-oauth-qr'
+} from '../../../stores/matrix-oauth-qr'
 import {
   MatrixOAuthQrFlowPanel,
   type MatrixOAuthQrFlowCopy,

@@ -11,10 +11,10 @@ import {
   it,
   vi,
 } from 'vitest'
-import type { BrowserQrAdapter } from '../../qr/browser-qr'
-import { ServicesContext, type AppServices } from '../../services'
-import { memoryStorage } from '../../test/memory-storage'
-import { TEST_BASE_URL, testServices } from '../../test/services'
+import type { BrowserQrAdapter } from '../../../qr/browser-qr'
+import { ServicesContext, type AppServices } from '../../../services'
+import { memoryStorage } from '../../../test/memory-storage'
+import { TEST_BASE_URL, testServices } from '../../../test/services'
 import { AccountsPage } from '../AccountsPage'
 
 const FLOW_ID = '10000000-0000-4000-8000-000000000001'

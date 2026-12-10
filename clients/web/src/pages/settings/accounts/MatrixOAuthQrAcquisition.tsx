@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
-import { CopyableText } from '../../components/CopyableText'
-import { ErrorBanner } from '../../components/ErrorBanner'
-import { useServices } from '../../services'
-import { hasActiveAccount } from '../../stores/accounts'
+import { CopyableText } from '../../../components/CopyableText'
+import { ErrorBanner } from '../../../components/ErrorBanner'
+import { useServices } from '../../../services'
+import { hasActiveAccount } from '../../../stores/accounts'
 import {
   isTerminalMatrixOAuthQrFlow,
   type MatrixOAuthQrFlow,
   type MatrixOAuthQrGrantFlow,
   type MatrixOAuthQrGrantStore,
   type MatrixOAuthQrStore,
-} from '../../stores/matrix-oauth-qr'
-import type { QrCameraDevice, QrCameraSession } from '../../qr/browser-qr'
-import { navigate } from '../../app-base'
+} from '../../../stores/matrix-oauth-qr'
+import type { QrCameraDevice, QrCameraSession } from '../../../qr/browser-qr'
+import { navigate } from '../../../app-base'
 
 const STAGE_SUMMARIES: Record<MatrixOAuthQrFlow['stage'], string> = {
   starting: 'Preparing QR sign-in…',

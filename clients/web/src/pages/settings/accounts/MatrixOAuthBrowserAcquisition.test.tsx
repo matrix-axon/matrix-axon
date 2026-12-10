@@ -3,13 +3,13 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { LocationProvider } from 'preact-iso'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { ServicesContext, type AppServices } from '../../services'
-import { memoryStorage } from '../../test/memory-storage'
+import { ServicesContext, type AppServices } from '../../../services'
+import { memoryStorage } from '../../../test/memory-storage'
 import {
   TEST_BASE_URL,
   UNKNOWN_BACKUP,
   testServices,
-} from '../../test/services'
+} from '../../../test/services'
 import { AccountsPage } from '../AccountsPage'
 
 const FLOW_ID = '10000000-0000-4000-8000-000000000001'

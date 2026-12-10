@@ -14,23 +14,25 @@ import {
   enableBackupNotice,
   megolmBackupStatus,
   recoverHonestyNotice,
-} from '../backup'
-import { OWN_IDENTITY_WARNING } from '../components/AccountTrustActions'
-import { InsecureDevicesButton } from '../components/InsecureDevicesSetting'
-import { CopyableText } from '../components/CopyableText'
-import { ErrorBanner } from '../components/ErrorBanner'
-import { NoticeBanner, type Notice } from '../components/NoticeBanner'
-import { SettingStatusBadge } from '../components/SettingStatusBadge'
-import { isValidRecoveryKey } from '../recovery-key'
-import { useServices } from '../services'
+} from '../../backup'
+import { OWN_IDENTITY_WARNING } from '../../components/AccountTrustActions'
+import { InsecureDevicesButton } from '../../components/InsecureDevicesSetting'
+import { CopyableText } from '../../components/CopyableText'
+import { ErrorBanner } from '../../components/ErrorBanner'
+import { NoticeBanner, type Notice } from '../../components/NoticeBanner'
+import { SettingStatusBadge } from '../../components/SettingStatusBadge'
+import { isValidRecoveryKey } from '../../recovery-key'
+import { appLocalStorage } from '../../app-base'
+import { disconnectFromServer } from '../../server-url'
+import { resolveApiBaseUrl, useServices } from '../../services'
 import {
   hasActiveAccount,
   type Account,
   type SyncState,
-} from '../stores/accounts'
-import { isTerminalMatrixOAuthBrowserFlow } from '../stores/matrix-oauth-browser'
-import { isTerminalMatrixOAuthQrFlow } from '../stores/matrix-oauth-qr'
-import { flowKey } from '../stores/verification'
+} from '../../stores/accounts'
+import { isTerminalMatrixOAuthBrowserFlow } from '../../stores/matrix-oauth-browser'
+import { isTerminalMatrixOAuthQrFlow } from '../../stores/matrix-oauth-qr'
+import { flowKey } from '../../stores/verification'
 import { ServerStatus } from './ServerStatus'
 import { MatrixOAuthBrowserAcquisition } from './accounts/MatrixOAuthBrowserAcquisition'
 import { MatrixOAuthQrAcquisition } from './accounts/MatrixOAuthQrAcquisition'
@@ -934,5 +936,108 @@ function PasswordAccountAcquisition({
       </p>
       <NoticeBanner notice={notice} />
     </div>
+  )
+}
+
+/**
+ * Which server this client is pointed at, and how to change it (ADR 0102 § 3).
+ *
+ * Hidden wherever the platform has a same-origin default — i.e. every browser
+ * deployment, where the server is not a choice the user made and offering to
+ * "change" it would be offering to break the app. Only a packaged build, which
+ * asked for the address on first run, can act on this.
+ *
+ * Changing it reloads rather than rebuilding in place: the base URL is baked
+ * into the service graph at construction (`createServices`), and there is no
+ * mechanism — nor any reason to build one — for swapping it under a live
+ * socket, an open timeline and a warm cache. Navigating to `/` first is
+ * deliberate: a reload at a deep room path would be a route belonging to the
+ * *old* server.
+ */
+export function ServerSettings() {
+  // From the graph, not `browserPlatform()`. Constructing one here always sees
+  // the browser's `'/'` default and hides this panel — including in the shell,
+  // which is the only build that can reach it.
+  const { auth, platform } = useServices()
+  const [failed, setFailed] = useState(false)
+  if (platform.defaultApiBaseUrl !== null) {
+    return null
+  }
+  // Through the graph's platform, not a fresh `browserPlatform()`: with nothing
+  // stored and nothing baked in, the browser answers `'/'` and this would read
+  // "Server: /" — the browser's same-origin default, in the one build that has
+  // no same-origin server. Storage stays the window's because the graph does
+  // not expose its own, and `createServices` is constructed with that same one.
+  const current = resolveApiBaseUrl(undefined, platform)
+  return (
+    <section class="panel">
+      <h2>Server</h2>
+      <p class="muted">{current ?? 'No server configured.'}</p>
+      <button
+        type="button"
+        class="danger"
+        // No navigation of its own: `disconnectFromServer` ends with
+        // `reload('/')`, and assigning `/` again here was a second document
+        // load racing the first.
+        onClick={() => {
+          setFailed(false)
+          void disconnectFromServer(
+            appLocalStorage(),
+            () => auth.clearToken(),
+            undefined,
+            undefined,
+            platform.secureStorage,
+          ).then((reloaded) => setFailed(!reloaded))
+        }}
+      >
+        Change server
+      </button>
+      {failed && (
+        <p class="error" role="alert">
+          Could not finish signing out, so the server was not changed. Try
+          again.
+        </p>
+      )}
+      <p class="muted">
+        Disconnect from this server and choose another. This signs you out:
+        credentials belong to the server that issued them, so you will sign in
+        again even if you switch back.
+      </p>
+    </section>
+  )
+}
+/** Sign out of Axon in this browser or app. */
+export function SessionSettings() {
+  const { auth } = useServices()
+  const [signOutFailed, setSignOutFailed] = useState(false)
+  return (
+    <section class="panel">
+      <h2>Session</h2>
+      <button
+        type="button"
+        class="danger"
+        onClick={() => {
+          setSignOutFailed(false)
+          void Promise.resolve(auth.clearToken()).then((cleared) => {
+            if (cleared === false) {
+              setSignOutFailed(true)
+            }
+          })
+        }}
+      >
+        Sign out
+      </button>
+      {signOutFailed && (
+        <p class="error" role="alert">
+          Could not finish signing out. Try again.
+        </p>
+      )}
+      <p class="muted">
+        Clear this browser's Axon access and refresh tokens, along with
+        everything cached for the session: the room list, message history, and
+        the names shown for direct messages. Only your settings on this page are
+        kept.
+      </p>
+    </section>
   )
 }

@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'preact/hooks'
-import { apiErrorMessage } from '../api/client'
-import type { components } from '../api/schema'
-import { CopyableText } from '../components/CopyableText'
-import { useServices } from '../services'
+import { apiErrorMessage } from '../../api/client'
+import type { components } from '../../api/schema'
+import { CopyableText } from '../../components/CopyableText'
+import { useServices } from '../../services'
 
 type StatusDto = components['schemas']['StatusDto']
 export type ServerBuildInfo = {

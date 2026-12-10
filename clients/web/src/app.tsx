@@ -45,12 +45,12 @@ import {
   PinnedMessagesToggle,
   type PinnedMessagesToggleProps,
 } from './components/PinnedMessages'
-import { AccountsPage } from './pages/AccountsPage'
+import { AccountsPage } from './pages/settings/AccountsPage'
 import { NotFound } from './pages/NotFound'
 import { RoomPage } from './pages/RoomPage'
 import { InvitesPage } from './pages/InvitesPage'
 import { RoomsIndex } from './pages/RoomsIndex'
-import { SettingsPage } from './pages/SettingsPage'
+import { SettingsPage } from './pages/settings/SettingsPage'
 import { PendingSharesPage } from './pages/PendingSharesPage'
 import { applyAppBadge } from './app-badge'
 import { BUILD_INFO } from './build-info'
