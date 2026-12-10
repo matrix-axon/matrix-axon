@@ -15,7 +15,28 @@ const URL_PATTERN = /(?:[hH][tT][tT][pP][sS]?:\/\/|matrix:)[^\s<>"]+/g
 /** A scheme only, as `URL_PATTERN` matched it. */
 const HTTP_SCHEME = /^https?:/i
 /** Punctuation that reads as sentence structure, not part of the URL. */
-const TRAILING_PUNCTUATION = /[.,;:!?)\]'"]+$/
+const TRAILING_PUNCTUATION = /[.,;:!?\]'"]$/
+
+/**
+ * `url` without the sentence punctuation that follows it. A closing
+ * parenthesis goes only while the URL has more of them than opening ones, as
+ * GFM's autolinks do: `(see https://a.org/x)` ends at `x`, while
+ * `https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)` keeps its own, and
+ * so does a Markdown link's destination, `[text](https://a.org/b_(c))`.
+ * `body_urls` in `crates/axon-core/src/link_preview.rs` trims the same way.
+ */
+function trimTrailingPunctuation(url: string): string {
+  const opening = url.split('(').length - 1
+  let closing = url.split(')').length - 1
+  let end = url.length
+  while (end > 0) {
+    const last = url[end - 1]
+    if (last === ')' && closing > opening) closing -= 1
+    else if (!TRAILING_PUNCTUATION.test(last)) break
+    end -= 1
+  }
+  return url.slice(0, end)
+}
 
 export interface UrlMatch {
   url: string
@@ -28,11 +49,7 @@ export interface UrlMatch {
 export function matchUrls(text: string): UrlMatch[] {
   const matches: UrlMatch[] = []
   for (const match of text.matchAll(URL_PATTERN)) {
-    let url = match[0]
-    const trimmed = TRAILING_PUNCTUATION.exec(url)
-    if (trimmed !== null) {
-      url = url.slice(0, -trimmed[0].length)
-    }
+    const url = trimTrailingPunctuation(match[0])
     const bare = url.toLowerCase()
     if (bare === 'http://' || bare === 'https://' || url === 'matrix:') {
       continue

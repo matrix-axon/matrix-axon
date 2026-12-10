@@ -79,7 +79,7 @@ function markdownLinkForSelection(
   if (url === '' || !isHttpUrl(url)) {
     return null
   }
-  return `[${escapeMarkdownLinkLabel(label)}](${escapeMarkdownLinkDestination(url)})`
+  return `[${escapeMarkdownLinkLabel(label)}](${markdownLinkDestination(url)})`
 }
 
 function isHttpUrl(value: string): boolean {
@@ -117,8 +117,33 @@ function escapeMarkdownLinkLabel(value: string): string {
     .replace(/\]/g, '\\]')
 }
 
-function escapeMarkdownLinkDestination(value: string): string {
-  return value.replace(/([\\)])/g, '\\$1')
+/**
+ * `url` as a Markdown link destination. A URL whose parentheses pair up, as
+ * in `https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)`, goes in as it
+ * is: CommonMark allows balanced parentheses there, and the body then carries
+ * the link as written, so `matchUrls` and the server find it for a preview.
+ * Any other goes between angle brackets, where a parenthesis needs no escape
+ * and the link still reads as written. A backslash escaping a parenthesis
+ * would stay in the body and become part of the link the preview names.
+ */
+function markdownLinkDestination(url: string): string {
+  if (!/[\\<>]/.test(url) && balancedParentheses(url)) return url
+  // `<` and `>` cannot appear inside the brackets, and a URL parser encodes
+  // them this way in any case.
+  const bracketed = url
+    .replace(/\\/g, '\\\\')
+    .replace(/</g, '%3C')
+    .replace(/>/g, '%3E')
+  return `<${bracketed}>`
+}
+
+function balancedParentheses(value: string): boolean {
+  let depth = 0
+  for (const char of value) {
+    if (char === '(') depth += 1
+    else if (char === ')' && --depth < 0) return false
+  }
+  return depth === 0
 }
 
 const ICON_STROKE = {
