@@ -221,6 +221,44 @@ describe('Settings pages (ADR 0148)', () => {
     expect(queryByRole('heading', { name: 'Theme' })).toBeNull()
   })
 
+  it.each([
+    ['a browser', true, 'Message alerts'],
+    ['a packaged build', false, 'Message alerts, app icon badge'],
+  ])(
+    'summarizes each page by what it holds today in %s',
+    (_name, browserCanAdoptApp, notifications) => {
+      asSinglePane()
+      const { getByRole } = settingsAt(
+        '/settings',
+        testServices({ platform: { browserCanAdoptApp } }),
+      )
+
+      const menu = getByRole('navigation', { name: 'Settings' })
+      const summary = (name: string) =>
+        document.getElementById(
+          within(menu)
+            .getByRole('link', { name })
+            .getAttribute('aria-describedby')!,
+        )?.textContent
+      // A browser keeps the badge in General's Install app panel, and the
+      // version is in every page's footer, until ADR 0148 § 7 step 3.
+      expect(summary('Notifications')).toBe(notifications)
+      expect(summary('Advanced')).toBe('Debugging, server status')
+    },
+  )
+
+  it('says signing out keeps the settings on every page, not just Accounts', async () => {
+    const { findByRole, getByText } = settingsAt(
+      '/settings/accounts',
+      testServices(),
+    )
+
+    expect(await findByRole('button', { name: 'Sign out' })).toBeTruthy()
+    expect(
+      getByText(/Your settings on every Settings page are kept\./),
+    ).toBeTruthy()
+  })
+
   it('gives each page a way back to the menu on a phone, in place of the tabs', async () => {
     asSinglePane()
     const { findByRole, getByRole, queryByRole } = settingsAt(

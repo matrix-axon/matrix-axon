@@ -1,5 +1,6 @@
 import { useId } from 'preact/hooks'
 import { appUrl } from '../../app-base'
+import { useServices } from '../../services'
 import {
   SETTINGS_PAGES,
   SETTINGS_PATH,
@@ -14,12 +15,29 @@ export const SETTINGS_PAGE_TITLES: Record<SettingsPageId, string> = {
   advanced: 'Advanced',
 }
 
-/** The one-line summaries on the phone menu (ADR 0148 § 3). */
-const SETTINGS_PAGE_SUMMARIES: Record<SettingsPageId, string> = {
-  general: 'Theme, messages, rooms',
-  accounts: 'Matrix accounts, sign-in, server',
-  notifications: 'Message alerts, app icon badge',
-  advanced: 'Debugging, server status, version',
+/**
+ * The one-line summary of each page on the phone menu (ADR 0148 § 3), saying
+ * only what the page holds today. Two of § 3's summaries wait for step 3 of
+ * § 7: a browser shows the app icon badge in General's Install app panel until
+ * it moves to Notifications, and the version is in the footer on every page
+ * until About moves it to Advanced.
+ */
+function settingsPageSummary(
+  page: SettingsPageId,
+  browserCanAdoptApp: boolean,
+): string {
+  switch (page) {
+    case 'general':
+      return 'Theme, messages, rooms'
+    case 'accounts':
+      return 'Matrix accounts, sign-in, server'
+    case 'notifications':
+      return browserCanAdoptApp
+        ? 'Message alerts'
+        : 'Message alerts, app icon badge'
+    case 'advanced':
+      return 'Debugging, server status'
+  }
 }
 
 /**
@@ -58,6 +76,7 @@ export function SettingsMenu() {
 
 function SettingsMenuEntry({ page }: { page: SettingsPageId }) {
   const id = useId()
+  const { platform } = useServices()
   return (
     <li>
       <a
@@ -71,7 +90,7 @@ function SettingsMenuEntry({ page }: { page: SettingsPageId }) {
             {SETTINGS_PAGE_TITLES[page]}
           </span>
           <span id={`${id}-summary`} class="settings-menu-summary muted">
-            {SETTINGS_PAGE_SUMMARIES[page]}
+            {settingsPageSummary(page, platform.browserCanAdoptApp)}
           </span>
         </span>
         <span class="settings-menu-chevron" aria-hidden="true">

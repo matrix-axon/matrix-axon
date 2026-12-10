@@ -156,9 +156,12 @@ body {
      iOS Safari's focused-control-visibility heuristic from scrolling the
      document behind the fixed shell; measured on a real iOS 26.5 simulator it
      did not prevent the scroll at all — `window.scrollY` still reached 150,
-     202, 237 while dragging `.timeline` with the keyboard up. The `app.tsx`
-     `window.scroll` reset is what actually holds the layout. See
-     "iOS soft-keyboard drift" in `clients/web/AGENTS.md`. */
+     202, 237 while dragging `.timeline` with the keyboard up. Nothing undoes
+     that scroll now: a `window.scroll` reset in `app.tsx` once did, but it
+     fought Safari every frame and was itself the jitter, so it was removed,
+     and `.shell` already compensates for the offset. `app.tsx` only records
+     `timeline:keyboard:page-scroll-observed`. See "Diagnosing reports that
+     only reproduce on someone else's device" in `clients/web/AGENTS.md`. */
   margin: 0;
   background: var(--bg);
   color: var(--fg);

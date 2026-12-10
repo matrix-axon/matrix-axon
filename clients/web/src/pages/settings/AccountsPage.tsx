@@ -1043,8 +1043,8 @@ export function SessionSettings() {
       <p class="muted">
         Clear this browser's Axon access and refresh tokens, along with
         everything cached for the session: the room list, message history, and
-        the names shown for direct messages. Only your settings on this page are
-        kept.
+        the names shown for direct messages. Your settings on every Settings
+        page are kept.
       </p>
     </section>
   )
