@@ -821,16 +821,28 @@ export function Composer({
         cssPixelValue(style.paddingTop, 0) +
         cssPixelValue(style.paddingBottom, 0)
       const maxHeight = lineHeight * MOBILE_COMPOSER_MAX_LINES + padding
-      el.style.height = 'auto'
       if (draft === '') {
         const minHeight = lineHeight + padding
         el.style.height = `${Math.min(minHeight, maxHeight)}px`
         el.style.overflowY = 'hidden'
         return
       }
-      const nextHeight = Math.min(el.scrollHeight, maxHeight)
-      el.style.height = `${nextHeight}px`
-      el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden'
+      // Measuring at `height: auto` collapses the field to one row while
+      // `scrollHeight` is read, and that collapse is real layout: the timeline
+      // above takes the freed height, and a timeline pinned to its newest
+      // message has its `scrollTop` clamped down to fit. Restoring the height
+      // does not restore the scroll position, so the scroll event that follows
+      // reads as the reader leaving the live end and the timeline's resize
+      // re-pin stands down — the newest message ended up hidden behind every
+      // line the draft had grown by. Holding the shell at its current height
+      // for the read keeps the collapse inside the composer.
+      const shell = el.parentElement
+      shell?.style.setProperty('min-height', `${shell.offsetHeight}px`)
+      el.style.height = 'auto'
+      const contentHeight = el.scrollHeight
+      shell?.style.removeProperty('min-height')
+      el.style.height = `${Math.min(contentHeight, maxHeight)}px`
+      el.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden'
     }
     resize()
     window.addEventListener('resize', resize)
