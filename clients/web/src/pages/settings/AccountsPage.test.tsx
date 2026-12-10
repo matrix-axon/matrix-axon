@@ -17,9 +17,13 @@ import {
   it,
   vi,
 } from 'vitest'
-import { ServicesContext, type AppServices } from '../services'
-import type { BrowserQrAdapter } from '../qr/browser-qr'
-import { TEST_BASE_URL, UNKNOWN_BACKUP, testServices } from '../test/services'
+import { ServicesContext, type AppServices } from '../../services'
+import type { BrowserQrAdapter } from '../../qr/browser-qr'
+import {
+  TEST_BASE_URL,
+  UNKNOWN_BACKUP,
+  testServices,
+} from '../../test/services'
 import { AccountsPage } from './AccountsPage'
 import { formatServerBuildLine } from './ServerStatus'
 

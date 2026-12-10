@@ -10,10 +10,10 @@ import {
   it,
   vi,
 } from 'vitest'
-import type { components } from '../api/schema'
-import { ServicesContext } from '../services'
-import { memoryStorage } from '../test/memory-storage'
-import { TEST_BASE_URL, testServices } from '../test/services'
+import type { components } from '../../api/schema'
+import { ServicesContext } from '../../services'
+import { memoryStorage } from '../../test/memory-storage'
+import { TEST_BASE_URL, testServices } from '../../test/services'
 import { LinkedSignIns, RESUME_KEY } from './LinkedSignIns'
 
 type Identity = components['schemas']['OauthIdentityDto']

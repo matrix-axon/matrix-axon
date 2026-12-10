@@ -17,16 +17,16 @@ import {
   it,
   vi,
 } from 'vitest'
-import { ServicesContext } from '../services'
+import { ServicesContext } from '../../services'
 import {
   resetInstallPromptForTest,
   setupInstallPromptCapture,
   type BeforeInstallPromptEvent,
-} from '../install-prompt'
-import { BUILD_INFO } from '../build-info'
-import { TEST_BASE_URL, testServices } from '../test/services'
+} from '../../install-prompt'
+import { BUILD_INFO } from '../../build-info'
+import { TEST_BASE_URL, testServices } from '../../test/services'
 import { SettingsPage } from './SettingsPage'
-import { createIncomingShareStore } from '../incoming-share/store'
+import { createIncomingShareStore } from '../../incoming-share/store'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const ROOM = '!ops:hs'
