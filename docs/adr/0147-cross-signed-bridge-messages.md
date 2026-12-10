@@ -1,7 +1,7 @@
 # ADR 0147 — Accept messages encrypted by cross-signed bridge devices
 
-**Status:** Proposed.
-Design and spike for the bridge work in [issue #1066](https://github.com/matrix-axon/matrix-axon/issues/1066).
+**Status:** Accepted.
+Production integration is tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
 
 ## Context
 
@@ -19,7 +19,7 @@ Matrix permits a client to accept such a message when the session creator's devi
 ## Decision
 
 ADR 0136 calls the opt-in trust policies Phase 1 and bridge support Phase 2.
-This ADR records the design and spike for Phase 2, ahead of production integration and activation.
+This ADR records the design and proof of concept for Phase 2.
 
 Keep the SDK's strict decryption in place and use the public crypto APIs for a separate Axon fallback.
 The fallback runs only when strict decryption refuses a message as `MismatchedSender` and the receiving account has selected a bridge for that room.
@@ -41,9 +41,12 @@ The same store serves the existing client and the fallback.
 Derive the room and crypto-store access from one account-owned handle so session and identity lookups always use the receiving account.
 Production integration will need to preserve the current encrypted SQLite stores, pool settings, and account lifecycle.
 
-## Spike result
+## Proof of concept
 
-The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) passes the client's public APIs a shared in-memory crypto store and seeds a Megolm session representing one received directly from a bridge.
+The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) uses the same encrypted SQLite store setup as permanent account clients.
+It opens a store created through the SDK's SQLite builder and seeds a Megolm session representing one received directly from a bridge.
+The SDK sees the key through the shared store.
+A second account's store has no access to the session, and reopening the first account's encrypted store preserves the session and its eligibility.
 It uses real SDK device signatures and strict room decryption.
 The selected bridge's unsigned device cannot recover the event.
 After cross-signing, the standard path still reports a trust refusal.
@@ -71,16 +74,20 @@ A scoped fallback keeps those decisions in the SDK and handles just the refused 
 
 ## Before enabling Phase 2
 
-The production integration is tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
-
 - Define account and room configuration for the expected bridge.
-  Exercise key arrival before and after cross-signing, identity rotation, revocation, and restarts against the real persistent crypto store.
+  Carry the shared crypto handle through the installed client lifecycle and derive the fallback's room from that client.
+  Exercise key arrival, trust changes, and configuration changes through the production receive paths.
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.
 - Define which event types the fallback accepts and how it handles duplicates and replays across those paths.
   The spike accepts `m.room.message` only.
-  Audit the checks and side effects of machine-level decryption before using the lower-level API in production.
+  In SDK 0.20.0, `InboundGroupSession::decrypt` authenticates the Megolm ciphertext, checks the plaintext room ID, and copies the sender, event ID, timestamp, and unsigned data from the encrypted envelope.
+  It can also copy a relationship from the envelope when there is none inside the ciphertext.
+  The [machine-level path](../../crates/third-party/matrix-sdk-crypto/src/machine/mod.rs) looks up the session, applies sender trust, handles missing or withheld keys, and checks bundled events separately.
+  It also checks inner and outer state keys when experimental encrypted state events are enabled.
+  The machine-level path does not record accepted Megolm indexes.
+  Axon's fallback therefore needs a durable check that allows repeat reads of the same event and rejects reuse of a session's message index under another event ID.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict.
   Verify the timelines and other message displays in client changes.
