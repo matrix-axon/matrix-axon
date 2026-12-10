@@ -24,7 +24,7 @@ import { renderMatrixHtml, SPOILER_CLASS } from '../html/sanitize'
 import type { MediaHandle } from '../media/media-service'
 import type { ParsedMedia } from '../media/parse-media'
 import { useServices } from '../services'
-import type { RoomDto } from '../stores/room-list'
+import { userIdDisplay, type RoomDto } from '../stores/room-list'
 import type { RoomsStore } from '../stores/rooms'
 import { appPathnameOf, appPathOf, navigate } from '../app-base'
 import { Lightbox, LightboxImage } from './Lightbox'
@@ -46,6 +46,48 @@ type IntlWithSegmenter = typeof Intl & {
   ) => SegmenterLike
 }
 
+/**
+ * The display name a pill should show for `userId`, or `null` when the lookup
+ * only has the `@localpart` / raw-id fallback (the members store answers with
+ * those for a user it does not know). Matrix names are per room, so callers
+ * pass the room's own `MembersStore.displayName`.
+ */
+function pillDisplayName(
+  userId: string,
+  resolveName: ((userId: string) => string) | undefined,
+): string | null {
+  const name = resolveName?.(userId)?.trim()
+  if (
+    name === undefined ||
+    name === '' ||
+    name === userId ||
+    name === userIdDisplay(userId)
+  ) {
+    return null
+  }
+  return name
+}
+
+/** Every user id a body links to through matrix.to, in order of appearance. */
+function mentionedUserIds(...texts: readonly unknown[]): string[] {
+  const ids = new Set<string>()
+  for (const text of texts) {
+    if (typeof text !== 'string') {
+      continue
+    }
+    for (const match of text.matchAll(
+      /https:\/\/matrix\.to\/#\/(@[^"'<>\s?/]+)/gi,
+    )) {
+      try {
+        ids.add(decodeURIComponent(match[1]))
+      } catch {
+        // A malformed escape is not a user id; the resolver rejects it too.
+      }
+    }
+  }
+  return [...ids]
+}
+
 type EmojiTextPart = {
   text: string
   title?: string
@@ -62,6 +104,7 @@ function linkify(
     accountId: string
     rooms: readonly RoomDto[]
     roomTitles: ReadonlyMap<string, string>
+    resolveName?: (userId: string) => string
   },
   emojiNames: ReadonlyMap<string, string>,
 ): ComponentChildren {
@@ -85,7 +128,8 @@ function linkify(
           href={userLink.href}
           title={`Open DM with ${userLink.userId}`}
         >
-          {userLink.label}
+          {pillDisplayName(userLink.userId, context.resolveName) ??
+            userLink.label}
         </a>
       ) : roomLink !== null ? (
         <a
@@ -346,11 +390,15 @@ export function FormattedBody({
   content,
   className,
   hideImages = false,
+  resolveName,
 }: {
   accountId: string
   body: string | null | undefined
   content: unknown
   className?: string
+  /** Members-store lookup (`MembersStore.displayName`): user pills show the
+   *  member's current display name instead of the Matrix id. */
+  resolveName?: (userId: string) => string
   /** Collapsed timelines retain inline custom emoji and image alt text. */
   hideImages?: boolean
 }) {
@@ -389,6 +437,15 @@ export function FormattedBody({
     () => (bodyHasEmoji ? emojiNameMap(emojiEntries) : EMPTY_EMOJI_NAMES),
     [bodyHasEmoji, emojiEntries],
   )
+  // `resolveName` is a stable function over signals, so the memo below cannot
+  // see the roster land. Reading the mentioned names here subscribes this
+  // render to the roster and keys the memo on what they resolve to.
+  const mentionNames =
+    resolveName === undefined
+      ? ''
+      : mentionedUserIds(formattedBody, body)
+          .map((userId) => pillDisplayName(userId, resolveName) ?? '')
+          .join('\0')
   const html = useMemo(() => {
     const roomLinkContext = {
       accountId,
@@ -402,8 +459,14 @@ export function FormattedBody({
       typeof c.formatted_body === 'string'
     ) {
       let rendered = renderMatrixHtml(c.formatted_body, {
-        resolveUserLink: (href, label) =>
-          resolveMatrixToUserLink(href, label, { localDm: true }),
+        resolveUserLink: (href, label) => {
+          const link = resolveMatrixToUserLink(href, label, { localDm: true })
+          const name =
+            link === null ? null : pillDisplayName(link.userId, resolveName)
+          return link !== null && name !== null
+            ? { ...link, label: name }
+            : link
+        },
         resolveRoomLink: (href, label) =>
           resolveMatrixToRoomLink(href, roomLinkContext, label),
       })
@@ -424,6 +487,8 @@ export function FormattedBody({
         : rendered
     }
     return null
+    // `mentionNames` is a cache key only: it re-runs the memo when a name resolves.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     content,
     accountId,
@@ -432,6 +497,8 @@ export function FormattedBody({
     bodyHasEmoji,
     emojiNames,
     hideImages,
+    resolveName,
+    mentionNames,
   ])
 
   // An edit can replace the thumbnail DOM while the reader is viewing the
@@ -558,6 +625,7 @@ export function FormattedBody({
       accountId,
       rooms: roomList,
       roomTitles,
+      resolveName,
     }
     return (
       <>

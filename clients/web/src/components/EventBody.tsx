@@ -267,6 +267,7 @@ export function EventBody({
             hideImages={!expanded}
             body={event.body}
             content={event.content}
+            resolveName={resolveName}
           />
         </em>
         {previews}
@@ -283,6 +284,7 @@ export function EventBody({
       body={event.body}
       content={event.content}
       className={bodyClassName}
+      resolveName={resolveName}
     />
   )
   if (!hasVisibleText(event.body)) {
