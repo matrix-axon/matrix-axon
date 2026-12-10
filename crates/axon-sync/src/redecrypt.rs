@@ -1157,15 +1157,28 @@ mod backup_gate_tests {
         builder: matrix_sdk::ClientBuilder,
         app: Router,
     ) -> Client {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = builder
-            .homeserver_url(format!("http://{address}"))
-            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+        let client = homeserver_builder(builder, app)
+            .await
             .build()
             .await
             .unwrap();
+        restore_test_session(&client).await;
+        client
+    }
+
+    pub(super) async fn homeserver_builder(
+        builder: matrix_sdk::ClientBuilder,
+        app: Router,
+    ) -> matrix_sdk::ClientBuilder {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        builder
+            .homeserver_url(format!("http://{address}"))
+            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+    }
+
+    pub(super) async fn restore_test_session(client: &Client) {
         client
             .matrix_auth()
             .restore_session(
@@ -1183,7 +1196,6 @@ mod backup_gate_tests {
             )
             .await
             .unwrap();
-        client
     }
 
     fn background(gate: &Arc<HomeserverGate>) -> BackupSource<'_> {

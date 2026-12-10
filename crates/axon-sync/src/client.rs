@@ -13,6 +13,7 @@
 //! credential path.
 
 use std::{
+    ops::Deref,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -28,9 +29,9 @@ use matrix_sdk::{
     config::{RequestConfig, StoreConfig},
     cross_process_lock::CrossProcessLockConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
-    ruma::OwnedUserId,
+    ruma::{OwnedUserId, RoomId},
     store::RoomLoadSettings,
-    Client, ClientBuildError, ClientBuilder, SessionMeta, SessionTokens, SqliteCryptoStore,
+    Client, ClientBuildError, ClientBuilder, Room, SessionMeta, SessionTokens, SqliteCryptoStore,
     SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore, SqliteStoreConfig,
 };
 
@@ -206,41 +207,87 @@ pub(crate) fn sqlite_config(data_dir: &Path, store_key: &str) -> SqliteStoreConf
         .journal_size_limit(SQLITE_JOURNAL_SIZE_LIMIT)
 }
 
+/// A permanent account's SDK handle and the crypto store passed to its SDK
+/// client. Room handles inherit the store from the client that resolved them.
+#[derive(Clone)]
+pub(crate) struct AccountClient<T = Client> {
+    // Release the extra store handle before releasing the SDK handle and its
+    // retirement signal. Production constructors always install a store.
+    crypto_store: Option<Arc<SqliteCryptoStore>>,
+    sdk: T,
+}
+
+impl<T> Deref for AccountClient<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.sdk
+    }
+}
+
+impl AccountClient {
+    pub(crate) fn room(&self, room_id: &RoomId) -> Option<AccountClient<Room>> {
+        Some(AccountClient {
+            sdk: self.sdk.get_room(room_id)?,
+            crypto_store: self.crypto_store.clone(),
+        })
+    }
+
+    pub(crate) fn into_sdk(self) -> Client {
+        self.sdk
+    }
+
+    /// In-memory SDK clients injected by lifecycle and gateway tests.
+    #[cfg(test)]
+    pub(crate) fn from_test_client(sdk: Client) -> Self {
+        Self {
+            crypto_store: None,
+            sdk,
+        }
+    }
+}
+
+impl<T> AccountClient<T> {
+    #[cfg(test)]
+    pub(crate) fn crypto_store_for_test(&self) -> &Arc<SqliteCryptoStore> {
+        self.crypto_store
+            .as_ref()
+            .expect("persistent account client")
+    }
+}
+
 /// Mirror the SDK builder's SQLite setup so ADR 0147 can share the crypto store
 /// instance. The explicit store config needs the same lock setting as the
 /// builder because it bypasses the builder's SQLite setup.
-pub(crate) async fn open_account_stores(
+pub(crate) async fn build_account_client(
+    builder: ClientBuilder,
     config: &SqliteStoreConfig,
-) -> Result<(StoreConfig, Arc<SqliteCryptoStore>), ClientBuildError> {
-    let (state, event_cache, media, crypto) = tokio::try_join!(
+) -> Result<AccountClient, SyncError> {
+    let (state, event_cache, media, crypto_store) = tokio::try_join!(
         SqliteStateStore::open_with_config(config),
         SqliteEventCacheStore::open_with_config(config),
         SqliteMediaStore::open_with_config(config),
         SqliteCryptoStore::open_with_config(config),
-    )?;
-    let crypto = Arc::new(crypto);
+    )
+    .map_err(sdk_err)?;
+    let crypto_store = Arc::new(crypto_store);
     let stores = StoreConfig::new(STORE_LOCK_CONFIG)
         .state_store(state)
         .event_cache_store(event_cache)
         .media_store(media)
-        .crypto_store(Arc::clone(&crypto));
-    Ok((stores, crypto))
-}
-
-async fn build_account_client(
-    builder: ClientBuilder,
-    data_dir: &Path,
-    store_key: &str,
-) -> Result<Client, SyncError> {
-    // The SDK owns its clone. Only the bridge proof uses the extra handle
-    // today. The production fallback will carry it with the installed client.
-    let (stores, _) = open_account_stores(&sqlite_config(data_dir, store_key))
+        .crypto_store(Arc::clone(&crypto_store));
+    let sdk = builder
+        .store_config(stores)
+        .build()
         .await
         .map_err(sdk_err)?;
-    builder.store_config(stores).build().await.map_err(sdk_err)
+    Ok(AccountClient {
+        crypto_store: Some(crypto_store),
+        sdk,
+    })
 }
 
-/// Build a [`Client`] for `account` and restore its stored session, returning
+/// Build an [`AccountClient`] for `account` and restore its stored session, returning
 /// the ready-to-sync client. Every account reaching this path already has a
 /// persisted session — minted by [`login_new_device`] or
 /// [`import_token_new_device`], the only ways an account comes to exist — so
@@ -249,7 +296,7 @@ pub(crate) async fn connect_account(
     store: &Store,
     account: &Account,
     config: &SyncConfig,
-) -> Result<Client, SyncError> {
+) -> Result<AccountClient, SyncError> {
     let store_key = config
         .store_key
         .as_deref()
@@ -273,7 +320,7 @@ async fn restore_account_client(
     account: &Account,
     config: &SyncConfig,
     session: StoredAccountSession,
-) -> Result<Client, SyncError> {
+) -> Result<AccountClient, SyncError> {
     let store_key = config
         .store_key
         .as_deref()
@@ -287,8 +334,7 @@ async fn restore_account_client(
             account.auth_kind == AccountAuthKind::OAuth,
             account.exclude_insecure_devices,
         ),
-        &data_dir,
-        store_key,
+        &sqlite_config(&data_dir, store_key),
     )
     .await?;
     restore(&client, account, session).await?;
@@ -317,7 +363,7 @@ pub(crate) async fn login_new_device(
     account: &Account,
     config: &SyncConfig,
     password: &str,
-) -> Result<Client, SyncError> {
+) -> Result<AccountClient, SyncError> {
     let store_key = config
         .store_key
         .as_deref()
@@ -329,8 +375,7 @@ pub(crate) async fn login_new_device(
     with_staged_store_dir(&data_dir, &backup, || async {
         let client = build_account_client(
             client_builder(&account.homeserver_url, false, false),
-            &data_dir,
-            store_key,
+            &sqlite_config(&data_dir, store_key),
         )
         .await?;
 
@@ -414,7 +459,7 @@ pub(crate) async fn import_token_new_device(
     config: &SyncConfig,
     access_token: &str,
     device_id: &str,
-) -> Result<Client, SyncError> {
+) -> Result<AccountClient, SyncError> {
     let store_key = config
         .store_key
         .as_deref()
@@ -426,8 +471,7 @@ pub(crate) async fn import_token_new_device(
     with_staged_store_dir(&data_dir, &backup, || async {
         let client = build_account_client(
             client_builder(&account.homeserver_url, false, false),
-            &data_dir,
-            store_key,
+            &sqlite_config(&data_dir, store_key),
         )
         .await?;
 

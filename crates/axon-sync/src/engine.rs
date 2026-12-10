@@ -2271,7 +2271,9 @@ async fn run_account(
     // The manager owns client construction + caching (and single-flight with the
     // gateway, which may have connected this account already). A connect failure
     // surfaces as a SyncError so the supervisor's backoff/retry is unchanged.
-    let (client, notifications) = manager.get_or_connect_for_run(account.account_id).await?;
+    let (account_client, notifications) =
+        manager.get_or_connect_for_run(account.account_id).await?;
+    let client = Client::clone(&account_client);
     let trust_retry = redecrypt::trust::RetryMode::prepare(
         &client,
         account.exclude_insecure_devices,
