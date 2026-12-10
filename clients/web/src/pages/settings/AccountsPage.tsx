@@ -978,7 +978,7 @@ export function ServerSettings() {
   const current = resolveApiBaseUrl(undefined, platform)
   return (
     <section class="panel">
-      <h2>Server</h2>
+      <h2>Axon Server</h2>
       <p class="muted">{current ?? 'No server configured.'}</p>
       <button
         type="button"
@@ -1006,7 +1006,7 @@ export function ServerSettings() {
         </p>
       )}
       <p class="muted">
-        Disconnect from this server and choose another. This signs you out:
+        Disconnect from this Axon server and choose another. This signs you out:
         credentials belong to the server that issued them, so you will sign in
         again even if you switch back.
       </p>

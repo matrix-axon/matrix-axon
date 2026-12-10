@@ -90,7 +90,7 @@ test('Settings → Accounts keeps the room list beside it, and the tabs move bet
 
   await tabs.getByRole('link', { name: 'Advanced' }).click()
   await expect(page).toHaveURL(/\/settings\/advanced$/)
-  await expect(page.getByRole('button', { name: 'Debug' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Debug' })).toBeVisible()
 
   await page.keyboard.press('Escape')
   await expect(page).toHaveURL(/\/$/)

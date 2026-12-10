@@ -702,11 +702,14 @@ lessons that cost the most time in the ADR 0076 investigation:
   document.** It is widely recommended for exactly that, and it was committed
   here on that reasoning, but measured on a real iOS 26.5 simulator it prevents
   nothing: dragging `.timeline` with the soft keyboard up still drove
-  `window.scrollY` to 150, then 202, then 237. What actually holds the layout is
-  the reactive `window.scroll` reset in `app.tsx`. The rule was reverted; do not
-  re-add it on the theory that it prevents the scroll without measuring first.
-- **`keyboard:page-scroll-reset` is the oracle for that whole class of bug.** It
-  only fires when the reactive reset found a non-zero `window.scroll*`, so _any_
+  `window.scrollY` to 150, then 202, then 237. What held the layout then was
+  the reactive `window.scroll` reset in `app.tsx`, itself later removed (below).
+  The rule was reverted; do not re-add it on the theory that it prevents the
+  scroll without measuring first.
+- **`keyboard:page-scroll-observed` is the oracle for that whole class of bug.**
+  (It was `keyboard:page-scroll-reset` while the correction existed.) It only
+  fires when the `window.scroll` listener in `app.tsx` finds a non-zero
+  `window.scroll*`, so _any_
   occurrence means something still scrolled the document. A preventive fix is
   proven by that mark's **absence** under a real keyboard-up drag — not by a
   screenshot looking right, which only shows the post-correction frame (the
@@ -730,9 +733,8 @@ lessons that cost the most time in the ADR 0076 investigation:
   — but note that only affects _programmatic_ focus, so it does nothing for a
   plain tap into the composer.
 - **The correction _was_ the jitter.** Settled by a mark-proven A/B on a real
-  iPhone (Settings → Advanced → Debug → "Correct iOS keyboard page drift", which renames
-  the mark to `page-scroll-observed` when off, so a recording proves which arm
-  ran).
+  iPhone, through a "Correct iOS keyboard page drift" checkbox that renamed the
+  mark to `page-scroll-observed` when off, so a recording proved which arm ran.
   Correcting: `offsetTop` oscillates 26 → 2 → 7 → 12 → 21 → 4 → 6 → 9 every
   frame, 15 measurable shell excursions in one capture, keyboard-raise transient
   366 CSS px over 183 ms. Not correcting: `offsetTop` settles to 414–417 and
@@ -740,8 +742,9 @@ lessons that cost the most time in the ADR 0076 investigation:
   feedback loop — `scrollTo(0, 0)` moves `visualViewport.offsetTop`, which is
   what `--app-viewport-top` positions `.shell` from, so each correction shoved
   the shell and Safari pushed back. `.shell` already compensates for the offset
-  correctly on its own; the reset was fighting a fix that worked. Default is now
-  off. The lesson generalises: before adding a correction, check whether
+  correctly on its own; the reset was fighting a fix that worked. It was
+  defaulted off, then removed with its checkbox (ADR 0148's Settings work); the
+  listener now only records the mark. The lesson generalises: before adding a correction, check whether
   something downstream already compensates, or the two will fight at frame rate.
 - **What is still unsolved there, and the one untested lever.** With the
   correction off, a keyboard _raise_ still displaces the shell ~130 CSS px for

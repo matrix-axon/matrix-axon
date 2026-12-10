@@ -1364,7 +1364,7 @@ describe('App', () => {
     ).toBe('30px')
   })
 
-  it('leaves a spurious page scroll alone by default, and snaps it back only when the correction is enabled', async () => {
+  it('leaves a spurious page scroll alone rather than snapping it back', async () => {
     // `html`/`body`/`#app` declare the page itself never scrolls — `.timeline`
     // is the one scrollable region. iOS Safari's own focused-element-visible
     // heuristic does not know that: it can nudge the *document's* scroll
@@ -1406,15 +1406,10 @@ describe('App', () => {
     })
     window.dispatchEvent(new Event('scroll'))
 
-    // Off by default (ADR-less experiment result, recorded in AGENTS.md): the
-    // correction moves `visualViewport.offsetTop`, which is what the shell is
-    // positioned from, so it fought Safari every frame and *was* the jitter.
+    // The correction was removed (experiment recorded in AGENTS.md): it moved
+    // `visualViewport.offsetTop`, which is what the shell is positioned from,
+    // so it fought Safari every frame and *was* the jitter.
     expect(scrollTo).not.toHaveBeenCalled()
-
-    // Still reachable, and still corrects, for anyone comparing the two.
-    services.settings.pageScrollReset.value = true
-    window.dispatchEvent(new Event('scroll'))
-    expect(scrollTo).toHaveBeenCalledWith(0, 0)
   })
 
   it('reserves the standalone iOS keyboard accessory strip while editing', async () => {

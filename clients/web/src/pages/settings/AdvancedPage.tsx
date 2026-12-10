@@ -189,90 +189,62 @@ function TelemetrySettings() {
 }
 
 /**
- * Developer / diagnostic toggles. Hidden behind a Debug button so the rest of
- * Settings stays a user-facing page; these three exist to diagnose a device,
- * not to configure day-to-day use.
+ * Developer / diagnostic toggles: they exist to diagnose a device, not to
+ * configure day-to-day use. Shown outright, because choosing the Advanced page
+ * is already the opt-in that the old Debug disclosure button asked for
+ * (ADR 0148 § 2).
  */
 export function DebugSettings() {
   const { settings } = useServices()
-  const [open, setOpen] = useState(false)
 
   return (
     <section class="panel">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={open ? 'debug-settings' : undefined}
-        onClick={() => setOpen((current) => !current)}
-      >
-        Debug
-      </button>
-      {open && (
-        <div id="debug-settings" class="settings-debug-body">
-          <label class="setting-row">
-            <input
-              type="checkbox"
-              checked={settings.developerMode.value}
-              onChange={(event) =>
-                (settings.developerMode.value = event.currentTarget.checked)
-              }
-            />
-            Developer mode
-          </label>
-          <p class="muted">
-            Adds per-event diagnostics to the message list. Inspect panels show
-            decrypted event content.
-          </p>
-          <label class="setting-row">
-            <input
-              type="checkbox"
-              checked={settings.perfMarks.value}
-              onChange={(event) =>
-                (settings.perfMarks.value = event.currentTarget.checked)
-              }
-            />
-            Performance instrumentation
-          </label>
-          <p class="muted">
-            Records timing marks and draws a live scroll-anchoring readout over
-            the app — the numbers a screen recording needs on a phone, where
-            there is no console to read marks from.
-          </p>
-          <label class="setting-row">
-            <input
-              type="checkbox"
-              checked={settings.perfOverlay.value}
-              onChange={(event) =>
-                (settings.perfOverlay.value = event.currentTarget.checked)
-              }
-            />
-            Show the live readout on screen
-          </label>
-          <p class="muted">
-            Draws the numbers over the app. Turn this off to record during
-            ordinary use — the summaries are still collected, and still kept
-            below if that is enabled.
-          </p>
-          <TelemetrySettings />
-          <label class="setting-row">
-            <input
-              type="checkbox"
-              checked={settings.pageScrollReset.value}
-              onChange={(event) =>
-                (settings.pageScrollReset.value = event.currentTarget.checked)
-              }
-            />
-            Correct iOS keyboard page drift
-          </label>
-          <p class="muted">
-            Off by default. On, the app snaps the page back when iOS Safari
-            scrolls it behind the keyboard — which measurably causes the shell
-            to jitter while scrolling, because the snap and Safari fight each
-            frame. The layout is already correct without it. Turn it on only to
-            compare.
-          </p>
-        </div>
-      )}
+      <h2>Debug</h2>
+      <label class="setting-row">
+        <input
+          type="checkbox"
+          checked={settings.developerMode.value}
+          onChange={(event) =>
+            (settings.developerMode.value = event.currentTarget.checked)
+          }
+        />
+        Developer mode
+      </label>
+      <p class="muted">
+        Adds per-event diagnostics to the message list. Inspect panels show
+        decrypted event content.
+      </p>
+      <label class="setting-row">
+        <input
+          type="checkbox"
+          checked={settings.perfMarks.value}
+          onChange={(event) =>
+            (settings.perfMarks.value = event.currentTarget.checked)
+          }
+        />
+        Performance instrumentation
+      </label>
+      <p class="muted">
+        Records timing marks and draws a live scroll-anchoring readout over the
+        app — the numbers a screen recording needs on a phone, where there is no
+        console to read marks from.
+      </p>
+      <label class="setting-row">
+        <input
+          type="checkbox"
+          checked={settings.perfOverlay.value}
+          onChange={(event) =>
+            (settings.perfOverlay.value = event.currentTarget.checked)
+          }
+        />
+        Show the live readout on screen
+      </label>
+      <p class="muted">
+        Draws the numbers over the app. Turn this off to record during ordinary
+        use — the summaries are still collected, and still kept below if that is
+        enabled.
+      </p>
+      <TelemetrySettings />
     </section>
   )
 }

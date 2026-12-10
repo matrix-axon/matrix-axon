@@ -175,19 +175,6 @@ export interface SettingsV1 {
    */
   perfOverlay: boolean
   /**
-   * Whether the reactive `window.scroll` reset in `app.tsx` corrects the iOS
-   * soft-keyboard document drift. **Off by default**: a mark-proven A/B on a
-   * real iPhone showed the correction was itself driving the jitter it was
-   * added to fix — `scrollTo(0, 0)` moves `visualViewport.offsetTop`, which is
-   * what `--app-viewport-top` positions the shell from, so each correction
-   * shoved the shell and Safari pushed back, every frame. Left alone, the
-   * offset settles (414–417 across a whole capture, versus oscillating 2–26)
-   * and `.shell` compensates for it correctly on its own. Kept as a checkbox,
-   * rather than deleted, so the old behaviour is one tap away if the gap
-   * symptom `f60173d` was written against ever comes back.
-   */
-  pageScrollReset: boolean
-  /**
    * Whether the installed app's icon shows a badge with the number of unread
    * messages. On by default, matching how other messaging apps badge without
    * asking. A browser uses the Badging API (ADR 0080), which needs no
@@ -274,7 +261,6 @@ const DEFAULTS: SettingsV1 = {
   perfMarks: false,
   persistTelemetry: false,
   perfOverlay: true,
-  pageScrollReset: false,
   appBadgeEnabled: true,
   cacheRoomList: true,
   messageNotifications: false,
@@ -504,10 +490,6 @@ function parse(
       typeof v1.perfOverlay === 'boolean'
         ? v1.perfOverlay
         : DEFAULTS.perfOverlay,
-    pageScrollReset:
-      typeof v1.pageScrollReset === 'boolean'
-        ? v1.pageScrollReset
-        : DEFAULTS.pageScrollReset,
     appBadgeEnabled:
       typeof v1.appBadgeEnabled === 'boolean'
         ? v1.appBadgeEnabled
@@ -568,7 +550,6 @@ export interface SettingsStore {
   perfMarks: Signal<boolean>
   persistTelemetry: Signal<boolean>
   perfOverlay: Signal<boolean>
-  pageScrollReset: Signal<boolean>
   appBadgeEnabled: Signal<boolean>
   cacheRoomList: Signal<boolean>
   matrixLinkCards: Signal<boolean>
@@ -646,7 +627,6 @@ export function createSettingsStore(
   const perfMarks = signal<boolean>(initial.perfMarks)
   const persistTelemetry = signal<boolean>(initial.persistTelemetry)
   const perfOverlay = signal<boolean>(initial.perfOverlay)
-  const pageScrollReset = signal<boolean>(initial.pageScrollReset)
   const appBadgeEnabled = signal<boolean>(initial.appBadgeEnabled)
   const cacheRoomList = signal<boolean>(initial.cacheRoomList)
   const matrixLinkCards = signal<boolean>(initial.matrixLinkCards)
@@ -706,7 +686,6 @@ export function createSettingsStore(
       perfMarks: perfMarks.value,
       persistTelemetry: persistTelemetry.value,
       perfOverlay: perfOverlay.value,
-      pageScrollReset: pageScrollReset.value,
       appBadgeEnabled: appBadgeEnabled.value,
       cacheRoomList: cacheRoomList.value,
       matrixLinkCards: matrixLinkCards.value,
@@ -759,7 +738,6 @@ export function createSettingsStore(
     perfMarks,
     persistTelemetry,
     perfOverlay,
-    pageScrollReset,
     appBadgeEnabled,
     cacheRoomList,
     matrixLinkCards,

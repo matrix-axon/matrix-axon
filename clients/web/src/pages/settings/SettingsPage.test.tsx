@@ -193,12 +193,13 @@ describe('Settings pages (ADR 0148)', () => {
     ])
     expect(await headings('/settings/advanced', 'Axon status')).toEqual([
       'Axon status',
+      'Debug',
     ])
     expect(await headings('/settings/accounts', 'Linked sign-ins')).toEqual([
       'Authorize another Matrix device',
       'Add account',
       'Linked sign-ins',
-      'Server',
+      'Axon Server',
       'Session',
     ])
   })
@@ -466,35 +467,25 @@ describe('SettingsPage', () => {
     })
   })
 
-  it('hides debug settings until Debug is selected', () => {
+  it('shows the Debug settings outright on Advanced, with no disclosure button', () => {
     const services = testServices()
-    const { getByRole, queryByLabelText } = settingsAt(
+    const { getByRole, queryByRole, queryByLabelText } = settingsAt(
       '/settings/advanced',
       services,
     )
 
-    expect(queryByLabelText('Developer mode')).toBeNull()
-    expect(queryByLabelText('Performance instrumentation')).toBeNull()
-    expect(queryByLabelText('Correct iOS keyboard page drift')).toBeNull()
-
-    fireEvent.click(getByRole('button', { name: 'Debug' }))
-
+    expect(getByRole('heading', { level: 2, name: 'Debug' })).toBeTruthy()
+    expect(queryByRole('button', { name: 'Debug' })).toBeNull()
     expect(queryByLabelText('Developer mode')).not.toBeNull()
     expect(queryByLabelText('Performance instrumentation')).not.toBeNull()
-    expect(queryByLabelText('Correct iOS keyboard page drift')).not.toBeNull()
-
-    fireEvent.click(getByRole('button', { name: 'Debug' }))
-
-    expect(queryByLabelText('Developer mode')).toBeNull()
+    expect(queryByLabelText('Show the live readout on screen')).not.toBeNull()
+    // Removed with the correction it controlled.
+    expect(queryByLabelText('Correct iOS keyboard page drift')).toBeNull()
   })
 
   it('toggles developer mode from the Debug section', () => {
     const services = testServices()
-    const { getByLabelText, getByRole } = settingsAt(
-      '/settings/advanced',
-      services,
-    )
-    fireEvent.click(getByRole('button', { name: 'Debug' }))
+    const { getByLabelText } = settingsAt('/settings/advanced', services)
     const box = getByLabelText('Developer mode') as HTMLInputElement
 
     expect(box.checked).toBe(false)
