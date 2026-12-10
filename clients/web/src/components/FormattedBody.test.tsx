@@ -787,4 +787,24 @@ describe('FormattedBody user pill names', () => {
     })
     expect(container.querySelector('a.mention-pill')!.textContent).toBe('Adam')
   })
+
+  it('updates a percent-encoded pill when the member list lands', () => {
+    const names = signal<ReadonlyMap<string, string>>(new Map())
+    const { container } = renderBody({
+      body: 'hi',
+      content: {
+        format: 'org.matrix.custom.html',
+        formatted_body:
+          'hi <a href="https://matrix.to/#/%40adam%3Ahs">@adam:hs</a>',
+      },
+      resolveName: (id) => names.value.get(id) ?? id,
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe(
+      '@adam:hs',
+    )
+    act(() => {
+      names.value = new Map([['@adam:hs', 'Adam']])
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe('Adam')
+  })
 })

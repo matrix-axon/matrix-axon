@@ -68,7 +68,12 @@ function pillDisplayName(
   return name
 }
 
-/** Every user id a body links to through matrix.to, in order of appearance. */
+/**
+ * Every user id a body links to through matrix.to, in order of appearance.
+ * The id is taken before decoding, because clients emit both `@adam:hs` and
+ * `%40adam%3Ahs` and `parseMatrixToTarget` accepts either. An id this scan
+ * misses just keeps the sender's label.
+ */
 function mentionedUserIds(...texts: readonly unknown[]): string[] {
   const ids = new Set<string>()
   for (const text of texts) {
@@ -76,10 +81,13 @@ function mentionedUserIds(...texts: readonly unknown[]): string[] {
       continue
     }
     for (const match of text.matchAll(
-      /https:\/\/matrix\.to\/#\/(@[^"'<>\s?/]+)/gi,
+      /https:\/\/matrix\.to\/#\/([^"'<>\s?/]+)/gi,
     )) {
       try {
-        ids.add(decodeURIComponent(match[1]))
+        const id = decodeURIComponent(match[1])
+        if (id.startsWith('@')) {
+          ids.add(id)
+        }
       } catch {
         // A malformed escape is not a user id; the resolver rejects it too.
       }
@@ -437,15 +445,26 @@ export function FormattedBody({
     () => (bodyHasEmoji ? emojiNameMap(emojiEntries) : EMPTY_EMOJI_NAMES),
     [bodyHasEmoji, emojiEntries],
   )
-  // `resolveName` is a stable function over signals, so the memo below cannot
-  // see the roster land. Reading the mentioned names here subscribes this
-  // render to the roster and keys the memo on what they resolve to.
-  const mentionNames =
-    resolveName === undefined
-      ? ''
-      : mentionedUserIds(formattedBody, body)
-          .map((userId) => pillDisplayName(userId, resolveName) ?? '')
-          .join('\0')
+  // `resolveName` reads signals, which a memo that does not rerun cannot see
+  // change. So the mentioned names are resolved on every render, outside the
+  // memo below: that subscribes this render to the roster, and the memo then
+  // depends only on `pillNames`, whose identity changes when a name does. That
+  // also keeps an inline `resolveName` from re-running the sanitizer.
+  const mentionedIds = useMemo(
+    () => mentionedUserIds(formattedBody, body),
+    [formattedBody, body],
+  )
+  const pillNamesKey = JSON.stringify(
+    mentionedIds.flatMap((userId) => {
+      const name = pillDisplayName(userId, resolveName)
+      return name === null ? [] : [[userId, name]]
+    }),
+  )
+  const pillNames = useMemo(
+    () =>
+      new Map<string, string>(JSON.parse(pillNamesKey) as [string, string][]),
+    [pillNamesKey],
+  )
   const html = useMemo(() => {
     const roomLinkContext = {
       accountId,
@@ -461,9 +480,8 @@ export function FormattedBody({
       let rendered = renderMatrixHtml(c.formatted_body, {
         resolveUserLink: (href, label) => {
           const link = resolveMatrixToUserLink(href, label, { localDm: true })
-          const name =
-            link === null ? null : pillDisplayName(link.userId, resolveName)
-          return link !== null && name !== null
+          const name = link === null ? undefined : pillNames.get(link.userId)
+          return link !== null && name !== undefined
             ? { ...link, label: name }
             : link
         },
@@ -487,8 +505,6 @@ export function FormattedBody({
         : rendered
     }
     return null
-    // `mentionNames` is a cache key only: it re-runs the memo when a name resolves.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     content,
     accountId,
@@ -497,8 +513,7 @@ export function FormattedBody({
     bodyHasEmoji,
     emojiNames,
     hideImages,
-    resolveName,
-    mentionNames,
+    pillNames,
   ])
 
   // An edit can replace the thumbnail DOM while the reader is viewing the
