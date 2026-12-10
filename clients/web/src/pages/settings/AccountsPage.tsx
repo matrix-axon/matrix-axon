@@ -1006,6 +1006,7 @@ export function ServerSettings() {
     </section>
   )
 }
+
 /** Sign out of Axon in this browser or app. */
 export function SessionSettings() {
   const { auth } = useServices()
