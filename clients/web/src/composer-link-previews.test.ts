@@ -21,6 +21,7 @@ import {
   type ComposerLinkPreviews,
   type PreviewResult,
   type PreviewSources,
+  wholeInsertedLinks,
 } from './composer-link-previews'
 import { LinkPreviewError, type DeviceLinkPreview } from './platform'
 
@@ -72,6 +73,16 @@ function make(sources: PreviewSources, initial = '') {
   return controller
 }
 
+/**
+ * Types `text` a character at a time after `from`, the draft as it stands,
+ * as a keyboard does: an edit that puts a whole link in at once reads as a
+ * keyboard's paste (`wholeInsertedLinks`).
+ */
+function type(text: string, from = '') {
+  for (let i = from.length + 1; i <= text.length; i += 1)
+    controller.edit(text.slice(0, i))
+}
+
 const statuses = () =>
   controller.cards.value.map((card) => [card.matchedUrl, card.state.status])
 
@@ -79,7 +90,7 @@ describe('typed and pasted links (§ 5)', () => {
   it('starts a typed link only once whitespace follows it, after the delay', async () => {
     const { device, calls } = deviceSource()
     make({ setting: 'device', device })
-    controller.edit(`see ${A}`)
+    type(`see ${A}`)
     expect(statuses()).toEqual([])
     controller.edit(`see ${A} `)
     expect(statuses()).toEqual([[A, 'waiting']])
@@ -114,7 +125,7 @@ describe('typed and pasted links (§ 5)', () => {
   it('cancels a typed link removed within the delay', async () => {
     const { device } = deviceSource()
     make({ setting: 'device', device })
-    controller.edit(`${A} `)
+    type(`${A} `)
     controller.edit('')
     await vi.advanceTimersByTimeAsync(1000)
     expect(device).not.toHaveBeenCalled()
@@ -137,6 +148,67 @@ describe('typed and pasted links (§ 5)', () => {
     controller.edit(`${A}/more `)
     await vi.advanceTimersByTimeAsync(400)
     expect(device.mock.calls.map(([url]) => url)).toEqual([A, `${A}/more`])
+  })
+})
+
+describe("a soft keyboard's paste", () => {
+  // Gboard's and SwiftKey's clipboard chips insert text as `insertText` or
+  // `insertCompositionText`, which the composer cannot tell from typing; the
+  // whole link arriving in one edit is what gives them away.
+  it('looks up a link put in whole by one edit, with nothing after it', () => {
+    const { device } = deviceSource()
+    make({ setting: 'device', device }, 'see ')
+    controller.edit(`see ${A}`)
+    expect(device).toHaveBeenCalledWith(A, expect.any(AbortSignal))
+    expect(statuses()).toEqual([[A, 'loading']])
+  })
+
+  it('still waits for a link that grows by a composition a character at a time', async () => {
+    const { device } = deviceSource()
+    make({ setting: 'device', device })
+    // A keyboard composing the word replaces it whole on every key; the text
+    // still changes by one character each time.
+    type(A)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(device).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['nothing the edit added', 'see https://a.org/x ', 'see https://a.org/x !'],
+    [
+      'a correction inside a link',
+      'https://exampel.org',
+      'https://example.org',
+    ],
+    [
+      'a link the edit only extends',
+      'https://a.org/x',
+      'https://a.org/x/more/path',
+    ],
+    [
+      'a link run into the text after it',
+      'see more',
+      'see https://a.org/xmore',
+    ],
+    [
+      'a link run into the text before it',
+      'see:https://a.org',
+      'see:https://a.orghttps://b.org',
+    ],
+    ['a scheme alone', '', 'see https:// '],
+  ])('finds no whole link in %s', (_, before, after) => {
+    expect([...wholeInsertedLinks(before, after)]).toEqual([])
+  })
+
+  it.each([
+    ['into an empty draft', '', A],
+    ['between words', 'see  now', `see ${A} now`],
+    ['over a selection', 'see this now', `see ${A} now`],
+    ['with its sentence punctuation', 'see ', `see ${A}.`],
+    ['as one of several', '', `${A} and ${B}`],
+  ])('finds a link put in %s', (_, before, after) => {
+    expect([...wholeInsertedLinks(before, after)].length).toBeGreaterThan(0)
+    expect(wholeInsertedLinks(before, after).has(A)).toBe(true)
   })
 })
 
@@ -777,7 +849,7 @@ describe('the plain http:// note (§ 1)', () => {
 
   it('is raised by a complete typed or pasted http:// link', () => {
     make(on)
-    controller.edit(`see ${HTTP}`)
+    type(`see ${HTTP}`)
     expect(controller.plainHttp.value).toBe(false)
     controller.edit(`see ${HTTP} `)
     expect(controller.plainHttp.value).toBe(true)
@@ -789,13 +861,13 @@ describe('the plain http:// note (§ 1)', () => {
 
   it('is not raised by an https:// link, or with previews off or suspended', () => {
     make(on)
-    controller.edit(`${A} `)
+    type(`${A} `)
     expect(controller.plainHttp.value).toBe(false)
     make({ setting: 'off' })
-    controller.edit(`${HTTP} `)
+    type(`${HTTP} `)
     expect(controller.plainHttp.value).toBe(false)
     make(on)
-    controller.edit(`${HTTP} `)
+    type(`${HTTP} `)
     controller.configure(on, true)
     expect(controller.plainHttp.value).toBe(false)
   })
@@ -804,7 +876,7 @@ describe('the plain http:// note (§ 1)', () => {
     make(on, `draft ${HTTP} `)
     expect(controller.plainHttp.value).toBe(false)
     controller.edit('draft ')
-    controller.edit(`draft ${HTTP} `)
+    type(`draft ${HTTP} `, 'draft ')
     expect(controller.plainHttp.value).toBe(true)
   })
 
@@ -825,7 +897,7 @@ describe('the plain http:// note (§ 1)', () => {
     // Three cards already: a fourth link of any scheme gets none.
     const three = [1, 2, 3].map((n) => `https://n${n}.example.org/`).join(' ')
     make(on)
-    controller.edit(`${three} ${HTTP} `)
+    type(`${three} ${HTTP} `)
     expect(controller.plainHttp.value).toBe(false)
     // A media caption's edit adds no cards at all (§ 8).
     controller = createComposerLinkPreviews(createLinkPreviewCache())
@@ -835,7 +907,7 @@ describe('the plain http:// note (§ 1)', () => {
       addNew: false,
     })
     controller.configure(on, false)
-    controller.edit(`caption ${HTTP} `)
+    type(`caption ${HTTP} `, 'caption ')
     expect(controller.plainHttp.value).toBe(false)
   })
 })

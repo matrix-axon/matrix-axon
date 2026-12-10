@@ -76,6 +76,11 @@ function setup({
   const textarea = utils.getByRole('textbox') as HTMLTextAreaElement
   const type = (value: string) =>
     fireEvent.input(textarea, { target: { value } })
+  /** Types `value` a character at a time after `from`, as a keyboard does. */
+  const typeOut = (value: string, from = '') => {
+    for (let i = from.length + 1; i <= value.length; i += 1)
+      type(value.slice(0, i))
+  }
   const paste = (value: string) =>
     fireEvent.input(textarea, {
       target: { value },
@@ -88,6 +93,7 @@ function setup({
     onSubmit,
     textarea,
     type,
+    typeOut,
     paste,
     send,
     markerFits,
@@ -102,10 +108,10 @@ describe('Composer link previews', () => {
   it('shows a card for a typed link once it is complete, and sends it', async () => {
     vi.useFakeTimers()
     const { device, pending } = deferredDevice()
-    const { type, send, onSubmit } = setup({
+    const { type, typeOut, send, onSubmit } = setup({
       sources: { setting: 'device', device },
     })
-    type(`read ${A}`)
+    typeOut(`read ${A}`)
     expect(cards()).toBeNull()
     type(`read ${A} `)
     expect(screen.getByText('Loading preview…')).toBeTruthy()
@@ -193,6 +199,17 @@ describe('Composer link previews', () => {
     const { paste } = setup({ sources: { setting: 'device', device } })
     paste(A)
     expect(device).toHaveBeenCalledTimes(1)
+  })
+
+  it("looks up at once a link a soft keyboard's clipboard inserts as typing", () => {
+    const { device } = deferredDevice()
+    const { textarea } = setup({ sources: { setting: 'device', device } })
+    fireEvent.input(textarea, { target: { value: 'see ' } })
+    fireEvent.input(textarea, {
+      target: { value: `see ${A}` },
+      inputType: 'insertText',
+    })
+    expect(device).toHaveBeenCalledWith(A, expect.any(AbortSignal))
   })
 
   it('forgets that a ready link is complete once it leaves the draft', async () => {
@@ -511,9 +528,9 @@ describe('Composer link previews', () => {
 
   it('says why a plain http:// link has no card', () => {
     const { device } = deferredDevice()
-    const { type } = setup({ sources: { setting: 'device', device } })
+    const { type, typeOut } = setup({ sources: { setting: 'device', device } })
     const note = () => screen.queryByText('Only https:// links are previewed')
-    type('see http://plain.example.org/page')
+    typeOut('see http://plain.example.org/page')
     expect(note()).toBeNull()
     type('see http://plain.example.org/page ')
     expect(note()).toBeTruthy()
