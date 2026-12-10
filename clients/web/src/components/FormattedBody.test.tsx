@@ -1,6 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
+import { act } from 'preact/test-utils'
+import { signal } from '@preact/signals'
 import { LocationProvider } from 'preact-iso'
 import {
   afterAll,
@@ -55,7 +57,11 @@ async function servicesWithRooms(rooms: RoomDto[]) {
 }
 
 function renderBody(
-  props: { body?: string | null; content: unknown },
+  props: {
+    body?: string | null
+    content: unknown
+    resolveName?: (userId: string) => string
+  },
   services = testServices(),
 ) {
   return render(
@@ -64,6 +70,7 @@ function renderBody(
         accountId={ACCOUNT}
         body={props.body}
         content={props.content}
+        resolveName={props.resolveName}
       />
     </ServicesContext.Provider>,
   )
@@ -724,5 +731,80 @@ describe('FormattedBody inline media (ADR 0064)', () => {
     rerender(view('Edited photo'))
     await findByRole('button', { name: 'Open image: Edited photo' })
     expect(queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('FormattedBody user pill names', () => {
+  const html = {
+    format: 'org.matrix.custom.html',
+    formatted_body: 'hi <a href="https://matrix.to/#/@adam:hs">@adam:hs</a>',
+  }
+
+  it('shows the display name instead of the Matrix id', () => {
+    const { container } = renderBody({
+      body: 'hi @adam:hs',
+      content: html,
+      resolveName: (id) => (id === '@adam:hs' ? 'Adam' : id),
+    })
+    const anchor = container.querySelector('a.mention-pill')!
+    expect(anchor.textContent).toBe('Adam')
+    expect(anchor.getAttribute('title')).toBe('Open DM with @adam:hs')
+  })
+
+  it('shows the display name on a bare Matrix.to URL in plain text', () => {
+    const { container } = renderBody({
+      body: 'ping https://matrix.to/#/%40adam%3Ahs',
+      content: null,
+      resolveName: () => 'Adam',
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe('Adam')
+  })
+
+  it('keeps the existing label when the member has no display name', () => {
+    const { container } = renderBody({
+      body: 'hi',
+      content: html,
+      // The members store answers `@localpart` for a member without a name.
+      resolveName: () => '@adam',
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe(
+      '@adam:hs',
+    )
+  })
+
+  it('updates the pill when the member list lands after first paint', () => {
+    const names = signal<ReadonlyMap<string, string>>(new Map())
+    const { container } = renderBody({
+      body: 'hi',
+      content: html,
+      resolveName: (id) => names.value.get(id) ?? id,
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe(
+      '@adam:hs',
+    )
+    act(() => {
+      names.value = new Map([['@adam:hs', 'Adam']])
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe('Adam')
+  })
+
+  it('updates a percent-encoded pill when the member list lands', () => {
+    const names = signal<ReadonlyMap<string, string>>(new Map())
+    const { container } = renderBody({
+      body: 'hi',
+      content: {
+        format: 'org.matrix.custom.html',
+        formatted_body:
+          'hi <a href="https://matrix.to/#/%40adam%3Ahs">@adam:hs</a>',
+      },
+      resolveName: (id) => names.value.get(id) ?? id,
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe(
+      '@adam:hs',
+    )
+    act(() => {
+      names.value = new Map([['@adam:hs', 'Adam']])
+    })
+    expect(container.querySelector('a.mention-pill')!.textContent).toBe('Adam')
   })
 })

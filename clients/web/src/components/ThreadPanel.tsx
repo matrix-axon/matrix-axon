@@ -107,6 +107,7 @@ function ThreadRoot({
             <EventBody
               event={root}
               senderDisplay={senderDisplay}
+              resolveName={members.displayName}
               showLinkPreviews={!compact}
             />
           </span>
