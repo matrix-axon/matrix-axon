@@ -80,6 +80,9 @@
   Browsing must not change the selected timeline or join anything. Enter in the preview joins through `request_or_perform_room_action` with the link's `via` servers (at most three) and a `matrix.to` retry link.
   Refresh on `space_hierarchy` and `discovery` frames, `m.space.child` events, reconnect, and explicit refresh; successful reads do not poll.
   Backoff deadlines from the server get one clamped re-read; failed HTTP reads back off like `/whereami`, and closing cancels everything.
+  The find shortcut filters loaded children with the `/whereami` member-filter conventions (`fold_match_key`, `popup_filter_text_char`, `popup_scroll_key`, the same length cap and Esc order); keep the two filters behaving alike.
+  The selection is always a visible match; selecting the last match, or Down with no match, loads the next page. Opening the popup again clears the filter.
+  Index the account's joined rooms once per frame (`joined_rooms`), never per child row: 1,000 rows against thousands of rooms pushed a debug frame past the 100 ms tick.
 - The selected room's identity warning shares the `/info` read with `/whereami`.
   Room selection, reconnect, explicit refresh, and `room_details.changed` naming `identity_changes` refresh this projection.
   The `/identity` popup selects a warning with Up/Down and acknowledges it with the configured submit key.

@@ -501,21 +501,48 @@ pub(crate) fn room_info_popup_title(app: &App, inner_width: usize) -> String {
     if !state.member_filter_editing && state.member_filter.is_empty() {
         return fit_popup_title(&idle, inner_width);
     }
-    let prefix = "Room Info  filter: ";
-    let suffix = " (Esc clears, Up/Down scroll)";
-    let full = format!("{prefix}{}{suffix}", state.member_filter);
+    fit_filter_title(
+        "Room Info  filter: ",
+        &state.member_filter,
+        " (Esc clears, Up/Down scroll)",
+        inner_width,
+    )
+}
+
+/// A popup title that shows a list filter's query between a prefix and a
+/// hint, in at most `inner_width` columns. A long query is shortened first so
+/// the hint stays; otherwise the whole title is.
+fn fit_filter_title(prefix: &str, query: &str, suffix: &str, inner_width: usize) -> String {
+    let full = format!("{prefix}{query}{suffix}");
     if display_width(&full) <= inner_width {
         return full;
     }
     let fixed = display_width(prefix) + display_width(suffix);
     // Keep the hint when the query is what overflows. Otherwise shorten the
     // whole title, including the empty-prompt form on a narrow terminal.
-    if fixed + 3 < inner_width && !state.member_filter.is_empty() {
+    if fixed + 3 < inner_width && !query.is_empty() {
         let budget = inner_width - fixed - 3;
-        let shown = format!("{}...", take_display_width(&state.member_filter, budget));
+        let shown = format!("{}...", take_display_width(query, budget));
         return fit_popup_title(&format!("{prefix}{shown}{suffix}"), inner_width);
     }
     fit_popup_title(&full, inner_width)
+}
+
+/// Title for `/children`: the controls, or the filter's query while the list
+/// is filtered or its prompt is open.
+pub(crate) fn space_children_popup_title(app: &App, inner_width: usize) -> String {
+    match app.space_children_filter() {
+        Some(query) => fit_filter_title(
+            "Space children  filter: ",
+            query,
+            &format!(
+                " ({} clears, Up/Down select)",
+                app.shortcuts.clear_input.label()
+            ),
+            inner_width,
+        ),
+        None => fit_popup_title(&app.space_children_title(), inner_width),
+    }
 }
 
 /// Shorten a reject question from the title, keeping the `[y/N]` ending.
@@ -709,7 +736,7 @@ fn prepare_popup(app: &mut App, screen: Rect) {
             let width = usize::from(area.width.saturating_sub(2));
             let (lines, selected) = app.space_children_lines(width);
             app.reveal_selected_child(selected, page_size);
-            (fit_popup_title(&app.space_children_title(), width), lines)
+            (space_children_popup_title(app, width), lines)
         }
         PopupKind::Invites => {
             // A filter change can hide the stored row between frames. Sync
@@ -3464,6 +3491,16 @@ pub(crate) fn popup_shortcuts_lines(shortcuts: &Shortcuts) -> Vec<Line<'static>>
         Row::Kv(
             shortcuts.find.label(),
             "filter loaded members in room info by name or Matrix ID",
+        ),
+        Row::Kv(
+            shortcuts.clear_input.label(),
+            "clear that filter, then close the popup",
+        ),
+        Row::Blank,
+        Row::Section("Space children (/children):"),
+        Row::Kv(
+            shortcuts.find.label(),
+            "filter loaded children by name, alias, or Matrix ID",
         ),
         Row::Kv(
             shortcuts.clear_input.label(),

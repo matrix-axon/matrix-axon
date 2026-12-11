@@ -946,3 +946,272 @@ fn join_servers_are_valid_distinct_and_capped() {
     .map(str::to_owned);
     assert_eq!(join_via(&via), ["x.example", "y.example:8448", "z"]);
 }
+
+// --- Filter (the `/whereami` member-filter conventions) ---
+
+fn ctrl(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::CONTROL)
+}
+
+async fn type_text(app: &mut App, text: &str) {
+    for ch in text.chars() {
+        app.handle_key(key(KeyCode::Char(ch))).await;
+    }
+}
+
+/// The room IDs the list shows, in order.
+fn shown(app: &App) -> Vec<String> {
+    let state = state(app);
+    state
+        .visible(&app.rooms.rooms)
+        .into_iter()
+        .map(|index| state.rows()[index].room_id.clone())
+        .collect()
+}
+
+fn with_alias(name: &str, alias: &str) -> Value {
+    let mut found = discovered(name);
+    found["canonical_alias"] = json!(alias);
+    found
+}
+
+/// The standard three children plus a discovered one with an accented name
+/// and an alias that shares nothing with it.
+fn four_children() -> Vec<Value> {
+    let mut children = three_children();
+    children.push(child(
+        "!lake:srv",
+        false,
+        with_alias("Lac Léman", "#geneva-lake:srv"),
+    ));
+    children
+}
+
+#[tokio::test]
+async fn the_filter_matches_titles_aliases_and_ids_ignoring_case_and_accents() {
+    let (mut app, _rx) = wired(app());
+    let now = Instant::now();
+    app.open_space_children(space_key());
+    settle_list(&mut app, Ok(list(four_children(), None, 4)), now);
+
+    app.handle_key(ctrl('f')).await;
+    assert!(state(&app).filter_editing);
+    assert!(
+        crate::ui::space_children_popup_title(&app, 200).starts_with("Space children  filter: ")
+    );
+
+    let cases: [(&str, &[&str]); 6] = [
+        // A discovered name, folded.
+        ("LEMAN", &["!lake:srv"]),
+        // A discovered alias.
+        ("geneva", &["!lake:srv"]),
+        // A joined child's room-list title and synced alias.
+        ("talk", &["!river:srv"]),
+        ("#river-talk", &["!river:srv"]),
+        // A room ID, for a child with nothing else to show.
+        ("quiet", &["!quiet:srv"]),
+        // Every child's ID shares the server name.
+        (
+            ":srv",
+            &["!river:srv", "!salmon:srv", "!quiet:srv", "!lake:srv"],
+        ),
+    ];
+    for (query, expected) in cases {
+        while !state(&app).filter.is_empty() {
+            app.handle_key(key(KeyCode::Backspace)).await;
+        }
+        type_text(&mut app, query).await;
+        assert_eq!(shown(&app), expected, "query {query:?}");
+        assert_eq!(
+            line(&text(&app), "Filter:"),
+            format!("Filter: {} of 4 loaded children match", expected.len()),
+        );
+        // The selection is always a row the filter shows. It stays put while
+        // its row still matches.
+        let selected = state(&app).selected.clone().expect("a selection");
+        assert!(
+            expected.contains(&selected.as_str()),
+            "{selected} for {query:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn movement_stays_on_matches_and_enter_and_esc_follow_whereami() {
+    let (mut app, _rx, now) = loaded();
+    app.handle_key(ctrl('f')).await;
+    // "a" matches "River Talk" and "Salmon Count", not "!quiet:srv".
+    type_text(&mut app, "a").await;
+    assert_eq!(shown(&app), ["!river:srv", "!salmon:srv"]);
+
+    // Movement keys move among matches while the prompt is open.
+    app.handle_key(key(KeyCode::Down)).await;
+    app.handle_key(key(KeyCode::Down)).await;
+    assert_eq!(state(&app).selected.as_deref(), Some("!salmon:srv"));
+    app.handle_key(key(KeyCode::Up)).await;
+    assert_eq!(state(&app).selected.as_deref(), Some("!river:srv"));
+    app.handle_key(key(KeyCode::Down)).await;
+
+    // Enter keeps the query and leaves the prompt; it opens nothing.
+    app.handle_key(key(KeyCode::Enter)).await;
+    assert!(!state(&app).filter_editing);
+    assert_eq!(state(&app).filter, "a");
+    assert!(state(&app).preview.is_none());
+
+    // A re-read keeps the filter. The selected child left the space, so the
+    // selection moves to the first match.
+    app.refresh_space_children(now);
+    let mut fewer = three_children();
+    fewer.remove(1);
+    settle_list(&mut app, Ok(list(fewer, None, 2)), now);
+    assert_eq!(shown(&app), ["!river:srv"]);
+    assert_eq!(state(&app).selected.as_deref(), Some("!river:srv"));
+    app.refresh_space_children(now);
+    settle_list(&mut app, Ok(list(three_children(), None, 3)), now);
+
+    // Enter then opens the selection, and Esc from the preview comes back
+    // to the filtered list.
+    app.handle_key(key(KeyCode::Down)).await;
+    app.handle_key(key(KeyCode::Enter)).await;
+    assert_eq!(
+        state(&app).preview.as_ref().map(|p| p.room_id.as_str()),
+        Some("!salmon:srv")
+    );
+    assert_eq!(app.space_children_filter(), None);
+    app.handle_key(key(KeyCode::Esc)).await;
+    assert!(state(&app).preview.is_none());
+    assert_eq!(shown(&app), ["!river:srv", "!salmon:srv"]);
+    assert_eq!(app.space_children_filter(), Some("a"));
+
+    // The first Esc in the list clears the filter; the second closes.
+    app.handle_key(key(KeyCode::Esc)).await;
+    assert!(app.space_children_popup_is_open());
+    assert_eq!(state(&app).filter, "");
+    assert_eq!(shown(&app).len(), 3);
+    app.handle_key(key(KeyCode::Esc)).await;
+    assert!(!app.space_children_popup_is_open());
+}
+
+#[tokio::test]
+async fn an_empty_prompt_closes_at_once_and_reopening_starts_unfiltered() {
+    let (mut app, _rx, _now) = loaded();
+    app.handle_key(ctrl('f')).await;
+    app.handle_key(key(KeyCode::Esc)).await;
+    assert!(!app.space_children_popup_is_open());
+
+    app.open_space_children(space_key());
+    app.handle_key(ctrl('f')).await;
+    type_text(&mut app, "salmon").await;
+    assert_eq!(shown(&app), ["!salmon:srv"]);
+    // `/children` again, as from the composer: the full list, no prompt.
+    app.open_space_children(space_key());
+    assert_eq!(state(&app).filter, "");
+    assert!(!state(&app).filter_editing);
+    assert_eq!(shown(&app).len(), 3);
+
+    // Whitespace alone is not kept as a filter.
+    app.handle_key(ctrl('f')).await;
+    type_text(&mut app, "  ").await;
+    app.handle_key(key(KeyCode::Enter)).await;
+    assert_eq!(state(&app).filter, "");
+    assert_eq!(app.space_children_filter(), None);
+}
+
+#[tokio::test]
+async fn with_no_loaded_match_down_loads_the_next_page() {
+    let unnamed: Vec<Value> = (0..50)
+        .map(|n| child(&format!("!r{n}:srv"), false, Value::Null))
+        .collect();
+    let mut stub = Stub::new(vec![
+        Reply::ok(page(unnamed, Some("c1"), 51)),
+        Reply::ok(page(
+            vec![child("!salmon:srv", false, discovered("Salmon Count"))],
+            None,
+            51,
+        )),
+    ])
+    .await;
+    let (mut app, mut rx) = wired(app_with(stub.client.clone()));
+    app.open_space_children(space_key());
+    stub.request().await;
+    let outcome = next_outcome(&mut rx).await;
+    app.apply_space_children_outcome_at(outcome, Instant::now(), NOW_MS);
+
+    app.handle_key(ctrl('f')).await;
+    type_text(&mut app, "salmon").await;
+    let lines = text(&app);
+    assert_eq!(
+        line(&lines, "Filter:"),
+        "Filter: 0 of 50 loaded children match"
+    );
+    assert!(lines.iter().any(|l| l == "No loaded child matches."));
+    assert!(lines
+        .iter()
+        .any(|l| l == "Press Down to load more children."));
+
+    // Typing reads nothing; Down does, without enrichment.
+    assert!(state(&app).read.request.is_none());
+    app.handle_key(key(KeyCode::Down)).await;
+    assert!(text(&app).iter().any(|l| l == "Loading more children…"));
+    let request = stub.request().await;
+    assert_eq!(
+        target(&request),
+        format!("{}?limit=50&enrich=false&cursor=c1", hierarchy_path())
+    );
+    let outcome = next_outcome(&mut rx).await;
+    app.apply_space_children_outcome_at(outcome, Instant::now(), NOW_MS);
+    assert_eq!(shown(&app), ["!salmon:srv"]);
+    assert_eq!(state(&app).selected.as_deref(), Some("!salmon:srv"));
+    assert_eq!(
+        line(&text(&app), "Filter:"),
+        "Filter: 1 of 51 loaded children match"
+    );
+}
+
+#[tokio::test]
+async fn pasted_filter_text_drops_controls_and_stops_at_the_cap() {
+    let (mut app, _rx, _now) = loaded();
+    // No prompt yet: a paste does not reach the filter.
+    app.handle_paste("salmon".to_owned());
+    assert_eq!(state(&app).filter, "");
+
+    app.handle_key(ctrl('f')).await;
+    app.handle_paste("Sal\nmon".to_owned());
+    assert_eq!(state(&app).filter, "Salmon");
+    assert_eq!(shown(&app), ["!salmon:srv"]);
+
+    app.handle_paste("x".repeat(2 * MEMBER_FILTER_MAX_CHARS));
+    assert_eq!(state(&app).filter.chars().count(), MEMBER_FILTER_MAX_CHARS);
+
+    // The letter bound to find is typed, not taken as the shortcut, while
+    // the prompt is open.
+    app.shortcuts.find = crate::config::KeyBinding::from_spec("x");
+    app.handle_key(key(KeyCode::Backspace)).await;
+    app.handle_key(key(KeyCode::Char('x'))).await;
+    assert!(state(&app).filter.ends_with('x'));
+    assert_eq!(state(&app).filter.chars().count(), MEMBER_FILTER_MAX_CHARS);
+}
+
+#[test]
+fn the_filter_title_keeps_its_hint_when_the_query_is_long() {
+    let mut app = app();
+    app.open_space_children(space_key());
+    let state = app.space_children.state.as_mut().expect("popup state");
+    state.list = Some(list(three_children(), None, 3));
+    state.filter_editing = true;
+    state.filter = "a very long query that will not fit in a narrow popup".to_owned();
+
+    let title = crate::ui::space_children_popup_title(&app, 70);
+    assert!(Line::from(title.clone()).width() <= 70, "{title:?}");
+    assert!(title.starts_with("Space children  filter: a "), "{title:?}");
+    assert!(
+        title.ends_with(" (Esc clears, Up/Down select)"),
+        "{title:?}"
+    );
+
+    // Without a filter the title names the find shortcut.
+    let state = app.space_children.state.as_mut().expect("popup state");
+    state.filter_editing = false;
+    state.filter.clear();
+    assert!(crate::ui::space_children_popup_title(&app, 200).contains("Ctrl-F filter"));
+}

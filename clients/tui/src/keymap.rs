@@ -21,12 +21,12 @@ fn device_picker_letter(key: KeyEvent, letter: char) -> bool {
     matches!(key.code, KeyCode::Char(ch) if ch == letter && key.modifiers.is_empty())
 }
 
-/// A character to insert into the member filter.
+/// A character to insert into a popup list filter (`/whereami`, `/children`).
 ///
 /// Empty and Shift are ordinary typing. Alt, and Ctrl-Alt, are how terminals
 /// report AltGr (a composed letter such as `ą`, or `@`). Plain Ctrl stays a
 /// shortcut and is not inserted. The caller rejects scroll bindings first.
-fn member_filter_text_char(key: KeyEvent) -> Option<char> {
+pub(crate) fn popup_filter_text_char(key: KeyEvent) -> Option<char> {
     let KeyCode::Char(ch) = key.code else {
         return None;
     };
@@ -168,6 +168,9 @@ impl App {
         {
             self.end_member_filter_prompt();
         }
+        if !self.space_children_popup_is_open() {
+            self.end_space_children_filter_prompt();
+        }
         self.discard_device_picker_if_closed();
         self.discard_room_identity_popup_if_closed();
         self.should_quit
@@ -308,10 +311,10 @@ impl App {
                 self.pop_member_filter_char();
                 return true;
             }
-            if self.room_info_scroll_key(key) {
+            if self.popup_scroll_key(key) {
                 return false;
             }
-            if let Some(ch) = member_filter_text_char(key) {
+            if let Some(ch) = popup_filter_text_char(key) {
                 // A letter bound to `find` is still typeable. Alt and Ctrl-Alt
                 // are too: AltGr reports composed characters with those modifiers.
                 self.push_member_filter_char(ch);
@@ -327,8 +330,9 @@ impl App {
         false
     }
 
-    /// Keys that scroll the room-info popup, including configured page bindings.
-    fn room_info_scroll_key(&self, key: KeyEvent) -> bool {
+    /// Keys that scroll a popup or move its selection, including configured
+    /// page bindings. A list filter's prompt passes these through.
+    pub(crate) fn popup_scroll_key(&self, key: KeyEvent) -> bool {
         matches!(
             key.code,
             KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
