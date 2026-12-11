@@ -89,7 +89,24 @@ CASES: list[tuple[str, set[str]]] = [
     ("clients/web/src/api/schema.d.ts", {"web-api-schema", "web-lint", "web-test", "web-build"}),
     ("clients/web/dist/index.html", {"web-lint", "web-test", "web-build"}),
     # The schema contract is consumed by the build, not by lint or unit tests.
-    ("openapi/openapi.json", {"web-api-schema", "web-build", "openapi-compat"}),
+    (
+        "openapi/openapi.json",
+        {"web-api-schema", "share-contract", "web-build", "openapi-compat"},
+    ),
+    # WireSchemas.swift fingerprints link_preview.rs whole, so the server's
+    # preview policy reaches the share-contract check as well as the rust hooks.
+    (
+        "crates/axon-core/src/link_preview.rs",
+        {"rustfmt", "rust-clippy", "cargo-test", "share-contract"},
+    ),
+    (
+        "clients/web/src-tauri/incoming-share/Sources/AxonIncomingShare/WireSchemas.swift",
+        {"share-contract"},
+    ),
+    (
+        "clients/web/scripts/share-contract.mjs",
+        {"prettier", "share-contract", "web-lint", "web-test", "web-build"},
+    ),
     # Rust sources reach every rust hook...
     ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "cargo-test"}),
     ("clients/tui/src/app/rooms.rs", {"rustfmt", "rust-clippy", "cargo-test"}),

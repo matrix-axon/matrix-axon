@@ -119,7 +119,9 @@ pnpm test:e2e
 ```
 
 `check:api` also checks Swift wire schemas against OpenAPI.
+The generated file also carries a SHA-256 of all of `crates/axon-core/src/link_preview.rs`, so any edit there, tests and comments included, needs a regeneration too.
 Regenerate deliberately with `node scripts/share-contract.mjs --write`.
+The pre-push `share-contract` hook runs the check whenever one of its inputs changes, so a missed regeneration stops the push rather than the macOS workflow.
 Swift and TypeScript consume the server's existing valid/invalid preview fixtures; Swift additionally round-trips the shared local manifest fixture.
 The macOS workflow compiles the common module with iOS extension API restrictions and runs its XCTest suite on an iPhone simulator.
 The simulator command requires Xcode, an installed iOS runtime, and `xcodegen` (`brew install xcodegen`).

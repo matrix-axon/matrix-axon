@@ -199,6 +199,19 @@ repos:
         files: '^(\.github/workflows/web-lint-and-test\.yml|openapi/openapi\.json|clients/web/(package\.json|pnpm-lock\.yaml|scripts/check-api-schema\.mjs|src/api/schema\.d\.ts))$'
         pass_filenames: false
         stages: [pre-push]
+      # WireSchemas.swift embeds the share contract's OpenAPI schemas and a
+      # SHA-256 of the whole of link_preview.rs, so any edit there -- a test
+      # or a comment included -- needs `node clients/web/scripts/share-contract.mjs
+      # --write`. web-api-schema runs the same check but needs node_modules,
+      # which a Rust-only push never installs; this needs only node. CI's twin
+      # is ios-sharing.yml, on macOS, so the miss used to surface there.
+      - id: share-contract
+        name: incoming-share wire schemas are current
+        language: system
+        entry: node clients/web/scripts/share-contract.mjs
+        files: '^(crates/axon-core/src/link_preview\.rs|openapi/openapi\.json|clients/web/scripts/share-contract\.mjs|clients/web/src-tauri/incoming-share/Sources/AxonIncomingShare/WireSchemas\.swift)$'
+        pass_filenames: false
+        stages: [pre-push]
       - id: openapi-compat
         name: openapi spec has no unacknowledged breaking change
         language: system
