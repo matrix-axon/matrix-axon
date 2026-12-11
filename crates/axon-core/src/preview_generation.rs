@@ -134,15 +134,23 @@ mod tests {
     use super::*;
     #[test]
     fn unsendable_matched_urls_are_rejected_before_acquisition() {
+        // `body_urls` trims these as sentence punctuation, or splits on them,
+        // so a body cannot carry them as a preview's link.
         for url in [
-            "https://en.wikipedia.org/wiki/Foo_(bar)",
+            "https://example.org/Foo)",
             "https://example.org/?",
             "https://example.org/<foo>",
         ] {
             assert!(eligible_url(url));
-            assert!(PreviewUrl::parse(url.into()).is_err());
+            assert!(PreviewUrl::parse(url.into()).is_err(), "{url}");
         }
-        assert!(PreviewUrl::parse("https://example.org/Foo_%28bar%29".into()).is_ok());
+        // A closing parenthesis that pairs with one in the link is its own.
+        for url in [
+            "https://en.wikipedia.org/wiki/Foo_(bar)",
+            "https://example.org/Foo_%28bar%29",
+        ] {
+            assert!(PreviewUrl::parse(url.into()).is_ok(), "{url}");
+        }
     }
     #[test]
     fn public_urls_and_normalized_allow_list() {

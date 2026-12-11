@@ -83,9 +83,31 @@ pub(crate) fn body_urls(body: &str) -> HashSet<&str> {
             if url.starts_with("matrix:") {
                 return None;
             }
-            Some(url.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'', '"']))
+            Some(trim_trailing_punctuation(url))
         })
         .collect()
+}
+
+/// `url` without the sentence punctuation that follows it. A closing
+/// parenthesis goes only while the URL has more of them than opening ones, as
+/// GFM's autolinks do, so `https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)`
+/// and a Markdown destination like `[text](https://a.org/b_(c))` keep their
+/// own. Parentheses are counted over the whole link, as GFM counts them, so
+/// `https://x.org/a)b_(c)` loses its last one. The web client's
+/// `serverBodyUrls` (clients/web/src/html/linkify.ts) trims the same way:
+/// `clients/web/src/fixtures/body-urls.json` holds the two to the same cases.
+fn trim_trailing_punctuation(url: &str) -> &str {
+    let opening = url.matches('(').count();
+    let mut closing = url.matches(')').count();
+    let mut url = url;
+    loop {
+        match url.chars().next_back() {
+            Some(')') if closing > opening => closing -= 1,
+            Some('.' | ',' | ';' | ':' | '!' | '?' | ']' | '\'' | '"') => {}
+            _ => return url,
+        }
+        url = &url[..url.len() - 1];
+    }
 }
 
 /// A link's identity (ADR 0132 section 1): its WHATWG serialization, which is
@@ -425,6 +447,33 @@ mod tests {
         for case in identity_cases() {
             assert_eq!(link_identity(&case.url), case.href, "{}", case.name);
             assert_eq!(link_identity(&case.href), case.href, "{} (href)", case.name);
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct BodyUrlsFixture {
+        cases: Vec<BodyUrlsCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct BodyUrlsCase {
+        name: String,
+        body: String,
+        urls: Vec<String>,
+    }
+
+    /// The web client's `serverBodyUrls` reads the same cases, so a preview
+    /// it matches in a body is one this side finds there too.
+    #[test]
+    fn body_urls_matches_the_web_fixture() {
+        let fixture: BodyUrlsFixture = serde_json::from_str(include_str!(
+            "../../../clients/web/src/fixtures/body-urls.json"
+        ))
+        .expect("body-urls.json parses");
+        assert!(!fixture.cases.is_empty(), "body-urls.json has no cases");
+        for case in fixture.cases {
+            let expected: HashSet<&str> = case.urls.iter().map(String::as_str).collect();
+            assert_eq!(body_urls(&case.body), expected, "{}", case.name);
         }
     }
 

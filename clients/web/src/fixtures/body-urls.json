@@ -1,0 +1,59 @@
+{
+  "description": "The bare links found in a message body, which a link preview's `matched_url` must be one of. Sentence punctuation after a link is not part of it, and a closing parenthesis is not either unless an opening one in the link pairs with it, as in GFM's autolinks. The web client's `serverBodyUrls` (clients/web/src/html/linkify.ts) and the server's `body_urls` (crates/axon-core/src/link_preview.rs) both read this file, so the two tokenizers cannot drift apart.",
+  "cases": [
+    {
+      "name": "a parenthesized path keeps its closing parenthesis",
+      "body": "https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)",
+      "urls": ["https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)"]
+    },
+    {
+      "name": "sentence punctuation after a parenthesized path",
+      "body": "See https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell).",
+      "urls": ["https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)"]
+    },
+    {
+      "name": "a link inside parentheses ends before the closing one",
+      "body": "(see https://example.org/a)",
+      "urls": ["https://example.org/a"]
+    },
+    {
+      "name": "a parenthesized path inside parentheses",
+      "body": "(see https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)).",
+      "urls": ["https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)"]
+    },
+    {
+      "name": "a Markdown link's destination",
+      "body": "[test](https://example.org/a)",
+      "urls": ["https://example.org/a"]
+    },
+    {
+      "name": "a Markdown link's parenthesized destination",
+      "body": "[test](https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell))",
+      "urls": ["https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)"]
+    },
+    {
+      "name": "a Markdown link's angle-bracketed destination",
+      "body": "[test](<https://example.org/a)b>)",
+      "urls": ["https://example.org/a)b"]
+    },
+    {
+      "name": "a run of sentence punctuation",
+      "body": "Really: https://example.org/a?! and \"https://example.org/b\", or 'https://example.org/c'.",
+      "urls": [
+        "https://example.org/a",
+        "https://example.org/b",
+        "https://example.org/c"
+      ]
+    },
+    {
+      "name": "a closing bracket is always punctuation",
+      "body": "[https://example.org/a]",
+      "urls": ["https://example.org/a"]
+    },
+    {
+      "name": "parentheses are counted over the whole link, as in GFM",
+      "body": "https://x.org/a)b_(c)",
+      "urls": ["https://x.org/a)b_(c"]
+    }
+  ]
+}
