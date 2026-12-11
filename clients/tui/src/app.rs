@@ -2009,7 +2009,7 @@ impl App {
         if text.is_empty() {
             return;
         }
-        if self.paste_member_filter(&text) {
+        if self.paste_member_filter(&text) || self.paste_space_children_filter(&text) {
             return;
         }
         let accepts_free_text = matches!(

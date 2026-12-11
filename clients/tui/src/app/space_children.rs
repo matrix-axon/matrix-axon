@@ -12,13 +12,16 @@
 //! account's room list contains is titled from that list, and its discovered
 //! fields are ignored (ADR 0128 decision 1).
 //!
+//! The find shortcut filters the loaded children by title, alias, or Matrix
+//! ID, with the same prompt conventions as the `/whereami` member filter.
+//!
 //! All reads are local to Axon. A walk's first page asks for enrichment; the
 //! server decides whether a crawl is due, so re-reads cannot drive homeserver
 //! traffic. Freshness comes from `room_details.changed` (`space_hierarchy`
 //! for the space, `discovery` for the previewed room), `m.space.child`
 //! events, reconnect, and explicit refresh. Successful reads do not poll.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -30,7 +33,10 @@ use tokio::task::AbortHandle;
 use uuid::Uuid;
 
 use super::room_actions::{PendingRoomAction, RoomActionKind};
-use super::room_info::{format_datetime, refresh_note, styled_line, wrap_styled_line};
+use super::room_info::{
+    fold_match_key, format_datetime, refresh_note, styled_line, wrap_styled_line,
+    MEMBER_FILTER_MAX_CHARS,
+};
 use super::{App, Mode, PopupKind, RoomKey, Status};
 use crate::api::{
     AxonClient, CrawlOutcome, DetailRefreshState, DiscoveredRoomDto, DiscoverySource,
@@ -38,6 +44,7 @@ use crate::api::{
     RoomDto, SpaceChildRow, SpaceChildrenPage, SpaceDiscoveryDto, SPACE_CHILDREN_PAGE_SIZE,
 };
 use crate::config::{ColorScheme, TimeFormat};
+use crate::keymap::popup_filter_text_char;
 use crate::wrap::{rich_lines_to_spans, wrap_rich_lines, RichSpan};
 
 /// The popup stops loading more pages once it holds this many children.
@@ -203,9 +210,16 @@ pub(crate) struct SpaceChildrenState {
     loading: Option<ListReadKind>,
     /// When a failed crawl's backoff ends, so one enrich read can resume it.
     crawl_deadline: Option<Instant>,
-    /// The highlighted child, by room ID, so a re-read keeps it.
+    /// The highlighted child, by room ID, so a re-read keeps it. Always a
+    /// row that matches the filter, once `sync_selection` has run.
     pub(crate) selected: Option<String>,
     pub(crate) preview: Option<ChildPreview>,
+    /// Narrows the loaded rows by title, alias, or room ID. Empty shows all.
+    /// Kept while a preview is open and across re-reads; reopening clears it.
+    pub(crate) filter: String,
+    /// The filter prompt is taking keystrokes. Movement keys still move the
+    /// selection.
+    pub(crate) filter_editing: bool,
 }
 
 impl SpaceChildrenState {
@@ -221,6 +235,8 @@ impl SpaceChildrenState {
             crawl_deadline: None,
             selected: None,
             preview: None,
+            filter: String::new(),
+            filter_editing: false,
         }
     }
 
@@ -238,22 +254,74 @@ impl SpaceChildrenState {
             .is_some_and(|list| list.next_cursor.is_some() && list.rows.len() < MAX_LOADED_CHILDREN)
     }
 
-    fn sync_selection(&mut self) {
-        let rows = self.rows();
-        if self
-            .selected
-            .as_ref()
-            .is_some_and(|id| rows.iter().any(|row| &row.room_id == id))
-        {
-            return;
-        }
-        self.selected = rows.first().map(|row| row.room_id.clone());
+    /// The query as matching uses it: folded, or `None` when there is none.
+    fn folded_filter(&self) -> Option<String> {
+        let query = self.filter.trim();
+        (!query.is_empty()).then(|| fold_match_key(query))
     }
 
-    fn selected_index(&self) -> Option<usize> {
-        let id = self.selected.as_ref()?;
-        self.rows().iter().position(|row| &row.room_id == id)
+    /// Indices into `rows()` of the children the filter keeps, in order.
+    fn visible(&self, rooms: &[RoomDto]) -> Vec<usize> {
+        if self.folded_filter().is_none() {
+            return (0..self.rows().len()).collect();
+        }
+        self.visible_in(&joined_rooms(rooms, self.key.account_id))
     }
+
+    /// [`Self::visible`] with the account's joined rooms already indexed.
+    fn visible_in(&self, joined: &JoinedRooms<'_>) -> Vec<usize> {
+        let rows = self.rows();
+        let Some(query) = self.folded_filter() else {
+            return (0..rows.len()).collect();
+        };
+        rows.iter()
+            .enumerate()
+            .filter(|(_, row)| child_matches(joined, row, &query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Keep the selection on a visible child: the current one while the
+    /// filter keeps it, otherwise the first match.
+    fn sync_selection(&mut self, rooms: &[RoomDto]) -> Vec<usize> {
+        let visible = self.visible(rooms);
+        let rows = self.rows();
+        let kept = self
+            .selected
+            .as_ref()
+            .is_some_and(|id| visible.iter().any(|&index| &rows[index].room_id == id));
+        if !kept {
+            self.selected = visible.first().map(|&index| rows[index].room_id.clone());
+        }
+        visible
+    }
+}
+
+/// One account's joined rooms by room ID: the room list, indexed once per
+/// frame or key so each child row is not a search of every room.
+type JoinedRooms<'a> = HashMap<&'a str, &'a RoomDto>;
+
+fn joined_rooms(rooms: &[RoomDto], account_id: Uuid) -> JoinedRooms<'_> {
+    rooms
+        .iter()
+        .filter(|room| room.account_id == account_id)
+        .map(|room| (room.room_id.as_str(), room))
+        .collect()
+}
+
+/// Whether `row` matches a folded query, by the title the popup shows, its
+/// canonical alias (synced for a joined child, discovered otherwise), or its
+/// room ID. Case and Latin accents are ignored, as in `/whereami`.
+fn child_matches(joined: &JoinedRooms<'_>, row: &SpaceChildRow, query: &str) -> bool {
+    let hit = |text: &str| fold_match_key(text).contains(query);
+    let listed = joined.get(row.room_id.as_str()).copied();
+    let alias = match listed {
+        Some(room) => room.canonical_alias.as_deref(),
+        None => available(row.discovered.as_ref())
+            .filter(|_| !row.joined)
+            .and_then(|d| d.canonical_alias.as_deref()),
+    };
+    hit(&row_title(listed, row)) || hit(&row.room_id) || alias.is_some_and(hit)
 }
 
 #[derive(Debug, Default)]
@@ -614,6 +682,9 @@ impl App {
                 state.preview = None;
                 state.more_wanted = false;
                 state.crawl_deadline = None;
+                // Like `/whereami`, opening again starts from the full list.
+                state.filter.clear();
+                state.filter_editing = false;
             }
             _ => self.space_children.state = Some(SpaceChildrenState::new(key)),
         }
@@ -660,6 +731,7 @@ impl App {
             state.preview = None;
             state.more_wanted = false;
             state.crawl_deadline = None;
+            state.filter_editing = false;
         }
     }
 
@@ -776,7 +848,7 @@ impl App {
                             }
                             _ => state.list = Some(page),
                         }
-                        state.sync_selection();
+                        state.sync_selection(&self.rooms.rooms);
                     }
                     Err(error) => {
                         state.read.fail(&error, now);
@@ -919,22 +991,55 @@ impl App {
 
     /// Keys for the open popup. Returns false only for the close key in the
     /// list, so the shared popup handler closes it.
+    ///
+    /// The filter follows the `/whereami` member filter: the find shortcut
+    /// opens the prompt, typing narrows the list, movement keys still move,
+    /// Enter keeps the query and leaves the prompt, and Esc clears the query
+    /// before it closes the popup. An empty prompt closes it at once.
     pub(crate) async fn handle_space_children_key(&mut self, key: KeyEvent) -> bool {
-        let previewing = self
-            .space_children
-            .state
-            .as_ref()
-            .is_some_and(|state| state.preview.is_some());
-        if self.shortcuts.clear_input.matches(key) {
-            if !previewing {
-                return false;
+        let Some(state) = self.space_children.state.as_ref() else {
+            return false;
+        };
+        let previewing = state.preview.is_some();
+        let editing = state.filter_editing && !previewing;
+        let filtered = !state.filter.is_empty();
+        if editing {
+            if self.shortcuts.submit.matches(key) {
+                self.finish_child_filter_edit();
+                return true;
             }
-            self.space_children.abort_preview();
+            if self.shortcuts.backspace.matches(key) {
+                self.pop_child_filter_char();
+                return true;
+            }
+            if !self.popup_scroll_key(key) {
+                if let Some(ch) = popup_filter_text_char(key) {
+                    // A letter bound to `find` is still typeable, as are
+                    // AltGr characters (reported with Alt or Ctrl-Alt).
+                    self.push_child_filter(std::iter::once(ch));
+                    return true;
+                }
+            }
+        } else if !previewing && self.shortcuts.find.matches(key) {
             if let Some(state) = self.space_children.state.as_mut() {
-                state.preview = None;
+                state.filter_editing = true;
             }
-            self.popup_scroll = 0;
             return true;
+        }
+        if self.shortcuts.clear_input.matches(key) {
+            if previewing {
+                self.space_children.abort_preview();
+                if let Some(state) = self.space_children.state.as_mut() {
+                    state.preview = None;
+                }
+                self.popup_scroll = 0;
+                return true;
+            }
+            if filtered {
+                self.clear_child_filter();
+                return true;
+            }
+            return false;
         }
         if self.shortcuts.submit.matches(key) {
             if previewing {
@@ -968,21 +1073,131 @@ impl App {
         true
     }
 
+    /// Move among the children the filter keeps. Reaching the last of them
+    /// loads the next page, and so does moving down when none match, so a
+    /// filter can search past the first page.
     fn move_child_selection(&mut self, delta: isize) {
         let Some(state) = self.space_children.state.as_mut() else {
             return;
         };
-        state.sync_selection();
-        let len = state.rows().len();
-        let Some(current) = state.selected_index() else {
-            return;
+        let visible = state.sync_selection(&self.rooms.rooms);
+        let at_end = if visible.is_empty() {
+            delta > 0
+        } else {
+            let rows = state.rows();
+            let current = state
+                .selected
+                .as_ref()
+                .and_then(|id| visible.iter().position(|&index| &rows[index].room_id == id))
+                .unwrap_or(0);
+            let next = current.saturating_add_signed(delta).min(visible.len() - 1);
+            state.selected = Some(rows[visible[next]].room_id.clone());
+            next + 1 == visible.len()
         };
-        let next = current.saturating_add_signed(delta).min(len - 1);
-        state.selected = Some(state.rows()[next].room_id.clone());
-        if next + 1 == len && state.can_load_more() {
+        if at_end && state.can_load_more() {
             state.more_wanted = true;
             self.start_space_children_reads(Instant::now());
         }
+    }
+
+    /// The filter prompt is on screen: the list popup, not its preview.
+    fn child_filter_prompt_is_live(&self) -> bool {
+        self.space_children_popup_is_open()
+            && self
+                .space_children
+                .state
+                .as_ref()
+                .is_some_and(|state| state.filter_editing && state.preview.is_none())
+    }
+
+    /// Stop taking keystrokes. The query stays, so the list stays narrowed.
+    pub(crate) fn end_space_children_filter_prompt(&mut self) {
+        if let Some(state) = self.space_children.state.as_mut() {
+            state.filter_editing = false;
+        }
+    }
+
+    /// The query changed: keep the selection on a match and show the list
+    /// from the top, then the selection.
+    fn child_filter_changed(&mut self) {
+        if let Some(state) = self.space_children.state.as_mut() {
+            state.sync_selection(&self.rooms.rooms);
+        }
+        self.popup_scroll = 0;
+    }
+
+    /// Append typed or pasted text, without control characters and up to
+    /// the same cap as the `/whereami` member filter.
+    fn push_child_filter(&mut self, chars: impl IntoIterator<Item = char>) {
+        let Some(state) = self.space_children.state.as_mut() else {
+            return;
+        };
+        let before = state.filter.len();
+        let mut count = state.filter.chars().count();
+        for ch in chars {
+            if ch.is_control() {
+                continue;
+            }
+            if count >= MEMBER_FILTER_MAX_CHARS {
+                break;
+            }
+            state.filter.push(ch);
+            count += 1;
+        }
+        if state.filter.len() != before {
+            self.child_filter_changed();
+        }
+    }
+
+    fn pop_child_filter_char(&mut self) {
+        let popped = self
+            .space_children
+            .state
+            .as_mut()
+            .and_then(|state| state.filter.pop());
+        if popped.is_some() {
+            self.child_filter_changed();
+        }
+    }
+
+    /// Paste into the filter while its prompt is open. Returns false when it
+    /// is not, so the caller can try another buffer.
+    pub(crate) fn paste_space_children_filter(&mut self, text: &str) -> bool {
+        if !self.child_filter_prompt_is_live() {
+            self.end_space_children_filter_prompt();
+            return false;
+        }
+        self.push_child_filter(text.chars());
+        true
+    }
+
+    /// Leave the prompt. A query that is only whitespace is cleared.
+    fn finish_child_filter_edit(&mut self) {
+        let Some(state) = self.space_children.state.as_mut() else {
+            return;
+        };
+        state.filter_editing = false;
+        if !state.filter.is_empty() && state.filter.trim().is_empty() {
+            state.filter.clear();
+            self.child_filter_changed();
+        }
+    }
+
+    /// Drop the filter and show every loaded child again.
+    fn clear_child_filter(&mut self) {
+        if let Some(state) = self.space_children.state.as_mut() {
+            state.filter.clear();
+            state.filter_editing = false;
+        }
+        self.child_filter_changed();
+    }
+
+    /// The query to show in the title while the list is filtered or its
+    /// prompt is open. `None` in the preview.
+    pub(crate) fn space_children_filter(&self) -> Option<&str> {
+        let state = self.space_children.state.as_ref()?;
+        (state.preview.is_none() && (state.filter_editing || !state.filter.is_empty()))
+            .then_some(state.filter.as_str())
     }
 
     /// The room list's index for a child this account has joined.
@@ -997,7 +1212,7 @@ impl App {
         let Some(state) = self.space_children.state.as_mut() else {
             return;
         };
-        state.sync_selection();
+        state.sync_selection(&self.rooms.rooms);
         let account_id = state.key.account_id;
         let Some(row) = state
             .selected
@@ -1005,7 +1220,12 @@ impl App {
             .and_then(|id| state.row(id))
             .cloned()
         else {
-            self.status = Status::Info("no child selected".to_owned());
+            let message = if state.folded_filter().is_some() {
+                "no loaded child matches the filter"
+            } else {
+                "no child selected"
+            };
+            self.status = Status::Info(message.to_owned());
             return;
         };
         if let Some(index) = self.joined_child_index(account_id, &row.room_id) {
@@ -1104,7 +1324,10 @@ impl App {
             .and_then(|state| state.preview.as_ref())
         {
             Some(_) => format!("Room preview  ({submit} join, {close} back)"),
-            None => format!("Space children  ({submit} open or preview, {close} close)"),
+            None => format!(
+                "Space children  ({} filter, {submit} open or preview, {close} close)",
+                self.shortcuts.find.label()
+            ),
         }
     }
 
@@ -1138,8 +1361,14 @@ impl App {
             let lines = preview_lines(self, state, preview, time_format, now_ms);
             return (wrap(lines, &self.colors), None);
         }
-        let mut lines = wrap(header_lines(self, state, time_format, now_ms), &self.colors);
         let rows = state.rows();
+        let joined = joined_rooms(&self.rooms.rooms, state.key.account_id);
+        let visible = state.visible_in(&joined);
+        let matches = state.folded_filter().map(|_| visible.len());
+        let mut lines = wrap(
+            header_lines(self, state, matches, time_format, now_ms),
+            &self.colors,
+        );
         if state.list.is_some() && rows.is_empty() {
             lines.push(Line::from(""));
             lines.push(Line::from("This space has no children."));
@@ -1148,21 +1377,32 @@ impl App {
         if !rows.is_empty() {
             lines.push(Line::from(""));
         }
+        if matches == Some(0) {
+            let mut note = vec!["No loaded child matches.".to_owned()];
+            if state.loading == Some(ListReadKind::More) {
+                note.push("Loading more children…".to_owned());
+            } else if state.can_load_more() {
+                note.push("Press Down to load more children.".to_owned());
+            }
+            lines.extend(wrap(note, &self.colors));
+            return (lines, None);
+        }
         let selected_id = state
             .selected
             .clone()
-            .or_else(|| rows.first().map(|row| row.room_id.clone()));
+            .filter(|id| visible.iter().any(|&index| &rows[index].room_id == id))
+            .or_else(|| visible.first().map(|&index| rows[index].room_id.clone()));
         let crawl_active = state
             .list
             .as_ref()
             .is_some_and(|list| crawl_is_active(&list.crawl));
         let mut selected_range = None;
-        for row in rows {
+        for row in visible.iter().map(|&index| &rows[index]) {
             let selected = selected_id.as_deref() == Some(row.room_id.as_str());
             let start = lines.len();
             let spans = child_row_spans(
                 self,
-                state.key.account_id,
+                joined.get(row.room_id.as_str()).copied(),
                 row,
                 selected,
                 crawl_active,
@@ -1210,12 +1450,10 @@ fn available(discovered: Option<&DiscoveredRoomDto>) -> Option<&DiscoveredRoomDt
 
 /// A child's title: the room list's when the account has joined it (synced
 /// state is authoritative), otherwise the discovered name or alias, then the
-/// child's synced name, then its room ID.
-fn row_title(rooms: &[RoomDto], account_id: Uuid, row: &SpaceChildRow) -> String {
-    if let Some(room) = rooms
-        .iter()
-        .find(|room| room.account_id == account_id && room.room_id == row.room_id)
-    {
+/// child's synced name, then its room ID. `listed` is the account's room-list
+/// entry for the child, if any.
+fn row_title(listed: Option<&RoomDto>, row: &SpaceChildRow) -> String {
+    if let Some(room) = listed {
         return clean(room.title());
     }
     let discovered = available(row.discovered.as_ref()).filter(|_| !row.joined);
@@ -1245,7 +1483,12 @@ fn child_title(
         return clean(title);
     }
     match row {
-        Some(row) => row_title(rooms, account_id, row),
+        Some(row) => row_title(
+            rooms
+                .iter()
+                .find(|room| room.account_id == account_id && room.room_id == row.room_id),
+            row,
+        ),
         None => clean(&preview.room_id),
     }
 }
@@ -1371,9 +1614,12 @@ fn read_error_phrase(error: &ReadError) -> String {
     }
 }
 
+/// The lines above the list. `matches` is how many loaded children the
+/// filter keeps, or `None` without a filter.
 fn header_lines(
     app: &App,
     state: &SpaceChildrenState,
+    matches: Option<usize>,
     time_format: TimeFormat,
     now_ms: i64,
 ) -> Vec<String> {
@@ -1412,6 +1658,12 @@ fn header_lines(
         (None, None) => "not loaded".to_owned(),
     };
     lines.push(format!("Children: {children}"));
+    if let Some(matches) = matches {
+        lines.push(format!(
+            "Filter: {matches} of {} loaded children match",
+            state.rows().len()
+        ));
+    }
     if let Some(list) = &state.list {
         lines.push(format!(
             "Space directory: {}",
@@ -1463,7 +1715,7 @@ fn status_phrase(status: DiscoveryStatus) -> &'static str {
 
 fn child_row_spans(
     app: &App,
-    account_id: Uuid,
+    listed: Option<&RoomDto>,
     row: &SpaceChildRow,
     selected: bool,
     crawl_active: bool,
@@ -1478,11 +1730,6 @@ fn child_row_spans(
     } else {
         Style::default().add_modifier(Modifier::BOLD)
     };
-    let listed = app
-        .rooms
-        .rooms
-        .iter()
-        .find(|room| room.account_id == account_id && room.room_id == row.room_id);
     let joined = row.joined || listed.is_some();
     let room_type = match listed {
         Some(room) => room.room_type.as_deref(),
@@ -1493,7 +1740,7 @@ fn child_row_spans(
     };
     let mut title = vec![
         RichSpan::new(if selected { "> " } else { "  " }, Style::default()),
-        RichSpan::new(row_title(&app.rooms.rooms, account_id, row), title_style),
+        RichSpan::new(row_title(listed, row), title_style),
     ];
     if room_type == Some("m.space") {
         title.push(RichSpan::new(" [space]", Style::default()));
