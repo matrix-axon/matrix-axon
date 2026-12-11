@@ -48,6 +48,7 @@ mod room_actions;
 pub(crate) mod room_info;
 mod rooms;
 mod search_flow;
+pub(crate) mod space_children;
 pub(crate) mod spaces;
 pub(crate) mod tags;
 mod timeline;
@@ -612,6 +613,8 @@ pub(crate) enum PopupKind {
     Invites,
     /// Outgoing SAS target list (`GET …/devices`). Bare `/verify` opens it.
     DevicePicker,
+    /// `/children [space]`: a space's direct children and one room preview.
+    SpaceChildren,
 }
 
 /// Shown when the device list has no device besides this session.
@@ -1163,6 +1166,8 @@ pub(crate) struct App {
     redaction_epochs: HashMap<RoomKey, u64>,
     /// Cached-state reads behind the `/whereami` popup (ADR 0114).
     pub(crate) room_info: room_info::RoomInfoCache,
+    /// The `/children` popup's reads (ADR 0135).
+    pub(crate) space_children: space_children::SpaceChildrenCache,
     account_refresh: bootstrap::AccountRefresh,
     /// Earliest instant a room may trigger another background `/members` refresh,
     /// rate-limiting the live unknown-sender path (see `spawn_members_refresh`).
@@ -1346,6 +1351,7 @@ pub(crate) struct InputState {
     pub(crate) backup_command_completion: Option<(String, usize)>,
     pub(crate) delete_command_completion: Option<(String, usize)>,
     pub(crate) account_command_completion: Option<(String, usize)>,
+    pub(crate) children_command_completion: Option<(String, usize)>,
     pub(crate) verify_command_completion: Option<(String, usize)>,
     pub(crate) identity_user_completion: Option<(RoomKey, String, usize)>,
     pub(crate) filter_command_completion: Option<(String, usize)>,
@@ -1463,6 +1469,7 @@ impl App {
             stale_redactions: HashMap::new(),
             redaction_epochs: HashMap::new(),
             room_info: room_info::RoomInfoCache::default(),
+            space_children: space_children::SpaceChildrenCache::default(),
             account_refresh: bootstrap::AccountRefresh::default(),
             members_refresh_after: HashMap::new(),
             members_workers: Arc::new(Semaphore::new(MEMBERS_WORKERS)),
@@ -1966,6 +1973,7 @@ impl App {
         self.input.backup_command_completion = None;
         self.input.delete_command_completion = None;
         self.input.account_command_completion = None;
+        self.input.children_command_completion = None;
         self.input.verify_command_completion = None;
         self.input.identity_user_completion = None;
         self.input.filter_command_completion = None;
@@ -2176,6 +2184,7 @@ impl App {
             Command::Event(event_id) => self.show_event(&event_id).await,
             Command::Whoami => self.show_whoami(),
             Command::Whereami => self.show_whereami(),
+            Command::Children(target) => self.show_space_children(target.as_deref()),
             Command::Identity(action) => self.room_identity_command(action),
             Command::Search(input) => self.open_or_run_search(input).await,
             Command::React(None) => {

@@ -375,7 +375,7 @@ impl App {
         Some(action_for_room(&room, kind, user_id, reason))
     }
 
-    fn request_or_perform_room_action(&mut self, action: PendingRoomAction) {
+    pub(super) fn request_or_perform_room_action(&mut self, action: PendingRoomAction) {
         let held_back = |kind: RoomActionKind| {
             self.pending_memberships
                 .get(&(action.key.clone(), kind))

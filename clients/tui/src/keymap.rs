@@ -219,6 +219,9 @@ impl App {
         if kind == PopupKind::RoomInfo && self.handle_room_info_filter_key(key) {
             return;
         }
+        if kind == PopupKind::SpaceChildren && self.handle_space_children_key(key).await {
+            return;
+        }
         if self.shortcuts.clear_input.matches(key) {
             if kind == PopupKind::DevicePicker {
                 self.close_device_picker();
@@ -229,6 +232,9 @@ impl App {
             if kind == PopupKind::RoomInfo {
                 self.clear_member_filter();
                 self.cancel_room_info_refresh();
+            }
+            if kind == PopupKind::SpaceChildren {
+                self.cancel_space_children();
             }
             if kind == PopupKind::MediaPreview {
                 self.mode = Mode::MessageList;

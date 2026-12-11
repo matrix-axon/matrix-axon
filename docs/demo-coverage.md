@@ -213,6 +213,9 @@ shows it.
   The reaction case is worth distinguishing from the two rows above it:
   `timeline` covers badges that were already in the aggregate at load, and `react` covers this client reacting to itself.
   Neither exercises an `m.reaction` frame arriving over the WS for someone else's reaction, which is a different code path — the frame patches the target message's aggregate rather than being rendered as a row of its own.
+- **Space children in the TUI.** `/children [space]` pages a joined space's direct children, shows the space-directory crawl, names unjoined children from it, previews one from `/discovery`, and joins it on request (ADR 0135 PR 3).
+  The demo corpus already has what a scene needs: `salmon-count` is an unjoined child of the watershed space.
+  No TUI pilot scene opens the popup, so the "Unjoined space children and join preview" row stays not covered in the TUI column; a scene belongs in the separate smoke-silo follow-up.
 - **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the loaded `/members` projection, and separately scoped homeserver aliases and directory publication (ADRs 0114 and 0135).
   The popup can filter that loaded list from the keyboard (#656).
   An open popup refreshes each metadata/count/homeserver source on its `room_details.changed` notification, and all five reads on reconnect or explicit refresh.

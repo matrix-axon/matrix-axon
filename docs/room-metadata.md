@@ -589,7 +589,9 @@ A relationship change retries immediately while the count is below the cap, and 
 At the cap, child-link changes do not abort the in-flight walk or extend its wait.
 A successful walk then schedules one follow-up.
 Reconnect keeps a failed walk's deadline and count.
-TUI discovery browsing, selected-child previews, enrichment, and joins remain for PR 3 of [issue 624](https://github.com/matrix-axon/matrix-axon/issues/624).
+The TUI's `/children [space]` popup pages one joined space's direct children 50 at a time, up to 1,000, and sends `enrich=true` only on the first page of each walk ([ADR 0135](adr/0135-tui-room-details-and-discovery.md) PR 3).
+It re-walks on `space_hierarchy` frames for that space, `m.space.child` events, reconnect, and explicit refresh, and re-reads once when a failed crawl's `next_attempt_at` passes.
+Enter on an unjoined child previews it from `/discovery`, which re-reads on that room's `discovery` frame and, while it has no unexpired answer, on any `space_hierarchy` frame for the account; Enter again joins it.
 
 ## Verification
 

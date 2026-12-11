@@ -51,6 +51,9 @@ impl App {
         if self.complete_account_command_input(reverse) {
             return;
         }
+        if self.complete_children_command_input(reverse) {
+            return;
+        }
         if self.complete_identity_command_input(reverse) {
             return;
         }
@@ -407,6 +410,48 @@ impl App {
             selected + 1,
             candidates.len(),
             user_id
+        ));
+        true
+    }
+
+    /// `/children <space>` cycles joined space titles in the account filter,
+    /// the same set `/children` resolves.
+    pub(crate) fn complete_children_command_input(&mut self, reverse: bool) -> bool {
+        let Some(target) = command_target_prefix(&self.input.buffer, "/children") else {
+            return false;
+        };
+        let query = self
+            .input
+            .children_command_completion
+            .as_ref()
+            .map(|(query, _)| query.clone())
+            .unwrap_or_else(|| target.to_owned());
+        let candidates = self.children_completion_candidates(&query);
+        if candidates.is_empty() {
+            self.input.children_command_completion = None;
+            self.status = Status::Info(if query.is_empty() {
+                "no joined spaces".to_owned()
+            } else {
+                format!("no space matches: {query}")
+            });
+            return true;
+        }
+        let selected = if let Some((_, current)) = self.input.children_command_completion.as_ref() {
+            cycle_index(*current, candidates.len(), reverse)
+        } else if reverse {
+            candidates.len() - 1
+        } else {
+            0
+        };
+        let title = &candidates[selected];
+        self.input.buffer = format!("/children {title}");
+        self.move_cursor_to_end();
+        self.input.children_command_completion = Some((query, selected));
+        self.status = Status::Info(format!(
+            "[{}/{}] {} - Tab/Shift-Tab to cycle, Enter to select",
+            selected + 1,
+            candidates.len(),
+            title
         ));
         true
     }

@@ -226,6 +226,7 @@ impl App {
     /// cannot grow a list the other forgets.
     pub(crate) fn refresh_lists(&mut self) {
         self.refresh_room_info(std::time::Instant::now());
+        self.refresh_space_children(std::time::Instant::now());
         self.request_account_refresh();
         self.refresh_spaces();
         self.request_rooms_refresh();

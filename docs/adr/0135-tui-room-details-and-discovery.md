@@ -1,7 +1,6 @@
 # ADR 0135 — TUI room details and discovery
 
-**Status:** Accepted; joined-room detail consumption and sidebar hierarchy pagination are implemented in the first two PRs for [issue 624](https://github.com/matrix-axon/matrix-axon/issues/624).
-Discovery browsing remains for PR 3.
+**Status:** Accepted; implemented in three PRs for [issue 624](https://github.com/matrix-axon/matrix-axon/issues/624): joined-room details, sidebar hierarchy pagination, and discovery browsing.
 
 ## Context
 
@@ -29,15 +28,15 @@ A same-room refresh preserves the local member filter and scroll position.
 
 ### Freshness comes from persisted-state notifications
 
-| Signal | Read |
-| --- | --- |
-| `room_details.changed` for this account and room, naming `metadata` | `/metadata` |
-| The frame names `member_counts` | `/info` |
-| The frame names `homeserver_details` | `/homeserver_details` |
-| Reopen, reconnect, or explicit refresh | All five sources |
-| `m.room.member` for the room | `/members`, after a two-second pause, no later than ten seconds into a burst |
-| `m.room.tombstone` or `m.room.create` | `/upgrade` |
-| `m.room.redaction` | `/upgrade` immediately and `/members` through the same debounce |
+| Signal                                                              | Read                                                                         |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `room_details.changed` for this account and room, naming `metadata` | `/metadata`                                                                  |
+| The frame names `member_counts`                                     | `/info`                                                                      |
+| The frame names `homeserver_details`                                | `/homeserver_details`                                                        |
+| Reopen, reconnect, or explicit refresh                              | All five sources                                                             |
+| `m.room.member` for the room                                        | `/members`, after a two-second pause, no later than ten seconds into a burst |
+| `m.room.tombstone` or `m.room.create`                               | `/upgrade`                                                                   |
+| `m.room.redaction`                                                  | `/upgrade` immediately and `/members` through the same debounce              |
 
 Ignore unknown source names.
 Metadata timeline events do not duplicate the metadata notification.
@@ -110,13 +109,60 @@ Account-filter changes can retain a result only under its originating account's 
 Older servers without the paged route show the same incomplete state rather than falling back to the silently capped endpoint.
 The root marker is always visible; debug display additionally reports the account/space key and failure reason without logging page bodies or cursor values.
 
-### Remaining discovery browsing (PR 3)
+### Discovery browsing (PR 3)
 
-A later `/children [space]` popup will page direct children, explicitly request enrichment, display crawl progress, and preview only one unjoined child through `/discovery` at a time.
-Browsing will not change the selected timeline or join a room.
-An explicit join will reuse the existing flow with the originating account and routing hints.
-Joined state will replace discovered state as authoritative, including field removals.
-These follow-ups retain issue 624's separate discovery scope and do not belong to the sidebar PR.
+`/children [space]` opens a popup of one joined space's direct children (`app/space_children.rs`).
+Without an argument it uses the focused space header, then the selected room when it is a space, then that room's sidebar parent.
+An argument resolves among joined spaces in the active account filter by room ID, canonical alias, title, or name, then by a unique prefix of the title or alias; Tab completes space titles.
+The space's account browses it and owns every read and join the popup starts.
+
+The list pages `space/hierarchy` 50 children at a time.
+Selecting the last loaded row reads the next page, without enrichment, and appends it by room ID.
+The popup stops loading once it holds 1,000 children and says so.
+A re-read walks from the first page until it covers the loaded count again, within 16 MiB, 40 pages, and 60 seconds, and replaces the list only when it finishes.
+Pages are checked like the sidebar's: the requested space, valid child room IDs, no more than 50 children, and well-formed cursors that do not repeat.
+
+The first page of every walk sends `enrich=true`.
+The server schedules a crawl only when one is due, so a re-read cannot drive homeserver traffic past its freshness window or failure backoff (ADR 0128 decision 2).
+The header shows the crawl from the page's `discovery` object: not read yet, queued, reading with rooms and pages so far, complete with its time, stopped early with the limit it hit, failed with an allowlisted reason, or unsupported by the homeserver.
+An ended crawl that is past its expiry reads "may be out of date", and one being refreshed says so.
+
+Each row shows the child's title, `[space]` and `(suggested)` markers, and one detail line.
+A child in the account's room list is titled from that list and reads "joined": synced state is authoritative, including fields it lacks.
+An unjoined child with an `available` discovered summary uses its name, then its canonical alias, then the synced name, then the room ID, and shows its join rule, member count, and the source and time of the answer.
+`not_returned`, `forbidden`, and `not_found` have their own wording.
+A child with no discovered summary reads "reading the space directory…" while the crawl is queued or running, and "not in the space directory yet" otherwise.
+Server-supplied text drops bidirectional controls and control characters before it is drawn.
+
+Enter on a joined child closes the popup and opens that room; on a joined subspace it shows the subspace's children instead.
+Enter on an unjoined child opens a preview of that one room, read from `GET …/discovery`.
+Until that read answers, the list row's copy of the same summary stands in.
+The preview shows name, Matrix ID, canonical alias, topic, member count, join rule, type, encryption, room version, readability, guest access, and withheld fields.
+A missing `encryption` reads "unknown (your homeserver did not report it)", never unencrypted.
+It also states whether the room is eligible, whether room summaries are supported, and the refresh state, failure, and retry time.
+Esc returns to the list; a second Esc closes the popup.
+Browsing never changes the selected timeline.
+
+Enter in the preview joins through the existing `/join` flow.
+The request uses the space's account and up to three distinct valid `via` servers from the child link, and the preview says which.
+A failed join puts a `matrix.to` link carrying those servers back in the composer, so a retry keeps them.
+The popup closes when the join starts; the join flow opens the room once the room list contains it.
+
+| Signal                                                                                   | Read                                                                                                               |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Opening, reopening, explicit refresh                                                     | The list walk, and the preview if one is open; backoff starts over                                                 |
+| Reconnect                                                                                | Both; each failing read may skip one backoff window                                                                |
+| `room_details.changed` naming `space_hierarchy` for the open space and account           | The list walk                                                                                                      |
+| `m.space.child` in the open space                                                        | The list walk                                                                                                      |
+| `room_details.changed` naming `discovery` for the previewed room and account             | The preview                                                                                                        |
+| `space_hierarchy` for any space of the account while the preview has no unexpired answer | The preview, because a homeserver without room summaries fills it from a crawl of a linking space the server picks |
+| A failed or paused crawl's `next_attempt_at`, or a failed summary's                      | One re-read once the deadline passes, clamped to between 5 seconds and 30 minutes                                  |
+
+Successful reads do not poll: the server announces the end of any job a read reported as queued or running.
+Failed reads retry after 30 seconds, doubling to four minutes, and notifications respect that backoff.
+A 404 from an older Axon is shown as unavailable from this server and is not retried automatically.
+Closing the popup cancels every read and deadline; reopening the same space shows its last rows while it re-reads.
+Each list read and preview read carries a request generation, so a late answer for a closed popup, another space, or another previewed room is dropped.
 
 ## Verification
 
@@ -125,5 +171,7 @@ Formatting tests cover known absence, unknown encryption, homeserver scope and s
 HTTP tests reject oversized bodies before decoding and keep old-server endpoint failures explicit.
 Sidebar HTTP tests cover more than 1,000 children, duplicate links, failed later pages, retry from the beginning, malformed/repeated cursors, byte/page/time budgets, cancellation, invalidation and rejoin races, and account isolation.
 Failure-backoff tests cover the transient ladder, the walk deadline, the budget cap, success reset, explicit refresh clearing the count, relationship changes below and at the cap, one follow-up after a capped walk succeeds during a child-link change, reconnect, and account or root removal.
+Discovery-browsing tests drive the real HTTP adapter for the enriched first page, appended pages, re-walks after notifications, and joins, and check the request paths, query, and join body.
+They cover malformed pages and repeated cursors, backoff with reconnect and refresh, older servers, preview wording for unknown encryption and withheld fields, frame routing by account and room, the fallback crawl, joined rows ignoring discovered fields, crawl deadlines, closing, space-target resolution, and text sanitization.
 Run formatting, TUI tests, strict clippy, and both TUI smoke profiles before publication.
-The recorded demo still does not open `/whereami`; `docs/demo-coverage.md` records that gap.
+The recorded demo opens neither `/whereami` nor `/children`; `docs/demo-coverage.md` records that gap.
