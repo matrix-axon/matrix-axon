@@ -37,6 +37,8 @@ pub enum Command {
     Event(String),
     Whoami,
     Whereami,
+    /// /children [space] — browse a space's direct children (ADR 0135).
+    Children(Option<String>),
     Identity(Option<(IdentityChangeKind, String)>),
     Search(crate::search::SearchCommandInput),
     React(Option<String>),
@@ -157,6 +159,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::supported("/event", true),
     SlashCommand::supported("/whoami", false),
     SlashCommand::supported("/whereami", false),
+    SlashCommand::supported("/children", true),
     SlashCommand::supported("/identity", true),
     SlashCommand::supported("/search", true),
     SlashCommand::supported("/react", true),
@@ -199,11 +202,11 @@ pub(crate) const HELP_COMMAND_GROUPS: &[(usize, &str)] = &[
     (8, "Navigation"),
     (15, "Account management"),
     (20, "Information"),
-    (24, "Message actions"),
-    (29, "Room actions"),
-    (36, "Verification"),
-    (38, "System"),
-    (44, "Pending"),
+    (25, "Message actions"),
+    (30, "Room actions"),
+    (37, "Verification"),
+    (39, "System"),
+    (45, "Pending"),
 ];
 
 pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
@@ -335,6 +338,11 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/whereami",
         insert_text: "/whereami",
         description: "show room information",
+    },
+    HelpCommand {
+        label: "/children [space]",
+        insert_text: "/children ",
+        description: "browse a space's rooms; preview and join unjoined ones",
     },
     // ── Message actions ──────────────────────────────────────────────────────
     HelpCommand {
@@ -526,6 +534,7 @@ pub fn parse(input: &str) -> Command {
         "event" => Command::Invalid("/event requires an event id".to_owned()),
         "whoami" => Command::Whoami,
         "whereami" => Command::Whereami,
+        "children" => Command::Children((!arg.is_empty()).then(|| arg.to_owned())),
         "identity" => {
             let tokens: Vec<_> = arg.split_whitespace().take(3).collect();
             match tokens.as_slice() {
@@ -1283,6 +1292,15 @@ mod tests {
     #[test]
     fn parses_whoami() {
         assert_eq!(parse("/whoami"), Command::Whoami);
+    }
+
+    #[test]
+    fn parses_children_with_an_optional_space() {
+        assert_eq!(parse("/children"), Command::Children(None));
+        assert_eq!(
+            parse("/children  Watershed Council "),
+            Command::Children(Some("Watershed Council".to_owned()))
+        );
     }
 
     #[test]

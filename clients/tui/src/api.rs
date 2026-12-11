@@ -79,6 +79,11 @@ pub(crate) const ROOM_MEMBERS_LIMIT: usize = 2 * 1024 * 1024;
 /// instead of allocating from a peer-chosen length.
 const INVITE_LIST_LIMIT: usize = 1024 * 1024;
 pub(crate) const HIERARCHY_PAGE_SIZE: usize = 100;
+/// `/children` pages: one screenful at a time, like the web panel.
+pub(crate) const SPACE_CHILDREN_PAGE_SIZE: usize = 50;
+/// `/discovery` is one room's summary. The server caps a name at 1 KiB and a
+/// topic at 8 KiB (ADR 0128 decision 10).
+const ROOM_DISCOVERY_LIMIT: usize = 128 * 1024;
 pub(crate) const HIERARCHY_PAGE_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const HIERARCHY_BYTE_BUDGET_ERROR: &str = "space hierarchy byte budget exhausted";
 pub(crate) const RESPONSE_SIZE_LIMIT_ERROR: &str = "API response exceeds size limit";
@@ -264,6 +269,63 @@ impl AxonClient {
             }
             Err(BoundedBodyError::Other(err)) => Err(HierarchyReadError::Other(err)),
         }
+    }
+
+    /// One page of a space's direct children for `/children` (ADR 0135).
+    /// `enrich` asks Axon to crawl the space directory; the server decides
+    /// whether that is due, so a repeated read cannot drive homeserver
+    /// traffic. Return the consumed byte count so a walk can budget itself.
+    pub(crate) async fn space_children_page(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        cursor: Option<&str>,
+        enrich: bool,
+        remaining_bytes: usize,
+    ) -> Result<(SpaceChildrenPage, usize), HierarchyReadError> {
+        if remaining_bytes == 0 {
+            return Err(HierarchyReadError::Limit(HierarchyLimit::TotalBytes));
+        }
+        let mut request = self
+            .http
+            .get(format!(
+                "{}/v1/accounts/{}/rooms/{}/space/hierarchy",
+                self.base_url,
+                account_id,
+                path_segment(room_id)
+            ))
+            .query(&[
+                ("limit", SPACE_CHILDREN_PAGE_SIZE.to_string()),
+                ("enrich", enrich.to_string()),
+            ]);
+        if let Some(cursor) = cursor {
+            request = request.query(&[("cursor", cursor)]);
+        }
+        match self
+            .send_bounded_counted(
+                read_request(request),
+                remaining_bytes.min(HIERARCHY_PAGE_BYTES),
+            )
+            .await
+        {
+            Ok(page) => Ok(page),
+            Err(BoundedBodyError::TooLarge) => {
+                Err(HierarchyReadError::Limit(HierarchyLimit::PageBytes))
+            }
+            Err(BoundedBodyError::Other(err)) => Err(HierarchyReadError::Other(err)),
+        }
+    }
+
+    /// What Axon knows about one unjoined space child (`GET …/discovery`,
+    /// ADR 0128 decision 5). A local read that may schedule one room-summary
+    /// request when the room qualifies and its summary is due.
+    pub(crate) async fn room_discovery(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<RoomDiscoveryDto, ApiError> {
+        self.room_read(account_id, room_id, "discovery", ROOM_DISCOVERY_LIMIT)
+            .await
     }
 
     pub async fn space_order(&self) -> Result<PreferenceDto, ApiError> {
@@ -1590,6 +1652,158 @@ pub(crate) struct SpaceHierarchyChild {
     pub via: Vec<String>,
 }
 
+/// A `/children` page. Unlike [`SpaceHierarchyPage`], it decodes the
+/// discovered summaries and the crawl status the popup shows.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SpaceChildrenPage {
+    pub room_id: String,
+    pub children: Vec<SpaceChildRow>,
+    // Missing is malformed, rather than an implicit last page.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub next_cursor: Option<String>,
+    pub total_children: u64,
+    #[serde(default)]
+    pub discovery: SpaceDiscoveryDto,
+}
+
+/// One child of a joined space. `name`, `avatar_url`, and `room_type` are
+/// synced state; `discovered` is the separate space-directory answer and is
+/// always `null` for a joined child (ADR 0128 decision 1).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct SpaceChildRow {
+    pub parent_room_id: String,
+    pub room_id: String,
+    #[serde(default)]
+    pub via: Vec<String>,
+    #[serde(default)]
+    pub suggested: bool,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub room_type: Option<String>,
+    #[serde(default)]
+    pub joined: bool,
+    #[serde(default)]
+    pub discovered: Option<DiscoveredRoomDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DiscoveryStatus {
+    Available,
+    NotReturned,
+    Forbidden,
+    NotFound,
+    #[serde(other)]
+    Unrecognized,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DiscoverySource {
+    Hierarchy,
+    Summary,
+    #[serde(other)]
+    Unrecognized,
+}
+
+/// A summary of an unjoined room from the account's homeserver. Every field
+/// is `None` when the latest answer omitted or withheld it, or when `status`
+/// is not `available`. A missing `encryption` means unknown, never
+/// unencrypted.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct DiscoveredRoomDto {
+    pub status: DiscoveryStatus,
+    pub source: DiscoverySource,
+    /// Unix milliseconds from the server's clock.
+    pub observed_at: i64,
+    pub expires_at: i64,
+    #[serde(default)]
+    pub withheld: Vec<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub topic: Option<String>,
+    #[serde(default)]
+    pub canonical_alias: Option<String>,
+    #[serde(default)]
+    pub num_joined_members: Option<i64>,
+    #[serde(default)]
+    pub join_rule: Option<String>,
+    #[serde(default)]
+    pub room_type: Option<String>,
+    #[serde(default)]
+    pub world_readable: Option<bool>,
+    #[serde(default)]
+    pub guest_can_join: Option<bool>,
+    #[serde(default)]
+    pub encryption: Option<String>,
+    #[serde(default)]
+    pub room_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CrawlOutcome {
+    InProgress,
+    Complete,
+    Truncated,
+    Failed,
+    #[serde(other)]
+    Unrecognized,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DiscoverySupport {
+    #[default]
+    Unknown,
+    Supported,
+    Unsupported,
+    #[serde(other)]
+    Unrecognized,
+}
+
+/// A space's discovery crawl (ADR 0128 decision 3). `state` is in memory on
+/// the server, so it reads `idle` after a restart.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub(crate) struct SpaceDiscoveryDto {
+    #[serde(default)]
+    pub state: DetailRefreshState,
+    #[serde(default)]
+    pub outcome: Option<CrawlOutcome>,
+    #[serde(default)]
+    pub pages: i64,
+    #[serde(default)]
+    pub rooms_cached: i64,
+    #[serde(default)]
+    pub completed_at: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub support: DiscoverySupport,
+    /// Allowlisted category; never upstream text.
+    #[serde(default)]
+    pub failure: Option<String>,
+    #[serde(default)]
+    pub next_attempt_at: Option<i64>,
+}
+
+/// `GET …/discovery` for one selected unjoined room.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub(crate) struct RoomDiscoveryDto {
+    pub room_id: String,
+    /// Axon may ask the homeserver about this room.
+    #[serde(default)]
+    pub eligible: bool,
+    #[serde(default)]
+    pub discovered: Option<DiscoveredRoomDto>,
+    #[serde(default)]
+    pub support: DiscoverySupport,
+    #[serde(default)]
+    pub refresh: DetailRefreshDto,
+}
+
 #[derive(Debug, Deserialize)]
 struct OwnIdentityChangedDto {
     own_identity_changed: bool,
@@ -1608,6 +1822,10 @@ pub enum RoomDetailSource {
     MemberCounts,
     IdentityChanges,
     HomeserverDetails,
+    /// A crawl of this space committed a changed page or ended.
+    SpaceHierarchy,
+    /// A room-summary job changed this unjoined room's discovery row.
+    Discovery,
     #[serde(other)]
     Unrecognized,
 }
@@ -3206,7 +3424,7 @@ mod tests {
             "type": "room_details.changed", "account_id": account_id,
             "payload": {
                 "room_id": "!room:example.com", "account_id": Uuid::new_v4(),
-                "sources": ["metadata", "member_counts", "homeserver_details", "identity_changes", "future_source"]
+                "sources": ["metadata", "member_counts", "homeserver_details", "identity_changes", "space_hierarchy", "discovery", "future_source"]
             }
         });
         let Some(LiveFrame::RoomDetails {
@@ -3225,6 +3443,8 @@ mod tests {
                 RoomDetailSource::MemberCounts,
                 RoomDetailSource::HomeserverDetails,
                 RoomDetailSource::IdentityChanges,
+                RoomDetailSource::SpaceHierarchy,
+                RoomDetailSource::Discovery,
                 RoomDetailSource::Unrecognized
             ]
         );

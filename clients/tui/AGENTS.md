@@ -70,6 +70,16 @@
   Changing the cached room resets that history.
   If the selected room changes under the open popup, the next tick fetches that room and resets the scroll.
   Paste is accepted only while that prompt is open inside the room-info popup.
+- `/children [space]` browses one joined space's direct children (ADR 0135 PR 3, `app/space_children.rs`).
+  The space's account owns every read and join the popup starts; never browse or join with another account.
+  Only the first page of a walk sends `enrich=true`; appended pages and the sidebar never do.
+  Re-reads walk back to the loaded count and replace the list only when they finish; the popup holds at most 1,000 children.
+  A child in the same account's room list is joined: title it from that list and ignore its discovered fields.
+  Never read a missing discovered `encryption` as unencrypted, and keep discovered values labeled with their source and time.
+  Preview one unjoined child at a time through `/discovery`; never read `/discovery` for rows you have not opened.
+  Browsing must not change the selected timeline or join anything. Enter in the preview joins through `request_or_perform_room_action` with the link's `via` servers (at most three) and a `matrix.to` retry link.
+  Refresh on `space_hierarchy` and `discovery` frames, `m.space.child` events, reconnect, and explicit refresh; successful reads do not poll.
+  Backoff deadlines from the server get one clamped re-read; failed HTTP reads back off like `/whereami`, and closing cancels everything.
 - The selected room's identity warning shares the `/info` read with `/whereami`.
   Room selection, reconnect, explicit refresh, and `room_details.changed` naming `identity_changes` refresh this projection.
   The `/identity` popup selects a warning with Up/Down and acknowledges it with the configured submit key.
