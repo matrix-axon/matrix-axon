@@ -230,6 +230,10 @@ LOCAL_ONLY: dict[str, str] = {
         "No workflow runs scripts/check-icons-regenerated.py. The coupling check "
         "is the pre-push hook."
     ),
+    "share-contract": (
+        "ios-sharing.yml runs the same command on macOS, as the first check of "
+        "its native job. This script does not watch that workflow."
+    ),
     "smoke-gate": (
         "The entry is scripts/smoke-gate-hook.sh, a no-op unless RUN_SMOKE is "
         "set. smoke.yml calls scripts/smoke-gate.sh with a lane, which is a "
