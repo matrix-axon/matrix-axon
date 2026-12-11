@@ -165,6 +165,17 @@ describe('formatMessageBody', () => {
     })
   })
 
+  it('treats only a single trailing colon as the address convention', () => {
+    const formatted = formatMessageBody('@alice:: hi', {
+      accountId: ACCOUNT,
+      members: [member('@alice:hs')],
+      rooms: [],
+      roomTitles: new Map<string, string>(),
+    })
+
+    expect(formatted).toEqual({ body: '@alice:: hi' })
+  })
+
   it('leaves unknown and ambiguous tokens as plain text', () => {
     const formatted = formatMessageBody('hi @alice #Ops', {
       accountId: ACCOUNT,

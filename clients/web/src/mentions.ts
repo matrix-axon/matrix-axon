@@ -426,10 +426,12 @@ function equalsIgnoreCase(left: string, right: string): boolean {
   return left.toLowerCase() === right.toLowerCase()
 }
 
-// A trailing ':' is the "name: message" address convention, so `@alice:` is a
-// mention of `@alice`. A colon inside the token (`@alice:hs`) is never touched.
+// A single trailing ':' is the "name: message" address convention, so `@alice:`
+// is a mention of `@alice`. Only one is stripped: `@alice::` is not the
+// convention and stays text. A colon inside the token (`@alice:hs`) is never
+// touched.
 function trimTrailingPunctuation(token: string): string {
-  return token.replace(/[.,!?;:]+$/, '')
+  return token.replace(/[.,!?;]+$|:$/, '')
 }
 
 function escapeText(text: string): string {
