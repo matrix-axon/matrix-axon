@@ -38,6 +38,9 @@ It can be assessed separately when supported.
 The SDK continues to apply `IdentityBasedStrategy` for sends and to own ordinary receive decisions, including the legacy-session exemption.
 Axon holds a reference to the account's crypto store from the same SQLite setup passed to the SDK through `ClientBuilder::store_config`.
 The installed account client keeps that reference alongside the SDK client, and room handles derived from it inherit the reference.
+The supervised run keeps the paired handle for its lifetime.
+When the client manager retires an installed client, it releases the slot's extra store reference.
+Any SDK client returned for teardown still holds the same store through its own configuration until it is dropped.
 The fallback uses the receiving account's room handle for both session and identity lookups.
 
 ## Proof of concept

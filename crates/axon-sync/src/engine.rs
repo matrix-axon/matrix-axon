@@ -2273,6 +2273,7 @@ async fn run_account(
     // surfaces as a SyncError so the supervisor's backoff/retry is unchanged.
     let (account_client, notifications) =
         manager.get_or_connect_for_run(account.account_id).await?;
+    // Keep the account's store handle for the run so the bridge fallback can resolve rooms from it.
     let client = Client::clone(&account_client);
     let trust_retry = redecrypt::trust::RetryMode::prepare(
         &client,

@@ -209,6 +209,9 @@ pub(crate) fn sqlite_config(data_dir: &Path, store_key: &str) -> SqliteStoreConf
 
 /// A permanent account's SDK handle and the crypto store passed to its SDK
 /// client. Room handles inherit the store from the client that resolved them.
+///
+/// Retiring an installed client drops the slot's extra store reference.
+/// The SDK retains its own reference for as long as the SDK client is alive.
 #[derive(Clone)]
 pub(crate) struct AccountClient<T = Client> {
     // Release the extra store handle before releasing the SDK handle and its
@@ -233,6 +236,7 @@ impl AccountClient {
         })
     }
 
+    /// Drop this handle's extra store reference and return the SDK client.
     pub(crate) fn into_sdk(self) -> Client {
         self.sdk
     }
