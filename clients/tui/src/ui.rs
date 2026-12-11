@@ -2974,6 +2974,9 @@ fn compact_popup_text(text: &str, max: usize) -> String {
     format!("{}…", head.trim_end())
 }
 
+/// The whole `/whereami` popup when no room is selected.
+const NO_ROOM_SELECTED: &str = "No room selected.";
+
 /// The `/whereami` popup as rows `width` columns wide.
 ///
 /// Wrapped here rather than by the widget: scrolling counts rows, so a field
@@ -2993,23 +2996,19 @@ fn popup_room_info_rows(app: &mut App, width: usize) -> Vec<Line<'static>> {
             .collect()
     };
     let Some((head, tail)) = room_info_sections(app) else {
-        return wrap(vec!["No room selected.".to_owned()], &app.colors);
+        return wrap(vec![NO_ROOM_SELECTED.to_owned()], &app.colors);
     };
-    let mut rows = wrap(head, &app.colors);
-    let selected = app.selected_room().map(crate::app::RoomKey::from);
-    match app
-        .room_info
-        .state
-        .as_mut()
-        .filter(|state| Some(&state.key) == selected.as_ref())
-    {
-        Some(state) => rows.extend_from_slice(state.member_rows(width, &app.colors)),
+    // Cloned so the room-info cache can be borrowed mutably below.
+    let colors = app.colors.clone();
+    let mut rows = wrap(head, &colors);
+    match app.room_info_for_selected_mut() {
+        Some(state) => rows.extend_from_slice(state.member_rows(width, &colors)),
         None => rows.extend(wrap(
-            vec!["Member list: not loaded".to_owned()],
-            &app.colors,
+            vec![crate::app::room_info::MEMBER_LIST_NOT_LOADED.to_owned()],
+            &colors,
         )),
     }
-    rows.extend(wrap(tail, &app.colors));
+    rows.extend(wrap(tail, &colors));
     rows
 }
 
@@ -3017,20 +3016,12 @@ fn popup_room_info_rows(app: &mut App, width: usize) -> Vec<Line<'static>> {
 #[cfg(test)]
 pub(crate) fn popup_room_info_lines(app: &App) -> Vec<String> {
     let Some((mut lines, tail)) = room_info_sections(app) else {
-        return vec!["No room selected.".to_owned()];
+        return vec![NO_ROOM_SELECTED.to_owned()];
     };
-    let selected = app.selected_room().map(crate::app::RoomKey::from);
-    lines.extend(
-        match app
-            .room_info
-            .state
-            .as_ref()
-            .filter(|state| Some(&state.key) == selected.as_ref())
-        {
-            Some(state) => state.member_lines.clone(),
-            None => vec!["Member list: not loaded".to_owned()],
-        },
-    );
+    match app.room_info_for_selected() {
+        Some(state) => lines.extend_from_slice(state.member_lines()),
+        None => lines.push(crate::app::room_info::MEMBER_LIST_NOT_LOADED.to_owned()),
+    }
     lines.extend(tail);
     lines
 }

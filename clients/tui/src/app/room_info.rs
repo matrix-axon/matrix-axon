@@ -135,8 +135,9 @@ pub(crate) struct RoomInfoState {
     pub(crate) upgrade: Part<RoomUpgradeDto>,
     pub(crate) members: Part<Vec<MemberDto>>,
     /// Member section rendered when a read settles or the filter changes.
-    /// Frames do not sort or format the roster again.
-    pub(crate) member_lines: Vec<String>,
+    /// Frames do not sort or format the roster again. Private so that only
+    /// `store_member_lines` writes it, which also clears `member_rows`.
+    member_lines: Vec<String>,
     /// `member_lines` as popup rows, styled and wrapped for one width and
     /// colour scheme. A roster of thousands is wrapped once, not every frame
     /// (#1444). Cleared whenever `member_lines` is rebuilt.
@@ -155,7 +156,16 @@ struct MemberRows {
     rows: Vec<Line<'static>>,
 }
 
+/// The member section when the cached room information is for another room.
+pub(crate) const MEMBER_LIST_NOT_LOADED: &str = "Member list: not loaded";
+
 impl RoomInfoState {
+    /// The member section as plain text, before styling and wrapping.
+    #[cfg(test)]
+    pub(crate) fn member_lines(&self) -> &[String] {
+        &self.member_lines
+    }
+
     /// The member section as popup rows for `width` columns, rebuilt only when
     /// the section, the width, or the colours have changed since last time.
     pub(crate) fn member_rows(&mut self, width: usize, colors: &ColorScheme) -> &[Line<'static>] {
@@ -954,7 +964,7 @@ impl App {
             .filter(|state| state.key == key)
     }
 
-    fn room_info_for_selected_mut(&mut self) -> Option<&mut RoomInfoState> {
+    pub(crate) fn room_info_for_selected_mut(&mut self) -> Option<&mut RoomInfoState> {
         let key = self.selected_room_key()?;
         self.room_info
             .state
@@ -1871,7 +1881,7 @@ fn append_member_filter(state: &mut RoomInfoState, chars: impl IntoIterator<Item
 #[cfg(test)]
 fn member_list_lines(room: &RoomDto, state: Option<&RoomInfoState>) -> Vec<String> {
     let Some(state) = state.filter(|state| state.key == RoomKey::from(room)) else {
-        return vec!["Member list: not loaded".to_owned()];
+        return vec![MEMBER_LIST_NOT_LOADED.to_owned()];
     };
     render_member_section(state)
 }
@@ -3149,6 +3159,12 @@ mod tests {
 
     /// `wrap_styled_line` as it was before it kept a running row width:
     /// it summed the row again for every character.
+    ///
+    /// A deliberate copy, kept as the oracle for
+    /// `wrapping_by_running_width_matches_resumming_the_row`. It must change
+    /// together with `wrap_styled_line`'s rules (hanging indent, carried
+    /// words): when that test fails after an intended rule change, update
+    /// this copy to match rather than treating it as a regression.
     fn rewrap_by_resumming(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
         let width = width.max(1);
         let cells: Vec<(char, Style)> = line
