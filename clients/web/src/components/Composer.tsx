@@ -125,15 +125,22 @@ function escapeMarkdownLinkLabel(value: string): string {
  * Any other goes between angle brackets, where a parenthesis needs no escape
  * and the link still reads as written. A backslash escaping a parenthesis
  * would stay in the body and become part of the link the preview names.
+ *
+ * No backslash goes in at all, as a Markdown escape for one would stay in
+ * the body in the same way. An http(s) URL's parser reads a backslash in the
+ * path as a slash, so the parsed form names the same page; one left in the
+ * query or fragment is percent-encoded, which a server decodes back.
  */
 function markdownLinkDestination(url: string): string {
-  if (!/[\\<>]/.test(url) && balancedParentheses(url)) return url
+  const destination = url.includes('\\')
+    ? new URL(url).href.replace(/\\/g, '%5C')
+    : url
+  if (!/[<>]/.test(destination) && balancedParentheses(destination)) {
+    return destination
+  }
   // `<` and `>` cannot appear inside the brackets, and a URL parser encodes
   // them this way in any case.
-  const bracketed = url
-    .replace(/\\/g, '\\\\')
-    .replace(/</g, '%3C')
-    .replace(/>/g, '%3E')
+  const bracketed = destination.replace(/</g, '%3C').replace(/>/g, '%3E')
   return `<${bracketed}>`
 }
 

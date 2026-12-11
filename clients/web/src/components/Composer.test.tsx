@@ -1711,6 +1711,32 @@ describe('Composer link paste', () => {
     expect(matchUrls(markdown).map((match) => match.url)).toContain(url)
   })
 
+  it.each([
+    // A path's backslash is a slash to the URL parser.
+    ['https://example.com/a\\b', 'https://example.com/a/b', false],
+    // A query's is percent-encoded.
+    ['https://example.com/?q=a\\b', 'https://example.com/?q=a%5Cb', false],
+    ['https://example.com/a)\\b', 'https://example.com/a)/b', true],
+  ])(
+    'keeps the backslash of %s out of the body',
+    async (pasted, url, bracketed) => {
+      const { textarea } = renderComposer()
+      fireEvent.input(textarea, { target: { value: 'test' } })
+      textarea.setSelectionRange(0, 'test'.length)
+
+      fireEvent.paste(textarea, {
+        clipboardData: { files: [], getData: () => pasted },
+      })
+
+      const markdown = bracketed ? `[test](<${url}>)` : `[test](${url})`
+      await waitFor(() => expect(textarea.value).toBe(markdown))
+      expect(markdownToHtmlIfFormatted(markdown)).toBe(
+        `<p><a href="${url}">test</a></p>`,
+      )
+      expect(matchUrls(markdown).map((match) => match.url)).toEqual([url])
+    },
+  )
+
   it('leaves selected non-URL text paste to the browser', () => {
     const { textarea } = renderComposer()
     fireEvent.input(textarea, { target: { value: 'This is a link.' } })
