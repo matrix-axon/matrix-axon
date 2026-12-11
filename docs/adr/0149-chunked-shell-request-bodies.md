@@ -74,7 +74,15 @@ It trades IPC calls (100 for a 100 MiB file) against peak memory (a small multip
 
 The body ends when the bytes written reach `length`.
 A body slot is an entry like any other: `cancel` removes it, it leaves with its webview (ADR 0127 § 2), and it counts in `stats`' live entries, so a leak shows.
-A slot whose `send` never comes waits for the page's cancel or its webview going, as a request whose body is never read does today.
+
+The plugin bounds body slots itself, so a bug in the page cannot hold memory or table entries for the life of the app:
+
+- A webview has at most 8 body slots open at once, counted from `open_body` until the body ends or the request leaves the table. `open_body` refuses a ninth as `other`, with detail `TooManyBodies`. A batch's attachments go out one after another (`sendMediaBatch`), and posters and link-preview images are mostly under one chunk, so a page has one or two open unless sends in several rooms overlap.
+- A `length` above 16 GiB is refused as `other`. That is far above any homeserver limit in use (production allows 1 GB). `length` sets `Content-Length` and says when the body ends, and is never used to allocate: what a body holds is bounded by § 3's one waiting chunk, whatever it declares.
+- A slot that no `send` claims within 30 s of `open_body` is dropped, as ADR 0127 § 2 forgets an early cancel. The page awaits `open_body` and then calls `send` at once, so only a page that lost track of the request leaves one behind. A `send` that arrives later fails as `other`.
+
+These bound a mistake, not an attacker.
+The webview runs the app's own bundle, and its code can already reach any `http` or `https` URL through `send` (ADR 0127 § 8), so a slot gives it nothing new.
 
 ### 4. How a chunk crosses the bridge
 
@@ -84,6 +92,8 @@ That is ADR 0127 § 3's path, at the size of one chunk.
 On Android, a chunk travels as a base64 string argument.
 The page makes it with `FileReader.readAsDataURL` on the slice, which encodes natively and exists in WebView 109; `Uint8Array.prototype.toBase64` needs Chrome 140.
 That is 1.33× the chunk as one string, where the number array is about 3.6× as JSON text, plus a `serde_json::Value` per byte on the Rust side.
+`readAsDataURL` returns a `data:` URL, `data:<type>;base64,<payload>`, so the binding sends only what follows the first comma.
+The plugin decodes standard base64 with padding, and refuses anything else as `other`, so a prefix that leaked through fails loudly instead of becoming bytes.
 The plugin accepts either form on every platform, as `request_body` already accepts raw or JSON.
 
 ### 5. The page reads one slice at a time
@@ -91,6 +101,12 @@ The plugin accepts either form on every platform, as `request_body` already acce
 The binding reads `blob.slice(start, end)` for each chunk and never calls `arrayBuffer()` on the whole body.
 It prepares the next slice while the previous write is in flight, and no further ahead.
 `new Request(input, init)` is still built for the URL, method and headers, including the `Content-Type` a `File` implies, but its body is never read.
+
+The body's size is read once, before `open_body`, and becomes `length`.
+A slice can still fail to read: a `NotReadableError`, or a file that was removed, revoked or shortened after it was picked, which cloud-backed files on phones can do.
+A slice that comes back shorter than asked counts as the same failure, since the body could then never reach `length`.
+The binding calls `cancel(id)` and rejects `shellFetch` with a `TypeError` whose `cause` is `{ kind: 'other', detail: 'SourceUnreadable' }`, as `fetch` rejects with a `TypeError` for a `Blob` it cannot read.
+`media-service.ts` already treats any rejection as a network failure and offers Retry.
 
 ### 6. Abort, deadlines and page loss
 
@@ -104,8 +120,9 @@ Both are total durations, and both are shorter than a large upload on a slow lin
 Replacing them with stall bounds belongs to [issue 422](https://github.com/matrix-axon/matrix-axon/issues/422) and ADR 0143 § 5, which also gives the server's staging route a stall bound in place of its 60 s whole-body limit.
 Chunking gives issue 422 what it lacks in the shell: the binding knows how many bytes the body has accepted.
 
-The plugin has no timer of its own on a body that stops arriving.
-A page that stops writing without cancelling is bounded by its own deadline, and while the request is open, by the server's bound on the staging body.
+Apart from § 3's 30 s for an unclaimed slot, the plugin has no timer of its own on a body that stops arriving.
+It does not need one: the binding is only ever called with a bounded signal (`boundedSignal` in `platform/tauri.ts` always adds the 120 s backstop), so a page that stops writing without cancelling is cancelled by its own deadline.
+While the request is open, the server's bound on the staging body applies as well.
 
 ### 7. Retries need the body again
 
@@ -138,7 +155,10 @@ A `301`, `302` or `303` drops the body as § 1 of ADR 0127 says, and the page's 
 ## Consequences
 
 - An upload's peak memory follows the chunk size on every platform: a few MiB in the renderer and in the Axon process, not several copies of the file.
-- Android can send files at today's 100 MiB cap, and larger ones once issue 1211 raises it.
+- Android no longer crashes on a large upload.
+  Whether a file at today's 100 MiB cap completes still depends on the deadlines § 6 leaves in place: within the shell's 120 s backstop, 100 MiB needs about 0.9 MB/s end to end, including base64 on Android.
+  A slower link fails at the deadline, as it does on iOS and desktop today, until issue 422 makes the deadlines stall-based.
+  Larger files follow once issue 1211 raises the limit, which waits on issue 422 too.
 - A 100 MiB upload is about 100 IPC calls instead of one. On Android each also pays for base64.
 - A chunked request loses ADR 0127 § 7's automatic retry once its body has started. The page's manual Retry covers it.
 - The binding can report upload progress in the shell, which `fetch` in WebKit cannot (issue 422).
@@ -156,6 +176,7 @@ A `301`, `302` or `303` drops the body as § 1 of ADR 0127 says, and the page's 
 - **Android emulator** (API 33, WebView 109), with issue 918's kit: a discard server, a DevTools driver and a `ps` sampler.
   A 95 MiB upload completes, and the renderer stays within tens of MiB of its baseline.
   Measure a 100 MiB upload's wall time against the server's own receive time, to choose the chunk size.
+  Record the throughput the chunked path reaches on the emulator, so the 120 s backstop's effective ceiling (§ 6) is a measured number.
 - **iPhone**, under Instruments: a file near 100 MiB, with Axon and WebContent peaks within a small multiple of the chunk size of their baselines.
 - **Desktop**: a 100 MiB upload completes, and `stats` shows no live entries afterwards.
 - **Rust tests**, against an in-process server:
@@ -167,10 +188,12 @@ A `301`, `302` or `303` drops the body as § 1 of ADR 0127 says, and the page's 
   - `forget_webview` releases a slot whose `send` never arrived.
   - A chunked request waiting behind a cancelled HTTP/2 connection attempt is requeued and succeeds; one refused after its first chunk was taken fails.
   - A `307` from a chunked request fails as `StreamedRedirect`.
-  - A base64 chunk and a raw chunk produce the same bytes.
+  - A base64 chunk and a raw chunk produce the same bytes, and a chunk that still carries its `data:` prefix is refused.
+  - A ninth open slot in one webview, and a `length` above 16 GiB, are refused; a slot no `send` claims within 30 s is dropped and counts out of the live entries.
 - **Binding tests** (vitest, with a mocked `invoke`):
   - A `Blob` larger than a chunk goes through `open_body`, `send` and `write_body`, and the whole-body `arrayBuffer()` is never called.
   - Smaller bodies and non-`Blob` bodies keep the single `send`.
-  - Android chunks are base64 strings; the others are raw payloads.
+  - Android chunks are bare base64 strings, with no `data:` prefix, that decode to the slice; the others are raw payloads.
+  - A slice that fails to read, or comes back short, calls `cancel` and rejects with a `TypeError` whose cause is `SourceUnreadable`.
   - An abort during a write rejects with the signal's reason and calls `cancel`.
   - `write_body` resolving `false` stops the writes, and the `send` result is returned.
