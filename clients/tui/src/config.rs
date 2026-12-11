@@ -392,7 +392,7 @@ pub struct Shortcuts {
     pub reject_invite: KeyBinding,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ColorScheme {
     pub border: Color,
     pub selected_room: Color,

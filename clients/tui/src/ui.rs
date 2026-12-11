@@ -22,7 +22,7 @@ use ratatui_image::picker::ProtocolType;
 use crate::api::RoomDto;
 use crate::app::spaces::SidebarRow;
 use crate::command::{HELP_COMMANDS, HELP_COMMAND_GROUPS};
-use crate::config::Shortcuts;
+use crate::config::{ColorScheme, Shortcuts};
 use crate::geometry::{
     centered_rect, centered_size, compose_layout, divider_aware_room_scroll, image_thumbnail_spec,
 };
@@ -678,20 +678,13 @@ fn prepare_popup(app: &mut App, screen: Rect) {
             };
             (title, lines)
         }
-        PopupKind::RoomInfo => (
-            room_info_popup_title(app, usize::from(area.width.saturating_sub(2))),
-            // Wrapped here rather than by the widget: scrolling counts rows,
-            // so a field that wraps must already be the rows it will occupy.
-            popup_room_info_lines(app)
-                .into_iter()
-                .flat_map(|line| {
-                    crate::app::room_info::wrap_styled_line(
-                        crate::app::room_info::styled_line(line, &app.colors),
-                        usize::from(area.width.saturating_sub(2)),
-                    )
-                })
-                .collect(),
-        ),
+        PopupKind::RoomInfo => {
+            let width = usize::from(area.width.saturating_sub(2));
+            (
+                room_info_popup_title(app, width),
+                popup_room_info_rows(app, width),
+            )
+        }
         PopupKind::Status => (
             "Status  (Esc to close)".to_owned(),
             popup_status_lines(app)
@@ -2981,10 +2974,70 @@ fn compact_popup_text(text: &str, max: usize) -> String {
     format!("{}…", head.trim_end())
 }
 
+/// The `/whereami` popup as rows `width` columns wide.
+///
+/// Wrapped here rather than by the widget: scrolling counts rows, so a field
+/// that wraps must already be the rows it will occupy. The member section
+/// comes from the room-info cache, so only the details above and below it are
+/// styled and wrapped on each frame (#1444).
+fn popup_room_info_rows(app: &mut App, width: usize) -> Vec<Line<'static>> {
+    let wrap = |lines: Vec<String>, colors: &ColorScheme| -> Vec<Line<'static>> {
+        lines
+            .into_iter()
+            .flat_map(|line| {
+                crate::app::room_info::wrap_styled_line(
+                    crate::app::room_info::styled_line(line, colors),
+                    width,
+                )
+            })
+            .collect()
+    };
+    let Some((head, tail)) = room_info_sections(app) else {
+        return wrap(vec!["No room selected.".to_owned()], &app.colors);
+    };
+    let mut rows = wrap(head, &app.colors);
+    let selected = app.selected_room().map(crate::app::RoomKey::from);
+    match app
+        .room_info
+        .state
+        .as_mut()
+        .filter(|state| Some(&state.key) == selected.as_ref())
+    {
+        Some(state) => rows.extend_from_slice(state.member_rows(width, &app.colors)),
+        None => rows.extend(wrap(
+            vec!["Member list: not loaded".to_owned()],
+            &app.colors,
+        )),
+    }
+    rows.extend(wrap(tail, &app.colors));
+    rows
+}
+
+/// The popup's text before styling and wrapping, as the tests read it.
+#[cfg(test)]
 pub(crate) fn popup_room_info_lines(app: &App) -> Vec<String> {
-    let Some(room) = app.selected_room() else {
+    let Some((mut lines, tail)) = room_info_sections(app) else {
         return vec!["No room selected.".to_owned()];
     };
+    let selected = app.selected_room().map(crate::app::RoomKey::from);
+    lines.extend(
+        match app
+            .room_info
+            .state
+            .as_ref()
+            .filter(|state| Some(&state.key) == selected.as_ref())
+        {
+            Some(state) => state.member_lines.clone(),
+            None => vec!["Member list: not loaded".to_owned()],
+        },
+    );
+    lines.extend(tail);
+    lines
+}
+
+/// The `/whereami` lines above the member section and below it.
+fn room_info_sections(app: &App) -> Option<(Vec<String>, Vec<String>)> {
+    let room = app.selected_room()?;
     let account_user_id = room
         .account_user_id
         .as_deref()
@@ -3018,15 +3071,12 @@ pub(crate) fn popup_room_info_lines(app: &App) -> Vec<String> {
         &app.rooms.rooms,
     ));
     lines.push(String::new());
-    lines.extend(match info {
-        Some(state) => state.member_lines.clone(),
-        None => vec!["Member list: not loaded".to_owned()],
-    });
+    let mut tail = Vec::new();
     if crate::app::room_info::refresh_failed_with_stale_data(info) {
-        lines.push(String::new());
-        lines.push("Latest refresh failed; some details above may be out of date.".to_owned());
+        tail.push(String::new());
+        tail.push("Latest refresh failed; some details above may be out of date.".to_owned());
     }
-    lines
+    Some((lines, tail))
 }
 
 pub(crate) fn popup_status_lines(app: &App) -> Vec<String> {
