@@ -8,6 +8,8 @@ import {
 } from '@testing-library/preact'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Composer } from './Composer'
+import { matchUrls } from '../html/linkify'
+import { markdownToHtmlIfFormatted } from '../markdown/markdown'
 import { SINGLE_PANE_QUERY } from '../layout'
 import * as clipboardImage from '../platform/clipboard-image'
 
@@ -1673,10 +1675,67 @@ describe('Composer link paste', () => {
 
     await waitFor(() =>
       expect(textarea.value).toBe(
-        'Read [\\[docs\\]](https://example.com/docs\\))',
+        'Read [\\[docs\\]](<https://example.com/docs)>)',
       ),
     )
+    expect(markdownToHtmlIfFormatted(textarea.value)).toContain(
+      'href="https://example.com/docs)"',
+    )
   })
+
+  it.each([
+    // Balanced: written as it is, so the body carries the link the preview
+    // names. Escaping only the closing parenthesis used to unbalance it.
+    [
+      'https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)',
+      '[test](https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell))',
+    ],
+    ['https://example.com/a_(b)_(c)', '[test](https://example.com/a_(b)_(c))'],
+    // Unbalanced: between angle brackets, with no backslash in the link.
+    ['https://example.com/a)b', '[test](<https://example.com/a)b>)'],
+    ['https://example.com/a(b', '[test](<https://example.com/a(b>)'],
+    ['https://example.com/)(', '[test](<https://example.com/)(>)'],
+  ])('keeps the parentheses of %s in the link', async (url, markdown) => {
+    const { textarea } = renderComposer()
+    fireEvent.input(textarea, { target: { value: 'test' } })
+    textarea.setSelectionRange(0, 'test'.length)
+
+    fireEvent.paste(textarea, {
+      clipboardData: { files: [], getData: () => url },
+    })
+
+    await waitFor(() => expect(textarea.value).toBe(markdown))
+    expect(markdownToHtmlIfFormatted(markdown)).toBe(
+      `<p><a href="${url}">test</a></p>`,
+    )
+    expect(matchUrls(markdown).map((match) => match.url)).toContain(url)
+  })
+
+  it.each([
+    // A path's backslash is a slash to the URL parser.
+    ['https://example.com/a\\b', 'https://example.com/a/b', false],
+    // A query's is percent-encoded.
+    ['https://example.com/?q=a\\b', 'https://example.com/?q=a%5Cb', false],
+    ['https://example.com/a)\\b', 'https://example.com/a)/b', true],
+  ])(
+    'keeps the backslash of %s out of the body',
+    async (pasted, url, bracketed) => {
+      const { textarea } = renderComposer()
+      fireEvent.input(textarea, { target: { value: 'test' } })
+      textarea.setSelectionRange(0, 'test'.length)
+
+      fireEvent.paste(textarea, {
+        clipboardData: { files: [], getData: () => pasted },
+      })
+
+      const markdown = bracketed ? `[test](<${url}>)` : `[test](${url})`
+      await waitFor(() => expect(textarea.value).toBe(markdown))
+      expect(markdownToHtmlIfFormatted(markdown)).toBe(
+        `<p><a href="${url}">test</a></p>`,
+      )
+      expect(matchUrls(markdown).map((match) => match.url)).toEqual([url])
+    },
+  )
 
   it('leaves selected non-URL text paste to the browser', () => {
     const { textarea } = renderComposer()

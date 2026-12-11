@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { lowercaseLinkSchemes, matchUrls, serverBodyUrls } from './linkify'
 import { markdownCodeRanges } from '../markdown/markdown'
+import bodyUrls from '../fixtures/body-urls.json'
 
 describe('matchUrls', () => {
   it.each([
@@ -46,5 +47,14 @@ describe('capitalized http(s) schemes', () => {
     expect([
       ...serverBodyUrls('Https://a.org https://b.org http://c.org'),
     ]).toEqual(['https://b.org', 'http://c.org'])
+  })
+})
+
+describe('trailing punctuation', () => {
+  // The server reads the same cases (`body_urls` in axon-core), so a
+  // preview's `matched_url` is a link both sides find in the body.
+  it.each(bodyUrls.cases)('$name', ({ body, urls }) => {
+    expect([...serverBodyUrls(body)].sort()).toEqual([...urls].sort())
+    expect(matchUrls(body).map(({ url }) => url)).toEqual(urls)
   })
 })

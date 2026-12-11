@@ -200,7 +200,8 @@ export interface ComposerLinkPreviews {
   reseed(edit?: EditPreviewSeed): void
   /**
    * An edit made the draft `text`. `inserted` is a paste or a drop, whose new
-   * links are complete at once; a typed link is complete once whitespace
+   * links are complete at once, as is a link the edit put in whole without
+   * one (`wholeInsertedLinks`); a typed link is complete once whitespace
    * follows it.
    */
   edit(text: string, inserted?: boolean): void
@@ -283,6 +284,40 @@ function identities(text: string): Set<string> {
       return identity === null ? [] : [identity]
     }),
   )
+}
+
+/**
+ * The links one edit from `before` to `after` put in whole, by identity: a
+ * link that starts and ends inside the text the edit changed. Typing adds a
+ * character at a time, and a keyboard's composition grows by one, so this
+ * finds only text that arrived in one piece. A soft keyboard's own paste
+ * (a clipboard chip in Gboard or SwiftKey) arrives that way, but as
+ * `insertText` or `insertCompositionText`, not `insertFromPaste`: neither
+ * the WebView nor the platform tells it apart from typing, so its link would
+ * otherwise wait for whitespace that may never come.
+ */
+export function wholeInsertedLinks(before: string, after: string): Set<string> {
+  const shorter = Math.min(before.length, after.length)
+  let start = 0
+  while (start < shorter && before[start] === after[start]) start += 1
+  let tail = 0
+  while (
+    tail < shorter - start &&
+    before[before.length - 1 - tail] === after[after.length - 1 - tail]
+  )
+    tail += 1
+  const end = after.length - tail
+  const links = new Set<string>()
+  // `http://a.b` is the shortest link worth a look; anything less is typing.
+  if (end - start < 'http://a.b'.length) return links
+  for (const match of matchUrls(after)) {
+    if (match.start < start || match.end > end) continue
+    const identity = /^https?:/i.test(match.url)
+      ? linkIdentity(match.url)
+      : null
+    if (identity !== null) links.add(identity)
+  }
+  return links
 }
 
 /** The complete plain `http://` links in `text`, by identity. */
@@ -613,9 +648,9 @@ export function createComposerLinkPreviews(
       if (next === text) return
       const before = identities(text)
       const after = identities(next)
-      if (inserted)
-        for (const identity of after)
-          if (!before.has(identity)) pasted.add(identity)
+      const whole = inserted ? after : wholeInsertedLinks(text, next)
+      for (const identity of whole)
+        if (!before.has(identity)) pasted.add(identity)
       restored = new Set([...restored].filter((id) => after.has(id)))
       pasted = new Set([...pasted].filter((id) => after.has(id)))
       previewed = new Set([...previewed].filter((id) => after.has(id)))
