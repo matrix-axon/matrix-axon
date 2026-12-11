@@ -31,6 +31,14 @@ Debian 12 or Ubuntu 22.04 and newer.
 sudo install -d -m 0755 /usr/share/keyrings
 curl -fsSL https://apt.matrixaxon.org/axon-archive-keyring.gpg \
   | sudo tee /usr/share/keyrings/axon-archive-keyring.gpg >/dev/null
+gpg --show-keys --with-fingerprint /usr/share/keyrings/axon-archive-keyring.gpg
+```
+
+The fingerprint it prints is `3A87 5F02 7344 9357 D87B  947B 6941 AF24 F703 5145`.
+Continue only when that line matches.
+`sudo apt install gpg` provides the command when it is missing.
+
+```sh
 sudo tee /etc/apt/sources.list.d/axon.sources >/dev/null <<'EOF'
 Types: deb
 URIs: https://apt.matrixaxon.org
@@ -44,7 +52,6 @@ sudo apt install axon-server
 ```
 
 `sudo apt upgrade` installs later releases.
-The signing key fingerprint is `3A87 5F02 7344 9357 D87B 947B 6941 AF24 F703 5145`.
 
 The repository carries amd64 and arm64 only.
 A machine that also has another architecture enabled, such as i386, prints a notice that the repository does not support it.
