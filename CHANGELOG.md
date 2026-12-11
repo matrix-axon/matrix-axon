@@ -3,6 +3,27 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.5 - 2026-12-11
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(web): give each Settings page its own route (ADR 0148 step 2) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1437
+#### Bug Fixes
+* fix(core): keep a link's own closing parenthesis in body_urls by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1439
+* fix(web): keep a link's closing parenthesis and preview a keyboard-pasted link by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1440
+#### Performance
+* fix(tui): cache /whereami member rows instead of re-wrapping them every frame by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1445
+#### Documentation
+* docs(install): install Debian and Ubuntu packages from apt.matrixaxon.org by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1442
+* docs: design chunked request bodies for the shell transport by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1443
+#### Other Changes
+* fix(web): pill a mention followed by a colon by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1438
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.4...v0.3.5
+
 ## v0.3.4 - 2026-12-10
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
