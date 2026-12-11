@@ -92,8 +92,10 @@ pub(crate) fn body_urls(body: &str) -> HashSet<&str> {
 /// parenthesis goes only while the URL has more of them than opening ones, as
 /// GFM's autolinks do, so `https://en.wikipedia.org/wiki/Four_Freedoms_(Rockwell)`
 /// and a Markdown destination like `[text](https://a.org/b_(c))` keep their
-/// own. The web client's `matchUrls` (clients/web/src/html/linkify.ts)
-/// trims the same way.
+/// own. Parentheses are counted over the whole link, as GFM counts them, so
+/// `https://x.org/a)b_(c)` loses its last one. The web client's
+/// `serverBodyUrls` (clients/web/src/html/linkify.ts) trims the same way:
+/// `clients/web/src/fixtures/body-urls.json` holds the two to the same cases.
 fn trim_trailing_punctuation(url: &str) -> &str {
     let opening = url.matches('(').count();
     let mut closing = url.matches(')').count();
@@ -460,8 +462,8 @@ mod tests {
         urls: Vec<String>,
     }
 
-    /// The web client's tokenizer reads the same cases, so a preview it
-    /// matches in a body is one this side finds there too.
+    /// The web client's `serverBodyUrls` reads the same cases, so a preview
+    /// it matches in a body is one this side finds there too.
     #[test]
     fn body_urls_matches_the_web_fixture() {
         let fixture: BodyUrlsFixture = serde_json::from_str(include_str!(

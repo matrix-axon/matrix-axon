@@ -49,6 +49,11 @@
       "name": "a closing bracket is always punctuation",
       "body": "[https://example.org/a]",
       "urls": ["https://example.org/a"]
+    },
+    {
+      "name": "parentheses are counted over the whole link, as in GFM",
+      "body": "https://x.org/a)b_(c)",
+      "urls": ["https://x.org/a)b_(c"]
     }
   ]
 }
