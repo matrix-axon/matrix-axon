@@ -190,6 +190,7 @@ impl App {
                 self.clear_typing_overlays();
                 // Repair missed detail frames for the currently visible popup.
                 self.note_room_info_reconnect(Instant::now());
+                self.note_space_children_reconnect(Instant::now());
                 LiveFrameAction::None
             }
             LiveFrame::Reconnecting { reason, delay } => {
@@ -281,14 +282,13 @@ impl App {
                 account_id,
                 payload,
             } => {
-                self.note_room_details_changed(
-                    &RoomKey {
-                        account_id,
-                        room_id: payload.room_id,
-                    },
-                    &payload.sources,
-                    Instant::now(),
-                );
+                let key = RoomKey {
+                    account_id,
+                    room_id: payload.room_id,
+                };
+                let now = Instant::now();
+                self.note_room_details_changed(&key, &payload.sources, now);
+                self.note_space_children_details_changed(&key, &payload.sources, now);
                 LiveFrameAction::None
             }
             LiveFrame::UnreadCounts {
@@ -427,6 +427,7 @@ impl App {
         }
         if event.event_type == "m.space.child" {
             self.invalidate_space(&key);
+            self.note_space_children_link_event(&key, Instant::now());
         }
         if let Some((target_id, new_body, new_content)) = event.edit_relation() {
             if let Some(events) = self.messages.events.get_mut(&key) {

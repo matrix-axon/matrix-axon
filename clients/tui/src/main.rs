@@ -478,6 +478,7 @@ async fn run_app(
     let (members_tx, mut members_rx) = mpsc::unbounded_channel();
     let (redaction_tx, mut redaction_rx) = mpsc::unbounded_channel();
     let (room_info_tx, mut room_info_rx) = mpsc::unbounded_channel();
+    let (space_children_tx, mut space_children_rx) = mpsc::unbounded_channel();
     let (drafts_tx, mut drafts_rx) = mpsc::unbounded_channel();
     let (room_action_tx, mut room_action_rx) = mpsc::unbounded_channel();
     let (invite_action_tx, mut invite_action_rx) = mpsc::unbounded_channel();
@@ -492,6 +493,7 @@ async fn run_app(
     app.set_members_sender(members_tx);
     app.set_redaction_sender(redaction_tx);
     app.room_info.tx = Some(room_info_tx);
+    app.space_children.tx = Some(space_children_tx);
     app.set_drafts_sender(drafts_tx);
     app.set_room_action_sender(room_action_tx);
     app.set_invite_action_sender(invite_action_tx);
@@ -537,6 +539,8 @@ async fn run_app(
                 app.prune_typing(now);
                 // Room info follows the selected room and the open /whereami popup.
                 app.poll_room_info(now);
+                // The /children popup: backoff deadlines and closed-popup cleanup.
+                app.poll_space_children(now);
                 app.poll_account_refresh(now);
                 // Re-read the room list for a leave axon timed out on, until
                 // the room drops off it (ADR 0121 decision 5, #743).
@@ -694,6 +698,9 @@ async fn run_app(
             }
             Some(outcome) = room_info_rx.recv() => {
                 app.apply_room_info_outcome(outcome);
+            }
+            Some(outcome) = space_children_rx.recv() => {
+                app.apply_space_children_outcome(outcome);
             }
             Some(outcome) = drafts_rx.recv() => {
                 app.handle_draft_outcome(outcome);

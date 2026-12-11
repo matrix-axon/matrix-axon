@@ -705,6 +705,12 @@ fn prepare_popup(app: &mut App, screen: Rect) {
             )
         }
         PopupKind::MediaPreview => unreachable!("media preview returned above"),
+        PopupKind::SpaceChildren => {
+            let width = usize::from(area.width.saturating_sub(2));
+            let (lines, selected) = app.space_children_lines(width);
+            app.reveal_selected_child(selected, page_size);
+            (fit_popup_title(&app.space_children_title(), width), lines)
+        }
         PopupKind::Invites => {
             // A filter change can hide the stored row between frames. Sync
             // before drawing so the next frame marks a row that is still

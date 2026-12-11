@@ -1214,7 +1214,7 @@ fn snapshot_gap_phrase<T>(snapshot: &MetadataSnapshot<T>, unknown: &str, absent:
 
 /// Refresh failures never replace a conclusive value. Only allowlisted labels
 /// reach the terminal; an unknown category is still an unsuccessful refresh.
-fn refresh_note(refresh: &DetailRefreshDto) -> String {
+pub(super) fn refresh_note(refresh: &DetailRefreshDto) -> String {
     let mut notes = Vec::new();
     if let Some(failure) = &refresh.failure {
         let category = match failure.as_str() {
@@ -1287,7 +1287,7 @@ fn single_field<T>(
     }
 }
 
-fn format_datetime(ts: i64, time_format: TimeFormat) -> String {
+pub(super) fn format_datetime(ts: i64, time_format: TimeFormat) -> String {
     let date = Local
         .timestamp_millis_opt(ts)
         .single()
