@@ -326,7 +326,7 @@ That is success, not a sweep bug.
    Earlier UTDs staying UTD is success.
 
 TUI: `/backup enable [user]` (masked key; empty Enter kicks upload) and `/status` for the snapshot.
-Web: account-card badge and Enable backup on `/accounts`.
+Web: account-card badge and Enable backup on Settings → Accounts (`/settings/accounts`).
 There is no `account.backup` WebSocket yet (#292); GET is the reconnect source of truth.
 
 ## Teardown

@@ -33,16 +33,22 @@ import {
 import { isTerminalMatrixOAuthBrowserFlow } from '../../stores/matrix-oauth-browser'
 import { isTerminalMatrixOAuthQrFlow } from '../../stores/matrix-oauth-qr'
 import { flowKey } from '../../stores/verification'
-import { ServerStatus } from './ServerStatus'
+import { LinkedSignIns } from './LinkedSignIns'
 import { MatrixOAuthBrowserAcquisition } from './accounts/MatrixOAuthBrowserAcquisition'
 import { MatrixOAuthQrAcquisition } from './accounts/MatrixOAuthQrAcquisition'
 import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
 
 /**
- * The account lifecycle page (ADR 0046, M-W3): list with state and
- * sync-readiness, login (add or reactivate), logout, recover, megolm backup
- * snapshot and enable (ADR 0098), delete-with-confirm, and the saved default
- * account for actions outside a room.
+ * Settings → Accounts (ADR 0148 § 2): who you are signed in as, and to which
+ * Axon server.
+ *
+ * The account lifecycle (ADR 0046, M-W3): list with state and sync-readiness,
+ * login (add or reactivate), logout, recover, megolm backup snapshot and
+ * enable (ADR 0098), delete-with-confirm, and the saved default account for
+ * actions outside a room. Then linked sign-ins, the server, and signing out.
+ *
+ * This is also the page first run holds a user on (ADR 0148 § 4), so
+ * everything here must work with no active account.
  */
 export function AccountsPage() {
   const { query } = useLocation()
@@ -112,8 +118,7 @@ export function AccountsPage() {
   }, [accounts])
 
   return (
-    <div class="page accounts-page">
-      <h1>Accounts</h1>
+    <div class="accounts-page">
       <p class="muted">
         Add Matrix accounts and manage verification and recovery.
       </p>
@@ -145,7 +150,9 @@ export function AccountsPage() {
         onCancelReactivation={cancelReactivation}
         onSuccess={finishReactivation}
       />
-      <ServerStatus />
+      <LinkedSignIns />
+      <ServerSettings />
+      <SessionSettings />
     </div>
   )
 }
@@ -971,7 +978,7 @@ export function ServerSettings() {
   const current = resolveApiBaseUrl(undefined, platform)
   return (
     <section class="panel">
-      <h2>Server</h2>
+      <h2>Axon Server</h2>
       <p class="muted">{current ?? 'No server configured.'}</p>
       <button
         type="button"
@@ -999,7 +1006,7 @@ export function ServerSettings() {
         </p>
       )}
       <p class="muted">
-        Disconnect from this server and choose another. This signs you out:
+        Disconnect from this Axon server and choose another. This signs you out:
         credentials belong to the server that issued them, so you will sign in
         again even if you switch back.
       </p>
@@ -1036,8 +1043,8 @@ export function SessionSettings() {
       <p class="muted">
         Clear this browser's Axon access and refresh tokens, along with
         everything cached for the session: the room list, message history, and
-        the names shown for direct messages. Only your settings on this page are
-        kept.
+        the names shown for direct messages. Your settings on every Settings
+        page are kept.
       </p>
     </section>
   )

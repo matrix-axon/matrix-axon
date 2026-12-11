@@ -5,6 +5,7 @@ import { OAuthStepUpRequiredError } from '../../auth/oauth'
 import { NativeSignInCancelled } from '../../platform'
 import { useServices } from '../../services'
 import { appSessionStorage } from '../../app-base'
+import { SETTINGS_ACCOUNTS_PATH } from '../../settings-paths'
 
 type Identity = components['schemas']['OauthIdentityDto']
 
@@ -323,7 +324,9 @@ export function LinkedSignIns() {
     writeIntent(change)
     let outcome
     try {
-      outcome = await oauth.startSignIn(provider, { returnTo: '/settings' })
+      outcome = await oauth.startSignIn(provider, {
+        returnTo: SETTINGS_ACCOUNTS_PATH,
+      })
     } catch (err) {
       clearIntent()
       throw err

@@ -40,7 +40,7 @@ test('outbound SAS from Accounts: pick a sibling, compare emoji, complete', asyn
   })
   await signIn(page)
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.goto('/accounts')
+  await page.goto('/settings/accounts')
   await expect(
     page.getByRole('button', { name: 'Verify device' }).first(),
   ).toBeVisible()
@@ -76,7 +76,7 @@ test('outbound SAS from Accounts: pick a sibling, compare emoji, complete', asyn
   await expect(dialog).toHaveCount(0)
 })
 
-test('Escape parks a live flow on /accounts and the chip restores it', async ({
+test('Escape parks a live flow on Settings → Accounts and the chip restores it', async ({
   page,
   request,
 }) => {
@@ -89,7 +89,7 @@ test('Escape parks a live flow on /accounts and the chip restores it', async ({
   })
   await signIn(page)
   await page.setViewportSize({ width: 1400, height: 900 })
-  await page.goto('/accounts')
+  await page.goto('/settings/accounts')
   await page.getByRole('button', { name: 'Verify device' }).first().click()
   await page.getByRole('button', { name: /Element/ }).click()
   const dialog = page.getByRole('dialog', { name: /Verifying/ })

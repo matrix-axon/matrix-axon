@@ -25,7 +25,6 @@ import {
   testServices,
 } from '../../test/services'
 import { AccountsPage } from './AccountsPage'
-import { formatServerBuildLine } from './ServerStatus'
 
 const ENABLED_BACKUP = {
   exists_on_server: true,
@@ -427,7 +426,11 @@ describe('Exclude insecure devices', () => {
 })
 
 it('opens only the linked account’s recovery form and shows its own-identity warning', async () => {
-  window.history.replaceState(null, '', `/accounts?recover=${ALICE.account_id}`)
+  window.history.replaceState(
+    null,
+    '',
+    `/settings/accounts?recover=${ALICE.account_id}`,
+  )
   const { findByLabelText, getAllByLabelText, getByText } = renderPage([
     { ...ALICE, own_identity_changed: true, verified: false },
     { ...BOB, state: 'active' },
@@ -821,7 +824,7 @@ describe('AccountsPage', () => {
   })
 
   it('reactivates with the stored identity and routes the first active account', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     let reactivated = false
     let loginBody: unknown
     const { findByRole, getByLabelText, getByRole } = renderPage(() => [
@@ -880,82 +883,6 @@ describe('AccountsPage', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('AXONDEV'))
   })
 
-  it('shows the backfill status including the paused warning', async () => {
-    const { findByText, getByText } = renderPage()
-    expect(await findByText('paused (low_disk)')).toBeTruthy()
-    expect(getByText(/7\/10 rooms backfilled/)).toBeTruthy()
-  })
-
-  it('shows build and sync details from newer server status responses', async () => {
-    const since = Date.UTC(2026, 6, 22, 12, 0, 0)
-    const newerStatus = {
-      backfill: { paused: false, free_bytes: 0, accounts: [] },
-      build: {
-        version: '0.15.0',
-        git_hash: 'abcdef1234567890',
-        profile: 'release',
-        build_time: '2026-07-22T12:34:56Z',
-        rustc_version: 'rustc 1.89.0',
-      },
-      sync: [
-        {
-          account_id: ALICE.account_id,
-          state: 'running',
-          since_ms: since,
-        },
-      ],
-    }
-    const { container, findByRole, findByText, getByText } = renderPage(
-      undefined,
-      undefined,
-      newerStatus,
-    )
-
-    expect(await findByText('0.15.0')).toBeTruthy()
-    expect(getByText('abcdef123456')).toBeTruthy()
-    expect(container.textContent).toContain('release')
-    expect(getByText('rustc 1.89.0')).toBeTruthy()
-    expect(await findByRole('heading', { name: 'Sync service' })).toBeTruthy()
-    expect(getByText('running')).toBeTruthy()
-    expect(getByText(ALICE.account_id.slice(0, 8))).toBeTruthy()
-    expect(
-      container.querySelector(
-        `time[datetime="${new Date(since).toISOString()}"]`,
-      ),
-    ).toBeTruthy()
-  })
-
-  it('copies the axon server version from server status', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    })
-    const { findByRole } = renderPage(undefined, undefined, {
-      backfill: { paused: false, free_bytes: 0, accounts: [] },
-      build: {
-        version: '0.15.0',
-        git_hash: 'abcdef1234567890',
-        profile: 'release',
-        build_time: '2026-07-22T12:34:56Z',
-        rustc_version: 'rustc 1.89.0',
-      },
-    })
-
-    fireEvent.click(await findByRole('button', { name: 'Copy server status' }))
-    await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith(
-        formatServerBuildLine({
-          version: '0.15.0',
-          git_hash: 'abcdef1234567890',
-          profile: 'release',
-          build_time: '2026-07-22T12:34:56Z',
-          rustc_version: 'rustc 1.89.0',
-        }),
-      ),
-    )
-  })
-
   it('logs in through the add-account form', async () => {
     let loginBody: unknown
     let recoverBody: unknown
@@ -998,7 +925,7 @@ describe('AccountsPage', () => {
   })
 
   it('does not leave Accounts when adding another account later', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     let loginBody: unknown
     const { findByText, getByLabelText, getByRole } = renderPage([ALICE])
     server.use(
@@ -1027,7 +954,7 @@ describe('AccountsPage', () => {
         homeserver_url: null,
       }),
     )
-    expect(window.location.pathname).toBe('/accounts')
+    expect(window.location.pathname).toBe('/settings/accounts')
   })
 
   it('accepts login without a recovery key but blocks a malformed one', async () => {
@@ -1525,7 +1452,7 @@ describe('AccountsPage', () => {
   })
 
   it('routes the first completed QR acquisition to the room index', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     let accountLoads = 0
     server.use(
       http.post(`${TEST_BASE_URL}/v1/accounts/login/qr`, () =>
@@ -1558,7 +1485,7 @@ describe('AccountsPage', () => {
   })
 
   it('waits for the completed QR account refresh before navigating', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     let refreshRequested = false
     let releaseRefresh: (() => void) | undefined
     const refreshBlocked = new Promise<void>((resolve) => {
@@ -1600,11 +1527,11 @@ describe('AccountsPage', () => {
     const pathWhileRefreshing = window.location.pathname
     releaseRefresh?.()
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    expect(pathWhileRefreshing).toBe('/accounts')
+    expect(pathWhileRefreshing).toBe('/settings/accounts')
   })
 
   it('reactivates by QR and routes when only deactivated accounts existed', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     const carol = {
       ...BOB,
       account_id: '6b53f7f0-0000-4000-8000-000000000003',
@@ -1655,7 +1582,7 @@ describe('AccountsPage', () => {
   })
 
   it('stays on Accounts after a subsequent completed QR acquisition', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     server.use(
       http.post(`${TEST_BASE_URL}/v1/accounts/login/qr`, () =>
         HttpResponse.json(
@@ -1682,7 +1609,7 @@ describe('AccountsPage', () => {
     fireEvent.click(getByRole('button', { name: 'Start QR sign-in' }))
 
     expect(await findByText(/Account signed in.*verified/i)).toBeTruthy()
-    expect(window.location.pathname).toBe('/accounts')
+    expect(window.location.pathname).toBe('/settings/accounts')
     fireEvent.click(getByRole('button', { name: 'Add another account' }))
     expect(getByRole('button', { name: 'Start QR sign-in' })).toBeTruthy()
   })
@@ -1973,7 +1900,7 @@ describe('AccountsPage', () => {
   })
 
   it('login with a recovery key reports backup honesty when staying on Accounts', async () => {
-    window.history.replaceState(null, '', '/accounts')
+    window.history.replaceState(null, '', '/settings/accounts')
     const { findByText, getByLabelText, getByRole, queryByText } = renderPage([
       ALICE,
     ])
@@ -2012,7 +1939,7 @@ describe('AccountsPage', () => {
     ).toBeTruthy()
     expect(await findByText(/joined the existing megolm backup/i)).toBeTruthy()
     expect(queryByText(/keys recovered/i)).toBeNull()
-    expect(window.location.pathname).toBe('/accounts')
+    expect(window.location.pathname).toBe('/settings/accounts')
   })
 
   it('sets or clears a default from the signed-in accounts', async () => {

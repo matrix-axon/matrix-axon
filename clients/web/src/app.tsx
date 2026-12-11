@@ -45,12 +45,19 @@ import {
   PinnedMessagesToggle,
   type PinnedMessagesToggleProps,
 } from './components/PinnedMessages'
-import { AccountsPage } from './pages/settings/AccountsPage'
 import { NotFound } from './pages/NotFound'
 import { RoomPage } from './pages/RoomPage'
 import { InvitesPage } from './pages/InvitesPage'
 import { RoomsIndex } from './pages/RoomsIndex'
-import { SettingsPage } from './pages/settings/SettingsPage'
+import {
+  LegacyAccountsRedirect,
+  SettingsPage,
+} from './pages/settings/SettingsPage'
+import {
+  LEGACY_ACCOUNTS_PATH,
+  SETTINGS_ACCOUNTS_PATH,
+  settingsPageOf,
+} from './settings-paths'
 import { PendingSharesPage } from './pages/PendingSharesPage'
 import { applyAppBadge } from './app-badge'
 import { BUILD_INFO } from './build-info'
@@ -100,12 +107,11 @@ import {
   SPACES_PANE_WIDTH_MIN,
 } from './stores/settings'
 import { adjacentSpace } from './stores/spaces'
-import { hasActiveAccount, type Account } from './stores/accounts'
+import { awaitingFirstAccount, type Account } from './stores/accounts'
 import { flowKey } from './stores/verification'
 import type { RoomEntryResult, RoomsStore } from './stores/rooms'
 import {
   appLocalStorage,
-  appSessionStorage,
   appUrl,
   BaseLocationProvider,
   currentAppPathname,
@@ -122,41 +128,6 @@ import {
 const LicensesPage = lazy(() =>
   import('./pages/LicensesPage').then((mod) => mod.LicensesPage),
 )
-
-const PAGE_SCROLL_RESET_KEY = 'axon.pagescrollreset'
-
-/**
- * Harness override for the iOS soft-keyboard drift experiment:
- * `?pagescrollreset=0` observes the drift without correcting it,
- * `?pagescrollreset=1` re-arms, absent defers to the Settings checkbox
- * (`pageScrollReset`, on by default).
- *
- * Latched at module scope and mirrored into `sessionStorage` for the same
- * reason `perfEnabled()` is (ADR 0077): the SSO callback replaces the URL
- * with its `returnTo` (`navigate(…, { replace: true })`), so a param read any later — from inside an
- * effect, after mount — sees a URL the query is already gone from. A first
- * attempt read it in the effect and silently ran armed while the recording it
- * was meant to control said `?pagescrollreset=0`; the mirror also survives the
- * in-tab navigations that reaching a room involves.
- */
-const pageScrollResetOverride = ((): boolean | null => {
-  let armed: boolean | null = null
-  try {
-    const param = new URLSearchParams(window.location.search).get(
-      'pagescrollreset',
-    )
-    if (param !== null) {
-      armed = param !== '0'
-      appSessionStorage().setItem(PAGE_SCROLL_RESET_KEY, armed ? '1' : '0')
-    } else {
-      const stored = appSessionStorage().getItem(PAGE_SCROLL_RESET_KEY)
-      armed = stored === null ? null : stored !== '0'
-    }
-  } catch {
-    // Private-mode storage failures must not change the default.
-  }
-  return armed
-})()
 
 interface PendingMatrixJoin {
   accountId: string
@@ -236,7 +207,7 @@ export function App({
   // A file dropped outside a drop target must not navigate the window away
   // from the app (see `preventStrayFileDrops`).
   useEffect(() => preventStrayFileDrops(), [])
-  useVisualViewportShell(svc.settings)
+  useVisualViewportShell()
   useStandaloneKeyboardAccessoryInset()
   useInstallPromptCapture()
 
@@ -347,7 +318,7 @@ function useInstallPromptCapture(): void {
   useEffect(() => setupInstallPromptCapture(window), [])
 }
 
-function useVisualViewportShell(settings: AppServices['settings']): void {
+function useVisualViewportShell(): void {
   useEffect(() => {
     const root = document.documentElement
     const viewport = window.visualViewport
@@ -442,38 +413,20 @@ function useVisualViewportShell(settings: AppServices['settings']): void {
     // `html`/`body`/`#app` are `height: 100%; overflow: hidden` — the page
     // itself is never meant to scroll; `.timeline` is the one scrollable
     // region. iOS Safari's own "keep the focused control visible" heuristic
-    // does not know that: focusing the composer (fixed/sticky, not in normal
-    // flow) while the keyboard is up, then dragging inside `.timeline`, can
-    // make Safari nudge the *document's* scroll position regardless — moving
-    // everything positioned off `--app-viewport-top` (composer included) away
-    // from the keyboard it's meant to sit on, with a gap of plain page
-    // background left behind. Snap it back the instant it happens.
-    // A 60fps capture showed `offsetTop` oscillating every frame (57 → 9 → 28 →
-    // 16 → 32 → 14) with a reset interleaved through it, and since `scrollTo`
-    // moves `visualViewport.offsetTop`, which is what `--app-viewport-top`
-    // positions the shell from, the correction may be driving the oscillation
-    // rather than damping it. `pageScrollResetArmed` (module scope) gates the
-    // experiment; disarmed, the mark is renamed rather than dropped, so a
-    // recording proves which arm is live and still reports the same numbers.
-    // Read per event, not per render: the listeners below must not be torn
-    // down and re-added when the checkbox flips mid-session.
-    const isArmed = () =>
-      pageScrollResetOverride ?? settings.pageScrollReset.value
-    const resetPageScroll = () => {
+    // does not know that, and can scroll the *document* while the keyboard is
+    // up. This only records it. Snapping the document back was tried and
+    // removed: `scrollTo` moves `visualViewport.offsetTop`, which is what
+    // `--app-viewport-top` positions the shell from, so the correction fought
+    // Safari every frame and was itself the jitter (clients/web/AGENTS.md).
+    const observePageScroll = () => {
       if (window.scrollX !== 0 || window.scrollY !== 0) {
-        const armed = isArmed()
-        perfMark(
-          armed
-            ? 'timeline:keyboard:page-scroll-reset'
-            : 'timeline:keyboard:page-scroll-observed',
-          { scrollX: window.scrollX, scrollY: window.scrollY },
-        )
-        if (armed) {
-          window.scrollTo(0, 0)
-        }
+        perfMark('timeline:keyboard:page-scroll-observed', {
+          scrollX: window.scrollX,
+          scrollY: window.scrollY,
+        })
       }
     }
-    window.addEventListener('scroll', resetPageScroll)
+    window.addEventListener('scroll', observePageScroll)
     return () => {
       viewport.removeEventListener('resize', update)
       viewport.removeEventListener('scroll', update)
@@ -482,10 +435,9 @@ function useVisualViewportShell(settings: AppServices['settings']): void {
       window.removeEventListener('pageshow', update)
       document.removeEventListener('focusin', update)
       document.removeEventListener('focusout', updateAfterBlur)
-      window.removeEventListener('scroll', resetPageScroll)
+      window.removeEventListener('scroll', observePageScroll)
       clear()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `pageScrollReset` is read per event inside `isArmed`, so the listeners must not be rebound when it flips
   }, [])
 }
 
@@ -898,7 +850,8 @@ function ShellChrome() {
   const pendingShareCount = incomingShares?.pending.value.length ?? 0
   const pendingSharesUnavailable = incomingShares?.unavailable.value ?? false
   const sharingSessionError = incomingShares?.sessionError.value ?? null
-  const mode = layoutMode(path)
+  const firstRun = awaitingFirstAccount(accounts)
+  const mode = layoutMode(path, firstRun)
   perfMark('shell:render', { path, mode })
   const collapsed = settings.sidebarCollapsed.value
   const sidebarWidth = settings.sidebarWidth.value
@@ -955,7 +908,6 @@ function ShellChrome() {
       location.route(withoutSearchParam(location.url), true)
     }
   }, [exclusiveModal, searchOpen, location])
-  const activeAccountExists = hasActiveAccount(accounts.accounts.value)
   const accountsLoading = accounts.loading.value
   const accountsError = accounts.error.value
   const roomListLoading = rooms.loading.value
@@ -1139,16 +1091,19 @@ function ShellChrome() {
       void accounts.refresh()
     }
   }, [accounts, accountsLoading])
+  // First run (ADR 0148 § 4). `/accounts` is exempt as well as the page
+  // itself: its own redirect carries the query string (`?recover=…`) across,
+  // and this one would drop it. The query of any other path is dropped on
+  // purpose: it belonged to a page the user could not open.
   useEffect(() => {
     if (
-      !accountsLoading &&
-      accountsError === null &&
-      !activeAccountExists &&
-      path !== '/accounts'
+      firstRun &&
+      path !== SETTINGS_ACCOUNTS_PATH &&
+      path !== LEGACY_ACCOUNTS_PATH
     ) {
-      location.route('/accounts', true)
+      location.route(SETTINGS_ACCOUNTS_PATH, true)
     }
-  }, [accountsError, accountsLoading, activeAccountExists, location, path])
+  }, [firstRun, location, path])
   useEffect(() => {
     const raw =
       typeof query.matrixLink === 'string'
@@ -1437,8 +1392,11 @@ function ShellChrome() {
         event.preventDefault()
         location.route('/rooms/dm')
       },
+      // Closes Settings from any of its pages, not one step back to the phone
+      // menu (ADR 0148 § 3). Not in first run, where `/` sends the user
+      // straight back.
       Escape: (event) => {
-        if (path !== '/settings') {
+        if (settingsPageOf(path) === null || firstRun) {
           return
         }
         event.preventDefault()
@@ -1725,8 +1683,15 @@ function ShellChrome() {
               <Route path="/rooms/create" component={RoomsIndex} />
               <Route path="/rooms/dm" component={RoomsIndex} />
               <Route path="/invites" component={InvitesPage} />
-              <Route path="/accounts" component={AccountsPage} />
+              <Route
+                path={LEGACY_ACCOUNTS_PATH}
+                component={LegacyAccountsRedirect}
+              />
               <Route path="/settings" component={SettingsPage} />
+              <Route path="/settings/general" component={SettingsPage} />
+              <Route path="/settings/accounts" component={SettingsPage} />
+              <Route path="/settings/notifications" component={SettingsPage} />
+              <Route path="/settings/advanced" component={SettingsPage} />
               <Route path="/pending-shares" component={PendingSharesPage} />
               <Route path="/licenses" component={LicensesPage} />
               <Route path="/privacy" component={PrivacyPage} />

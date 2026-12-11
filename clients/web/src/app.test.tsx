@@ -1364,7 +1364,7 @@ describe('App', () => {
     ).toBe('30px')
   })
 
-  it('leaves a spurious page scroll alone by default, and snaps it back only when the correction is enabled', async () => {
+  it('leaves a spurious page scroll alone rather than snapping it back', async () => {
     // `html`/`body`/`#app` declare the page itself never scrolls — `.timeline`
     // is the one scrollable region. iOS Safari's own focused-element-visible
     // heuristic does not know that: it can nudge the *document's* scroll
@@ -1406,15 +1406,10 @@ describe('App', () => {
     })
     window.dispatchEvent(new Event('scroll'))
 
-    // Off by default (ADR-less experiment result, recorded in AGENTS.md): the
-    // correction moves `visualViewport.offsetTop`, which is what the shell is
-    // positioned from, so it fought Safari every frame and *was* the jitter.
+    // The correction was removed (experiment recorded in AGENTS.md): it moved
+    // `visualViewport.offsetTop`, which is what the shell is positioned from,
+    // so it fought Safari every frame and *was* the jitter.
     expect(scrollTo).not.toHaveBeenCalled()
-
-    // Still reachable, and still corrects, for anyone comparing the two.
-    services.settings.pageScrollReset.value = true
-    window.dispatchEvent(new Event('scroll'))
-    expect(scrollTo).toHaveBeenCalledWith(0, 0)
   })
 
   it('reserves the standalone iOS keyboard accessory strip while editing', async () => {
@@ -1500,7 +1495,7 @@ describe('App', () => {
     expect(getByRole('tab', { name: 'Sign in with QR code' })).toBeTruthy()
     expect(queryByRole('heading', { name: 'Theme' })).toBeNull()
     expect(queryByRole('heading', { name: 'Rooms' })).toBeNull()
-    expect(window.location.pathname).toBe('/accounts')
+    expect(window.location.pathname).toBe('/settings/accounts')
   })
 
   it('keeps a signed-in user with no active account in the Accounts portal', async () => {
@@ -1517,7 +1512,9 @@ describe('App', () => {
       <App services={testServices()} />,
     )
 
-    await waitFor(() => expect(window.location.pathname).toBe('/accounts'))
+    await waitFor(() =>
+      expect(window.location.pathname).toBe('/settings/accounts'),
+    )
     expect(await findByRole('heading', { name: 'Accounts' })).toBeTruthy()
     await waitFor(() =>
       expect(queryByRole('heading', { name: 'Theme' })).toBeNull(),
@@ -1525,8 +1522,9 @@ describe('App', () => {
   })
 
   it('sign out drops back to the login bootstrap', async () => {
+    installAccountsPageHandlers()
     const services = testServices()
-    history.replaceState(null, '', '/settings')
+    history.replaceState(null, '', '/settings/accounts')
     const { findByRole } = render(<App services={services} />)
 
     const signOut = await findByRole('button', { name: 'Sign out' })
@@ -1536,26 +1534,136 @@ describe('App', () => {
     expect(services.auth.signedIn.value).toBe(false)
   })
 
-  it('Escape returns from Settings to the room list', async () => {
-    const services = testServices()
+  it.each(['/settings', '/settings/advanced'])(
+    'Escape returns from %s to the room list',
+    async (path) => {
+      const services = testServices()
+      history.replaceState(null, '', path)
+      const { findByRole } = render(<App services={services} />)
+
+      expect(await findByRole('heading', { name: 'Settings' })).toBeTruthy()
+      fireEvent.keyDown(document.body, { key: 'Escape' })
+
+      await waitFor(() => expect(window.location.pathname).toBe('/'))
+    },
+  )
+
+  it('opens Accounts from the Settings tabs, with the room list still beside it', async () => {
+    installAccountsPageHandlers()
     history.replaceState(null, '', '/settings')
-    const { findByRole } = render(<App services={services} />)
+    const { container, findByRole } = render(<App services={testServices()} />)
 
-    expect(await findByRole('heading', { name: 'Settings' })).toBeTruthy()
-    fireEvent.keyDown(document.body, { key: 'Escape' })
+    const tabs = await findByRole('navigation', { name: 'Settings' })
+    fireEvent.click(within(tabs).getByRole('link', { name: 'Accounts' }))
 
-    await waitFor(() => expect(window.location.pathname).toBe('/'))
+    expect(await findByRole('heading', { name: 'Add account' })).toBeTruthy()
+    expect(window.location.pathname).toBe('/settings/accounts')
+    expect(container.querySelector('.shell-body')!.className).toContain(
+      'mode-room-entry',
+    )
+    expect(
+      within(tabs)
+        .getByRole('link', { name: 'Accounts' })
+        .getAttribute('aria-current'),
+    ).toBe('page')
   })
 
-  it('navigates from Settings to unified account management', async () => {
+  // ADR 0148 § 4: the first-run rule and the `/accounts` redirect must land
+  // once on Settings → Accounts with the query intact, whichever runs first.
+  it.each([
+    ['an active account', 'active'],
+    ['no active account', 'deactivated'],
+  ] as const)(
+    'carries /accounts?recover=… to Settings → Accounts with %s',
+    async (_, state) => {
+      installAccountsPageHandlers()
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+          HttpResponse.json({ data: [{ ...ACCOUNT_DTO, state }] }),
+        ),
+      )
+      history.replaceState(null, '', `/accounts?recover=${ACCOUNT}`)
+      const length = history.length
+
+      const { findByLabelText } = render(<App services={testServices()} />)
+
+      await waitFor(() =>
+        expect(window.location.pathname).toBe('/settings/accounts'),
+      )
+      expect(window.location.search).toBe(`?recover=${ACCOUNT}`)
+      if (state === 'active') {
+        // The recovery form opens on the account the link names.
+        expect(await findByLabelText('Recovery key')).toBeTruthy()
+      }
+      // Replaced, not pushed: Back does not return to `/accounts`.
+      expect(history.length).toBe(length)
+    },
+  )
+
+  it('carries /accounts?recover=… across when first run is already holding the user', async () => {
+    // The race the § 4 exemption exists for: the account list has loaded, so
+    // the first-run rule is armed when `/accounts` is reached in the app.
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+        HttpResponse.json({
+          data: [{ ...ACCOUNT_DTO, state: 'deactivated', verified: null }],
+        }),
+      ),
+    )
+    history.replaceState(null, '', '/settings/accounts')
     const services = testServices()
-    history.replaceState(null, '', '/settings')
-    const { findByRole } = render(<App services={services} />)
+    render(<App services={services} />)
+    await waitFor(() => expect(services.accounts.loading.value).toBe(false))
 
-    fireEvent.click(await findByRole('link', { name: 'Manage accounts' }))
+    const anchor = document.createElement('a')
+    anchor.href = `/accounts?recover=${ACCOUNT}`
+    document.body.append(anchor)
+    fireEvent.click(anchor)
+    anchor.remove()
 
-    expect(await findByRole('heading', { name: 'Accounts' })).toBeTruthy()
-    expect(window.location.pathname).toBe('/accounts')
+    await waitFor(() =>
+      expect(window.location.pathname).toBe('/settings/accounts'),
+    )
+    expect(window.location.search).toBe(`?recover=${ACCOUNT}`)
+  })
+
+  it('drops the query of a page first run would not show', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+        HttpResponse.json({ data: [] }),
+      ),
+    )
+    history.replaceState(null, '', '/settings/advanced?x=1')
+
+    render(<App services={testServices()} />)
+
+    await waitFor(() =>
+      expect(window.location.pathname).toBe('/settings/accounts'),
+    )
+    expect(window.location.search).toBe('')
+  })
+
+  it('keeps first run full width, with no way to the other Settings pages', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+        HttpResponse.json({ data: [] }),
+      ),
+    )
+    history.replaceState(null, '', '/settings/accounts')
+    const { container, findByText, queryByRole } = render(
+      <App services={testServices()} />,
+    )
+
+    expect(await findByText('No accounts yet — add one below.')).toBeTruthy()
+    expect(container.querySelector('.shell-body')!.className).toContain(
+      'mode-utility',
+    )
+    expect(queryByRole('navigation', { name: 'Settings' })).toBeNull()
+
+    // Escape has nowhere to go: `/` would send the user straight back. The
+    // shell's handler calls `preventDefault` when it acts.
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true)
+    expect(window.location.pathname).toBe('/settings/accounts')
   })
 
   it('completes an OAuth callback and renders the signed-in shell', async () => {
@@ -1613,7 +1721,7 @@ describe('App', () => {
         provider: 'google',
         redirectUri: 'http://localhost:3000/oauth/callback',
         createdAt: Date.now(),
-        returnTo: '/settings',
+        returnTo: '/settings/accounts',
       }),
     })
     const storage = memoryStorage({
@@ -1634,7 +1742,7 @@ describe('App', () => {
     const { findByRole } = render(<App services={services} />)
 
     expect(await findByRole('heading', { name: 'Settings' })).toBeTruthy()
-    expect(window.location.pathname).toBe('/settings')
+    expect(window.location.pathname).toBe('/settings/accounts')
     expect(redeemed).toBe(1)
     expect(await services.auth.getToken()).toBe('fresh-access')
   })
@@ -1645,8 +1753,14 @@ describe('layoutMode (ADR 0062)', () => {
     ['/', 'rooms'],
     ['/acct-1/rooms/!ops:hs', 'room'],
     ['/acct-1/rooms/%21ops%3Ahs', 'room'],
+    // Redirected, and not a settings page itself.
     ['/accounts', 'utility'],
     ['/settings', 'room-entry'],
+    ['/settings/general', 'room-entry'],
+    ['/settings/accounts', 'room-entry'],
+    ['/settings/notifications', 'room-entry'],
+    ['/settings/advanced', 'room-entry'],
+    ['/settings/nonsense', 'utility'],
     ['/rooms/discover', 'room-entry'],
     ['/rooms/dm', 'room-entry'],
     ['/rooms/create', 'room-entry'],
@@ -1656,9 +1770,41 @@ describe('layoutMode (ADR 0062)', () => {
     ['/acct-1/rooms/', 'utility'],
     ['/acct-1/rooms', 'utility'],
   ])('%s → %s', (path, mode) => {
-    expect(layoutMode(path)).toBe(mode)
+    expect(layoutMode(path, false)).toBe(mode)
+  })
+
+  it('keeps first run on Settings → Accounts full width (ADR 0148 § 4)', () => {
+    expect(layoutMode('/settings/accounts', true)).toBe('utility')
+    // First run sends every other path here, so nothing else changes.
+    expect(layoutMode('/settings/general', true)).toBe('room-entry')
+    expect(layoutMode('/', true)).toBe('rooms')
   })
 })
+
+/** What Settings → Accounts reads for an account card and linked sign-ins. */
+function installAccountsPageHandlers(): void {
+  server.use(
+    http.get(
+      `${TEST_BASE_URL}/v1/accounts/:accountId/users/:userId/profile`,
+      () =>
+        HttpResponse.json({
+          data: {
+            user_id: ACCOUNT_DTO.user_id,
+            display_name: null,
+            avatar_url: null,
+          },
+        }),
+    ),
+    http.get(`${TEST_BASE_URL}/v1/accounts/:accountId/devices`, () =>
+      HttpResponse.json({
+        data: { user_id: ACCOUNT_DTO.user_id, devices: [] },
+      }),
+    ),
+    http.get(`${TEST_BASE_URL}/v1/management/oauth/identities`, () =>
+      HttpResponse.json({ data: [] }),
+    ),
+  )
+}
 
 /** Room navigation plus the event a notification deep link asks the thread panel to show. */
 function installNotificationRouteHandlers(): void {
@@ -1723,7 +1869,7 @@ describe('shell layout (ADR 0062)', () => {
     )
     unmount()
 
-    history.replaceState(null, '', '/accounts')
+    history.replaceState(null, '', '/licenses')
     const utility = render(<App services={testServices()} />)
     await waitFor(() =>
       expect(shellBody(utility.container).className).toContain('mode-utility'),
@@ -1731,7 +1877,7 @@ describe('shell layout (ADR 0062)', () => {
   })
 
   it('the sidebar stays mounted on a utility page (CSS hides it)', async () => {
-    history.replaceState(null, '', '/accounts')
+    history.replaceState(null, '', '/licenses')
     const { container, getByRole, queryByRole } = render(
       <App services={testServices()} />,
     )
@@ -1744,19 +1890,22 @@ describe('shell layout (ADR 0062)', () => {
     expect(queryByRole('button', { name: 'Hide rooms' })).toBeNull()
   })
 
-  it.each(['/rooms/discover', '/rooms/dm', '/rooms/create', '/settings'])(
-    'keeps the sidebar controls available on %s',
-    async (path) => {
-      history.replaceState(null, '', path)
-      const { container, getByRole } = render(<App services={testServices()} />)
+  it.each([
+    '/rooms/discover',
+    '/rooms/dm',
+    '/rooms/create',
+    '/settings',
+    '/settings/accounts',
+  ])('keeps the sidebar controls available on %s', async (path) => {
+    history.replaceState(null, '', path)
+    const { container, getByRole } = render(<App services={testServices()} />)
 
-      await waitFor(() =>
-        expect(shellBody(container).className).toContain('mode-room-entry'),
-      )
-      expect(getByRole('navigation', { name: 'Rooms' })).toBeTruthy()
-      expect(getByRole('button', { name: 'Hide rooms' })).toBeTruthy()
-    },
-  )
+    await waitFor(() =>
+      expect(shellBody(container).className).toContain('mode-room-entry'),
+    )
+    expect(getByRole('navigation', { name: 'Rooms' })).toBeTruthy()
+    expect(getByRole('button', { name: 'Hide rooms' })).toBeTruthy()
+  })
 
   it('the collapse toggle flips aria-expanded and persists the flag', async () => {
     const services = testServices()
@@ -2041,7 +2190,7 @@ describe('shell keyboard shortcuts (ADR 0078)', () => {
     expect(services.settings.sidebarCollapsed.value).toBe(false)
 
     cleanup()
-    history.replaceState(null, '', '/accounts')
+    history.replaceState(null, '', '/licenses')
     const utility = testServices()
     render(<App services={utility} />)
     await waitFor(() =>
@@ -2252,7 +2401,7 @@ describe('shell keyboard shortcuts (ADR 0078)', () => {
   })
 
   it('SAS displaces the device picker so only one modal is mounted', async () => {
-    history.replaceState(null, '', '/accounts')
+    history.replaceState(null, '', '/settings/accounts')
     server.use(
       http.get(
         `${TEST_BASE_URL}/v1/accounts/:accountId/users/:userId/profile`,

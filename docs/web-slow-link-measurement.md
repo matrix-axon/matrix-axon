@@ -40,7 +40,7 @@ H1 and H2 are the leading candidates and are not mutually exclusive.
 
 ## Reading the overlay
 
-Enable **Settings → Debug → Performance instrumentation** (not `?perf=1`: that flag latches before any store exists and can silently mask the ordering, see ADR 0077).
+Enable **Settings → Advanced → Debug → Performance instrumentation** (not `?perf=1`: that flag latches before any store exists and can silently mask the ordering, see ADR 0077).
 Each cold room open then emits one summary line, up to four `:req` request lines, and up to four `:api` lines.
 
 **Turn off "Show the live readout on screen" and turn on "Keep performance summaries on this device".**

@@ -17,7 +17,8 @@ import {
   it,
   vi,
 } from 'vitest'
-import { ServicesContext } from '../../services'
+import { LocationProvider } from 'preact-iso'
+import { ServicesContext, type AppServices } from '../../services'
 import {
   resetInstallPromptForTest,
   setupInstallPromptCapture,
@@ -25,6 +26,7 @@ import {
 } from '../../install-prompt'
 import { BUILD_INFO } from '../../build-info'
 import { TEST_BASE_URL, testServices } from '../../test/services'
+import { SINGLE_PANE_QUERY } from '../../layout'
 import { SettingsPage } from './SettingsPage'
 import { createIncomingShareStore } from '../../incoming-share/store'
 
@@ -49,6 +51,9 @@ const server = setupServer(
   http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
     HttpResponse.json({ data: [] }),
   ),
+  http.get(`${TEST_BASE_URL}/v1/management/oauth/identities`, () =>
+    HttpResponse.json({ data: [] }),
+  ),
   http.get(`${TEST_BASE_URL}/v1/status`, () =>
     HttpResponse.json({
       data: { backfill: { paused: false, free_bytes: 0, accounts: [] } },
@@ -64,8 +69,331 @@ afterEach(() => {
   resetInstallPromptForTest()
   server.resetHandlers()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+  window.history.replaceState(null, '', '/')
 })
 afterAll(() => server.close())
+
+/** Settings at `path`, as the router shows it there (ADR 0148). */
+function settingsAt(path: string, services: AppServices) {
+  window.history.replaceState(null, '', path)
+  return render(
+    <ServicesContext.Provider value={services}>
+      <LocationProvider>
+        <SettingsPage />
+      </LocationProvider>
+    </ServicesContext.Provider>,
+  )
+}
+
+/** The single-pane (phone) layout, where `/settings` is a menu. */
+function asSinglePane(): void {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        media: query,
+        matches: query === SINGLE_PANE_QUERY,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }) as MediaQueryList,
+  )
+}
+
+describe('Settings pages (ADR 0148)', () => {
+  it('shows General at /settings in the two-pane layout, without rewriting the URL', () => {
+    const { getByRole, queryByRole } = settingsAt('/settings', testServices())
+
+    expect(getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy()
+    const nav = getByRole('navigation', { name: 'Settings' })
+    const links = within(nav).getAllByRole('link')
+    expect(links.map((link) => link.textContent)).toEqual([
+      'General',
+      'Accounts',
+      'Notifications',
+      'Advanced',
+    ])
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/settings/general',
+      '/settings/accounts',
+      '/settings/notifications',
+      '/settings/advanced',
+    ])
+    expect(
+      within(nav)
+        .getByRole('link', { name: 'General' })
+        .getAttribute('aria-current'),
+    ).toBe('page')
+    expect(getByRole('heading', { name: 'Theme' })).toBeTruthy()
+    expect(queryByRole('heading', { name: 'Notifications' })).toBeNull()
+    expect(queryByRole('link', { name: 'Settings' })).toBeNull()
+    expect(window.location.pathname).toBe('/settings')
+  })
+
+  it.each([
+    ['/settings/general', 'General', 'Theme'],
+    ['/settings/notifications', 'Notifications', 'Notifications'],
+    ['/settings/advanced', 'Advanced', 'Axon status'],
+  ])('marks %s as the current tab', async (path, tab, heading) => {
+    const { findByRole, getByRole } = settingsAt(path, testServices())
+
+    const current = within(getByRole('navigation', { name: 'Settings' }))
+      .getAllByRole('link')
+      .filter((link) => link.getAttribute('aria-current') === 'page')
+    expect(current.map((link) => link.textContent)).toEqual([tab])
+    expect(
+      await findByRole('heading', { level: 2, name: heading }),
+    ).toBeTruthy()
+  })
+
+  it('puts each panel on the page ADR 0148 gives it', async () => {
+    const services = testServices({
+      platform: { browserCanAdoptApp: false, defaultApiBaseUrl: null },
+    })
+    // An empty list with nothing to link hides Linked sign-ins altogether.
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/management/oauth/identities`, () =>
+        HttpResponse.json({
+          data: [
+            {
+              id: '11111111-0000-4000-8000-000000000002',
+              provider: 'google',
+              email: 'owner@example.org',
+              linked_at: '2026-08-01T12:00:00Z',
+              current: true,
+              sign_in_available: true,
+            },
+          ],
+        }),
+      ),
+    )
+    // Axon status and the account list draw once their reads answer.
+    const headings = async (path: string, waitFor: string) => {
+      const { findByRole, getAllByRole, unmount } = settingsAt(path, services)
+      await findByRole('heading', { level: 2, name: waitFor })
+      const names = getAllByRole('heading', { level: 2 }).map(
+        (heading) => heading.textContent,
+      )
+      unmount()
+      return names
+    }
+
+    expect(await headings('/settings/general', 'Theme')).toEqual([
+      'Theme',
+      'Messages',
+      'Link previews',
+      'Rooms',
+    ])
+    expect(await headings('/settings/notifications', 'Notifications')).toEqual([
+      'Notifications',
+      'App icon',
+    ])
+    expect(await headings('/settings/advanced', 'Axon status')).toEqual([
+      'Axon status',
+      'Debug',
+    ])
+    expect(await headings('/settings/accounts', 'Linked sign-ins')).toEqual([
+      'Authorize another Matrix device',
+      'Add account',
+      'Linked sign-ins',
+      'Axon Server',
+      'Session',
+    ])
+  })
+
+  it('offers a menu of the four pages at /settings on a phone', () => {
+    asSinglePane()
+    const { getByRole, queryByRole } = settingsAt('/settings', testServices())
+
+    expect(getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy()
+    const menu = getByRole('navigation', { name: 'Settings' })
+    const general = within(menu).getByRole('link', { name: 'General' })
+    expect(general.getAttribute('href')).toBe('/settings/general')
+    expect(general.getAttribute('aria-current')).toBeNull()
+    expect(
+      document.getElementById(general.getAttribute('aria-describedby')!)
+        ?.textContent,
+    ).toBe('Theme, messages, rooms')
+    expect(within(menu).getAllByRole('link')).toHaveLength(4)
+    expect(queryByRole('heading', { name: 'Theme' })).toBeNull()
+  })
+
+  it.each([
+    ['a browser', true, 'Message alerts'],
+    ['a packaged build', false, 'Message alerts, app icon badge'],
+  ])(
+    'summarizes each page by what it holds today in %s',
+    (_name, browserCanAdoptApp, notifications) => {
+      asSinglePane()
+      const { getByRole } = settingsAt(
+        '/settings',
+        testServices({ platform: { browserCanAdoptApp } }),
+      )
+
+      const menu = getByRole('navigation', { name: 'Settings' })
+      const summary = (name: string) =>
+        document.getElementById(
+          within(menu)
+            .getByRole('link', { name })
+            .getAttribute('aria-describedby')!,
+        )?.textContent
+      // A browser keeps the badge in General's Install app panel, and the
+      // version is in every page's footer, until ADR 0148 § 7 step 3.
+      expect(summary('Notifications')).toBe(notifications)
+      expect(summary('Advanced')).toBe('Debugging, server status')
+    },
+  )
+
+  it('says signing out keeps the settings on every page, not just Accounts', async () => {
+    const { findByRole, getByText } = settingsAt(
+      '/settings/accounts',
+      testServices(),
+    )
+
+    expect(await findByRole('button', { name: 'Sign out' })).toBeTruthy()
+    expect(
+      getByText(/Your settings on every Settings page are kept\./),
+    ).toBeTruthy()
+  })
+
+  it('gives each page a way back to the menu on a phone, in place of the tabs', async () => {
+    asSinglePane()
+    const { findByRole, getByRole, queryByRole } = settingsAt(
+      '/settings/advanced',
+      testServices(),
+    )
+
+    expect(getByRole('heading', { level: 1, name: 'Advanced' })).toBeTruthy()
+    expect(getByRole('link', { name: 'Settings' }).getAttribute('href')).toBe(
+      '/settings',
+    )
+    expect(queryByRole('navigation', { name: 'Settings' })).toBeNull()
+    expect(await findByRole('heading', { name: 'Axon status' })).toBeTruthy()
+  })
+
+  it('stacks a phone page over the menu its back swipe reveals, hidden until then', () => {
+    asSinglePane()
+    const { container } = settingsAt('/settings/advanced', testServices())
+
+    const surface = container.querySelector('.settings-back-surface')!
+    expect(surface.classList.contains('settings-stacked')).toBe(true)
+    const menu = surface.querySelector<HTMLElement>('.settings-back-menu')!
+    // Before the page in the DOM, so the page paints over it.
+    expect(
+      menu.nextElementSibling?.classList.contains('settings-back-pane'),
+    ).toBe(true)
+    expect(menu.hidden).toBe(true)
+    expect(
+      within(menu)
+        .getAllByRole('link', { hidden: true })
+        .slice(0, 4)
+        .map((link) => link.getAttribute('href')),
+    ).toEqual([
+      '/settings/general',
+      '/settings/accounts',
+      '/settings/notifications',
+      '/settings/advanced',
+    ])
+  })
+
+  it.each([
+    ['the phone menu', '/settings', true],
+    ['a page beside the room list', '/settings/advanced', false],
+  ])('does not stack %s', (_name, path, singlePane) => {
+    if (singlePane) {
+      asSinglePane()
+    }
+    const { container } = settingsAt(path, testServices())
+
+    expect(container.querySelector('.settings-stacked')).toBeNull()
+    expect(container.querySelector('.settings-back-menu')).toBeNull()
+  })
+
+  it('does not stack first run on a phone, which has no menu to go back to', async () => {
+    asSinglePane()
+    const { container, findByText } = settingsAt(
+      '/settings/accounts',
+      testServices({ platform: { defaultApiBaseUrl: null } }),
+    )
+
+    expect(await findByText('No accounts yet — add one below.')).toBeTruthy()
+    expect(container.querySelector('.settings-stacked')).toBeNull()
+    expect(container.querySelector('.settings-back-menu')).toBeNull()
+  })
+
+  it('shows the Accounts page alone in first run, with Change server and Sign out', async () => {
+    const services = testServices({
+      platform: { defaultApiBaseUrl: null },
+    })
+    const { findByText, getByRole, queryByRole } = settingsAt(
+      '/settings/accounts',
+      services,
+    )
+
+    expect(await findByText('No accounts yet — add one below.')).toBeTruthy()
+    expect(getByRole('heading', { level: 1, name: 'Accounts' })).toBeTruthy()
+    expect(queryByRole('navigation', { name: 'Settings' })).toBeNull()
+    expect(queryByRole('link', { name: 'Settings' })).toBeNull()
+    expect(queryByRole('link', { name: 'Privacy policy' })).toBeNull()
+    expect(getByRole('button', { name: 'Change server' })).toBeTruthy()
+
+    fireEvent.click(getByRole('button', { name: 'Sign out' }))
+    expect(services.auth.signedIn.value).toBe(false)
+  })
+
+  // Linked sign-ins asks the Axon management API, which needs the Axon session
+  // and no Matrix account, so it works in first run. When it cannot load, the
+  // failure stays inside its own panel and the rest of the page still works.
+  it.each([
+    [
+      'lists linked sign-ins',
+      HttpResponse.json({
+        data: [
+          {
+            id: '11111111-0000-4000-8000-000000000002',
+            provider: 'google',
+            email: 'owner@example.org',
+            linked_at: '2026-08-01T12:00:00Z',
+            current: true,
+            sign_in_available: true,
+          },
+        ],
+      }),
+      /owner@example\.org/,
+    ],
+    [
+      'keeps a linked sign-ins failure inside its panel',
+      HttpResponse.json(
+        { error: { code: 'internal', message: 'database unavailable' } },
+        { status: 500 },
+      ),
+      /Could not load linked sign-ins: database unavailable/,
+    ],
+  ])('first run %s', async (_name, response, shown) => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/management/oauth/identities`, () =>
+        response.clone(),
+      ),
+    )
+    const services = testServices()
+    const { findByText, getByRole, queryByRole } = settingsAt(
+      '/settings/accounts',
+      services,
+    )
+
+    expect(await findByText('No accounts yet — add one below.')).toBeTruthy()
+    expect(queryByRole('navigation', { name: 'Settings' })).toBeNull()
+    expect(await findByText(shown)).toBeTruthy()
+    expect(getByRole('heading', { name: 'Linked sign-ins' })).toBeTruthy()
+    expect(getByRole('heading', { name: 'Add account' })).toBeTruthy()
+
+    fireEvent.click(getByRole('button', { name: 'Sign out' }))
+    expect(services.auth.signedIn.value).toBe(false)
+  })
+})
 
 describe('SettingsPage', () => {
   it('keeps a native recovery entry in settings when the inbox is empty', () => {
@@ -75,22 +403,14 @@ describe('SettingsPage', () => {
       services.api,
       services.timelines,
     )
-    const { getByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByRole } = settingsAt('/settings/general', services)
     expect(
       getByRole('link', { name: 'Pending shares' }).getAttribute('href'),
     ).toBe('/pending-shares')
   })
   it('reflects and updates the theme setting', () => {
     const services = testServices()
-    const { getByLabelText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByLabelText } = settingsAt('/settings/general', services)
 
     expect((getByLabelText('System') as HTMLInputElement).checked).toBe(true)
 
@@ -105,11 +425,7 @@ describe('SettingsPage', () => {
       platform: { linkPreview: vi.fn() },
     })
     services.settings.linkPreviews.value = 'device'
-    const { getByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByRole } = settingsAt('/settings/general', services)
     const group = getByRole('radiogroup', { name: 'Link previews' })
     const device = within(group).getByRole('radio', {
       name: 'On this device',
@@ -130,11 +446,7 @@ describe('SettingsPage', () => {
   it('offers Off and the homeserver on request in a browser', () => {
     const services = testServices()
     services.settings.linkPreviews.value = 'device'
-    const { getByRole, getByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByRole, getByText } = settingsAt('/settings/general', services)
     const group = getByRole('radiogroup', { name: 'Link previews' })
     const device = within(group).getByRole('radio', {
       name: 'On this device',
@@ -157,11 +469,7 @@ describe('SettingsPage', () => {
 
   it('picks a state-event tier, persisted rather than per-room', () => {
     const services = testServices()
-    const { getByLabelText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByLabelText } = settingsAt('/settings/general', services)
     const important = getByLabelText(
       'Membership and profile changes',
     ) as HTMLInputElement
@@ -176,11 +484,7 @@ describe('SettingsPage', () => {
 
   it('toggles hidden deleted messages off by default', () => {
     const services = testServices()
-    const { getByLabelText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByLabelText } = settingsAt('/settings/general', services)
     const box = getByLabelText('Hide deleted messages') as HTMLInputElement
 
     expect(box.checked).toBe(false)
@@ -219,10 +523,9 @@ describe('SettingsPage', () => {
       ),
     )
     const services = testServices()
-    const { getByLabelText, getByRole, getByText, queryByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByLabelText, getByRole, getByText, queryByRole } = settingsAt(
+      '/settings/general',
+      services,
     )
     await waitFor(() =>
       expect((getByLabelText('Double tap') as HTMLSelectElement).value).toBe(
@@ -302,37 +605,25 @@ describe('SettingsPage', () => {
     })
   })
 
-  it('hides debug settings until Debug is selected', () => {
+  it('shows the Debug settings outright on Advanced, with no disclosure button', () => {
     const services = testServices()
-    const { getByRole, queryByLabelText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByRole, queryByRole, queryByLabelText } = settingsAt(
+      '/settings/advanced',
+      services,
     )
 
-    expect(queryByLabelText('Developer mode')).toBeNull()
-    expect(queryByLabelText('Performance instrumentation')).toBeNull()
-    expect(queryByLabelText('Correct iOS keyboard page drift')).toBeNull()
-
-    fireEvent.click(getByRole('button', { name: 'Debug' }))
-
+    expect(getByRole('heading', { level: 2, name: 'Debug' })).toBeTruthy()
+    expect(queryByRole('button', { name: 'Debug' })).toBeNull()
     expect(queryByLabelText('Developer mode')).not.toBeNull()
     expect(queryByLabelText('Performance instrumentation')).not.toBeNull()
-    expect(queryByLabelText('Correct iOS keyboard page drift')).not.toBeNull()
-
-    fireEvent.click(getByRole('button', { name: 'Debug' }))
-
-    expect(queryByLabelText('Developer mode')).toBeNull()
+    expect(queryByLabelText('Show the live readout on screen')).not.toBeNull()
+    // Removed with the correction it controlled.
+    expect(queryByLabelText('Correct iOS keyboard page drift')).toBeNull()
   })
 
   it('toggles developer mode from the Debug section', () => {
     const services = testServices()
-    const { getByLabelText, getByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
-    fireEvent.click(getByRole('button', { name: 'Debug' }))
+    const { getByLabelText } = settingsAt('/settings/advanced', services)
     const box = getByLabelText('Developer mode') as HTMLInputElement
 
     expect(box.checked).toBe(false)
@@ -342,25 +633,6 @@ describe('SettingsPage', () => {
     expect(box.checked).toBe(true)
   })
 
-  it('links to unified account management and keeps browser sign-out', () => {
-    const services = testServices()
-    const { getByRole, queryByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
-
-    expect(getByRole('heading', { name: 'Accounts' })).toBeTruthy()
-    const manageAccounts = getByRole('link', { name: 'Manage accounts' })
-    expect(manageAccounts).toHaveProperty('pathname', '/accounts')
-    expect(manageAccounts.classList.contains('button-link')).toBe(true)
-    expect(queryByRole('button', { name: 'Log in' })).toBeNull()
-    expect(queryByRole('button', { name: 'Delete' })).toBeNull()
-
-    fireEvent.click(getByRole('button', { name: 'Sign out' }))
-    expect(services.auth.signedIn.value).toBe(false)
-  })
-
   it('registers the browser matrix protocol handler from the opt-in checkbox', () => {
     const registerProtocolHandler = vi.fn()
     const restore = mockNavigatorProperty(
@@ -368,10 +640,9 @@ describe('SettingsPage', () => {
       registerProtocolHandler,
     )
     const services = testServices()
-    const { getByLabelText, getByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByLabelText, getByText } = settingsAt(
+      '/settings/general',
+      services,
     )
     const box = getByLabelText('Handle matrix: links') as HTMLInputElement
 
@@ -393,10 +664,9 @@ describe('SettingsPage', () => {
   it('disables matrix protocol registration when unsupported', () => {
     const restore = mockNavigatorProperty('registerProtocolHandler', undefined)
     const services = testServices()
-    const { getByLabelText, getByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByLabelText, getByText } = settingsAt(
+      '/settings/general',
+      services,
     )
 
     expect(
@@ -427,11 +697,7 @@ describe('SettingsPage', () => {
     })
     window.dispatchEvent(event)
     const services = testServices()
-    const { findByRole, findByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { findByRole, findByText } = settingsAt('/settings/general', services)
 
     fireEvent.click(await findByRole('button', { name: 'Add to home screen' }))
 
@@ -459,10 +725,9 @@ describe('SettingsPage', () => {
     })
     window.dispatchEvent(event)
     const services = testServices()
-    const { findByRole, findByText, getByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByRole, findByText, getByRole } = settingsAt(
+      '/settings/general',
+      services,
     )
 
     expect(getByRole('heading', { name: 'Desktop app' })).toBeTruthy()
@@ -479,11 +744,7 @@ describe('SettingsPage', () => {
       'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)',
     )
     const services = testServices()
-    const { getByText, queryByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByText, queryByRole } = settingsAt('/settings/general', services)
 
     expect(getByText('Tap the Share button in Safari.')).toBeTruthy()
     expect(getByText('Choose Add to Home Screen.')).toBeTruthy()
@@ -498,11 +759,7 @@ describe('SettingsPage', () => {
     )
     cleanupPromptCapture = setupInstallPromptCapture(window)
     const services = testServices()
-    const { findByRole, getByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { findByRole, getByText } = settingsAt('/settings/general', services)
     expect(getByText(/Open your browser menu/)).toBeTruthy()
     const event = new Event('beforeinstallprompt', {
       cancelable: true,
@@ -560,11 +817,7 @@ describe('SettingsPage', () => {
       ),
     )
     const services = testServices()
-    const { findByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { findByRole } = settingsAt('/settings/general', services)
 
     fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
 
@@ -612,11 +865,7 @@ describe('SettingsPage', () => {
       }),
     )
     const services = testServices()
-    const { findByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { findByRole } = settingsAt('/settings/general', services)
 
     fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
 
@@ -639,11 +888,7 @@ describe('SettingsPage', () => {
 
   it('shows the web client build version', () => {
     const services = testServices()
-    const { getByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByText } = settingsAt('/settings/general', services)
 
     expect(getByText(/Web client/)).toBeTruthy()
   })
@@ -654,10 +899,9 @@ describe('SettingsPage', () => {
       configurable: true,
       value: { writeText },
     })
-    const { getByRole, findByRole } = render(
-      <ServicesContext.Provider value={testServices()}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByRole, findByRole } = settingsAt(
+      '/settings/general',
+      testServices(),
     )
 
     fireEvent.click(getByRole('button', { name: 'Copy web client version' }))
@@ -674,10 +918,9 @@ describe('SettingsPage', () => {
       value: { writeText },
     })
     const services = testServices()
-    const { getByRole, getByText, findByRole } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByRole, getByText, findByRole } = settingsAt(
+      '/settings/general',
+      services,
     )
 
     const id = services.deviceState.deviceId
@@ -692,11 +935,7 @@ describe('SettingsPage', () => {
   it('hides the server panel in a browser, where the server is not a choice', () => {
     // `browserPlatform().defaultApiBaseUrl` is `'/'`, so offering to "change"
     // the server would be offering to break a same-origin deployment.
-    const { queryByRole } = render(
-      <ServicesContext.Provider value={testServices()}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { queryByRole } = settingsAt('/settings/accounts', testServices())
 
     expect(queryByRole('button', { name: 'Change server' })).toBe(null)
   })
@@ -712,11 +951,7 @@ describe('SettingsPage', () => {
       ...services,
       platform: { ...services.platform, defaultApiBaseUrl: null },
     }
-    const { getByText, getByRole } = render(
-      <ServicesContext.Provider value={shell}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByText, getByRole } = settingsAt('/settings/accounts', shell)
 
     expect(getByRole('button', { name: 'Change server' })).toBeTruthy()
     expect(getByText('No server configured.')).toBeTruthy()
@@ -746,11 +981,7 @@ function mockNavigatorProperty(
 describe('the update control', () => {
   function renderWith(platform?: { updatesFromOrigin: boolean }) {
     const services = testServices(platform === undefined ? {} : { platform })
-    return render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    return settingsAt('/settings/general', services)
   }
 
   it('offers a check in a browser, where a deploy can replace the bundle', () => {
@@ -774,11 +1005,7 @@ describe('the update control', () => {
 describe('the settings a browser grants', () => {
   function renderWith(platform?: { browserCanAdoptApp: boolean }) {
     const services = testServices(platform === undefined ? {} : { platform })
-    return render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    return settingsAt('/settings/general', services)
   }
 
   it('offers the home screen and matrix: link settings in a browser', () => {
@@ -814,10 +1041,9 @@ describe('message notifications', () => {
         requestNotificationPermission,
       },
     })
-    const { findByRole, findByText, queryByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByRole, findByText, queryByText } = settingsAt(
+      '/settings/notifications',
+      services,
     )
 
     expect(queryByText('Matrix links')).toBeNull()
@@ -847,10 +1073,9 @@ describe('message notifications', () => {
         requestNotificationPermission: () => Promise.resolve('unsupported'),
       },
     })
-    const { findByText, queryByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByText, queryByText } = settingsAt(
+      '/settings/notifications',
+      services,
     )
     expect(
       await findByText(
@@ -867,10 +1092,9 @@ describe('message notifications', () => {
         requestNotificationPermission: () => Promise.reject(new Error('nope')),
       },
     })
-    const { findByRole, findByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByRole, findByText } = settingsAt(
+      '/settings/notifications',
+      services,
     )
     fireEvent.click(
       await findByRole('checkbox', { name: 'Message notifications' }),
@@ -883,11 +1107,7 @@ describe('message notifications', () => {
 
   it('offers a disclosure choice only when this device can register for push', async () => {
     const browser = testServices()
-    const hidden = render(
-      <ServicesContext.Provider value={browser}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const hidden = settingsAt('/settings/notifications', browser)
     expect(hidden.queryByRole('radio', { name: 'New activity' })).toBeNull()
     hidden.unmount()
 
@@ -915,10 +1135,9 @@ describe('message notifications', () => {
     })
     services.remotePushError.value =
       'Axon could not register this device for push.'
-    const { findByRole, findByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByRole, findByText } = settingsAt(
+      '/settings/notifications',
+      services,
     )
     expect(
       (
@@ -961,14 +1180,11 @@ describe('the app icon badge', () => {
   }
 
   it('says the Android launcher cannot show the count', () => {
-    const { getByText, queryByText } = render(
-      <ServicesContext.Provider
-        value={testServices({
-          platform: { browserCanAdoptApp: false, iconBadgeSupport: 'none' },
-        })}
-      >
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByText, queryByText } = settingsAt(
+      '/settings/notifications',
+      testServices({
+        platform: { browserCanAdoptApp: false, iconBadgeSupport: 'none' },
+      }),
     )
     expect(
       getByText(
@@ -983,18 +1199,15 @@ describe('the app icon badge', () => {
     const notificationPermission = vi.fn(() =>
       Promise.resolve('default' as const),
     )
-    render(
-      <ServicesContext.Provider
-        value={testServices({
-          platform: {
-            browserCanAdoptApp: false,
-            iconBadgeSupport: 'launcher-dependent',
-            notificationPermission,
-          },
-        })}
-      >
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    settingsAt(
+      '/settings/notifications',
+      testServices({
+        platform: {
+          browserCanAdoptApp: false,
+          iconBadgeSupport: 'launcher-dependent',
+          notificationPermission,
+        },
+      }),
     )
     // Message notifications still read it once. The badge section must not
     // add a second call on a desktop shell.
@@ -1002,17 +1215,14 @@ describe('the app icon badge', () => {
   })
 
   it('says a Linux shell badges only through a Unity launcher', () => {
-    const { getByText, queryByText } = render(
-      <ServicesContext.Provider
-        value={testServices({
-          platform: {
-            browserCanAdoptApp: false,
-            iconBadgeSupport: 'launcher-dependent',
-          },
-        })}
-      >
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { getByText, queryByText } = settingsAt(
+      '/settings/notifications',
+      testServices({
+        platform: {
+          browserCanAdoptApp: false,
+          iconBadgeSupport: 'launcher-dependent',
+        },
+      }),
     )
     expect(
       getByText(
@@ -1034,10 +1244,9 @@ describe('the app icon badge', () => {
         requestNotificationPermission,
       },
     })
-    const { findByRole, findByText, queryByRole, queryByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByRole, findByText, queryByRole, queryByText } = settingsAt(
+      '/settings/notifications',
+      services,
     )
     expect(queryByText(/Safari only displays this badge/)).toBeNull()
     expect(
@@ -1079,10 +1288,9 @@ describe('the app icon badge', () => {
     })
     const note =
       'Message notifications are off, so this count does not update while Axon is suspended.'
-    const { findByText, queryByText } = render(
-      <ServicesContext.Provider value={services}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByText, queryByText } = settingsAt(
+      '/settings/notifications',
+      services,
     )
     // The defaults: badge on, message notifications off.
     expect(services.settings.appBadgeEnabled.value).toBe(true)
@@ -1102,18 +1310,15 @@ describe('the app icon badge', () => {
   })
 
   it('points a denied iOS shell at Settings', async () => {
-    const { findByText, queryByRole } = render(
-      <ServicesContext.Provider
-        value={testServices({
-          platform: {
-            browserCanAdoptApp: false,
-            iconBadgeSupport: 'permission',
-            notificationPermission: () => Promise.resolve('denied'),
-          },
-        })}
-      >
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { findByText, queryByRole } = settingsAt(
+      '/settings/notifications',
+      testServices({
+        platform: {
+          browserCanAdoptApp: false,
+          iconBadgeSupport: 'permission',
+          notificationPermission: () => Promise.resolve('denied'),
+        },
+      }),
     )
     expect(
       await findByText(
@@ -1137,18 +1342,15 @@ describe('the app icon badge', () => {
     const notificationPermission = vi.fn(() =>
       Promise.resolve('default' as const),
     )
-    const { queryByRole, queryByText } = render(
-      <ServicesContext.Provider
-        value={testServices({
-          platform: {
-            browserCanAdoptApp: false,
-            iconBadgeSupport: 'native',
-            notificationPermission,
-          },
-        })}
-      >
-        <SettingsPage />
-      </ServicesContext.Provider>,
+    const { queryByRole, queryByText } = settingsAt(
+      '/settings/notifications',
+      testServices({
+        platform: {
+          browserCanAdoptApp: false,
+          iconBadgeSupport: 'native',
+          notificationPermission,
+        },
+      }),
     )
     // Message notifications still read permission once. The badge section
     // must not add a second call, and must not offer the iOS button.
@@ -1163,11 +1365,7 @@ describe('the app icon badge', () => {
   })
 
   it('explains a browser whose Badging API is absent', () => {
-    const { getByText } = render(
-      <ServicesContext.Provider value={testServices()}>
-        <SettingsPage />
-      </ServicesContext.Provider>,
-    )
+    const { getByText } = settingsAt('/settings/general', testServices())
     expect(getByText(/Not available in this browser right now/)).toBeTruthy()
   })
 })

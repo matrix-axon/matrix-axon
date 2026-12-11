@@ -93,7 +93,7 @@ shows it.
 | Trust warnings (ADR 0136)                               | **not covered**       | **not covered**                                                                                                               | **not covered** |
 | Exclude insecure devices (ADR 0136)                     | **n/a**               | **not covered** — the demo leaves the policy off                                                                              | **not covered** |
 | Device verification (SAS)                               | **not covered**       | **not covered** — web UI exists; corpus has no second device                                                                  | **not covered** |
-| Megolm key backup snapshot and enable (ADR 0098)        | **not covered**       | **not covered** — `/accounts` is not a demo scene                                                                             | **not covered** |
+| Megolm key backup snapshot and enable (ADR 0098)        | **not covered**       | **not covered** — Settings → Accounts is not a demo scene                                                                     | **not covered** |
 | Matrix OAuth QR account acquisition                     | **n/a**               | **not covered** — demo stack has no MAS or second trusted device                                                              | **not covered** |
 | Matrix OAuth QR device authorization                    | **n/a**               | **not covered** — demo stack has no MAS or second client to authorize                                                         | **not covered** |
 | Matrix OAuth browser sign-in                            | **n/a**               | **not covered** — demo stack has no MAS, and the approval happens on its page                                                 | **not covered** |
@@ -355,7 +355,7 @@ This automated coverage does not add a recorded scene.
 The native iOS text/link/photo Share Extension adds an account/room picker with validated last-destination restore, editable message/card preview, supplied metadata followed by explicit restricted HTTPS preview acquisition, separately confirmed homeserver lookup, Send, and durable draft/unknown-outcome recovery.
 The photo increment adds ordered photo thumbnails/filenames, compact multiline-capable captions below each filename, an independent source message, cached previews with retry, top-right trash controls, automatic dismissal after confirmed success, removal before sending, individual and batch size pickers with upload estimates, and per-item partial-delivery recovery.
 Photo-specific native/simulator and browser recovery tests complement the signed iPhone/iPad checklist; signed photo acceptance and a native photo recording remain outstanding.
-Settings → Sharing keeps a recovery link available when the inbox is empty.
+Settings → General → Sharing keeps a recovery link available when the inbox is empty.
 Recovery now also has a conditional toolbar entry with a count or read-failure badge and confirmed bulk clearing that fences idle composers and preserves in-flight sends and newly arriving shares.
 The native composer omits routine introductory instructions, places an accessible reload icon beside Destination, and shows image removal only for previews that contain an image.
 Bulk preview removal appears only for multiple included previews.

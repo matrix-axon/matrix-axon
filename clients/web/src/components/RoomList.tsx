@@ -9,6 +9,7 @@ import {
   useState,
 } from 'preact/hooks'
 import { SINGLE_PANE_QUERY, layoutMode } from '../layout'
+import { awaitingFirstAccount } from '../stores/accounts'
 import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import { ErrorBanner } from './ErrorBanner'
@@ -703,7 +704,10 @@ export function RoomList() {
       'mod+k': (event) => {
         event.preventDefault()
         settings.sidebarCollapsed.value = false
-        if (layoutMode(location.path) === 'utility') {
+        if (
+          layoutMode(location.path, awaitingFirstAccount(accountStore)) ===
+          'utility'
+        ) {
           location.route('/')
         }
         setFocusFilter(true)
@@ -766,7 +770,10 @@ export function RoomList() {
     '+': (event) => {
       event.preventDefault()
       settings.sidebarCollapsed.value = false
-      if (layoutMode(location.path) === 'utility') {
+      if (
+        layoutMode(location.path, awaitingFirstAccount(accountStore)) ===
+        'utility'
+      ) {
         location.route('/')
       }
       setTimeout(() => {

@@ -67,7 +67,7 @@ function renderPage(
   accounts: unknown[] | (() => unknown[]) = [],
   pendingStorage?: Storage,
 ) {
-  window.history.replaceState(null, '', '/accounts')
+  window.history.replaceState(null, '', '/settings/accounts')
   server.use(
     http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
       HttpResponse.json({
@@ -177,7 +177,7 @@ describe('browser sign-in on the Accounts page', () => {
     await page.findByText(/not verified yet/)
     // QR sign-in leaves for the room list here; this must not, or the user
     // lands in rooms that cannot decrypt with no hint why.
-    expect(window.location.pathname).toBe('/accounts')
+    expect(window.location.pathname).toBe('/settings/accounts')
 
     fireEvent.click(
       page.getByRole('button', { name: 'Verify with another device' }),

@@ -12,6 +12,7 @@ import { MediaImage } from './MediaImage'
 import { LinkPreviews } from './LinkPreviews'
 import { MatrixLinkCards } from './MatrixLinkCards'
 import { appUrl } from '../app-base'
+import { SETTINGS_ACCOUNTS_PATH } from '../settings-paths'
 
 function MediaBody({
   event,
@@ -140,7 +141,7 @@ function UtdPlaceholder({ event }: { event: TimelineEvent }) {
               ·{' '}
             </span>
             <a
-              href={appUrl('/accounts')}
+              href={appUrl(SETTINGS_ACCOUNTS_PATH)}
               class="utd-recover"
               title={
                 reason == null || reason.kind === 'missing_key'

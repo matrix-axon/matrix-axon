@@ -7,7 +7,7 @@ const QR_BINARY_BASE64 = Buffer.from([0, 1, 2, 3, 127, 128, 254, 255])
 
 async function openQrSetup(page: import('@playwright/test').Page) {
   await signIn(page)
-  await page.goto('/accounts')
+  await page.goto('/settings/accounts')
   await page.getByRole('tab', { name: 'Sign in with QR code' }).click()
   await page.getByLabel('Expected Matrix user ID').fill('@me:hs')
 }
@@ -259,7 +259,7 @@ test('a deactivated account can sign in again with its stored identity', async (
 
   await signIn(page)
   await page.goto('/settings')
-  await expect(page).toHaveURL(/\/accounts$/)
+  await expect(page).toHaveURL(/\/settings\/accounts$/)
   await expect(page.getByText('deactivated')).toBeVisible()
   await expect(page.getByText('connecting')).toHaveCount(0)
 
@@ -316,7 +316,7 @@ test('QR stays selected when chosen immediately after logout and reactivation', 
   })
 
   await signIn(page)
-  await page.goto('/accounts')
+  await page.goto('/settings/accounts')
   await page.getByRole('button', { name: 'Log out' }).click()
 
   await page
@@ -349,8 +349,11 @@ test('Accounts acquisition stays usable at desktop and phone widths', async ({
     { width: 390, height: 844 },
   ]) {
     await page.setViewportSize(viewport)
-    await page.goto('/accounts')
-    await expect(page.getByRole('heading', { name: 'Accounts' })).toBeVisible()
+    await page.goto('/settings/accounts')
+    // The page is titled Settings beside the room list, Accounts on a phone.
+    await expect(
+      page.getByRole('heading', { name: 'Add account' }),
+    ).toBeVisible()
     await expect(
       page.getByRole('tab', { name: 'Sign in with password' }),
     ).toBeVisible()

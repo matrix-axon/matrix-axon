@@ -156,9 +156,12 @@ body {
      iOS Safari's focused-control-visibility heuristic from scrolling the
      document behind the fixed shell; measured on a real iOS 26.5 simulator it
      did not prevent the scroll at all — `window.scrollY` still reached 150,
-     202, 237 while dragging `.timeline` with the keyboard up. The `app.tsx`
-     `window.scroll` reset is what actually holds the layout. See
-     "iOS soft-keyboard drift" in `clients/web/AGENTS.md`. */
+     202, 237 while dragging `.timeline` with the keyboard up. Nothing undoes
+     that scroll now: a `window.scroll` reset in `app.tsx` once did, but it
+     fought Safari every frame and was itself the jitter, so it was removed,
+     and `.shell` already compensates for the offset. `app.tsx` only records
+     `timeline:keyboard:page-scroll-observed`. See "Diagnosing reports that
+     only reproduce on someone else's device" in `clients/web/AGENTS.md`. */
   margin: 0;
   background: var(--bg);
   color: var(--fg);
@@ -5798,13 +5801,136 @@ span.composer-attachment-thumb {
   flex: none;
 }
 
-.settings-debug-body {
-  margin-top: 0.75rem;
-}
-
 .settings-version {
   margin-top: 1.5rem;
   font-size: 0.85rem;
+}
+
+/* Settings pages (ADR 0148 § 3). The pane is about 28rem wide at the two-pane
+   breakpoint, so the tab row scrolls sideways rather than wrap, and the swipe
+   back gesture already leaves a horizontal scroller alone. */
+.settings-tabs {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0 0 1rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+  scrollbar-width: thin;
+}
+
+.settings-tabs a {
+  flex: none;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.settings-tabs a:hover {
+  color: var(--fg);
+}
+
+.settings-tabs a[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.settings-menu {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-menu a {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.settings-menu a:hover {
+  border-color: var(--accent);
+}
+
+.settings-menu-icon {
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  color: var(--accent);
+}
+
+.settings-menu-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 0.1rem;
+}
+
+.settings-menu-name {
+  font-weight: 600;
+}
+
+.settings-menu-summary {
+  font-size: 0.85rem;
+}
+
+.settings-menu-chevron {
+  flex: none;
+  color: var(--muted);
+  font-size: 1.25rem;
+}
+
+.settings-back-link {
+  display: inline-block;
+  margin-bottom: 0.5rem;
+  text-decoration: none;
+}
+
+/* A Settings page on a phone, stacked over the menu (`SettingsPage`). The
+   page and the menu are each one screen tall and scroll themselves, so the
+   back swipe moves a screen-sized pane, as the room swipe moves `main`, and
+   not a layer as tall as the page. `main` stops scrolling and gives its
+   padding, bottom inset included, to the two panes. */
+@media (max-width: 47.99rem) {
+  .shell main:has(.settings-stacked) {
+    overflow: hidden;
+    padding: 0;
+  }
+
+  .shell main .settings-back-surface.settings-stacked {
+    height: 100%;
+    margin-left: 0;
+    padding-left: 0;
+  }
+
+  .settings-stacked > .settings-back-pane,
+  .settings-stacked > .settings-back-menu {
+    position: absolute;
+    inset: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding: 1.5rem var(--main-inline-pad) calc(1.5rem + var(--safe-bottom));
+    box-sizing: border-box;
+    background: var(--bg);
+  }
+
+  .settings-stacked > .settings-back-pane {
+    z-index: 1;
+  }
+
+  .settings-stacked > .settings-back-menu.mobile-back-destination-active {
+    display: block;
+  }
 }
 
 .install-steps {

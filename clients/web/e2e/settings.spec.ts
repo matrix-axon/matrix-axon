@@ -31,7 +31,7 @@ test('the three state-event tiers filter the timeline, and survive a reload', as
   await expect(page.locator('.event-row.state-event')).toHaveCount(1)
   await expect(page.getByText('@me joined the room')).toBeVisible()
 
-  await page.goto('/settings')
+  await page.goto('/settings/general')
   await expect(page.getByLabel('Membership and profile changes')).toBeChecked()
   await page.getByLabel('All state events').check()
 
@@ -43,7 +43,7 @@ test('the three state-event tiers filter the timeline, and survive a reload', as
   await expectRoomReady(page)
   await expect(page.locator('.event-row.state-event')).toHaveCount(2)
 
-  await page.goto('/settings')
+  await page.goto('/settings/general')
   await expect(page.getByLabel('All state events')).toBeChecked()
   await page.getByLabel('Hidden').check()
 
@@ -56,7 +56,7 @@ test('the timeline checkboxes render as checkboxes, not full-width text fields',
 }) => {
   await signIn(page)
   await page.setViewportSize({ width: 1100, height: 700 })
-  await page.goto('/settings')
+  await page.goto('/settings/general')
 
   // The global `input` rule sizes text fields (width: 100%, padded, bordered)
   // and only radios and checkboxes are exempt.
@@ -68,35 +68,136 @@ test('the timeline checkboxes render as checkboxes, not full-width text fields',
   expect(box.rowHeight).toBeLessThan(40) // one line, not a wrapped label
 })
 
-test('the account-management link matches the Settings buttons', async ({
+// ADR 0148: four Settings pages, a tab row beside the room list on a wide
+// screen and a menu on a phone. Layout is the part unit tests cannot see.
+test('Settings → Accounts keeps the room list beside it, and the tabs move between pages', async ({
   page,
 }) => {
   await signIn(page)
+  await page.setViewportSize({ width: 1400, height: 900 })
   await page.goto('/settings')
 
-  const controls = [
-    page.getByRole('link', { name: 'Manage accounts' }),
-    page.getByRole('button', { name: 'Mark all as read' }),
-    page.getByRole('button', { name: 'Debug' }),
-  ]
-  const appearances = await Promise.all(
-    controls.map((control) =>
-      control.evaluate((element) => {
-        const style = getComputedStyle(element)
-        return {
-          backgroundColor: style.backgroundColor,
-          border: style.border,
-          borderRadius: style.borderRadius,
-          color: style.color,
-          cursor: style.cursor,
-          font: style.font,
-          padding: style.padding,
-          textDecoration: style.textDecoration,
-        }
-      }),
-    ),
+  const tabs = page.getByRole('navigation', { name: 'Settings' })
+  await expect(tabs.getByRole('link', { name: 'General' })).toHaveAttribute(
+    'aria-current',
+    'page',
   )
+  await tabs.getByRole('link', { name: 'Accounts' }).click()
+  await expect(page).toHaveURL(/\/settings\/accounts$/)
+  await expect(page.getByRole('heading', { name: 'Add account' })).toBeVisible()
+  await expect(page.locator('.shell-body')).toHaveClass(/mode-room-entry/)
+  await expect(page.locator('.sidebar')).toBeVisible()
 
-  expect(appearances[0]).toEqual(appearances[1])
-  expect(appearances[0]).toEqual(appearances[2])
+  await tabs.getByRole('link', { name: 'Advanced' }).click()
+  await expect(page).toHaveURL(/\/settings\/advanced$/)
+  await expect(page.getByRole('heading', { name: 'Debug' })).toBeVisible()
+
+  await page.keyboard.press('Escape')
+  await expect(page).toHaveURL(/\/$/)
+})
+
+test('the tab row stays inside the settings pane at the two-pane breakpoint', async ({
+  page,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 768, height: 800 })
+  await page.goto('/settings/notifications')
+  const tabs = page.getByRole('navigation', { name: 'Settings' })
+  await expect(tabs).toBeVisible()
+
+  const geometry = await page.evaluate(() => {
+    const nav = document.querySelector<HTMLElement>('.settings-tabs')!
+    const main = document.querySelector<HTMLElement>('.shell main')!
+    return {
+      navRight: nav.getBoundingClientRect().right,
+      mainRight: main.getBoundingClientRect().right,
+      pageOverflow:
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    }
+  })
+  // A row too wide for the pane scrolls itself; it never widens the page.
+  expect(geometry.navRight).toBeLessThanOrEqual(geometry.mainRight + 1)
+  expect(geometry.pageOverflow).toBeLessThanOrEqual(0)
+})
+
+test('narrow: Settings is a menu, and each page leads back to it', async ({
+  page,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings')
+
+  const menu = page.getByRole('navigation', { name: 'Settings' })
+  await expect(menu.getByRole('link')).toHaveCount(4)
+  await expect(page.getByRole('heading', { name: 'Theme' })).toHaveCount(0)
+
+  await menu.getByRole('link', { name: 'General' }).click()
+  await expect(page).toHaveURL(/\/settings\/general$/)
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'General' }),
+  ).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Theme' })).toBeVisible()
+
+  // The browser's Back returns to the menu.
+  await page.goBack()
+  await expect(page).toHaveURL(/\/settings$/)
+  await expect(menu.getByRole('link')).toHaveCount(4)
+
+  // So does the page's own link.
+  await menu.getByRole('link', { name: 'Notifications' }).click()
+  // Not the top bar's Settings link, which shares the name.
+  await page.locator('.settings-back-link').click()
+  await expect(page).toHaveURL(/\/settings$/)
+  await expect(menu.getByRole('link')).toHaveCount(4)
+})
+
+// On a phone a Settings page scrolls itself, so a pane reused from one page to
+// the next would carry its offset across. Through the menu it cannot, because
+// the pane stops scrolling there. A link straight from one page to another
+// can: ADR 0148 step 3 adds one (Notifications' badge note to General's
+// Install app panel), and the anchor added below stands in for it.
+test('narrow: each Settings page opens at its top, however far the last one was scrolled', async ({
+  page,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings/general')
+  const pane = page.locator('.settings-back-pane')
+  const scrollToBottom = () =>
+    pane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      return element.scrollTop
+    })
+  const offset = () => pane.evaluate((element) => element.scrollTop)
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'General' }),
+  ).toBeVisible()
+  expect(await scrollToBottom()).toBeGreaterThan(0)
+
+  // Through the menu.
+  await page.locator('.settings-back-link').click()
+  await expect(page).toHaveURL(/\/settings$/)
+  await page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('link', { name: 'Accounts' })
+    .click()
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Accounts' }),
+  ).toBeVisible()
+  expect(await offset()).toBe(0)
+
+  // Straight from one page to another.
+  expect(await scrollToBottom()).toBeGreaterThan(0)
+  await pane.evaluate((element) => {
+    const link = document.createElement('a')
+    link.href = '/settings/general'
+    link.textContent = 'Straight to General'
+    element.querySelector('.settings-page')!.append(link)
+  })
+  await page.getByRole('link', { name: 'Straight to General' }).click()
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'General' }),
+  ).toBeVisible()
+  expect(await offset()).toBe(0)
 })

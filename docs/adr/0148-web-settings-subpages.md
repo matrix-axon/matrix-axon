@@ -83,7 +83,9 @@ The wording above is the intent: the implementation may tighten it, but each con
 - About: web client version, build time, install ID and the update check, moved from the footer.
 - Today's Debug options, in two sections of their own. The Debug panel hides them behind a "Debug" disclosure button. The button goes, because choosing the Advanced page is already the opt-in, but each section keeps its own heading and today's explanatory text:
   - **Performance diagnostics:** performance instrumentation, the live readout, keeping performance summaries on this device, and Copy, Share and Clear. The summaries stay with instrumentation rather than in a section of their own, because keeping them requires instrumentation to be on. Their text keeps saying what is stored (timings and failed requests, no room or account identifiers), that it stays on this device unless you copy or share it, and that sign-out clears it.
-  - **Developer options:** developer mode and iOS keyboard drift correction. Both change what ordinary use looks like, so this section comes last on the page, where someone checking the version or Axon status does not pass it.
+  - **Developer options:** developer mode. It changes what ordinary use looks like, so this section comes last on the page, where someone checking the version or Axon status does not pass it.
+
+  _Amended during step 2:_ the iOS keyboard drift correction checkbox that this section first listed is gone, with the correction it controlled. An A/B on a real iPhone showed the correction was itself the jitter it was added to fix (see `clients/web/AGENTS.md`), and it had been off by default since. Step 2 also removed the "Debug" disclosure button, leaving one Debug panel with its own heading; step 3 splits that panel into the two sections above.
 
 **On every page**
 
@@ -140,7 +142,7 @@ Three web PRs, so each diff has one kind of change:
 
 1. **Split without visible change.** Move each panel into the module for the page it will live on, and have `/settings` and `/accounts` render those modules in today's order. Existing tests should pass unchanged, apart from import paths.
 2. **Routes and navigation.** The four routes, the menu and tab row, the `/accounts` redirect and its interaction with the first-run rule, and the layout change of § 4. Each page renders the modules step 1 made for it, so panels change pages here but not content. Update the e2e specs (about a dozen navigate to `/settings` or `/accounts`), and update the `/accounts` mentions in `docs/client-parity.md`, `docs/integration-testing.md`, `docs/server-admin.md` and `docs/demo-coverage.md` ("Settings → Sharing" becomes "Settings → General → Sharing").
-3. **Panel changes.** The badge's move from Install app to Notifications, the Advanced sections that replace the Debug disclosure, About and the footer, the session wording of § 2, and the storage note on each page.
+3. **Panel changes.** The badge's move from Install app to Notifications, the two Advanced sections that replace step 2's single Debug panel, About and the footer, the session wording of § 2, and the storage note on each page.
 
 ## Consequences
 

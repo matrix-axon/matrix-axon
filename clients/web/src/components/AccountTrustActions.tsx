@@ -1,6 +1,7 @@
 import { useServices } from '../services'
 import type { Account } from '../stores/accounts'
 import { appUrl } from '../app-base'
+import { SETTINGS_ACCOUNTS_PATH } from '../settings-paths'
 
 export function AccountTrustActions({
   account,
@@ -29,7 +30,7 @@ export function AccountTrustActions({
         Verify device
       </button>
       {onRecover === undefined ? (
-        <a href={appUrl(`/accounts?${query}`)}>Recover keys</a>
+        <a href={appUrl(`${SETTINGS_ACCOUNTS_PATH}?${query}`)}>Recover keys</a>
       ) : (
         <button type="button" class="ghost" onClick={onRecover}>
           Recover keys
