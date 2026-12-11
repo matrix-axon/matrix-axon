@@ -144,6 +144,27 @@ describe('formatMessageBody', () => {
     expect(formatted.formatted_body).toContain('class="mention-pill"')
   })
 
+  it('pills a user token followed by a colon and keeps the colon outside', () => {
+    const context = {
+      accountId: ACCOUNT,
+      members: [member('@alice:hs', 'Alice'), member('@bob:one')],
+      rooms: [],
+      roomTitles: new Map<string, string>(),
+    }
+
+    for (const text of ['@alice: hi', '@Alice: hi', '@alice:hs: hi']) {
+      const formatted = formatMessageBody(text, context)
+      expect(formatted.formatted_body).toContain(
+        'href="https://matrix.to/#/%40alice%3Ahs">@',
+      )
+      expect(formatted.formatted_body).toMatch(/<\/a>: hi$/)
+      expect(formatted.body).toBe(text)
+    }
+    expect(formatMessageBody('@nobody: hi', context)).toEqual({
+      body: '@nobody: hi',
+    })
+  })
+
   it('leaves unknown and ambiguous tokens as plain text', () => {
     const formatted = formatMessageBody('hi @alice #Ops', {
       accountId: ACCOUNT,
