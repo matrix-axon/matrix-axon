@@ -151,3 +151,53 @@ test('narrow: Settings is a menu, and each page leads back to it', async ({
   await expect(page).toHaveURL(/\/settings$/)
   await expect(menu.getByRole('link')).toHaveCount(4)
 })
+
+// On a phone a Settings page scrolls itself, so a pane reused from one page to
+// the next would carry its offset across. Through the menu it cannot, because
+// the pane stops scrolling there. A link straight from one page to another
+// can: ADR 0148 step 3 adds one (Notifications' badge note to General's
+// Install app panel), and the anchor added below stands in for it.
+test('narrow: each Settings page opens at its top, however far the last one was scrolled', async ({
+  page,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings/general')
+  const pane = page.locator('.settings-back-pane')
+  const scrollToBottom = () =>
+    pane.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+      return element.scrollTop
+    })
+  const offset = () => pane.evaluate((element) => element.scrollTop)
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'General' }),
+  ).toBeVisible()
+  expect(await scrollToBottom()).toBeGreaterThan(0)
+
+  // Through the menu.
+  await page.locator('.settings-back-link').click()
+  await expect(page).toHaveURL(/\/settings$/)
+  await page
+    .getByRole('navigation', { name: 'Settings' })
+    .getByRole('link', { name: 'Accounts' })
+    .click()
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'Accounts' }),
+  ).toBeVisible()
+  expect(await offset()).toBe(0)
+
+  // Straight from one page to another.
+  expect(await scrollToBottom()).toBeGreaterThan(0)
+  await pane.evaluate((element) => {
+    const link = document.createElement('a')
+    link.href = '/settings/general'
+    link.textContent = 'Straight to General'
+    element.querySelector('.settings-page')!.append(link)
+  })
+  await page.getByRole('link', { name: 'Straight to General' }).click()
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'General' }),
+  ).toBeVisible()
+  expect(await offset()).toBe(0)
+})

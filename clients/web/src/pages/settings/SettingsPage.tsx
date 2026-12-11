@@ -1,5 +1,5 @@
 import { useLocation } from 'preact-iso'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 import {
   roomListBackPresentation,
   useMobileSwipeBack,
@@ -65,6 +65,16 @@ export function SettingsPage() {
       : requested
   const onMenu = page === null
   const stacked = singlePane && !onMenu && !firstRun
+
+  // On a phone a page scrolls itself in this one reused pane, so without this
+  // a page reached straight from another would open at that page's offset.
+  // Reset rather than remount the pane: a remount would also replace the tab
+  // row, dropping the focus of a keyboard user who just chose a tab.
+  useLayoutEffect(() => {
+    if (settingsPane.current !== null) {
+      settingsPane.current.scrollTop = 0
+    }
+  }, [page])
 
   const mobileSwipeBack = useMobileSwipeBack<HTMLDivElement>({
     getPresentation: (surface) => {

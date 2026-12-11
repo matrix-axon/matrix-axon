@@ -343,6 +343,56 @@ describe('Settings pages (ADR 0148)', () => {
     fireEvent.click(getByRole('button', { name: 'Sign out' }))
     expect(services.auth.signedIn.value).toBe(false)
   })
+
+  // Linked sign-ins asks the Axon management API, which needs the Axon session
+  // and no Matrix account, so it works in first run. When it cannot load, the
+  // failure stays inside its own panel and the rest of the page still works.
+  it.each([
+    [
+      'lists linked sign-ins',
+      HttpResponse.json({
+        data: [
+          {
+            id: '11111111-0000-4000-8000-000000000002',
+            provider: 'google',
+            email: 'owner@example.org',
+            linked_at: '2026-08-01T12:00:00Z',
+            current: true,
+            sign_in_available: true,
+          },
+        ],
+      }),
+      /owner@example\.org/,
+    ],
+    [
+      'keeps a linked sign-ins failure inside its panel',
+      HttpResponse.json(
+        { error: { code: 'internal', message: 'database unavailable' } },
+        { status: 500 },
+      ),
+      /Could not load linked sign-ins: database unavailable/,
+    ],
+  ])('first run %s', async (_name, response, shown) => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/management/oauth/identities`, () =>
+        response.clone(),
+      ),
+    )
+    const services = testServices()
+    const { findByText, getByRole, queryByRole } = settingsAt(
+      '/settings/accounts',
+      services,
+    )
+
+    expect(await findByText('No accounts yet — add one below.')).toBeTruthy()
+    expect(queryByRole('navigation', { name: 'Settings' })).toBeNull()
+    expect(await findByText(shown)).toBeTruthy()
+    expect(getByRole('heading', { name: 'Linked sign-ins' })).toBeTruthy()
+    expect(getByRole('heading', { name: 'Add account' })).toBeTruthy()
+
+    fireEvent.click(getByRole('button', { name: 'Sign out' }))
+    expect(services.auth.signedIn.value).toBe(false)
+  })
 })
 
 describe('SettingsPage', () => {
