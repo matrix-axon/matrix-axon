@@ -134,14 +134,61 @@ pub(crate) struct RoomInfoState {
     pub(crate) homeserver: Part<RoomHomeserverDetailsDto>,
     pub(crate) upgrade: Part<RoomUpgradeDto>,
     pub(crate) members: Part<Vec<MemberDto>>,
-    /// Member section rendered when a read settles. The frame wraps these
-    /// lines; it does not sort or format the roster again.
-    pub(crate) member_lines: Vec<String>,
+    /// Member section rendered when a read settles or the filter changes.
+    /// Frames do not sort or format the roster again. Private so that only
+    /// `store_member_lines` writes it, which also clears `member_rows`.
+    member_lines: Vec<String>,
+    /// `member_lines` as popup rows, styled and wrapped for one width and
+    /// colour scheme. A roster of thousands is wrapped once, not every frame
+    /// (#1444). Cleared whenever `member_lines` is rebuilt.
+    member_rows: Option<MemberRows>,
     /// Local substring filter over loaded members. Empty shows the full list.
     /// Kept across a same-room refresh so live updates do not drop it.
     pub(crate) member_filter: String,
     /// The filter prompt is taking keystrokes. Scroll keys still move the popup.
     pub(crate) member_filter_editing: bool,
+}
+
+#[derive(Debug)]
+struct MemberRows {
+    width: usize,
+    colors: ColorScheme,
+    rows: Vec<Line<'static>>,
+}
+
+/// The member section when the cached room information is for another room.
+pub(crate) const MEMBER_LIST_NOT_LOADED: &str = "Member list: not loaded";
+
+impl RoomInfoState {
+    /// The member section as plain text, before styling and wrapping.
+    #[cfg(test)]
+    pub(crate) fn member_lines(&self) -> &[String] {
+        &self.member_lines
+    }
+
+    /// The member section as popup rows for `width` columns, rebuilt only when
+    /// the section, the width, or the colours have changed since last time.
+    pub(crate) fn member_rows(&mut self, width: usize, colors: &ColorScheme) -> &[Line<'static>] {
+        let current = self
+            .member_rows
+            .as_ref()
+            .is_some_and(|cached| cached.width == width && cached.colors == *colors);
+        if !current {
+            let rows = self
+                .member_lines
+                .iter()
+                .flat_map(|line| wrap_styled_line(styled_line(line.clone(), colors), width))
+                .collect();
+            self.member_rows = Some(MemberRows {
+                width,
+                colors: colors.clone(),
+                rows,
+            });
+        }
+        self.member_rows
+            .as_ref()
+            .map_or(&[], |cached| cached.rows.as_slice())
+    }
 }
 
 #[derive(Debug)]
@@ -290,6 +337,7 @@ impl App {
                 upgrade: Part::default(),
                 members: Part::default(),
                 member_lines: Vec::new(),
+                member_rows: None,
                 member_filter: String::new(),
                 member_filter_editing: false,
             });
@@ -916,7 +964,7 @@ impl App {
             .filter(|state| state.key == key)
     }
 
-    fn room_info_for_selected_mut(&mut self) -> Option<&mut RoomInfoState> {
+    pub(crate) fn room_info_for_selected_mut(&mut self) -> Option<&mut RoomInfoState> {
         let key = self.selected_room_key()?;
         self.room_info
             .state
@@ -1808,6 +1856,7 @@ pub(crate) fn refresh_failed_with_stale_data(state: Option<&RoomInfoState>) -> b
 fn store_member_lines(state: &mut RoomInfoState) {
     let lines = render_member_section(state);
     state.member_lines = lines;
+    state.member_rows = None;
 }
 
 /// Keep control characters out of the prompt and stop at the cap.
@@ -1832,7 +1881,7 @@ fn append_member_filter(state: &mut RoomInfoState, chars: impl IntoIterator<Item
 #[cfg(test)]
 fn member_list_lines(room: &RoomDto, state: Option<&RoomInfoState>) -> Vec<String> {
     let Some(state) = state.filter(|state| state.key == RoomKey::from(room)) else {
-        return vec!["Member list: not loaded".to_owned()];
+        return vec![MEMBER_LIST_NOT_LOADED.to_owned()];
     };
     render_member_section(state)
 }
@@ -2228,12 +2277,16 @@ pub(crate) fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'s
 
     let mut rows: Vec<Vec<(char, Style)>> = Vec::new();
     let mut row: Vec<(char, Style)> = Vec::new();
+    // The width of `row`, kept as it grows: summing the row again for every
+    // character made long lines quadratic, and a roster has thousands (#1444).
+    let mut row_width = 0;
     // Cells before this index are indentation, never a place to break.
     let mut text_start = indent;
     for (ch, style) in cells {
         let ch_width = ch.width().unwrap_or(0);
-        if row.len() > text_start && cell_width(&row) + ch_width > width {
+        if row.len() > text_start && row_width + ch_width > width {
             let mut next = hanging_row();
+            let mut next_width = hang;
             // Carry the unfinished word down, unless it would not fit there
             // either; the space that overflowed is the break itself.
             let word_start = row[text_start..]
@@ -2242,15 +2295,19 @@ pub(crate) fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'s
                 .map(|space| text_start + space + 1)
                 .filter(|start| ch != ' ' && hang + cell_width(&row[*start..]) + ch_width <= width);
             if let Some(start) = word_start {
-                next.extend(row.split_off(start));
+                let word = row.split_off(start);
+                next_width += cell_width(&word);
+                next.extend(word);
             }
             rows.push(std::mem::replace(&mut row, next));
+            row_width = next_width;
             text_start = hang;
             if ch == ' ' {
                 continue;
             }
         }
         row.push((ch, style));
+        row_width += ch_width;
     }
     rows.push(row);
     rows.into_iter()
@@ -2347,6 +2404,7 @@ mod tests {
             members: Part::default(),
             homeserver: Part::default(),
             member_lines: Vec::new(),
+            member_rows: None,
             member_filter: String::new(),
             member_filter_editing: false,
         }
@@ -3099,6 +3157,91 @@ mod tests {
         assert_eq!(wrap_styled_line(Line::from("日本"), 1).len(), 2);
     }
 
+    /// `wrap_styled_line` as it was before it kept a running row width:
+    /// it summed the row again for every character.
+    ///
+    /// A deliberate copy, kept as the oracle for
+    /// `wrapping_by_running_width_matches_resumming_the_row`. It must change
+    /// together with `wrap_styled_line`'s rules (hanging indent, carried
+    /// words): when that test fails after an intended rule change, update
+    /// this copy to match rather than treating it as a regression.
+    fn rewrap_by_resumming(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+        let width = width.max(1);
+        let cells: Vec<(char, Style)> = line
+            .spans
+            .iter()
+            .flat_map(|span| span.content.chars().map(|ch| (ch, span.style)))
+            .collect();
+        let cell_width = |cells: &[(char, Style)]| -> usize {
+            cells.iter().map(|(ch, _)| ch.width().unwrap_or(0)).sum()
+        };
+        let indent = cells.iter().take_while(|(ch, _)| *ch == ' ').count();
+        let hang = if indent + 2 < width { indent + 2 } else { 0 };
+        let mut rows: Vec<Vec<(char, Style)>> = Vec::new();
+        let mut row: Vec<(char, Style)> = Vec::new();
+        let mut text_start = indent;
+        for (ch, style) in cells {
+            let ch_width = ch.width().unwrap_or(0);
+            if row.len() > text_start && cell_width(&row) + ch_width > width {
+                let mut next = vec![(' ', Style::default()); hang];
+                let word_start = row[text_start..]
+                    .iter()
+                    .rposition(|(cell, _)| *cell == ' ')
+                    .map(|space| text_start + space + 1)
+                    .filter(|start| {
+                        ch != ' ' && hang + cell_width(&row[*start..]) + ch_width <= width
+                    });
+                if let Some(start) = word_start {
+                    next.extend(row.split_off(start));
+                }
+                rows.push(std::mem::replace(&mut row, next));
+                text_start = hang;
+                if ch == ' ' {
+                    continue;
+                }
+            }
+            row.push((ch, style));
+        }
+        rows.push(row);
+        rows.into_iter()
+            .map(|row| {
+                let mut spans: Vec<Span<'static>> = Vec::new();
+                for (ch, style) in row {
+                    match spans.last_mut() {
+                        Some(span) if span.style == style => span.content.to_mut().push(ch),
+                        _ => spans.push(Span::styled(ch.to_string(), style)),
+                    }
+                }
+                Line::from(spans)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn wrapping_by_running_width_matches_resumming_the_row() {
+        let label = Style::default().fg(ratatui::style::Color::Cyan);
+        let lines = [
+            Line::from(vec![
+                Span::styled("Topic: ", label),
+                Span::raw("日本語の部屋 with mixed 漢字 words and a verylongunbrokenword 🐟🐟 end"),
+            ]),
+            Line::from("    田中 太郎  @tanaka:example.com  100"),
+            Line::from("      indented  words  with  double  spaces  and 全角 text"),
+            Line::from("x".repeat(70)),
+            Line::from(" 一 二 三 四 五 六 七 八 九 十 百 千 万"),
+            Line::from(""),
+        ];
+        for line in lines {
+            for width in 1..=40 {
+                assert_eq!(
+                    wrap_styled_line(line.clone(), width),
+                    rewrap_by_resumming(line.clone(), width),
+                    "{line:?} at width {width}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn wrapping_an_indented_entry_never_emits_a_blank_row() {
         // The only spaces before the overflow are the entry's own indent.
@@ -3464,6 +3607,117 @@ mod tests {
                 observed_at: 5,
             })),
         }
+    }
+
+    /// What the popup shows, as plain text rows.
+    fn popup_rows(app: &mut App, area: Rect) -> Vec<String> {
+        crate::ui::prepare(app, area);
+        let popup = app.frame.popup.as_ref().expect("room info popup");
+        popup
+            .lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The popup as it was built before the member rows were cached: every
+    /// line styled and wrapped on the spot.
+    fn rewrapped(app: &App, width: usize) -> Vec<Line<'static>> {
+        crate::ui::popup_room_info_lines(app)
+            .into_iter()
+            .flat_map(|line| wrap_styled_line(styled_line(line, &app.colors), width))
+            .collect()
+    }
+
+    #[test]
+    fn cached_member_rows_match_a_full_rewrap_as_the_popup_changes() {
+        let long_name = "Ada with a display name long enough to wrap the row";
+        let mut app = app();
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let check = |app: &mut App, area: Rect| {
+            crate::ui::prepare(app, area);
+            let popup = app.frame.popup.as_ref().expect("room info popup");
+            let (shown, width) = (popup.lines.clone(), usize::from(popup.area.width - 2));
+            assert_eq!(shown, rewrapped(app, width));
+        };
+
+        // Before the roster arrives the section is a styled `Member list:`
+        // row, so a config reload's colours must reach the cached copy.
+        let mut pending = loaded(None, None, None);
+        store_member_lines(&mut pending);
+        app.room_info.state = Some(pending);
+        check(&mut app, Rect::new(0, 0, 120, 30));
+        app.colors.selected_room = ratatui::style::Color::Magenta;
+        check(&mut app, Rect::new(0, 0, 120, 30));
+
+        app.room_info.state = Some(room_info_with(
+            vec![
+                listed_member("join", "@ada:example.com", Some(long_name)),
+                listed_member("join", "@bob:example.com", Some("Bob")),
+                listed_member("invite", "@cy:example.com", None),
+            ],
+            Some(counts(3)),
+        ));
+        check(&mut app, Rect::new(0, 0, 120, 30));
+        // A narrower popup re-wraps the cached rows.
+        check(&mut app, Rect::new(0, 0, 40, 30));
+        // A filter rebuilds the section, and so its rows.
+        assert!(app.begin_member_filter());
+        app.push_member_filter_char('b');
+        check(&mut app, Rect::new(0, 0, 40, 30));
+        assert!(!popup_rows(&mut app, Rect::new(0, 0, 40, 30))
+            .iter()
+            .any(|row| row.contains("@ada")));
+        // So does a new roster.
+        app.clear_member_filter();
+        let state = app.room_info.state.as_mut().expect("room info");
+        state.members.value = Some(vec![listed_member("join", "@dee:example.com", Some("Dee"))]);
+        store_member_lines(state);
+        check(&mut app, Rect::new(0, 0, 40, 30));
+        assert!(popup_rows(&mut app, Rect::new(0, 0, 40, 30))
+            .iter()
+            .any(|row| row.contains("@dee")));
+    }
+
+    #[test]
+    fn a_large_roster_is_wrapped_once_not_on_every_frame() {
+        let members = (0..5_000)
+            .map(|n| {
+                listed_member(
+                    "join",
+                    &format!("@user{n}:example.com"),
+                    Some(&format!("User {n}")),
+                )
+            })
+            .collect();
+        let mut app = app();
+        app.room_info.state = Some(room_info_with(members, Some(counts(13_917))));
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let area = Rect::new(0, 0, 120, 30);
+
+        let rows = popup_rows(&mut app, area);
+        assert!(rows.iter().any(|row| row.contains("@user4999:example.com")));
+        // Mark the cached rows. Frames that change nothing, scrolled or not,
+        // show the mark: they reuse the rows instead of wrapping them again.
+        let state = app.room_info.state.as_mut().expect("room info");
+        let cached = state
+            .member_rows
+            .as_mut()
+            .expect("the first frame fills the cache");
+        cached.rows[0] = Line::from("cached row");
+        app.popup_scroll = 0;
+        assert!(popup_rows(&mut app, area).contains(&"cached row".to_owned()));
+        app.popup_scroll = 400;
+        crate::ui::prepare(&mut app, area);
+        app.popup_scroll = 0;
+        assert!(popup_rows(&mut app, area).contains(&"cached row".to_owned()));
+        // A different width wraps them again.
+        assert!(!popup_rows(&mut app, Rect::new(0, 0, 100, 30)).contains(&"cached row".to_owned()));
     }
 
     #[test]
