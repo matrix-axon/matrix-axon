@@ -36,14 +36,16 @@ The displayed event needs the warning until there is verified permission for tha
 It can be assessed separately when supported.
 
 The SDK continues to apply `IdentityBasedStrategy` for sends and to own ordinary receive decisions, including the legacy-session exemption.
-Axon will hold a reference to the account's crypto store through the public `ClientBuilder::store_config` API.
-The same store serves the existing client and the fallback.
-Derive the room and crypto-store access from one account-owned handle so session and identity lookups always use the receiving account.
-Production integration will need to preserve the current encrypted SQLite stores, pool settings, and account lifecycle.
+Axon holds a reference to the account's crypto store from the same SQLite setup passed to the SDK through `ClientBuilder::store_config`.
+The installed account client keeps that reference alongside the SDK client, and room handles derived from it inherit the reference.
+The supervised run keeps the paired handle for its lifetime.
+When the client manager retires an installed client, it releases the slot's extra store reference.
+Any SDK client returned for teardown still holds the same store through its own configuration until it is dropped.
+The fallback uses the receiving account's room handle for both session and identity lookups.
 
 ## Proof of concept
 
-The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) uses the same encrypted SQLite store setup as permanent account clients.
+The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) uses the permanent account client constructor and resolves the room and crypto store from one handle.
 It opens a store created through the SDK's SQLite builder and seeds a Megolm session representing one received directly from a bridge.
 The SDK sees the key through the shared store.
 A second account's store has no access to the session, and reopening the first account's encrypted store preserves the session and its eligibility.
@@ -77,7 +79,6 @@ A scoped fallback keeps those decisions in the SDK and handles just the refused 
 Production integration and activation requirements are tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
 
 - Define account and room configuration for the expected bridge.
-  Carry the shared crypto handle through the installed client lifecycle and derive the fallback's room from that client.
   Exercise key arrival, trust changes, and configuration changes through the production receive paths.
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.

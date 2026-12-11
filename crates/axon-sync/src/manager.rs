@@ -31,7 +31,7 @@ use uuid::Uuid;
 
 use crate::client::{
     adopt_matrix_oauth_acquire_staging, connect_account, finish_matrix_oauth_acquire_adoption,
-    import_token_new_device, login_new_device,
+    import_token_new_device, login_new_device, AccountClient,
 };
 use crate::error::{GatewayError, SyncError};
 use crate::homeserver_gate::{HomeserverGate, HomeserverGates};
@@ -55,7 +55,7 @@ struct ClientSlot {
 /// Keeps request admission open for the full lifetime of the SDK handle,
 /// including when a gateway resolves a room from the client.
 pub(crate) struct ClientRequest<T> {
-    inner: T,
+    inner: AccountClient<T>,
     generation: ClientGeneration,
     notifications: SharedNotificationSettings,
     _guard: OwnedRwLockReadGuard<()>,
@@ -99,7 +99,7 @@ impl<T> Deref for ClientRequest<T> {
 impl ClientRequest<Client> {
     pub(crate) fn room(self, room_id: &RoomId) -> Option<ClientRequest<Room>> {
         Some(ClientRequest {
-            inner: self.inner.get_room(room_id)?,
+            inner: self.inner.room(room_id)?,
             generation: self.generation,
             notifications: self.notifications,
             _guard: self._guard,
@@ -117,7 +117,7 @@ struct ClientLifetime {
 }
 
 struct ManagedClient {
-    client: Client,
+    client: AccountClient,
     generation: ClientGeneration,
     dropped: CancellationToken,
     /// Holds a clone of `client` once filled, so it must leave the slot with
@@ -132,7 +132,7 @@ struct ClientState {
 }
 
 impl ClientState {
-    fn put(&mut self, client: Client) -> ClientGeneration {
+    fn put(&mut self, client: AccountClient) -> ClientGeneration {
         let dropped = CancellationToken::new();
         client.add_event_handler_context(ClientLifetime {
             _signal: Arc::new(dropped.clone().drop_guard()),
@@ -153,7 +153,7 @@ impl ClientState {
         } = self.live.take()?;
         self.retired.retain(|token| !token.is_cancelled());
         self.retired.push(dropped);
-        Some(client)
+        Some(client.into_sdk())
     }
 
     fn check_retired(&mut self) -> Result<(), SyncError> {
@@ -171,7 +171,7 @@ impl ClientState {
 /// What [`ClientManager::connect`] hands out: the installed client and what
 /// belongs to it.
 struct Connected {
-    client: Client,
+    client: AccountClient,
     generation: ClientGeneration,
     notifications: SharedNotificationSettings,
 }
@@ -405,17 +405,16 @@ impl ClientManager {
         &self,
         account_id: Uuid,
     ) -> Result<Client, GatewayError> {
-        Ok(self.connect(account_id).await?.client)
+        Ok(self.connect(account_id).await?.client.into_sdk())
     }
 
     /// [`get_or_connect_unleased`](Self::get_or_connect_unleased) for the
-    /// supervised run, which also needs the installed client's push-rule view
-    /// (ADR 0145): the two must come from one client, so they are read
-    /// together.
+    /// supervised run, which needs the installed client's crypto store (ADR
+    /// 0147) and push-rule view (ADR 0145) from the same generation.
     pub(crate) async fn get_or_connect_for_run(
         &self,
         account_id: Uuid,
-    ) -> Result<(Client, SharedNotificationSettings), GatewayError> {
+    ) -> Result<(AccountClient, SharedNotificationSettings), GatewayError> {
         let Connected {
             client,
             notifications,
@@ -479,7 +478,7 @@ impl ClientManager {
         guard.check_retired()?;
         let client = login_new_device(&self.store, account, &self.config, password).await?;
         guard.put(client.clone());
-        Ok(client)
+        Ok(client.into_sdk())
     }
 
     /// Adopt an existing `access_token` + `device_id` as a fresh device session
@@ -500,7 +499,7 @@ impl ClientManager {
             import_token_new_device(&self.store, account, &self.config, access_token, device_id)
                 .await?;
         guard.put(client.clone());
-        Ok(client)
+        Ok(client.into_sdk())
     }
 
     /// Promote an authenticated Matrix OAuth QR-login client from its staging
@@ -608,7 +607,10 @@ impl ClientManager {
     #[cfg(test)]
     pub(crate) async fn inject_for_test(&self, account_id: Uuid, client: Client) {
         let slot = self.slot(account_id);
-        slot.client.lock().await.put(client);
+        slot.client
+            .lock()
+            .await
+            .put(AccountClient::from_test_client(client));
     }
 
     /// Drop the cached client for `account_id` so the next
@@ -690,11 +692,36 @@ mod tests {
     async fn a_retired_slot_refuses_reconnect_until_raw_sdk_clones_are_gone() {
         let mut state = ClientState::default();
         let clone = offline_client().await;
-        state.put(clone.clone());
+        state.put(AccountClient::from_test_client(clone.clone()));
         drop(state.take());
         assert!(state.check_retired().is_err());
         drop(clone);
         assert!(state.check_retired().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_installed_account_handle_pins_its_store_through_retirement() {
+        let dir = tempfile::tempdir().unwrap();
+        let passphrase = Uuid::new_v4().to_string();
+        let config = crate::client::sqlite_config(dir.path(), &passphrase);
+        let builder = Client::builder()
+            .homeserver_url("http://127.0.0.1:9")
+            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11]);
+        let client = crate::client::build_account_client(builder, &config)
+            .await
+            .unwrap();
+        let store = Arc::downgrade(client.crypto_store_for_test());
+        let mut state = ClientState::default();
+        state.put(client);
+
+        let connected = Connected::from(state.live.as_ref().unwrap());
+        assert!(store.ptr_eq(&Arc::downgrade(connected.client.crypto_store_for_test())));
+
+        drop(state.take());
+        assert!(state.check_retired().is_err());
+        drop(connected);
+        assert!(state.check_retired().is_ok());
+        assert!(store.upgrade().is_none());
     }
 
     /// Regression for issue #289: the old `evict` used `try_lock` and silently

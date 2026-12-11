@@ -9,7 +9,7 @@ use matrix_sdk::deserialized_responses::{
     DecryptedRoomEvent, TimelineEvent, VerificationLevel, VerificationState,
 };
 use matrix_sdk::ruma::{device_id, room_id, user_id, DeviceKeyAlgorithm, UserId};
-use matrix_sdk::{Client, ClientBuilder, Room, SqliteCryptoStore, WeakClient};
+use matrix_sdk::{Client, ClientBuilder, Room, SqliteCryptoStore, SqliteStoreConfig, WeakClient};
 use matrix_sdk_base::crypto::olm::{ForwarderData, InboundGroupSession, SenderData};
 use matrix_sdk_base::crypto::store::{
     types::{Changes, DeviceChanges},
@@ -28,15 +28,17 @@ use matrix_sdk_base::crypto::{
 };
 use serde_json::{json, Value};
 
-use super::{backup_gate_tests::client_with_homeserver, key_arrival_tests::encrypted_event};
-use crate::client::{open_account_stores, sqlite_config};
+use super::{
+    backup_gate_tests::{client_with_homeserver, homeserver_builder, restore_test_session},
+    key_arrival_tests::encrypted_event,
+};
+use crate::client::{build_account_client, sqlite_config, AccountClient};
 use crate::meta::{sender_trust, MISMATCHED_SENDER};
 
 /// The caller selects a bridge for this account and room. The SDK has already
 /// checked the event normally and returned it as a trust refusal.
 async fn decrypt_bridge_message(
-    room: &Room,
-    store: &SqliteCryptoStore,
+    room: &AccountClient<Room>,
     bridge: &UserId,
     refused: &TimelineEvent,
 ) -> Option<TimelineEvent> {
@@ -48,7 +50,8 @@ async fn decrypt_bridge_message(
     let RoomEventEncryptionScheme::MegolmV1AesSha2(content) = &event.content.scheme else {
         return None;
     };
-    let session = store
+    let session = room
+        .crypto_store_for_test()
         .get_inbound_group_session(room.room_id(), &content.session_id)
         .await
         .ok()??;
@@ -104,6 +107,13 @@ fn strict_builder() -> ClientBuilder {
     Client::builder().with_decryption_settings(DecryptionSettings {
         sender_device_trust_requirement: TrustRequirement::CrossSignedOrLegacy,
     })
+}
+
+async fn persistent_client(config: &SqliteStoreConfig, app: Router) -> AccountClient {
+    let builder = homeserver_builder(strict_builder(), app).await;
+    let client = build_account_client(builder, config).await.unwrap();
+    restore_test_session(&client).await;
+    client
 }
 
 /// SDK tasks can temporarily hold client or crypto store handles after the
@@ -196,8 +206,7 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
     drop(old_client);
     wait_for_store_shutdown(old_client_ref, None).await;
 
-    let (stores, store) = open_account_stores(&config).await.unwrap();
-    let client = client_with_homeserver(strict_builder().store_config(stores), app.clone()).await;
+    let client = persistent_client(&config, app.clone()).await;
     assert_eq!(
         client
             .encryption()
@@ -216,20 +225,22 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
             .unwrap(),
         Some(vec![1])
     );
-    let room = client.join_room_by_id(room_id).await.unwrap();
+    client.join_room_by_id(room_id).await.unwrap();
+    let room = client.room(room_id).unwrap();
     let missing_key = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(
         super::utd_reason(&missing_key),
         Some(UtdReason::new(UtdReasonKind::MissingKey))
     );
     assert!(
-        decrypt_bridge_message(&room, &store, bridge.user_id(), &missing_key)
+        decrypt_bridge_message(&room, bridge.user_id(), &missing_key)
             .await
             .is_none()
     );
 
     // The SDK must see a key received on the very same store instance.
-    store
+    client
+        .crypto_store_for_test()
         .save_changes(Changes {
             inbound_group_sessions: vec![session.clone()],
             devices: DeviceChanges {
@@ -243,11 +254,9 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
 
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
-    assert!(
-        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
-            .await
-            .is_none()
-    );
+    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
+        .await
+        .is_none());
 
     let initial_keys = bridge_key_query(&bridge, false).await;
     *keys_response.lock().unwrap() = initial_keys;
@@ -261,11 +270,11 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
     assert!(
-        decrypt_bridge_message(&room, &store, user_id!("@other:localhost"), &refused)
+        decrypt_bridge_message(&room, user_id!("@other:localhost"), &refused)
             .await
             .is_none()
     );
-    let decrypted = decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
+    let decrypted = decrypt_bridge_message(&room, bridge.user_id(), &refused)
         .await
         .expect("the selected bridge now owns a cross-signed device");
     let (content, _) = super::extract_decrypted(&decrypted).unwrap();
@@ -276,24 +285,27 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
 
     // The same ciphertext has no usable session in a second receiving account.
     let other_dir = tempfile::tempdir().unwrap();
-    let (other_stores, other_store) =
-        open_account_stores(&sqlite_config(other_dir.path(), &passphrase))
-            .await
-            .unwrap();
     let other_client =
-        client_with_homeserver(strict_builder().store_config(other_stores), app.clone()).await;
-    let other_room = other_client.join_room_by_id(room_id).await.unwrap();
+        persistent_client(&sqlite_config(other_dir.path(), &passphrase), app.clone()).await;
+    other_client.join_room_by_id(room_id).await.unwrap();
+    let other_room = other_client.room(room_id).unwrap();
     let other_result = other_room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(
         super::utd_reason(&other_result),
         Some(UtdReason::new(UtdReasonKind::MissingKey))
     );
-    assert!(other_store
+    assert!(other_room
+        .crypto_store_for_test()
         .get_inbound_group_session(room_id, session.session_id())
         .await
         .unwrap()
         .is_none());
-    drop((other_room, other_client, other_store));
+    assert!(
+        decrypt_bridge_message(&other_room, bridge.user_id(), &refused)
+            .await
+            .is_none()
+    );
+    drop((other_room, other_client));
 
     let imported = InboundGroupSession::from_export(&session.export().await).unwrap();
     // Vary the forwarding metadata independently of the import flag so both
@@ -311,7 +323,8 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
         ("forwarded", forwarded, false),
         ("direct", session, true),
     ] {
-        store
+        client
+            .crypto_store_for_test()
             .save_changes(Changes {
                 inbound_group_sessions: vec![replacement],
                 ..Default::default()
@@ -319,7 +332,7 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
             .await
             .unwrap();
         assert_eq!(
-            decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
+            decrypt_bridge_message(&room, bridge.user_id(), &refused)
                 .await
                 .is_some(),
             allowed,
@@ -363,40 +376,32 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
         .unwrap()
         .unwrap()
         .is_cross_signed_by_owner());
-    assert!(
-        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
-            .await
-            .is_none()
-    );
+    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
+        .await
+        .is_none());
     rotated.withdraw_verification().await.unwrap();
-    assert!(
-        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
-            .await
-            .is_some()
-    );
+    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
+        .await
+        .is_some());
 
     // Rebuild the client from its encrypted stores without seeding the keys
     // again. Both the SDK and the bridge proof must see the persisted evidence.
     let client_ref = client.downgrade();
-    let store_ref = Arc::downgrade(&store);
-    drop((
-        room, client, encryption, rotated, peer, own, identity, store,
-    ));
+    let store_ref = Arc::downgrade(client.crypto_store_for_test());
+    drop((room, client, encryption, rotated, peer, own, identity));
     wait_for_store_shutdown(client_ref, Some(store_ref)).await;
     let wrong_config = sqlite_config(dir.path(), &uuid::Uuid::new_v4().to_string());
     assert!(SqliteCryptoStore::open_with_config(&wrong_config)
         .await
         .is_err());
-    let (stores, store) = open_account_stores(&config).await.unwrap();
-    let client = client_with_homeserver(strict_builder().store_config(stores), app).await;
-    let room = client.join_room_by_id(room_id).await.unwrap();
+    let client = persistent_client(&config, app).await;
+    client.join_room_by_id(room_id).await.unwrap();
+    let room = client.room(room_id).unwrap();
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
-    assert!(
-        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
-            .await
-            .is_some()
-    );
+    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
+        .await
+        .is_some());
 
     keys_response.lock().unwrap()["device_keys"][bridge.user_id().as_str()] = json!({});
     client
@@ -405,11 +410,9 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        decrypt_bridge_message(&room, &store, bridge.user_id(), &refused)
-            .await
-            .is_none()
-    );
+    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
+        .await
+        .is_none());
 }
 
 async fn bridge_key_query(bridge: &OlmMachine, reset: bool) -> Value {
