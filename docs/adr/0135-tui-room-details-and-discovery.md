@@ -141,6 +141,10 @@ The preview shows name, Matrix ID, canonical alias, topic, member count, join ru
 A missing `encryption` reads "unknown (your homeserver did not report it)", never unencrypted.
 It also states whether the room is eligible, whether room summaries are supported, and the refresh state, failure, and retry time.
 Esc returns to the list; a second Esc closes the popup.
+
+The find shortcut filters the loaded children by title, canonical alias, or room ID, with the conventions of the `/whereami` member filter: case- and accent-insensitive matching, the query in the title, a "K of N loaded children match" line, movement keys that work while the prompt is open, Enter to keep the query, and Esc to clear it before closing.
+The server has no search parameter, so the filter covers only loaded rows; with a filter, selecting the last match or pressing Down with no match loads the next page.
+A preview keeps the filter for the return to the list, and opening the popup again starts unfiltered.
 Browsing never changes the selected timeline.
 
 Enter in the preview joins through the existing `/join` flow.
