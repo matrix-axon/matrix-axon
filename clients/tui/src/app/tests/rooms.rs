@@ -1758,6 +1758,72 @@ mod join {
         assert!(app.pending_join_open.is_none());
     }
 
+    /// A `/space` preview join: titled by the child's display name, sent by
+    /// its room id.
+    fn titled_join_action(account_id: Uuid, title: &str, room_id: &str) -> PendingRoomAction {
+        PendingRoomAction {
+            join_source: format!("https://matrix.to/#/{room_id}?via=example.com"),
+            ..join_action(account_id, title, room_id)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_504_from_a_titled_join_selects_the_room_by_its_id() {
+        let salmon = room("!salmon:example.com", None, Some("Salmon Count"));
+        let mut app = app_for(vec![
+            rooms_response_body(std::slice::from_ref(&salmon)),
+            empty_timeline_response_body(),
+            empty_members_response_body(),
+        ])
+        .await;
+
+        app.handle_room_action_outcome(RoomActionOutcome {
+            action: titled_join_action(salmon.account_id, "Salmon Count", &salmon.room_id),
+            result: Err(failure(
+                "HTTP 504 Gateway Timeout: join timed out after 30s",
+                true,
+            )),
+        })
+        .await;
+
+        assert_eq!(
+            app.selected_room().map(|room| room.room_id.as_str()),
+            Some("!salmon:example.com")
+        );
+        assert!(app.pending_join_open.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_titled_join_never_opens_the_room_whose_alias_is_its_title() {
+        // The unjoined room's display name is another room's alias.
+        let ops = room("!ops:example.com", Some("#ops:example.com"), Some("Ops"));
+        let other = room("!other:example.com", None, Some("Other"));
+        let mut app = app_for(vec![rooms_response_body(&[other.clone(), ops.clone()])]).await;
+        app.rooms.rooms = vec![other, ops];
+        app.rooms.selected = Some(0);
+
+        app.handle_room_action_outcome(RoomActionOutcome {
+            action: titled_join_action(Uuid::nil(), "#ops:example.com", "!salmon:example.com"),
+            result: Err(failure(
+                "HTTP 504 Gateway Timeout: join timed out after 30s",
+                true,
+            )),
+        })
+        .await;
+
+        assert_eq!(
+            app.selected_room().map(|room| room.room_id.as_str()),
+            Some("!other:example.com")
+        );
+        let watch = app.pending_join_open.as_ref().expect("join watch");
+        assert_eq!(watch.target, "!salmon:example.com");
+        // The status still names the room the way the popup showed it.
+        assert_eq!(
+            app.status.text(false),
+            "the homeserver hasn't answered for #ops:example.com"
+        );
+    }
+
     #[tokio::test]
     async fn a_504_with_a_failed_refresh_ignores_the_room_already_on_screen() {
         let listed = room("!slow:example.com", Some("#slow:example.com"), Some("Slow"));
