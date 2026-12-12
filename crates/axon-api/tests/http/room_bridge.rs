@@ -175,14 +175,15 @@ async fn bridge_rejects_invalid_or_unauthenticated_changes() {
     for method in ["GET", "PUT", "DELETE"] {
         let body = (method == "PUT").then(|| json!({"bridge_user_id": "@new:localhost"}));
         assert_eq!(
-            request(&app, method, &uri, body, None).await.0,
+            request(&app, method, &uri, body.clone(), None).await.0,
             StatusCode::UNAUTHORIZED
         );
+        let (status, response) =
+            request(&app, method, &path(a, "!bad%00room"), body, Some(&bearer())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{method}");
         assert_eq!(
-            request(&app, method, &path(a, "!bad%00room"), None, Some(&bearer()))
-                .await
-                .0,
-            StatusCode::BAD_REQUEST
+            response["error"]["message"], "invalid Matrix room ID",
+            "{method}"
         );
     }
     for id in [

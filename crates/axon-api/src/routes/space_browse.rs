@@ -11,7 +11,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use crate::cursor::{decode_space_browse, encode_space_browse};
-use crate::extract::{valid_space_browse_room_id, Path, Query};
+use crate::extract::{room_id_has_valid_shape, Path, Query};
 use crate::response::{ApiError, ApiResponse};
 use crate::space_discovery::{DiscoveredRoomDto, SpaceDiscoveryDto};
 
@@ -99,7 +99,7 @@ pub struct DiscoveredSpaceMembershipPageDto {
 }
 
 fn check_space_id(room_id: &str) -> Result<(), ApiError> {
-    if !valid_space_browse_room_id(room_id) {
+    if !room_id_has_valid_shape(room_id) {
         return Err(ApiError::bad_request("invalid room id"));
     }
     Ok(())

@@ -268,6 +268,8 @@ impl Store {
     /// Select or replace the bridge only for a room on this account's list.
     /// Lock the source rows until the upsert completes so a concurrent purge
     /// cannot finish deleting the summary and selection ahead of a stale write.
+    /// FOR SHARE on the account keeps it active through the write. KEY SHARE
+    /// would let deactivation commit between the eligibility check and upsert.
     /// Returns false if the account and room are not listed together.
     pub async fn set_room_bridge(
         &self,

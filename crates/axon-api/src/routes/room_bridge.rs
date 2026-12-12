@@ -2,12 +2,12 @@
 
 use axon_store::Store;
 use axum::{extract::State, http::StatusCode};
-use ruma_identifiers_validation::{room_id, user_id, ID_MAX_BYTES};
+use ruma_identifiers_validation::{user_id, ID_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::extract::{room_id_has_control_character, Json, Path};
+use crate::extract::{check_room_id, Json, Path};
 use crate::response::{ApiError, ApiResponse, ErrorResponse};
 
 #[derive(Serialize, ToSchema)]
@@ -23,17 +23,6 @@ pub struct SetRoomBridgeRequest {
     /// Full Matrix user ID of the expected bridge bot, up to 255 bytes.
     #[schema(max_length = 255)]
     bridge_user_id: String,
-}
-
-fn check_room(id: &str) -> Result<(), ApiError> {
-    if id.len() <= 1
-        || id.len() > ID_MAX_BYTES
-        || room_id_has_control_character(id)
-        || room_id::validate(id).is_err()
-    {
-        return Err(ApiError::bad_request("invalid Matrix room ID"));
-    }
-    Ok(())
 }
 
 /// Read the expected room bridge
@@ -59,7 +48,7 @@ pub async fn room_bridge(
     State(store): State<Store>,
     Path((account_id, room_id)): Path<(Uuid, String)>,
 ) -> Result<ApiResponse<RoomBridgeDto>, ApiError> {
-    check_room(&room_id)?;
+    check_room_id(&room_id)?;
     let bridge_user_id = store.room_bridge(account_id, &room_id).await?;
     Ok(ApiResponse::new(RoomBridgeDto { bridge_user_id }))
 }
@@ -91,7 +80,7 @@ pub async fn set_room_bridge(
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Json(SetRoomBridgeRequest { bridge_user_id }): Json<SetRoomBridgeRequest>,
 ) -> Result<StatusCode, ApiError> {
-    check_room(&room_id)?;
+    check_room_id(&room_id)?;
     // Ruma accepts historical IDs, including empty or whitespace localparts.
     // Require an explicit, nonblank localpart for operator-entered selections.
     if bridge_user_id.len() > ID_MAX_BYTES
@@ -134,7 +123,7 @@ pub async fn clear_room_bridge(
     State(store): State<Store>,
     Path((account_id, room_id)): Path<(Uuid, String)>,
 ) -> Result<StatusCode, ApiError> {
-    check_room(&room_id)?;
+    check_room_id(&room_id)?;
     if store.clear_room_bridge(account_id, &room_id).await? {
         tracing::info!(%account_id, %room_id, "cleared room bridge");
     }
