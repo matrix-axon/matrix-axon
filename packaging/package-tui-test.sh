@@ -64,7 +64,8 @@ for path in \
 	./usr/bin/axon-tui \
 	./usr/share/man/man1/axon-tui.1 \
 	./usr/share/doc/axon-tui/README.md \
-	./usr/share/doc/axon-tui/LICENSE.md; do
+	./usr/share/doc/axon-tui/LICENSE.md \
+	./usr/share/doc/axon-tui/THIRDPARTY; do
 	if ! printf '%s\n' "$list" | grep -Fq "$path"; then
 		echo "missing $path" >&2
 		printf '%s\n' "$list" >&2
@@ -86,10 +87,10 @@ rpm -qp --queryformat '%{ARCH}\n' "$work/out-arm64/axon-tui-9.9.9-1.aarch64.rpm"
 
 # The version-less names are what docs/install.md downloads from releases/latest.
 for name in \
-	"alias_one 'axon-tui_*_amd64.deb' axon-tui_amd64.deb" \
-	"alias_one 'axon-tui_*_arm64.deb' axon-tui_arm64.deb" \
-	"alias_one 'axon-tui-*.x86_64.rpm' axon-tui.x86_64.rpm" \
-	"alias_one 'axon-tui-*.aarch64.rpm' axon-tui.aarch64.rpm"; do
+	"packaging/alias-release-asset.sh packages 'axon-tui_*_amd64.deb' axon-tui_amd64.deb" \
+	"packaging/alias-release-asset.sh packages 'axon-tui_*_arm64.deb' axon-tui_arm64.deb" \
+	"packaging/alias-release-asset.sh packages 'axon-tui-*.x86_64.rpm' axon-tui.x86_64.rpm" \
+	"packaging/alias-release-asset.sh packages 'axon-tui-*.aarch64.rpm' axon-tui.aarch64.rpm"; do
 	if ! grep -Fq "$name" .github/workflows/package-tui.yml; then
 		echo "package-tui.yml is missing: $name" >&2
 		exit 1
@@ -100,5 +101,20 @@ done
 grep -Fq 'axon-tui_$(dpkg --print-architecture).deb' docs/install.md
 # shellcheck disable=SC2016
 grep -Fq 'axon-tui.$(uname -m).rpm' docs/install.md
+
+alias_dir=$work/alias
+mkdir -p "$alias_dir"
+echo one >"$alias_dir/axon-tui_9.9.9-1_amd64.deb"
+packaging/alias-release-asset.sh "$alias_dir" 'axon-tui_*_amd64.deb' axon-tui_amd64.deb
+cmp -s "$alias_dir/axon-tui_9.9.9-1_amd64.deb" "$alias_dir/axon-tui_amd64.deb"
+echo two >"$alias_dir/axon-tui_9.9.8-1_amd64.deb"
+if packaging/alias-release-asset.sh "$alias_dir" 'axon-tui_*_amd64.deb' axon-tui_amd64.deb; then
+	echo "alias script accepted two matches" >&2
+	exit 1
+fi
+if packaging/alias-release-asset.sh "$alias_dir" 'nope-*.deb' nope.deb; then
+	echo "alias script accepted no match" >&2
+	exit 1
+fi
 
 echo "package-tui-test: ok"

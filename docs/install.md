@@ -225,14 +225,14 @@ curl -fLO "https://github.com/matrix-axon/matrix-axon/releases/latest/download/a
 sudo apt install "./axon-tui_$(dpkg --print-architecture).deb"
 ```
 
-On Fedora or RHEL, x86_64 or aarch64:
+On Fedora or RHEL 10, x86_64 or aarch64:
 
 ```sh
 curl -fLO "https://github.com/matrix-axon/matrix-axon/releases/latest/download/axon-tui.$(uname -m).rpm"
 sudo dnf install "./axon-tui.$(uname -m).rpm"
 ```
 
-These packages are built on Ubuntu 22.04, so they need glibc 2.35 or newer (Debian 12 and Ubuntu 22.04 or later).
+These packages are built on Ubuntu 22.04, so they need glibc 2.35 or newer (Debian 12, Ubuntu 22.04 or later, and RHEL 10 or later).
 There is no service to start.
 The package puts `axon-tui` on your `PATH`.
 
@@ -250,7 +250,7 @@ winget install MatrixAxon.AxonTui
 
 This puts `axon-tui` on your `PATH` (open a new terminal first) and installs the Microsoft Visual C++ runtime it needs.
 
-The release page also has a zip of `axon-tui` for each platform.
+The release page also has a zip of `axon-tui` for Windows, macOS, and x86_64 Linux.
 
 Point it at a running server.
 For the Docker stack, no repo is needed, since the token comes from the container's own CLI:

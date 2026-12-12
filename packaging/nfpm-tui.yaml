@@ -33,3 +33,7 @@ contents:
     dst: /usr/share/doc/axon-tui/LICENSE.md
     file_info:
       mode: 0644
+  - src: build/THIRDPARTY
+    dst: /usr/share/doc/axon-tui/THIRDPARTY
+    file_info:
+      mode: 0644
