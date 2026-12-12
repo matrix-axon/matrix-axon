@@ -539,7 +539,7 @@ async fn run_app(
                 app.prune_typing(now);
                 // Room info follows the selected room and the open /whereami popup.
                 app.poll_room_info(now);
-                // The /children popup: backoff deadlines and closed-popup cleanup.
+                // The /space popup: backoff deadlines and closed-popup cleanup.
                 app.poll_space_children(now);
                 app.poll_account_refresh(now);
                 // Re-read the room list for a leave axon timed out on, until

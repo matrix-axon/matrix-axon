@@ -79,7 +79,7 @@ pub(crate) const ROOM_MEMBERS_LIMIT: usize = 2 * 1024 * 1024;
 /// instead of allocating from a peer-chosen length.
 const INVITE_LIST_LIMIT: usize = 1024 * 1024;
 pub(crate) const HIERARCHY_PAGE_SIZE: usize = 100;
-/// `/children` pages: one screenful at a time, like the web panel.
+/// `/space` pages: one screenful at a time, like the web panel.
 pub(crate) const SPACE_CHILDREN_PAGE_SIZE: usize = 50;
 /// `/discovery` is one room's summary. The server caps a name at 1 KiB and a
 /// topic at 8 KiB (ADR 0128 decision 10).
@@ -271,7 +271,7 @@ impl AxonClient {
         }
     }
 
-    /// One page of a space's direct children for `/children` (ADR 0135).
+    /// One page of a space's direct children for `/space` (ADR 0135).
     /// `enrich` asks Axon to crawl the space directory; the server decides
     /// whether that is due, so a repeated read cannot drive homeserver
     /// traffic. Return the consumed byte count so a walk can budget itself.
@@ -1652,7 +1652,7 @@ pub(crate) struct SpaceHierarchyChild {
     pub via: Vec<String>,
 }
 
-/// A `/children` page. Unlike [`SpaceHierarchyPage`], it decodes the
+/// A `/space` page. Unlike [`SpaceHierarchyPage`], it decodes the
 /// discovered summaries and the crawl status the popup shows.
 #[derive(Debug, Deserialize)]
 pub(crate) struct SpaceChildrenPage {

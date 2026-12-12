@@ -73,7 +73,7 @@ impl ReadState {
 
 /// A pasted Matrix ID or display name fits. Anything longer cannot be a
 /// substring of a field this short, and a huge paste must not be stored.
-/// The longest query a popup list filter keeps (`/whereami`, `/children`).
+/// The longest query a popup list filter keeps (`/whereami`, `/space`).
 pub(super) const MEMBER_FILTER_MAX_CHARS: usize = 1024;
 
 /// One read's last good value, kept when a later refresh fails so the popup

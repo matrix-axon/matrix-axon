@@ -613,7 +613,7 @@ pub(crate) enum PopupKind {
     Invites,
     /// Outgoing SAS target list (`GET …/devices`). Bare `/verify` opens it.
     DevicePicker,
-    /// `/children [space]`: a space's direct children and one room preview.
+    /// `/space [name]`: a space's direct children and one room preview.
     SpaceChildren,
 }
 
@@ -1166,7 +1166,7 @@ pub(crate) struct App {
     redaction_epochs: HashMap<RoomKey, u64>,
     /// Cached-state reads behind the `/whereami` popup (ADR 0114).
     pub(crate) room_info: room_info::RoomInfoCache,
-    /// The `/children` popup's reads (ADR 0135).
+    /// The `/space` popup's reads (ADR 0135).
     pub(crate) space_children: space_children::SpaceChildrenCache,
     account_refresh: bootstrap::AccountRefresh,
     /// Earliest instant a room may trigger another background `/members` refresh,
@@ -2184,7 +2184,7 @@ impl App {
             Command::Event(event_id) => self.show_event(&event_id).await,
             Command::Whoami => self.show_whoami(),
             Command::Whereami => self.show_whereami(),
-            Command::Children(target) => self.show_space_children(target.as_deref()),
+            Command::Space(target) => self.show_space_children(target.as_deref()),
             Command::Identity(action) => self.room_identity_command(action),
             Command::Search(input) => self.open_or_run_search(input).await,
             Command::React(None) => {

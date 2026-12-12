@@ -314,7 +314,7 @@ async fn children_reads_one_enriched_page_and_labels_each_child() {
     let mut stub = Stub::new(vec![Reply::ok(page(three_children(), None, 3))]).await;
     let (mut app, mut rx) = wired(app_with(stub.client.clone()));
 
-    app.handle_command(Command::Children(None)).await;
+    app.handle_command(Command::Space(None)).await;
 
     assert_eq!(app.mode, Mode::Popup(PopupKind::SpaceChildren));
     let request = stub.request().await;
@@ -879,16 +879,16 @@ async fn space_targets_resolve_by_name_alias_or_prefix_and_report_ambiguity() {
         "space not found: River Talk"
     );
     assert_eq!(
-        app.children_completion_candidates("wat"),
+        app.space_completion_candidates("wat"),
         ["Waterfront", "Watershed"]
     );
 
     app.spaces.focus = None;
-    app.handle_command(Command::Children(None)).await;
+    app.handle_command(Command::Space(None)).await;
     assert_eq!(app.mode, Mode::Compose);
     assert_eq!(
         app.status.text(false),
-        "focus a space or name one before using /children"
+        "focus a space or name one before using /space"
     );
 }
 
@@ -996,9 +996,7 @@ async fn the_filter_matches_titles_aliases_and_ids_ignoring_case_and_accents() {
 
     app.handle_key(ctrl('f')).await;
     assert!(state(&app).filter_editing);
-    assert!(
-        crate::ui::space_children_popup_title(&app, 200).starts_with("Space children  filter: ")
-    );
+    assert!(crate::ui::space_children_popup_title(&app, 200).starts_with("Space  filter: "));
 
     let cases: [(&str, &[&str]); 6] = [
         // A discovered name, folded.
@@ -1103,7 +1101,7 @@ async fn an_empty_prompt_closes_at_once_and_reopening_starts_unfiltered() {
     app.handle_key(ctrl('f')).await;
     type_text(&mut app, "salmon").await;
     assert_eq!(shown(&app), ["!salmon:srv"]);
-    // `/children` again, as from the composer: the full list, no prompt.
+    // `/space` again, as from the composer: the full list, no prompt.
     app.open_space_children(space_key());
     assert_eq!(state(&app).filter, "");
     assert!(!state(&app).filter_editing);
@@ -1203,7 +1201,7 @@ fn the_filter_title_keeps_its_hint_when_the_query_is_long() {
 
     let title = crate::ui::space_children_popup_title(&app, 70);
     assert!(Line::from(title.clone()).width() <= 70, "{title:?}");
-    assert!(title.starts_with("Space children  filter: a "), "{title:?}");
+    assert!(title.starts_with("Space  filter: a "), "{title:?}");
     assert!(
         title.ends_with(" (Esc clears, Up/Down select)"),
         "{title:?}"

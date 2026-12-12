@@ -70,7 +70,7 @@
   Changing the cached room resets that history.
   If the selected room changes under the open popup, the next tick fetches that room and resets the scroll.
   Paste is accepted only while that prompt is open inside the room-info popup.
-- `/children [space]` browses one joined space's direct children (ADR 0135 PR 3, `app/space_children.rs`).
+- `/space [name]` browses one joined space's direct children (ADR 0135 PR 3, `app/space_children.rs`).
   The space's account owns every read and join the popup starts; never browse or join with another account.
   Only the first page of a walk sends `enrich=true`; appended pages and the sidebar never do.
   Re-reads walk back to the loaded count and replace the list only when they finish; the popup holds at most 1,000 children.

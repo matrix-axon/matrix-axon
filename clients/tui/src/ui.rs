@@ -528,12 +528,12 @@ fn fit_filter_title(prefix: &str, query: &str, suffix: &str, inner_width: usize)
     fit_popup_title(&full, inner_width)
 }
 
-/// Title for `/children`: the controls, or the filter's query while the list
+/// Title for `/space`: the controls, or the filter's query while the list
 /// is filtered or its prompt is open.
 pub(crate) fn space_children_popup_title(app: &App, inner_width: usize) -> String {
     match app.space_children_filter() {
         Some(query) => fit_filter_title(
-            "Space children  filter: ",
+            "Space  filter: ",
             query,
             &format!(
                 " ({} clears, Up/Down select)",
@@ -3497,7 +3497,7 @@ pub(crate) fn popup_shortcuts_lines(shortcuts: &Shortcuts) -> Vec<Line<'static>>
             "clear that filter, then close the popup",
         ),
         Row::Blank,
-        Row::Section("Space children (/children):"),
+        Row::Section("Space browser (/space):"),
         Row::Kv(
             shortcuts.find.label(),
             "filter loaded children by name, alias, or Matrix ID",

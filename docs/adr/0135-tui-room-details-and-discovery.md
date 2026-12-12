@@ -111,8 +111,9 @@ The root marker is always visible; debug display additionally reports the accoun
 
 ### Discovery browsing (PR 3)
 
-`/children [space]` opens a popup of one joined space's direct children (`app/space_children.rs`).
+`/space [name]` opens a popup of one joined space's direct children (`app/space_children.rs`).
 Without an argument it uses the focused space header, then the selected room when it is a space, then that room's sidebar parent.
+The command is named for the space it opens rather than for children: from an ordinary room it lists that room and its siblings, which `/children` would misdescribe.
 An argument resolves among joined spaces in the active account filter by room ID, canonical alias, title, or name, then by a unique prefix of the title or alias; Tab completes space titles.
 The space's account browses it and owns every read and join the popup starts.
 
@@ -178,4 +179,4 @@ Failure-backoff tests cover the transient ladder, the walk deadline, the budget 
 Discovery-browsing tests drive the real HTTP adapter for the enriched first page, appended pages, re-walks after notifications, and joins, and check the request paths, query, and join body.
 They cover malformed pages and repeated cursors, backoff with reconnect and refresh, older servers, preview wording for unknown encryption and withheld fields, frame routing by account and room, the fallback crawl, joined rows ignoring discovered fields, crawl deadlines, closing, space-target resolution, and text sanitization.
 Run formatting, TUI tests, strict clippy, and both TUI smoke profiles before publication.
-The recorded demo opens neither `/whereami` nor `/children`; `docs/demo-coverage.md` records that gap.
+The recorded demo opens neither `/whereami` nor `/space`; `docs/demo-coverage.md` records that gap.
