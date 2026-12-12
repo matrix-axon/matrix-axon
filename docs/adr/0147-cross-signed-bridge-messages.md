@@ -43,6 +43,16 @@ When the client manager retires an installed client, it releases the slot's extr
 Any SDK client returned for teardown still holds the same store through its own configuration until it is dropped.
 The fallback uses the receiving account's room handle for both session and identity lookups.
 
+### Account and room configuration
+
+The [bridge selection API](../server-admin.md#selecting-a-bridge-for-an-encrypted-room) records a single expected bot for each receiving account and room.
+The default is no selection.
+Only an explicit authenticated request can select a bot, and only for a room listed for that account.
+Room metadata cannot grant this permission.
+The selection is local to Axon and survives a new session on the same account.
+A selection makes no claim about the bot's membership, identity, devices, or authority to speak for a sender.
+Production decryption still uses the SDK decision alone.
+
 ## Proof of concept
 
 The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) uses the permanent account client constructor and resolves the room and crypto store from one handle.
@@ -78,8 +88,7 @@ A scoped fallback keeps those decisions in the SDK and handles just the refused 
 
 Production integration and activation requirements are tracked in [issue #1420](https://github.com/matrix-axon/matrix-axon/issues/1420).
 
-- Define account and room configuration for the expected bridge.
-  Exercise key arrival, trust changes, and configuration changes through the production receive paths.
+- Exercise key arrival, trust changes, and configuration changes through the production receive paths.
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.

@@ -4286,6 +4286,261 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/rooms/{room_id}/bridge": {
+      "get": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "Read the expected room bridge",
+        "description": "Returns null in bridge_user_id when no selection exists, including for\nunknown rooms. A saved selection remains readable if the room is hidden.\nRe-read after changes and on reconnect. There is no live notification.",
+        "operationId": "room_bridge",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current selection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_RoomBridgeDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid account or room ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "Select the expected room bridge",
+        "description": "Save or replace the bot ID for one listed account and room. This only\nrecords configuration. It neither verifies the bot nor enables decryption\nof sender-mismatched messages.",
+        "operationId": "set_room_bridge",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetRoomBridgeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Selection saved"
+          },
+          "400": {
+            "description": "Invalid request or identifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Room is not listed for this account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request exceeds 4 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "Clear the expected room bridge",
+        "description": "Idempotent even when the room is hidden or has no selection.",
+        "operationId": "clear_room_bridge",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No bridge selected"
+          },
+          "400": {
+            "description": "Invalid account or room ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Database failure",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/rooms/{room_id}/discovery": {
       "get": {
         "tags": [
@@ -13531,6 +13786,30 @@
           }
         }
       },
+      "ApiResponse_RoomBridgeDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "bridge_user_id"
+            ],
+            "properties": {
+              "bridge_user_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The explicitly selected Matrix user ID, or null when unset."
+              }
+            }
+          }
+        }
+      },
       "ApiResponse_RoomDiscoveryDto": {
         "type": "object",
         "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
@@ -19497,6 +19776,21 @@
           }
         }
       },
+      "RoomBridgeDto": {
+        "type": "object",
+        "required": [
+          "bridge_user_id"
+        ],
+        "properties": {
+          "bridge_user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The explicitly selected Matrix user ID, or null when unset."
+          }
+        }
+      },
       "RoomDiscoveryDto": {
         "type": "object",
         "description": "What Axon knows about one unjoined room from the account's homeserver, and\nwhere its room-summary refresh stands (ADR 0128 decision 5).",
@@ -20517,6 +20811,20 @@
             "description": "Server-issued staged upload id returned by `POST …/media/uploads`."
           }
         }
+      },
+      "SetRoomBridgeRequest": {
+        "type": "object",
+        "required": [
+          "bridge_user_id"
+        ],
+        "properties": {
+          "bridge_user_id": {
+            "type": "string",
+            "description": "Full Matrix user ID of the expected bridge bot, up to 255 bytes.",
+            "maxLength": 255
+          }
+        },
+        "additionalProperties": false
       },
       "SetRoomNameRequest": {
         "type": "object",

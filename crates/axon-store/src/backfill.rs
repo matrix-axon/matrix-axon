@@ -361,6 +361,9 @@ impl Store {
              ), del_verify AS ( \
                 DELETE FROM room_history_verify WHERE account_id = $1 AND room_id = $2 \
                 AND NOT preserve_room_after_purge($1, $2, $3) \
+             ), del_bridge AS ( \
+                DELETE FROM room_bridges WHERE account_id = $1 AND room_id = $2 \
+                AND NOT preserve_room_after_purge($1, $2, $3) \
              ), del_withheld AS ( \
                 DELETE FROM outgoing_room_key_withheld WHERE account_id = $1 AND room_id = $2 \
                 AND NOT preserve_room_after_purge($1, $2, $3) \

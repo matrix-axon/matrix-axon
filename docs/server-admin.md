@@ -176,6 +176,26 @@ With the setting on, an encrypted send (a message, media, sticker or edit) that 
 Reactions are sent unencrypted, so the setting never refuses them.
 Each refused send is logged at info as `send refused: insecure device exclusion`, with `account_id`, `room_id`, `code` and `affected_user_ids`.
 
+### Selecting a bridge for an encrypted room
+
+Keep **Exclude insecure devices** off for accounts that rely on encrypted bridges.
+The [bridge selection API](adr/0147-cross-signed-bridge-messages.md) records which bot you expect to encrypt messages in a room.
+Saving a selection leaves key sharing and decryption unchanged.
+Axon does not yet accept messages that the SDK refuses because the sender differs from the session creator.
+
+Use an Axon bearer token with `/v1/accounts/{account_id}/rooms/{room_id}/bridge`.
+Use the account and room IDs from the same entry in `GET /v1/rooms`.
+
+- `PUT` with `{"bridge_user_id":"@bridge:example.org"}` selects or replaces the bot and returns 204.
+  The room must be listed for that active account or the server returns 404.
+  Confirm the bot's full Matrix user ID with the operator.
+  Axon checks the ID syntax only and never selects a bot from room metadata.
+- `GET` returns `{"data":{"bridge_user_id":"@bridge:example.org"}}` or `{"data":{"bridge_user_id":null}}` when unset.
+  Read again after a change or reconnect.
+  There is no WebSocket notification.
+- `DELETE` clears the selection and returns 204 even when already clear.
+  You can still read and clear a selection after the room becomes hidden or the account is deactivated.
+
 ## Managing the server from a client
 
 A signed-in client can administer the server through the management API under `/v1/management/` (ADR 0109), so the common jobs do not need a shell on the machine.
