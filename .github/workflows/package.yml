@@ -1,8 +1,10 @@
 name: Native Linux packages
 
-# Builds .deb and .rpm from glibc-2.35 binaries (ubuntu-22.04 / ubuntu-22.04-arm)
-# so Debian bookworm and Ubuntu 22.04+ can run them.
-# On version tags, the same artifacts are attached to the GitHub Release that
+# Builds axon-server .deb and .rpm from glibc-2.35 binaries (ubuntu-22.04 /
+# ubuntu-22.04-arm) so Debian bookworm and Ubuntu 22.04+ can run them.
+# The terminal client's packages are package-tui.yml, which attaches to the
+# same GitHub Release concurrency group.
+# On version tags, the artifacts are attached to the GitHub Release that
 # cross-build.yml already fills with zip archives.
 
 on:
@@ -54,7 +56,7 @@ jobs:
           shellcheck -s sh packaging/scripts/postinst.sh packaging/scripts/prerm.sh packaging/scripts/postrm.sh
           shellcheck -x -s sh packaging/scripts/postinst-test.sh
           packaging/scripts/postinst-test.sh
-          shellcheck packaging/package.sh packaging/homebrew/render-formula.sh packaging/homebrew/render-cask.sh packaging/homebrew/publish-tap.sh packaging/homebrew/render-formula-test.sh
+          shellcheck packaging/package.sh packaging/package-tui.sh packaging/package-tui-test.sh packaging/homebrew/render-formula.sh packaging/homebrew/render-cask.sh packaging/homebrew/publish-tap.sh packaging/homebrew/render-formula-test.sh
           packaging/homebrew/render-formula-test.sh
 
       # release-version-test.sh runs cargo metadata. Install the toolchain

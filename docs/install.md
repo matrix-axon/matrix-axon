@@ -207,6 +207,35 @@ Building the shell yourself is documented in [`clients/web/src-tauri/README.md`]
 
 ### Terminal client (axon-tui)
 
+On Debian or Ubuntu, once the [repository above](#debian-and-ubuntu) is configured:
+
+```sh
+sudo apt install axon-tui
+```
+
+`sudo apt upgrade` updates it with the server.
+The package is amd64 and arm64.
+It does not install or start `axon-server`.
+
+To install one release without adding the repository, download the package instead.
+That copy does not receive later upgrades from the repository:
+
+```sh
+curl -fLO "https://github.com/matrix-axon/matrix-axon/releases/latest/download/axon-tui_$(dpkg --print-architecture).deb"
+sudo apt install "./axon-tui_$(dpkg --print-architecture).deb"
+```
+
+On Fedora or RHEL, x86_64 or aarch64:
+
+```sh
+curl -fLO "https://github.com/matrix-axon/matrix-axon/releases/latest/download/axon-tui.$(uname -m).rpm"
+sudo dnf install "./axon-tui.$(uname -m).rpm"
+```
+
+These packages are built on Ubuntu 22.04, so they need glibc 2.35 or newer (Debian 12 and Ubuntu 22.04 or later).
+There is no service to start.
+The package puts `axon-tui` on your `PATH`.
+
 On macOS:
 
 ```sh
@@ -221,7 +250,7 @@ winget install MatrixAxon.AxonTui
 
 This puts `axon-tui` on your `PATH` (open a new terminal first) and installs the Microsoft Visual C++ runtime it needs.
 
-On other systems, download `axon-tui` for your platform from the release page.
+The release page also has a zip of `axon-tui` for each platform.
 
 Point it at a running server.
 For the Docker stack, no repo is needed, since the token comes from the container's own CLI:

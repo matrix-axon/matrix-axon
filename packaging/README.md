@@ -1,6 +1,6 @@
 # Native packages
 
-Debian and RPM packages via nFPM, Homebrew formulas for `axon-server` and `axon-tui`, and a Homebrew cask for the desktop app.
+Debian and RPM packages via nFPM for `axon-server` and `axon-tui`, Homebrew formulas for both, and a Homebrew cask for the desktop app.
 `winget/` holds manifest templates for the three Windows packages, `render.sh`, which fills them from a GitHub Release, and `publish-winget.sh`, which the release workflow runs to open the `microsoft/winget-pkgs` pull requests (ADR 0120).
 The server binary in the packages and the formula carries the web client and serves it on the API's own address (ADR 0116).
 Docker Compose remains the path that includes Postgres.
@@ -10,6 +10,7 @@ Docker Compose remains the path that includes Postgres.
 
 nFPM metadata for `axon-server` `.deb` and `.rpm`.
 Postgres is recommended locally, not bundled.
+`axon-tui` is a separate package, below, and is not installed with the server.
 
 ## Build
 
@@ -37,6 +38,35 @@ Each is attached twice: under its versioned name, and under a name with no versi
 The second set is what `releases/latest/download/<name>` resolves, and the install blocks in the top-level `README.md` depend on those four names.
 The `.deb` version is `Cargo.toml`'s `version` (`scripts/release-version.sh print`).
 On a `v*` tag, the job fails unless the tag equals `v` plus that version (ADR 0106).
+
+## Terminal client
+
+nFPM metadata for `axon-tui` `.deb` and `.rpm` (`packaging/nfpm-tui.yaml`).
+The package is the binary, `packaging/axon-tui.1`, `clients/tui/README.md`, and `LICENSE.md`.
+It does not install a service, a user, or Postgres, and it does not depend on the `axon-server` package.
+The server is often on another machine.
+
+```sh
+cargo build --release -p axon-tui --bin axon-tui
+scripts/assert-glibc-floor.sh 2.35 target/release/axon-tui
+# https://github.com/goreleaser/nfpm/releases
+packaging/package-tui.sh
+```
+
+`package-tui-test.sh` packs a stub binary and checks the layout without compiling.
+It needs `nfpm` and `rpm` on `PATH`.
+
+Artifacts land in `target/nfpm/`.
+Names do not collide with the server packages.
+Set `ARCH=arm64` for aarch64 packages.
+
+CI (`.github/workflows/package-tui.yml`) builds amd64 on `ubuntu-22.04` and arm64 on
+`ubuntu-22.04-arm`, the same glibc 2.35 floor as the server.
+On `v*` / `beta-*` / `alpha-*` tags it attaches the `.deb` and `.rpm` files to
+the GitHub Release, in the same concurrency group as `package.yml`, so the uploads do not race.
+Each is attached twice: under its versioned name, and under a name with no version (`axon-tui_amd64.deb`, `axon-tui_arm64.deb`, `axon-tui.x86_64.rpm`, `axon-tui.aarch64.rpm`).
+`docs/install.md` downloads the version-less names.
+The Debian version is the Cargo version plus `-1`, the same revision the server packages use.
 
 ## First install (local Postgres)
 
