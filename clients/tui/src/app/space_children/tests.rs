@@ -478,6 +478,32 @@ async fn a_walk_covers_the_loaded_count_before_replacing_the_list() {
 }
 
 #[tokio::test]
+async fn a_walk_that_runs_out_of_pages_fails_instead_of_truncating() {
+    // Short pages: 40 of them still cover only 40 of the 60 loaded rows.
+    let replies = (0..WALK_MAX_PAGES)
+        .map(|n| {
+            Reply::ok(page(
+                vec![child(&format!("!r{n}:srv"), false, Value::Null)],
+                Some(&format!("c{n}")),
+                80,
+            ))
+        })
+        .collect();
+    let stub = Stub::new(replies).await;
+    let error = walk_children(&stub.client, &space_key(), 60)
+        .await
+        .unwrap_err();
+    assert_eq!(error.message, "space hierarchy read reached its page limit");
+
+    // The popup keeps the list it had and backs off.
+    let (mut app, _rx, now) = loaded();
+    app.refresh_space_children(now);
+    settle_list(&mut app, Err(error), now);
+    assert_eq!(state(&app).rows().len(), 3);
+    assert!(state(&app).read.retry_at.is_some());
+}
+
+#[tokio::test]
 async fn malformed_pages_fail_without_replacing_the_list() {
     for (body, message) in [
         (
