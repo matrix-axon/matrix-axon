@@ -205,6 +205,19 @@ export interface SettingsV1 {
    */
   messageNotifications: boolean
   /**
+   * Whether a message that arrives while Axon is on screen (visible and
+   * focused) still posts a local notification. The open room is skipped
+   * either way while the window is focused.
+   *
+   * On by default, which is how notifications behaved before this setting.
+   * Off, the page posts only while Axon is hidden or another window has
+   * focus. A phone or tablet
+   * then alerts only through its remote push, which the shell already drops
+   * while the app is in the foreground. The server is not told: it pushes
+   * the same way regardless.
+   */
+  notifyWhileVisible: boolean
+  /**
    * What a remote push banner may say (ADR 0113).
    *
    * `activity` is the default: the banner is titled Axon and says "New
@@ -264,6 +277,7 @@ const DEFAULTS: SettingsV1 = {
   appBadgeEnabled: true,
   cacheRoomList: true,
   messageNotifications: false,
+  notifyWhileVisible: true,
   pushDisclosure: 'activity',
   linkPreviews: 'off',
   matrixLinkCards: true,
@@ -506,6 +520,10 @@ function parse(
       typeof v1.messageNotifications === 'boolean'
         ? v1.messageNotifications
         : DEFAULTS.messageNotifications,
+    notifyWhileVisible:
+      typeof v1.notifyWhileVisible === 'boolean'
+        ? v1.notifyWhileVisible
+        : DEFAULTS.notifyWhileVisible,
     pushDisclosure: oneOf(
       PUSH_DISCLOSURES,
       v1.pushDisclosure,
@@ -554,6 +572,8 @@ export interface SettingsStore {
   cacheRoomList: Signal<boolean>
   matrixLinkCards: Signal<boolean>
   messageNotifications: Signal<boolean>
+  /** Post for a message that arrives while Axon is on screen. Default on. */
+  notifyWhileVisible: Signal<boolean>
   /** What a remote banner may say. Default `activity`. */
   pushDisclosure: Signal<PushDisclosure>
   /** Composer link previews (ADR 0132 § 4). */
@@ -631,6 +651,7 @@ export function createSettingsStore(
   const cacheRoomList = signal<boolean>(initial.cacheRoomList)
   const matrixLinkCards = signal<boolean>(initial.matrixLinkCards)
   const messageNotifications = signal<boolean>(initial.messageNotifications)
+  const notifyWhileVisible = signal<boolean>(initial.notifyWhileVisible)
   const pushDisclosure = signal<PushDisclosure>(initial.pushDisclosure)
   const linkPreviews = signal<LinkPreviewSetting>(initial.linkPreviews)
 
@@ -690,6 +711,7 @@ export function createSettingsStore(
       cacheRoomList: cacheRoomList.value,
       matrixLinkCards: matrixLinkCards.value,
       messageNotifications: messageNotifications.value,
+      notifyWhileVisible: notifyWhileVisible.value,
       pushDisclosure: pushDisclosure.value,
       linkPreviews: linkPreviews.value,
     }
@@ -742,6 +764,7 @@ export function createSettingsStore(
     cacheRoomList,
     matrixLinkCards,
     messageNotifications,
+    notifyWhileVisible,
     pushDisclosure,
     linkPreviews,
     pinRoom(key: string) {

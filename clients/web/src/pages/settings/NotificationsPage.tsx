@@ -46,6 +46,32 @@ function pushDisclosureNote(disclosure: PushDisclosure): string {
 }
 
 /**
+ * What "Notify while Axon is on screen" does on this device. On screen means
+ * visible and focused, so a window behind another app is not on screen.
+ *
+ * `push` is whether this device can be alerted in the background: it has a
+ * remote push path, the server loaded its key, and registration has not
+ * failed. Without it, a phone that turns this off is not alerted at all while
+ * Axon is suspended, so the note says that rather than promise push.
+ */
+function visibleNote(
+  notifyWhileVisible: boolean,
+  remote: boolean,
+  push: boolean,
+): string {
+  if (notifyWhileVisible) {
+    return 'Messages in other rooms notify while you are using Axon.'
+  }
+  if (push) {
+    return 'Notifications arrive only while Axon is in the background.'
+  }
+  if (remote) {
+    return "Push isn't working on this device, so Axon can't notify you while it's in the background."
+  }
+  return 'Notifications appear only while you are in another window or tab, or Axon is minimized.'
+}
+
+/**
  * One status read per API client. `GET /v1/status` also computes backfill
  * progress, and opening Settings again must not start another of those.
  * A failure is cached as "not missing" so a hung call is not retried.
@@ -188,6 +214,24 @@ export function MessageNotificationSettings() {
           does not turn this on, and a desktop app does not ask on its own.
         </p>
       )}
+      <label class="setting-row">
+        <input
+          type="checkbox"
+          checked={settings.notifyWhileVisible.value}
+          disabled={!enabled || permission === 'unsupported'}
+          onChange={(event) =>
+            (settings.notifyWhileVisible.value = event.currentTarget.checked)
+          }
+        />
+        Notify while Axon is on screen
+      </label>
+      <p class="muted">
+        {visibleNote(
+          settings.notifyWhileVisible.value,
+          remote !== null,
+          remote !== null && !pushKeyMissing && remotePushError.value === null,
+        )}
+      </p>
       {remote !== null && (
         <div
           class="theme-picker"
