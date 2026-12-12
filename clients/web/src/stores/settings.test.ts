@@ -105,6 +105,7 @@ describe('createSettingsStore', () => {
       appBadgeEnabled: true,
       cacheRoomList: true,
       messageNotifications: false,
+      notifyWhileVisible: true,
       pushDisclosure: 'activity',
       linkPreviews: 'off',
       matrixLinkCards: true,
@@ -138,11 +139,13 @@ describe('createSettingsStore', () => {
     first.theme.value = 'dark'
     first.activeAccountId.value = 'acct-1'
     first.messageNotifications.value = true
+    first.notifyWhileVisible.value = false
 
     const second = createSettingsStore(storage)
     expect(second.theme.value).toBe('dark')
     expect(second.activeAccountId.value).toBe('acct-1')
     expect(second.messageNotifications.value).toBe(true)
+    expect(second.notifyWhileVisible.value).toBe(false)
   })
 
   it.each([
@@ -170,6 +173,9 @@ describe('createSettingsStore', () => {
     expect(store.activeAccountId.value).toBe('acct-9')
     // An envelope written before message notifications existed stays opted out.
     expect(store.messageNotifications.value).toBe(false)
+    // An envelope written before this setting existed keeps notifying while
+    // Axon is on screen, as it did before.
+    expect(store.notifyWhileVisible.value).toBe(true)
     expect(store.pushDisclosure.value).toBe('activity')
   })
 })

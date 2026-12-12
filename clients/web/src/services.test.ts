@@ -21,6 +21,7 @@ import {
   connectMessageNotifications,
   NOTIFICATION_HANDLED_KEY,
   type NotificationResume,
+  type NotificationVisibility,
   connectReadMarkers,
   connectTimelineCacheLive,
   connectTimelineCacheReset,
@@ -470,6 +471,7 @@ function messageNotificationHarness(options?: {
   notificationCount?: number
   highlightCount?: number
   resume?: NotificationResume
+  visibility?: NotificationVisibility
 }) {
   let socket: FakeWebSocket | undefined
   const live = createLiveConnection({
@@ -511,6 +513,7 @@ function messageNotificationHarness(options?: {
     options?.now,
     options?.isFocused,
     options?.resume,
+    options?.visibility,
   )
   live.start()
   socket!.emitOpen()
@@ -567,6 +570,91 @@ const postedNotice = (
 
 describe('connectMessageNotifications', () => {
   const T0 = 1_700_000_000_000
+
+  describe('notify while visible', () => {
+    it('posts nothing while the page is visible when the setting is off', async () => {
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        visibility: { notifyWhileVisible: () => false, isVisible: () => true },
+      })
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      // The other pairing order: the count rise arrives first.
+      socket().emitMessage(countFrame(2))
+      socket().emitMessage(messageFrame(T0 + 2000))
+      await flushNotifications()
+      expect(notify).not.toHaveBeenCalled()
+    })
+
+    it('posts while the page is hidden when the setting is off', async () => {
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        visibility: { notifyWhileVisible: () => false, isVisible: () => false },
+      })
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledWith(postedNotice(T0 + 1000))
+    })
+
+    it('posts while the page is visible when the setting is on', async () => {
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        visibility: { notifyWhileVisible: () => true, isVisible: () => true },
+      })
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledWith(postedNotice(T0 + 1000))
+    })
+
+    it('reads the setting and visibility when it posts', async () => {
+      let quiet = true
+      let visible = true
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        visibility: {
+          notifyWhileVisible: () => !quiet,
+          isVisible: () => visible,
+        },
+      })
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).not.toHaveBeenCalled()
+      visible = false
+      socket().emitMessage(messageFrame(T0 + 2000))
+      socket().emitMessage(countFrame(2))
+      await flushNotifications()
+      expect(notify).toHaveBeenLastCalledWith(postedNotice(T0 + 2000))
+      visible = true
+      quiet = false
+      socket().emitMessage(messageFrame(T0 + 3000))
+      socket().emitMessage(countFrame(3))
+      await flushNotifications()
+      expect(notify).toHaveBeenLastCalledWith(postedNotice(T0 + 3000))
+      expect(notify).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not post a skipped message when a replay arrives while hidden', async () => {
+      let visible = true
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        visibility: {
+          notifyWhileVisible: () => false,
+          isVisible: () => visible,
+        },
+      })
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      visible = false
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(2))
+      await flushNotifications()
+      expect(notify).not.toHaveBeenCalled()
+    })
+  })
 
   it('notifies once the room unread count rises', async () => {
     const { notify, socket } = messageNotificationHarness({ now: () => T0 })
