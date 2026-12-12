@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 
 use crate::response::ApiError;
 
-pub(crate) const MAX_MATRIX_ROOM_ID_BYTES: usize = 255;
+pub(crate) const MAX_MATRIX_ROOM_ID_BYTES: usize = ruma_identifiers_validation::ID_MAX_BYTES;
 
 /// Older room routes accept unknown IDs, but control characters cannot
 /// occur in a Matrix room ID and PostgreSQL rejects NUL in a text argument.
@@ -27,10 +27,20 @@ pub(crate) fn room_id_fits_cursor(room_id: &str) -> bool {
     room_id.len() <= MAX_MATRIX_ROOM_ID_BYTES && !room_id.contains('\0')
 }
 
-pub(crate) fn valid_space_browse_room_id(room_id: &str) -> bool {
-    room_id.starts_with('!')
-        && room_id_fits_cursor(room_id)
+/// Space browse paths and cursors historically accept a bare sigil.
+pub(crate) fn room_id_has_valid_shape(room_id: &str) -> bool {
+    // Keep the byte cap even when Ruma's length check is disabled.
+    room_id.len() <= MAX_MATRIX_ROOM_ID_BYTES
         && !room_id_has_control_character(room_id)
+        && ruma_identifiers_validation::room_id::validate(room_id).is_ok()
+}
+
+/// Require an identifier after the sigil on routes with strict validation.
+pub(crate) fn check_room_id(room_id: &str) -> Result<(), ApiError> {
+    if room_id.len() <= 1 || !room_id_has_valid_shape(room_id) {
+        return Err(ApiError::bad_request("invalid Matrix room ID"));
+    }
+    Ok(())
 }
 
 /// Drop-in replacement for [`axum::extract::Path`] whose rejection is an
@@ -107,7 +117,22 @@ mod tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
-    use super::Json;
+    use super::{check_room_id, room_id_has_valid_shape, Json};
+
+    #[test]
+    fn strict_room_ids_require_a_localpart_and_limit_bytes() {
+        assert!(room_id_has_valid_shape("!"));
+        for id in [
+            "!",
+            "room",
+            "!a\0b",
+            "!a\nb",
+            &format!("!{}a", "é".repeat(127)),
+        ] {
+            assert!(check_room_id(id).is_err(), "{id:?}");
+        }
+        assert!(check_room_id(&format!("!{}", "é".repeat(127))).is_ok());
+    }
 
     async fn accept_json(Json(_): Json<Value>) {}
 
