@@ -44,12 +44,13 @@ vi.mock('@tauri-apps/api/core', () => ({
 }))
 
 import {
+  BODY_CHUNK_BYTES,
   resetShellTransport,
   shellFetch,
   shellTransportStats,
 } from './shell-http'
 import { transportFailureOf, transportVersion } from './transport-report'
-import { File as NodeFile } from 'node:buffer'
+import { Blob as NodeBlob, File as NodeFile } from 'node:buffer'
 
 const URL_ = 'https://axon.example/v1/rooms?limit=5'
 
@@ -515,6 +516,312 @@ describe('shellFetch abort between headers and body', () => {
       })
     }
   }
+})
+
+// ===== chunked request bodies (ADR 0149) =====
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason: unknown) => void
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes
+    reject = no
+  })
+  return { promise, resolve, reject }
+}
+
+/** `length` bytes with no period a chunk boundary could hide behind. */
+function patterned(length: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(length)
+  for (let i = 0; i < length; i++) bytes[i] = i % 251
+  return bytes
+}
+
+const CHUNK = BODY_CHUNK_BYTES
+const UPLOAD = 2 * CHUNK + CHUNK / 2
+
+function callsOf(cmd: string): Call[] {
+  return calls.filter((call) => call.cmd === `plugin:axon-http|${cmd}`)
+}
+
+/**
+ * The plugin for a chunked upload: `write_body` answers as `write` says,
+ * and `send` answers once the test settles the returned deferred.
+ */
+function chunkPlugin(
+  write: (call: Call, index: number) => Promise<unknown> = () =>
+    Promise.resolve(true),
+) {
+  const answer = deferred<Record<string, unknown>>()
+  let writes = 0
+  onInvoke = (call) => {
+    switch (call.cmd) {
+      case 'plugin:axon-http|send':
+        return answer.promise.then((head) => ({
+          status: 200,
+          headers: [],
+          url: URL_,
+          version: 'h2',
+          body: false,
+          ...head,
+        }))
+      case 'plugin:axon-http|write_body':
+        return write(call, writes++)
+      default:
+        return Promise.resolve(null)
+    }
+  }
+  return answer
+}
+
+function joined(chunks: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0))
+  let at = 0
+  for (const chunk of chunks) {
+    out.set(chunk, at)
+    at += chunk.length
+  }
+  return out
+}
+
+function unbase64(text: string): Uint8Array {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
+}
+
+describe('shellFetch chunked body', () => {
+  it('reserves the body, sends, then writes it a slice at a time', async () => {
+    const bytes = patterned(UPLOAD)
+    const file = new NodeFile([bytes], 'clip.mp4', { type: 'video/mp4' })
+    const whole = vi.spyOn(file, 'arrayBuffer')
+    const answer = chunkPlugin((_call, index) => {
+      if (index === 2) answer.resolve({ status: 200 })
+      return Promise.resolve(true)
+    })
+
+    const response = await shellFetch(
+      URL_,
+      { method: 'POST', body: file as Blob },
+      never(),
+    )
+    expect(response.status).toBe(200)
+
+    const order = calls.map((call) => call.cmd.replace('plugin:axon-http|', ''))
+    expect(order).toEqual([
+      'open_body',
+      'send',
+      'write_body',
+      'write_body',
+      'write_body',
+    ])
+    const [open] = callsOf('open_body')
+    const id = lineOf(sends()[0]!).id
+    expect(open!.args).toEqual({ id, length: UPLOAD })
+    const line = lineOf(sends()[0]!) as Line & { length?: number }
+    expect(line.length).toBe(UPLOAD)
+    expect(line.headers).toContainEqual(['content-type', 'video/mp4'])
+    // No payload: the body is in the slot.
+    expect((sends()[0]!.args as Uint8Array).length).toBe(0)
+
+    const chunks = callsOf('write_body').map((call) => {
+      expect(call.options?.headers?.['axon-http-body']).toBe(String(id))
+      expect(call.args).toBeInstanceOf(Uint8Array)
+      return call.args as Uint8Array
+    })
+    expect(chunks.map((chunk) => chunk.length)).toEqual([
+      CHUNK,
+      CHUNK,
+      CHUNK / 2,
+    ])
+    // Compared whole, not element by element: `toEqual` on megabytes is slow.
+    expect(Buffer.compare(joined(chunks), bytes)).toBe(0)
+    // The file itself was never read whole.
+    expect(whole).not.toHaveBeenCalled()
+  })
+
+  it('keeps one invoke for a Blob of a chunk or less, and for other bodies', async () => {
+    plugin({ body: false, status: 204 })
+    await shellFetch(
+      URL_,
+      { method: 'POST', body: new NodeFile([patterned(CHUNK)], 'a') as Blob },
+      never(),
+    )
+    await shellFetch(URL_, { method: 'POST', body: patterned(UPLOAD) }, never())
+    expect(callsOf('open_body')).toHaveLength(0)
+    expect(callsOf('write_body')).toHaveLength(0)
+    expect(sends().map((call) => (call.args as Uint8Array).length)).toEqual([
+      CHUNK,
+      UPLOAD,
+    ])
+    expect(lineOf(sends()[0]!)).not.toHaveProperty('length')
+  })
+
+  it('sends bare base64 on Android, which decodes to each slice', async () => {
+    const bytes = patterned(UPLOAD)
+    const answer = chunkPlugin((_call, index) => {
+      if (index === 2) answer.resolve({ status: 200 })
+      return Promise.resolve(true)
+    })
+    // The DOM's `Blob`, which its `FileReader` reads.
+    const blob = new Blob([bytes])
+    await shellFetch(URL_, { method: 'POST', body: blob }, never(), 'android')
+
+    const id = lineOf(sends()[0]!).id
+    const chunks = callsOf('write_body').map((call) => {
+      const { id: named, chunk } = call.args as { id: number; chunk: string }
+      expect(named).toBe(id)
+      // Not a `data:` URL: the plugin would refuse its prefix.
+      expect(chunk).toMatch(/^[A-Za-z0-9+/]+=*$/)
+      expect(call.options).toBeUndefined()
+      return unbase64(chunk)
+    })
+    expect(chunks.map((chunk) => chunk.length)).toEqual([
+      CHUNK,
+      CHUNK,
+      CHUNK / 2,
+    ])
+    // Compared whole, not element by element: `toEqual` on megabytes is slow.
+    expect(Buffer.compare(joined(chunks), bytes)).toBe(0)
+  })
+
+  it('stops writing when the plugin says the request wants no more', async () => {
+    const answer = chunkPlugin((_call, index) => {
+      if (index === 0) return Promise.resolve(true)
+      answer.resolve({ status: 413 })
+      return Promise.resolve(false)
+    })
+    const response = await shellFetch(
+      URL_,
+      { method: 'POST', body: new NodeFile([patterned(UPLOAD)], 'a') as Blob },
+      never(),
+    )
+    expect(response.status).toBe(413)
+    expect(callsOf('write_body')).toHaveLength(2)
+    expect(callsOf('cancel')).toHaveLength(0)
+  })
+
+  it('reports a send that fails while the body is written', async () => {
+    const answer = chunkPlugin(() => {
+      answer.reject({ kind: 'reset', detail: 'ConnectionReset' })
+      return Promise.resolve(false)
+    })
+    const failed = await shellFetch(
+      URL_,
+      { method: 'POST', body: new NodeFile([patterned(UPLOAD)], 'a') as Blob },
+      never(),
+    ).catch((error: unknown) => error)
+    expect(failed).toBeInstanceOf(TypeError)
+    expect(transportFailureOf(failed)).toEqual({
+      kind: 'reset',
+      detail: 'ConnectionReset',
+    })
+    expect(callsOf('write_body')).toHaveLength(1)
+  })
+
+  it('cancels when the plugin refuses a write', async () => {
+    chunkPlugin(() => Promise.reject({ kind: 'other', detail: null }))
+    const failed = await shellFetch(
+      URL_,
+      { method: 'POST', body: new NodeFile([patterned(UPLOAD)], 'a') as Blob },
+      never(),
+    ).catch((error: unknown) => error)
+    expect(transportFailureOf(failed)).toEqual({ kind: 'other', detail: null })
+    const id = lineOf(sends()[0]!).id
+    expect(callsOf('cancel')).toEqual([
+      expect.objectContaining({ args: { id } }),
+    ])
+  })
+
+  /** A `Blob` whose second slice fails as `fail` says. */
+  function unreliable(fail: 'reject' | 'short', base: typeof Blob): Blob {
+    const real = new base([patterned(UPLOAD)])
+    return {
+      size: UPLOAD,
+      type: '',
+      slice(start?: number, end?: number) {
+        if (start !== CHUNK) return real.slice(start, end)
+        if (fail === 'short') return real.slice(start, (end ?? UPLOAD) - 1)
+        const broken = real.slice(start, end)
+        broken.arrayBuffer = () =>
+          Promise.reject(new DOMException('gone', 'NotReadableError'))
+        return broken
+      },
+    } as unknown as Blob
+  }
+
+  for (const [fail, platform, base] of [
+    ['reject', '', NodeBlob],
+    ['short', '', NodeBlob],
+    ['short', 'android', Blob],
+  ] as const) {
+    it(`cancels and fails as SourceUnreadable on a ${fail} read (${platform || 'raw'})`, async () => {
+      chunkPlugin()
+      const failed = await shellFetch(
+        URL_,
+        { method: 'POST', body: unreliable(fail, base as typeof Blob) },
+        never(),
+        platform,
+      ).catch((error: unknown) => error)
+      expect(failed).toBeInstanceOf(TypeError)
+      expect(transportFailureOf(failed)).toEqual({
+        kind: 'other',
+        detail: 'SourceUnreadable',
+      })
+      const id = lineOf(sends()[0]!).id
+      expect(callsOf('cancel')).toEqual([
+        expect.objectContaining({ args: { id } }),
+      ])
+      // The first chunk went; the bad one never did.
+      expect(callsOf('write_body')).toHaveLength(1)
+    })
+  }
+
+  it('rejects with the reason and cancels when aborted during a write', async () => {
+    const held = deferred<void>()
+    chunkPlugin((_call, index) => {
+      if (index === 0) return Promise.resolve(true)
+      held.resolve()
+      return new Promise(() => {})
+    })
+    const controller = new AbortController()
+    const pending = shellFetch(
+      URL_,
+      { method: 'POST', body: new NodeFile([patterned(UPLOAD)], 'a') as Blob },
+      controller.signal,
+    )
+    await held.promise
+    controller.abort(new DOMException('deadline', 'TimeoutError'))
+    await expect(pending).rejects.toMatchObject({ name: 'TimeoutError' })
+    const id = lineOf(sends()[0]!).id
+    expect(callsOf('cancel')).toEqual([
+      expect.objectContaining({ args: { id } }),
+    ])
+  })
+
+  it('reserves nothing when aborted before the body is open', async () => {
+    const opened = deferred<null>()
+    onInvoke = (call) =>
+      call.cmd === 'plugin:axon-http|open_body'
+        ? opened.promise
+        : Promise.resolve(null)
+    const controller = new AbortController()
+    const pending = shellFetch(
+      URL_,
+      { method: 'POST', body: new NodeFile([patterned(UPLOAD)], 'a') as Blob },
+      controller.signal,
+    )
+    await vi.waitFor(() => expect(callsOf('open_body')).toHaveLength(1))
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    const { id } = callsOf('open_body')[0]!.args as { id: number }
+    // The cancel reaches the plugin, which drops the slot or refuses the
+    // `open_body` it overtook; nothing is sent.
+    expect(callsOf('cancel')).toEqual([
+      expect.objectContaining({ args: { id } }),
+    ])
+    opened.resolve(null)
+    await Promise.resolve()
+    expect(sends()).toHaveLength(0)
+  })
 })
 
 describe('shell transport upkeep', () => {
