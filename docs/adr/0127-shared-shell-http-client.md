@@ -2,6 +2,7 @@
 
 **Status:** Accepted and implemented; tracked in [issue 663](https://github.com/matrix-axon/matrix-axon/issues/663), implemented in [PR 896](https://github.com/matrix-axon/matrix-axon/pull/896) and [PR 918](https://github.com/matrix-axon/matrix-axon/pull/918), with the legacy transport's removal in [issue 956](https://github.com/matrix-axon/matrix-axon/issues/956).
 Amended 2026-11-07 for HTTP/2 flow control and the keep-alive timeout ([issue 991](https://github.com/matrix-axon/matrix-axon/issues/991)); see the amendment at the end.
+§ 3 is amended by [ADR 0149](0149-chunked-shell-request-bodies.md): a large `Blob` body crosses the bridge in chunks and is streamed to the server.
 Amends [ADR 0102](0102-tauri-packaging-and-store-distribution.md) § 2, which routes `/v1` traffic through `tauri-plugin-http`.
 That ADR's authority analysis and its "target design" stand unchanged.
 
@@ -145,7 +146,7 @@ But the copy is one buffer of the file's size, not an array and a JSON text seve
 - On iOS, WebKit's custom-protocol fetch and wry/Tauri's conversion of the body add copies of their own. With a file near the 100 MiB upload cap, Axon peaked at about 4× the file size and WebContent at about 5.5×. Axon returned to its baseline afterwards.
 - Android has no raw invoke body at all. Tauri falls back to `postMessage`, which serialises the bytes as a JSON number array. A 95 MiB upload grew the emulator's WebView renderer to 929 MiB, and Android killed it.
 - The legacy transport sends JSON on every platform, so neither is a regression.
-- Sending large bodies in chunks is the fix on both platforms (#921).
+- Sending large bodies in chunks is the fix on both platforms ([ADR 0149](0149-chunked-shell-request-bodies.md), [issue 921](https://github.com/matrix-axon/matrix-axon/issues/921)).
 
 ### 4. Errors carry a fixed category
 

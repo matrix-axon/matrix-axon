@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-open-body"
+description = "Enables the open_body command without any pre-configured scope."
+commands.allow = ["open_body"]
+
+[[permission]]
+identifier = "deny-open-body"
+description = "Denies the open_body command without any pre-configured scope."
+commands.deny = ["open_body"]

@@ -18,6 +18,9 @@ publish = false
 links = "tauri-plugin-axon-http"
 
 [dependencies]
+# Decodes a `write_body` chunk on Android, whose IPC has no raw payload and
+# carries it as base64 (ADR 0149 § 4). The 0.22 the shell already links.
+base64 = "0.22"
 # Only to recognise HTTP/2 `REFUSED_STREAM` and graceful `GOAWAY` in an error
 # chain (ADR 0127 § 7). The same 0.4 that reqwest links, so the downcast sees
 # reqwest's own type.
