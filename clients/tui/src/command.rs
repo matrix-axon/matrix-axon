@@ -202,11 +202,11 @@ pub(crate) const HELP_COMMAND_GROUPS: &[(usize, &str)] = &[
     (8, "Navigation"),
     (15, "Account management"),
     (20, "Information"),
-    (25, "Message actions"),
-    (30, "Room actions"),
-    (37, "Verification"),
-    (39, "System"),
-    (45, "Pending"),
+    (26, "Message actions"),
+    (31, "Room actions"),
+    (38, "Verification"),
+    (40, "System"),
+    (46, "Pending"),
 ];
 
 pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
@@ -1262,6 +1262,33 @@ mod tests {
     fn parses_help() {
         assert_eq!(parse("/help"), Command::Help);
         assert_eq!(parse("/?"), Command::Help);
+    }
+
+    /// Adding a command shifts every later group: this names each group's
+    /// first command so a stale index fails here, not in the `/help` popup.
+    #[test]
+    fn each_help_group_starts_on_its_first_command() {
+        let firsts: Vec<(&str, &str)> = HELP_COMMAND_GROUPS
+            .iter()
+            .map(|&(index, group)| (group, HELP_COMMANDS[index].label))
+            .collect();
+        assert_eq!(
+            firsts,
+            [
+                ("Messaging", "plain text"),
+                ("Navigation", "/room <room>, /switch <room>"),
+                (
+                    "Account management",
+                    "/login [user] [password] [homeserver]"
+                ),
+                ("Information", "/status"),
+                ("Message actions", "/search [field:value...] <query>"),
+                ("Room actions", "/leave, /part"),
+                ("Verification", "/verify [device_id|@user:server]"),
+                ("System", "/help, /?"),
+                ("Pending", "/jump <date>"),
+            ]
+        );
     }
 
     #[test]
