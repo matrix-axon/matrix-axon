@@ -22,6 +22,8 @@ mod instance_preferences;
 mod invites;
 mod matrix_oauth_acquire;
 mod media_uploads;
+#[cfg(feature = "bridge-spike")]
+pub mod megolm_replay;
 mod member_counts;
 mod migrations;
 mod oauth_authorization_requests;

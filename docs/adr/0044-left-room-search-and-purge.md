@@ -44,6 +44,9 @@ obligation is engine-neutral and FK-free, so it survives to be applied even if t
 indexer is offline, matching the account-purge design.
 
 Purge is destructive: re-joining a purged room re-backfills it from scratch.
+[ADR 0147](0147-cross-signed-bridge-messages.md) retains account-scoped Megolm replay fingerprints across room purge because the SDK can still hold the session keys.
+Only account removal clears that evidence.
+Production bridge acceptance remains disabled.
 
 ## Consequences
 

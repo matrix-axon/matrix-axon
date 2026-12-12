@@ -53,6 +53,63 @@ The selection is local to Axon and survives a new session on the same account.
 A selection makes no claim about the bot's membership, identity, devices, or authority to speak for a sender.
 Production decryption still uses the SDK decision alone.
 
+### Which messages qualify
+
+The [test-only policy](../../crates/axon-sync/src/redecrypt/bridge_spike/policy.rs) accepts original `m.room.message` events with valid text, notice, emote, image, audio, video or file content.
+It accepts replies and thread references only when the authenticated body supplies the relationship.
+An outer relationship must match the inner one.
+Reject state events, redactions, verification requests (including those inside `m.room.message`), unknown message types and other relations.
+A redacted target stays masked even if the key arrives later.
+
+Defer edits and reactions.
+Reject `m.replace`, stray `m.new_content`, `m.reaction` and `m.annotation` without displaying their fallback text or counting an annotation.
+A claimed author match alone would let a bridge rewrite a native message, and reaction aggregates cannot warn about individual senders.
+Any future bridge edit needs matching bridge provenance and author on both events, the usual edit validity checks, and a warning if either contribution requires one.
+An edit accepted by the ordinary SDK must also preserve any warning on the original.
+Unsigned bundles grant no authority.
+The prototype drops bundled replacements and latest thread events from the display copy.
+
+### SDK boundary
+
+In SDK 0.20.0, [InboundGroupSession::decrypt](../../crates/third-party/matrix-sdk-crypto/src/olm/group_sessions/inbound.rs) authenticates the Megolm message, checks the plaintext room ID against the session and returns the ratchet index.
+It takes the sender, event ID, timestamp, unsigned data and sticky markers from the envelope.
+It can also fill a missing relationship from the envelope, so the fallback clears that input before decryption and compares the original separately.
+
+The [machine](../../crates/third-party/matrix-sdk-crypto/src/machine/mod.rs) looks up sessions, updates sender evidence, checks sender trust after decryption, handles missing or withheld keys and can request keys.
+It independently checks bundled encrypted events after a successful parent decryption and checks state keys when experimental encrypted state is enabled.
+[Explicit decryption](../../crates/third-party/matrix-sdk/src/room/mod.rs) can initiate backup recovery and compute push actions.
+[Live sync](../../crates/third-party/matrix-sdk-base/src/response_processors/e2ee/decrypt.rs) can process verification requests.
+Keep fallback plaintext out of the SDK's cache, verification and push processors.
+The fallback rechecks current device ownership and compares the SDK's refreshed metadata to the session it used.
+That evidence is a local snapshot, with no atomic transaction spanning SDK SQLite and PostgreSQL.
+
+### Durable replay protection
+
+The [admission transaction](../../crates/axon-store/src/megolm_replay.rs) implements [Matrix replay tracking](https://spec.matrix.org/latest/client-server-api/#mmegolmv1aes-sha2) for the test-only fallback.
+Use the authenticated session ID and returned unsigned 32-bit message index within one receiving account.
+Bind that pair to one event ID and enforce the reverse mapping too.
+Compare the room, claimed sender, wire timestamp and authenticated Megolm message bytes on every repeat.
+The `megolm_replay` table stores the account ID, index and domain-separated SHA-256 fingerprints of length-prefixed fields.
+It contains no message bodies, ciphertext or key material.
+A fingerprint can still be correlated with a known input.
+
+The first eligible commit wins.
+A repeat with the same binding can be read again, including when a linked read precedes history ingestion.
+A different event ID at the same index or a changed binding fails closed.
+Pagination can deliver lower unseen indexes.
+Mutable unsigned bundles do not change the binding.
+The ledger cannot tell which envelope was genuine if a different envelope arrived first.
+
+Take the existing room redaction lock and recheck the active account, device, strict setting, purge status and bridge selection.
+PostgreSQL uniqueness serializes competing claims across connections.
+After a conflict, compare both bindings in a fresh statement so a concurrent commit is visible.
+A remote linked read commits only replay evidence before returning a card.
+A pending event gains content, crypto provenance with the mandatory `mismatched_sender` verdict, room summary updates and search work in one transaction with its replay claim.
+Only a committed transition can publish a recovery.
+A failed write leaves the event pending.
+A room purge, redaction, new device or selection change cannot reset replay history.
+Only account removal deletes it, in bounded batches.
+
 ## Proof of concept
 
 The [test-only prototype](../../crates/axon-sync/src/redecrypt/bridge_spike.rs) uses the permanent account client constructor and resolves the room and crypto store from one handle.
@@ -70,6 +127,15 @@ The test exercises Axon's event representation and warning metadata without enab
 
 ```sh
 cargo test --locked -p axon-sync --lib bridge_spike
+```
+
+Set `DATABASE_URL` to a disposable PostgreSQL database for the next two tests.
+The first runs the encrypted SQLite fixture through the admission transaction.
+The second races independent PostgreSQL connections on the same Megolm index.
+
+```sh
+cargo test --locked -p axon-sync --lib bridge_spike -- --include-ignored
+cargo test --locked -p axon-store --features bridge-spike --lib megolm_replay -- --ignored
 ```
 
 ## Alternatives
@@ -92,14 +158,11 @@ Production integration and activation requirements are tracked in [issue #1420](
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.
-- Define which event types the fallback accepts and how it handles duplicates and replays across those paths.
-  The spike accepts `m.room.message` only.
-  In SDK 0.20.0, `InboundGroupSession::decrypt` authenticates the Megolm ciphertext, checks the plaintext room ID, and copies the sender, event ID, timestamp, and unsigned data from the encrypted envelope.
-  It can also copy a relationship from the envelope when there is none inside the ciphertext.
-  The [machine-level path](../../crates/third-party/matrix-sdk-crypto/src/machine/mod.rs) looks up the session, applies sender trust, handles missing or withheld keys, and checks bundled events separately.
-  It also checks inner and outer state keys when experimental encrypted state events are enabled.
-  The machine-level path does not record accepted Megolm indexes.
-  Axon's fallback therefore needs a durable check that allows repeat reads of the same event and rejects reuse of a session's message index under another event ID.
+- Cover ordinary SDK successes and fallback successes with the same replay history before activation.
+  The bridge bot and a puppet can share a session.
+  Today the SDK discards the index and [the live handler lacks ciphertext](0015-event-store-schema.md), so a fallback-only ledger misses reuse across the two paths.
+  Obtain authenticated index and message evidence for successful SDK decryptions, measure the cost and test both delivery orders.
+  Historical successes without ciphertext cannot be reconstructed from current metadata.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict.
   Verify the timelines and other message displays in client changes.
