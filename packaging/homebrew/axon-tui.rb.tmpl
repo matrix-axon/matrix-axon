@@ -20,9 +20,9 @@ class AxonTui < Formula
     end
   end
 
-  # Linux arm64 has no release zip. The url stays unconditional on Linux:
-  # with no url at all, Homebrew stops at "requires at least a URL" before
-  # depends_on arch: can explain.
+  # Linux arm64 has no release zip; the Debian and RPM packages cover it.
+  # The url stays unconditional on Linux: with no url at all, Homebrew stops
+  # at "requires at least a URL" before depends_on arch: can explain.
   on_linux do
     depends_on arch: :x86_64
 

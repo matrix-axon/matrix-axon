@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://nfpm.goreleaser.com/schema.json
+#
+# Build with packaging/package-tui.sh (sets VERSION / ARCH / AXON_TUI_BIN).
+# A terminal client only: no service, no user, and no dependency on axon-server.
+name: axon-tui
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+release: "1"
+section: net
+priority: optional
+maintainer: Axon contributors <https://github.com/matrix-axon/matrix-axon>
+description: Terminal client for the Axon API.
+vendor: matrix-axon
+homepage: https://github.com/matrix-axon/matrix-axon
+license: Apache-2.0
+
+contents:
+  - src: ${AXON_TUI_BIN}
+    dst: /usr/bin/axon-tui
+    expand: true
+    file_info:
+      mode: 0755
+  - src: packaging/axon-tui.1
+    dst: /usr/share/man/man1/axon-tui.1
+    file_info:
+      mode: 0644
+  - src: clients/tui/README.md
+    dst: /usr/share/doc/axon-tui/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE.md
+    dst: /usr/share/doc/axon-tui/LICENSE.md
+    file_info:
+      mode: 0644

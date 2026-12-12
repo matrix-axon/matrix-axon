@@ -2,6 +2,13 @@
 
 Terminal client for the Axon API.
 
+## Install
+
+Debian and Ubuntu: `sudo apt install axon-tui` from the Axon apt repository.
+Fedora and RHEL: the `.rpm` on the GitHub Release.
+macOS uses Homebrew and Windows uses winget.
+The commands are in [Installing Axon](../../docs/install.md#terminal-client-axon-tui).
+
 ## Run
 
 Start Axon first, then run:
