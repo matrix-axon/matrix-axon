@@ -1,6 +1,6 @@
 # ADR 0149 — Send large shell request bodies in chunks
 
-**Status:** Proposed. Tracked in [issue 921](https://github.com/matrix-axon/matrix-axon/issues/921), step 11 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
+**Status:** Accepted ([PR 1443](https://github.com/matrix-axon/matrix-axon/pull/1443)). Tracked in [issue 921](https://github.com/matrix-axon/matrix-axon/issues/921), step 11 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
 Amends [ADR 0127](0127-shared-shell-http-client.md) § 3, which sends every request body as one raw invoke payload and leaves streaming uploads out of scope.
 Delivers the shell half of [ADR 0143](0143-stream-staged-media-uploads.md) delivery step 5 ("stream slices through the native bridge with backpressure and cancellation").
 
