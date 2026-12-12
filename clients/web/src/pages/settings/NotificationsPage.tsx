@@ -45,14 +45,30 @@ function pushDisclosureNote(disclosure: PushDisclosure): string {
   return 'A banner says "New activity" only.'
 }
 
-function visibleNote(notifyWhileVisible: boolean, push: boolean): string {
+/**
+ * What "Notify while Axon is on screen" does on this device. On screen means
+ * visible and focused, so a window behind another app is not on screen.
+ *
+ * `push` is whether this device can be alerted in the background: it has a
+ * remote push path, the server loaded its key, and registration has not
+ * failed. Without it, a phone that turns this off is not alerted at all while
+ * Axon is suspended, so the note says that rather than promise push.
+ */
+function visibleNote(
+  notifyWhileVisible: boolean,
+  remote: boolean,
+  push: boolean,
+): string {
   if (notifyWhileVisible) {
     return 'Messages in other rooms notify while you are using Axon.'
   }
   if (push) {
     return 'Notifications arrive only while Axon is in the background.'
   }
-  return "Notifications appear only while Axon's window or tab is hidden."
+  if (remote) {
+    return "Push isn't working on this device, so Axon can't notify you while it's in the background."
+  }
+  return 'Notifications appear only while you are in another window or tab, or Axon is minimized.'
 }
 
 /**
@@ -210,7 +226,11 @@ export function MessageNotificationSettings() {
         Notify while Axon is on screen
       </label>
       <p class="muted">
-        {visibleNote(settings.notifyWhileVisible.value, remote !== null)}
+        {visibleNote(
+          settings.notifyWhileVisible.value,
+          remote !== null,
+          remote !== null && !pushKeyMissing && remotePushError.value === null,
+        )}
       </p>
       {remote !== null && (
         <div

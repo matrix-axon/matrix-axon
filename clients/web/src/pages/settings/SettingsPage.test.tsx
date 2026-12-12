@@ -1095,7 +1095,7 @@ describe('message notifications', () => {
     expect(services.settings.notifyWhileVisible.value).toBe(false)
     expect(
       await findByText(
-        "Notifications appear only while Axon's window or tab is hidden.",
+        'Notifications appear only while you are in another window or tab, or Axon is minimized.',
       ),
     ).toBeTruthy()
   })
@@ -1132,6 +1132,48 @@ describe('message notifications', () => {
         'Notifications arrive only while Axon is in the background.',
       ),
     ).toBeTruthy()
+  })
+
+  it('does not promise background alerts when push registration failed', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/status`, () =>
+        HttpResponse.json({
+          data: {
+            backfill: { paused: false, free_bytes: 0, accounts: [] },
+            push: { apns: true, fcm: true },
+          },
+        }),
+      ),
+    )
+    const services = testServices({
+      platform: {
+        notificationPermission: () => Promise.resolve('granted'),
+        remotePush: {
+          provider: 'fcm',
+          deviceToken: () =>
+            Promise.resolve({ token: 'device', environment: 'production' }),
+          deliveredEventIds: () => Promise.resolve([]),
+          onWake: () => () => {},
+          postCollapsed: () => Promise.resolve(),
+        },
+      },
+    })
+    services.settings.messageNotifications.value = true
+    services.settings.notifyWhileVisible.value = false
+    services.remotePushError.value =
+      'Axon could not register this device for push.'
+    const { findByText, queryByText } = settingsAt(
+      '/settings/notifications',
+      services,
+    )
+    expect(
+      await findByText(
+        "Push isn't working on this device, so Axon can't notify you while it's in the background.",
+      ),
+    ).toBeTruthy()
+    expect(
+      queryByText('Notifications arrive only while Axon is in the background.'),
+    ).toBeNull()
   })
 
   it('does not describe a browser without notifications as blocked in system settings', async () => {

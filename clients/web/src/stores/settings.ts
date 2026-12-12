@@ -205,12 +205,13 @@ export interface SettingsV1 {
    */
   messageNotifications: boolean
   /**
-   * Whether a message that arrives while Axon is on screen still posts a
-   * local notification. The open room is skipped either way while the window
-   * is focused.
+   * Whether a message that arrives while Axon is on screen (visible and
+   * focused) still posts a local notification. The open room is skipped
+   * either way while the window is focused.
    *
    * On by default, which is how notifications behaved before this setting.
-   * Off, the page posts only while the document is hidden. A phone or tablet
+   * Off, the page posts only while Axon is hidden or another window has
+   * focus. A phone or tablet
    * then alerts only through its remote push, which the shell already drops
    * while the app is in the foreground. The server is not told: it pushes
    * the same way regardless.

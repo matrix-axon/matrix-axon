@@ -571,10 +571,11 @@ const postedNotice = (
 describe('connectMessageNotifications', () => {
   const T0 = 1_700_000_000_000
 
-  describe('notify while visible', () => {
-    it('posts nothing while the page is visible when the setting is off', async () => {
+  describe('notify while on screen', () => {
+    it('posts nothing while visible and focused when the setting is off', async () => {
       const { notify, socket } = messageNotificationHarness({
         now: () => T0,
+        isFocused: () => true,
         visibility: { notifyWhileVisible: () => false, isVisible: () => true },
       })
       socket().emitMessage(messageFrame(T0 + 1000))
@@ -600,6 +601,7 @@ describe('connectMessageNotifications', () => {
     it('posts while the page is visible when the setting is on', async () => {
       const { notify, socket } = messageNotificationHarness({
         now: () => T0,
+        isFocused: () => true,
         visibility: { notifyWhileVisible: () => true, isVisible: () => true },
       })
       socket().emitMessage(messageFrame(T0 + 1000))
@@ -613,6 +615,7 @@ describe('connectMessageNotifications', () => {
       let visible = true
       const { notify, socket } = messageNotificationHarness({
         now: () => T0,
+        isFocused: () => true,
         visibility: {
           notifyWhileVisible: () => !quiet,
           isVisible: () => visible,
@@ -640,6 +643,7 @@ describe('connectMessageNotifications', () => {
       let visible = true
       const { notify, socket } = messageNotificationHarness({
         now: () => T0,
+        isFocused: () => true,
         visibility: {
           notifyWhileVisible: () => false,
           isVisible: () => visible,
@@ -653,6 +657,44 @@ describe('connectMessageNotifications', () => {
       socket().emitMessage(countFrame(2))
       await flushNotifications()
       expect(notify).not.toHaveBeenCalled()
+    })
+
+    it('posts while visible but not focused when the setting is off', async () => {
+      // A window behind another app, on another workspace, or beside the
+      // focused app in split screen. X11 and Wayland both keep these visible.
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        isFocused: () => false,
+        visibility: { notifyWhileVisible: () => false, isVisible: () => true },
+      })
+      socket().emitMessage(messageFrame(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledWith(postedNotice(T0 + 1000))
+    })
+
+    it('reads document visibility when no reader is injected', async () => {
+      const state = vi
+        .spyOn(document, 'visibilityState', 'get')
+        .mockReturnValue('visible')
+      try {
+        const { notify, socket } = messageNotificationHarness({
+          now: () => T0,
+          isFocused: () => true,
+          visibility: { notifyWhileVisible: () => false },
+        })
+        socket().emitMessage(messageFrame(T0 + 1000))
+        socket().emitMessage(countFrame(1))
+        await flushNotifications()
+        expect(notify).not.toHaveBeenCalled()
+        state.mockReturnValue('hidden')
+        socket().emitMessage(messageFrame(T0 + 2000))
+        socket().emitMessage(countFrame(2))
+        await flushNotifications()
+        expect(notify).toHaveBeenCalledWith(postedNotice(T0 + 2000))
+      } finally {
+        state.mockRestore()
+      }
     })
   })
 

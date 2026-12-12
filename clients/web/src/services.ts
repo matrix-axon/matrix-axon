@@ -472,9 +472,10 @@ export interface NotificationResume {
 }
 
 /**
- * Whether a message that arrives while the page is on screen is posted
- * (Settings → Notifications). `isVisible` defaults to the document's
- * visibility; tests replace it.
+ * Whether a message that arrives while Axon is on screen is posted
+ * (Settings → Notifications). On screen means the document is visible and
+ * the window has focus. `isVisible` defaults to the document's visibility;
+ * tests replace it. Focus is the notifier's own `isFocused`.
  */
 export interface NotificationVisibility {
   notifyWhileVisible: () => boolean
@@ -563,11 +564,19 @@ interface ObservedCounts {
  * gate, checked when a message is actually posted, so a grant applies to the
  * next one. A desktop shell reports that permission as granted without asking.
  *
- * With `notifyWhileVisible` off, nothing is posted while the document is
- * visible, for any room. A skipped message still counts as seen, so a
- * replay after a reconnect does not post it once the page is hidden. On a
- * phone the remote push alerts once the app is in the background; the shell
- * drops it while the app is in the foreground either way.
+ * With `notifyWhileVisible` off, nothing is posted while Axon is on screen
+ * (visible and focused), for any room. Either signal alone is not enough.
+ * Measured in the Linux shell, a window covered by another app, or on
+ * another workspace, stays `visible` on X11, and on Wayland (sway) the page
+ * never sees `hidden` at all. Focus covers those. Requiring both also fails
+ * open: a shell whose focus or visibility signal is stuck still notifies
+ * when the other says the user is away.
+ *
+ * A skipped message still counts as seen, so a replay after a reconnect
+ * does not post it once Axon is off screen. On a phone the remote push
+ * alerts once the app is in the background; the shell drops it while the
+ * app is in the foreground either way. In split screen, Axon can be visible
+ * but not focused while the shell still drops the push, so the page posts.
  */
 export function connectMessageNotifications(
   live: LiveConnection,
@@ -585,8 +594,11 @@ export function connectMessageNotifications(
     visibility?.isVisible ?? (() => document.visibilityState === 'visible')
   // Read when a notice is posted, not when it is parked: an event and its
   // count frame are a few milliseconds apart, and the post is the alert.
-  const quietWhileVisible = () =>
-    visibility !== undefined && !visibility.notifyWhileVisible() && isVisible()
+  const quietOnScreen = () =>
+    visibility !== undefined &&
+    !visibility.notifyWhileVisible() &&
+    isVisible() &&
+    isFocused()
   let liveSince = now() - LIVE_THREAD_REPLAY_SLACK_MS
   // Set when the socket drops and comes back, on this client's clock.
   // Messages stamped before this are the ones whose count frame was not
@@ -726,7 +738,7 @@ export function connectMessageNotifications(
     isFocused()
 
   const post = (notice: PendingNotice) => {
-    if (!enabled() || quietWhileVisible()) {
+    if (!enabled() || quietOnScreen()) {
       return
     }
     void platform
