@@ -402,6 +402,16 @@ struct RefusingServer {
 impl RefusingServer {
     /// Refuses the first `refusals` streams across all connections.
     async fn start(refusals: usize) -> Self {
+        Self::start_with(refusals, false).await
+    }
+
+    /// The same, but each refusal waits for the stream's first DATA frame,
+    /// so the client has handed over part of the body before it is refused.
+    async fn start_after_data(refusals: usize) -> Self {
+        Self::start_with(refusals, true).await
+    }
+
+    async fn start_with(refusals: usize, after_data: bool) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let accepted = Arc::new(AtomicUsize::new(0));
@@ -416,14 +426,22 @@ impl RefusingServer {
                 tokio::spawn(async move {
                     let stream = acceptor.accept(stream).await.unwrap();
                     let mut conn = h2::server::handshake(stream).await.unwrap();
-                    while let Some(Ok((_req, mut respond))) = conn.accept().await {
-                        if s.fetch_add(1, Ordering::SeqCst) < refusals {
+                    while let Some(Ok((req, mut respond))) = conn.accept().await {
+                        let refuse = s.fetch_add(1, Ordering::SeqCst) < refusals;
+                        // Its own task, so waiting for DATA leaves `accept`
+                        // driving the connection.
+                        tokio::spawn(async move {
+                            if !refuse {
+                                let response = hyper::Response::new(());
+                                let mut body = respond.send_response(response, false).unwrap();
+                                body.send_data(Bytes::from_static(b"ok"), true).unwrap();
+                                return;
+                            }
+                            if after_data {
+                                let _ = req.into_body().data().await;
+                            }
                             respond.send_reset(h2::Reason::REFUSED_STREAM);
-                        } else {
-                            let response = hyper::Response::new(());
-                            let mut body = respond.send_response(response, false).unwrap();
-                            body.send_data(Bytes::from_static(b"ok"), true).unwrap();
-                        }
+                        });
                     }
                 });
             }
@@ -1464,6 +1482,493 @@ async fn redirects_rewrite_methods_and_taint_credentials_as_fetch_does() {
     let stats = transport.stats();
     assert_eq!(stats.requests_sent, 5);
     assert_eq!(stats.live_entries, 0);
+}
+
+// ===== chunked request bodies (ADR 0149) =====
+
+/// A body with no repeating period a chunk boundary could hide behind.
+fn upload_body(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+/// The binding's writes: `body` in chunks of `size`, stopping when the body
+/// wants no more. Returns how many chunks it accepted.
+async fn write_chunks(transport: &Transport, key: &Key, body: &[u8], size: usize) -> usize {
+    let mut accepted = 0;
+    for chunk in body.chunks(size) {
+        if !transport
+            .write_body(key, Bytes::copy_from_slice(chunk))
+            .await
+            .unwrap()
+        {
+            break;
+        }
+        accepted += 1;
+    }
+    accepted
+}
+
+/// An upload as the binding makes one: reserve the body, send without
+/// waiting, write the chunks, then wait for the outcome.
+async fn upload(
+    transport: &Arc<Transport>,
+    id: u64,
+    outgoing: Outgoing,
+    body: &[u8],
+    size: usize,
+) -> (Result<Head, crate::error::TransportError>, usize) {
+    let length = body.len() as u64;
+    transport.open_body(key(id), length).unwrap();
+    let sending = {
+        let transport = transport.clone();
+        tokio::spawn(async move { transport.send_streamed(key(id), outgoing, length).await })
+    };
+    let accepted = write_chunks(transport, &key(id), body, size).await;
+    (promptly(sending).await.unwrap(), accepted)
+}
+
+/// Echoes what framed the body, then the body.
+fn body_echo() -> Handler {
+    handler(|req: hyper::Request<Incoming>| async move {
+        use http_body_util::BodyExt;
+        let header = |name| {
+            req.headers()
+                .get(name)
+                .map_or("-", |value| value.to_str().unwrap())
+                .to_owned()
+        };
+        let framing = format!(
+            "{}|{}|",
+            header("content-length"),
+            header("transfer-encoding")
+        );
+        let body = req.into_body().collect().await.unwrap().to_bytes();
+        let mut echo = framing.into_bytes();
+        echo.extend_from_slice(&body);
+        reply(200, TestBody::Full(Some(Bytes::from(echo))))
+    })
+}
+
+#[tokio::test]
+async fn a_chunked_body_arrives_whole_with_its_length() {
+    const CHUNK: usize = 1 << 20;
+    let body = upload_body(3 * CHUNK + 5);
+    for (tls, version) in [(false, "http/1.1"), (true, "h2")] {
+        let server = Server::start(tls, body_echo()).await;
+        let transport = transport();
+        let (head, accepted) = upload(
+            &transport,
+            0,
+            request(Method::POST, &server.url("/upload")),
+            &body,
+            CHUNK,
+        )
+        .await;
+        let head = head.unwrap();
+        assert_eq!(head.version, version);
+        assert_eq!(accepted, 4, "{version}");
+        let echo = read_all(&transport, &key(0)).await;
+        let framing = format!("{}|-|", body.len());
+        assert_eq!(&echo[..framing.len()], framing.as_bytes(), "{version}");
+        assert!(
+            echo[framing.len()..] == body[..],
+            "{version}: the body differs"
+        );
+        assert_eq!(live(&transport), 0, "{version}");
+        assert_eq!(transport.open_bodies(), 0, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn a_write_waits_while_the_body_is_full() {
+    let server = Server::start(false, body_echo()).await;
+    let transport = transport();
+    transport.open_body(key(0), 9).unwrap();
+    // Nothing reads the body before `send`: the first chunk fills it, and the
+    // second waits for room.
+    assert!(transport
+        .write_body(&key(0), Bytes::from_static(b"abc"))
+        .await
+        .unwrap());
+    let second = {
+        let transport = transport.clone();
+        tokio::spawn(async move {
+            transport
+                .write_body(&key(0), Bytes::from_static(b"def"))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!second.is_finished(), "a write went into a full body");
+    // A second write while one waits is the page losing count.
+    let err = transport
+        .write_body(&key(0), Bytes::from_static(b"ghi"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+
+    let sending = {
+        let transport = transport.clone();
+        tokio::spawn(async move {
+            transport
+                .send_streamed(key(0), request(Method::POST, &server.url("/")), 9)
+                .await
+        })
+    };
+    // hyper takes the first chunk, which makes room for the second.
+    assert!(promptly(second).await.unwrap().unwrap());
+    assert!(transport
+        .write_body(&key(0), Bytes::from_static(b"ghi"))
+        .await
+        .unwrap());
+    assert_eq!(promptly(sending).await.unwrap().unwrap().status, 200);
+    assert_eq!(read_all(&transport, &key(0)).await, b"9|-|abcdefghi");
+}
+
+#[tokio::test]
+async fn a_chunk_past_the_declared_length_is_refused() {
+    let transport = transport();
+    transport.open_body(key(0), 4).unwrap();
+    assert!(transport
+        .write_body(&key(0), Bytes::from_static(b"abc"))
+        .await
+        .unwrap());
+    let err = transport
+        .write_body(&key(0), Bytes::from_static(b"de"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+    transport.cancel(key(0));
+    assert_eq!(live(&transport), 0);
+}
+
+#[tokio::test]
+async fn an_early_answer_ends_the_writes_and_is_the_outcome() {
+    // The server reads one chunk and refuses the rest, as a `413` does. Over
+    // HTTP/1.1 it goes on reading what is already on its way, as a server
+    // that drains a refused body does, so the answer is not lost to a reset.
+    const CHUNK: usize = 1 << 20;
+    let body = upload_body(16 * CHUNK);
+    for tls in [false, true] {
+        let server = Server::start(
+            tls,
+            handler(|req: hyper::Request<Incoming>| async move {
+                use http_body_util::BodyExt;
+                let mut body = req.into_body();
+                let _ = body.frame().await;
+                tokio::spawn(async move { while let Some(Ok(_)) = body.frame().await {} });
+                reply(413, TestBody::text("too large"))
+            }),
+        )
+        .await;
+        let transport = transport();
+        let (head, accepted) = upload(
+            &transport,
+            0,
+            request(Method::POST, &server.url("/")),
+            &body,
+            CHUNK,
+        )
+        .await;
+        let head = head.unwrap();
+        assert_eq!(head.status, 413, "tls {tls}");
+        assert!(accepted < 16, "tls {tls}: the whole body was written");
+        // The slot left with the answer: a late write is told to stop.
+        assert!(!transport
+            .write_body(&key(0), Bytes::from_static(b"x"))
+            .await
+            .unwrap());
+        assert_eq!(read_all(&transport, &key(0)).await, b"too large");
+        assert_eq!(live(&transport), 0);
+        assert_eq!(transport.open_bodies(), 0);
+    }
+}
+
+/// A server whose handler reports whether each body arrived whole.
+fn reporting_server() -> (Handler, tokio::sync::mpsc::UnboundedReceiver<bool>) {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let handler = handler(move |req: hyper::Request<Incoming>| {
+        let tx = tx.clone();
+        async move {
+            use http_body_util::BodyExt;
+            let whole = req.into_body().collect().await.is_ok();
+            let _ = tx.send(whole);
+            reply(200, TestBody::empty())
+        }
+    });
+    (handler, rx)
+}
+
+#[tokio::test]
+async fn a_cancel_releases_the_body_at_every_stage() {
+    let transport = transport();
+
+    // Before `send`: the slot goes, and a late `send` finds nothing.
+    transport.open_body(key(0), 10).unwrap();
+    assert_eq!(live(&transport), 1);
+    transport.cancel(key(0));
+    assert_eq!(live(&transport), 0);
+    let err = transport
+        .send_streamed(key(0), request(Method::POST, "http://127.0.0.1:9/"), 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+
+    // Mid-body: the request goes, and the server sees the body end early.
+    for tls in [false, true] {
+        let (handler, mut whole) = reporting_server();
+        let server = Server::start(tls, handler).await;
+        transport.open_body(key(1), 10).unwrap();
+        let sending = {
+            let (transport, url) = (transport.clone(), server.url("/"));
+            tokio::spawn(async move {
+                transport
+                    .send_streamed(key(1), request(Method::POST, &url), 10)
+                    .await
+            })
+        };
+        assert!(transport
+            .write_body(&key(1), Bytes::from_static(b"abc"))
+            .await
+            .unwrap());
+        promptly(async {
+            while server.requests() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        // A write waiting for room when the cancel comes is told to stop.
+        let waiting = {
+            let transport = transport.clone();
+            tokio::spawn(async move {
+                let mut accepted = 0;
+                while transport
+                    .write_body(&key(1), Bytes::from_static(b"d"))
+                    .await
+                    .unwrap()
+                {
+                    accepted += 1;
+                    if accepted == 6 {
+                        // Never reach the length: stop one short.
+                        std::future::pending::<()>().await;
+                    }
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        transport.cancel(key(1));
+        let err = promptly(sending).await.unwrap().unwrap_err();
+        assert_eq!(err.kind, Kind::Cancelled, "tls {tls}");
+        assert!(!promptly(whole.recv()).await.unwrap(), "tls {tls}");
+        waiting.abort();
+        assert_eq!(live(&transport), 0, "tls {tls}");
+        assert_eq!(transport.open_bodies(), 0, "tls {tls}");
+    }
+}
+
+#[tokio::test]
+async fn a_write_waiting_for_room_stops_at_a_cancel() {
+    let transport = transport();
+    transport.open_body(key(0), 6).unwrap();
+    assert!(transport
+        .write_body(&key(0), Bytes::from_static(b"abc"))
+        .await
+        .unwrap());
+    let waiting = {
+        let transport = transport.clone();
+        tokio::spawn(async move {
+            transport
+                .write_body(&key(0), Bytes::from_static(b"def"))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    transport.cancel(key(0));
+    assert!(!promptly(waiting).await.unwrap().unwrap());
+}
+
+#[tokio::test]
+async fn forgetting_a_webview_releases_a_body_never_sent() {
+    let transport = transport();
+    transport.open_body(key(0), 10).unwrap();
+    transport.open_body(("other".to_owned(), 0), 10).unwrap();
+    assert_eq!(live(&transport), 2);
+    transport.forget_webview("main");
+    assert_eq!(live(&transport), 1);
+    assert_eq!(transport.open_bodies(), 1);
+}
+
+#[tokio::test]
+async fn body_slots_are_bounded() {
+    let transport = transport();
+    // A length that sets nothing, or one past any upload limit.
+    for length in [0, (16 << 30) + 1] {
+        let err = transport.open_body(key(100), length).unwrap_err();
+        assert_eq!(err.kind, Kind::Other, "{length}");
+    }
+    // 16 GiB itself is a length, not an allocation.
+    transport.open_body(key(100), 16 << 30).unwrap();
+    transport.cancel(key(100));
+
+    // Eight open in one webview, and no ninth.
+    for id in 0..8 {
+        transport.open_body(key(id), 10).unwrap();
+    }
+    let err = transport.open_body(key(8), 10).unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+    assert_eq!(err.detail.as_deref(), Some("TooManyBodies"));
+    // The bound is per webview.
+    transport.open_body(("other".to_owned(), 8), 10).unwrap();
+    // One key, one slot.
+    assert_eq!(
+        transport.open_body(key(0), 10).unwrap_err().kind,
+        Kind::Other
+    );
+    assert_eq!(live(&transport), 9);
+
+    // A slot no `send` claims within 30 s goes, and frees its place.
+    transport.age_bodies(Duration::from_secs(31));
+    assert_eq!(live(&transport), 0);
+    assert_eq!(transport.open_bodies(), 0);
+    let err = transport
+        .send_streamed(key(0), request(Method::POST, "http://127.0.0.1:9/"), 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+    transport.open_body(key(8), 10).unwrap();
+}
+
+#[tokio::test]
+async fn a_send_must_match_the_slot_it_claims() {
+    let transport = transport();
+    transport.open_body(key(0), 10).unwrap();
+    // Not the length reserved.
+    let err = transport
+        .send_streamed(key(0), request(Method::POST, "http://127.0.0.1:9/"), 11)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+    // A body in the invoke as well.
+    let mut both = request(Method::POST, "http://127.0.0.1:9/");
+    both.body = Some(b"x".to_vec());
+    let err = transport.send_streamed(key(0), both, 10).await.unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+    // Out of scope: refused, and the slot goes with it.
+    let err = transport
+        .send_streamed(key(0), request(Method::POST, "file:///etc/passwd"), 10)
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, Kind::Scope);
+    assert_eq!(transport.open_bodies(), 0);
+}
+
+#[tokio::test]
+async fn a_chunked_request_behind_a_cancelled_connect_is_requeued() {
+    // As `a_cancelled_connect_requeues_the_requests_behind_it`, with an upload
+    // among the requests waiting: nothing of its body was written, so it can
+    // go again.
+    let server = ScriptedServer::start(|n| match n {
+        1 => Conduct2::ServeAfter(Duration::from_millis(300)),
+        _ => Conduct2::Serve,
+    })
+    .await;
+    let transport = transport();
+    fetch(&transport, 900, get(&server.url())).await;
+
+    let mut tasks = staggered(&transport, &server.url(), 0..3).await;
+    let body = upload_body(1 << 20);
+    let uploading = {
+        let (transport, url, body) = (transport.clone(), server.url(), body.clone());
+        tokio::spawn(async move {
+            upload(&transport, 10, request(Method::POST, &url), &body, 1 << 16).await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    transport.cancel(key(0));
+    while let Some(done) = promptly(tasks.join_next()).await {
+        if let (id @ 1.., sent) = done.unwrap() {
+            sent.unwrap();
+            transport.drop_body(&key(id));
+        }
+    }
+    let (head, _) = promptly(uploading).await.unwrap();
+    assert_eq!(head.unwrap().status, 200);
+    transport.drop_body(&key(10));
+    assert!(transport.stats().retries.requeue >= 1);
+}
+
+#[tokio::test]
+async fn a_chunked_request_is_retried_only_while_none_of_it_was_taken() {
+    // Refused before any chunk was written: sent again, as any request is.
+    let server = RefusingServer::start(1).await;
+    let transport = transport();
+    transport.open_body(key(0), 4).unwrap();
+    let sending = {
+        let (transport, url) = (transport.clone(), server.url());
+        tokio::spawn(async move {
+            transport
+                .send_streamed(key(0), request(Method::POST, &url), 4)
+                .await
+        })
+    };
+    promptly(async {
+        while server.streams.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    write_chunks(&transport, &key(0), b"abcd", 2).await;
+    assert_eq!(promptly(sending).await.unwrap().unwrap().status, 200);
+    assert_eq!(transport.stats().retries.nack, 1);
+    transport.drop_body(&key(0));
+
+    // Refused once the server had a chunk: the page would have to write those
+    // bytes again, so the request fails.
+    let server = RefusingServer::start_after_data(1).await;
+    let transport = self::transport();
+    let (head, _) = upload(
+        &transport,
+        0,
+        request(Method::POST, &server.url()),
+        b"abcd",
+        2,
+    )
+    .await;
+    assert_eq!(head.unwrap_err().kind, Kind::Reset);
+    assert_eq!(server.streams.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.stats().retries.nack, 0);
+    assert_eq!(live(&transport), 0);
+}
+
+#[tokio::test]
+async fn a_chunked_request_is_not_sent_again_on_a_redirect() {
+    let server = Server::start(false, redirecting(String::new())).await;
+    let transport = transport();
+    // A 307 would send the same body to the next hop.
+    let (head, _) = upload(
+        &transport,
+        0,
+        request(Method::POST, &server.url("/307")),
+        b"abcd",
+        2,
+    )
+    .await;
+    let err = head.unwrap_err();
+    assert_eq!(err.kind, Kind::Other);
+    assert_eq!(err.detail.as_deref(), Some("StreamedRedirect"));
+    // A 303 drops it, as `fetch` does, and the next hop is a GET.
+    let (head, _) = upload(
+        &transport,
+        1,
+        request(Method::POST, &server.url("/303")),
+        b"abcd",
+        2,
+    )
+    .await;
+    assert!(head.unwrap().url.ends_with("/echo"));
+    assert_eq!(read_all(&transport, &key(1)).await, b"GET||||");
+    assert_eq!(live(&transport), 0);
+    assert_eq!(transport.open_bodies(), 0);
 }
 
 // ===== retries =====

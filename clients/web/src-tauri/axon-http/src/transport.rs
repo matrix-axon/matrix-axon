@@ -1,5 +1,6 @@
-//! The request table and its lifecycle (ADR 0127 §§ 2, 6, 7), independent of
-//! Tauri so it can be tested against a real server without a webview.
+//! The request table and its lifecycle (ADR 0127 §§ 2, 6, 7), with the body
+//! slots of chunked request bodies (ADR 0149 § 3), independent of Tauri so it
+//! can be tested against a real server without a webview.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -10,8 +11,10 @@ use hyper::body::Bytes;
 use reqwest::header::{self, HeaderMap};
 use reqwest::{Method, StatusCode, Url};
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::chunked::{self, Source};
 use crate::client::{self, ClientOptions, Counters, Stats};
 use crate::error::{
     classify_body, classify_send, is_protocol_nack, is_requeue, is_reset_failure, Kind,
@@ -29,6 +32,15 @@ const FAST_RESET_WINDOW: Duration = Duration::from_secs(1);
 const EARLY_CANCEL_TTL: Duration = Duration::from_secs(30);
 
 const MAX_REDIRECTS: usize = 10;
+
+/// The most body slots one webview may have open at once (ADR 0149 § 3). A
+/// batch's attachments go out one after another, so a page has one or two.
+const MAX_BODIES_PER_WEBVIEW: usize = 8;
+
+/// How long a body slot waits for the `send` that claims it. The binding
+/// sends straight after `open_body` resolves, so only a page that lost track
+/// of the request leaves one this long.
+const UNCLAIMED_BODY_TTL: Duration = Duration::from_secs(30);
 
 /// A backstop on the requeues for one request, across its retries
 /// ([`Transport::execute`]). With [`requeue_pause`] between them, it is well
@@ -61,12 +73,24 @@ pub(crate) fn requeue_pause(n: usize) -> Duration {
 /// JavaScript side chose for it.
 pub(crate) type Key = (String, u64);
 
-/// A request as the caller sent it, or (with a `Bytes` body) one hop of it.
+/// A request as the caller sent it, or (with a [`Payload`] body) one hop of
+/// it.
 pub(crate) struct Outgoing<B = Vec<u8>> {
     pub(crate) method: Method,
     pub(crate) url: Url,
     pub(crate) headers: HeaderMap,
     pub(crate) body: Option<B>,
+}
+
+/// A request body as the transport sends it.
+#[derive(Clone)]
+pub(crate) enum Payload {
+    /// The whole body, from one invoke. `Bytes`, so a retry or a `307` sends
+    /// it again without a copy.
+    Bytes(Bytes),
+    /// A body the page writes in chunks (ADR 0149), which can be sent again
+    /// only while no attempt has taken any of it.
+    Streamed(Arc<Source>),
 }
 
 /// What `send` resolves with once the response headers arrive.
@@ -111,9 +135,36 @@ impl Drop for Entry {
     }
 }
 
+/// A body the page writes in chunks (ADR 0149 § 3), from `open_body` until
+/// the request it belongs to has an outcome, or leaves the table.
+struct Slot {
+    generation: u64,
+    opened: Instant,
+    length: u64,
+    /// Until `send` claims the slot.
+    source: Option<Arc<Source>>,
+    /// The page's end of the body, until the last chunk is written.
+    sender: Option<mpsc::Sender<Bytes>>,
+    written: u64,
+    /// A `write_body` is waiting for room. The binding writes one chunk at a
+    /// time, so a second one is a mistake, and would race the first's order.
+    writing: bool,
+    /// The source's [`Source::answered`].
+    answered: CancellationToken,
+}
+
+impl Drop for Slot {
+    /// A write still waiting for room resolves `false`, and the request's body
+    /// ends short of its length, which abandons the request.
+    fn drop(&mut self) {
+        self.answered.cancel();
+    }
+}
+
 #[derive(Default)]
 struct Table {
     entries: HashMap<Key, Entry>,
+    bodies: HashMap<Key, Slot>,
     early_cancels: HashMap<Key, Instant>,
     generations: u64,
 }
@@ -135,6 +186,37 @@ impl Table {
     fn prune_early_cancels(&mut self, now: Instant) {
         self.early_cancels
             .retain(|_, at| now.duration_since(*at) < EARLY_CANCEL_TTL);
+    }
+
+    /// The body slot under `key`, if it is still registration `generation`.
+    fn slot(&mut self, key: &Key, generation: u64) -> Option<&mut Slot> {
+        self.bodies
+            .get_mut(key)
+            .filter(|slot| slot.generation == generation)
+    }
+
+    fn remove_slot(&mut self, key: &Key, generation: u64) {
+        if self.slot(key, generation).is_some() {
+            self.bodies.remove(key);
+        }
+    }
+
+    /// Drop the slots no `send` claimed in time (ADR 0149 § 3).
+    fn prune_bodies(&mut self, now: Instant) {
+        self.bodies.retain(|_, slot| {
+            slot.source.is_none() || now.duration_since(slot.opened) < UNCLAIMED_BODY_TTL
+        });
+    }
+
+    /// Entries, and body slots not yet claimed: a claimed slot's request is
+    /// an entry already.
+    fn live(&self) -> usize {
+        self.entries.len()
+            + self
+                .bodies
+                .values()
+                .filter(|slot| slot.source.is_some())
+                .count()
     }
 }
 
@@ -351,20 +433,69 @@ impl Transport {
 
     /// Send a request and wait for its headers.
     pub(crate) async fn send(&self, key: Key, outgoing: Outgoing) -> Result<Head, TransportError> {
-        if !is_http(&outgoing.url) {
-            return Err(TransportError::new(Kind::Scope));
-        }
-        let method = outgoing.method.clone();
+        self.send_with(key, outgoing, None).await
+    }
+
+    /// Send a request whose body of `length` bytes the page writes in chunks
+    /// to the slot `open_body` reserved under the same key (ADR 0149 § 3).
+    pub(crate) async fn send_streamed(
+        &self,
+        key: Key,
+        outgoing: Outgoing,
+        length: u64,
+    ) -> Result<Head, TransportError> {
+        self.send_with(key, outgoing, Some(length)).await
+    }
+
+    async fn send_with(
+        &self,
+        key: Key,
+        outgoing: Outgoing,
+        streamed: Option<u64>,
+    ) -> Result<Head, TransportError> {
+        let Outgoing {
+            method,
+            url,
+            headers,
+            body,
+        } = outgoing;
         let clients = self.current();
         let cancel = CancellationToken::new();
-        let generation = {
+        let (generation, payload, slot) = {
             let mut table = lock(&self.table);
-            table.prune_early_cancels(Instant::now());
+            let now = Instant::now();
+            table.prune_early_cancels(now);
+            table.prune_bodies(now);
             if table.early_cancels.remove(&key).is_some() {
                 return Err(TransportError::new(Kind::Cancelled));
             }
             if table.entries.contains_key(&key) {
                 return Err(TransportError::new(Kind::Other));
+            }
+            // Claim the slot. A body in the payload as well, a length that is
+            // not the one reserved, or no slot (never opened, cancelled, or
+            // dropped unclaimed) is a page that lost track of the request.
+            let (payload, slot) = match (streamed, body) {
+                (None, body) => (body.map(|body| Payload::Bytes(body.into())), None),
+                (Some(length), None) => {
+                    let claimed = table.bodies.get_mut(&key).and_then(|slot| {
+                        if slot.length != length {
+                            return None;
+                        }
+                        Some((slot.source.take()?, slot.generation))
+                    });
+                    let Some((source, slot)) = claimed else {
+                        return Err(TransportError::new(Kind::Other));
+                    };
+                    (Some(Payload::Streamed(source)), Some(slot))
+                }
+                (Some(_), Some(_)) => return Err(TransportError::new(Kind::Other)),
+            };
+            if !is_http(&url) {
+                if let Some(slot) = slot {
+                    table.remove_slot(&key, slot);
+                }
+                return Err(TransportError::new(Kind::Scope));
             }
             table.generations += 1;
             let generation = table.generations;
@@ -377,7 +508,13 @@ impl Transport {
                     body: Body::Pending,
                 },
             );
-            generation
+            (generation, payload, slot)
+        };
+        let outgoing = Outgoing {
+            method: method.clone(),
+            url,
+            headers,
+            body: payload,
         };
 
         Counters::bump(&self.counters.requests_sent);
@@ -388,6 +525,10 @@ impl Transport {
         };
 
         let mut table = lock(&self.table);
+        // The request has an outcome, so it wants no more of a chunked body.
+        if let Some(slot) = slot {
+            table.remove_slot(&key, slot);
+        }
         let response = match sent {
             Ok(response) => response,
             Err(err) => {
@@ -431,9 +572,9 @@ impl Transport {
             method,
             url,
             headers,
-            body: body.map(Bytes::from),
+            body: body.map(|body| Payload::Bytes(body.into())),
         };
-        self.hop(&clients, request).await
+        self.hop(&clients, &request).await
     }
 
     /// One logical request, following redirects with `fetch`'s rules, as
@@ -452,19 +593,21 @@ impl Transport {
     ///
     /// Unlike reqwest, no hop gets a `Referer`: reqwest's carries the previous
     /// URL whole, query included, to whichever host comes next.
+    ///
+    /// A chunked body cannot be sent a second time (ADR 0149 § 7), so a `307`
+    /// or `308` for one fails as `StreamedRedirect`, and so does a `301` or
+    /// `302` that keeps the method.
     async fn follow(
         &self,
         clients: &Clients,
-        outgoing: Outgoing,
+        outgoing: Outgoing<Payload>,
     ) -> Result<reqwest::Response, TransportError> {
         let Outgoing {
             mut method,
             mut url,
             mut headers,
-            body,
+            mut body,
         } = outgoing;
-        // `Bytes`, so a `307` or `308` can send the body again without a copy.
-        let mut body = body.map(Bytes::from);
         let mut redirects = 0;
         loop {
             let request = Outgoing {
@@ -473,7 +616,13 @@ impl Transport {
                 headers: headers.clone(),
                 body: body.clone(),
             };
-            let response = self.hop(clients, request).await?;
+            let response = self.hop(clients, &request).await?;
+            if let Some(Payload::Streamed(source)) = &body {
+                // Whatever comes next, this request wants no more of the
+                // body: a redirect drops it or fails, and anything else is
+                // the outcome. A page still writing stops at its next write.
+                source.answered().cancel();
+            }
             let status = response.status();
             if !matches!(
                 status,
@@ -506,6 +655,9 @@ impl Transport {
                 StatusCode::SEE_OTHER => true,
                 _ => false,
             };
+            if !rewrite && matches!(body, Some(Payload::Streamed(_))) {
+                return Err(TransportError::with(Kind::Other, "StreamedRedirect"));
+            }
             if rewrite {
                 if method != Method::HEAD {
                     method = Method::GET;
@@ -541,7 +693,7 @@ impl Transport {
     async fn hop(
         &self,
         clients: &Clients,
-        request: Outgoing<Bytes>,
+        request: &Outgoing<Payload>,
     ) -> Result<reqwest::Response, TransportError> {
         let origin =
             (request.url.scheme() == "https").then(|| request.url.origin().ascii_serialization());
@@ -617,32 +769,44 @@ impl Transport {
     ///   on another one.
     ///
     /// A request that never left is a different matter (see [`Self::execute`]).
+    ///
+    /// Each attempt is built afresh from `request`. A whole body always can
+    /// be; a chunked one only while no attempt has taken any of it (ADR 0149
+    /// § 7), so a refusal after the first chunk went fails.
     async fn dispatch(
         &self,
         client: &reqwest::Client,
-        request: Outgoing<Bytes>,
+        request: &Outgoing<Payload>,
     ) -> Result<reqwest::Response, TransportError> {
-        let request = request.build(client)?;
-        // Every body is `Bytes`, so any request clones.
-        let again = request.try_clone();
-        let idempotent = matches!(*request.method(), Method::GET | Method::HEAD);
+        let first = request
+            .build(client)?
+            .ok_or_else(|| TransportError::new(Kind::Other))?;
+        let idempotent = matches!(request.method, Method::GET | Method::HEAD);
         // One budget for the request, so a retry does not start it over.
         let mut requeues = 0;
-        let (result, sent_at) = self.execute(client, request, &mut requeues).await;
-        let result = match (result, again) {
-            (Err(err), Some(again)) if is_protocol_nack(&err) => {
-                Counters::bump(&self.counters.nack_retries);
-                self.execute(client, again, &mut requeues).await.0
-            }
-            (Err(err), Some(again))
+        let (result, sent_at) = self.execute(client, request, first, &mut requeues).await;
+        let result = match result {
+            Err(err) if is_protocol_nack(&err) => match request.replay(client) {
+                Some(again) => {
+                    Counters::bump(&self.counters.nack_retries);
+                    self.execute(client, request, again, &mut requeues).await.0
+                }
+                None => Err(err),
+            },
+            Err(err)
                 if idempotent
                     && sent_at.elapsed() < FAST_RESET_WINDOW
                     && is_reset_failure(&err) =>
             {
-                Counters::bump(&self.counters.fast_reset_retries);
-                self.execute(client, again, &mut requeues).await.0
+                match request.replay(client) {
+                    Some(again) => {
+                        Counters::bump(&self.counters.fast_reset_retries);
+                        self.execute(client, request, again, &mut requeues).await.0
+                    }
+                    None => Err(err),
+                }
             }
-            (result, _) => result,
+            result => result,
         };
         result.map_err(|err| classify_send(&err))
     }
@@ -659,20 +823,24 @@ impl Transport {
     async fn execute(
         &self,
         client: &reqwest::Client,
+        outgoing: &Outgoing<Payload>,
         mut request: reqwest::Request,
         requeues: &mut usize,
     ) -> (reqwest::Result<reqwest::Response>, Instant) {
         loop {
-            let again = request.try_clone();
             let sent_at = Instant::now();
-            match (client.execute(request).await, again) {
-                (Err(err), Some(again)) if *requeues < MAX_REQUEUES && is_requeue(&err) => {
+            match client.execute(request).await {
+                Err(err) if *requeues < MAX_REQUEUES && is_requeue(&err) => {
+                    // Nothing was written, so even a chunked body is whole.
+                    let Some(again) = outgoing.replay(client) else {
+                        return (Err(err), sent_at);
+                    };
                     *requeues += 1;
                     Counters::bump(&self.counters.requeues);
                     tokio::time::sleep(requeue_pause(*requeues)).await;
                     request = again;
                 }
-                (result, _) => return (result, sent_at),
+                result => return (result, sent_at),
             }
         }
     }
@@ -721,11 +889,99 @@ impl Transport {
         }
     }
 
+    /// Reserve a body of `length` bytes for request `key`, which the page
+    /// then sends with [`Self::send_streamed`] and writes with
+    /// [`Self::write_body`] (ADR 0149 § 3).
+    pub(crate) fn open_body(&self, key: Key, length: u64) -> Result<(), TransportError> {
+        // `length` is a bound and a `Content-Length`, never an allocation.
+        if length == 0 || length > chunked::MAX_LENGTH {
+            return Err(TransportError::new(Kind::Other));
+        }
+        let mut table = lock(&self.table);
+        let now = Instant::now();
+        table.prune_early_cancels(now);
+        table.prune_bodies(now);
+        if table.early_cancels.remove(&key).is_some() {
+            return Err(TransportError::new(Kind::Cancelled));
+        }
+        if table.entries.contains_key(&key) || table.bodies.contains_key(&key) {
+            return Err(TransportError::new(Kind::Other));
+        }
+        let open = table
+            .bodies
+            .keys()
+            .filter(|(owner, _)| *owner == key.0)
+            .count();
+        if open >= MAX_BODIES_PER_WEBVIEW {
+            return Err(TransportError::with(Kind::Other, "TooManyBodies"));
+        }
+        let (sender, source) = chunked::channel(length);
+        table.generations += 1;
+        let slot = Slot {
+            generation: table.generations,
+            opened: now,
+            length,
+            answered: source.answered().clone(),
+            source: Some(source),
+            sender: Some(sender),
+            written: 0,
+            writing: false,
+        };
+        table.bodies.insert(key, slot);
+        Ok(())
+    }
+
+    /// Hand the next chunk of `key`'s body over, waiting while the body
+    /// already holds one (ADR 0149 § 3).
+    ///
+    /// `true` once the body has accepted it. `false` when the request wants no
+    /// more of it: it has a response, failed, or was cancelled, and its `send`
+    /// carries the outcome. A chunk past the declared length, or a write while
+    /// another is waiting, fails as `other`.
+    pub(crate) async fn write_body(&self, key: &Key, chunk: Bytes) -> Result<bool, TransportError> {
+        let (sender, answered, generation) = {
+            let mut table = lock(&self.table);
+            table.prune_bodies(Instant::now());
+            let Some(slot) = table.bodies.get_mut(key) else {
+                return Ok(false);
+            };
+            if slot.writing || chunk.len() as u64 > slot.length - slot.written {
+                return Err(TransportError::new(Kind::Other));
+            }
+            if chunk.is_empty() {
+                return Ok(true);
+            }
+            let Some(sender) = slot.sender.clone() else {
+                return Err(TransportError::new(Kind::Other));
+            };
+            slot.written += chunk.len() as u64;
+            if slot.written == slot.length {
+                // The last chunk: once it is in, the body has ended.
+                slot.sender = None;
+            }
+            slot.writing = true;
+            (sender, slot.answered.clone(), slot.generation)
+        };
+        let accepted = tokio::select! {
+            biased;
+            () = answered.cancelled() => false,
+            sent = sender.send(chunk) => sent.is_ok(),
+        };
+        drop(sender);
+        if let Some(slot) = lock(&self.table).slot(key, generation) {
+            slot.writing = false;
+        }
+        Ok(accepted)
+    }
+
     /// Abort a request at any stage. A cancel that arrives before its `send`
     /// is remembered, and that `send` fails as cancelled without going out.
+    /// A body slot goes with it.
     pub(crate) fn cancel(&self, key: Key) {
         let mut table = lock(&self.table);
-        if table.entries.remove(&key).is_some() {
+        let entry = table.entries.remove(&key);
+        let slot = table.bodies.remove(&key);
+        if entry.is_some() || slot.is_some() {
             return;
         }
         let now = Instant::now();
@@ -749,7 +1005,11 @@ impl Transport {
     }
 
     pub(crate) fn stats(&self) -> Stats {
-        let live = lock(&self.table).entries.len();
+        let live = {
+            let mut table = lock(&self.table);
+            table.prune_bodies(Instant::now());
+            table.live()
+        };
         self.counters.snapshot(live)
     }
 
@@ -757,6 +1017,7 @@ impl Transport {
     pub(crate) fn forget_webview(&self, label: &str) {
         let mut table = lock(&self.table);
         table.entries.retain(|(owner, _), _| owner != label);
+        table.bodies.retain(|(owner, _), _| owner != label);
         table.early_cancels.retain(|(owner, _), _| owner != label);
     }
 }
@@ -781,20 +1042,35 @@ impl Transport {
             *at = at.checked_sub(by).unwrap();
         }
     }
+
+    /// Make every body slot `by` older.
+    pub(crate) fn age_bodies(&self, by: Duration) {
+        for slot in lock(&self.table).bodies.values_mut() {
+            slot.opened = slot.opened.checked_sub(by).unwrap();
+        }
+    }
+
+    /// Body slots, claimed or not.
+    pub(crate) fn open_bodies(&self) -> usize {
+        lock(&self.table).bodies.len()
+    }
 }
 
 fn is_http(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
 }
 
-impl Outgoing<Bytes> {
-    fn build(self, client: &reqwest::Client) -> Result<reqwest::Request, TransportError> {
-        let Self {
-            method,
-            url,
-            mut headers,
-            body,
-        } = self;
+impl Outgoing<Payload> {
+    /// Another attempt at the request, if its body can still be sent whole.
+    fn replay(&self, client: &reqwest::Client) -> Option<reqwest::Request> {
+        self.build(client).ok().flatten()
+    }
+
+    /// One attempt at the request, or `None` when its chunked body was
+    /// already taken by an earlier attempt, or is still held by one.
+    fn build(&self, client: &reqwest::Client) -> Result<Option<reqwest::Request>, TransportError> {
+        let method = self.method.clone();
+        let mut headers = self.headers.clone();
         // https://fetch.spec.whatwg.org/#http-network-or-cache-fetch step 18,
         // which `tauri-plugin-http` also follows.
         if headers.contains_key(header::RANGE) {
@@ -806,18 +1082,33 @@ impl Outgoing<Bytes> {
         // A `POST` or `PUT` without a body still says `Content-Length: 0`, as
         // `fetch` does. hyper sends no length for an empty body, so it is set
         // here.
-        if body.is_none() && matches!(method, Method::POST | Method::PUT) {
+        if self.body.is_none() && matches!(method, Method::POST | Method::PUT) {
             headers.insert(
                 header::CONTENT_LENGTH,
                 header::HeaderValue::from_static("0"),
             );
         }
-        let mut builder = client.request(method, url).headers(headers);
+        let body = match &self.body {
+            None => None,
+            Some(Payload::Bytes(bytes)) => Some(reqwest::Body::from(bytes.clone())),
+            Some(Payload::Streamed(source)) => {
+                let Some(body) = source.body() else {
+                    return Ok(None);
+                };
+                // hyper takes the length from the body's exact size hint as
+                // well; set here so neither HTTP/1.1 nor HTTP/2 falls back to
+                // a chunked or unsized body.
+                headers.insert(header::CONTENT_LENGTH, source.length().into());
+                Some(reqwest::Body::wrap(body))
+            }
+        };
+        let mut builder = client.request(method, self.url.clone()).headers(headers);
         if let Some(body) = body {
             builder = builder.body(body);
         }
         builder
             .build()
+            .map(Some)
             .map_err(|_| TransportError::new(Kind::Other))
     }
 }

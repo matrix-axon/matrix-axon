@@ -1,5 +1,7 @@
 const COMMANDS: &[&str] = &[
     "send",
+    "open_body",
+    "write_body",
     "read_body",
     "cancel",
     "drop_body",
