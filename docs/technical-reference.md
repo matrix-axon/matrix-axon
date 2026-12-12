@@ -217,6 +217,15 @@ Holes that existed before this release have no rows, so a one-time verification 
 
 `scripts/gap-fill-test.sh` exercises the whole path against a local Synapse ([integration testing](integration-testing.md#gap-fill-adr-0140)).
 
+## Room bridge selection
+
+The [bridge selection API](server-admin.md#selecting-a-bridge-for-an-encrypted-room) stores at most one bot ID per `(account_id, room_id)` in PostgreSQL's `room_bridges` table.
+The value belongs to the account and survives room summary rebuilds and sign-in with a new device on that account.
+The separate **Exclude insecure devices** setting resets to off on a fresh device.
+Deleting the account removes its selections.
+A room purge removes its selection with the other room metadata unless a rejoin or newer events preserve the room.
+These local reads and writes make no homeserver calls and have no effect on message acceptance.
+
 ## Upload limit
 
 A client can upload a file only if Axon's `media.max_upload_bytes` (default 100 MiB) and the homeserver's `m.upload.size` both allow it ([ADR 0143](adr/0143-stream-staged-media-uploads.md) section 6).

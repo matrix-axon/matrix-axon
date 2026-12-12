@@ -23,6 +23,8 @@ mod common;
 mod image_packs;
 #[path = "http/linked_events.rs"]
 mod linked_events;
+#[path = "http/room_bridge.rs"]
+mod room_bridge;
 #[path = "http/room_details.rs"]
 mod room_details;
 #[path = "http/room_previews.rs"]

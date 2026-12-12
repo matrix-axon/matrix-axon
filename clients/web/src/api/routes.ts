@@ -50,6 +50,7 @@ export const API_ROUTES = [
   '/v1/accounts/{account_id}/rooms/knock',
   '/v1/accounts/{account_id}/rooms/{room_id}/avatar',
   '/v1/accounts/{account_id}/rooms/{room_id}/ban',
+  '/v1/accounts/{account_id}/rooms/{room_id}/bridge',
   '/v1/accounts/{account_id}/rooms/{room_id}/discovery',
   '/v1/accounts/{account_id}/rooms/{room_id}/emoji-packs',
   '/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}',
