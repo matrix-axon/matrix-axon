@@ -21,7 +21,7 @@ fn device_picker_letter(key: KeyEvent, letter: char) -> bool {
     matches!(key.code, KeyCode::Char(ch) if ch == letter && key.modifiers.is_empty())
 }
 
-/// A character to insert into a popup list filter (`/whereami`, `/children`).
+/// A character to insert into a popup list filter (`/whereami`, `/space`).
 ///
 /// Empty and Shift are ordinary typing. Alt, and Ctrl-Alt, are how terminals
 /// report AltGr (a composed letter such as `ą`, or `@`). Plain Ctrl stays a

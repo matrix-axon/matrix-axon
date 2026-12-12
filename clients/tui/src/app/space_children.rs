@@ -1,4 +1,4 @@
-//! `/children [space]` (ADR 0135, PR 3 of issue 624): browse a joined
+//! `/space [name]` (ADR 0135, PR 3 of issue 624): browse a joined
 //! space's direct children, ask Axon to fill in unjoined ones from the space
 //! directory, show that crawl's progress, and preview one unjoined child from
 //! `/discovery` before an explicit join.
@@ -549,7 +549,7 @@ fn join_via(via: &[String]) -> Vec<String> {
 }
 
 impl App {
-    /// `/children [space]`. Without an argument: the focused space header,
+    /// `/space [name]`. Without an argument: the focused space header,
     /// then the selected room when it is a space, then its sidebar parent.
     pub(crate) fn show_space_children(&mut self, target: Option<&str>) {
         let key = match target.map(str::trim).filter(|t| !t.is_empty()) {
@@ -564,7 +564,7 @@ impl App {
                 Some(key) => key,
                 None => {
                     self.status =
-                        Status::Info("focus a space or name one before using /children".to_owned());
+                        Status::Info("focus a space or name one before using /space".to_owned());
                     return;
                 }
             },
@@ -650,8 +650,8 @@ impl App {
         }
     }
 
-    /// Spaces `/children` completes: titles in the active account filter.
-    pub(crate) fn children_completion_candidates(&self, prefix: &str) -> Vec<String> {
+    /// Spaces `/space` completes: titles in the active account filter.
+    pub(crate) fn space_completion_candidates(&self, prefix: &str) -> Vec<String> {
         let account = self.active_account_filter();
         let lower = prefix.to_lowercase();
         let mut titles: Vec<String> = self
@@ -1325,7 +1325,7 @@ impl App {
         {
             Some(_) => format!("Room preview  ({submit} join, {close} back)"),
             None => format!(
-                "Space children  ({} filter, {submit} open or preview, {close} close)",
+                "Space  ({} filter, {submit} open or preview, {close} close)",
                 self.shortcuts.find.label()
             ),
         }

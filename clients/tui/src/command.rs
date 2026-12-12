@@ -37,8 +37,8 @@ pub enum Command {
     Event(String),
     Whoami,
     Whereami,
-    /// /children [space] — browse a space's direct children (ADR 0135).
-    Children(Option<String>),
+    /// /space [name] — browse the current or named space's children (ADR 0135).
+    Space(Option<String>),
     Identity(Option<(IdentityChangeKind, String)>),
     Search(crate::search::SearchCommandInput),
     React(Option<String>),
@@ -159,7 +159,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::supported("/event", true),
     SlashCommand::supported("/whoami", false),
     SlashCommand::supported("/whereami", false),
-    SlashCommand::supported("/children", true),
+    SlashCommand::supported("/space", true),
     SlashCommand::supported("/identity", true),
     SlashCommand::supported("/search", true),
     SlashCommand::supported("/react", true),
@@ -340,9 +340,9 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         description: "show room information",
     },
     HelpCommand {
-        label: "/children [space]",
-        insert_text: "/children ",
-        description: "browse a space's rooms; preview and join unjoined ones",
+        label: "/space [name]",
+        insert_text: "/space ",
+        description: "browse the current or named space's rooms; preview and join unjoined ones",
     },
     // ── Message actions ──────────────────────────────────────────────────────
     HelpCommand {
@@ -534,7 +534,7 @@ pub fn parse(input: &str) -> Command {
         "event" => Command::Invalid("/event requires an event id".to_owned()),
         "whoami" => Command::Whoami,
         "whereami" => Command::Whereami,
-        "children" => Command::Children((!arg.is_empty()).then(|| arg.to_owned())),
+        "space" => Command::Space((!arg.is_empty()).then(|| arg.to_owned())),
         "identity" => {
             let tokens: Vec<_> = arg.split_whitespace().take(3).collect();
             match tokens.as_slice() {
@@ -1295,11 +1295,16 @@ mod tests {
     }
 
     #[test]
-    fn parses_children_with_an_optional_space() {
-        assert_eq!(parse("/children"), Command::Children(None));
+    fn parses_space_with_an_optional_name() {
+        assert_eq!(parse("/space"), Command::Space(None));
         assert_eq!(
-            parse("/children  Watershed Council "),
-            Command::Children(Some("Watershed Council".to_owned()))
+            parse("/space  Watershed Council "),
+            Command::Space(Some("Watershed Council".to_owned()))
+        );
+        // The pre-release name is gone, not an alias.
+        assert_eq!(
+            parse("/children"),
+            Command::Unknown("unknown command: /children".to_owned())
         );
     }
 

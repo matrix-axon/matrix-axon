@@ -51,7 +51,7 @@ impl App {
         if self.complete_account_command_input(reverse) {
             return;
         }
-        if self.complete_children_command_input(reverse) {
+        if self.complete_space_command_input(reverse) {
             return;
         }
         if self.complete_identity_command_input(reverse) {
@@ -414,10 +414,10 @@ impl App {
         true
     }
 
-    /// `/children <space>` cycles joined space titles in the account filter,
-    /// the same set `/children` resolves.
-    pub(crate) fn complete_children_command_input(&mut self, reverse: bool) -> bool {
-        let Some(target) = command_target_prefix(&self.input.buffer, "/children") else {
+    /// `/space <name>` cycles joined space titles in the account filter,
+    /// the same set `/space` resolves.
+    pub(crate) fn complete_space_command_input(&mut self, reverse: bool) -> bool {
+        let Some(target) = command_target_prefix(&self.input.buffer, "/space") else {
             return false;
         };
         let query = self
@@ -426,7 +426,7 @@ impl App {
             .as_ref()
             .map(|(query, _)| query.clone())
             .unwrap_or_else(|| target.to_owned());
-        let candidates = self.children_completion_candidates(&query);
+        let candidates = self.space_completion_candidates(&query);
         if candidates.is_empty() {
             self.input.children_command_completion = None;
             self.status = Status::Info(if query.is_empty() {
@@ -444,7 +444,7 @@ impl App {
             0
         };
         let title = &candidates[selected];
-        self.input.buffer = format!("/children {title}");
+        self.input.buffer = format!("/space {title}");
         self.move_cursor_to_end();
         self.input.children_command_completion = Some((query, selected));
         self.status = Status::Info(format!(
