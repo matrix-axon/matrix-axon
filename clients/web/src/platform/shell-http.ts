@@ -29,10 +29,31 @@ import {
  * It does not keep all of it. The plugin always follows redirects, so a
  * `redirect` mode other than `follow` is refused rather than ignored, and there
  * are no cookies.
+ *
+ * A `Blob` body larger than [`BODY_CHUNK_BYTES`] (every file upload) crosses
+ * the bridge in chunks rather than as one payload (ADR 0149), so an upload
+ * holds a chunk or two in the page and in the plugin, not copies of the file.
  */
 
 /** The invoke header that carries the request line (`REQUEST_HEADER` in Rust). */
 const REQUEST_HEADER = 'axon-http-request'
+
+/**
+ * The invoke header that names the request a raw `write_body` chunk belongs
+ * to (`BODY_HEADER` in Rust).
+ */
+const BODY_HEADER = 'axon-http-body'
+
+/**
+ * The size of one chunk of a request body sent in chunks, and the size a
+ * `Blob` body must exceed to be sent that way (ADR 0149 § 2).
+ *
+ * It trades IPC calls (100 for a 100 MiB file) against what an upload holds
+ * at once: the chunk being written, the next one read ahead, and on iOS the
+ * copies WebKit and wry make of each. Kept here, not in the plugin, so device
+ * measurements can tune it alone.
+ */
+export const BODY_CHUNK_BYTES = 1024 * 1024
 
 /** What `send` resolves with once headers arrive (`Head` in Rust). */
 interface Head {
@@ -85,27 +106,38 @@ const unreadBodies =
       })
     : null
 
-/** `fetch`, through the shell's transport. `signal` is the one honoured. */
+/**
+ * `fetch`, through the shell's transport. `signal` is the one honoured.
+ *
+ * `shellPlatform` decides how a chunk crosses the bridge: Android's IPC has no
+ * raw payload, so its chunks go as base64 (ADR 0149 § 4).
+ */
 export async function shellFetch(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   signal: AbortSignal,
+  shellPlatform: string = __AXON_TAURI_PLATFORM__,
 ): Promise<Response> {
   if (signal.aborted) {
     throw signal.reason
   }
   // Built only to read what the caller asked for in one shape: the URL
-  // resolved, the method normalised, forbidden headers already dropped, and
-  // the body as bytes whatever form it was given in.
+  // resolved, the method normalised, forbidden headers already dropped
+  // (including the `Content-Type` a `File` implies), and the body as bytes
+  // whatever form it was given in.
   const request = new Request(input, init)
   if (request.redirect !== 'follow') {
     throw new TypeError(
       `the shell's transport always follows redirects (redirect: "${request.redirect}")`,
     )
   }
-  // One copy of the body, sent as the raw invoke payload rather than a JSON
-  // array of numbers (ADR 0127 § 3). Empty is no body.
-  const body = new Uint8Array(await request.arrayBuffer())
+  // A large `Blob` goes in chunks, read a slice at a time, and the request's
+  // own copy of it is never read. Anything else is one copy of the body, sent
+  // as the raw invoke payload rather than a JSON array of numbers (ADR 0127
+  // § 3). Empty is no body.
+  const chunked = chunkedBody(init)
+  const body =
+    chunked === null ? new Uint8Array(await request.arrayBuffer()) : null
   if (signal.aborted) {
     throw signal.reason
   }
@@ -116,6 +148,7 @@ export async function shellFetch(
       method: request.method,
       url: request.url,
       headers: Array.from(request.headers.entries()),
+      ...(chunked === null ? {} : { length: chunked.size }),
     }),
   )
   // Registered before `send`, because a cancel may reach the plugin before
@@ -128,9 +161,11 @@ export async function shellFetch(
   let head: Head
   try {
     head = await untilAborted(
-      invoke<Head>('plugin:axon-http|send', body, {
-        headers: { [REQUEST_HEADER]: line },
-      }),
+      body === null
+        ? sendChunked(id, line, chunked!, signal, shellPlatform === 'android')
+        : invoke<Head>('plugin:axon-http|send', body, {
+            headers: { [REQUEST_HEADER]: line },
+          }),
       signal,
     )
   } catch (error) {
@@ -172,6 +207,159 @@ export async function shellFetch(
     })
   }
   return finished(response, head)
+}
+
+/** The caller's body, when it is a `Blob` large enough to send in chunks. */
+function chunkedBody(init: RequestInit | undefined): Blob | null {
+  const body = init?.body
+  // Not `instanceof`: a test runner's `Blob` and its DOM's are different
+  // classes, where a webview has one.
+  const blob =
+    typeof body === 'object' &&
+    body !== null &&
+    typeof (body as Blob).slice === 'function' &&
+    typeof (body as Blob).size === 'number'
+      ? (body as Blob)
+      : null
+  return blob !== null && blob.size > BODY_CHUNK_BYTES ? blob : null
+}
+
+/**
+ * A slice that could not be read whole: the file is unreadable, or was
+ * removed, revoked or shortened since it was picked, which cloud-backed files
+ * on phones can be (ADR 0149 § 5). Shaped as a transport rejection, so
+ * `failure` reports it as `other` with this detail.
+ */
+class SourceUnreadable extends Error {
+  readonly kind = 'other'
+  readonly detail = 'SourceUnreadable'
+}
+
+/**
+ * Send a request whose body goes in chunks (ADR 0149 § 3): reserve the body,
+ * send without waiting, write the chunks, then wait for the outcome.
+ *
+ * `open_body` is awaited, since invokes are not ordered across the IPC and a
+ * `send` or `write_body` that overtook it would find no body. `send` usually
+ * answers after the last chunk, but a server that refuses early (a `413`)
+ * answers sooner, and the plugin then turns the next write away.
+ */
+async function sendChunked(
+  id: number,
+  line: string,
+  blob: Blob,
+  signal: AbortSignal,
+  base64: boolean,
+): Promise<Head> {
+  await invoke('plugin:axon-http|open_body', { id, length: blob.size })
+  // An abort while the body was being reserved has already sent `cancel`,
+  // which dropped the slot or will refuse it: there is nothing to send.
+  if (signal.aborted) {
+    throw signal.reason
+  }
+  const sending = invoke<Head>('plugin:axon-http|send', new Uint8Array(), {
+    headers: { [REQUEST_HEADER]: line },
+  })
+  // Awaited below; a rejection while the chunks are written is not unhandled.
+  sending.catch(() => {})
+  try {
+    await writeChunks(id, blob, signal, base64)
+  } catch (error) {
+    // A slice the page could not read, or a write the plugin refused: the
+    // body can never reach its length, so the request goes now.
+    void invoke('plugin:axon-http|cancel', { id }).catch(() => {})
+    throw error
+  }
+  return sending
+}
+
+/**
+ * Write `blob` to request `id`'s body a chunk at a time, reading the next
+ * slice while the previous write is in flight, and no further ahead. Stops
+ * when the plugin says the request wants no more, or the caller aborted:
+ * either way `send` carries the outcome.
+ */
+async function writeChunks(
+  id: number,
+  blob: Blob,
+  signal: AbortSignal,
+  base64: boolean,
+): Promise<void> {
+  const read = (start: number) => {
+    const end = Math.min(start + BODY_CHUNK_BYTES, blob.size)
+    const slice = base64
+      ? readBase64(blob, start, end)
+      : readRaw(blob, start, end)
+    // Awaited on the next round; a failure while a write is in flight is not
+    // unhandled.
+    slice.catch(() => {})
+    return slice
+  }
+  let next: Promise<Uint8Array | string> | null = read(0)
+  for (let start = 0; next !== null; start += BODY_CHUNK_BYTES) {
+    const chunk: Uint8Array | string = await next
+    const following = start + BODY_CHUNK_BYTES
+    next = following < blob.size ? read(following) : null
+    if (signal.aborted) {
+      return
+    }
+    const accepted =
+      typeof chunk === 'string'
+        ? await invoke<boolean>('plugin:axon-http|write_body', { id, chunk })
+        : await invoke<boolean>('plugin:axon-http|write_body', chunk, {
+            headers: { [BODY_HEADER]: String(id) },
+          })
+    if (!accepted) {
+      return
+    }
+  }
+}
+
+/** Bytes `start` to `end` of `blob`, all of them, as a raw payload. */
+async function readRaw(
+  blob: Blob,
+  start: number,
+  end: number,
+): Promise<Uint8Array> {
+  let buffer: ArrayBuffer
+  try {
+    buffer = await blob.slice(start, end).arrayBuffer()
+  } catch {
+    throw new SourceUnreadable()
+  }
+  if (buffer.byteLength !== end - start) {
+    throw new SourceUnreadable()
+  }
+  return new Uint8Array(buffer)
+}
+
+/**
+ * Bytes `start` to `end` of `blob` as bare base64, for Android (ADR 0149
+ * § 4). `readAsDataURL` encodes natively, and is in WebView 109, where
+ * `Uint8Array.prototype.toBase64` needs Chrome 140. Its answer is a `data:`
+ * URL, so only what follows the first comma is sent; the plugin refuses
+ * anything that is not plain base64.
+ */
+function readBase64(blob: Blob, start: number, end: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const url = reader.result
+      const comma = typeof url === 'string' ? url.indexOf(',') : -1
+      const payload = comma === -1 ? '' : (url as string).slice(comma + 1)
+      // A short slice encodes to a shorter string: the same failure as a
+      // short read of bytes.
+      if (payload.length === Math.ceil((end - start) / 3) * 4) {
+        resolve(payload)
+      } else {
+        reject(new SourceUnreadable())
+      }
+    }
+    reader.onerror = () => {
+      reject(new SourceUnreadable())
+    }
+    reader.readAsDataURL(blob.slice(start, end))
+  })
 }
 
 /**
