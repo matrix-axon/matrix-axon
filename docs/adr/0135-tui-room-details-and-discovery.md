@@ -121,6 +121,7 @@ The list pages `space/hierarchy` 50 children at a time.
 Selecting the last loaded row reads the next page, without enrichment, and appends it by room ID.
 The popup stops loading once it holds 1,000 children and says so.
 A re-read walks from the first page until it covers the loaded count again, within 16 MiB, 40 pages, and 60 seconds, and replaces the list only when it finishes.
+Running out of any of those budgets first is a failure that keeps the last list, never a shorter one.
 Pages are checked like the sidebar's: the requested space, valid child room IDs, no more than 50 children, and well-formed cursors that do not repeat.
 
 The first page of every walk sends `enrich=true`.

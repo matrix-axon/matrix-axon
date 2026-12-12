@@ -414,6 +414,8 @@ fn append_rows(rows: &mut Vec<SpaceChildRow>, seen: &mut HashSet<String>, new: V
 /// Re-read from the first page until `target` children are covered or the
 /// list ends. Only the first page asks for enrichment. The list is replaced
 /// only when the walk finishes, so a failed re-read keeps the last one.
+/// Running out of pages, bytes, or time before covering `target` is a
+/// failure, not a shorter list: a refresh must not drop the loaded tail.
 async fn walk_children(
     client: &AxonClient,
     key: &RoomKey,
@@ -451,8 +453,11 @@ async fn walk_children(
                 return Err(ReadError::invalid("space hierarchy repeated a cursor"));
             }
             if page_number + 1 == WALK_MAX_PAGES {
-                // Short pages: keep what loaded; the next page loads on demand.
-                return Ok(ChildList { rows, ..list });
+                // Axon's pages are full until the last, so 40 pages cover
+                // 2,000 children; only short or repeating pages get here.
+                return Err(ReadError::invalid(
+                    "space hierarchy read reached its page limit",
+                ));
             }
             cursor = Some(next);
         }
