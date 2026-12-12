@@ -135,7 +135,8 @@ pub async fn clear_room_bridge(
     Path((account_id, room_id)): Path<(Uuid, String)>,
 ) -> Result<StatusCode, ApiError> {
     check_room(&room_id)?;
-    store.clear_room_bridge(account_id, &room_id).await?;
-    tracing::info!(%account_id, %room_id, "cleared room bridge");
+    if store.clear_room_bridge(account_id, &room_id).await? {
+        tracing::info!(%account_id, %room_id, "cleared room bridge");
+    }
     Ok(StatusCode::NO_CONTENT)
 }

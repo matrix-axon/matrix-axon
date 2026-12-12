@@ -57,7 +57,8 @@ async fn bridge_selection_is_explicit_durable_and_scoped() {
     );
     insert_message(&db, b, room, 1, "shared").await;
 
-    for id in ["@bot:localhost", "@bot:localhost", "@new:localhost"] {
+    // Matrix server names are case-sensitive, even when DNS resolves both.
+    for id in ["@bot:localhost", "@bot:localhost", "@bot:Localhost"] {
         assert_eq!(select(&app, &uri, id).await, StatusCode::NO_CONTENT);
         assert_selection(&app, &uri, Some(id)).await;
     }
@@ -78,7 +79,7 @@ async fn bridge_selection_is_explicit_durable_and_scoped() {
     );
     db.rebuild_room_summaries(a).await.unwrap();
     let reopened = read_app(store().await);
-    assert_selection(&reopened, &uri, Some("@new:localhost")).await;
+    assert_selection(&reopened, &uri, Some("@bot:Localhost")).await;
     db.set_account_state(a, AccountState::Deactivated)
         .await
         .unwrap();
@@ -86,14 +87,18 @@ async fn bridge_selection_is_explicit_durable_and_scoped() {
         select(&app, &uri, "@bot:localhost").await,
         StatusCode::NOT_FOUND
     );
-    assert_selection(&app, &uri, Some("@new:localhost")).await;
-    for _ in 0..2 {
-        assert_eq!(
-            request(&app, "DELETE", &uri, None, Some(&bearer())).await.0,
-            StatusCode::NO_CONTENT
-        );
-        assert_selection(&reopened, &uri, None).await;
-    }
+    assert_selection(&app, &uri, Some("@bot:Localhost")).await;
+    let logs = logged(async {
+        for _ in 0..2 {
+            assert_eq!(
+                request(&app, "DELETE", &uri, None, Some(&bearer())).await.0,
+                StatusCode::NO_CONTENT
+            );
+            assert_selection(&reopened, &uri, None).await;
+        }
+    })
+    .await;
+    assert_eq!(logs.matches("cleared room bridge").count(), 1);
     db.delete_account_row(a).await.unwrap();
     assert_selection(&app, &path(b, room), Some(second)).await;
     db.delete_account_row(b).await.unwrap();

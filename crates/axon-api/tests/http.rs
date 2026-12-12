@@ -71,6 +71,46 @@ fn bearer() -> String {
     format!("Bearer {TEST_TOKEN}")
 }
 
+#[derive(Clone)]
+struct LogWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Capture logs down to `TRACE` while the requests run.
+async fn logged<F: std::future::Future<Output = ()>>(requests: F) -> String {
+    use tracing::instrument::WithSubscriber;
+
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let writer = LogWriter(output.clone());
+    let subscriber = tracing::Dispatch::new(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    // While exactly one dispatcher is registered, tracing-core registers a
+    // callsite against the default subscriber of whichever thread hits it
+    // first. A parallel test's thread has none, so an event this test expects
+    // would be cached as "never" and dropped. A second, inert dispatcher kept
+    // alive makes every callsite's interest account for this subscriber.
+    let inert = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    requests.with_subscriber(subscriber).await;
+    drop(inert);
+    let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+    logs
+}
+
 /// Lowest-level request driver, shared by [`request_parts`],
 /// [`request_text_parts`], and [`get_media_bytes`]: builds the request
 /// (optional JSON body, optional `Authorization` header, optional one extra
