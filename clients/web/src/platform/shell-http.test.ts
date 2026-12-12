@@ -731,14 +731,22 @@ describe('shellFetch chunked body', () => {
     ])
   })
 
-  /** A `Blob` whose second slice fails as `fail` says. */
-  function unreliable(fail: 'reject' | 'short', base: typeof Blob): Blob {
+  /**
+   * A `Blob` whose slice `at` (counted from 0) fails as `fail` says. The last
+   * slice is half a chunk, 524288 bytes: a size whose base64 is as long when
+   * it is a byte short.
+   */
+  function unreliable(
+    fail: 'reject' | 'short',
+    base: typeof Blob,
+    at: number,
+  ): Blob {
     const real = new base([patterned(UPLOAD)])
     return {
       size: UPLOAD,
       type: '',
       slice(start?: number, end?: number) {
-        if (start !== CHUNK) return real.slice(start, end)
+        if (start !== at * CHUNK) return real.slice(start, end)
         if (fail === 'short') return real.slice(start, (end ?? UPLOAD) - 1)
         const broken = real.slice(start, end)
         broken.arrayBuffer = () =>
@@ -748,16 +756,18 @@ describe('shellFetch chunked body', () => {
     } as unknown as Blob
   }
 
-  for (const [fail, platform, base] of [
-    ['reject', '', NodeBlob],
-    ['short', '', NodeBlob],
-    ['short', 'android', Blob],
+  for (const [fail, platform, base, at] of [
+    ['reject', '', NodeBlob, 1],
+    ['short', '', NodeBlob, 1],
+    ['short', 'android', Blob, 1],
+    ['short', '', NodeBlob, 2],
+    ['short', 'android', Blob, 2],
   ] as const) {
-    it(`cancels and fails as SourceUnreadable on a ${fail} read (${platform || 'raw'})`, async () => {
+    it(`cancels and fails as SourceUnreadable on a ${fail} read of slice ${at} (${platform || 'raw'})`, async () => {
       chunkPlugin()
       const failed = await shellFetch(
         URL_,
-        { method: 'POST', body: unreliable(fail, base as typeof Blob) },
+        { method: 'POST', body: unreliable(fail, base as typeof Blob, at) },
         never(),
         platform,
       ).catch((error: unknown) => error)
@@ -770,8 +780,8 @@ describe('shellFetch chunked body', () => {
       expect(callsOf('cancel')).toEqual([
         expect.objectContaining({ args: { id } }),
       ])
-      // The first chunk went; the bad one never did.
-      expect(callsOf('write_body')).toHaveLength(1)
+      // The chunks before it went; the bad one never did.
+      expect(callsOf('write_body')).toHaveLength(at)
     })
   }
 

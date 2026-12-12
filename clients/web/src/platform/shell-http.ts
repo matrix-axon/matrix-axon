@@ -107,7 +107,7 @@ const unreadBodies =
     : null
 
 /**
- * `fetch`, through the shell's transport. `signal` is the one honoured.
+ * `fetch`, through the shell's transport. `signal` is the one honored.
  *
  * `shellPlatform` decides how a chunk crosses the bridge: Android's IPC has no
  * raw payload, so its chunks go as base64 (ADR 0149 § 4).
@@ -122,9 +122,10 @@ export async function shellFetch(
     throw signal.reason
   }
   // Built only to read what the caller asked for in one shape: the URL
-  // resolved, the method normalised, forbidden headers already dropped
-  // (including the `Content-Type` a `File` implies), and the body as bytes
-  // whatever form it was given in.
+  // resolved, the method normalized, forbidden headers already dropped, and
+  // a `Content-Type` added for a typed `File` or `Blob`, which reaches the
+  // request line for a chunked body too. The body is read from it only when
+  // it is not chunked, as bytes whatever form it was given in.
   const request = new Request(input, init)
   if (request.redirect !== 'follow') {
     throw new TypeError(
@@ -347,9 +348,11 @@ function readBase64(blob: Blob, start: number, end: number): Promise<string> {
       const url = reader.result
       const comma = typeof url === 'string' ? url.indexOf(',') : -1
       const payload = comma === -1 ? '' : (url as string).slice(comma + 1)
-      // A short slice encodes to a shorter string: the same failure as a
-      // short read of bytes.
-      if (payload.length === Math.ceil((end - start) / 3) * 4) {
+      // A short slice is the same failure as a short read of bytes. The
+      // length the payload decodes to is exact, padding counted: the encoded
+      // length alone misses a shortfall of a byte or two in a slice whose
+      // size is not one more than a multiple of 3, as the last one may be.
+      if (decodedLength(payload) === end - start) {
         resolve(payload)
       } else {
         reject(new SourceUnreadable())
@@ -360,6 +363,16 @@ function readBase64(blob: Blob, start: number, end: number): Promise<string> {
     }
     reader.readAsDataURL(blob.slice(start, end))
   })
+}
+
+/** The number of bytes padded base64 `payload` decodes to, or -1 if it is
+ * not a whole number of 4-character groups. */
+function decodedLength(payload: string): number {
+  if (payload.length % 4 !== 0) {
+    return -1
+  }
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0
+  return (payload.length / 4) * 3 - padding
 }
 
 /**
