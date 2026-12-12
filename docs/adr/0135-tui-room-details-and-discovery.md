@@ -119,6 +119,7 @@ The space's account browses it and owns every read and join the popup starts.
 
 The list pages `space/hierarchy` 50 children at a time.
 Selecting the last loaded row reads the next page, without enrichment, and appends it by room ID.
+A page whose next cursor is one the list already followed is a cycle: paging stops, with the error in the header, until the next walk replaces the list.
 The popup stops loading once it holds 1,000 children and says so.
 A re-read walks from the first page until it covers the loaded count again, within 16 MiB, 40 pages, and 60 seconds, and replaces the list only when it finishes.
 Running out of any of those budgets first is a failure that keeps the last list, never a shorter one.

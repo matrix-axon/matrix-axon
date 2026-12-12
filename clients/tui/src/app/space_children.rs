@@ -148,6 +148,8 @@ pub(crate) struct ReadError {
     message: String,
     /// HTTP 404: this Axon predates the endpoint.
     unsupported: bool,
+    /// The pages cycle: loading more would only repeat them.
+    repeated_cursor: bool,
 }
 
 impl ReadError {
@@ -155,6 +157,14 @@ impl ReadError {
         Self {
             message: message.to_owned(),
             unsupported: false,
+            repeated_cursor: false,
+        }
+    }
+
+    fn repeated_cursor() -> Self {
+        Self {
+            repeated_cursor: true,
+            ..Self::invalid("space hierarchy repeated a cursor")
         }
     }
 }
@@ -165,6 +175,7 @@ impl From<HierarchyReadError> for ReadError {
         Self {
             message: err.to_string(),
             unsupported,
+            repeated_cursor: false,
         }
     }
 }
@@ -174,6 +185,7 @@ impl From<crate::api::ApiError> for ReadError {
         Self {
             unsupported: err.is_not_found(),
             message: err.to_string(),
+            repeated_cursor: false,
         }
     }
 }
@@ -185,6 +197,9 @@ pub(crate) struct ChildList {
     pub(crate) next_cursor: Option<String>,
     pub(crate) total: u64,
     pub(crate) crawl: SpaceDiscoveryDto,
+    /// Cursors this list has already followed. A page naming one again
+    /// would page in a circle, adding no rows.
+    pub(crate) followed: HashSet<String>,
 }
 
 #[derive(Debug)]
@@ -445,12 +460,17 @@ async fn walk_children(
                 next_cursor: next.clone(),
                 total: page.total_children,
                 crawl: page.discovery,
+                followed: HashSet::new(),
             };
             let Some(next) = next.filter(|_| rows.len() < target) else {
-                return Ok(ChildList { rows, ..list });
+                return Ok(ChildList {
+                    rows,
+                    followed: cursors,
+                    ..list
+                });
             };
             if !cursors.insert(next.clone()) {
-                return Err(ReadError::invalid("space hierarchy repeated a cursor"));
+                return Err(ReadError::repeated_cursor());
             }
             if page_number + 1 == WALK_MAX_PAGES {
                 // Axon's pages are full until the last, so 40 pages cover
@@ -467,11 +487,14 @@ async fn walk_children(
     .unwrap_or_else(|_| Err(ReadError::invalid("space hierarchy read timed out")))
 }
 
-/// The page after the loaded rows, without enrichment.
+/// The page after the loaded rows, without enrichment. `followed` holds the
+/// cursors the loaded list already used; a page naming one, or `cursor`
+/// itself, fails like a walk's repeat would.
 async fn next_children_page(
     client: &AxonClient,
     key: &RoomKey,
     cursor: &str,
+    followed: &HashSet<String>,
 ) -> Result<ChildList, ReadError> {
     let (page, _) = client
         .space_children_page(
@@ -483,14 +506,18 @@ async fn next_children_page(
         )
         .await?;
     let next = check_page(key, &page)?;
-    if next.as_deref() == Some(cursor) {
-        return Err(ReadError::invalid("space hierarchy repeated a cursor"));
+    if next
+        .as_deref()
+        .is_some_and(|next| next == cursor || followed.contains(next))
+    {
+        return Err(ReadError::repeated_cursor());
     }
     Ok(ChildList {
         rows: page.children,
         next_cursor: next,
         total: page.total_children,
         crawl: page.discovery,
+        followed: HashSet::new(),
     })
 }
 
@@ -765,11 +792,19 @@ impl App {
                     .len()
                     .clamp(SPACE_CHILDREN_PAGE_SIZE, MAX_LOADED_CHILDREN);
                 let cursor = state.list.as_ref().and_then(|l| l.next_cursor.clone());
+                let followed = match kind {
+                    ListReadKind::More => state
+                        .list
+                        .as_ref()
+                        .map(|l| l.followed.clone())
+                        .unwrap_or_default(),
+                    ListReadKind::Walk => HashSet::new(),
+                };
                 let (client, tx, key) = (self.client.clone(), tx.clone(), state.key.clone());
                 let task = tokio::spawn(async move {
                     let result = match (kind, cursor) {
                         (ListReadKind::More, Some(cursor)) => {
-                            next_children_page(&client, &key, &cursor).await
+                            next_children_page(&client, &key, &cursor, &followed).await
                         }
                         _ => walk_children(&client, &key, target).await,
                     };
@@ -846,6 +881,9 @@ impl App {
                                 let mut seen: HashSet<String> =
                                     list.rows.iter().map(|row| row.room_id.clone()).collect();
                                 append_rows(&mut list.rows, &mut seen, page.rows);
+                                if let Some(sent) = list.next_cursor.take() {
+                                    list.followed.insert(sent);
+                                }
                                 list.next_cursor = page.next_cursor;
                                 list.total = page.total;
                                 list.crawl = page.crawl;
@@ -854,6 +892,17 @@ impl App {
                             _ => state.list = Some(page),
                         }
                         state.sync_selection(&self.rooms.rooms);
+                    }
+                    Err(error) if kind == ListReadKind::More && error.repeated_cursor => {
+                        // Retrying would page in the same circle: stop
+                        // offering more until the next walk replaces the
+                        // list. Nothing is scheduled, so no "(retrying)".
+                        state.read.request = None;
+                        state.more_wanted = false;
+                        if let Some(list) = state.list.as_mut() {
+                            list.next_cursor = None;
+                        }
+                        state.error = Some(error);
                     }
                     Err(error) => {
                         state.read.fail(&error, now);
