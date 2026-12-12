@@ -1066,6 +1066,74 @@ describe('message notifications', () => {
     ).toBeTruthy()
   })
 
+  it('offers notify-while-on-screen once message notifications are on', async () => {
+    const services = testServices({
+      platform: {
+        notificationPermission: () => Promise.resolve('granted'),
+      },
+    })
+    const { findByRole, findByText } = settingsAt(
+      '/settings/notifications',
+      services,
+    )
+    const checkbox = (await findByRole('checkbox', {
+      name: 'Notify while Axon is on screen',
+    })) as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+    expect(checkbox.disabled).toBe(true)
+
+    act(() => {
+      services.settings.messageNotifications.value = true
+    })
+    expect(checkbox.disabled).toBe(false)
+    expect(
+      await findByText(
+        'Messages in other rooms notify while you are using Axon.',
+      ),
+    ).toBeTruthy()
+    fireEvent.click(checkbox)
+    expect(services.settings.notifyWhileVisible.value).toBe(false)
+    expect(
+      await findByText(
+        "Notifications appear only while Axon's window or tab is hidden.",
+      ),
+    ).toBeTruthy()
+  })
+
+  it('says a push device alerts only in the background when notify-while-on-screen is off', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/status`, () =>
+        HttpResponse.json({
+          data: {
+            backfill: { paused: false, free_bytes: 0, accounts: [] },
+            push: { apns: true, fcm: true },
+          },
+        }),
+      ),
+    )
+    const services = testServices({
+      platform: {
+        notificationPermission: () => Promise.resolve('granted'),
+        remotePush: {
+          provider: 'fcm',
+          deviceToken: () =>
+            Promise.resolve({ token: 'device', environment: 'production' }),
+          deliveredEventIds: () => Promise.resolve([]),
+          onWake: () => () => {},
+          postCollapsed: () => Promise.resolve(),
+        },
+      },
+    })
+    services.settings.messageNotifications.value = true
+    services.settings.notifyWhileVisible.value = false
+    const { findByText } = settingsAt('/settings/notifications', services)
+    expect(
+      await findByText(
+        'Notifications arrive only while Axon is in the background.',
+      ),
+    ).toBeTruthy()
+  })
+
   it('does not describe a browser without notifications as blocked in system settings', async () => {
     const services = testServices({
       platform: {

@@ -45,6 +45,16 @@ function pushDisclosureNote(disclosure: PushDisclosure): string {
   return 'A banner says "New activity" only.'
 }
 
+function visibleNote(notifyWhileVisible: boolean, push: boolean): string {
+  if (notifyWhileVisible) {
+    return 'Messages in other rooms notify while you are using Axon.'
+  }
+  if (push) {
+    return 'Notifications arrive only while Axon is in the background.'
+  }
+  return "Notifications appear only while Axon's window or tab is hidden."
+}
+
 /**
  * One status read per API client. `GET /v1/status` also computes backfill
  * progress, and opening Settings again must not start another of those.
@@ -188,6 +198,20 @@ export function MessageNotificationSettings() {
           does not turn this on, and a desktop app does not ask on its own.
         </p>
       )}
+      <label class="setting-row">
+        <input
+          type="checkbox"
+          checked={settings.notifyWhileVisible.value}
+          disabled={!enabled || permission === 'unsupported'}
+          onChange={(event) =>
+            (settings.notifyWhileVisible.value = event.currentTarget.checked)
+          }
+        />
+        Notify while Axon is on screen
+      </label>
+      <p class="muted">
+        {visibleNote(settings.notifyWhileVisible.value, remote !== null)}
+      </p>
       {remote !== null && (
         <div
           class="theme-picker"

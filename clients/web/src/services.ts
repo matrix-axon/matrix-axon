@@ -472,6 +472,16 @@ export interface NotificationResume {
 }
 
 /**
+ * Whether a message that arrives while the page is on screen is posted
+ * (Settings → Notifications). `isVisible` defaults to the document's
+ * visibility; tests replace it.
+ */
+export interface NotificationVisibility {
+  notifyWhileVisible: () => boolean
+  isVisible?: () => boolean
+}
+
+/**
  * How long an event and its count frame may wait for each other. Longer than
  * the gap between those two frames on a live socket, and short enough that a
  * muted room cannot keep a message around for a later, unrelated rise.
@@ -552,6 +562,12 @@ interface ObservedCounts {
  * Nothing is posted until Settings has opted in. OS permission is a second
  * gate, checked when a message is actually posted, so a grant applies to the
  * next one. A desktop shell reports that permission as granted without asking.
+ *
+ * With `notifyWhileVisible` off, nothing is posted while the document is
+ * visible, for any room. A skipped message still counts as seen, so a
+ * replay after a reconnect does not post it once the page is hidden. On a
+ * phone the remote push alerts once the app is in the background; the shell
+ * drops it while the app is in the foreground either way.
  */
 export function connectMessageNotifications(
   live: LiveConnection,
@@ -563,7 +579,14 @@ export function connectMessageNotifications(
   now: () => number = () => Date.now(),
   isFocused: () => boolean = () => document.hasFocus(),
   resume?: NotificationResume,
+  visibility?: NotificationVisibility,
 ): () => void {
+  const isVisible =
+    visibility?.isVisible ?? (() => document.visibilityState === 'visible')
+  // Read when a notice is posted, not when it is parked: an event and its
+  // count frame are a few milliseconds apart, and the post is the alert.
+  const quietWhileVisible = () =>
+    visibility !== undefined && !visibility.notifyWhileVisible() && isVisible()
   let liveSince = now() - LIVE_THREAD_REPLAY_SLACK_MS
   // Set when the socket drops and comes back, on this client's clock.
   // Messages stamped before this are the ones whose count frame was not
@@ -703,7 +726,7 @@ export function connectMessageNotifications(
     isFocused()
 
   const post = (notice: PendingNotice) => {
-    if (!enabled()) {
+    if (!enabled() || quietWhileVisible()) {
       return
     }
     void platform
@@ -2148,6 +2171,7 @@ export function createServices(
           readDeliveredEventIds: () => remotePush.deliveredEventIds(),
           onVisible: subscribeDocumentVisible,
         },
+    { notifyWhileVisible: () => settings.notifyWhileVisible.value },
   )
   connectEphemeralPassthrough(live, ephemeral)
   connectReadMarkers(live, deviceState, rooms)
