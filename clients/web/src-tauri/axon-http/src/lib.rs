@@ -16,6 +16,10 @@
 //!   of numbers.
 //! - [`read_body`] pulls the next chunk, so `ReadableStream` backpressure still
 //!   reaches the socket.
+//! - [`open_body`] and [`write_body`] carry a large request body in chunks
+//!   instead (ADR 0149): `open_body` reserves it, `send` names its length in
+//!   the request line, and `write_body` hands over each chunk, waiting while
+//!   the body is full.
 //! - [`cancel`] aborts at any stage, and [`drop_body`] releases an unread body.
 //! - [`reset`] swaps in a fresh client after resume, and [`stats`] returns the
 //!   counters `transport:stats` logs.
@@ -31,6 +35,7 @@
 //! Any `http` or `https` URL is reachable: the authority is unchanged from the
 //! plugin's (ADR 0127 § 8, narrowing tracked in issue 893).
 
+mod chunked;
 mod client;
 mod error;
 mod media;
@@ -62,6 +67,10 @@ pub use transport::{Head, Transport};
 /// platforms the webview's `Origin` and `User-Agent`) that would collide.
 pub const REQUEST_HEADER: &str = "axon-http-request";
 
+/// The invoke header that names the request a raw `write_body` chunk belongs
+/// to: its id, in decimal.
+pub const BODY_HEADER: &str = "axon-http-body";
+
 #[derive(Debug, Deserialize)]
 struct RequestLine {
     id: u64,
@@ -69,6 +78,20 @@ struct RequestLine {
     url: String,
     #[serde(default)]
     headers: Vec<(String, String)>,
+    /// The length of a body the page writes with `write_body` to the slot
+    /// `open_body` reserved (ADR 0149 § 3). The invoke then carries no body.
+    #[serde(default)]
+    length: Option<u64>,
+}
+
+/// A `write_body` chunk as JSON: what Android's IPC carries, since it has no
+/// raw payload (ADR 0149 § 4).
+#[derive(Deserialize)]
+struct EncodedChunk {
+    id: u64,
+    /// Standard base64 with padding. Anything else, a `data:` URL's prefix
+    /// among it, is refused rather than decoded into bytes.
+    chunk: String,
 }
 
 type Result<T> = std::result::Result<T, TransportError>;
@@ -99,6 +122,30 @@ fn request_body(body: &InvokeBody) -> Result<Option<Vec<u8>>> {
         InvokeBody::Json(_) => Vec::new(),
     };
     Ok((!bytes.is_empty()).then_some(bytes))
+}
+
+/// A `write_body` chunk and the request it belongs to, from either IPC path:
+/// a raw payload with the id in [`BODY_HEADER`], or JSON with the chunk in
+/// base64 (ADR 0149 § 4).
+fn body_chunk(headers: &HeaderMap, body: &InvokeBody) -> Result<(u64, Vec<u8>)> {
+    use base64::Engine as _;
+    match body {
+        InvokeBody::Raw(bytes) => {
+            let id = headers
+                .get(BODY_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse().ok())
+                .ok_or_else(malformed)?;
+            Ok((id, bytes.clone()))
+        }
+        InvokeBody::Json(value) => {
+            let encoded = EncodedChunk::deserialize(value).map_err(|_| malformed())?;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded.chunk)
+                .map_err(|_| malformed())?;
+            Ok((encoded.id, bytes))
+        }
+    }
 }
 
 /// The method as `fetch` normalises it: the six standard names, in any case,
@@ -191,17 +238,43 @@ async fn send<R: Runtime>(
     let url = Url::parse(&line.url).map_err(|_| malformed())?;
     let headers = outgoing_headers(line.headers, origin_of(&webview).as_deref())?;
     let key = (webview.label().to_owned(), line.id);
-    transport
-        .send(
-            key,
-            transport::Outgoing {
-                method,
-                url,
-                headers,
-                body,
-            },
-        )
-        .await
+    let outgoing = transport::Outgoing {
+        method,
+        url,
+        headers,
+        body,
+    };
+    match line.length {
+        Some(length) => transport.send_streamed(key, outgoing, length).await,
+        None => transport.send(key, outgoing).await,
+    }
+}
+
+/// Reserve a body of `length` bytes for request `id`, which the page sends
+/// with `send` and writes with `write_body` (ADR 0149 § 3). Awaited before
+/// either, since invokes are not ordered across the IPC.
+#[tauri::command]
+fn open_body<R: Runtime>(
+    webview: Webview<R>,
+    transport: State<'_, Transport>,
+    id: u64,
+    length: u64,
+) -> Result<()> {
+    transport.open_body((webview.label().to_owned(), id), length)
+}
+
+/// The next chunk of a body `open_body` reserved. `true` once the body has
+/// accepted it, after waiting while the body is full; `false` when the
+/// request wants no more of it, and its `send` carries the outcome.
+#[tauri::command]
+async fn write_body<R: Runtime>(
+    webview: Webview<R>,
+    transport: State<'_, Transport>,
+    request: Request<'_>,
+) -> Result<bool> {
+    let (id, chunk) = body_chunk(request.headers(), request.body())?;
+    let key = (webview.label().to_owned(), id);
+    transport.write_body(&key, chunk.into()).await
 }
 
 /// The next chunk with a trailing `0`, or the single byte `1` at the end of
@@ -279,6 +352,8 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("axon-http")
         .invoke_handler(tauri::generate_handler![
             send,
+            open_body,
+            write_body,
             read_body,
             cancel,
             drop_body,
@@ -409,6 +484,56 @@ mod ipc_tests {
         assert_eq!(
             request_body(&InvokeBody::Json(serde_json::json!({}))).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn request_line_may_name_a_chunked_body() {
+        let line: RequestLine =
+            serde_json::from_str(r#"{"id":1,"method":"POST","url":"https://h/","length":5}"#)
+                .unwrap();
+        assert_eq!(line.length, Some(5));
+        let line: RequestLine =
+            serde_json::from_str(r#"{"id":1,"method":"GET","url":"https://h/"}"#).unwrap();
+        assert_eq!(line.length, None);
+    }
+
+    #[test]
+    fn a_chunk_comes_raw_or_as_base64_with_the_same_bytes() {
+        let mut headers = HeaderMap::new();
+        headers.insert(BODY_HEADER, HeaderValue::from_static("7"));
+        let raw = body_chunk(&headers, &InvokeBody::Raw(vec![0, 1, 254, 255])).unwrap();
+        let encoded = body_chunk(
+            &HeaderMap::new(),
+            &InvokeBody::Json(serde_json::json!({ "id": 7, "chunk": "AAH+/w==" })),
+        )
+        .unwrap();
+        assert_eq!(raw, (7, vec![0, 1, 254, 255]));
+        assert_eq!(encoded, raw);
+    }
+
+    #[test]
+    fn a_chunk_that_is_not_plain_base64_is_refused() {
+        for chunk in [
+            // A `data:` URL whose prefix the binding failed to strip.
+            "data:application/octet-stream;base64,AAH+/w==",
+            // Unpadded, and URL-safe: neither is what `readAsDataURL` makes.
+            "AAH+/w",
+            "AAH-_w==",
+        ] {
+            let err = body_chunk(
+                &HeaderMap::new(),
+                &InvokeBody::Json(serde_json::json!({ "id": 7, "chunk": chunk })),
+            )
+            .unwrap_err();
+            assert_eq!(err.kind, Kind::Other, "{chunk}");
+        }
+        // A raw chunk names its request in the header, or is refused.
+        assert_eq!(
+            body_chunk(&HeaderMap::new(), &InvokeBody::Raw(vec![1]))
+                .unwrap_err()
+                .kind,
+            Kind::Other
         );
     }
 
