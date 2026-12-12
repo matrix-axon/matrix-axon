@@ -1,0 +1,69 @@
+.TH AXON-TUI 1 "2026" "axon-tui" "Axon"
+.SH NAME
+axon-tui \- terminal client for the Axon API
+.SH SYNOPSIS
+.B axon-tui
+[\fB\-\-base\-url\fR \fIURL\fR]
+[\fB\-\-account\-id\fR \fIUUID\fR]
+[\fB\-\-token\fR \fITOKEN\fR]
+.SH DESCRIPTION
+.B axon-tui
+is a keyboard-driven terminal client for an Axon server.
+It does not run the server, and the package does not install one.
+.PP
+With no URL set, it uses
+.IR http://127.0.0.1:8080 .
+The URL is read from
+.BR \-\-base\-url ,
+then
+.BR AXON_BASE_URL ,
+then
+.I base_url
+in the config file.
+The bearer token is read from
+.BR \-\-token ,
+then
+.BR AXON_TOKEN ,
+then
+.I bearer_token
+in that file.
+Empty token values are ignored.
+.PP
+Type
+.B /help
+in the client for commands.
+.SH OPTIONS
+.TP
+.BI \-\-base\-url " URL"
+Axon server URL for this run.
+.TP
+.BI \-\-account\-id " UUID"
+Restrict account and room views to one Axon account.
+.TP
+.BI \-\-token " TOKEN"
+Bearer token for this run.
+Prefer the config file, so the token is not stored in shell history.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Print a short usage line.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/axon-tui/config.toml
+When
+.B XDG_CONFIG_HOME
+is set.
+Otherwise
+.IR ~/.config/axon-tui/config.toml ,
+including on macOS.
+.RS
+.EX
+[server]
+base_url = "http://127.0.0.1:8080"
+bearer_token = "<token>"
+.EE
+.RE
+.SH SEE ALSO
+.BR axon-server (1)

@@ -1,0 +1,182 @@
+name: Terminal client packages
+
+# Builds axon-tui .deb and .rpm from glibc-2.35 binaries (ubuntu-22.04 /
+# ubuntu-22.04-arm), the same floor as package.yml. A separate workflow so a
+# terminal-client change does not rebuild the server packages.
+# On version tags, the artifacts are attached to the GitHub Release that
+# package.yml, cross-build.yml, and desktop-build.yml also fill.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/package-tui.yml"
+      - "packaging/package-tui.sh"
+      - "packaging/package-tui-test.sh"
+      - "packaging/nfpm-tui.yaml"
+      - "packaging/axon-tui.1"
+      - "clients/tui/src/**"
+      - "clients/tui/build.rs"
+      - "clients/tui/Cargo.toml"
+      - "LICENSE.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/release-version.sh"
+      - "scripts/assert-glibc-floor.sh"
+  push:
+    tags:
+      - "v*"
+      - "beta-*"
+      - "alpha-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    name: Shellcheck axon-tui packaging
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shellcheck, rpm, and nFPM
+        env:
+          NFPM_VERSION: 2.47.0
+          # sha256 of nfpm_2.47.0_Linux_x86_64.tar.gz
+          NFPM_SHA256: 0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck rpm
+          curl -fsSL -o /tmp/nfpm.tgz \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          echo "${NFPM_SHA256}  /tmp/nfpm.tgz" | sha256sum -c -
+          tar -xz -C /tmp -f /tmp/nfpm.tgz nfpm
+          sudo mv /tmp/nfpm /usr/local/bin/nfpm
+          nfpm --version
+      - name: Shellcheck and package layout
+        run: |
+          shellcheck packaging/package-tui.sh packaging/package-tui-test.sh
+          packaging/package-tui-test.sh
+
+  packages:
+    name: .deb and .rpm (${{ matrix.arch }})
+    needs: shellcheck
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: amd64
+            nfpm_asset: Linux_x86_64
+            # sha256 of nfpm_2.47.0_Linux_x86_64.tar.gz
+            nfpm_sha256: 0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+            nfpm_asset: Linux_arm64
+            # sha256 of nfpm_2.47.0_Linux_arm64.tar.gz
+            nfpm_sha256: 1c0f5f2999b9a974bfb04fdb0cc3306096de530ac5dbb25d739cc5f5219c919c
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang libclang-dev rpm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # package-tui.sh stamps the Cargo version on the .deb/.rpm, so a tag
+      # that disagrees would attach packages named for another release.
+      - name: Tag matches the workspace version
+        run: scripts/release-version.sh check
+
+      - name: Install nFPM
+        env:
+          NFPM_VERSION: 2.47.0
+          NFPM_ASSET: ${{ matrix.nfpm_asset }}
+          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
+        run: |
+          curl -fsSL -o /tmp/nfpm.tgz \
+            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_${NFPM_ASSET}.tar.gz"
+          echo "${NFPM_SHA256}  /tmp/nfpm.tgz" | sha256sum -c -
+          tar -xz -C /tmp -f /tmp/nfpm.tgz nfpm
+          sudo mv /tmp/nfpm /usr/local/bin/nfpm
+          nfpm --version
+
+      - name: Build axon-tui
+        run: cargo build --release -p axon-tui --bin axon-tui
+
+      # Fails if a runner-image change pulls the binary above glibc 2.35.
+      - name: Assert the binary runs on glibc 2.35
+        run: scripts/assert-glibc-floor.sh 2.35 target/release/axon-tui
+
+      - name: Package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: packaging/package-tui.sh all
+
+      - name: Inspect artifacts
+        run: |
+          deb=$(ls target/nfpm/*.deb)
+          rpm=$(ls target/nfpm/*.rpm)
+          dpkg --info "$deb"
+          dpkg --contents "$deb"
+          rpm -qp --info "$rpm"
+          rpm -qp --list "$rpm"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axon-tui-linux-${{ matrix.arch }}-packages
+          path: target/nfpm/*
+          if-no-files-found: error
+
+  release:
+    name: Attach axon-tui packages to GitHub Release
+    needs: packages
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-22.04
+    # Same group as package.yml and cross-build.yml: serialize first-time
+    # GitHub Release creates for a tag. Builds still run in parallel.
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download linux packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: axon-tui-linux-*-packages
+          path: packages
+          merge-multiple: true
+
+      # releases/latest/download/axon-tui_amd64.deb is always the current
+      # stable package, which is what docs/install.md uses. Exactly one
+      # package per name.
+      - name: Add version-less names for the latest-release URLs
+        run: |
+          set -euo pipefail
+          alias_one() {
+            pattern=$1
+            target=$2
+            # The glob is the point: the version is whatever this tag built.
+            # shellcheck disable=SC2086
+            set -- packages/$pattern
+            if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+              echo "::error::expected exactly one package matching $pattern, found: $*" >&2
+              exit 1
+            fi
+            cp "$1" "packages/$target"
+          }
+          alias_one 'axon-tui_*_amd64.deb' axon-tui_amd64.deb
+          alias_one 'axon-tui_*_arm64.deb' axon-tui_arm64.deb
+          alias_one 'axon-tui-*.x86_64.rpm' axon-tui.x86_64.rpm
+          alias_one 'axon-tui-*.aarch64.rpm' axon-tui.aarch64.rpm
+          ls -l packages
+
+      - name: Publish packages
+        uses: softprops/action-gh-release@v3
+        with:
+          files: packages/*
+          fail_on_unmatched_files: true
