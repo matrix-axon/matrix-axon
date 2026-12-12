@@ -116,6 +116,7 @@ fn list(children: Vec<Value>, cursor: Option<&str>, total: u64) -> ChildList {
         next_cursor: page.next_cursor,
         total: page.total_children,
         crawl: page.discovery,
+        followed: HashSet::new(),
     }
 }
 
@@ -400,6 +401,53 @@ async fn the_last_row_loads_the_next_page_without_enrichment() {
 }
 
 #[tokio::test]
+async fn a_cursor_that_pages_back_to_an_earlier_page_ends_paging() {
+    let ids = |range: std::ops::Range<usize>| -> Vec<Value> {
+        range
+            .map(|n| child(&format!("!r{n}:srv"), false, Value::Null))
+            .collect()
+    };
+    let mut stub = Stub::new(vec![
+        Reply::ok(page(ids(0..50), Some("c1"), 120)),
+        Reply::ok(page(ids(50..100), Some("c2"), 120)),
+        // Not the cursor just sent, but one the list already followed.
+        Reply::ok(page(ids(0..10), Some("c1"), 120)),
+    ])
+    .await;
+    let (mut app, mut rx) = wired(app_with(stub.client.clone()));
+    app.open_space_children(space_key());
+    stub.request().await;
+    let outcome = next_outcome(&mut rx).await;
+    app.apply_space_children_outcome_at(outcome, Instant::now(), NOW_MS);
+
+    for cursor in ["c1", "c2"] {
+        for _ in 0..20 {
+            if state(&app).read.request.is_some() {
+                break;
+            }
+            app.handle_key(key(KeyCode::PageDown)).await;
+        }
+        let request = stub.request().await;
+        assert!(target(&request).ends_with(&format!("cursor={cursor}")));
+        let outcome = next_outcome(&mut rx).await;
+        app.apply_space_children_outcome_at(outcome, Instant::now(), NOW_MS);
+    }
+
+    assert_eq!(state(&app).rows().len(), 100);
+    assert!(!state(&app).can_load_more());
+    assert!(!state(&app).more_wanted);
+    let lines = text(&app);
+    assert_eq!(line(&lines, "Children:"), "Children: showing 100 of 120");
+    assert_eq!(
+        line(&lines, "Refresh:"),
+        "Refresh: unavailable (request failed: space hierarchy repeated a cursor); showing the last answer"
+    );
+    // Down at the end no longer asks for the circle again.
+    app.handle_key(key(KeyCode::Down)).await;
+    assert!(state(&app).read.request.is_none());
+}
+
+#[tokio::test]
 async fn a_hierarchy_frame_rewalks_the_loaded_rows_and_keeps_the_selection() {
     let first = vec![
         child("!river:srv", true, Value::Null),
@@ -612,6 +660,7 @@ async fn an_older_axon_without_the_route_is_not_retried() {
         Err(ReadError {
             message: "404".to_owned(),
             unsupported: true,
+            repeated_cursor: false,
         }),
         now,
     );
