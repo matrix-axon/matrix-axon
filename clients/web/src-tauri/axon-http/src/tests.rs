@@ -1897,31 +1897,39 @@ async fn a_chunked_request_behind_a_cancelled_connect_is_requeued() {
     assert!(transport.stats().retries.requeue >= 1);
 }
 
-#[tokio::test]
-async fn a_chunked_request_is_retried_only_while_none_of_it_was_taken() {
-    // Refused before any chunk was written: sent again, as any request is.
-    let server = RefusingServer::start(1).await;
-    let transport = transport();
-    transport.open_body(key(0), 4).unwrap();
-    let sending = {
-        let (transport, url) = (transport.clone(), server.url());
-        tokio::spawn(async move {
-            transport
-                .send_streamed(key(0), request(Method::POST, &url), 4)
-                .await
+// On several workers, as the app runs: hyper's task that writes the body can
+// then let go of it after the refusal has reached the retry, and the retry
+// has to wait for it. Repeated, since that order is the usual one there but
+// not the only one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chunked_request_refused_before_any_of_it_went_is_sent_again() {
+    for _ in 0..20 {
+        let server = RefusingServer::start(1).await;
+        let transport = transport();
+        transport.open_body(key(0), 4).unwrap();
+        let sending = {
+            let (transport, url) = (transport.clone(), server.url());
+            tokio::spawn(async move {
+                transport
+                    .send_streamed(key(0), request(Method::POST, &url), 4)
+                    .await
+            })
+        };
+        promptly(async {
+            while server.streams.load(Ordering::SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         })
-    };
-    promptly(async {
-        while server.streams.load(Ordering::SeqCst) < 2 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    write_chunks(&transport, &key(0), b"abcd", 2).await;
-    assert_eq!(promptly(sending).await.unwrap().unwrap().status, 200);
-    assert_eq!(transport.stats().retries.nack, 1);
-    transport.drop_body(&key(0));
+        .await;
+        write_chunks(&transport, &key(0), b"abcd", 2).await;
+        assert_eq!(promptly(sending).await.unwrap().unwrap().status, 200);
+        assert_eq!(transport.stats().retries.nack, 1);
+        transport.drop_body(&key(0));
+    }
+}
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_chunked_request_is_not_retried_once_any_of_it_was_taken() {
     // Refused once the server had a chunk: the page would have to write those
     // bytes again, so the request fails.
     let server = RefusingServer::start_after_data(1).await;

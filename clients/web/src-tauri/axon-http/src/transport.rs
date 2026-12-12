@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::chunked::{self, Source};
+use crate::chunked::{self, Source, StreamedBody};
 use crate::client::{self, ClientOptions, Counters, Stats};
 use crate::error::{
     classify_body, classify_send, is_protocol_nack, is_requeue, is_reset_failure, Kind,
@@ -41,6 +41,13 @@ const MAX_BODIES_PER_WEBVIEW: usize = 8;
 /// sends straight after `open_body` resolves, so only a page that lost track
 /// of the request leaves one this long.
 const UNCLAIMED_BODY_TTL: Duration = Duration::from_secs(30);
+
+/// How long a retry waits for a failed attempt to let go of a chunked body
+/// ([`Source::reclaim`]). hyper drops it as soon as its task that writes the
+/// body sees the stream end, normally well within a millisecond. This bounds
+/// only a case where that never happens, which then fails as it would have
+/// with no retry.
+const REPLAY_WAIT: Duration = Duration::from_secs(1);
 
 /// A backstop on the requeues for one request, across its retries
 /// ([`Transport::execute`]). With [`requeue_pause`] between them, it is well
@@ -772,7 +779,10 @@ impl Transport {
     ///
     /// Each attempt is built afresh from `request`. A whole body always can
     /// be; a chunked one only while no attempt has taken any of it (ADR 0149
-    /// § 7), so a refusal after the first chunk went fails.
+    /// § 7), so a refusal after the first chunk went fails. On HTTP/2 a
+    /// refused attempt's body is dropped by hyper's own task that writes it,
+    /// which can run after the error reaches here, so the retry waits up to
+    /// [`REPLAY_WAIT`] for it.
     async fn dispatch(
         &self,
         client: &reqwest::Client,
@@ -786,7 +796,7 @@ impl Transport {
         let mut requeues = 0;
         let (result, sent_at) = self.execute(client, request, first, &mut requeues).await;
         let result = match result {
-            Err(err) if is_protocol_nack(&err) => match request.replay(client) {
+            Err(err) if is_protocol_nack(&err) => match request.replay(client).await {
                 Some(again) => {
                     Counters::bump(&self.counters.nack_retries);
                     self.execute(client, request, again, &mut requeues).await.0
@@ -798,7 +808,7 @@ impl Transport {
                     && sent_at.elapsed() < FAST_RESET_WINDOW
                     && is_reset_failure(&err) =>
             {
-                match request.replay(client) {
+                match request.replay(client).await {
                     Some(again) => {
                         Counters::bump(&self.counters.fast_reset_retries);
                         self.execute(client, request, again, &mut requeues).await.0
@@ -832,7 +842,7 @@ impl Transport {
             match client.execute(request).await {
                 Err(err) if *requeues < MAX_REQUEUES && is_requeue(&err) => {
                     // Nothing was written, so even a chunked body is whole.
-                    let Some(again) = outgoing.replay(client) else {
+                    let Some(again) = outgoing.replay(client).await else {
                         return (Err(err), sent_at);
                     };
                     *requeues += 1;
@@ -1061,14 +1071,36 @@ fn is_http(url: &Url) -> bool {
 }
 
 impl Outgoing<Payload> {
-    /// Another attempt at the request, if its body can still be sent whole.
-    fn replay(&self, client: &reqwest::Client) -> Option<reqwest::Request> {
-        self.build(client).ok().flatten()
+    /// The first attempt at the request.
+    fn build(&self, client: &reqwest::Client) -> Result<Option<reqwest::Request>, TransportError> {
+        let streamed = match &self.body {
+            Some(Payload::Streamed(source)) => match source.body() {
+                Some(body) => Some(body),
+                None => return Ok(None),
+            },
+            _ => None,
+        };
+        self.attempt(client, streamed).map(Some)
     }
 
-    /// One attempt at the request, or `None` when its chunked body was
-    /// already taken by an earlier attempt, or is still held by one.
-    fn build(&self, client: &reqwest::Client) -> Result<Option<reqwest::Request>, TransportError> {
+    /// Another attempt at the request after one failed, if its body can
+    /// still be sent whole: a chunked body once the failed attempt has let
+    /// go of it, provided that attempt took none of it.
+    async fn replay(&self, client: &reqwest::Client) -> Option<reqwest::Request> {
+        let streamed = match &self.body {
+            Some(Payload::Streamed(source)) => Some(source.reclaim(REPLAY_WAIT).await?),
+            _ => None,
+        };
+        self.attempt(client, streamed).ok()
+    }
+
+    /// One attempt, with `streamed` as the body when the request's body is
+    /// chunked.
+    fn attempt(
+        &self,
+        client: &reqwest::Client,
+        streamed: Option<StreamedBody>,
+    ) -> Result<reqwest::Request, TransportError> {
         let method = self.method.clone();
         let mut headers = self.headers.clone();
         // https://fetch.spec.whatwg.org/#http-network-or-cache-fetch step 18,
@@ -1092,8 +1124,8 @@ impl Outgoing<Payload> {
             None => None,
             Some(Payload::Bytes(bytes)) => Some(reqwest::Body::from(bytes.clone())),
             Some(Payload::Streamed(source)) => {
-                let Some(body) = source.body() else {
-                    return Ok(None);
+                let Some(body) = streamed else {
+                    return Err(TransportError::new(Kind::Other));
                 };
                 // hyper takes the length from the body's exact size hint as
                 // well; set here so neither HTTP/1.1 nor HTTP/2 falls back to
@@ -1108,7 +1140,6 @@ impl Outgoing<Payload> {
         }
         builder
             .build()
-            .map(Some)
             .map_err(|_| TransportError::new(Kind::Other))
     }
 }

@@ -10,15 +10,20 @@
 //! that a request that never took any of it can be sent again (ADR 0149 § 7):
 //! a [`StreamedBody`] dropped before it yielded a byte hands the receiver
 //! back.
+//!
+//! On HTTP/2 the attempt's body lives in hyper's own task that writes it, not
+//! in the request's future, so it can still be held for a moment after the
+//! request has failed. [`Source::reclaim`] waits for it to come back.
 
 use std::error::Error as StdError;
 use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{ready, Context, Poll};
+use std::time::Duration;
 
 use hyper::body::{Body as HttpBody, Bytes, Frame, SizeHint};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
 /// The most a body may declare: far above any homeserver's upload limit in
@@ -33,16 +38,28 @@ pub(crate) fn channel(length: u64) -> (mpsc::Sender<Bytes>, Arc<Source>) {
     let (tx, rx) = mpsc::channel(1);
     let source = Arc::new(Source {
         length,
-        rx: Mutex::new(Some(rx)),
+        held: Mutex::new(Held::Here(rx)),
+        returned: Notify::new(),
         answered: CancellationToken::new(),
     });
     (tx, source)
 }
 
+/// Where a body's receiving end is.
+enum Held {
+    /// With the source, for the next attempt to take.
+    Here(mpsc::Receiver<Bytes>),
+    /// With an attempt, which has not ended yet.
+    Out,
+    /// Gone for good: an attempt took a chunk of it.
+    Spent,
+}
+
 pub(crate) struct Source {
     length: u64,
-    /// `None` while a request holds it, and for good once one took a chunk.
-    rx: Mutex<Option<mpsc::Receiver<Bytes>>>,
+    held: Mutex<Held>,
+    /// Signalled when an attempt lets go of the body, in either direction.
+    returned: Notify,
     /// Cancelled once the request has a response, or its body slot leaves the
     /// table: from then on the request wants no more of the body, and a write
     /// waiting for room resolves `false`.
@@ -58,14 +75,20 @@ impl Source {
         &self.answered
     }
 
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// A body for one attempt at the request, or `None` once an earlier
-    /// attempt took any of it, or one still holds it.
+    /// attempt took any of it, or while one still holds it.
     pub(crate) fn body(self: &Arc<Self>) -> Option<StreamedBody> {
-        let rx = self
-            .rx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()?;
+        let mut held = self.held();
+        let Held::Here(_) = *held else {
+            return None;
+        };
+        let Held::Here(rx) = std::mem::replace(&mut *held, Held::Out) else {
+            unreachable!();
+        };
         Some(StreamedBody {
             source: self.clone(),
             rx: Some(rx),
@@ -74,13 +97,28 @@ impl Source {
         })
     }
 
-    /// Whether a new attempt could still take the body.
+    /// A body for another attempt, after one failed: waits up to `wait` for
+    /// the failed attempt to let go of it. `None` if that attempt took any of
+    /// it, or still holds it after `wait`.
+    pub(crate) async fn reclaim(self: &Arc<Self>, wait: Duration) -> Option<StreamedBody> {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Registered before the state is read, so a hand-back between the
+            // two still wakes this.
+            let returned = self.returned.notified();
+            tokio::pin!(returned);
+            returned.as_mut().enable();
+            if !matches!(*self.held(), Held::Out) {
+                return self.body();
+            }
+            tokio::time::timeout_at(deadline, returned).await.ok()?;
+        }
+    }
+
+    /// Whether a new attempt could take the body now.
     #[cfg(test)]
     pub(crate) fn replayable(&self) -> bool {
-        self.rx
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        matches!(*self.held(), Held::Here(_))
     }
 }
 
@@ -96,15 +134,12 @@ pub(crate) struct StreamedBody {
 
 impl Drop for StreamedBody {
     fn drop(&mut self) {
-        if !self.taken {
-            if let Some(rx) = self.rx.take() {
-                *self
-                    .source
-                    .rx
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner) = Some(rx);
-            }
-        }
+        let rx = self.rx.take();
+        *self.source.held() = match rx {
+            Some(rx) if !self.taken => Held::Here(rx),
+            _ => Held::Spent,
+        };
+        self.source.returned.notify_waiters();
     }
 }
 
@@ -209,5 +244,41 @@ mod tests {
         drop(body);
         assert!(!source.replayable());
         assert!(source.body().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reclaim_waits_for_the_attempt_to_let_go() {
+        let (_tx, source) = channel(3);
+        let body = source.body().unwrap();
+        let reclaiming = tokio::spawn({
+            let source = source.clone();
+            async move { source.reclaim(Duration::from_secs(10)).await.is_some() }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!reclaiming.is_finished());
+        drop(body);
+        assert!(reclaiming.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_reclaim_gives_up_on_a_body_taken_or_still_held() {
+        // Taken: answered as soon as the attempt lets go, not at the wait.
+        let (tx, source) = channel(3);
+        let mut body = source.body().unwrap();
+        tx.send(Bytes::from_static(b"abc")).await.unwrap();
+        next(&mut body).await.unwrap().unwrap();
+        let reclaiming = tokio::spawn({
+            let source = source.clone();
+            async move { source.reclaim(Duration::from_secs(60)).await.is_none() }
+        });
+        tokio::task::yield_now().await;
+        drop(body);
+        let gave_up = tokio::time::timeout(Duration::from_secs(5), reclaiming);
+        assert!(gave_up.await.unwrap().unwrap());
+
+        // Still held when the wait runs out.
+        let (_tx, source) = channel(3);
+        let _body = source.body().unwrap();
+        assert!(source.reclaim(Duration::from_millis(20)).await.is_none());
     }
 }
