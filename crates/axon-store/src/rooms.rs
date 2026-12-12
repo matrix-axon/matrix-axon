@@ -249,6 +249,67 @@ fn room_ids_in_direct_map(content: &Value) -> impl Iterator<Item = &str> {
 }
 
 impl Store {
+    /// The expected bridge for this account and room (ADR 0147). The stored
+    /// selection alone provides no evidence of device or session ownership.
+    pub async fn room_bridge(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(sqlx_core::query_scalar::query_scalar(
+            "SELECT bridge_user_id FROM room_bridges WHERE account_id = $1 AND room_id = $2",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .fetch_optional(&self.read_pool)
+        .await?)
+    }
+
+    /// Select or replace the bridge only for a room on this account's list.
+    /// Lock the source rows until the upsert completes so a concurrent purge
+    /// cannot finish deleting the summary and selection ahead of a stale write.
+    /// Returns false if the account and room are not listed together.
+    pub async fn set_room_bridge(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        bridge_user_id: &str,
+    ) -> Result<bool, StoreError> {
+        let sql = format!(
+            "INSERT INTO room_bridges (account_id, room_id, bridge_user_id) \
+             SELECT a.account_id, a.room_id, $3 \
+             {LISTED_ROOMS_FROM} {LISTED_ROOMS_WHERE} \
+               AND a.account_id = $1 AND a.room_id = $2 \
+             FOR SHARE OF a, ac \
+             ON CONFLICT (account_id, room_id) DO UPDATE \
+             SET bridge_user_id = EXCLUDED.bridge_user_id"
+        );
+        let result = sqlx_core::query::query(&sql)
+            .bind(account_id)
+            .bind(room_id)
+            .bind(bridge_user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Allow revocation even after a room disappears from the room list.
+    /// Returns true only when this request removed a selection.
+    pub async fn clear_room_bridge(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx_core::query::query(
+            "DELETE FROM room_bridges WHERE account_id = $1 AND room_id = $2",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
     /// List rooms across accounts, most-recent-activity first. `account_id =
     /// Some(id)` narrows to one account; `None` returns every account's rooms
     /// (each tagged with its own `account_id`).

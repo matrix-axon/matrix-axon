@@ -550,6 +550,13 @@ fn routes(state: AppState) -> Router {
             get(routes::rooms::room_pinned),
         )
         .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/bridge",
+            get(routes::room_bridge::room_bridge)
+                .put(routes::room_bridge::set_room_bridge)
+                .delete(routes::room_bridge::clear_room_bridge)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/info",
             get(routes::rooms::room_info),
         )

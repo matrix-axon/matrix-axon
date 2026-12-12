@@ -169,6 +169,9 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::rooms::space_parents,
         crate::routes::rooms::room_pinned,
         crate::routes::rooms::room_info,
+        crate::routes::room_bridge::room_bridge,
+        crate::routes::room_bridge::set_room_bridge,
+        crate::routes::room_bridge::clear_room_bridge,
         crate::routes::room_identity::accept,
         crate::routes::room_identity::withdraw_verification,
         crate::routes::image_packs::room_emoji_packs,
@@ -240,6 +243,8 @@ fn unauthorized_response() -> RefOr<Response> {
     components(schemas(
         crate::dto::AccountDto,
         crate::dto::AccountStateDto,
+        crate::routes::room_bridge::RoomBridgeDto,
+        crate::routes::room_bridge::SetRoomBridgeRequest,
         crate::routes::insecure_devices::InsecureDeviceImpactDto,
         crate::routes::insecure_devices::InsecureDeviceRoomDto,
         crate::routes::insecure_devices::InsecureDevicesConflictResponse,
