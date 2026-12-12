@@ -967,6 +967,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/rooms/{room_id}/bridge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the expected room bridge
+         * @description Returns null in bridge_user_id when no selection exists, including for
+         *     unknown rooms. A saved selection remains readable if the room is hidden.
+         *     Re-read after changes and on reconnect. There is no live notification.
+         */
+        get: operations["room_bridge"];
+        /**
+         * Select the expected room bridge
+         * @description Save or replace the bot ID for one listed account and room. This only
+         *     records configuration. It neither verifies the bot nor enables decryption
+         *     of sender-mismatched messages.
+         */
+        put: operations["set_room_bridge"];
+        post?: never;
+        /**
+         * Clear the expected room bridge
+         * @description Idempotent even when the room is hidden or has no selection.
+         */
+        delete: operations["clear_room_bridge"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/rooms/{room_id}/discovery": {
         parameters: {
             query?: never;
@@ -3690,6 +3722,13 @@ export interface components {
                  *     room means Axon holds nothing of it to verify.
                  */
                 rooms_queued: number;
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_RoomBridgeDto: {
+            data: {
+                /** @description The explicitly selected Matrix user ID, or null when unset. */
+                bridge_user_id: string | null;
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -6788,6 +6827,10 @@ export interface components {
             /** @description The fingerprint from the room's current `identity_changes` entry. */
             fingerprint: string;
         };
+        RoomBridgeDto: {
+            /** @description The explicitly selected Matrix user ID, or null when unset. */
+            bridge_user_id: string | null;
+        };
         /**
          * @description What Axon knows about one unjoined room from the account's homeserver, and
          *     where its room-summary refresh stands (ADR 0128 decision 5).
@@ -7427,6 +7470,10 @@ export interface components {
              * @description Server-issued staged upload id returned by `POST …/media/uploads`.
              */
             upload_id: string;
+        };
+        SetRoomBridgeRequest: {
+            /** @description Full Matrix user ID of the expected bridge bot, up to 255 bytes. */
+            bridge_user_id: string;
         };
         /**
          * @description Request body for setting a room's name (`PUT …/rooms/{room_id}/name`;
@@ -11032,6 +11079,186 @@ export interface operations {
             };
             /** @description The homeserver did not answer in time (ADR 0121); a write may still take effect */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    room_bridge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account ID */
+                account_id: string;
+                /** @description Matrix room ID */
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current selection */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_RoomBridgeDto"];
+                };
+            };
+            /** @description Invalid account or room ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Database failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    set_room_bridge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account ID */
+                account_id: string;
+                /** @description Matrix room ID */
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetRoomBridgeRequest"];
+            };
+        };
+        responses: {
+            /** @description Selection saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request or identifier */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Room is not listed for this account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request exceeds 4 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Database failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    clear_room_bridge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account ID */
+                account_id: string;
+                /** @description Matrix room ID */
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No bridge selected */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid account or room ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Database failure */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

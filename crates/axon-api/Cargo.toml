@@ -61,6 +61,7 @@ rand          = { workspace = true }
 sha2          = { workspace = true }
 chrono        = { workspace = true, features = ["clock"] }
 mime          = { workspace = true }
+ruma-identifiers-validation = { workspace = true }
 # Validate the configurable quick-reaction value as one known Unicode emoji.
 # This is already in the workspace graph through axon-tui/matrix-sdk-ui.
 emojis        = "0.8"

@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::extract::{room_id_fits_cursor, valid_space_browse_room_id};
+use crate::extract::{room_id_fits_cursor, room_id_has_valid_shape};
 
 /// Upper bound on the encoded length of any cursor we'll even attempt to decode.
 /// Every cursor this module emits is the base64url of a short decimal string, so
@@ -248,8 +248,8 @@ pub fn decode_space_browse(account_id: Uuid, root: &str, cursor: &str) -> Option
     let bytes = URL_SAFE_NO_PAD.decode(cursor).ok()?;
     let wire: SpaceBrowseCursorWire = serde_json::from_slice(&bytes).ok()?;
     (wire.scope == hierarchy_scope(account_id, root)
-        && valid_space_browse_room_id(&wire.parent)
-        && valid_space_browse_room_id(&wire.child))
+        && room_id_has_valid_shape(&wire.parent)
+        && room_id_has_valid_shape(&wire.child))
     .then_some((wire.parent, wire.child))
 }
 
