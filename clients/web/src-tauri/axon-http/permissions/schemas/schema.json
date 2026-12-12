@@ -331,6 +331,18 @@
           "markdownDescription": "Denies the media_loopback command without any pre-configured scope."
         },
         {
+          "description": "Enables the open_body command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-body",
+          "markdownDescription": "Enables the open_body command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_body command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-body",
+          "markdownDescription": "Denies the open_body command without any pre-configured scope."
+        },
+        {
           "description": "Enables the read_body command without any pre-configured scope.",
           "type": "string",
           "const": "allow-read-body",
@@ -391,10 +403,22 @@
           "markdownDescription": "Denies the stats command without any pre-configured scope."
         },
         {
-          "description": "Everything the shell's HTTP transport needs: send a request, read or release its body, cancel it, swap in a fresh client after resume, read the connection counters, and tell the `axon-media` scheme which server base its stream tickets belong to, and start the Linux shell's loopback media server (ADR 0139 § 7). Any `http` or `https` URL is reachable (ADR 0127 § 8; narrowing it is issue 893).\n#### This default permission set includes:\n\n- `allow-send`\n- `allow-read-body`\n- `allow-cancel`\n- `allow-drop-body`\n- `allow-reset`\n- `allow-stats`\n- `allow-set-media-stream-base`\n- `allow-media-loopback`",
+          "description": "Enables the write_body command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-write-body",
+          "markdownDescription": "Enables the write_body command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the write_body command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-write-body",
+          "markdownDescription": "Denies the write_body command without any pre-configured scope."
+        },
+        {
+          "description": "Everything the shell's HTTP transport needs: send a request, write its body in chunks (ADR 0149), read or release its body, cancel it, swap in a fresh client after resume, read the connection counters, and tell the `axon-media` scheme which server base its stream tickets belong to, and start the Linux shell's loopback media server (ADR 0139 § 7). Any `http` or `https` URL is reachable (ADR 0127 § 8; narrowing it is issue 893).\n#### This default permission set includes:\n\n- `allow-send`\n- `allow-open-body`\n- `allow-write-body`\n- `allow-read-body`\n- `allow-cancel`\n- `allow-drop-body`\n- `allow-reset`\n- `allow-stats`\n- `allow-set-media-stream-base`\n- `allow-media-loopback`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Everything the shell's HTTP transport needs: send a request, read or release its body, cancel it, swap in a fresh client after resume, read the connection counters, and tell the `axon-media` scheme which server base its stream tickets belong to, and start the Linux shell's loopback media server (ADR 0139 § 7). Any `http` or `https` URL is reachable (ADR 0127 § 8; narrowing it is issue 893).\n#### This default permission set includes:\n\n- `allow-send`\n- `allow-read-body`\n- `allow-cancel`\n- `allow-drop-body`\n- `allow-reset`\n- `allow-stats`\n- `allow-set-media-stream-base`\n- `allow-media-loopback`"
+          "markdownDescription": "Everything the shell's HTTP transport needs: send a request, write its body in chunks (ADR 0149), read or release its body, cancel it, swap in a fresh client after resume, read the connection counters, and tell the `axon-media` scheme which server base its stream tickets belong to, and start the Linux shell's loopback media server (ADR 0139 § 7). Any `http` or `https` URL is reachable (ADR 0127 § 8; narrowing it is issue 893).\n#### This default permission set includes:\n\n- `allow-send`\n- `allow-open-body`\n- `allow-write-body`\n- `allow-read-body`\n- `allow-cancel`\n- `allow-drop-body`\n- `allow-reset`\n- `allow-stats`\n- `allow-set-media-stream-base`\n- `allow-media-loopback`"
         }
       ]
     }

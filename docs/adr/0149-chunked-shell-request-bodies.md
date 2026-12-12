@@ -1,6 +1,6 @@
 # ADR 0149 — Send large shell request bodies in chunks
 
-**Status:** Proposed. Tracked in [issue 921](https://github.com/matrix-axon/matrix-axon/issues/921), step 11 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
+**Status:** Accepted ([PR 1443](https://github.com/matrix-axon/matrix-axon/pull/1443)) and implemented in [PR 1450](https://github.com/matrix-axon/matrix-axon/pull/1450). Tracked in [issue 921](https://github.com/matrix-axon/matrix-axon/issues/921), step 11 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
 Amends [ADR 0127](0127-shared-shell-http-client.md) § 3, which sends every request body as one raw invoke payload and leaves streaming uploads out of scope.
 Delivers the shell half of [ADR 0143](0143-stream-staged-media-uploads.md) delivery step 5 ("stream slices through the native bridge with backpressure and cancellation").
 
@@ -77,7 +77,7 @@ A body slot is an entry like any other: `cancel` removes it, it leaves with its 
 
 The plugin bounds body slots itself, so a bug in the page cannot hold memory or table entries for the life of the app:
 
-- A webview has at most 8 body slots open at once, counted from `open_body` until the body ends or the request leaves the table. `open_body` refuses a ninth as `other`, with detail `TooManyBodies`. A batch's attachments go out one after another (`sendMediaBatch`), and posters and link-preview images are mostly under one chunk, so a page has one or two open unless sends in several rooms overlap.
+- A webview has at most 8 body slots open at once, counted from `open_body` until the request has an outcome (a response head or an error), or is cancelled, or the slot goes unclaimed for 30 s. A body fully written still counts while its request waits for the response. [Issue 1460](https://github.com/matrix-axon/matrix-axon/issues/1460) may extend this to when the request leaves the table. `open_body` refuses a ninth as `other`, with detail `TooManyBodies`. A batch's attachments go out one after another (`sendMediaBatch`), and posters and link-preview images are mostly under one chunk, so a page has one or two open unless sends in several rooms overlap.
 - A `length` above 16 GiB is refused as `other`. That is far above any homeserver limit in use (production allows 1 GB). `length` sets `Content-Length` and says when the body ends, and is never used to allocate: what a body holds is bounded by § 3's one waiting chunk, whatever it declares.
 - A slot that no `send` claims within 30 s of `open_body` is dropped, as ADR 0127 § 2 forgets an early cancel. The page awaits `open_body` and then calls `send` at once, so only a page that lost track of the request leaves one behind. A `send` that arrives later fails as `other`.
 
@@ -132,12 +132,14 @@ That relies on cloning the request, and a streamed body does not clone.
 The plugin can still resend a chunked request while none of its body has been taken.
 It keeps the body's source outside the request and builds a new request around it for a requeue or a nack in that state.
 That covers the requeue fully, because a request waiting behind a connection attempt has written nothing.
+On HTTP/2 a refused attempt's body is held by hyper's own task that writes it, which can let go of it only after the error has reached the retry. The retry waits up to 1 s for it, and gives up at once if that attempt took a chunk.
 Once hyper has taken the first chunk, a nack or a reset fails the request, and the page's own Retry starts the upload again.
 A `POST` is never retried on a reset anyway.
 
 A `307` or `308` redirect of a chunked request fails as `other`, with detail `StreamedRedirect`.
 `fetch` would re-read a `Blob` body for the next hop, but the plugin cannot ask the page for the body again, and no `/v1` route redirects an upload.
-A `301`, `302` or `303` drops the body as § 1 of ADR 0127 says, and the page's next `write_body` resolves `false`.
+A `303`, or a `301` or `302` for a `POST`, drops the body as § 1 of ADR 0127 says, since the next hop is a `GET`, and the page's next `write_body` resolves `false`.
+A `301` or `302` that keeps the method, as for a `PUT`, would send the body again, so it fails as `StreamedRedirect` too.
 
 ## Alternatives considered
 
