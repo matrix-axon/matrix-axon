@@ -184,17 +184,19 @@ Saving a selection leaves key sharing and decryption unchanged.
 Axon does not yet accept messages that the SDK refuses because the sender differs from the session creator.
 
 Use an Axon bearer token with `/v1/accounts/{account_id}/rooms/{room_id}/bridge`.
-Use the account and room IDs from the same entry in `GET /v1/rooms`.
 
 - `PUT` with `{"bridge_user_id":"@bridge:example.org"}` selects or replaces the bot and returns 204.
-  The room must be listed for that active account or the server returns 404.
-  Confirm the bot's full Matrix user ID with the operator.
+  Use the account and room IDs from the same entry in `GET /v1/rooms`.
+  The server returns 404 if the room is missing from that account's list.
+  Confirm the bot's full Matrix user ID with the operator and copy it exactly.
+  [Matrix server names are case-sensitive](https://spec.matrix.org/latest/appendices/#server-name), so `@bridge:Example.org` and `@bridge:example.org` identify different users.
   Axon checks the ID syntax only and never selects a bot from room metadata.
 - `GET` returns `{"data":{"bridge_user_id":"@bridge:example.org"}}` or `{"data":{"bridge_user_id":null}}` when unset.
   Read again after a change or reconnect.
   There is no WebSocket notification.
 - `DELETE` clears the selection and returns 204 even when already clear.
-  You can still read and clear a selection after the room becomes hidden or the account is deactivated.
+
+If the room becomes hidden or the account is deactivated, you can still use the saved account and room IDs with `GET` and `DELETE`.
 
 ## Managing the server from a client
 

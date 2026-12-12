@@ -294,17 +294,20 @@ impl Store {
     }
 
     /// Allow revocation even after a room disappears from the room list.
+    /// Returns true only when this request removed a selection.
     pub async fn clear_room_bridge(
         &self,
         account_id: Uuid,
         room_id: &str,
-    ) -> Result<(), StoreError> {
-        sqlx_core::query::query("DELETE FROM room_bridges WHERE account_id = $1 AND room_id = $2")
-            .bind(account_id)
-            .bind(room_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    ) -> Result<bool, StoreError> {
+        let result = sqlx_core::query::query(
+            "DELETE FROM room_bridges WHERE account_id = $1 AND room_id = $2",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// List rooms across accounts, most-recent-activity first. `account_id =
