@@ -3938,6 +3938,8 @@ a.utd-recover:hover {
   width: 100%;
   font: inherit;
   resize: none;
+  /* A length, not `normal`: auto-grow counts its line cap in these. */
+  line-height: 1.35;
   min-height: 2.4rem;
   padding: 0.4rem 0.6rem;
   border: 1px solid var(--border);
@@ -3958,7 +3960,6 @@ a.utd-recover:hover {
   .composer textarea {
     min-height: 2.1rem;
     padding: 0.3rem 0.5rem;
-    line-height: 1.35;
   }
 }
 
