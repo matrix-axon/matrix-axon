@@ -53,6 +53,7 @@ ctr = { workspace = true }
 bytes = { workspace = true }
 
 [dev-dependencies]
+axon-store = { workspace = true, features = ["bridge-spike"] }
 # DB-gated lifecycle tests: seed/clean account rows directly through the pool
 # (the active no-op / deleting-conflict / invalid-MXID branches need no homeserver).
 sqlx-core = { workspace = true }
