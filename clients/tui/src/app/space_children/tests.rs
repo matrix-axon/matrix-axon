@@ -931,6 +931,43 @@ async fn loading_more_stops_at_the_cap_even_mid_page() {
 }
 
 #[tokio::test]
+async fn a_crawl_that_stays_due_backs_off_instead_of_rewalking_every_five_seconds() {
+    // Axon leaves a crawl idle when it will not start it, for example when
+    // every child is joined; the past `next_attempt_at` comes back unchanged.
+    let (mut app, _rx) = wired(app());
+    let now = Instant::now();
+    app.open_space_children(space_key());
+    let stuck = |at: i64| -> ChildList {
+        let mut found = list(three_children(), None, 3);
+        found.crawl = decode(json!({
+            "state": "idle", "outcome": "failed", "pages": 2, "rooms_cached": 30,
+            "support": "supported", "failure": "timeout", "next_attempt_at": at
+        }));
+        found
+    };
+    settle_list(&mut app, Ok(stuck(NOW_MS - 1_000)), now);
+
+    // The first deadline is the usual five-second floor.
+    app.poll_space_children(now + Duration::from_secs(5));
+    assert!(state(&app).read.request.is_some());
+    // Each unchanged answer waits 30 s, then 60 s, then longer.
+    let mut at = now + Duration::from_secs(5);
+    for wait in [30, 60, 120, 240, 240] {
+        settle_list(&mut app, Ok(stuck(NOW_MS - 1_000)), at);
+        app.poll_space_children(at + Duration::from_secs(wait - 1));
+        assert!(state(&app).read.request.is_none(), "re-read before {wait} s");
+        at += Duration::from_secs(wait);
+        app.poll_space_children(at);
+        assert!(state(&app).read.request.is_some(), "no re-read at {wait} s");
+    }
+
+    // A new backoff from the server starts over at its own time.
+    settle_list(&mut app, Ok(stuck(NOW_MS + 10_000)), at);
+    app.poll_space_children(at + Duration::from_secs(10));
+    assert!(state(&app).read.request.is_some());
+}
+
+#[tokio::test]
 async fn closing_cancels_reads_and_drops_late_answers() {
     let (mut app, _rx) = wired(app());
     app.open_space_children(space_key());
