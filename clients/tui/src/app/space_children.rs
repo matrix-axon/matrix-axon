@@ -1201,7 +1201,8 @@ impl App {
                 .unwrap_or(0);
             let next = current.saturating_add_signed(delta).min(visible.len() - 1);
             state.selected = Some(rows[visible[next]].room_id.clone());
-            next + 1 == visible.len()
+            // Moving up onto the last row (a one-row list) is not paging on.
+            delta > 0 && next + 1 == visible.len()
         };
         if at_end && state.can_load_more() {
             state.more_wanted = true;
