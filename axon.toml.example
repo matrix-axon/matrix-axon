@@ -236,6 +236,13 @@ request_timeout_secs = 15
 # max_upload_bytes = 104857600
 # upload_request_timeout_secs = 60
 # upstream_upload_timeout_secs = 60
+# A media send streams its original from the staged file (ADR 0143): it is
+# cancelled when the homeserver takes none of it for the stall timeout, the
+# homeserver then has the response timeout from the last byte to answer, and
+# at most max_concurrent_upstream_uploads originals upload at once.
+# upstream_upload_stall_timeout_secs = 60
+# upstream_upload_response_timeout_secs = 60
+# max_concurrent_upstream_uploads = 4
 # max_concurrent_uploads = 4
 # staged_upload_ttl_secs = 86400
 

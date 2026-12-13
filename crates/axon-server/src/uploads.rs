@@ -176,6 +176,38 @@ impl FilesystemStagedUploads {
         }
         result
     }
+    /// [`read_bounded`](Self::read_bounded)'s checks without the read: the
+    /// staged size is within `cap` and the file on disk has that length.
+    async fn checked_file(
+        row: axon_store::MediaUpload,
+        cap: u64,
+    ) -> Result<axon_api::ClaimedFile, StageUploadError> {
+        let size = u64::try_from(row.size_bytes)
+            .ok()
+            .filter(|size| *size <= cap)
+            .ok_or(StageUploadError::TooLarge { cap })?;
+        let metadata = tokio::fs::metadata(&row.path).await.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                StageUploadError::NotFound("upload file not found".into())
+            } else {
+                internal(e)
+            }
+        })?;
+        if !metadata.is_file() || metadata.len() != size {
+            return Err(StageUploadError::Invalid(
+                "staged upload size mismatch".into(),
+            ));
+        }
+        Ok(axon_api::ClaimedFile {
+            upload_id: row.upload_id,
+            kind: Self::to_api_kind(row.kind),
+            filename: row.filename,
+            content_type: row.content_type,
+            size_bytes: size,
+            body: axon_api::ClaimedBody::File(PathBuf::from(row.path)),
+        })
+    }
+
     async fn read_bounded(
         row: axon_store::MediaUpload,
         cap: u64,
@@ -835,6 +867,31 @@ impl StagedUploadService for FilesystemStagedUploads {
         // or changes), so recheck the latest known one before the send.
         self.claim_bounded(account_id, upload_id, self.upload_cap(account_id))
             .await
+    }
+
+    async fn claim_upload_file(
+        &self,
+        account_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<axon_api::ClaimedFile, StageUploadError> {
+        let cap = self.upload_cap(account_id);
+        let row = self
+            .store
+            .claim_staged_media_upload(account_id, upload_id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| StageUploadError::NotFound("upload not found".into()))?;
+        let result = Self::checked_file(row, cap).await;
+        if result.is_err()
+            && self
+                .store
+                .release_sending_media_upload(account_id, upload_id)
+                .await
+                .is_err()
+        {
+            tracing::warn!(%account_id, %upload_id, "failed to release missing or over-limit staged upload");
+        }
+        result
     }
 
     async fn complete_upload(
@@ -1967,6 +2024,95 @@ mod tests {
             .await
             .expect("fits again");
         assert_eq!(claimed.bytes, b"12345678");
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// ADR 0143 section 4: a media send claims its original by reference,
+    /// under the same limit recheck, and a file that is not the staged
+    /// length, or is gone, releases the claim.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_send_claims_the_staged_file_without_reading_it() {
+        use axon_api::{ClaimedBody, StagedUploadService};
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (service, limit) = limited_uploads(store.clone(), dir.path().into(), 1024);
+        let state = |upload_id| {
+            let store = store.clone();
+            async move {
+                store
+                    .get_media_upload(account_id, upload_id)
+                    .await
+                    .unwrap()
+                    .expect("the row is kept")
+                    .state
+            }
+        };
+
+        let staged = stage_body(&service, account_id, Some(8), vec![b"12345678"])
+            .await
+            .expect("staged");
+        let claimed = service
+            .claim_upload_file(account_id, staged.upload_id)
+            .await
+            .expect("claimed");
+        assert_eq!(claimed.size_bytes, 8);
+        let ClaimedBody::File(path) = claimed.body else {
+            panic!("claimed by reference");
+        };
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), b"12345678");
+        assert_eq!(
+            state(staged.upload_id).await,
+            axon_store::MediaUploadState::Sending
+        );
+        service
+            .release_upload(account_id, staged.upload_id)
+            .await
+            .unwrap();
+
+        // Over the latest limit.
+        limit.set(1024, Some(4));
+        assert!(matches!(
+            service
+                .claim_upload_file(account_id, staged.upload_id)
+                .await,
+            Err(StageUploadError::TooLarge { cap: 4 })
+        ));
+        assert_eq!(
+            state(staged.upload_id).await,
+            axon_store::MediaUploadState::Staged,
+            "an over-limit claim is released"
+        );
+        limit.set(1024, Some(1024));
+
+        // Not the staged length.
+        tokio::fs::write(&path, b"1234").await.unwrap();
+        assert!(matches!(
+            service
+                .claim_upload_file(account_id, staged.upload_id)
+                .await,
+            Err(StageUploadError::Invalid(_))
+        ));
+        assert_eq!(
+            state(staged.upload_id).await,
+            axon_store::MediaUploadState::Staged,
+            "a mismatched claim is released"
+        );
+
+        // Gone.
+        tokio::fs::remove_file(&path).await.unwrap();
+        assert!(matches!(
+            service
+                .claim_upload_file(account_id, staged.upload_id)
+                .await,
+            Err(StageUploadError::NotFound(_))
+        ));
+        assert_eq!(
+            state(staged.upload_id).await,
+            axon_store::MediaUploadState::Staged,
+            "a missing file's claim is released"
+        );
         store.delete_account_row(account_id).await.expect("cleanup");
     }
 }

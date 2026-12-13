@@ -296,7 +296,7 @@ pub async fn send_media(
             let mut claims = media_send::Claims::new(uploads.clone(), account_id, &room_id);
             let result = async {
                 let attachment =
-                    media_send::claim_attachment(&*uploads, account_id, &fields, &mut claims.ids)
+                    media_send::claim_attachment(&*uploads, account_id, &fields, &mut claims)
                         .await?;
                 tracing::debug!(
                     %account_id,

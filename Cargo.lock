@@ -570,6 +570,7 @@ dependencies = [
  "ctr",
  "fs4",
  "futures-util",
+ "http-body",
  "jsonwebtoken",
  "matrix-sdk",
  "matrix-sdk-base",

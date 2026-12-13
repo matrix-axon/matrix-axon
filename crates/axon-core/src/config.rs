@@ -641,6 +641,26 @@ pub struct MediaConfig {
     /// text send with link previews, and an avatar set. Defaults to 60.
     #[serde(default = "default_media_upstream_upload_timeout_secs")]
     pub upstream_upload_timeout_secs: u64,
+    /// Cancel a media send's original upload to the homeserver when the
+    /// transport takes no bytes of it for this many seconds (ADR 0143
+    /// section 5). The original streams from its staged file, so a large file
+    /// over a slow link keeps going as long as it keeps moving. A synchronous
+    /// send is still bounded by `upstream_upload_timeout_secs` as a whole.
+    /// Defaults to 60.
+    #[serde(default = "default_media_upstream_upload_stall_timeout_secs")]
+    pub upstream_upload_stall_timeout_secs: u64,
+    /// How long the homeserver has to answer an original's upload once its
+    /// last byte is sent, in seconds (ADR 0143 section 5). Raise it for a
+    /// homeserver or storage provider that takes longer to finalise large
+    /// media. Defaults to 60.
+    #[serde(default = "default_media_upstream_upload_response_timeout_secs")]
+    pub upstream_upload_response_timeout_secs: u64,
+    /// Maximum number of media-send originals uploading to homeservers at once
+    /// (ADR 0143 section 5). A send waits for a slot within its own deadline.
+    /// Separate from `max_concurrent_uploads`, which bounds clients' uploads
+    /// to staging. Defaults to 4.
+    #[serde(default = "default_media_max_concurrent_upstream_uploads")]
+    pub max_concurrent_upstream_uploads: usize,
     /// Generate thumbnails for staged image sends (ADR 0142). Image dimensions
     /// are still probed when disabled.
     #[serde(default = "default_media_send_thumbnails")]
@@ -1187,6 +1207,18 @@ fn default_media_upstream_upload_timeout_secs() -> u64 {
     60
 }
 
+fn default_media_upstream_upload_stall_timeout_secs() -> u64 {
+    60
+}
+
+fn default_media_upstream_upload_response_timeout_secs() -> u64 {
+    60
+}
+
+fn default_media_max_concurrent_upstream_uploads() -> usize {
+    4
+}
+
 fn default_media_send_thumbnails() -> bool {
     true
 }
@@ -1297,6 +1329,27 @@ impl MediaConfig {
                 "media.max_concurrent_streams must be positive".into(),
             ));
         }
+        // The streamed upload's bounds (ADR 0143 section 5).
+        for (name, value) in [
+            (
+                "upstream_upload_stall_timeout_secs",
+                self.upstream_upload_stall_timeout_secs,
+            ),
+            (
+                "upstream_upload_response_timeout_secs",
+                self.upstream_upload_response_timeout_secs,
+            ),
+            (
+                "max_concurrent_upstream_uploads",
+                self.max_concurrent_upstream_uploads as u64,
+            ),
+        ] {
+            if value == 0 {
+                return Err(ConfigError::Validation(format!(
+                    "media.{name} must be positive"
+                )));
+            }
+        }
         // A streamed object larger than the reservable room could never be
         // reserved at all, so an explicit setting above it is a mistake.
         if let Some(max_stream_bytes) = self.max_stream_bytes {
@@ -1362,6 +1415,10 @@ impl Default for MediaConfig {
             max_upload_bytes: default_media_max_upload_bytes(),
             upload_request_timeout_secs: default_media_upload_request_timeout_secs(),
             upstream_upload_timeout_secs: default_media_upstream_upload_timeout_secs(),
+            upstream_upload_stall_timeout_secs: default_media_upstream_upload_stall_timeout_secs(),
+            upstream_upload_response_timeout_secs:
+                default_media_upstream_upload_response_timeout_secs(),
+            max_concurrent_upstream_uploads: default_media_max_concurrent_upstream_uploads(),
             send_thumbnails: default_media_send_thumbnails(),
             max_concurrent_uploads: default_media_max_concurrent_uploads(),
             staged_upload_ttl_secs: default_media_staged_upload_ttl_secs(),
@@ -2128,6 +2185,9 @@ mod tests {
             assert_eq!(config.media.upload_request_timeout_secs, 60);
             assert_eq!(config.media.upstream_upload_timeout_secs, 60);
             assert_eq!(config.media.max_concurrent_uploads, 4);
+            assert_eq!(config.media.upstream_upload_stall_timeout_secs, 60);
+            assert_eq!(config.media.upstream_upload_response_timeout_secs, 60);
+            assert_eq!(config.media.max_concurrent_upstream_uploads, 4);
             assert_eq!(config.media.staged_upload_ttl_secs, 24 * 60 * 60);
             Ok(())
         });
@@ -2210,11 +2270,14 @@ mod tests {
     }
 
     #[test]
-    fn stream_concurrency_and_stall_timeout_must_be_positive() {
+    fn stream_and_upload_concurrency_and_timeouts_must_be_positive() {
         for (name, value) in [
             ("AXON_MEDIA__MAX_CONCURRENT_STREAMS", "0"),
             ("AXON_MEDIA__STALL_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__MAX_STREAM_BYTES", "0"),
+            ("AXON_MEDIA__UPSTREAM_UPLOAD_STALL_TIMEOUT_SECS", "0"),
+            ("AXON_MEDIA__UPSTREAM_UPLOAD_RESPONSE_TIMEOUT_SECS", "0"),
+            ("AXON_MEDIA__MAX_CONCURRENT_UPSTREAM_UPLOADS", "0"),
         ] {
             figment::Jail::expect_with(|jail| {
                 jail.clear_env();

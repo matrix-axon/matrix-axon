@@ -43,8 +43,8 @@ pub use live::{
 };
 pub use media::{ThumbnailMethod, ThumbnailSpec};
 pub use message::{
-    Formatted, MediaAttachment, MediaSend, MediaSendKind, MediaThumbnail, Relation,
-    SendImageMetadata,
+    AttachmentBody, Formatted, MediaAttachment, MediaSend, MediaSendKind, MediaThumbnail, Relation,
+    SendImageMetadata, StagedFile,
 };
 pub use notification_settings::{
     AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,

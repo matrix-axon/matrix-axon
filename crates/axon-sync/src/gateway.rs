@@ -20,9 +20,9 @@ use axon_store::Store;
 
 use axon_core::{
     AccountDataFrame, AccountNotificationSettings, AccountNotificationSettingsChange,
-    CreateRoomRequest, Formatted, LiveFrame, MatrixProfile, MediaAttachment, MediaSend,
-    MediaSendKind, PowerLevelChanges, PublicRoomSummary, PublicRoomsPage, PublicRoomsQuery,
-    Relation, ResolvedPowerLevels, ResolvedUserLevel, RoomNotificationSetting,
+    AttachmentBody, CreateRoomRequest, Formatted, LiveFrame, MatrixProfile, MediaAttachment,
+    MediaSend, MediaSendKind, PowerLevelChanges, PublicRoomSummary, PublicRoomsPage,
+    PublicRoomsQuery, Relation, ResolvedPowerLevels, ResolvedUserLevel, RoomNotificationSetting,
     RoomNotificationState, RoomPreset,
 };
 use matrix_sdk::attachment::{
@@ -75,6 +75,7 @@ use matrix_sdk_base::crypto::SessionRecipientCollectionError;
 use crate::error::GatewayError;
 use crate::homeserver_gate::{GateError, InteractiveCall, Outcome};
 use crate::manager::{ClientManager, ClientRequest};
+use crate::media_upload::{self, OriginalUploads};
 use crate::upload_limits::UploadRefusals;
 
 /// Map an SDK error from a send/fetch into a [`GatewayError`]. A homeserver
@@ -817,6 +818,15 @@ async fn upload_media_source_with_encryption(
     }
 }
 
+/// An avatar's bytes. Avatars are claimed whole, under their own ceiling
+/// (ADR 0143 section 6), so a staged file here is a wiring mistake.
+fn avatar_bytes(attachment: MediaAttachment) -> Result<Vec<u8>, GatewayError> {
+    attachment
+        .body
+        .into_bytes()
+        .ok_or_else(|| GatewayError::Invalid("an avatar must be claimed whole".to_owned()))
+}
+
 /// [`map_sdk_err`] for a media upload (only the upload: an event's own `413`
 /// is [`GatewayError::EventTooLarge`]), except that one refused as too large
 /// is [`GatewayError::UploadTooLarge`] and is reported to `refusals` (ADR 0143
@@ -1263,6 +1273,8 @@ pub(crate) struct MediaClock {
     /// Where the send's uploads report a refusal as too large. Records
     /// nothing unless [`recording`](Self::recording) set it.
     refusals: UploadRefusals,
+    /// How the original is uploaded: the gateway's, or the defaults.
+    originals: OriginalUploads,
 }
 
 impl MediaClock {
@@ -1272,7 +1284,15 @@ impl MediaClock {
             limit: bounds.upload,
             bounds,
             refusals: UploadRefusals::default(),
+            originals: OriginalUploads::default(),
         }
+    }
+
+    /// Upload the original with `originals`, the configured transport and
+    /// limits.
+    pub(crate) fn uploading_with(mut self, originals: OriginalUploads) -> Self {
+        self.originals = originals;
+        self
     }
 
     /// Report the send's upload refusals to `refusals`.
@@ -1402,11 +1422,16 @@ async fn upload_original(
         mut attachment,
         image,
     } = send;
-    let bytes = std::mem::take(&mut attachment.bytes);
-    let upload = clock.run(upload_media_source_with_encryption(
-        room,
+    // Streamed from its staging file (ADR 0143 section 4); the attachment
+    // keeps only its metadata.
+    let body = std::mem::replace(&mut attachment.body, AttachmentBody::Bytes(Vec::new()));
+    let original = media_upload::Original::new(body, attachment.size_bytes);
+    let client = room.client();
+    let upload = clock.run(clock.originals.upload(
+        &client,
+        &original,
         content_type,
-        bytes,
+        &attachment.filename,
         encrypted,
         &clock.refusals,
     ));
@@ -1764,6 +1789,8 @@ pub struct SdkGateway {
     /// fan out `account_data.changed` the same way sync ingest does.
     live_tx: broadcast::Sender<LiveFrame>,
     power_level_locks: PowerLevelLocks,
+    /// How media sends upload their originals (ADR 0143 section 4).
+    originals: OriginalUploads,
 }
 
 impl SdkGateway {
@@ -1779,7 +1806,15 @@ impl SdkGateway {
             store,
             live_tx,
             power_level_locks: Arc::new(Mutex::new(HashMap::new())),
+            originals: OriginalUploads::default(),
         }
+    }
+
+    /// Upload media sends' originals with `originals`, built from the
+    /// server's `media` settings, rather than the defaults.
+    pub fn with_original_uploads(mut self, originals: OriginalUploads) -> Self {
+        self.originals = originals;
+        self
     }
 
     /// Start a call a user is waiting on for `account_id` (ADR 0122 decision
@@ -1931,7 +1966,7 @@ impl SdkGateway {
         use futures_util::FutureExt;
         // The upload step's bound starts before the room is resolved, as the
         // adapter's single timeout did.
-        let clock = MediaClock::start(bounds);
+        let clock = MediaClock::start(bounds).uploading_with(self.originals.clone());
         let room = clock.run(self.room(account_id, room_id)).await?;
         let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed as a trait object: the send future is deep enough that,
@@ -2034,7 +2069,7 @@ impl SdkGateway {
         bounds: MediaSendBounds,
     ) -> Result<String, GatewayError> {
         use futures_util::FutureExt;
-        let clock = MediaClock::start(bounds);
+        let clock = MediaClock::start(bounds).uploading_with(self.originals.clone());
         let room = clock.run(self.room(account_id, room_id)).await?;
         let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed for the same reason as `send_with_previews`.
@@ -2715,7 +2750,7 @@ impl SdkGateway {
         let upload = room
             .client()
             .media()
-            .upload(&content_type, attachment.bytes, None)
+            .upload(&content_type, avatar_bytes(attachment)?, None)
             .await
             .map_err(|err| map_upload_err(err, &self.upload_refusals(account_id, &room)))?;
         let mut info = matrix_sdk::ruma::events::room::avatar::ImageInfo::new();
@@ -2988,7 +3023,7 @@ impl SdkGateway {
         // for a room avatar: `Media::upload`, then `set_avatar_url`.
         let upload = client
             .media()
-            .upload(&content_type, attachment.bytes, None)
+            .upload(&content_type, avatar_bytes(attachment)?, None)
             .await
             .map_err(|err| map_upload_err(err, &self.upload_refusals(account_id, &client)))?;
         client
@@ -3661,7 +3696,7 @@ mod tests {
             filename: "f".into(),
             content_type: None,
             size_bytes,
-            bytes: Vec::new(),
+            body: axon_core::AttachmentBody::Bytes(Vec::new()),
             width: None,
             height: None,
             duration_ms: None,
@@ -4279,7 +4314,7 @@ mod tests {
                     filename: "IMG_9306.mov".into(),
                     content_type: Some(declared.into()),
                     size_bytes: 3,
-                    bytes: vec![1, 2, 3],
+                    body: axon_core::AttachmentBody::Bytes(vec![1, 2, 3]),
                     width: visual.then_some(1920),
                     height: visual.then_some(1080),
                     duration_ms: timed.then_some(31_250),
@@ -4296,7 +4331,7 @@ mod tests {
                     room.send_attachment(
                         attachment.filename.clone(),
                         &super::effective_mime(kind, Some(declared)).unwrap(),
-                        attachment.bytes.clone(),
+                        attachment.body.clone().into_bytes().unwrap(),
                         config,
                     )
                     .await
@@ -4392,7 +4427,7 @@ mod tests {
                     filename: "clip".into(),
                     content_type: declared.map(Into::into),
                     size_bytes: 3,
-                    bytes: vec![1, 2, 3],
+                    body: axon_core::AttachmentBody::Bytes(vec![1, 2, 3]),
                     width: None,
                     height: None,
                     duration_ms: None,
@@ -4591,7 +4626,7 @@ mod tests {
             filename: "clip".into(),
             content_type: Some(content_type.into()),
             size_bytes: 3,
-            bytes: vec![1, 2, 3],
+            body: axon_core::AttachmentBody::Bytes(vec![1, 2, 3]),
             width: None,
             height: None,
             duration_ms: None,
@@ -5237,7 +5272,7 @@ mod tests {
             filename: "clip.mp4".into(),
             content_type: content_type.map(Into::into),
             size_bytes: 3,
-            bytes: vec![4, 5, 6],
+            body: axon_core::AttachmentBody::Bytes(vec![4, 5, 6]),
             width: None,
             height: None,
             duration_ms: None,
@@ -6381,7 +6416,7 @@ mod disowned_room_tests {
                     filename: "avatar.png".into(),
                     content_type: Some("image/png".into()),
                     size_bytes: 3,
-                    bytes: b"abc".to_vec(),
+                    body: axon_core::AttachmentBody::Bytes(b"abc".to_vec()),
                     width: None,
                     height: None,
                     duration_ms: None,

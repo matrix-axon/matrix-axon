@@ -661,7 +661,7 @@ async fn send_media_claims_sends_and_completes_upload() {
                 filename: "photo.png".to_owned(),
                 content_type: Some("image/png".to_owned()),
                 size_bytes: 3,
-                bytes: b"abc".to_vec(),
+                body: axon_core::AttachmentBody::Bytes(b"abc".to_vec()),
                 width: None,
                 height: None,
                 duration_ms: None,

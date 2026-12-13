@@ -51,6 +51,8 @@ sha2 = { workspace = true }
 aes = { workspace = true }
 ctr = { workspace = true }
 bytes = { workspace = true }
+# The streamed request body of a media send's original (ADR 0143).
+http-body = { workspace = true }
 
 [dev-dependencies]
 axon-store = { workspace = true, features = ["bridge-spike"] }
@@ -58,8 +60,9 @@ axon-store = { workspace = true, features = ["bridge-spike"] }
 # (the active no-op / deleting-conflict / invalid-MXID branches need no homeserver).
 sqlx-core = { workspace = true }
 # Homeserver-discovery tests: a tiny loopback HTTP server standing in for the
-# mxdomain (well-known) and the homeserver (versions probe).
-axum = { workspace = true }
+# mxdomain (well-known) and the homeserver (versions probe). `http2` for the
+# streamed upload's stall bound over HTTP/2 (ADR 0143 section 5).
+axum = { workspace = true, features = ["http2"] }
 chrono = { workspace = true }
 # `test-util` pauses the clock so the device-grant poll loop's intervals,
 # clamps, and deadlines are asserted exactly instead of slept through.
