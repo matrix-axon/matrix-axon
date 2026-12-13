@@ -955,7 +955,10 @@ async fn a_crawl_that_stays_due_backs_off_instead_of_rewalking_every_five_second
     for wait in [30, 60, 120, 240, 240] {
         settle_list(&mut app, Ok(stuck(NOW_MS - 1_000)), at);
         app.poll_space_children(at + Duration::from_secs(wait - 1));
-        assert!(state(&app).read.request.is_none(), "re-read before {wait} s");
+        assert!(
+            state(&app).read.request.is_none(),
+            "re-read before {wait} s"
+        );
         at += Duration::from_secs(wait);
         app.poll_space_children(at);
         assert!(state(&app).read.request.is_some(), "no re-read at {wait} s");
@@ -964,6 +967,27 @@ async fn a_crawl_that_stays_due_backs_off_instead_of_rewalking_every_five_second
     // A new backoff from the server starts over at its own time.
     settle_list(&mut app, Ok(stuck(NOW_MS + 10_000)), at);
     app.poll_space_children(at + Duration::from_secs(10));
+    assert!(state(&app).read.request.is_some());
+}
+
+#[tokio::test]
+async fn up_on_a_one_row_list_does_not_load_more() {
+    let (mut app, _rx) = wired(app());
+    let now = Instant::now();
+    app.open_space_children(space_key());
+    settle_list(
+        &mut app,
+        Ok(list(
+            vec![child("!river:srv", true, Value::Null)],
+            Some("c1"),
+            60,
+        )),
+        now,
+    );
+    app.handle_key(key(KeyCode::Up)).await;
+    assert!(state(&app).read.request.is_none());
+    assert!(!state(&app).more_wanted);
+    app.handle_key(key(KeyCode::Down)).await;
     assert!(state(&app).read.request.is_some());
 }
 
