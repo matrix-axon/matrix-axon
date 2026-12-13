@@ -119,6 +119,7 @@ export function testServices(
      * the real calendar. Defaults to `Date.now`.
      */
     now?: () => number
+    mobile?: boolean
     /**
      * Overrides on the platform seam, for the surfaces that behave differently
      * in the packaged shell. Defaults to the browser platform, so every
@@ -226,6 +227,7 @@ export function testServices(
   // `services.live.start(); services.sockets[0].emitOpen(); …emitMessage(…)`.
   const sockets: FakeWebSocket[] = []
   const live = createLiveConnection({
+    mobile: options.mobile,
     socketFactory: () => {
       const socket = new FakeWebSocket()
       sockets.push(socket)

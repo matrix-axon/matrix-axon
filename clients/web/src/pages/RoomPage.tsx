@@ -94,6 +94,7 @@ import { resolveEmojiShortcode, type EmojiEntry } from '../emoji'
 import { perfMark, perfMarkFrames } from '../perf'
 import { withSearchParam, withoutQueryParam } from '../search-tokens'
 import { useServices } from '../services'
+import { lookupTarget } from '../api/recovery'
 import { useShellActions } from '../shell-actions'
 import { SHOW_HELP_EVENT, useShortcuts } from '../shortcuts'
 import {
@@ -358,7 +359,12 @@ export function RoomPage() {
       : pendingMembership === 'forget'
         ? FORGET_PENDING_MESSAGE
         : null
-  const { openUnreadThreads, setJumpAction, setRoomChrome } = useShellActions()
+  const {
+    openUnreadThreads,
+    setJumpAction,
+    setRoomChrome,
+    notificationRecovery,
+  } = useShellActions()
   const heading = useRef<HTMLHeadingElement>(null)
   const roomBody = useRef<HTMLDivElement>(null)
   /** Scopes timeline and media focus lookups to this room's stream. */
@@ -844,7 +850,7 @@ export function RoomPage() {
         if (timelineContainsEvent(timeline.events.peek(), highlighted)) {
           return
         }
-        outcome = await timeline.loadLatest()
+        outcome = await timeline.loadLatest(notificationRecovery)
         if (!isCurrent()) {
           return
         }
@@ -886,7 +892,7 @@ export function RoomPage() {
         true,
       )
     },
-    [highlighted, location, timeline],
+    [highlighted, location, timeline, notificationRecovery],
   )
 
   // Jump to the `?event=` target — on a cold deep link *and* whenever the
@@ -916,79 +922,78 @@ export function RoomPage() {
     // Every continuation that can route checks both.
     let active = true
     const isCurrent = () =>
-      active && currentDeepLink.current.generation === deepLinkGeneration
+      active &&
+      !notificationRecovery?.signal.aborted &&
+      currentDeepLink.current.generation === deepLinkGeneration
     inBackground(
-      api
-        .GET('/v1/accounts/{account_id}/events/{event_id}', {
-          params: { path: { account_id: accountId, event_id: highlighted } },
-        })
-        .then(
-          async ({ data, response }) => {
-            if (!isCurrent()) {
-              return
+      lookupTarget(api, accountId, highlighted, notificationRecovery).then(
+        async ({ data, response }) => {
+          if (!isCurrent()) {
+            return
+          }
+          if (data === undefined) {
+            // Only a 404 is the server saying it has no such event. A 5xx or a
+            // rate limit says nothing about the anchor and must not cost the
+            // user their permalink, so it falls back exactly like a rejection.
+            if (response.status === 404) {
+              await dropUnsatisfiableAnchor(isCurrent)
+            } else {
+              await timeline.loadLatest(notificationRecovery)
             }
-            if (data === undefined) {
-              // Only a 404 is the server saying it has no such event. A 5xx or a
-              // rate limit says nothing about the anchor and must not cost the
-              // user their permalink, so it falls back exactly like a rejection.
-              if (response.status === 404) {
-                await dropUnsatisfiableAnchor(isCurrent)
-              } else {
-                await timeline.loadLatest()
-              }
-              return
+            return
+          }
+          const rootId = threadRootId(data.data)
+          resolvedDeepLink.current = { eventId: highlighted, rootId }
+          // A thread reply has no row in the main room stream to jump to —
+          // it only ever renders inside its thread's own panel. Route
+          // straight there instead of jumping the main timeline toward the
+          // reply's timestamp, which would land near the thread root but
+          // never open the thread (or reveal the reply itself).
+          if (rootId !== null) {
+            setResolvedThreadAnchor({
+              scope: `${accountId}\0${roomId}`,
+              eventId: highlighted,
+              rootId,
+            })
+            if (rootId !== openThread) {
+              location.route(
+                localThreadEventPath(accountId, roomId, rootId, highlighted),
+                true,
+              )
             }
-            const rootId = threadRootId(data.data)
-            resolvedDeepLink.current = { eventId: highlighted, rootId }
-            // A thread reply has no row in the main room stream to jump to —
-            // it only ever renders inside its thread's own panel. Route
-            // straight there instead of jumping the main timeline toward the
-            // reply's timestamp, which would land near the thread root but
-            // never open the thread (or reveal the reply itself).
-            if (rootId !== null) {
-              setResolvedThreadAnchor({
-                scope: `${accountId}\0${roomId}`,
-                eventId: highlighted,
-                rootId,
-              })
-              if (rootId !== openThread) {
-                location.route(
-                  localThreadEventPath(accountId, roomId, rootId, highlighted),
-                  true,
-                )
-              }
-              // Already open (a thread notification's own URL): the panel
-              // resolves and reveals the reply, and this stream stays at the
-              // live end the mount effect loaded — as it does once the route
-              // above lands. Jumping it toward the reply's timestamp parked the
-              // room in history behind a thread the reader was looking at.
-              return
-            }
-            const outcome = await timeline.jumpTo(data.data.origin_ts)
-            // The server has the event, but the page around its timestamp came
-            // back without it. Only *this* jump's applied page answers that: a
-            // failed jump owns its own error banner, and a superseded one (a
-            // reconnect head load racing a cold deep link) left some other
-            // slice behind — `timeline.error` is null for both, so it is not
-            // the signal. A thread reply never has a main-stream row.
-            if (
-              rootId === null &&
-              outcome === 'applied' &&
-              isCurrent() &&
-              !timelineContainsEvent(timeline.events.peek(), highlighted)
-            ) {
-              setLinkProblem({ eventId: highlighted, problem: 'unplaced' })
-            }
-          },
-          // A rejected lookup — offline, timeout, DNS — proves nothing about the
-          // anchor either. Load the tail and leave the URL alone so a retry or a
-          // reload can still resolve the permalink.
-          async () => {
-            if (isCurrent()) {
-              await timeline.loadLatest()
-            }
-          },
-        ),
+            // Already open (a thread notification's own URL): the panel
+            // resolves and reveals the reply, and this stream stays at the
+            // live end the mount effect loaded — as it does once the route
+            // above lands. Jumping it toward the reply's timestamp parked the
+            // room in history behind a thread the reader was looking at.
+            return
+          }
+          const outcome = await timeline.jumpTo(
+            data.data.origin_ts,
+            notificationRecovery,
+          )
+          // The server has the event, but the page around its timestamp came
+          // back without it. Only *this* jump's applied page answers that: a
+          // failed jump owns its own error banner, and a later navigation
+          // can supersede the jump and leave a different slice behind.
+          if (
+            rootId === null &&
+            outcome === 'applied' &&
+            isCurrent() &&
+            !timelineContainsEvent(timeline.events.peek(), highlighted)
+          ) {
+            setLinkProblem({ eventId: highlighted, problem: 'unplaced' })
+          }
+        },
+        // A rejected lookup — offline, timeout, DNS — proves nothing about the
+        // anchor either. Load the tail and leave the URL alone so a retry or a
+        // reload can still resolve the permalink.
+        async () => {
+          if (isCurrent()) {
+            await timeline.loadLatest(notificationRecovery)
+          }
+        },
+      ),
     )
     return () => {
       active = false
@@ -1003,6 +1008,7 @@ export function RoomPage() {
     location,
     dropUnsatisfiableAnchor,
     deepLinkGeneration,
+    notificationRecovery,
   ])
 
   // Mark this room active while it is open so shared chrome can mark the row.
@@ -1473,21 +1479,16 @@ export function RoomPage() {
     })
   }, [live, threads, members, accountId, roomId])
 
-  // Gap-fill: the bus is lossy and cursor-less, so on reconnect refetch the
-  // room's head and reconcile by event id (ADR 0061). Compared against the
-  // count this page last handled, not against zero: once a session had
-  // reconnected at all — on a phone, any trip to the background — a zero test
-  // fired on every room mount too, doubling the mount effect's head load.
-  const handledReconnects = useRef(live.reconnects.peek())
-  useEffect(() => {
-    const reconnects = live.reconnects.value
-    if (reconnects === handledReconnects.current) {
-      return
-    }
-    handledReconnects.current = reconnects
-    void timeline.loadLatest()
-    inBackground(members.refresh())
-  }, [live.reconnects.value, timeline, members])
+  // Subscribe only while this room is mounted. Re-entry owns its own
+  // head load, so an earlier reconnect must never replay on a new mount.
+  useLayoutEffect(
+    () =>
+      live.onRecovery((recovery) => {
+        void timeline.loadLatest(recovery)
+        if (recovery.reason === 'reconnect') inBackground(members.refresh())
+      }),
+    [live, timeline, members],
+  )
 
   useEffect(() => {
     if (

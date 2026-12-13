@@ -241,6 +241,68 @@ describe('createTimelineStore', () => {
     const page = (events: EventDto[]) =>
       HttpResponse.json({ data: { events, next_cursor: null } })
 
+    it('ignores a warm pre-resume page that arrives after the repaired timeline', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let reads = 0
+      server.use(
+        http.get(TIMELINE_PATH, async () => {
+          if (++reads === 1) {
+            await gate
+            return page([event('$old', 100)])
+          }
+          return page([event('$new', 200), event('$old', 100)])
+        }),
+      )
+      const store = makeStore()
+      store.ingestLive(event('$old', 100))
+      const stale = store.loadLatest()
+      await store.loadLatest({
+        reason: 'resume',
+        signal: new AbortController().signal,
+      })
+      release()
+      await stale
+      expect(store.events.value.map((row) => row.event_id)).toEqual([
+        '$old',
+        '$new',
+      ])
+    })
+
+    it('keeps a cold notification jump in charge when a reconnect races it', async () => {
+      server.use(
+        http.get(TIMELINE_PATH, ({ request }) =>
+          page([
+            new URL(request.url).searchParams.has('at_ts')
+              ? event('$target', 100)
+              : event('$new', 900),
+          ]),
+        ),
+      )
+      const store = makeStore()
+      const signal = new AbortController().signal
+      const jump = store.jumpTo(100, { reason: 'notification', signal })
+      await store.loadLatest({ reason: 'reconnect', signal })
+      expect(await jump).toBe('applied')
+      expect(store.events.value[0].event_id).toBe('$target')
+    })
+
+    it('keeps unsent work through a notification jump', async () => {
+      server.use(
+        http.get(TIMELINE_PATH, () => page([event('$target', 100)])),
+        http.post(SEND_PATH, () => HttpResponse.json({}, { status: 503 })),
+      )
+      const store = makeStore()
+      await store.send('unsent', { senderId: '@alice:hs' })
+      await store.jumpTo(100, {
+        reason: 'notification',
+        signal: new AbortController().signal,
+      })
+      expect(store.events.value.at(-1)?.localEcho?.status).toBe('failed')
+    })
+
     it('paints the earlier head load when a later sibling stalls', async () => {
       let calls = 0
       server.use(

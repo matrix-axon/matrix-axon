@@ -53,6 +53,12 @@ describe('telemetry store', () => {
       conn: 2,
       sent: 40,
     })
+    store.record('live:recovery', 15, {
+      reason: 'resume',
+      scope: 'room',
+      attempt: 2,
+      status: 200,
+    })
     store.record('api:failed', 20, {
       route: 'accounts',
       kind: 'tls',
@@ -64,6 +70,10 @@ describe('telemetry store', () => {
     const [session] = await store.read()
     expect(session.entries.map((entry) => [entry.name, entry.detail])).toEqual([
       ['transport:stats', { why: 'resume', conn: 2, sent: 40 }],
+      [
+        'live:recovery',
+        { reason: 'resume', scope: 'room', attempt: 2, status: 200 },
+      ],
       [
         'api:failed',
         { route: 'accounts', kind: 'tls', detail: 'UnknownIssuer', ver: null },

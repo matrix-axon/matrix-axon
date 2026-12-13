@@ -159,6 +159,29 @@ function useTitleHandlers(): void {
 }
 
 describe('createRoomsStore', () => {
+  it('follows a pre-resume list read with a fresh read at the new cursor', async () => {
+    const cursors: (string | null)[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, ({ request }) => {
+        cursors.push(new URL(request.url).searchParams.get('since'))
+        return HttpResponse.json({
+          data: [{ ...NAMED, name: cursors.length === 1 ? 'Old' : 'New' }],
+          cursor: 'v' + cursors.length,
+          full: true,
+        })
+      }),
+    )
+    const store = makeStore()
+    const first = store.refresh()
+    const second = store.refresh({
+      reason: 'resume',
+      signal: new AbortController().signal,
+    })
+    await Promise.all([first, second])
+    expect(cursors).toEqual([null, 'v1'])
+    expect(store.rooms.value[0].name).toBe('New')
+  })
+
   it('titles unnamed rooms from display_name, direct or not, without a members title fetch', async () => {
     // The ADR 0118 bug: an unnamed room missing from `m.direct` rendered as its
     // room id, because the title fetch was gated on `is_direct`.

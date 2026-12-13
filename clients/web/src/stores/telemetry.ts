@@ -63,6 +63,7 @@ export const PERSISTED_MARKS: readonly string[] = [
   // request failed on a connection that was otherwise up.
   'live:open',
   'live:close',
+  'live:recovery',
   'transition:back',
   // The shell transport's counters and which transport they describe
   // (ADR 0127 § 5). Numbers, a reason word and a boolean; no ids.

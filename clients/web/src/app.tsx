@@ -881,6 +881,28 @@ function ShellChrome() {
   const exclusiveModal = sasOpen || pickerOpen
   const verificationInboxCount = verification.inboxCount.value
 
+  // A second tap on the same URL is a fresh request too. Keep the retry
+  // lifetime local to this navigation, separate from bookmarks and search.
+  const [tap, setTap] = useState<{
+    url: string
+    controller: AbortController
+  } | null>(null)
+  const notificationRecovery = useMemo(
+    () =>
+      tap?.url === location.url
+        ? { reason: 'notification' as const, signal: tap.controller.signal }
+        : undefined,
+    [tap, location.url],
+  )
+  useLayoutEffect(() => {
+    if (!tap) return
+    if (tap.url !== location.url) {
+      setTap(null)
+      return
+    }
+    return () => tap.controller.abort()
+  }, [tap, location.url])
+
   // Open the room a notification tap names. A thread reply is not on the main
   // timeline, so that tap keeps the thread open. The platform holds a tap that
   // reached the page before this shell mounted, and delivers it on subscribe.
@@ -890,7 +912,9 @@ function ShellChrome() {
       return
     }
     return subscribe((click) => {
-      location.route(notificationPath(click))
+      const url = notificationPath(click)
+      location.route(url)
+      setTap({ url, controller: new AbortController() })
     })
   }, [svcPlatform, location])
 
@@ -1025,6 +1049,7 @@ function ShellChrome() {
   )
   const shellActions = useMemo(
     () => ({
+      notificationRecovery,
       jumpAction,
       setJumpAction,
       openUnreadThreads: () => {
@@ -1039,6 +1064,7 @@ function ShellChrome() {
       setRoomChrome,
     }),
     [
+      notificationRecovery,
       jumpAction,
       roomChrome,
       sasOpen,

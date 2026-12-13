@@ -6,6 +6,7 @@ import {
 } from '@preact/signals'
 import { perfMark, perfMarkBootRoomList } from '../perf'
 import type { components } from '../api/schema'
+import { recoveryRead, type Recovery } from '../api/recovery'
 import { apiErrorCode, apiErrorMessage, type ApiClient } from '../api/client'
 import type { AccountDataChange } from '../api/frames'
 import { markdownToPlainText } from '../markdown/markdown'
@@ -158,7 +159,7 @@ export interface RoomsStore {
   dmAvatars: ReadonlySignal<ReadonlyMap<string, string>>
 
   /** Fetch the room list (server-side membership filtering per ADR 0037). */
-  refresh(): Promise<void>
+  refresh(recovery?: Recovery): Promise<void>
   /**
    * Abandon everything belonging to the session that just ended.
    *
@@ -1449,6 +1450,7 @@ export function createRoomsStore(
    */
   async function readServerList(
     generation: number,
+    recovery?: Recovery,
   ): Promise<ServerListRead | null> {
     await settleServerViewRestore()
     if (generation !== sessionGeneration) {
@@ -1459,10 +1461,13 @@ export function createRoomsStore(
       data,
       error: apiError,
       response,
-    } = await api.GET('/v1/rooms', {
-      params: { query: base === null ? {} : { since: base.cursor } },
-    })
-    if (generation !== sessionGeneration) {
+    } = await recoveryRead(recovery, 'rooms', () =>
+      api.GET('/v1/rooms', {
+        signal: recovery?.signal,
+        params: { query: base === null ? {} : { since: base.cursor } },
+      }),
+    )
+    if (generation !== sessionGeneration || recovery?.signal.aborted) {
       return null
     }
     // `data === undefined` is not redundant with the error check. A non-2xx
@@ -1479,7 +1484,7 @@ export function createRoomsStore(
         // record is bad. A 5xx or a timeout keeps it, since retrying the same
         // `since` skips nothing; a 400 would repeat for good.
         forgetServerView()
-        return readServerList(generation)
+        return readServerList(generation, recovery)
       }
       return { ok: false, error: apiError }
     }
@@ -1501,7 +1506,7 @@ export function createRoomsStore(
       // A room left the list in a way the delta cannot name: purged, or
       // deleted with its account. Only a full read can say which.
       forgetServerView()
-      return readServerList(generation)
+      return readServerList(generation, recovery)
     }
     serverView = { cursor: data.cursor, rooms: merged.rooms }
     // A delta that only repeats rows already held leaves the disk alone, so
@@ -1518,7 +1523,7 @@ export function createRoomsStore(
     }
   }
 
-  async function doRefresh(): Promise<void> {
+  async function doRefresh(recovery?: Recovery): Promise<void> {
     perfMark('rooms:refresh:start')
     // The auth session this request belongs to. Anything that comes back after
     // it has ended belongs to a reader who is no longer here (WCR-03's
@@ -1528,7 +1533,7 @@ export function createRoomsStore(
     const metadataSeqAtStart = metadataPatchSeq
     let read: ServerListRead | null = null
     try {
-      read = await readServerList(generation)
+      read = await readServerList(generation, recovery)
       if (read === null) {
         return
       }
@@ -1575,7 +1580,7 @@ export function createRoomsStore(
       // the dmAvatars signal updates.
       void resolveDmAvatars(visibleRooms, generation)
     } catch (cause) {
-      if (generation === sessionGeneration) {
+      if (generation === sessionGeneration && !recovery?.signal.aborted) {
         error.value = cause instanceof Error ? cause.message : String(cause)
       }
     } finally {
@@ -1744,8 +1749,17 @@ export function createRoomsStore(
    *  unknown-room frames) coalesce onto one request. */
   let refreshing: Promise<void> | null = null
 
-  function refresh(): Promise<void> {
-    refreshing ??= doRefresh().finally(() => {
+  function refresh(recovery?: Recovery): Promise<void> {
+    // A response requested before the gap cannot cover it. Serialize the
+    // follow-up so two deltas never race to advance the same cursor.
+    if (recovery && refreshing) {
+      const generation = sessionGeneration
+      return refreshing.then(() => {
+        if (generation !== sessionGeneration || recovery.signal.aborted) return
+        return refresh(recovery)
+      })
+    }
+    refreshing ??= doRefresh(recovery).finally(() => {
       refreshing = null
     })
     return refreshing

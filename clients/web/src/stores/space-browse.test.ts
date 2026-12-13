@@ -45,6 +45,7 @@ function harness() {
   const live: LiveConnection = {
     connection: signal('live'),
     reconnects,
+    onRecovery: () => () => {},
     start() {},
     stop() {},
     subscribe(listener: (frame: LiveFrame) => void) {

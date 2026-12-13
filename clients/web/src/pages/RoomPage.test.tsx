@@ -6167,6 +6167,70 @@ describe('RoomPage reconnect gap-fill', () => {
     expect(headLoads()).toBe(1)
   })
 
+  it('repairs a missed message and room list on a short mobile resume without a socket open', async () => {
+    const services = testServices({ mobile: true })
+    services.live.start()
+    onTestFinished(() => services.live.stop())
+    const { findByText } = renderRoom([event('$1', T0)], { services })
+    await findByText('body of $1')
+    await services.rooms.ensureLoaded()
+    let lists = 0
+    let heads = 0
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        ++lists === 1
+          ? new HttpResponse(null, { status: 503 })
+          : HttpResponse.json({ data: [] }),
+      ),
+      http.get(TIMELINE_PATH, () =>
+        ++heads === 1
+          ? HttpResponse.error()
+          : HttpResponse.json({
+              data: {
+                events: [event('$missed', T0 + 1), event('$1', T0)],
+                next_cursor: null,
+              },
+            }),
+      ),
+    )
+    const hidden = vi.spyOn(document, 'hidden', 'get')
+    try {
+      for (const value of [true, false]) {
+        hidden.mockReturnValue(value)
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      await findByText('body of $missed', {}, { timeout: 2500 })
+      await waitFor(() => expect(services.rooms.rooms.value).toEqual([]))
+      expect([lists, heads]).toEqual([2, 2])
+      expect(services.sockets).toHaveLength(1)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  it('retries a failed reconnect read while the socket stays live', async () => {
+    const services = testServices()
+    services.live.start()
+    onTestFinished(() => services.live.stop())
+    services.sockets[0].emitOpen()
+    const { findByText } = renderRoom([event('$1', T0)], { services })
+    await findByText('body of $1')
+    let reads = 0
+    server.use(
+      http.get(TIMELINE_PATH, () =>
+        ++reads === 1
+          ? new HttpResponse(null, { status: 502 })
+          : HttpResponse.json({
+              data: { events: [event('$missed', T0 + 1)], next_cursor: null },
+            }),
+      ),
+    )
+    reconnect(services)
+    await findByText('body of $missed', {}, { timeout: 2000 })
+    expect(reads).toBe(2)
+    expect(services.live.reconnects.value).toBe(1)
+  })
+
   it('still refetches the head when the socket reconnects in the room', async () => {
     const services = testServices()
     services.live.start()
