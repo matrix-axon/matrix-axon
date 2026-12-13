@@ -6,7 +6,7 @@ import {
   render,
   waitFor,
 } from '@testing-library/preact'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Composer } from './Composer'
 import { matchUrls } from '../html/linkify'
 import { markdownToHtmlIfFormatted } from '../markdown/markdown'
@@ -521,6 +521,191 @@ describe('Composer drafts (M-W6 step 5b)', () => {
     })
 
     expect(textarea.style.height).toBe('72px')
+  })
+
+  describe('auto-grow on a wide screen', () => {
+    // jsdom computes no line height, so `COMPOSER_MIN_HEIGHT` (38) stands in
+    // for it: the 10-line cap is 380px, and 40% of an 800px window is 320px.
+    let contentHeight = 0
+    beforeEach(() => {
+      contentHeight = 38
+      vi.stubGlobal('innerHeight', 800)
+      Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+        configurable: true,
+        get: () => contentHeight,
+      })
+    })
+    const type = (textarea: HTMLTextAreaElement, value: string, px: number) => {
+      contentHeight = px
+      fireEvent.input(textarea, { target: { value } })
+    }
+    const chord = (textarea: HTMLTextAreaElement, key: string) =>
+      fireEvent.keyDown(textarea, { key, ctrlKey: true, shiftKey: true })
+    const measureAs = (textarea: HTMLTextAreaElement) =>
+      vi
+        .spyOn(textarea, 'getBoundingClientRect')
+        .mockImplementation(
+          () =>
+            ({ height: parseFloat(textarea.style.height) || 38 }) as DOMRect,
+        )
+
+    it('grows with the draft and returns to one row when it clears', () => {
+      const { textarea } = renderComposer()
+
+      type(textarea, 'a long draft', 150)
+      expect(textarea.style.height).toBe('150px')
+      expect(textarea.style.overflowY).toBe('hidden')
+
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('')
+    })
+
+    it('stops at a share of the window height, then scrolls', () => {
+      const { textarea } = renderComposer()
+
+      type(textarea, 'a very long draft', 900)
+      expect(textarea.style.height).toBe('320px')
+      expect(textarea.style.overflowY).toBe('auto')
+
+      // A tall window is bounded by the line count instead.
+      vi.stubGlobal('innerHeight', 2000)
+      act(() => void window.dispatchEvent(new Event('resize')))
+      expect(textarea.style.height).toBe('380px')
+    })
+
+    it('grows from the saved height and returns to it when the draft clears', () => {
+      const onHeightChange = vi.fn()
+      const { textarea } = renderComposer({ height: 100, onHeightChange })
+
+      type(textarea, 'short', 60)
+      expect(textarea.style.height).toBe('100px')
+
+      type(textarea, 'a long draft', 200)
+      expect(textarea.style.height).toBe('200px')
+
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('100px')
+      expect(onHeightChange).not.toHaveBeenCalled()
+    })
+
+    it('keeps a saved height that is taller than the cap', () => {
+      const { textarea } = renderComposer({ height: 390 })
+
+      type(textarea, 'a long draft', 385)
+      expect(textarea.style.height).toBe('390px')
+      expect(textarea.style.overflowY).toBe('')
+
+      type(textarea, 'a longer draft', 900)
+      expect(textarea.style.height).toBe('390px')
+      expect(textarea.style.overflowY).toBe('auto')
+    })
+
+    it('holds a height set during a draft until that draft clears', () => {
+      const { textarea } = renderComposer()
+      measureAs(textarea)
+      type(textarea, 'a long draft', 200)
+
+      chord(textarea, '<')
+      expect(textarea.style.height).toBe('176px')
+      type(textarea, 'a long draft and more', 250)
+      expect(textarea.style.height).toBe('176px')
+
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('176px')
+      type(textarea, 'the next long draft', 250)
+      expect(textarea.style.height).toBe('250px')
+    })
+
+    // The drag starts from the height on screen, not the resting one, so the
+    // field does not jump under the pointer. What it is dragged to is then the
+    // resting height, even when that is still well above one row.
+    it('saves a grip drag from the grown height as the resting height', () => {
+      const onHeightChange = vi.fn()
+      const { textarea, getByRole } = renderComposer({ onHeightChange })
+      measureAs(textarea)
+      type(textarea, 'a long draft', 200)
+      const grip = getByRole('button', { name: 'Resize message input' })
+      grip.setPointerCapture = vi.fn()
+
+      fireEvent(
+        grip,
+        new MouseEvent('pointerdown', { clientY: 300, bubbles: true }),
+      )
+      act(() => {
+        window.dispatchEvent(new MouseEvent('pointermove', { clientY: 310 }))
+        window.dispatchEvent(new MouseEvent('pointerup'))
+      })
+
+      expect(onHeightChange).toHaveBeenLastCalledWith(190)
+      expect(textarea.style.height).toBe('190px')
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('190px')
+    })
+
+    // The drag starts from the height on screen, not the resting one, so the
+    // field does not jump under the pointer. What it is dragged to is then the
+    // resting height, even when that is still well above one row.
+    it('saves a grip drag from the grown height as the resting height', () => {
+      const onHeightChange = vi.fn()
+      const { textarea, getByRole } = renderComposer({ onHeightChange })
+      measureAs(textarea)
+      type(textarea, 'a long draft', 200)
+      const grip = getByRole('button', { name: 'Resize message input' })
+      grip.setPointerCapture = vi.fn()
+
+      fireEvent(
+        grip,
+        new MouseEvent('pointerdown', { clientY: 300, bubbles: true }),
+      )
+      act(() => {
+        window.dispatchEvent(new MouseEvent('pointermove', { clientY: 310 }))
+        window.dispatchEvent(new MouseEvent('pointerup'))
+      })
+
+      expect(onHeightChange).toHaveBeenLastCalledWith(190)
+      expect(textarea.style.height).toBe('190px')
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('190px')
+    })
+
+    it('resumes growing when the height is reset during a draft', () => {
+      const { textarea } = renderComposer()
+      measureAs(textarea)
+      type(textarea, 'a long draft', 200)
+      chord(textarea, '<')
+
+      chord(textarea, ')')
+
+      expect(textarea.style.height).toBe('200px')
+    })
+
+    it('measures again when the field changes width', async () => {
+      const observers: (() => void)[] = []
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(callback: () => void) {
+            observers.push(callback)
+          }
+          observe() {}
+          disconnect() {}
+        },
+      )
+      let width = 600
+      const { textarea } = renderComposer()
+      Object.defineProperty(textarea, 'offsetWidth', { get: () => width })
+      type(textarea, 'a long draft', 100)
+
+      // A side panel opens and the same text takes more lines.
+      width = 300
+      contentHeight = 180
+      await act(async () => {
+        observers.at(-1)!()
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+      })
+
+      expect(textarea.style.height).toBe('180px')
+    })
   })
 
   it('resizes the message input from the composer with mod+shift chords', () => {
