@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use serde_json::Value;
 use sqlx_core::row::Row;
-use sqlx_postgres::{PgRow, Postgres};
+use sqlx_postgres::{PgConnection, PgRow, Postgres};
 use uuid::Uuid;
 
 use crate::rooms::ROOM_SUMMARY_TOUCH_TAIL;
@@ -119,6 +119,13 @@ pub struct EventCrypto<'a> {
     /// snapshot — distinct from the sender's *current* trust, which the
     /// verification bundle reads live.
     pub sender_trust: Option<&'a str>,
+}
+
+pub(crate) struct Decryption<'a> {
+    pub content: &'a Value,
+    pub event_type: &'a str,
+    pub decrypted_body_text: Option<&'a str>,
+    pub relates_to: Option<&'a Value>,
 }
 
 /// A persisted event still awaiting decryption (a UTD): `content IS NULL`, with
@@ -750,6 +757,14 @@ impl Store {
         &self,
         c: &EventCrypto<'_>,
     ) -> Result<Option<String>, StoreError> {
+        let mut connection = self.pool.acquire().await?;
+        Self::write_event_crypto(&mut connection, c).await
+    }
+
+    pub(crate) async fn write_event_crypto(
+        connection: &mut PgConnection,
+        c: &EventCrypto<'_>,
+    ) -> Result<Option<String>, StoreError> {
         sqlx_core::query::query(
             "INSERT INTO event_megolm_session \
              (account_id, event_id, session_id, sender_curve25519_key, \
@@ -771,7 +786,7 @@ impl Store {
         .bind(c.forwarded)
         .bind(c.forwarder_user_id)
         .bind(c.forwarder_device_id)
-        .execute(&self.pool)
+        .execute(&mut *connection)
         .await?;
 
         let stored = sqlx_core::query::query(
@@ -793,7 +808,7 @@ impl Store {
         .bind(c.ed25519_key)
         .bind(c.verification_state)
         .bind(c.sender_trust)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *connection)
         .await?;
         Ok(stored.try_get("sender_trust")?)
     }
@@ -969,6 +984,37 @@ impl Store {
             return Ok(None);
         };
         crate::event_visibility::lock_redaction_scope(&mut tx, account_id, &room).await?;
+        let arrival_order = Self::write_decryption(
+            &mut tx,
+            account_id,
+            &room,
+            event_id,
+            Decryption {
+                content,
+                event_type,
+                decrypted_body_text,
+                relates_to,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(arrival_order)
+    }
+
+    /// Caller holds the room redaction lock for this transaction.
+    pub(crate) async fn write_decryption(
+        connection: &mut PgConnection,
+        account_id: Uuid,
+        room: &str,
+        event_id: &str,
+        decryption: Decryption<'_>,
+    ) -> Result<Option<i64>, StoreError> {
+        let Decryption {
+            content,
+            event_type,
+            decrypted_body_text,
+            relates_to,
+        } = decryption;
         let proofs = crate::event_visibility::capture_redaction_proofs();
         let sql = format!(
             "WITH ins AS ( \
@@ -993,10 +1039,9 @@ impl Store {
                 event_type,
                 Some(content),
             ))
-            .bind(&room)
-            .fetch_optional(&mut *tx)
+            .bind(room)
+            .fetch_optional(connection)
             .await?;
-        tx.commit().await?;
         Ok(arrival_order)
     }
 

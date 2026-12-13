@@ -131,6 +131,9 @@ Local leave state and its purge intent commit together, so an enqueue failure ca
 A later leave advances a pending watermark; retrying an earlier leave keeps its captured watermark so later rejoin events survive.
 Retry pages rotate past persistent failures so the first 100 failing rooms cannot starve all later rooms.
 Room cleanup removes only events captured by that watermark and enqueues per-event search removals, preserving later messages and rejoin metadata.
+[ADR 0147](adr/0147-cross-signed-bridge-messages.md) reserves `megolm_replay` for account-scoped replay fingerprints.
+Only the test fixture writes them today.
+They survive room purge because the SDK can retain the corresponding sessions, and account deletion removes them in batches of at most 1000 rows.
 Room-summary rebuild remains transactional on the maintenance pool; account/session-wide pending-UTD scans use its longer deadline too.
 Sync ingestion writes one event per statement; unread projections operate on one row per room; live search drains use indexed, limited outbox batches with ordinary deadlines.
 Search-index seeding and outbox pruning use their own connection and the longer maintenance deadline.

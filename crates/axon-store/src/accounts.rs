@@ -799,18 +799,29 @@ impl Store {
         room_id: Option<&str>,
         through_event_id: Option<i64>,
     ) -> Result<(), StoreError> {
-        for table in ["room_state", "account_data"] {
+        // Linked reads have no event row. Only account teardown retires
+        // replay history, in the same bounded batches as the other metadata.
+        let tables: &[&str] = if room_id.is_some() {
+            &["room_state", "account_data"]
+        } else {
+            &["room_state", "account_data", "megolm_replay"]
+        };
+        for table in tables {
+            let filter = if room_id.is_some() {
+                " AND room_id = $2 AND NOT preserve_room_after_purge($1, $2, $3)"
+            } else {
+                ""
+            };
+            let sql = format!(
+                "DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} \
+                 WHERE account_id = $1{filter} LIMIT 1000)"
+            );
             loop {
-                let result = sqlx_core::query::query(&format!(
-                    "DELETE FROM {table} WHERE ctid IN (SELECT ctid FROM {table} \
-                     WHERE account_id = $1 AND ($2::text IS NULL OR (room_id = $2 \
-                     AND NOT preserve_room_after_purge($1, $2, $3))) LIMIT 1000)"
-                ))
-                .bind(account_id)
-                .bind(room_id)
-                .bind(through_event_id)
-                .execute(&self.maintenance_pool)
-                .await?;
+                let mut query = sqlx_core::query::query(&sql).bind(account_id);
+                if let Some(room_id) = room_id {
+                    query = query.bind(room_id).bind(through_event_id);
+                }
+                let result = query.execute(&self.maintenance_pool).await?;
                 if result.rows_affected() < 1000 {
                     break;
                 }
