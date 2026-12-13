@@ -149,6 +149,8 @@ pub(super) async fn exercise(
     let url = std::env::var("DATABASE_URL").unwrap();
     let store = Store::connect(&url, 3).await.unwrap();
     let client = room.client();
+    // Keep the SDK recipient fixed. A unique homeserver URL gives every run
+    // a new (user_id, homeserver_url) even after an interrupted fixture.
     let account = store
         .upsert_account(
             client.user_id().unwrap().as_str(),
@@ -247,6 +249,34 @@ pub(super) async fn exercise(
     duplicate["unsigned"] =
         json!({"age":5, "m.relations":{"m.replace":pending,"m.thread":{"latest_event":pending}}});
     assert_eq!(receiver.card(&duplicate).await, Admission::Linked);
+
+    // Listing controls new selections. Hiding a room does not revoke the
+    // existing selection for otherwise authorized reads of retained history.
+    for (left, tombstoned) in [(true, false), (false, true), (false, false)] {
+        query(
+            "UPDATE room_summaries SET hidden_left=$3, hidden_tombstoned=$4 \
+               WHERE account_id=$1 AND room_id=$2",
+        )
+        .bind(account)
+        .bind(room_id.as_str())
+        .bind(left)
+        .bind(tombstoned)
+        .execute(receiver.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(receiver.card(raw).await, Admission::Linked);
+    }
+    assert!(receiver
+        .store
+        .clear_room_bridge(account, room_id.as_str())
+        .await
+        .unwrap());
+    assert_eq!(receiver.card(raw).await, Admission::Ineligible);
+    assert!(receiver
+        .store
+        .set_room_bridge(account, room_id.as_str(), bridge.as_str())
+        .await
+        .unwrap());
 
     // Reopen through a new pool. Only the committed fingerprint survives.
     receiver.store = Store::connect(&url, 3).await.unwrap();

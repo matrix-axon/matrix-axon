@@ -22,7 +22,7 @@ mod instance_preferences;
 mod invites;
 mod matrix_oauth_acquire;
 mod media_uploads;
-#[cfg(feature = "bridge-spike")]
+#[cfg(any(test, feature = "bridge-spike"))]
 pub mod megolm_replay;
 mod member_counts;
 mod migrations;

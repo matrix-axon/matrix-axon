@@ -123,6 +123,17 @@ impl Binding<'_> {
 }
 
 impl BridgeMessage<'_> {
+    fn ineligible(&self, reason: &'static str) -> Admission {
+        tracing::debug!(
+            account_id = %self.crypto.account_id,
+            room_id = self.room_id,
+            event_id = self.crypto.event_id,
+            reason,
+            "bridge message admission refused"
+        );
+        Admission::Ineligible
+    }
+
     async fn eligible(&self, db: &mut PgConnection) -> Result<bool, StoreError> {
         // Lock the summary before the selection, as set_room_bridge does.
         // The decryption write can update the same summary.
@@ -184,21 +195,21 @@ impl Store {
     ) -> Result<Admission, StoreError> {
         let crypto = &message.crypto;
         let Some(session_id) = crypto.session_id else {
-            return Ok(Admission::Ineligible);
+            return Ok(message.ineligible("missing_session_id"));
         };
         if crypto.sender_trust != Some("mismatched_sender")
             || crypto.device_id.is_some()
             || crypto.forwarded
             || crypto.verification_state != "unverified"
         {
-            return Ok(Admission::Ineligible);
+            return Ok(message.ineligible("invalid_mismatch_provenance"));
         }
         let account = crypto.account_id;
         let room = message.room_id;
         let mut tx = self.pool.begin().await?;
         event_visibility::lock_redaction_scope(&mut tx, account, room).await?;
         if !message.eligible(&mut tx).await? {
-            return Ok(Admission::Ineligible);
+            return Ok(message.ineligible("account_room_or_selection_changed"));
         }
         let claim = Binding {
             account,
@@ -219,7 +230,7 @@ impl Store {
         let outcome = match destination {
             Destination::Linked => {
                 if !message.linked_available(&mut tx).await? {
-                    return Ok(Admission::Ineligible);
+                    return Ok(message.ineligible("linked_target_stored_or_redacted"));
                 }
                 Admission::Linked
             }
@@ -246,7 +257,7 @@ impl Store {
                 match (pending, claim) {
                     (Some(false), Claim::Repeat) => return Ok(Admission::Duplicate),
                     (Some(true), _) => {}
-                    _ => return Ok(Admission::Ineligible),
+                    _ => return Ok(message.ineligible("pending_target_changed_or_redacted")),
                 }
                 let decryption = Decryption {
                     content,
@@ -258,11 +269,11 @@ impl Store {
                     Self::write_decryption(&mut tx, account, room, crypto.event_id, decryption)
                         .await?
                 else {
-                    return Ok(Admission::Ineligible);
+                    return Ok(message.ineligible("pending_update_lost"));
                 };
                 let stored = Self::write_event_crypto(&mut tx, crypto).await?;
                 if stored.as_deref() != crypto.sender_trust {
-                    return Ok(Admission::Ineligible);
+                    return Ok(message.ineligible("stored_warning_mismatch"));
                 }
                 Admission::Recovered(order)
             }

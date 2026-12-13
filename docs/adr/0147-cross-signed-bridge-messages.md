@@ -51,6 +51,10 @@ Only an explicit authenticated request can select a bot, and only for a room lis
 Room metadata cannot grant this permission.
 The selection is local to Axon and survives a new session on the same account.
 A selection makes no claim about the bot's membership, identity, devices, or authority to speak for a sender.
+A room must be listed to make a selection.
+Leaving the room or hiding it after a tombstone preserves the selection for retained history and otherwise authorized linked reads.
+The selection cannot grant access to a room or override visibility rules.
+Clearing it or purging the room stops new fallback admissions.
 Production decryption still uses the SDK decision alone.
 
 ### Which messages qualify
@@ -90,7 +94,9 @@ Use the authenticated session ID and returned unsigned 32-bit message index with
 Bind that pair to one event ID and enforce the reverse mapping too.
 Compare the room, claimed sender, wire timestamp and authenticated Megolm message bytes on every repeat.
 The `megolm_replay` table stores the account ID, index and domain-separated SHA-256 fingerprints of length-prefixed fields.
-It contains no message bodies, ciphertext or key material.
+The migration ships with the prototype so the tests exercise the deployed schema and account teardown.
+Production leaves the table empty until shared replay protection is ready.
+The table contains no message bodies, ciphertext or key material.
 A fingerprint can still be correlated with a known input.
 
 The first eligible commit wins.
@@ -135,7 +141,7 @@ The second races independent PostgreSQL connections on the same Megolm index.
 
 ```sh
 cargo test --locked -p axon-sync --lib bridge_spike -- --include-ignored
-cargo test --locked -p axon-store --features bridge-spike --lib megolm_replay -- --ignored
+cargo test --locked -p axon-store --lib megolm_replay -- --ignored
 ```
 
 ## Alternatives
