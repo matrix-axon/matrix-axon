@@ -64,6 +64,10 @@ contents:
     dst: /usr/share/doc/axon-server/LICENSE.md
     file_info:
       mode: 0644
+  - src: build/THIRDPARTY
+    dst: /usr/share/doc/axon-server/THIRDPARTY
+    file_info:
+      mode: 0644
   - dst: /etc/axon-server
     type: dir
     file_info:

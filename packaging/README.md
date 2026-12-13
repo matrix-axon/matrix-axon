@@ -9,6 +9,7 @@ Docker Compose remains the path that includes Postgres.
 ## Debian and RPM
 
 nFPM metadata for `axon-server` `.deb` and `.rpm`.
+Both install the Rust dependencies' license notices (`build/THIRDPARTY`) to `/usr/share/doc/axon-server/THIRDPARTY`.
 Postgres is recommended locally, not bundled.
 
 ## Build

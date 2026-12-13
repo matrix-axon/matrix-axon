@@ -49,7 +49,8 @@ RUN apt-get update \
 # Non-root service account. The data volume is owned by it so a fresh named
 # volume inherits the right ownership on first mount.
 RUN useradd --system --uid 10001 --user-group --home-dir /var/lib/axon \
-        --create-home --shell /usr/sbin/nologin axon
+        --create-home --shell /usr/sbin/nologin axon \
+    && mkdir -p /usr/share/doc/axon-server
 
 # All durable + disposable state lives under the mounted data dir:
 #   axon.toml     — generated config (store_key + db url), CRITICAL, back this up
@@ -66,6 +67,11 @@ ENV AXON_CONFIG=/var/lib/axon/axon.toml \
     AXON_SERVER__ALLOW_INSECURE_BIND=true
 
 COPY --from=builder /usr/local/bin/axon-server /usr/local/bin/axon-server
+# The image redistributes the Rust dependencies, so their license notices ship
+# with it, at the same path as the native packages. The RUN above creates the
+# directory: --chmod would otherwise give a new one 0644, which nobody but root
+# can enter.
+COPY --chmod=0644 LICENSE.md build/THIRDPARTY /usr/share/doc/axon-server/
 # --chmod=0755 so the non-root `axon` user can read+execute it regardless of the
 # source file's mode (a plain `chmod +x` on a 0640 source yields 0750, root-owned
 # and unreadable by `axon`, breaking the entrypoint).
