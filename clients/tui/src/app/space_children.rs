@@ -224,7 +224,12 @@ pub(crate) struct SpaceChildrenState {
     /// The list read in flight, so the header can say which one.
     loading: Option<ListReadKind>,
     /// When a failed crawl's backoff ends, so one enrich read can resume it.
-    crawl_deadline: Option<Instant>,
+    crawl_deadline: Option<CrawlDeadline>,
+    /// The `next_attempt_at` the last fired deadline was for, and how many
+    /// deadlines in a row fired for it. An answer with that same time means
+    /// Axon did not start the crawl (it may have nothing to discover), so
+    /// the next deadline backs off like a failed read.
+    crawl_retry: Option<(i64, u8)>,
     /// The highlighted child, by room ID, so a re-read keeps it. Always a
     /// row that matches the filter, once `sync_selection` has run.
     pub(crate) selected: Option<String>,
@@ -248,6 +253,7 @@ impl SpaceChildrenState {
             more_wanted: false,
             loading: None,
             crawl_deadline: None,
+            crawl_retry: None,
             selected: None,
             preview: None,
             filter: String::new(),
@@ -533,9 +539,16 @@ fn deadline_after(at_ms: i64, now: Instant, now_ms: i64) -> Instant {
     now + wait.clamp(DEADLINE_MIN, DEADLINE_MAX)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CrawlDeadline {
+    at: Instant,
+    /// The server's `next_attempt_at` this deadline waits for.
+    attempt_at: i64,
+}
+
 /// A failed or paused crawl that nothing is running resumes on the next
 /// enrich read after its backoff. Running crawls announce their end.
-fn crawl_deadline(crawl: &SpaceDiscoveryDto, now: Instant, now_ms: i64) -> Option<Instant> {
+fn crawl_deadline(crawl: &SpaceDiscoveryDto, now: Instant, now_ms: i64) -> Option<CrawlDeadline> {
     if crawl.state != DetailRefreshState::Idle
         || !matches!(
             crawl.outcome,
@@ -544,9 +557,44 @@ fn crawl_deadline(crawl: &SpaceDiscoveryDto, now: Instant, now_ms: i64) -> Optio
     {
         return None;
     }
-    crawl
-        .next_attempt_at
-        .map(|at| deadline_after(at, now, now_ms))
+    crawl.next_attempt_at.map(|attempt_at| CrawlDeadline {
+        at: deadline_after(attempt_at, now, now_ms),
+        attempt_at,
+    })
+}
+
+impl SpaceChildrenState {
+    /// Arm the deadline a list answer asks for. If a deadline already fired
+    /// for this same `next_attempt_at`, the enrich read it started did not
+    /// move the crawl, so wait 30 seconds, doubling to four minutes, rather
+    /// than re-walking the list every five seconds while the popup is open.
+    fn arm_crawl_deadline(&mut self, crawl: &SpaceDiscoveryDto, now: Instant, now_ms: i64) {
+        let Some(mut deadline) = crawl_deadline(crawl, now, now_ms) else {
+            self.crawl_deadline = None;
+            self.crawl_retry = None;
+            return;
+        };
+        match self.crawl_retry {
+            Some((attempt_at, fired)) if attempt_at == deadline.attempt_at => {
+                let backoff = now + RETRY_INTERVAL * (1 << (fired - 1));
+                deadline.at = deadline.at.max(backoff);
+            }
+            _ => self.crawl_retry = None,
+        }
+        self.crawl_deadline = Some(deadline);
+    }
+
+    /// A deadline fired: re-read, and remember it in case nothing changes.
+    fn fire_crawl_deadline(&mut self, deadline: CrawlDeadline) {
+        let fired = match self.crawl_retry {
+            Some((attempt_at, fired)) if attempt_at == deadline.attempt_at => {
+                fired.saturating_add(1).min(MAX_FAILURES)
+            }
+            _ => 1,
+        };
+        self.crawl_retry = Some((deadline.attempt_at, fired));
+        self.read.dirty = true;
+    }
 }
 
 fn summary_deadline(value: &RoomDiscoveryDto, now: Instant, now_ms: i64) -> Option<Instant> {
@@ -720,6 +768,7 @@ impl App {
                 state.preview = None;
                 state.more_wanted = false;
                 state.crawl_deadline = None;
+                state.crawl_retry = None;
                 // Like `/whereami`, opening again starts from the full list.
                 state.filter.clear();
                 state.filter_editing = false;
@@ -746,9 +795,9 @@ impl App {
             return;
         }
         if let Some(state) = self.space_children.state.as_mut() {
-            if state.crawl_deadline.is_some_and(|at| now >= at) {
+            if let Some(deadline) = state.crawl_deadline.filter(|d| now >= d.at) {
                 state.crawl_deadline = None;
-                state.read.dirty = true;
+                state.fire_crawl_deadline(deadline);
             }
             if let Some(preview) = state.preview.as_mut() {
                 if preview.deadline.is_some_and(|at| now >= at) {
@@ -881,7 +930,7 @@ impl App {
                     Ok(page) => {
                         state.read.succeed();
                         state.error = None;
-                        state.crawl_deadline = crawl_deadline(&page.crawl, now, now_ms);
+                        state.arm_crawl_deadline(&page.crawl, now, now_ms);
                         match (kind, state.list.as_mut()) {
                             (ListReadKind::More, Some(list)) => {
                                 let mut seen: HashSet<String> =

@@ -167,6 +167,7 @@ The popup closes when the join starts; the join flow opens the room once the roo
 
 Successful reads do not poll: the server announces the end of any job a read reported as queued or running.
 Failed reads retry after 30 seconds, doubling to four minutes, and notifications respect that backoff.
+A crawl deadline whose re-read comes back with the same `next_attempt_at` did not move the crawl (Axon declines to start one when, for example, every child is joined), so the next deadline for that time waits on the same 30-second ladder instead of re-reading every 5 seconds.
 A 404 from an older Axon is shown as unavailable from this server and is not retried automatically.
 Closing the popup cancels every read and deadline; reopening the same space shows its last rows while it re-reads.
 Each list read and preview read carries a request generation, so a late answer for a closed popup, another space, or another previewed room is dropped.
