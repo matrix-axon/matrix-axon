@@ -243,8 +243,9 @@ pub async fn room_timeline(
 
 /// List room members
 ///
-/// List the current members of a room — the resolved `m.room.member` state,
-/// one entry per user. Useful for seeding a display-name map without requiring
+/// List locally projected `m.room.member` state, one entry per user.
+/// Lazy loading can leave this list partial. Use `/members/page` for paging,
+/// search, coverage and roles. Useful for seeding a display-name map without requiring
 /// membership events to appear in the loaded timeline. An unknown
 /// `account_id`/`room_id` yields an empty list (200), not a 404.
 #[utoipa::path(

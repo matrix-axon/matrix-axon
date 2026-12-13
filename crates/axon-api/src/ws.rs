@@ -328,6 +328,7 @@ fn room_detail_source(source: RoomDetailSource) -> &'static str {
         RoomDetailSource::SpaceGraph => "space_graph",
         RoomDetailSource::SpaceBrowse => "space_browse",
         RoomDetailSource::Pinned => "pinned",
+        RoomDetailSource::Members => "members",
     }
 }
 
@@ -1095,6 +1096,7 @@ mod tests {
             account_id,
             room_id: "!r:localhost".to_owned(),
             sources: [
+                RoomDetailSource::Members,
                 RoomDetailSource::Pinned,
                 RoomDetailSource::SpaceBrowse,
                 RoomDetailSource::SpaceGraph,
@@ -1111,7 +1113,7 @@ mod tests {
         assert_eq!(v["account_id"], account_id.to_string());
         assert_eq!(
             v["payload"],
-            serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse", "pinned"]})
+            serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse", "pinned", "members"]})
         );
     }
 

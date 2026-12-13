@@ -198,6 +198,40 @@ The TUI's `/whereami` (ADR 0114) and the web client's Room Information Members r
 Two maintenance improvements remain deferred: sharing each account's traversal between the count and redaction workers to reduce database round trips, and automatically checking that the documented SDK patch reproduces the vendored source from the pinned release archive.
 The workers currently share traversal code but keep independent cursors and deadlines.
 
+## Paginated room members
+
+`GET /v1/accounts/{account_id}/rooms/{room_id}/members/page` searches the locally projected membership of one room ([ADR 0137](adr/0137-complete-member-list-and-resolved-roles.md), step 2).
+For example, `GET …/members/page?membership=join&min_level=50&limit=25` lists up to 25 loaded joined members at level 50 or higher.
+The read never requests a member list or profiles from the homeserver.
+The legacy `GET …/members` still returns its unpaginated array for sender names and mentions.
+
+- `membership` accepts any comma-separated subset of `join`, `invite`, `knock` and `ban`, in any order.
+  Omit it for all four.
+  An empty value, `leave` or any other group returns 400.
+- `q` matches a substring of the display name or Matrix ID using Unicode lowercase and Latin accent folding.
+  For example, `q=jose` matches “José”.
+  A redacted membership contributes neither a display name nor an avatar.
+- `min_level` is an inclusive integer threshold.
+  A privileged creator in a room using version 12 or later has `is_creator: true` and `power_level: "infinite"`, above every numeric threshold.
+  Other members have their explicit or default numeric power level.
+- `limit` defaults to 100 and accepts 1 through 500.
+  Pass the returned `next_cursor` as `cursor` with the same account, room and filters until it is null.
+  A malformed or mismatched cursor returns 400.
+
+The response's `data.members` array follows the group order above, then folded display name (Matrix ID when blank or absent), then Matrix ID.
+Pages reflect live state, so a rename or membership change can move a member across the cursor.
+For an unusually long name that would exceed the cursor size limit, a change to the boundary key can invalidate that cursor.
+Restart from the first page on a cursor error, on reconnect, on reopening the panel and when `room_details.changed` names `members`.
+
+`data.total` counts matching loaded members across all pages.
+Even the last page reports `complete: false`, `snapshot.status: "unknown"` and `snapshot.refresh.state: "idle"` until [snapshot acquisition](https://github.com/matrix-axon/matrix-axon/issues/1469) ships.
+Use `/info` for authoritative counts.
+
+`data.roles` is `resolved` when the active account's joined SDK room supplies cached power levels.
+Otherwise it is `unavailable` and both `power_level` and `is_creator` are null.
+In that case a request with `min_level` returns 409 with `error.code` equal to `roles_unavailable`.
+A cold or busy account can temporarily have unavailable roles.
+
 ## Room member identity changes
 
 [ADR 0136](adr/0136-exclude-insecure-devices-msc4153.md) decision 3 adds `identity_changes` to `GET /v1/accounts/{account_id}/rooms/{room_id}/info`.
@@ -522,6 +556,7 @@ A `room_details.changed` WebSocket frame tells a client which room or account re
 | `space_graph`        | `GET …/spaces/graph`       | A space link or the account's join, visibility, or parent-claim evidence changed                                                                                                 |
 | `space_browse`       | `GET …/space/browse`       | An explicit nested crawl updated the frame's joined root. Re-read `GET …/spaces/discovered` for cached sidebar memberships.                                                      |
 | `pinned`             | `GET …/pinned`             | The room's stored `m.room.pinned_events` singleton changed.                                                                                                                      |
+| `members`            | `GET …/members/page`       | A projected member, the room's power levels or its creation state changed.                                                                                                       |
 
 An acquisition job also publishes its source when it ends if a read reported it as `queued` or `running`, so a panel showing a refresh in progress learns it finished even when nothing changed.
 A job dropped from a full queue publishes its source only if a read had seen it.

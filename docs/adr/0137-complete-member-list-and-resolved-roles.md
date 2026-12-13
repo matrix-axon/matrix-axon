@@ -1,6 +1,8 @@
 # ADR 0137 — Complete member list and resolved member roles
 
-**Status:** Proposed; tracked in [issue 659](https://github.com/matrix-axon/matrix-axon/issues/659), part of [issue 653](https://github.com/matrix-axon/matrix-axon/issues/653).
+**Status:** Steps 1 and 2 implemented.
+[Issue 1467](https://github.com/matrix-axon/matrix-axon/issues/1467) tracks delivery across the server and clients.
+Server work continues in [issue 659](https://github.com/matrix-axon/matrix-axon/issues/659), part of [issue 653](https://github.com/matrix-axon/matrix-axon/issues/653).
 Extends the acquisition machinery of [ADR 0126](0126-room-detail-acquisition-and-coverage.md) under the rules of [ADR 0111](0111-cached-progressive-room-metadata.md), amends ADR 0126 decision 4 with a second job lane, and settles [issue 324](https://github.com/matrix-axon/matrix-axon/issues/324).
 
 ## Context
@@ -146,6 +148,8 @@ It returns:
 
 - **Order:** membership group (`join`, `invite`, `knock`, `ban`), then the folded sort key (display name, or the Matrix ID when there is none), then user ID.
   Paging is by that key, so a change between pages neither repeats nor skips a member who kept their position, and a member whose key moved may appear on either side.
+  Cursors are scoped to the account, room and filters.
+  When a full key would exceed the 4,096-byte encoded cursor limit, the cursor holds its digest and the client must restart if that boundary key disappears.
   Roles do not take part in the order; a client shows privileged members with `min_level`, for example as a separate section above the list.
 - **Folding:** Unicode lowercase with Latin accents folded to their base letters and combining marks dropped, the rule the TUI's `/whereami` filter already applies (`fold_match_key` in `clients/tui/src/app/room_info.rs`), so the server's search agrees with what TUI users have.
   It is implemented in `axon-core`; the two copies are kept in step by shared test vectors.
@@ -157,7 +161,7 @@ It returns:
   A refresh that ends `too_large` or `forbidden` deletes the snapshot (decision 2), so `complete` is `false` and the list is the projection.
   `snapshot` is ADR 0126's detail object for the room's `members` row, so a client can tell "fetching" (`queued` or `running`), "too large", "forbidden", and "failing, next retry at" apart.
   As for homeserver details, a room that is not joined reads as `unknown` and is never acquired.
-- **`roles` and `power_level`:** decision 4. `roles` is `"unavailable"`, and every `power_level` is `null`, when the levels cannot be resolved; a client must not substitute `users_default`.
+- **`roles` and `power_level`:** decision 4. `roles` is `"unavailable"`, and both `power_level` and `is_creator` are `null`, when the levels cannot be resolved; a client must not substitute `users_default`.
   A read with `min_level` then fails with `409` and the error code `roles_unavailable` rather than return an empty page, so a client cannot mistake it for a room with no moderators.
 - **Cost:** the read merges and folds the room's rows in memory, then filters, orders, and slices.
   Its size is bounded by `MAX_SNAPSHOT_ENTRIES` plus the room's projection, and on the surveyed instance is at most about 2,600 rows.
@@ -195,6 +199,7 @@ It is published only when what a page would show may have changed, or when a ref
 - **A snapshot commit** publishes when it wrote or deleted any snapshot row (decision 2).
 - **A job that a read reported as `queued` or `running`** publishes when it ends, as ADR 0126 decision 5 does for its jobs.
   It also publishes when it is dropped from the full `members` queue, as amended ADR 0126 decision 4 does for dropped jobs, so a panel showing "fetching" re-reads and its next read schedules the job again.
+- **A changed power-level or creation singleton** publishes because a resolved role or the result of a `min_level` filter can change without a membership event.
 - **A sync write to a `room_state` member row** publishes only when the store reports that the row changed and the new row wins the merge.
   A row wins when the room has no available snapshot, or the snapshot has no row for that user, or the snapshot's row has a strictly earlier `origin_server_ts`.
   That is one indexed lookup per changed row.
@@ -257,8 +262,8 @@ One silo per PR; every server PR updates OpenAPI, the regenerated web schema, `d
 | Step | Silo   | Change                                                                                                                                              | Closes                                                         |
 | ---- | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | 1    | server | `privileged_creators` and `own_level` on `/power_levels` (decision 4)                                                                               | [324](https://github.com/matrix-axon/matrix-axon/issues/324)   |
-| 2    | server | `/members/page` over the projection alone, with paging, `q`, `min_level`, roles, `complete: false`, and the `members` frame source for sync changes | —                                                              |
-| 3    | server | The `members` job, its lane, and the snapshot table, which make the list complete (decisions 1, 2, 5, 6)                                            | [659](https://github.com/matrix-axon/matrix-axon/issues/659)   |
+| 2    | server | `/members/page` over the projection alone, with paging, `q`, `min_level`, roles, `complete: false`, and the `members` frame source for sync changes | [1468](https://github.com/matrix-axon/matrix-axon/issues/1468) |
+| 3    | server | The [members job](https://github.com/matrix-axon/matrix-axon/issues/1469), its lane, and the snapshot table (decisions 1, 2, 5, 6)                  | [659](https://github.com/matrix-axon/matrix-axon/issues/659)   |
 | 4    | TUI    | `/whereami` reads `/members/page`: paging on scroll, server search, coverage, and resolved roles                                                    | [1084](https://github.com/matrix-axon/matrix-axon/issues/1084) |
 | 5    | web    | Room Information's member section reads `/members/page` in its own store                                                                            | [1085](https://github.com/matrix-axon/matrix-axon/issues/1085) |
 

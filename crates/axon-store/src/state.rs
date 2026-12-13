@@ -35,6 +35,15 @@ fn summary_display_state(event_type: &str, state_key: &str) -> bool {
         )
 }
 
+/// Current membership fields needed for a page, with redacted profile data removed.
+#[derive(Debug, Clone)]
+pub struct ProjectedMember {
+    pub user_id: String,
+    pub membership: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
 /// Changes made by a current room-state write.
 #[derive(Debug)]
 pub struct RoomStateChanges {
@@ -621,6 +630,38 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// Read only the fields used by member pages through the hot read pool.
+    /// Keep the original membership even when a redaction strips the profile.
+    pub async fn projected_members(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<Vec<ProjectedMember>, StoreError> {
+        let rows = sqlx_core::query::query(
+            "SELECT state_key, content->>'membership' AS membership,
+                    CASE WHEN redacted IS DISTINCT FROM true AND jsonb_typeof(content->'displayname') = 'string'
+                         THEN content->>'displayname' END AS display_name,
+                    CASE WHEN redacted IS DISTINCT FROM true AND jsonb_typeof(content->'avatar_url') = 'string'
+                         THEN content->>'avatar_url' END AS avatar_url
+             FROM room_state
+             WHERE account_id = $1 AND room_id = $2 AND event_type = 'm.room.member'
+               AND content->>'membership' IN ('join', 'invite', 'knock', 'ban')"
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .try_map(|row: PgRow| {
+            Ok(ProjectedMember {
+                user_id: row.try_get("state_key")?,
+                membership: row.try_get("membership")?,
+                display_name: row.try_get("display_name")?,
+                avatar_url: row.try_get("avatar_url")?,
+            })
+        })
+        .fetch_all(&self.read_pool)
+        .await?;
         Ok(rows)
     }
 

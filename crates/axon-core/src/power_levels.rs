@@ -60,6 +60,26 @@ pub struct ResolvedPowerLevels {
     pub own_level: ResolvedUserLevel,
 }
 
+impl ResolvedPowerLevels {
+    /// Resolve a member using the room-version rules already applied by the SDK.
+    pub fn for_user(&self, user_id: &str) -> ResolvedUserLevel {
+        if self
+            .privileged_creators
+            .binary_search_by(|id| id.as_str().cmp(user_id))
+            .is_ok()
+        {
+            ResolvedUserLevel::Infinite
+        } else {
+            ResolvedUserLevel::Int(
+                self.users
+                    .get(user_id)
+                    .copied()
+                    .unwrap_or(self.users_default),
+            )
+        }
+    }
+}
+
 /// One user's resolved power level: an integer, or infinite for a room
 /// creator from room version 12 onwards (ADR 0137 decision 4). Mirrors
 /// ruma's `UserPowerLevel`, which this crate cannot depend on.

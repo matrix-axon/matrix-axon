@@ -743,7 +743,7 @@ mod tests {
                 crate::engine::persist_room_state_value(ev, &value, room, client, ctx).await;
             }
         };
-        use axon_core::RoomDetailSource::{Metadata, SpaceGraph};
+        use axon_core::RoomDetailSource::{Members, Metadata, SpaceGraph};
         // Creation state can arrive while a membership write is in flight.
         persist(
             "m.room.member",
@@ -754,7 +754,7 @@ mod tests {
         .await;
         assert_eq!(
             ctx.room_details.take_pending()[room.as_str()],
-            [SpaceGraph].into()
+            [SpaceGraph, Members].into()
         );
         persist(
             "m.room.create",
@@ -763,12 +763,15 @@ mod tests {
             json!({"type":"m.space","room_version":"11"}),
         )
         .await;
-        ctx.room_details.take_pending();
+        assert_eq!(
+            ctx.room_details.take_pending()[room.as_str()],
+            [Metadata, SpaceGraph, Members].into()
+        );
         let levels = json!({"users":{"@alice:localhost":0},"state_default":50});
         persist("m.room.power_levels", "", "$demotion", levels.clone()).await;
         assert_eq!(
             ctx.room_details.take_pending()[room.as_str()],
-            [Metadata, SpaceGraph].into()
+            [Metadata, SpaceGraph, Members].into()
         );
         persist("m.room.power_levels", "", "$demotion", levels).await;
         assert!(ctx.room_details.take_pending().is_empty());
@@ -781,8 +784,16 @@ mod tests {
         .await;
         assert_eq!(
             ctx.room_details.take_pending()[room.as_str()],
-            [SpaceGraph].into()
+            [SpaceGraph, Members].into()
         );
+        persist(
+            "m.room.member",
+            "@alice:localhost",
+            "$departure",
+            json!({"membership":"leave"}),
+        )
+        .await;
+        assert!(ctx.room_details.take_pending().is_empty());
     }
 
     /// A synced redaction must prune supplementary state even if the SDK
@@ -1187,7 +1198,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 axon_core::RoomDetailSource::Metadata,
-                axon_core::RoomDetailSource::SpaceGraph
+                axon_core::RoomDetailSource::SpaceGraph,
+                axon_core::RoomDetailSource::Members
             ]
         );
         // Repeated repair is idempotent; it cannot recreate purged state.

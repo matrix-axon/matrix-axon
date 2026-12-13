@@ -683,6 +683,20 @@ impl PowerLevelsSender for GatewayAdapter {
         .await
     }
 
+    async fn cached_power_levels(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Option<ResolvedPowerLevels> {
+        tokio::time::timeout(
+            self.membership_mutation_timeout,
+            self.gateway.cached_power_levels(account_id, room_id),
+        )
+        .await
+        .ok()
+        .flatten()
+    }
+
     async fn power_levels(
         &self,
         account_id: Uuid,

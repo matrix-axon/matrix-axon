@@ -221,6 +221,14 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "bind_unavailable", message)
     }
 
+    pub(crate) fn roles_unavailable() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "roles_unavailable",
+            "Cannot filter by level while room roles are unavailable",
+        )
+    }
+
     /// `409 Conflict` — the request collides with the resource's current state
     /// (e.g. logging in an account that is already active).
     pub fn conflict(message: impl Into<String>) -> Self {

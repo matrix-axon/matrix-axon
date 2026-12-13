@@ -53,6 +53,8 @@ pub enum RoomDetailSource {
     SpaceBrowse,
     /// `GET …/pinned`: the room's pinned-event state changed.
     Pinned,
+    /// A projected membership or an input to resolved member roles changed.
+    Members,
 }
 
 /// The order an absence job confirms a room's missing metadata types (ADR

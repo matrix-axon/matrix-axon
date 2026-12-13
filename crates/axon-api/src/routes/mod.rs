@@ -47,6 +47,7 @@ pub mod matrix_oauth_browser;
 pub mod matrix_oauth_grant;
 pub mod media;
 mod media_send;
+pub mod member_page;
 pub mod membership;
 pub mod messages;
 pub mod notification_settings;

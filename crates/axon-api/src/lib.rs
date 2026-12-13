@@ -499,6 +499,10 @@ fn routes(state: AppState) -> Router {
             get(routes::rooms::room_members),
         )
         .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/members/page",
+            get(routes::member_page::member_page),
+        )
+        .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/timeline",
             get(routes::rooms::room_timeline),
         )
