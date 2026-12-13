@@ -1426,3 +1426,63 @@ async fn member_page_withholds_redacted_profiles_and_unavailable_roles() {
     assert!(f.acquirer.take().is_empty());
     f.store.delete_account_row(f.account_id).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn redacted_join_allows_cached_member_roles_but_never_acquisition() {
+    let f = joined_room().await;
+    let user = f
+        .store
+        .get_account(f.account_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id;
+    let levels = Arc::new(common::StubPowerLevels::with_read(
+        axon_core::ResolvedPowerLevels {
+            privileged_creators: vec![user.clone()],
+            ..Default::default()
+        },
+    ));
+    let app = axon_api::router(
+        read_state(f.store.clone())
+            .with_power_levels(levels.clone())
+            .with_room_detail_acquisition(f.acquirer.clone()),
+    );
+    f.store
+        .upsert_room_state_with_redaction(
+            &RoomStateUpsert {
+                account_id: f.account_id,
+                room_id: &f.room_id,
+                event_type: "m.room.member",
+                state_key: &user,
+                event_id: "$redacted-join",
+                sender: &user,
+                origin_ts: 2,
+                content: Some(json!({"membership":"join"})),
+            },
+            Some(&user),
+            RoomStateRedaction::Redacted { event_id: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .joined_epoch(f.account_id, &f.room_id)
+            .await
+            .unwrap(),
+        None
+    );
+    let path = format!(
+        "/v1/accounts/{}/rooms/{}/members/page?min_level=50",
+        f.account_id, f.room_id
+    );
+    let (status, body) = get(&app, &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["roles"], "resolved");
+    assert_eq!(body["data"]["members"][0]["power_level"], "infinite");
+    assert_eq!(body["data"]["members"][0]["user_id"], user);
+    assert_eq!(levels.calls().len(), 1);
+    assert!(f.acquirer.take().is_empty());
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}

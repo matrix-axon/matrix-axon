@@ -152,7 +152,8 @@ It returns:
   When a full key would exceed the 4,096-byte encoded cursor limit, the cursor holds its digest and the client must restart if that boundary key disappears.
   Roles do not take part in the order; a client shows privileged members with `min_level`, for example as a separate section above the list.
 - **Folding:** Unicode lowercase with Latin accents folded to their base letters and combining marks dropped, the rule the TUI's `/whereami` filter already applies (`fold_match_key` in `clients/tui/src/app/room_info.rs`), so the server's search agrees with what TUI users have.
-  It is implemented in `axon-core`; the two copies are kept in step by shared test vectors.
+  The server tests the `axon-core` implementation against `tests/fixtures/member-search.json`.
+  Running the same vectors against the TUI filter belongs to [issue 1084](https://github.com/matrix-axon/matrix-axon/issues/1084).
   Keys are computed on every read and never stored, so a change to the rule cannot leave old and new keys side by side within one listing.
 - **`total`:** members matching the filters across all pages, so a client can say "12 of 340".
 - **`complete`:** `true` while the room has an `available` snapshot in the current epoch and either it has not expired or its refresh has not failed since; `false` otherwise.

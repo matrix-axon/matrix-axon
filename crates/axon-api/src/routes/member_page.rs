@@ -294,11 +294,11 @@ pub async fn member_page(
 ) -> Result<ApiResponse<MemberPage>, ApiError> {
     check_room_id(&room_id)?;
     let filter = Filter::new(account_id, &room_id, q)?;
-    let (rows, epoch) = tokio::try_join!(
+    let (rows, joined) = tokio::try_join!(
         store.projected_members(account_id, &room_id),
-        store.joined_epoch(account_id, &room_id)
+        store.can_read_cached_roles(account_id, &room_id)
     )?;
-    let levels = if epoch.is_some() {
+    let levels = if joined {
         power.cached_power_levels(account_id, &room_id).await
     } else {
         None

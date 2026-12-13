@@ -110,8 +110,8 @@ pub use spaces::{
     SPACE_HIERARCHY_MAX_PAGE,
 };
 pub use state::{
-    AccountDataRow, AccountDataUpsert, ProjectedMember, RoomMetadataStateRow, RoomStateChanges,
-    RoomStateRedaction, RoomStateRow, RoomStateUpsert, UnappliedStateRedaction,
+    AccountDataRow, AccountDataUpsert, MemberRedaction, ProjectedMember, RoomMetadataStateRow,
+    RoomStateChanges, RoomStateRedaction, RoomStateRow, RoomStateUpsert, UnappliedStateRedaction,
     STATE_REDACTION_PAGE_SIZE,
 };
 pub use timeline_gaps::{
