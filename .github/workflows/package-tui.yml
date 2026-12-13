@@ -1,0 +1,163 @@
+name: Terminal client packages
+
+# Builds axon-tui .deb and .rpm from glibc-2.35 binaries (ubuntu-22.04 /
+# ubuntu-22.04-arm), the same floor as package.yml. A separate workflow so a
+# terminal-client change does not rebuild the server packages.
+# On version tags, the release job shares github-release-<ref> with
+# package.yml, cross-build.yml, and android-release.yml. desktop-build.yml
+# also attaches files and is not in that group. cancel-in-progress is false,
+# so a job that has started is kept. GitHub still drops an older pending job
+# when a newer one queues.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/package-tui.yml"
+      - ".github/actions/install-nfpm/**"
+      - "packaging/package-tui.sh"
+      - "packaging/package-tui-test.sh"
+      - "packaging/nfpm-pack.sh"
+      - "packaging/alias-release-asset.sh"
+      - "packaging/nfpm-tui.yaml"
+      - "packaging/axon-tui.1"
+      - "clients/tui/src/**"
+      - "clients/tui/build.rs"
+      - "clients/tui/Cargo.toml"
+      - "clients/tui/README.md"
+      - "docs/install.md"
+      - "build/THIRDPARTY"
+      - "LICENSE.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/release-version.sh"
+      - "scripts/assert-glibc-floor.sh"
+  push:
+    tags:
+      - "v*"
+      - "beta-*"
+      - "alpha-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    name: Shellcheck axon-tui packaging
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shellcheck and rpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends shellcheck rpm
+      - name: Install nFPM
+        uses: ./.github/actions/install-nfpm
+        with:
+          asset: Linux_x86_64
+      - name: Shellcheck and package layout
+        run: |
+          shellcheck packaging/package-tui.sh packaging/package-tui-test.sh packaging/nfpm-pack.sh packaging/alias-release-asset.sh
+          packaging/package-tui-test.sh
+
+  packages:
+    name: .deb and .rpm (${{ matrix.arch }})
+    needs: shellcheck
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: amd64
+            nfpm_asset: Linux_x86_64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+            nfpm_asset: Linux_arm64
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang libclang-dev rpm
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # package-tui.sh stamps the Cargo version on the .deb/.rpm, so a tag
+      # that disagrees would attach packages named for another release.
+      - name: Tag matches the workspace version
+        run: scripts/release-version.sh check
+
+      - name: Install nFPM
+        uses: ./.github/actions/install-nfpm
+        with:
+          asset: ${{ matrix.nfpm_asset }}
+
+      - name: Build axon-tui
+        run: cargo build --release -p axon-tui --bin axon-tui
+
+      # Fails if a runner-image change pulls the binary above glibc 2.35.
+      - name: Assert the binary runs on glibc 2.35
+        run: scripts/assert-glibc-floor.sh 2.35 target/release/axon-tui
+
+      - name: Package
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: packaging/package-tui.sh all
+
+      - name: Inspect artifacts
+        run: |
+          deb=$(ls target/nfpm/*.deb)
+          rpm=$(ls target/nfpm/*.rpm)
+          dpkg --info "$deb"
+          dpkg --contents "$deb"
+          rpm -qp --info "$rpm"
+          rpm -qp --list "$rpm"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axon-tui-linux-${{ matrix.arch }}-packages
+          path: target/nfpm/*
+          if-no-files-found: error
+
+  release:
+    name: Attach axon-tui packages to GitHub Release
+    needs: packages
+    if: ${{ github.ref_type == 'tag' }}
+    runs-on: ubuntu-22.04
+    # Shared with package.yml, cross-build.yml, and android-release.yml.
+    # cancel-in-progress is false, so a job that has started is not cancelled.
+    # GitHub still keeps only one pending job in the group, so a second job
+    # that queues is cancelled and its assets are never attached.
+    concurrency:
+      group: github-release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download linux packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: axon-tui-linux-*-packages
+          path: packages
+          merge-multiple: true
+
+      # releases/latest/download/axon-tui_amd64.deb is always the current
+      # stable package, which is what docs/install.md uses. Exactly one
+      # package per name.
+      - name: Add version-less names for the latest-release URLs
+        run: |
+          set -euo pipefail
+          packaging/alias-release-asset.sh packages 'axon-tui_*_amd64.deb' axon-tui_amd64.deb
+          packaging/alias-release-asset.sh packages 'axon-tui_*_arm64.deb' axon-tui_arm64.deb
+          packaging/alias-release-asset.sh packages 'axon-tui-*.x86_64.rpm' axon-tui.x86_64.rpm
+          packaging/alias-release-asset.sh packages 'axon-tui-*.aarch64.rpm' axon-tui.aarch64.rpm
+          ls -l packages
+
+      - name: Publish packages
+        uses: softprops/action-gh-release@v3
+        with:
+          files: packages/*
+          fail_on_unmatched_files: true

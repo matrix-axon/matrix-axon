@@ -1,8 +1,12 @@
 name: Native Linux packages
 
-# Builds .deb and .rpm from glibc-2.35 binaries (ubuntu-22.04 / ubuntu-22.04-arm)
-# so Debian bookworm and Ubuntu 22.04+ can run them.
-# On version tags, the same artifacts are attached to the GitHub Release that
+# Builds axon-server .deb and .rpm from glibc-2.35 binaries (ubuntu-22.04 /
+# ubuntu-22.04-arm) so Debian bookworm and Ubuntu 22.04+ can run them.
+# The terminal client's packages are package-tui.yml. Its release job shares
+# github-release-<ref> with this workflow, cross-build.yml, and
+# android-release.yml. A started job is kept. An older pending job can be
+# dropped when another one queues.
+# On version tags, the artifacts are attached to the GitHub Release that
 # cross-build.yml already fills with zip archives.
 
 on:
@@ -19,6 +23,7 @@ on:
       - "crates/axon-search/**"
       - "crates/axon-media/**"
       - ".github/actions/web-bundle/**"
+      - ".github/actions/install-nfpm/**"
       - "scripts/assert-web-embedded.sh"
       - "scripts/embed-web-smoke.sh"
       - "scripts/expect-tests.sh"
@@ -54,7 +59,7 @@ jobs:
           shellcheck -s sh packaging/scripts/postinst.sh packaging/scripts/prerm.sh packaging/scripts/postrm.sh
           shellcheck -x -s sh packaging/scripts/postinst-test.sh
           packaging/scripts/postinst-test.sh
-          shellcheck packaging/package.sh packaging/homebrew/render-formula.sh packaging/homebrew/render-cask.sh packaging/homebrew/publish-tap.sh packaging/homebrew/render-formula-test.sh
+          shellcheck packaging/package.sh packaging/package-tui.sh packaging/package-tui-test.sh packaging/nfpm-pack.sh packaging/alias-release-asset.sh packaging/homebrew/render-formula.sh packaging/homebrew/render-cask.sh packaging/homebrew/publish-tap.sh packaging/homebrew/render-formula-test.sh
           packaging/homebrew/render-formula-test.sh
 
       # release-version-test.sh runs cargo metadata. Install the toolchain
@@ -94,13 +99,9 @@ jobs:
           - runner: ubuntu-22.04
             arch: amd64
             nfpm_asset: Linux_x86_64
-            # sha256 of nfpm_2.47.0_Linux_x86_64.tar.gz
-            nfpm_sha256: 0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783
           - runner: ubuntu-22.04-arm
             arch: arm64
             nfpm_asset: Linux_arm64
-            # sha256 of nfpm_2.47.0_Linux_arm64.tar.gz
-            nfpm_sha256: 1c0f5f2999b9a974bfb04fdb0cc3306096de530ac5dbb25d739cc5f5219c919c
     steps:
       - uses: actions/checkout@v7
 
@@ -116,17 +117,9 @@ jobs:
         run: scripts/release-version.sh check
 
       - name: Install nFPM
-        env:
-          NFPM_VERSION: 2.47.0
-          NFPM_ASSET: ${{ matrix.nfpm_asset }}
-          NFPM_SHA256: ${{ matrix.nfpm_sha256 }}
-        run: |
-          curl -fsSL -o /tmp/nfpm.tgz \
-            "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_${NFPM_ASSET}.tar.gz"
-          echo "${NFPM_SHA256}  /tmp/nfpm.tgz" | sha256sum -c -
-          tar -xz -C /tmp -f /tmp/nfpm.tgz nfpm
-          sudo mv /tmp/nfpm /usr/local/bin/nfpm
-          nfpm --version
+        uses: ./.github/actions/install-nfpm
+        with:
+          asset: ${{ matrix.nfpm_asset }}
 
       # The packages carry the web client (ADR 0116). The action exports
       # AXON_WEB_DIST, which turns a missing bundle into a build error.
@@ -189,22 +182,10 @@ jobs:
       - name: Add version-less names for the latest-release URLs
         run: |
           set -euo pipefail
-          alias_one() {
-            pattern=$1
-            target=$2
-            # The glob is the point: the version is whatever this tag built.
-            # shellcheck disable=SC2086
-            set -- packages/$pattern
-            if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
-              echo "::error::expected exactly one package matching $pattern, found: $*" >&2
-              exit 1
-            fi
-            cp "$1" "packages/$target"
-          }
-          alias_one 'axon-server_*_amd64.deb' axon-server_amd64.deb
-          alias_one 'axon-server_*_arm64.deb' axon-server_arm64.deb
-          alias_one 'axon-server-*.x86_64.rpm' axon-server.x86_64.rpm
-          alias_one 'axon-server-*.aarch64.rpm' axon-server.aarch64.rpm
+          packaging/alias-release-asset.sh packages 'axon-server_*_amd64.deb' axon-server_amd64.deb
+          packaging/alias-release-asset.sh packages 'axon-server_*_arm64.deb' axon-server_arm64.deb
+          packaging/alias-release-asset.sh packages 'axon-server-*.x86_64.rpm' axon-server.x86_64.rpm
+          packaging/alias-release-asset.sh packages 'axon-server-*.aarch64.rpm' axon-server.aarch64.rpm
           ls -l packages
 
       - name: Publish packages
