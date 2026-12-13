@@ -418,8 +418,14 @@ fn check_page(key: &RoomKey, page: &SpaceChildrenPage) -> Result<Option<String>,
     }
 }
 
+/// Append the rows not already listed, stopping at [`MAX_LOADED_CHILDREN`]:
+/// a page read at 999 rows, or a walk that ends past its target, must not
+/// take the list over the cap.
 fn append_rows(rows: &mut Vec<SpaceChildRow>, seen: &mut HashSet<String>, new: Vec<SpaceChildRow>) {
     for row in new {
+        if rows.len() >= MAX_LOADED_CHILDREN {
+            break;
+        }
         if seen.insert(row.room_id.clone()) {
             rows.push(row);
         }

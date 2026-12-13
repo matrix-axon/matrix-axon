@@ -898,6 +898,39 @@ async fn a_failed_crawl_is_resumed_once_its_backoff_ends() {
 }
 
 #[tokio::test]
+async fn loading_more_stops_at_the_cap_even_mid_page() {
+    let ids = |range: std::ops::Range<usize>| -> Vec<Value> {
+        range
+            .map(|n| child(&format!("!r{n}:srv"), false, Value::Null))
+            .collect()
+    };
+    let mut stub = Stub::new(vec![Reply::ok(page(ids(990..1040), Some("c2"), 2000))]).await;
+    // The opening walk goes to the closed port; only the page reaches the stub.
+    let (mut app, mut rx) = wired(app());
+    let now = Instant::now();
+    app.open_space_children(space_key());
+    // Short or deduplicated pages can leave a list just under the cap.
+    settle_list(&mut app, Ok(list(ids(0..990), Some("c1"), 2000)), now);
+    app.client = stub.client.clone();
+    for _ in 0..200 {
+        if state(&app).read.request.is_some() {
+            break;
+        }
+        app.handle_key(key(KeyCode::PageDown)).await;
+    }
+    stub.request().await;
+    // The failed opening walk's late answer is dropped on the way.
+    while state(&app).read.request.is_some() {
+        let outcome = next_outcome(&mut rx).await;
+        app.apply_space_children_outcome_at(outcome, now, NOW_MS);
+    }
+
+    assert_eq!(state(&app).rows().len(), MAX_LOADED_CHILDREN);
+    assert!(!state(&app).can_load_more());
+    assert!(line(&text(&app), "Children:").ends_with("(this list loads at most 1000)"));
+}
+
+#[tokio::test]
 async fn closing_cancels_reads_and_drops_late_answers() {
     let (mut app, _rx) = wired(app());
     app.open_space_children(space_key());
