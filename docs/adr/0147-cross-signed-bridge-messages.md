@@ -169,6 +169,14 @@ Production integration and activation requirements are tracked in [issue #1420](
   Today the SDK discards the index and [the live handler lacks ciphertext](0015-event-store-schema.md), so a fallback-only ledger misses reuse across the two paths.
   Obtain authenticated index and message evidence for successful SDK decryptions, measure the cost and test both delivery orders.
   Historical successes without ciphertext cannot be reconstructed from current metadata.
+- Measure lock waits and delivery latency when bridge traffic competes with ordinary decryption and summary writes in a busy room.
+  Separate time waiting for the room redaction lock from time waiting for `FOR NO KEY UPDATE` on `room_summaries`, which even linked reads acquire.
+  If a lighter lock is needed, test concurrent summary updates, bridge revocation and room purge for deadlocks and stale admissions.
+- Measure growth of `megolm_replay` and its indexes at the combined SDK and fallback message rate.
+  Budget for account-lifetime retention or validate a compaction policy that preserves both the session-index and event ID checks.
+  A session missing from the local SDK store can return through key recovery.
+  Test replay after key recovery and room purge before allowing any pruning.
+  Use a new migration for any schema change.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict.
   Verify the timelines and other message displays in client changes.
