@@ -616,6 +616,58 @@ describe('Composer drafts (M-W6 step 5b)', () => {
       expect(textarea.style.height).toBe('250px')
     })
 
+    // The drag starts from the height on screen, not the resting one, so the
+    // field does not jump under the pointer. What it is dragged to is then the
+    // resting height, even when that is still well above one row.
+    it('saves a grip drag from the grown height as the resting height', () => {
+      const onHeightChange = vi.fn()
+      const { textarea, getByRole } = renderComposer({ onHeightChange })
+      measureAs(textarea)
+      type(textarea, 'a long draft', 200)
+      const grip = getByRole('button', { name: 'Resize message input' })
+      grip.setPointerCapture = vi.fn()
+
+      fireEvent(
+        grip,
+        new MouseEvent('pointerdown', { clientY: 300, bubbles: true }),
+      )
+      act(() => {
+        window.dispatchEvent(new MouseEvent('pointermove', { clientY: 310 }))
+        window.dispatchEvent(new MouseEvent('pointerup'))
+      })
+
+      expect(onHeightChange).toHaveBeenLastCalledWith(190)
+      expect(textarea.style.height).toBe('190px')
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('190px')
+    })
+
+    // The drag starts from the height on screen, not the resting one, so the
+    // field does not jump under the pointer. What it is dragged to is then the
+    // resting height, even when that is still well above one row.
+    it('saves a grip drag from the grown height as the resting height', () => {
+      const onHeightChange = vi.fn()
+      const { textarea, getByRole } = renderComposer({ onHeightChange })
+      measureAs(textarea)
+      type(textarea, 'a long draft', 200)
+      const grip = getByRole('button', { name: 'Resize message input' })
+      grip.setPointerCapture = vi.fn()
+
+      fireEvent(
+        grip,
+        new MouseEvent('pointerdown', { clientY: 300, bubbles: true }),
+      )
+      act(() => {
+        window.dispatchEvent(new MouseEvent('pointermove', { clientY: 310 }))
+        window.dispatchEvent(new MouseEvent('pointerup'))
+      })
+
+      expect(onHeightChange).toHaveBeenLastCalledWith(190)
+      expect(textarea.style.height).toBe('190px')
+      type(textarea, '', 38)
+      expect(textarea.style.height).toBe('190px')
+    })
+
     it('resumes growing when the height is reset during a draft', () => {
       const { textarea } = renderComposer()
       measureAs(textarea)
