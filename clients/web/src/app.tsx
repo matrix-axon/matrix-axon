@@ -887,21 +887,25 @@ function ShellChrome() {
     url: string
     controller: AbortController
   } | null>(null)
-  const notificationRecovery = useMemo(
-    () =>
-      tap?.url === location.url
-        ? { reason: 'notification' as const, signal: tap.controller.signal }
-        : undefined,
-    [tap, location.url],
-  )
-  useLayoutEffect(() => {
-    if (!tap) return
-    if (tap.url !== location.url) {
-      setTap(null)
-      return
+  // A lookup can discover the thread after the tap. Keep the controller
+  // and shared lookup across that one explicit replacement of the URL.
+  const controller = tap?.url === location.url ? tap.controller : undefined
+  const notificationRecovery = useMemo(() => {
+    if (!controller) return undefined
+    return {
+      reason: 'notification' as const,
+      signal: controller.signal,
+      followThread(url: string) {
+        setTap((current) =>
+          current?.controller === controller ? { ...current, url } : current,
+        )
+      },
     }
-    return () => tap.controller.abort()
-  }, [tap, location.url])
+  }, [controller])
+  useLayoutEffect(() => () => controller?.abort(), [controller])
+  useLayoutEffect(() => {
+    if (tap && !controller) setTap(null)
+  }, [tap, controller])
 
   // Open the room a notification tap names. A thread reply is not on the main
   // timeline, so that tap keeps the thread open. The platform holds a tap that

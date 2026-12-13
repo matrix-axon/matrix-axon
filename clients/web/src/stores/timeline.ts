@@ -559,13 +559,27 @@ export function createTimelineStore(
    * cursor onto the new slice, leaving a silent gap and a stale cursor; and
    * of two racing replacements the *older* response could win (WCR-03).
    */
-  let sliceGeneration = 0
+  // Zero means no jump or head has landed yet. A live frame can populate
+  // this first slice before its first GET, so even that merge must be newer
+  // than parkedGeneration to clear the loading placeholder.
+  let sliceGeneration = 1
   /**
    * The generation of the newest replacement that moves the slice somewhere
    * other than the head — a jump, a date jump, or `resumeAtHead`. A head load
    * issued before one of these must not paint: the reader asked to be elsewhere.
    */
   let parkedGeneration = 0
+  let pendingJump: Promise<HeadLoadOutcome> | undefined
+
+  async function trackJump(jump: Promise<HeadLoadOutcome>) {
+    pendingJump = jump
+    try {
+      return await jump
+    } finally {
+      if (pendingJump === jump) pendingJump = undefined
+    }
+  }
+
   /**
    * The issuing generation of the newest head page applied. Head loads ask for
    * the same thing, so whichever lands first may paint — but not one issued
@@ -884,7 +898,9 @@ export function createTimelineStore(
       parkedGeneration = generation
     }
     const liveIssuedAt = liveSeq
+    const issued = recoveryGeneration
     const page = await fetchPage(query, recovery)
+    if (head && issued !== recoveryGeneration) return 'superseded'
     // A jump is owned by the newest replacement alone. A head load is also
     // owned past a *sibling head load*, since both ask for the same page:
     // waiting on the newest alone let a sibling stalled on a slow link hold
@@ -933,7 +949,7 @@ export function createTimelineStore(
     startTs: number,
     endTs: number,
     anchor: ((event: EventDto) => boolean) | undefined,
-  ): Promise<void> {
+  ): Promise<HeadLoadOutcome> {
     loading.value = true
     const generation = ++sliceGeneration
     parkedGeneration = generation
@@ -958,9 +974,9 @@ export function createTimelineStore(
       resolveReplyTargets(page.events)
       replayLiveSince(liveIssuedAt)
     }
-    if (generation === sliceGeneration) {
-      loading.value = false
-    }
+    if (generation !== sliceGeneration) return 'superseded'
+    loading.value = false
+    return page === null ? 'failed' : 'applied'
   }
 
   function dateJumpAnchors(
@@ -2190,11 +2206,16 @@ export function createTimelineStore(
     // slice — the reconnect gap-fill — merges instead (WCR-05).
     // `atEnd` flips inside the load's success path, never eagerly — a failed
     // head fetch must leave a jumped-back slice marked as history.
-    loadLatest: (recovery) => {
-      // On a cold notification jump the slice is still empty. Starting a
-      // replacement here would supersede the jump with an unrelated page.
-      if (recovery && loading.peek() && !reachedEnd.peek()) {
-        return Promise.resolve('declined')
+    loadLatest: function loadLatest(recovery): Promise<HeadLoadOutcome> {
+      // A head replacement would supersede a cold jump. Let the jump win,
+      // but still repair a missed head if it fails and we stayed here.
+      if (recovery && pendingJump && parkedGeneration === sliceGeneration) {
+        const generation = sliceGeneration
+        return pendingJump.then((outcome) => {
+          if (generation !== sliceGeneration || recovery.signal.aborted)
+            return 'superseded'
+          return outcome === 'failed' ? loadLatest(recovery) : 'declined'
+        })
       }
       // When the load began, so the readout can tell a settle from an
       // abandoned open of this room apart from one belonging to the current
@@ -2229,20 +2250,20 @@ export function createTimelineStore(
       )
       return load
     },
-    jumpTo: async (atTs: number, recovery) => {
+    jumpTo: (atTs: number, recovery) => {
       // The page at `atTs` ends somewhere in history. Pessimistic on purpose:
       // a jump near the present costs one `loadNewer` that comes back empty
       // and flips this back, which is cheaper than ever faking contiguity.
       reachedEnd.value = false
-      return replaceSlice({ at_ts: atTs }, recovery)
+      return trackJump(replaceSlice({ at_ts: atTs }, recovery))
     },
-    jumpToDate: (
+    jumpToDate: async (
       startTs: number,
       endTs: number,
       anchor?: (event: EventDto) => boolean,
     ) => {
       reachedEnd.value = false
-      return replaceSliceForDate(startTs, endTs, anchor)
+      await trackJump(replaceSliceForDate(startTs, endTs, anchor))
     },
     loadNewer,
 

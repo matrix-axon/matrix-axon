@@ -149,6 +149,20 @@ test('a tap on the newest thread reply marks the thread read', async ({
   await expect(page).toHaveURL(/&event=%24r30$/)
 })
 
+test('closing a thread discovered from an event-only tap reveals the latest room message', async ({
+  page,
+}) => {
+  await openAt(page, `?event=${encodeURIComponent(NEWEST_REPLY.event_id)}`)
+  const panel = page.locator('.thread-panel')
+  await expect(
+    panel.getByText(NEWEST_REPLY.body, { exact: true }),
+  ).toBeInViewport()
+  await panel.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(
+    page.locator('.room-stream').getByText(NEWEST.body, { exact: true }),
+  ).toBeInViewport()
+})
+
 test.describe('mobile foreground recovery', () => {
   test.use({
     userAgent: async ({ browserName }, provide) => {

@@ -5,7 +5,9 @@ import type { PinnedMessagesToggleProps } from './components/PinnedMessages'
 
 export interface ShellActions {
   /** Only the current notification navigation owns retries for its target. */
-  notificationRecovery?: NotificationRecovery
+  notificationRecovery?: NotificationRecovery & {
+    followThread(url: string): void
+  }
   jumpAction: (() => void) | null
   setJumpAction(action: (() => void) | null): void
   openUnreadThreads(): void

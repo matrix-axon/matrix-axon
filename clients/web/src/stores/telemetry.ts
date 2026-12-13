@@ -63,6 +63,7 @@ export const PERSISTED_MARKS: readonly string[] = [
   // request failed on a connection that was otherwise up.
   'live:open',
   'live:close',
+  // Recovery records trigger, scope, attempt, status and cancellation only.
   'live:recovery',
   'transition:back',
   // The shell transport's counters and which transport they describe

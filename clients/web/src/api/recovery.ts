@@ -94,12 +94,8 @@ export function lookupTarget(
   if (target?.accountId === accountId && target.eventId === eventId)
     return target.result
   const result = fetchTarget(api, accountId, eventId, recovery)
-  if (recovery) {
-    recovery.target = { accountId, eventId, result }
-    const clear = () => {
-      if (recovery.target?.result === result) delete recovery.target
-    }
-    void result.then(clear, clear)
-  }
+  // A thread discovered by this lookup mounts after the promise settles.
+  // The shell releases the lookup with the tap on navigation or a new tap.
+  if (recovery) recovery.target = { accountId, eventId, result }
   return result
 }

@@ -4048,34 +4048,53 @@ describe('RoomPage', () => {
     }
   })
 
-  it('a ?event= deep link into a thread reply opens the thread instead of jumping the room stream', async () => {
-    server.use(
-      http.get(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/events/:eventId`, () =>
-        HttpResponse.json({
-          data: event('$reply', T0, {
-            relates_to: { rel_type: 'm.thread', event_id: '$root' },
+  it.each(['cold', 'warm'])(
+    'a ?event= link to a reply opens the thread and loads the %s room behind it',
+    async (state) => {
+      const reply = event('$reply', T0, {
+        relates_to: { rel_type: 'm.thread', event_id: '$root' },
+      })
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/events/:eventId`,
+          () =>
+            HttpResponse.json({
+              data: reply,
+            }),
+        ),
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/threads/:rootId/timeline`,
+          () =>
+            HttpResponse.json({ data: { events: [reply], next_cursor: null } }),
+        ),
+        http.get(TIMELINE_PATH, () =>
+          HttpResponse.json({
+            data: {
+              events: [event('$latest', T0 + 1), reply],
+              next_cursor: null,
+            },
           }),
-        }),
-      ),
-      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({ data: [] }),
-      ),
-      http.get(TIMELINE_PATH, () =>
-        HttpResponse.json({ data: { events: [], next_cursor: null } }),
-      ),
-    )
-    window.history.replaceState(
-      null,
-      '',
-      `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}?event=%24reply`,
-    )
-    const services = testServices()
-    render(routedRoomPage(services))
+        ),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}?event=%24reply`,
+      )
+      const services = testServices()
+      if (state === 'warm')
+        services.timelines.acquire(ACCOUNT, ROOM).ingestLive(reply)
+      const { findByText } = render(routedRoomPage(services))
 
-    await waitFor(() =>
-      expect(window.location.search).toBe('?thread=%24root&event=%24reply'),
-    )
-  })
+      await waitFor(() =>
+        expect(window.location.search).toBe('?thread=%24root&event=%24reply'),
+      )
+      await findByText('body of $latest')
+    },
+  )
 
   it('a cold thread-reply deep link leaves the room stream pinned to its tail', async () => {
     // A thread notification's own URL: `?thread=<root>&event=<reply>`. The
@@ -6167,11 +6186,14 @@ describe('RoomPage reconnect gap-fill', () => {
     expect(headLoads()).toBe(1)
   })
 
-  it('repairs a missed message and room list on a short mobile resume without a socket open', async () => {
+  it('repairs missed messages, members and the room list on a short mobile resume without a socket open', async () => {
     const services = testServices({ mobile: true })
     services.live.start()
     onTestFinished(() => services.live.stop())
-    const { findByText } = renderRoom([event('$1', T0)], { services })
+    const members = vi.fn(() => [member('@alice:hs', 'join', 'Alice')])
+    const { findByText } = renderRoom([event('$1', T0)], { services, members })
+    await waitFor(() => expect(members).toHaveBeenCalled())
+    members.mockClear()
     await findByText('body of $1')
     await services.rooms.ensureLoaded()
     let lists = 0
@@ -6201,6 +6223,7 @@ describe('RoomPage reconnect gap-fill', () => {
       }
       await findByText('body of $missed', {}, { timeout: 2500 })
       await waitFor(() => expect(services.rooms.rooms.value).toEqual([]))
+      expect(members).toHaveBeenCalledTimes(1)
       expect([lists, heads]).toEqual([2, 2])
       expect(services.sockets).toHaveLength(1)
     } finally {

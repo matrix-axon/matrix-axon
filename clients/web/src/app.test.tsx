@@ -222,10 +222,10 @@ describe('App', () => {
     expect(window.location.search).toBe('?event=%24evt')
   })
 
-  it.each(['room', 'thread'])(
+  it.each(['room', 'thread', 'discovered thread'])(
     'recovers a %s notification after both lookup and jump fail transiently',
     async (scope) => {
-      const thread = scope === 'thread'
+      const thread = scope !== 'room'
       const tap = renderForTap()
       const target = {
         account_id: ACCOUNT,
@@ -260,7 +260,7 @@ describe('App', () => {
           },
         ),
       )
-      tap('$tap', thread ? '$root' : null)
+      tap('$tap', scope === 'thread' ? '$root' : null)
       await screen.findByText('target after resume', {}, { timeout: 2500 })
       expect(window.location.search).toBe(
         thread ? '?thread=%24root&event=%24tap' : '?event=%24tap',

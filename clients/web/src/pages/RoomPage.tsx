@@ -897,7 +897,7 @@ export function RoomPage() {
 
   // Jump to the `?event=` target — on a cold deep link *and* whenever the
   // query changes while the room is already open (WCR-09; M-W10's search
-  // results navigate this way). An event already in the loaded slice needs
+  // results navigate this way). A visible event in the loaded slice needs
   // no page change — the Timeline reveal effect scrolls it into view. A
   // network-level failure falls back to the newest page, whose own error
   // handling owns the surface (WCR-02).
@@ -905,7 +905,35 @@ export function RoomPage() {
     if (highlighted === null) {
       return
     }
-    if (timelineContainsEvent(timeline.events.value, highlighted)) {
+    const loaded = timeline.events.value.find(
+      (event) => event.event_id === highlighted,
+    )
+    // Thread replies are in the room slice but hidden from the main stream.
+    // A resume can already have fetched the reply before the tap arrives.
+    const revealThread = (rootId: string) => {
+      setResolvedThreadAnchor({
+        scope: viewScope,
+        eventId: highlighted,
+        rootId,
+      })
+      if (rootId === openThread) return
+      // A cold ?event= open left the initial load to this effect. The thread
+      // owns the jump, so load the room behind it as for a ?thread= open.
+      if (
+        !loaded &&
+        openThread === null &&
+        timeline.loading.peek() &&
+        timeline.atEnd.peek()
+      ) {
+        void timeline.loadLatest()
+      }
+      const url = localThreadEventPath(accountId, roomId, rootId, highlighted)
+      notificationRecovery?.followThread(url)
+      location.route(url, true)
+    }
+    if (loaded) {
+      const rootId = threadRootId(loaded)
+      if (rootId !== null && rootId !== openThread) revealThread(rootId)
       return
     }
     const resolved = resolvedDeepLink.current
@@ -944,28 +972,8 @@ export function RoomPage() {
           }
           const rootId = threadRootId(data.data)
           resolvedDeepLink.current = { eventId: highlighted, rootId }
-          // A thread reply has no row in the main room stream to jump to —
-          // it only ever renders inside its thread's own panel. Route
-          // straight there instead of jumping the main timeline toward the
-          // reply's timestamp, which would land near the thread root but
-          // never open the thread (or reveal the reply itself).
           if (rootId !== null) {
-            setResolvedThreadAnchor({
-              scope: `${accountId}\0${roomId}`,
-              eventId: highlighted,
-              rootId,
-            })
-            if (rootId !== openThread) {
-              location.route(
-                localThreadEventPath(accountId, roomId, rootId, highlighted),
-                true,
-              )
-            }
-            // Already open (a thread notification's own URL): the panel
-            // resolves and reveals the reply, and this stream stays at the
-            // live end the mount effect loaded — as it does once the route
-            // above lands. Jumping it toward the reply's timestamp parked the
-            // room in history behind a thread the reader was looking at.
+            revealThread(rootId)
             return
           }
           const outcome = await timeline.jumpTo(
@@ -1008,6 +1016,7 @@ export function RoomPage() {
     location,
     dropUnsatisfiableAnchor,
     deepLinkGeneration,
+    viewScope,
     notificationRecovery,
   ])
 
@@ -1485,7 +1494,7 @@ export function RoomPage() {
     () =>
       live.onRecovery((recovery) => {
         void timeline.loadLatest(recovery)
-        if (recovery.reason === 'reconnect') inBackground(members.refresh())
+        inBackground(members.refresh())
       }),
     [live, timeline, members],
   )

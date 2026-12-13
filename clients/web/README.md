@@ -81,7 +81,7 @@ that paints before `/v1/rooms` answers and reconciles in place, marked
 default and switchable off under Settings → General → Rooms, which also erases what
 was stored).
 
-On mobile, returning to the foreground refreshes the room list, open room, and open thread even if the live connection stays open.
+On mobile, returning to the foreground refreshes the room list, the open room and its members, and the open thread even if the live connection stays open.
 A quick reconnect covers the same refresh.
 If the network is still coming back, Axon retries transient failures up to three times, including the event lookup and timeline jump for a notification tap.
 Reading older messages keeps your place.
