@@ -10,15 +10,23 @@ const repoRoot = resolve(webRoot, '..', '..')
 const schemaPath = join(webRoot, 'src', 'api', 'schema.d.ts')
 const tempDir = mkdtempSync(join(tmpdir(), 'axon-web-schema-'))
 const tempSchemaPath = join(tempDir, 'schema.d.ts')
-const pnpm = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm'
+// Run the generator's own entry point with this node rather than through pnpm:
+// on Windows pnpm is a `.cmd` shim or a native `.exe` depending on how it was
+// installed, and node refuses to spawn a `.cmd` without a shell.
+const generator = join(
+  webRoot,
+  'node_modules',
+  'openapi-typescript',
+  'bin',
+  'cli.js',
+)
 
 try {
   try {
     execFileSync(
-      pnpm,
+      process.execPath,
       [
-        'exec',
-        'openapi-typescript',
+        generator,
         join(repoRoot, 'openapi', 'openapi.json'),
         '-o',
         tempSchemaPath,
@@ -26,6 +34,7 @@ try {
       { cwd: webRoot, stdio: 'inherit' },
     )
   } catch (error) {
+    console.error(error instanceof Error ? error.message : error)
     console.error(
       [
         'Failed to generate clients/web/src/api/schema.d.ts for comparison.',
