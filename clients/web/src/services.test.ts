@@ -161,7 +161,8 @@ function roomsStub() {
     confirmed: computed(() => false),
     error: signal<string | null>(null),
     titles: computed(() => new Map<string, string>()),
-    dmAvatars: computed(() => new Map<string, string>()),
+    dmAvatar: () => null,
+    hydrateDmAvatar: () => {},
     refresh: () => {
       refreshes += 1
       return Promise.resolve()

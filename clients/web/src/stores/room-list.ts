@@ -117,20 +117,26 @@ export function dmPeerAvatarFromMembers(
 }
 
 /**
+ * Whether a row shows the DM peer's avatar: a direct room, named or not, with
+ * no avatar of its own. Only these rooms are worth a `/members` read for it.
+ */
+export function wantsDmPeerAvatar(room: RoomDto): boolean {
+  return isLikelyDm(room) && blank(room.avatar_url)
+}
+
+/**
  * Avatar shown on a room-list row: the room's own `avatar_url` when set,
- * else a cached DM peer avatar, else none (the colored letter).
+ * else, for a direct room, the peer avatar the rooms store resolved
+ * (`dmAvatar`), else none (the colored letter).
  */
 export function roomListAvatarUrl(
   room: RoomDto,
-  dmAvatars: ReadonlyMap<string, string>,
+  dmAvatar: string | null,
 ): string | null {
   if (!blank(room.avatar_url)) {
     return room.avatar_url!
   }
-  if (!isLikelyDm(room)) {
-    return null
-  }
-  return dmAvatars.get(roomKey(room)) ?? null
+  return isLikelyDm(room) ? dmAvatar : null
 }
 
 /**

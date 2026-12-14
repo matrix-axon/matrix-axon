@@ -4,9 +4,17 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { createApiClient } from '../api/client'
 import { memoryStorage } from '../test/memory-storage'
 import { cacheNamespace, createMemoryCacheStore } from './cache-store'
-import { createRoomListCache, type RoomListCache } from './room-list-cache'
+import {
+  createRoomListCache,
+  type DmAvatarEntry,
+  type RoomListCache,
+} from './room-list-cache'
 import { roomTitle, type RoomDto } from './room-list'
-import { createRoomsStore } from './rooms'
+import {
+  createRoomsStore,
+  DM_AVATAR_MAX_AGE_MS,
+  DM_AVATAR_RESTORE_DEADLINE_MS,
+} from './rooms'
 
 const BASE_URL = 'http://axon.test'
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
@@ -409,6 +417,8 @@ describe('room-list cache', () => {
       readServerView: () => inner.readServerView(),
       writeServerView: (view, options) => inner.writeServerView(view, options),
       forgetServerView: () => inner.forgetServerView(),
+      readDmAvatars: () => inner.readDmAvatars(),
+      writeDmAvatars: (entries) => inner.writeDmAvatars(entries),
     })
     // Sign-out lands while the boot read is still in flight. It leaves exactly
     // the pristine state the hydrate guard treats as safe to write into —
@@ -571,6 +581,8 @@ describe('room-list cache', () => {
       writeServerView: (view, options) =>
         roomList.writeServerView(view, options),
       forgetServerView: () => roomList.forgetServerView(),
+      readDmAvatars: () => roomList.readDmAvatars(),
+      writeDmAvatars: (entries) => roomList.writeDmAvatars(entries),
     }
     const store = createRoomsStore(api(), memoryStorage(), spy, {
       cacheWriteDelayMs: 20,
@@ -603,6 +615,8 @@ describe('room-list cache', () => {
       writeServerView: (view, options) =>
         roomList.writeServerView(view, options),
       forgetServerView: () => roomList.forgetServerView(),
+      readDmAvatars: () => roomList.readDmAvatars(),
+      writeDmAvatars: (entries) => roomList.writeDmAvatars(entries),
     }
     const store = createRoomsStore(api(), memoryStorage(), spy, {
       cacheWriteDelayMs: 60_000,
@@ -693,5 +707,223 @@ describe('ensureLoaded', () => {
 
     await store.ensureLoaded()
     expect(calls).toBe(1)
+  })
+})
+
+describe('DM peer avatars (issue #992)', () => {
+  const BOB_DM = {
+    account_id: ACCOUNT,
+    account_user_id: '@me:example.org',
+    room_id: '!bob-dm:hs',
+    name: 'Bob',
+    last_activity_ts: 300,
+    notification_count: 0,
+    highlight_count: 0,
+    is_direct: true,
+  } as RoomDto
+  const CAROL_DM = { ...BOB_DM, room_id: '!carol-dm:hs', name: 'Carol' }
+  const BOB_KEY = `${ACCOUNT}/${BOB_DM.room_id}`
+  const CAROL_KEY = `${ACCOUNT}/${CAROL_DM.room_id}`
+  const ME = { user_id: '@me:example.org', membership: 'join' }
+
+  /** Serve both DMs; Bob has an avatar, Carol has none. Counts reads. */
+  function serveDms(bobAvatar = 'mxc://hs/bob') {
+    const memberCalls: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [BOB_DM, CAROL_DM] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          const roomId = String(params.roomId)
+          memberCalls.push(roomId)
+          const peer =
+            roomId === BOB_DM.room_id
+              ? {
+                  user_id: '@bob:example.org',
+                  membership: 'join',
+                  avatar_url: bobAvatar,
+                }
+              : { user_id: '@carol:example.org', membership: 'join' }
+          return HttpResponse.json({ data: [ME, peer] })
+        },
+      ),
+    )
+    return memberCalls
+  }
+
+  const waitForDmAvatars = async (
+    roomList: RoomListCache,
+    until: (entries: ReadonlyMap<string, DmAvatarEntry> | undefined) => boolean,
+  ) => {
+    for (let i = 0; i < 200; i += 1) {
+      const entries = await roomList.readDmAvatars()
+      if (until(entries)) return entries
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    return roomList.readDmAvatars()
+  }
+
+  it('persists resolved avatars, so the next launch paints them without asking', async () => {
+    const memberCalls = serveDms()
+    const { roomList } = harness()
+    const first = createRoomsStore(api(), memoryStorage(), roomList)
+    await first.refresh()
+    for (const room of first.rooms.value) {
+      first.hydrateDmAvatar(room)
+    }
+    await expect.poll(() => memberCalls.length, { timeout: 2000 }).toBe(2)
+    await expect.poll(() => first.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    // The page-hide flush, rather than waiting out the write-back delay.
+    first.flushCacheWrite()
+    const saved = await waitForDmAvatars(roomList, (e) => e?.size === 2)
+    expect(saved?.get(BOB_KEY)?.avatar).toBe('mxc://hs/bob')
+    // "No avatar" is an answer too, or every launch would ask again.
+    expect(saved?.get(CAROL_KEY)?.avatar).toBeNull()
+
+    const next = createRoomsStore(api(), memoryStorage(), roomList)
+    await expect.poll(() => next.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    await next.refresh()
+    for (const room of next.rooms.value) {
+      next.hydrateDmAvatar(room)
+    }
+    await settle()
+    expect(memberCalls).toHaveLength(2)
+    first.resetSession()
+    next.resetSession()
+  })
+
+  it('waits for the restore before asking, so a fresh cached answer is not re-read', async () => {
+    const memberCalls = serveDms()
+    const { roomList } = harness()
+    roomList.writeDmAvatars(
+      new Map([[BOB_KEY, { avatar: 'mxc://hs/bob', at: Date.now() }]]),
+    )
+    await waitForDmAvatars(roomList, (e) => e?.size === 1)
+
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    // Before the restore can have landed: a row rendered from a cached list.
+    store.hydrateDmAvatar(BOB_DM)
+    await expect.poll(() => store.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    await settle()
+    expect(memberCalls).toEqual([])
+    store.resetSession()
+  })
+
+  it('stops waiting for a stalled restore and asks anyway', async () => {
+    const memberCalls = serveDms()
+    const { roomList } = harness()
+    const stalled: RoomListCache = {
+      ...roomList,
+      // An IndexedDB open blocked by another tab: it never answers.
+      readDmAvatars: () => new Promise(() => {}),
+    }
+    const store = createRoomsStore(api(), memoryStorage(), stalled)
+    store.hydrateDmAvatar(BOB_DM)
+    await settle()
+    expect(memberCalls).toEqual([])
+    await expect
+      .poll(() => store.dmAvatar(BOB_KEY), {
+        timeout: DM_AVATAR_RESTORE_DEADLINE_MS + 1000,
+      })
+      .toBe('mxc://hs/bob')
+    expect(memberCalls).toEqual([BOB_DM.room_id])
+    store.resetSession()
+  })
+
+  it('asks again once a cached avatar is older than a day', async () => {
+    const memberCalls = serveDms('mxc://hs/bob-new')
+    const { roomList } = harness()
+    roomList.writeDmAvatars(
+      new Map([
+        [
+          BOB_KEY,
+          { avatar: 'mxc://hs/bob', at: Date.now() - DM_AVATAR_MAX_AGE_MS - 1 },
+        ],
+      ]),
+    )
+    await waitForDmAvatars(roomList, (e) => e?.size === 1)
+
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    // The old picture paints at once, and the read replaces it.
+    await expect.poll(() => store.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    store.hydrateDmAvatar(BOB_DM)
+    await expect.poll(() => store.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob-new')
+    expect(memberCalls).toEqual([BOB_DM.room_id])
+    store.resetSession()
+  })
+
+  it('prunes avatars of rooms the confirmed list no longer holds', async () => {
+    serveDms()
+    const { roomList } = harness()
+    const GONE_KEY = `${ACCOUNT}/!gone:hs`
+    roomList.writeDmAvatars(
+      new Map([[GONE_KEY, { avatar: 'mxc://hs/gone', at: Date.now() }]]),
+    )
+    await waitForDmAvatars(roomList, (e) => e?.size === 1)
+
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    await store.refresh()
+    store.hydrateDmAvatar(BOB_DM)
+    await expect.poll(() => store.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    store.flushCacheWrite()
+    const saved = await waitForDmAvatars(
+      roomList,
+      (e) => e?.has(BOB_KEY) === true,
+    )
+    expect([...(saved?.keys() ?? [])]).toEqual([BOB_KEY])
+    store.resetSession()
+  })
+
+  it("does not paint the previous reader's cached avatars after a sign-out", async () => {
+    const { roomList } = harness()
+    roomList.writeDmAvatars(
+      new Map([[BOB_KEY, { avatar: 'mxc://hs/bob', at: Date.now() }]]),
+    )
+    await waitForDmAvatars(roomList, (e) => e?.size === 1)
+
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    // Signed out while the boot read is still in flight.
+    store.resetSession()
+    await settle()
+    expect(store.dmAvatar(BOB_KEY)).toBeNull()
+  })
+
+  it('neither reads nor writes avatars while the setting is off', async () => {
+    let enabled = true
+    const { roomList } = harness({ enabled: () => enabled })
+    roomList.writeDmAvatars(
+      new Map([[BOB_KEY, { avatar: 'mxc://hs/bob', at: 1 }]]),
+    )
+    await waitForDmAvatars(roomList, (e) => e?.size === 1)
+    enabled = false
+    expect(await roomList.readDmAvatars()).toBeUndefined()
+    roomList.writeDmAvatars(new Map([[CAROL_KEY, { avatar: null, at: 2 }]]))
+    await settle()
+    enabled = true
+    expect([...((await roomList.readDmAvatars())?.keys() ?? [])]).toEqual([
+      BOB_KEY,
+    ])
+  })
+
+  it('skips malformed entries and keeps the rest', async () => {
+    const { cache, roomList } = harness()
+    const namespace = await cacheNamespace(BASE_URL, 'tok-test')
+    await cache.write('meta', `dm-avatars.v1\0${namespace}`, {
+      version: 1,
+      savedAt: 1,
+      entries: [
+        [BOB_KEY, 'mxc://hs/bob', 1],
+        [CAROL_KEY, 'https://evil.example/x.png', 1],
+        ['', null, 1],
+        [CAROL_KEY, null, 'yesterday'],
+        'junk',
+      ],
+    })
+    const entries = await roomList.readDmAvatars()
+    expect([...(entries ?? [])]).toEqual([
+      [BOB_KEY, { avatar: 'mxc://hs/bob', at: 1 }],
+    ])
   })
 })

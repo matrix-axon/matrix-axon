@@ -1411,6 +1411,11 @@ function RoomRow({
     }
   }, [key, previewEnabled, rooms, room])
   const showPreview = previewEnabled && preview !== undefined
+  // Per rendered row, like the preview: the list is windowed, so this asks
+  // for the DMs on screen rather than every DM in the account (issue #992).
+  useEffect(() => {
+    rooms.hydrateDmAvatar(room)
+  }, [rooms, room])
 
   const moveBy = (toIndex: number, debounce: boolean) => {
     favourites.move(key, toIndex, visibleKeys, favouriteCount, {
@@ -1543,7 +1548,7 @@ function RoomRow({
       >
         <RoomAvatar
           accountId={room.account_id}
-          mxcUrl={roomListAvatarUrl(room, rooms.dmAvatars.value)}
+          mxcUrl={roomListAvatarUrl(room, rooms.dmAvatar(key))}
           title={title}
           color={roomAvatarColor(key)}
         />

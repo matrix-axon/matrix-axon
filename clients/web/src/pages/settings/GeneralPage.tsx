@@ -342,9 +342,9 @@ export function RoomSettings() {
       </label>
       <p class="muted">
         Shows your rooms immediately rather than wait for the server, and keeps
-        them visible when you're offline. Stores room names, topics and unread
-        counts unencrypted on this device. Turning this off erases any stored
-        data.
+        them visible when you're offline. Stores room names, topics, unread
+        counts and the addresses of room and contact pictures unencrypted on
+        this device. Turning this off erases any stored data.
       </p>
       <button type="button" onClick={() => void markAllRead()}>
         {markingRead ? 'Marking…' : 'Mark all as read'}
