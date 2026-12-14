@@ -307,11 +307,9 @@ The room and the affected card on **Accounts** also warn when your own Matrix id
 ## Prerequisites
 
 - **Node.js 24 (LTS)** — recommended, and what CI uses. The hard floor is
-  Node 22.13: pnpm 11 requires the `node:sqlite` builtin (unflagged only in
-  22.13+/23.4+), and Vite 8 requires 20.19+/22.12+. Older or odd-numbered
-  releases (18, 20.x < 20.19, 21, 23.x < 23.4) fail with errors like
-  `ERR_UNKNOWN_BUILTIN_MODULE: No such built-in module: node:sqlite`.
-- **pnpm 11** — version pinned in `package.json`'s `packageManager` field.
+  Node 22.13: ESLint 10 and jsdom 29 require it on the 22 line, and Vite 8
+  requires 20.19+/22.12+. Odd-numbered and older releases are not supported.
+- **pnpm 12** — version pinned in `package.json`'s `packageManager` field.
 
 ## Environment setup from scratch
 
@@ -363,8 +361,11 @@ This is an upstream bug. If that occurs, switch to `corepack` to install pnpm:
 cd clients/web
 npm install -g corepack@latest
 corepack enable
-corepack use pnpm@11
 ```
+
+`corepack enable` is enough: `pnpm` in `clients/web` then runs the version pinned
+in `package.json`. If `pnpm --version` there prints a different one, another pnpm
+install comes first on your `PATH`.
 
 ## Development
 

@@ -27,9 +27,9 @@ Take Rust plus whichever client you plan to build.
 **To build the web client (`clients/web/`):**
 
 - **Node.js 24 (LTS)**, what CI uses.
-  The hard floor is **22.13**: pnpm 11 needs the `node:sqlite` builtin and Vite 8 needs 20.19+/22.12+.
-  Odd-numbered and older releases fail with an `ERR_UNKNOWN_BUILTIN_MODULE` for `node:sqlite`.
-- **pnpm 11**, pinned in `clients/web/package.json`'s `packageManager` field.
+  The hard floor is **22.13**: ESLint 10 and jsdom 29 need it on the 22 line, and Vite 8 needs 20.19+/22.12+.
+  Odd-numbered and older releases are not supported.
+- **pnpm 12**, pinned in `clients/web/package.json`'s `packageManager` field.
 
 **For Postgres, if you do not already have one:**
 
