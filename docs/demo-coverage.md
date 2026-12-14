@@ -44,6 +44,7 @@ shows it.
 | DM title derived from the other member                  | `rooms`               | `rooms`                                                                                                                       | `rooms`         |
 | Timeline text, sender names, day separators             | `timeline`            | `timeline`                                                                                                                    | `timeline`      |
 | Formatted (HTML) messages with links                    | `timeline`            | `timeline`                                                                                                                    | `timeline`      |
+| Mobile foreground and notification recovery             | **n/a**               | **n/a**                                                                                                                       | **not covered** |
 | Timeline media collapse/expand                          | **n/a**               | **not covered** — tested in `timeline-media-visibility.spec.ts`; demo drivers do not invoke commands                          | **not covered** |
 | Bundled URL preview text/image cards (MSC4095)          | **n/a**               | **not covered** — browser checks in `clients/web/e2e/composer-link-previews.spec.ts`                                          | **not covered** |
 | Matrix-link cards (ADR 0138)                            | **n/a**               | **not covered** — demo corpus has no message linking to another event; component tests in `MatrixLinkCards.test.tsx`          | **not covered** |
@@ -105,6 +106,10 @@ shows it.
 | State-event notices (ADR 0083)                          | **not covered**       | **not covered**                                                                                                               | **not covered** |
 
 ## Why the uncovered rows are uncovered
+
+- **Mobile foreground and notification recovery.**
+  The mobile demo stays in the foreground.
+  `notification-tap-read.spec.ts` simulates a missed message and a failed request on resume, and `app.test.tsx` exercises room and thread notification taps.
 
 - **Reply avatar spacing.**
   The reply scenes show quoted messages, but do not assert that the quoted sender's avatar stays clear of long text on mobile.

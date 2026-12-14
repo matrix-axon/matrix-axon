@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import type { Recovery } from '../api/recovery'
 import { HEARTBEAT, TIMELINE_EVENT, type LiveFrame } from '../api/frames'
 import { setPerfEnabled } from '../perf'
 import { FakeWebSocket } from '../test/fake-socket'
@@ -61,7 +62,7 @@ function fakeTarget() {
  * network-change paths. Each `socketFactory` call is recorded, so a test can
  * assert that the socket was *replaced* rather than merely poked.
  */
-function networkHarness() {
+function networkHarness(mobile = false) {
   const sockets: FakeWebSocket[] = []
   const win = fakeTarget()
   const doc = fakeTarget()
@@ -72,6 +73,7 @@ function networkHarness() {
       sockets.push(socket)
       return socket.asWebSocket()
     },
+    mobile,
     window: win,
     document: doc,
     now: () => nowMs,
@@ -432,6 +434,41 @@ describe('a socket factory that throws', () => {
 
       h.live.stop()
     })
+
+    it.each(['fast', 'stalled'] as const)(
+      'coalesces a fast mobile reconnect and still refreshes on a %s handshake',
+      (speed) => {
+        vi.useFakeTimers()
+        const h = networkHarness(true)
+        const refresh = vi.fn<(recovery: Recovery) => void>()
+        const unsubscribe = h.live.onRecovery(refresh)
+        try {
+          h.live.start()
+          h.latest().emitOpen()
+          h.doc.hidden = true
+          h.doc.emit('visibilitychange')
+          h.advanceClock(REVIVE_AFTER_HIDDEN_MS)
+          h.doc.hidden = false
+          h.doc.emit('visibilitychange')
+          if (speed === 'fast') h.latest().emitOpen()
+          vi.advanceTimersByTime(500)
+          expect(refresh).toHaveBeenCalledTimes(1)
+          const first = refresh.mock.calls[0][0]
+          expect(first.reason).toBe(speed === 'fast' ? 'reconnect' : 'resume')
+          expect(first.signal.aborted).toBe(false)
+          if (speed === 'stalled') {
+            h.latest().emitOpen()
+            expect(refresh).toHaveBeenCalledTimes(2)
+            expect(first.signal.aborted).toBe(true)
+          }
+          unsubscribe()
+          expect(refresh.mock.calls.at(-1)![0].signal.aborted).toBe(true)
+        } finally {
+          h.live.stop()
+          vi.useRealTimers()
+        }
+      },
+    )
 
     it('replaces the socket when a long-hidden page comes back', () => {
       const h = networkHarness()

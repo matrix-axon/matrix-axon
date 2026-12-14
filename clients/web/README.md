@@ -81,6 +81,13 @@ that paints before `/v1/rooms` answers and reconciles in place, marked
 default and switchable off under Settings → General → Rooms, which also erases what
 was stored).
 
+On mobile, returning to the foreground refreshes the room list, the open room, and the open thread even if the live connection stays open.
+A quick reconnect covers the same refresh.
+The open room also refreshes its full member list after at least one second in the background or on any reconnect.
+If the network is still coming back, Axon retries transient failures up to three times, including the event lookup and timeline jump for a notification tap.
+Reading older messages keeps your place.
+With **Settings → Advanced → Performance instrumentation** enabled, `live:recovery` records each recovery request's trigger, scope, attempt, HTTP status, and cancellation state without identifiers or message text.
+
 The room list's **Favs** toggle keeps favorites at the top in their custom order while the remaining rooms follow the selected sort.
 Turn Favs off to sort every room together, including favorites.
 Favs combines with All, DM, Group, Unread, name, account, and space filters; it never hides nonfavorite rooms itself.

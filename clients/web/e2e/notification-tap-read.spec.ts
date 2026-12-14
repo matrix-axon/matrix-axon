@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test'
-import { ACCOUNT_ID, ROOM_ID, signIn } from './helpers'
+import { devices, expect, test, type Page } from '@playwright/test'
+import { ACCOUNT_ID, ROOM_ID, ROOM_URL, signIn } from './helpers'
 
 /**
  * A notification tap opens the room through `?event=<the notified message>`
@@ -147,4 +147,83 @@ test('a tap on the newest thread reply marks the thread read', async ({
   // and — with the reply on screen — names it.
   await expect.poll(() => receipts).toContain(NEWEST_REPLY.event_id)
   await expect(page).toHaveURL(/&event=%24r30$/)
+})
+
+test('closing a thread discovered from an event-only tap reveals the latest room message', async ({
+  page,
+}) => {
+  await openAt(page, `?event=${encodeURIComponent(NEWEST_REPLY.event_id)}`)
+  const panel = page.locator('.thread-panel')
+  await expect(
+    panel.getByText(NEWEST_REPLY.body, { exact: true }),
+  ).toBeInViewport()
+  await panel.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(
+    page.locator('.room-stream').getByText(NEWEST.body, { exact: true }),
+  ).toBeInViewport()
+})
+
+test.describe('mobile foreground recovery', () => {
+  test.use({
+    userAgent: async ({ browserName }, provide) => {
+      await provide(
+        devices[browserName === 'webkit' ? 'iPhone 13' : 'Pixel 7'].userAgent,
+      )
+    },
+  })
+
+  test('a missed frame appears at the live end after a transient resume failure', async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.setViewportSize({ width: 390, height: 844 })
+    let resumed = false
+    let attempts = 0
+    await page.route(/\/rooms\/[^/]+\/timeline(?:\?.*)?$/, (route) => {
+      if (resumed && ++attempts === 1) return route.abort('failed')
+      const events = resumed ? EVENTS : EVENTS.slice(0, -1)
+      return route.fulfill({
+        json: { data: { events: [...events].reverse(), next_cursor: null } },
+      })
+    })
+    await page.goto(`${ROOM_URL}?perf=1`)
+    const stream = page.locator('.room-stream')
+    await expect(
+      stream.getByText('message number 39', { exact: true }),
+    ).toBeInViewport()
+    resumed = true
+    // Simulate only the WebView lifecycle inputs. No socket close, online
+    // event or new document can repair this gap for the room.
+    await page.evaluate(() => {
+      for (const hidden of [true, false]) {
+        Object.defineProperties(document, {
+          hidden: { configurable: true, value: hidden },
+          visibilityState: {
+            configurable: true,
+            value: hidden ? 'hidden' : 'visible',
+          },
+        })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+    })
+    await expect(
+      stream.getByText(NEWEST.body, { exact: true }),
+    ).toBeInViewport()
+    expect(attempts).toBe(2)
+    const marks = await page.evaluate(() =>
+      performance.getEntriesByName('axon:live:recovery').map(
+        (entry) =>
+          (entry as PerformanceMark).detail as {
+            scope: string
+            reason: string
+            attempt: number
+          },
+      ),
+    )
+    expect(
+      marks
+        .filter((mark) => mark.scope === 'room' && mark.reason === 'resume')
+        .map((mark) => mark.attempt),
+    ).toEqual([1, 2])
+  })
 })

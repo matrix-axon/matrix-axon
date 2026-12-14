@@ -1,5 +1,6 @@
 import { computed, signal, type ReadonlySignal } from '@preact/signals'
 import { decodeFrame, HEARTBEAT, type LiveFrame } from '../api/frames'
+import type { Recovery } from '../api/recovery'
 import { perfMark } from '../perf'
 import type { LiveSocket } from '../platform'
 
@@ -77,13 +78,17 @@ export const REVIVE_AFTER_HIDDEN_MS = 10000
  */
 export const REVIVE_COALESCE_MS = 2000
 
+type RecoveryTrigger =
+  { reason: 'resume'; hiddenMs: number } | { reason: 'reconnect' }
+type RecoveryListener = (recovery: Recovery & RecoveryTrigger) => void
+
 export interface LiveConnection {
   /** The socket state, for the shell's connection indicator (step 4). */
   connection: ReadonlySignal<ConnectionState>
   /**
    * Increments each time the socket re-opens after a drop (never on the first
-   * connect). Consumers effect on it to gap-fill the lossy bus — refetch the
-   * open room's head, re-read verification flows and device state (ADR 0061).
+   * connect). Verification and device state use it to recover missed frames
+   * (ADR 0061). Room reads use `onRecovery` to cover mobile resumes too.
    */
   reconnects: ReadonlySignal<number>
   /**
@@ -92,6 +97,8 @@ export interface LiveConnection {
    * (`timelineEvent(frame)`, …) and by `account_id`.
    */
   subscribe(listener: FrameListener): () => void
+  /** Refresh the mounted views even if a mobile resume never reopens the socket. */
+  onRecovery(listener: RecoveryListener): () => void
   /** Open the socket and keep it open (reconnecting on drops). Idempotent. */
   start(): void
   /** Tear the socket down and go `offline`; cancels any pending reconnect. */
@@ -111,6 +118,8 @@ export interface LiveConnectionOptions {
    * satisfies it structurally.
    */
   socketFactory: () => LiveSocket
+  /** Refresh visible rooms even on short app switches on mobile. */
+  mobile?: boolean
   /**
    * Where `online` is observed, and the clock the hidden-for measurement uses.
    * Injected so tests can drive a network change without a real browser; the
@@ -196,6 +205,32 @@ export function createLiveConnection(
   let hiddenAt: number | null = null
   /** When the socket was last replaced, for `REVIVE_COALESCE_MS`. */
   let lastReviveAt: number | null = null
+
+  // A quick reconnect can do both reads. If the handshake stalls, the HTTP
+  // path still runs. A later open must cover the intervening gap as well.
+  const resumeDelayMs = 150
+  let resumeTimer: ReturnType<typeof setTimeout> | null = null
+  const recoveries = new Map<RecoveryListener, AbortController | null>()
+
+  function cancelRecovery() {
+    if (resumeTimer !== null) clearTimeout(resumeTimer)
+    resumeTimer = null
+    for (const controller of recoveries.values()) controller?.abort()
+  }
+
+  function recover(trigger: RecoveryTrigger) {
+    cancelRecovery()
+    for (const listener of recoveries.keys()) {
+      const controller = new AbortController()
+      recoveries.set(listener, controller)
+      try {
+        listener({ ...trigger, signal: controller.signal })
+      } catch {
+        // As for frame dispatch, one consumer must not stop the others.
+        console.warn('live connection: recovery listener failed')
+      }
+    }
+  }
 
   function dispatch(frame: LiveFrame): void {
     for (const listener of listeners) {
@@ -305,10 +340,18 @@ export function createLiveConnection(
 
   const onVisibilityChange = () => {
     if (doc.hidden) {
+      if (options.mobile) cancelRecovery()
       hiddenAt = clock()
       return
     }
-    const awayFor = hiddenAt === null ? 0 : clock() - hiddenAt
+    if (hiddenAt === null) return
+    const awayFor = clock() - hiddenAt
+    if (options.mobile) {
+      resumeTimer = setTimeout(
+        () => recover({ reason: 'resume', hiddenMs: awayFor }),
+        resumeDelayMs,
+      )
+    }
     hiddenAt = null
     if (awayFor >= REVIVE_AFTER_HIDDEN_MS) {
       revive()
@@ -370,6 +413,7 @@ export function createLiveConnection(
       perfMark('live:open', { reconnect: everConnected })
       if (everConnected) {
         reconnects.value += 1
+        recover({ reason: 'reconnect' })
       }
       everConnected = true
       connection.value = 'live'
@@ -429,6 +473,7 @@ export function createLiveConnection(
 
   function stop(): void {
     wanted = false
+    cancelRecovery()
     everConnected = false
     backoffMs = INITIAL_BACKOFF_MS
     hiddenAt = null
@@ -449,6 +494,13 @@ export function createLiveConnection(
   return {
     connection: computed(() => connection.value),
     reconnects: computed(() => reconnects.value),
+    onRecovery(listener) {
+      recoveries.set(listener, null)
+      return () => {
+        recoveries.get(listener)?.abort()
+        recoveries.delete(listener)
+      }
+    },
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

@@ -11,6 +11,8 @@ import {
 import { useLocation } from 'preact-iso'
 import { inBackground } from '../api/client'
 import { timelineEvent } from '../api/frames'
+import { lookupTarget } from '../api/recovery'
+import { useShellActions } from '../shell-actions'
 import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
 import type { RoomDto } from '../stores/room-list'
@@ -202,6 +204,7 @@ export function ThreadPanel({
     platform,
   } = useServices()
   const location = useLocation()
+  const { notificationRecovery } = useShellActions()
   const hideRedacted = settings.hideRedactedEvents.value
   const thread = useMemo(
     () =>
@@ -379,33 +382,33 @@ export function ThreadPanel({
     }
     let cancelled = false
     inBackground(
-      api
-        .GET('/v1/accounts/{account_id}/events/{event_id}', {
-          params: {
-            path: { account_id: accountId, event_id: targetEventId },
-          },
-        })
-        .then(({ data }) => {
-          if (cancelled) {
+      lookupTarget(api, accountId, targetEventId, notificationRecovery).then(
+        ({ data }) => {
+          if (cancelled || notificationRecovery?.signal.aborted) {
             return
           }
           // A 404 here is RoomPage's to report: it runs the same lookup for
           // the same `?event=`, verifies the target absent and drops it.
           if (data === undefined || threadRootId(data.data) !== rootId) {
-            void thread.loadLatest()
+            void thread.loadLatest(notificationRecovery)
             return
           }
           // No "not on this page" notice after the jump: the thread timeline
           // route does not honour `at_ts` and serves its newest page, so a
           // reply older than that page is absent from a page that was never
           // bounded at its timestamp. Absence here proves nothing (#1146).
-          void thread.jumpTo(data.data.origin_ts)
-        }),
+          void thread.jumpTo(data.data.origin_ts, notificationRecovery)
+        },
+        () => {
+          if (!cancelled && !notificationRecovery?.signal.aborted)
+            void thread.loadLatest(notificationRecovery)
+        },
+      ),
     )
     return () => {
       cancelled = true
     }
-  }, [api, accountId, rootId, thread, targetEventId])
+  }, [api, accountId, rootId, thread, targetEventId, notificationRecovery])
 
   /**
    * Whether this panel is showing the thread's newest replies, the same pair of
@@ -625,15 +628,13 @@ export function ThreadPanel({
     })
   }, [live, refetchRoot, rootId, thread])
 
-  // Reconnect gap-fill (ADR 0061): the bus is lossy, so re-read the thread's
-  // head after a drop. `reconnects` starts at 0; the initial load above is
-  // not doubled.
-  useEffect(() => {
-    if (live.reconnects.value === 0) {
-      return
-    }
-    void thread.loadLatest()
-  }, [live.reconnects.value, thread])
+  useLayoutEffect(
+    () =>
+      live.onRecovery((recovery) => {
+        void thread.loadLatest(recovery)
+      }),
+    [live, thread],
+  )
 
   useEffect(() => {
     if (rootEvent === undefined || rootRefreshed.current) {

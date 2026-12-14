@@ -241,6 +241,138 @@ describe('createTimelineStore', () => {
     const page = (events: EventDto[]) =>
       HttpResponse.json({ data: { events, next_cursor: null } })
 
+    it('leaves the placeholder to the next head when recovery is canceled', async () => {
+      server.use(http.get(TIMELINE_PATH, () => page([event('$live', 200)])))
+      const store = makeStore()
+      // A frame before the initial GET sends the recovery through refreshHead.
+      store.ingestLive(event('$live', 200))
+      const controller = new AbortController()
+      const load = store.loadLatest({
+        reason: 'resume',
+        signal: controller.signal,
+      })
+      controller.abort()
+      expect(await load).toBe('superseded')
+      expect(store.loading.value).toBe(true)
+      expect(store.error.value).toBeNull()
+
+      expect(await store.loadLatest()).toBe('applied')
+      expect(store.loading.value).toBe(false)
+    })
+
+    it('ignores a warm pre-resume page that arrives after the repaired timeline', async () => {
+      let release!: () => void
+      const gate = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      let reads = 0
+      server.use(
+        http.get(TIMELINE_PATH, async () => {
+          if (++reads === 1) {
+            await gate
+            return page([event('$old', 100)])
+          }
+          return page([event('$new', 200), event('$old', 100)])
+        }),
+      )
+      const store = makeStore()
+      store.ingestLive(event('$old', 100))
+      const stale = store.loadLatest()
+      await store.loadLatest({
+        reason: 'resume',
+        signal: new AbortController().signal,
+      })
+      release()
+      expect(await stale).toBe('superseded')
+      expect(store.loading.value).toBe(false)
+      expect(store.events.value.map((row) => row.event_id)).toEqual([
+        '$old',
+        '$new',
+      ])
+    })
+
+    it('refreshes the head after racing a failed jump on a warm slice', async () => {
+      server.use(
+        http.get(TIMELINE_PATH, ({ request }) =>
+          new URL(request.url).searchParams.has('at_ts')
+            ? new HttpResponse(null, { status: 503 })
+            : page([event('$new', 300), event('$old', 100)]),
+        ),
+      )
+      const store = makeStore()
+      store.ingestLive(event('$old', 100))
+      const jump = store.jumpTo(200)
+      const recovery = store.loadLatest({
+        reason: 'resume',
+        signal: new AbortController().signal,
+      })
+      expect(await jump).toBe('failed')
+      expect(await recovery).toBe('applied')
+      expect(store.events.value.map((e) => e.event_id)).toEqual([
+        '$old',
+        '$new',
+      ])
+    })
+
+    it.each(['cancel', 'navigate'])(
+      'drops a deferred refresh after a failed date jump if we %s',
+      async (action) => {
+        let heads = 0
+        server.use(
+          http.get(TIMELINE_PATH, ({ request }) => {
+            const ts = new URL(request.url).searchParams.get('at_ts')
+            if (ts === '200') return new HttpResponse(null, { status: 503 })
+            if (ts === null) heads += 1
+            return page([event('$new', 300)])
+          }),
+        )
+        const store = makeStore()
+        const controller = new AbortController()
+        const jump = store.jumpToDate(100, 200)
+        const recovery = store.loadLatest({
+          reason: 'resume',
+          signal: controller.signal,
+        })
+        if (action === 'cancel') controller.abort()
+        else await store.jumpTo(300)
+        await jump
+        expect(await recovery).toBe('superseded')
+        expect(heads).toBe(0)
+      },
+    )
+
+    it('keeps a cold notification jump in charge when a reconnect races it', async () => {
+      server.use(
+        http.get(TIMELINE_PATH, ({ request }) =>
+          page([
+            new URL(request.url).searchParams.has('at_ts')
+              ? event('$target', 100)
+              : event('$new', 900),
+          ]),
+        ),
+      )
+      const store = makeStore()
+      const signal = new AbortController().signal
+      const jump = store.jumpTo(100, { reason: 'notification', signal })
+      await store.loadLatest({ reason: 'reconnect', signal })
+      expect(await jump).toBe('applied')
+      expect(store.events.value[0].event_id).toBe('$target')
+    })
+
+    it('keeps unsent work through a notification jump', async () => {
+      server.use(
+        http.get(TIMELINE_PATH, () => page([event('$target', 100)])),
+        http.post(SEND_PATH, () => HttpResponse.json({}, { status: 503 })),
+      )
+      const store = makeStore()
+      await store.send('unsent', { senderId: '@alice:hs' })
+      await store.jumpTo(100, {
+        reason: 'notification',
+        signal: new AbortController().signal,
+      })
+      expect(store.events.value.at(-1)?.localEcho?.status).toBe('failed')
+    })
+
     it('paints the earlier head load when a later sibling stalls', async () => {
       let calls = 0
       server.use(
@@ -319,35 +451,47 @@ describe('createTimelineStore', () => {
       expect(store.events.value.map((e) => e.event_id)).toEqual(['$1', '$2'])
     })
 
-    it('clears loading when a gap-fill paints over a live frame before the first page', async () => {
-      let releaseFirst!: () => void
-      const firstGate = new Promise<void>((resolve) => {
-        releaseFirst = resolve
-      })
-      let calls = 0
-      server.use(
-        http.get(TIMELINE_PATH, async () => {
-          calls += 1
-          if (calls === 1) {
-            await firstGate
-          }
-          return page([event('$live', 200), event('$1', 100)])
-        }),
-      )
-      const store = makeStore()
+    it.each([false, true])(
+      'clears loading when a gap-fill paints over a live frame before the first page (resume %s)',
+      async (resume) => {
+        let releaseFirst!: () => void
+        const firstGate = new Promise<void>((resolve) => {
+          releaseFirst = resolve
+        })
+        let calls = 0
+        server.use(
+          http.get(TIMELINE_PATH, async () => {
+            calls += 1
+            if (calls === 1) {
+              await firstGate
+            }
+            return page([event('$live', 200), event('$1', 100)])
+          }),
+        )
+        const store = makeStore()
 
-      const first = store.loadLatest() // stalled
-      // A frame reaches the empty slice, so the reconnect gap-fill that follows
-      // takes `refreshHead`'s path rather than `replaceSlice`'s.
-      store.ingestLive(event('$live', 200))
-      expect(await store.loadLatest()).toBe('applied')
-      expect(store.loading.value).toBe(false)
+        const first = store.loadLatest() // stalled
+        // A frame reaches the empty slice, so the reconnect gap-fill that follows
+        // takes `refreshHead`'s path rather than `replaceSlice`'s.
+        store.ingestLive(event('$live', 200))
+        expect(
+          await store.loadLatest(
+            resume
+              ? { reason: 'resume', signal: new AbortController().signal }
+              : undefined,
+          ),
+        ).toBe('applied')
+        expect(store.loading.value).toBe(false)
 
-      releaseFirst()
-      expect(await first).toBe('superseded')
-      expect(store.loading.value).toBe(false)
-      expect(store.events.value.map((e) => e.event_id)).toEqual(['$1', '$live'])
-    })
+        releaseFirst()
+        expect(await first).toBe('superseded')
+        expect(store.loading.value).toBe(false)
+        expect(store.events.value.map((e) => e.event_id)).toEqual([
+          '$1',
+          '$live',
+        ])
+      },
+    )
 
     it('does not let a head load unveil the pane under a jump still in flight', async () => {
       let releaseHead!: () => void
