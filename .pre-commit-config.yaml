@@ -183,8 +183,8 @@ repos:
         pass_filenames: false
         stages: [pre-push]
       # pnpm reports unmet peers as an install-time warning nobody reads.
-      # Deliberate exceptions belong in pnpm-workspace.yaml's
-      # peerDependencyRules, where they are reviewable.
+      # Deliberate exceptions belong in pnpm-workspace.yaml as `:peer`
+      # overrides, where they are reviewable.
       - id: web-peers
         name: pnpm peers check
         language: system

@@ -4,7 +4,8 @@ allowBuilds:
 
 # Workspace level graph overrides
 #
-# Every entry below is a security floor for a transitive dependency. The
+# Every entry below is a security floor for a transitive dependency, except the
+# `:peer` one at the end, which widens a peer range. The
 # `minimatch` entry is load-bearing: eslint and typescript-estree resolve 10.x
 # and `@redocly/openapi-core` pins 5.1.9, all below the fixed version. The
 # `js-yaml`, `undici` and `zod` entries are precautionary: the versions they
@@ -56,6 +57,10 @@ overrides:
   # node-html-parser or vite-prerender-plugin adopts css-select 7.x, which depends
   # on css-what ^8 directly.
   'css-what': '^8.1.0'
+  # openapi-typescript declares a `typescript@^5.x` peer and we are on 6.x. This
+  # widens that one declared range so `pnpm peers check` passes; it installs
+  # nothing different. Drop it once openapi-typescript accepts TypeScript 6.
+  'openapi-typescript>typescript:peer': '6.x'
 
 # audit warnings to ignore (at least temporarily)
 audit:
@@ -65,8 +70,3 @@ audit:
     # 2026-11-17. @ajkessel is watching upstream for a fix.
     # See https://github.com/micromatch/picomatch/issues/247
     - GHSA-fc5q-39xc-vjpf
-
-# Peer dependency suppression rules
-peerDependencyRules:
-  allowedVersions:
-    typescript: '6.x'

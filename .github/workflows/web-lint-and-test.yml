@@ -53,8 +53,8 @@ jobs:
         run: python3 scripts/ci/run-hook-entry.py web-install
 
       # The install above only warns about unmet peers. Mirrors the web-peers
-      # pre-push hook; deliberate exceptions live in pnpm-workspace.yaml's
-      # peerDependencyRules.
+      # pre-push hook; deliberate exceptions live in pnpm-workspace.yaml as
+      # `:peer` overrides.
       - name: Check peer dependencies
         working-directory: ${{ github.workspace }}
         run: python3 scripts/ci/run-hook-entry.py web-peers
