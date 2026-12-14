@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - "packaging/**"
+      - "build/THIRDPARTY"
       - ".github/workflows/package.yml"
       - "crates/axon-server/**"
       - "crates/axon-core/**"
@@ -145,6 +146,11 @@ jobs:
           dpkg --contents "$deb"
           rpm -qp --info "$rpm"
           rpm -qp --list "$rpm"
+          # The packages redistribute the Rust dependencies, so their license
+          # notices have to travel with the binary.
+          notices=/usr/share/doc/axon-server/THIRDPARTY
+          dpkg-deb --fsys-tarfile "$deb" | tar -xO ".$notices" | cmp - build/THIRDPARTY
+          rpm -qp --list "$rpm" | grep -Fx "$notices"
 
       - uses: actions/upload-artifact@v7
         with:
