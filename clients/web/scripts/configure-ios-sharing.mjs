@@ -268,6 +268,20 @@ execFileSync(
   ['-convert', 'xml1', '-o', fileURLToPath(exportPath), '-'],
   { input: JSON.stringify(exportOptions) },
 )
+// `tauri ios xcode-script` starts in gen/apple and moves to src-tauri itself,
+// unless PNPM_PACKAGE_NAME says a package manager already moved to the package
+// root. pnpm 12 sets it for `pnpm tauri` without moving, so Tauri finds no
+// project. Start the phase in src-tauri.
+const rustPhase = app.preBuildScripts?.find((phase) =>
+  phase.script?.includes('ios xcode-script'),
+)
+if (!rustPhase)
+  throw new Error(
+    'project.yml has no `tauri ios xcode-script` build phase to patch',
+  )
+const enterTauriDir = 'cd "${SRCROOT:?}/../.." && '
+if (!rustPhase.script.startsWith(enterTauriDir))
+  rustPhase.script = enterTauriDir + rustPhase.script
 writeFileSync(projectPath, yaml.dump(project, { lineWidth: -1, noRefs: true }))
 execFileSync('xcodegen', ['generate'], {
   cwd: fileURLToPath(apple),

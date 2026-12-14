@@ -181,6 +181,10 @@ The production text/link/photo Share Extension is described in [iOS sharing](../
 Incoming-share session/staging and the Pending shares recovery UI are described in [the foundation guide](../../../docs/ios-sharing-foundation.md).
 App Group and shared Keychain capabilities must be enabled for both `org.matrixaxon.axon` and `org.matrixaxon.axon.Share` in the developer portal and included in their provisioning profiles.
 Run `node scripts/configure-ios-sharing.mjs` from `clients/web` after every manual `tauri ios init`; packaging runs the same hook automatically.
+The hook also makes the project's `Build Rust Code` phase start in `src-tauri`.
+Without that the phase fails under pnpm 12 with "Couldn't recognize the current
+folder as a Tauri project", so run it once on a `gen/apple` generated before the
+upgrade too.
 `AXON_SHARE_PROBE=1` adds the development-only signed access probe; normal distribution builds omit it.
 Native incoming-share sending and homeserver preview lookup require an HTTPS Axon server and retain drafts configured for HTTP.
 Explicit on-device preview lookup is independent of that transport and uses a restricted HTTPS reader before the separately confirmed homeserver option.
