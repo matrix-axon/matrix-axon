@@ -3,6 +3,26 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.6 - 2026-12-14
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(web): add a setting to skip notifications while Axon is on screen by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1451
+* feat(server): configure the expected bridge per account and room by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1453
+* feat(tui): publish Debian and RPM packages by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1452
+* feat(web): grow the composer with its draft on wide screens by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1466
+* feat(tui): browse a space's rooms with /space, and preview and join unjoined ones by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1455
+* feat(api): paginate projected room members and resolve their power levels by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1470
+#### Bug Fixes
+* fix(web): send large shell uploads in chunks so Android no longer crashes by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1450
+* fix(web): refresh mobile timelines on resume and recover notification taps by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1471
+* fix(server): ship third-party notices in the packages and Docker image by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1472
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.5...v0.3.6
+
 ## v0.3.5 - 2026-12-11
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
