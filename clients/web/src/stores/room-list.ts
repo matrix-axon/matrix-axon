@@ -95,22 +95,25 @@ export function memberDisplay(member: MemberDto): string {
 }
 
 /**
- * The other person's avatar in a 1:1 DM, or `null` when there isn't exactly
- * one other joined/invited member with an `mxc://` avatar. Unnamed rooms with
- * several people keep the letter fallback unless the room itself has an
- * avatar — this is the DM case only.
+ * The other person's avatar in a 1:1 DM: their avatar, `null` when the one
+ * other joined/invited member has none, or `undefined` when the roster does
+ * not hold exactly one other member.
+ *
+ * `undefined` is no answer rather than "no avatar": `/members` can be partial
+ * under lazy loading, and a room of three is not a 1:1 either way. A caller
+ * that keeps answers must not keep this one.
  */
 export function dmPeerAvatarFromMembers(
   selfUserId: string | null,
   members: readonly MemberDto[],
-): string | null {
+): string | null | undefined {
   const others = members.filter(
     (member) =>
       member.user_id !== selfUserId &&
       (member.membership === 'join' || member.membership === 'invite'),
   )
   if (others.length !== 1) {
-    return null
+    return undefined
   }
   const avatar = others[0].avatar_url
   return blank(avatar) ? null : avatar!

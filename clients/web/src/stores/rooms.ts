@@ -614,9 +614,9 @@ export function createRoomsStore(
         },
       ))
     } catch {
-      // Network-level failure: a rejection here would otherwise fall out of
-      // `resolveDmAvatars`'s fire-and-forget `Promise.all` unhandled
-      // (WCR-02). Same policy as the envelope-error path below.
+      // Network-level failure: a rejection here would otherwise reach the
+      // fire-and-forget call in `pumpDmAvatars` unhandled (WCR-02). Same
+      // policy as the envelope-error path below.
       return
     }
     if (data === undefined) {
@@ -632,10 +632,14 @@ export function createRoomsStore(
       return
     }
     options.memberDirectory?.record(room.account_id, data.data, epoch)
-    setDmAvatar(roomKey(room), {
-      avatar: dmPeerAvatarFromMembers(room.account_user_id, data.data),
-      at: Date.now(),
-    })
+    const avatar = dmPeerAvatarFromMembers(room.account_user_id, data.data)
+    if (avatar === undefined) {
+      // Not exactly one other member: a partial list, or not a 1:1. Neither
+      // says the peer has no avatar, so nothing is kept, a picture already
+      // shown stays, and the next launch asks again.
+      return
+    }
+    setDmAvatar(roomKey(room), { avatar, at: Date.now() })
     scheduleDmAvatarWrite()
   }
 
@@ -732,6 +736,9 @@ export function createRoomsStore(
     }
     for (const [key, entry] of restored ?? []) {
       // A read this session already answered is newer than any cached one.
+      // One the deadline started and that is still out lands after this and
+      // replaces the cached answer, which is right: it is the newer one, and
+      // only a roster with exactly one other member writes at all.
       if (!dmAvatarEntries.has(key)) {
         setDmAvatar(key, entry)
       }

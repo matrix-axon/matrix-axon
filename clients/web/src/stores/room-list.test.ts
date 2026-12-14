@@ -89,21 +89,28 @@ describe('dmPeerAvatarFromMembers', () => {
     ).toBe('mxc://hs/bob')
   })
 
-  it('returns null when the peer has no avatar, or the roster is not 1:1', () => {
+  it('returns null when the one peer has no avatar', () => {
     expect(
       dmPeerAvatarFromMembers('@me:hs', [
         member('@me:hs'),
         member('@bob:hs', 'Bob'),
       ]),
     ).toBeNull()
+  })
+
+  it('gives no answer when the roster does not hold exactly one other member', () => {
+    // A room of three is not a 1:1, and a lazily loaded list can be missing
+    // the peer: neither says the peer has no avatar.
     expect(
       dmPeerAvatarFromMembers('@me:hs', [
         member('@me:hs'),
         member('@bob:hs', 'Bob', 'mxc://hs/bob'),
         member('@carol:hs', 'Carol', 'mxc://hs/carol'),
       ]),
-    ).toBeNull()
-    expect(dmPeerAvatarFromMembers('@me:hs', [member('@me:hs')])).toBeNull()
+    ).toBeUndefined()
+    expect(
+      dmPeerAvatarFromMembers('@me:hs', [member('@me:hs')]),
+    ).toBeUndefined()
   })
 })
 

@@ -854,6 +854,54 @@ describe('DM peer avatars (issue #992)', () => {
     store.resetSession()
   })
 
+  it('keeps nothing from a roster without exactly one other member', async () => {
+    // A lazily loaded list missing the peer: no answer, not "no avatar". It
+    // must neither blank a picture already shown nor stop the next launch
+    // from asking.
+    const memberCalls: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [BOB_DM] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          memberCalls.push(String(params.roomId))
+          return HttpResponse.json({ data: [ME] })
+        },
+      ),
+    )
+    const { roomList } = harness()
+    const stale = Date.now() - DM_AVATAR_MAX_AGE_MS - 1
+    roomList.writeDmAvatars(
+      new Map([[BOB_KEY, { avatar: 'mxc://hs/bob', at: stale }]]),
+    )
+    await waitForDmAvatars(roomList, (e) => e?.size === 1)
+
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    await expect.poll(() => store.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    await store.refresh()
+    store.hydrateDmAvatar(BOB_DM)
+    await expect.poll(() => memberCalls.length).toBe(1)
+    await settle()
+    // The picture stays, and the record still holds the old, stale answer.
+    expect(store.dmAvatar(BOB_KEY)).toBe('mxc://hs/bob')
+    store.flushCacheWrite()
+    await settle()
+    expect((await roomList.readDmAvatars())?.get(BOB_KEY)).toEqual({
+      avatar: 'mxc://hs/bob',
+      at: stale,
+    })
+
+    // So the next launch asks again.
+    const next = createRoomsStore(api(), memoryStorage(), roomList)
+    await next.refresh()
+    next.hydrateDmAvatar(BOB_DM)
+    await expect.poll(() => memberCalls.length).toBe(2)
+    store.resetSession()
+    next.resetSession()
+  })
+
   it('prunes avatars of rooms the confirmed list no longer holds', async () => {
     serveDms()
     const { roomList } = harness()

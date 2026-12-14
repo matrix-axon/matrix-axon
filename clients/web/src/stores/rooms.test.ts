@@ -341,8 +341,15 @@ describe('createRoomsStore', () => {
       ),
       http.get(
         `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent('!dm2:hs')}/members`,
-        // No avatar: the answer is "none", which must not wake the row.
-        () => HttpResponse.json({ data: [DM_MEMBERS[0]] }),
+        // A peer without an avatar: the answer is "none", the value the row
+        // already shows, so it must not wake the row.
+        () =>
+          HttpResponse.json({
+            data: [
+              DM_MEMBERS[0],
+              { user_id: '@carol:example.org', membership: 'join' },
+            ],
+          }),
       ),
     )
     const store = makeStore()
