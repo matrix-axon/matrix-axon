@@ -30,16 +30,19 @@ const events = [
   ),
 ]
 
-async function openPhoneRoom(page: Page) {
+async function openRoom(page: Page, width: number) {
   await signIn(page)
-  // Single-pane width: the composer auto-grows with its draft here.
-  await page.setViewportSize({ width: 390, height: 720 })
+  await page.setViewportSize({ width, height: 720 })
   await page.route('**/timeline*', (route) =>
     route.fulfill({ json: { data: { events, next_cursor: null } } }),
   )
   await page.goto(ROOM_URL)
   await expect(page.getByText('newest message')).toBeVisible()
 }
+
+// Single-pane: a narrower cap, no resize grip, and Enter is a newline.
+const openPhoneRoom = (page: Page) => openRoom(page, 390)
+const openWideRoom = (page: Page) => openRoom(page, 1280)
 
 /** Distance from the newest row's bottom edge to the timeline's, and the scroll gap. */
 function newestRowGeometry(page: Page) {
@@ -140,4 +143,93 @@ test('a growing composer leaves a reader scrolled into history alone', async ({
     return seen
   })
   expect(positions).toEqual(positions.map(() => scrollTop))
+})
+
+const composerOf = (page: Page) =>
+  page.getByRole('textbox', { name: 'Message E2E Room' })
+const heightOf = async (page: Page) =>
+  (await composerOf(page).boundingBox())!.height
+
+test('a wide composer grows to its cap and shrinks back once sent', async ({
+  page,
+}) => {
+  await openWideRoom(page)
+  const composer = composerOf(page)
+  const startHeight = await heightOf(page)
+
+  await composer.click()
+  for (let line = 1; line <= 4; line++) {
+    await composer.pressSequentially(`line ${line}`)
+    await composer.press('Shift+Enter')
+  }
+  expect(await heightOf(page)).toBeGreaterThan(startHeight + 40)
+  // Everything fits, so there is nothing for a scrollbar to do.
+  await expect(composer).toHaveCSS('overflow-y', 'hidden')
+  await expect
+    .poll(() => newestRowGeometry(page))
+    .toMatchObject({ scrollGap: 0 })
+
+  await composer.fill('many lines\n'.repeat(40))
+  // Ten lines, which is under 40% of this window's height.
+  const lineHeight = await composer.evaluate((el) =>
+    parseFloat(getComputedStyle(el).lineHeight),
+  )
+  const capped = await heightOf(page)
+  expect(capped).toBeGreaterThan(lineHeight * 10)
+  expect(capped).toBeLessThan(lineHeight * 11)
+  await expect(composer).toHaveCSS('overflow-y', 'auto')
+
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('')
+  await expect.poll(() => heightOf(page)).toBe(startHeight)
+})
+
+test('a wide composer returns to the height set with the grip once sent', async ({
+  page,
+}) => {
+  await openWideRoom(page)
+  const composer = composerOf(page)
+  const grip = page.getByRole('button', { name: 'Resize message input' })
+  const startHeight = await heightOf(page)
+
+  const box = (await grip.boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x, y - 60, { steps: 5 })
+  await page.mouse.up()
+  const manual = await heightOf(page)
+  expect(manual).toBeGreaterThan(startHeight + 40)
+
+  await composer.fill('many lines\n'.repeat(8))
+  expect(await heightOf(page)).toBeGreaterThan(manual + 40)
+
+  await composer.press('Enter')
+  await expect(composer).toHaveValue('')
+  await expect.poll(() => heightOf(page)).toBe(manual)
+})
+
+test('a wide composer measures again when only its width changes', async ({
+  page,
+}) => {
+  const errors: string[] = []
+  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('console', (entry) => {
+    if (entry.type() === 'error') errors.push(entry.text())
+  })
+  await openWideRoom(page)
+  const composer = composerOf(page)
+  await composer.fill(
+    'a sentence that wraps once the field is narrow. '.repeat(3),
+  )
+  const wideHeight = await heightOf(page)
+
+  // As a side panel does: the field narrows with no window resize.
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('.composer')!.style.width = '360px'
+  })
+
+  await expect.poll(() => heightOf(page)).toBeGreaterThan(wideHeight + 20)
+  expect(errors.filter((text) => text.includes('ResizeObserver'))).toEqual([])
 })

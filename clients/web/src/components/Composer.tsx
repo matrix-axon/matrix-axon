@@ -101,6 +101,9 @@ function initialEmojiHistory(text: string, refs: InlineEmojiReference[]) {
 const COMPOSER_MIN_HEIGHT = 38
 const COMPOSER_KEYBOARD_RESIZE_STEP = 24
 const MOBILE_COMPOSER_MAX_LINES = 4
+const WIDE_COMPOSER_MAX_LINES = 10
+/** Share of the window height the wide composer may auto-grow to. */
+const WIDE_COMPOSER_MAX_VIEWPORT = 0.4
 /** How long after a long press ends a click on the paperclip is still treated
  *  as that press's own release. */
 const ATTACH_CLICK_GRACE_MS = 400
@@ -434,14 +437,19 @@ export function Composer({
   })
   const [composerHeight, setComposerHeight] = useState<number | null>(null)
   const singlePane = useMediaQuery(SINGLE_PANE_QUERY)
-  // Single-pane screens always auto-grow: the resize grip is hidden there, so a
-  // height saved on a wider one (a phone in landscape, an iPad window since
-  // narrowed) could not be undone. It is kept, and applies again when wide.
+  // The field grows with its draft from a resting height: one row, or the
+  // height set with the grip on a wide screen. Single-pane screens hide the
+  // grip, so a height saved on a wider one (a phone in landscape, an iPad
+  // window since narrowed) could not be undone there. It is kept, and applies
+  // again when wide.
   const currentComposerHeight = singlePane
     ? null
     : height === undefined
       ? composerHeight
       : height
+  // A height set while a draft was in the field holds until that draft is gone,
+  // so growing cannot undo a drag that made the field smaller than its text.
+  const [sizedDraft, setSizedDraft] = useState(false)
   const [autocompleteDismissedFor, setAutocompleteDismissedFor] = useState<
     string | null
   >(null)
@@ -533,6 +541,7 @@ export function Composer({
     synced.current = initialValue
     syncedEmoji.current = initialEmojiKey
     setDraft(initialValue)
+    setSizedDraft(false)
     syncedSeed.current = editSeed.current
     previews.reset(initialValue, editSeed.current)
     setMarkerQuestion(false)
@@ -792,6 +801,7 @@ export function Composer({
       )
       emojiHistory.current = initialEmojiHistory(initialValue, inline.current)
       setDraft(initialValue)
+      setSizedDraft(false)
       // A draft from elsewhere is restored, not typed (ADR 0132 § 5).
       previews.reset(initialValue, seed)
     } else if (reseed) previews.reseed(seed)
@@ -832,32 +842,54 @@ export function Composer({
   ])
 
   useLayoutEffect(() => {
+    if (draft === '') setSizedDraft(false)
+  }, [draft])
+
+  // The effect below owns the textarea's inline `height` and `overflow-y`.
+  useLayoutEffect(() => {
     const el = textarea.current
     if (el === null) {
       return
     }
-    if (currentComposerHeight !== null) {
-      // Left by auto-grow if the screen just widened past the breakpoint.
-      el.style.removeProperty('overflow-y')
-      return
-    }
+    let measuredWidth = 0
     const resize = () => {
-      if (!window.matchMedia(SINGLE_PANE_QUERY).matches) {
-        el.style.removeProperty('height')
-        el.style.removeProperty('overflow-y')
-        return
-      }
+      measuredWidth = el.offsetWidth
+      // Asked live: a window resize can cross the breakpoint before the render
+      // that drops the saved height.
+      const narrow = window.matchMedia?.(SINGLE_PANE_QUERY).matches ?? false
+      const resting = narrow ? null : currentComposerHeight
       const style = getComputedStyle(el)
       const lineHeight = cssPixelValue(style.lineHeight, COMPOSER_MIN_HEIGHT)
       const padding =
         cssPixelValue(style.paddingTop, 0) +
         cssPixelValue(style.paddingBottom, 0)
-      const maxHeight = lineHeight * MOBILE_COMPOSER_MAX_LINES + padding
-      if (draft === '') {
-        const minHeight = lineHeight + padding
-        el.style.height = `${Math.min(minHeight, maxHeight)}px`
+      // The field is `border-box`, and `scrollHeight` leaves its border out.
+      const border =
+        cssPixelValue(style.borderTopWidth, 0) +
+        cssPixelValue(style.borderBottomWidth, 0)
+      // A long placeholder must not grow an empty phone composer, so one row
+      // is set outright there.
+      if (narrow && draft === '') {
+        el.style.height = `${lineHeight + padding + border}px`
         el.style.overflowY = 'hidden'
         return
+      }
+      if (draft === '' || (resting !== null && sizedDraft)) {
+        if (resting === null) {
+          el.style.removeProperty('height')
+        } else {
+          el.style.height = `${resting}px`
+        }
+        el.style.removeProperty('overflow-y')
+        return
+      }
+      const lines = narrow ? MOBILE_COMPOSER_MAX_LINES : WIDE_COMPOSER_MAX_LINES
+      let maxHeight = lineHeight * lines + padding + border
+      if (!narrow) {
+        maxHeight = Math.min(
+          maxHeight,
+          window.innerHeight * WIDE_COMPOSER_MAX_VIEWPORT,
+        )
       }
       // Measuring at `height: auto` collapses the field to one row while
       // `scrollHeight` is read, and that collapse is real layout: the timeline
@@ -871,15 +903,48 @@ export function Composer({
       const shell = el.parentElement
       shell?.style.setProperty('min-height', `${shell.offsetHeight}px`)
       el.style.height = 'auto'
-      const contentHeight = el.scrollHeight
+      // A scrollbar that takes width would wrap the text more than the grown
+      // field will, and inflate the measurement.
+      el.style.overflowY = 'hidden'
+      const contentHeight = el.scrollHeight + border
       shell?.style.removeProperty('min-height')
-      el.style.height = `${Math.min(contentHeight, maxHeight)}px`
-      el.style.overflowY = contentHeight > maxHeight ? 'auto' : 'hidden'
+      // A saved height taller than the cap is still the resting size.
+      const grown = Math.min(contentHeight, maxHeight)
+      el.style.height = `${Math.max(grown, resting ?? 0)}px`
+      if (contentHeight > Math.max(maxHeight, resting ?? 0)) {
+        el.style.overflowY = 'auto'
+      } else if (narrow || contentHeight >= (resting ?? 0)) {
+        // Sized to the text: engines round a fractional line height into a
+        // pixel of overflow, which must not raise a scrollbar.
+        el.style.overflowY = 'hidden'
+      } else {
+        el.style.removeProperty('overflow-y')
+      }
     }
     resize()
     window.addEventListener('resize', resize)
-    return () => window.removeEventListener('resize', resize)
-  }, [currentComposerHeight, draft])
+    // A side panel opening or closing re-wraps the draft without a window
+    // resize. Only the width matters: the height is what `resize` sets.
+    let frame: number | null = null
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver(() => {
+            if (el.offsetWidth === measuredWidth || frame !== null) return
+            // Resizing inside the callback would change the observed box and
+            // raise "ResizeObserver loop" errors.
+            frame = window.requestAnimationFrame(() => {
+              frame = null
+              resize()
+            })
+          })
+    observer?.observe(el)
+    return () => {
+      window.removeEventListener('resize', resize)
+      observer?.disconnect()
+      if (frame !== null) window.cancelAnimationFrame(frame)
+    }
+  }, [currentComposerHeight, sizedDraft, draft])
 
   useEffect(() => {
     if (activeOptionId === undefined) {
@@ -1369,6 +1434,7 @@ export function Composer({
     )
 
   const setHeight = (next: number | null) => {
+    setSizedDraft(next !== null && draft !== '')
     if (height === undefined) {
       setComposerHeight(next)
     }
@@ -1691,11 +1757,6 @@ export function Composer({
           />
           <textarea
             ref={textarea}
-            style={
-              currentComposerHeight === null
-                ? undefined
-                : { height: `${currentComposerHeight}px` }
-            }
             value={draft}
             placeholder={placeholder}
             aria-label={ariaLabel}
