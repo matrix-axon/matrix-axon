@@ -123,6 +123,9 @@ It then redacts the tuple as the SDK store would: ruma's `redact` under the room
 The result goes through the same event-ID-guarded repair write, so a replacement is never touched by its predecessor's redaction.
 
 For member repair the worker follows stored redactions newest first in pages of 32, looking up current member tuples by target event ID without scanning the member list.
+Each sweep revisits the redaction history of joined rooms, including ordinary message redactions that match no member.
+The work per pass grows with the number of stored redactions even when no profiles change.
+Rechecking older redactions lets the worker repair a member event that arrived after its redaction or lacked authorization evidence on the first pass.
 A new hint checks the newest page even while an older page is pending.
 The worker uses the SDK's redacted copy when the event ID and state key match.
 Otherwise it requires a stored redaction proof or the authorization check above before applying room-version pruning.

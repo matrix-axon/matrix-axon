@@ -237,9 +237,10 @@ impl Filter {
                     + 1
             }
         };
-        let mut members = Vec::with_capacity(self.limit);
+        let page = matches.into_iter().skip(start).take(self.limit);
+        let mut members = Vec::with_capacity(page.len());
         let mut next_cursor = None;
-        for (key, member) in matches.into_iter().skip(start).take(self.limit) {
+        for (key, member) in page {
             members.push(member);
             if members.len() == self.limit && start + self.limit < total {
                 next_cursor = Some(key.encode(self.scope));
@@ -361,6 +362,27 @@ mod tests {
         assert!(Filter::new(Uuid::new_v4(), room, query(token(account, room))).is_err());
         assert!(Filter::new(account, "!other:localhost", query(token(account, room))).is_err());
         assert!(Filter::new(account, room, query(Some("A".repeat(MAX_CURSOR_BYTES + 1)))).is_err());
+    }
+
+    #[test]
+    fn last_page_only_reserves_space_for_remaining_matches() {
+        let query_page = |cursor, count| {
+            Filter::new(Uuid::nil(), "!r:localhost", query(cursor))
+                .unwrap()
+                .page(rows(count), None)
+                .unwrap()
+        };
+        let first = query_page(None, 101);
+        let last = query_page(first.next_cursor.clone(), 101);
+        assert_eq!(last.members.len(), 1);
+        assert_eq!(last.members.capacity(), 1);
+        assert!(last.next_cursor.is_none());
+
+        // The last member can disappear between requests.
+        let empty = query_page(first.next_cursor, 100);
+        assert_eq!(empty.total, 100);
+        assert_eq!(empty.members.capacity(), 0);
+        assert!(empty.next_cursor.is_none());
     }
 
     #[test]

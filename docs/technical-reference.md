@@ -103,6 +103,12 @@ A timed-out SQL statement fails and rolls back its writes; a canceled HTTP respo
 
 Upgrades apply schema migrations at startup, before the server accepts requests.
 A migration that adds a column or index to the `events` table holds it locked until the migration commits.
+
+The member redaction repair migration builds partial indexes on `room_state` and `events` in one transaction.
+Each build scans the full table and blocks writes to that table until the transaction commits.
+For large installations, time the upgrade on a disposable copy of comparable size before scheduling downtime.
+Check each build against `migration_statement_secs` and allow time for both builds before the server can accept requests.
+
 The inline-media upgrade builds both its pending-row and GIN indexes non-concurrently and seeds historical redaction proofs before accepting traffic.
 The historical proof seed and its search-outbox fanout run as one unbatched startup statement under `migration_statement_secs`, just like the index builds.
 A timeout rolls back that migration and prevents startup; increase the deadline and restart to retry.
