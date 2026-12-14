@@ -51,7 +51,10 @@ function relocate(dist: string, base: string) {
 
 const index = (dist: string) => readFileSync(join(dist, 'index.html'), 'utf8')
 
-describe('relocate-web.sh', () => {
+// The script runs on Linux (the web container, static hosts). On Windows `sh`
+// is MSYS, which drops the lone quote in `/a'b` from a command line Node hands
+// it, and starts processes too slowly for the default test timeout.
+describe.skipIf(process.platform === 'win32')('relocate-web.sh', () => {
   it.each(FIXTURE.valid)('relocates to $input as $href', (row) => {
     const dist = makeDist()
     const run = relocate(dist, row.input)
