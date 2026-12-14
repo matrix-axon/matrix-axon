@@ -22,6 +22,8 @@ mod instance_preferences;
 mod invites;
 mod matrix_oauth_acquire;
 mod media_uploads;
+#[cfg(any(test, feature = "bridge-spike"))]
+pub mod megolm_replay;
 mod member_counts;
 mod migrations;
 mod oauth_authorization_requests;
@@ -108,8 +110,9 @@ pub use spaces::{
     SPACE_HIERARCHY_MAX_PAGE,
 };
 pub use state::{
-    AccountDataRow, AccountDataUpsert, RoomMetadataStateRow, RoomStateChanges, RoomStateRedaction,
-    RoomStateRow, RoomStateUpsert, UnappliedStateRedaction, STATE_REDACTION_PAGE_SIZE,
+    AccountDataRow, AccountDataUpsert, MemberRedaction, ProjectedMember, RoomMetadataStateRow,
+    RoomStateChanges, RoomStateRedaction, RoomStateRow, RoomStateUpsert, UnappliedStateRedaction,
+    STATE_REDACTION_PAGE_SIZE,
 };
 pub use timeline_gaps::{
     GapCheck, GapOrigin, GapPageLookup, GapTotals, HistoryGapCounts, LagMark, TimelineGap,

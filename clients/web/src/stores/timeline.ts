@@ -5,6 +5,7 @@ import {
   type ReadonlySignal,
   type Signal,
 } from '@preact/signals'
+import { recoveryRead, type Recovery } from '../api/recovery'
 import { apiErrorMessage, inBackground, type ApiClient } from '../api/client'
 import { sendTrustFailure, type SendTrustFailure } from '../api/send-trust'
 import type { components } from '../api/schema'
@@ -283,7 +284,7 @@ export interface TimelineStore {
    * `'superseded'` as a failure: it means a sibling load won the race, and that
    * load may well have applied a head of its own.
    */
-  loadLatest(): Promise<HeadLoadOutcome>
+  loadLatest(recovery?: Recovery): Promise<HeadLoadOutcome>
   /** Prepend the next older page (infinite scroll-back). */
   /**
    * Resolves to whether the page *landed* — the cursor moved on. `false` means
@@ -312,7 +313,7 @@ export interface TimelineStore {
    * a caller asking "did the page contain X?" must not read a superseded or
    * failed jump's slice as the answer.
    */
-  jumpTo(atTs: number): Promise<HeadLoadOutcome>
+  jumpTo(atTs: number, recovery?: Recovery): Promise<HeadLoadOutcome>
   /**
    * Calendar-day jump: find the page closest to the start of the selected day,
    * starting from that day's end and walking older pages only as far as needed.
@@ -558,19 +559,37 @@ export function createTimelineStore(
    * cursor onto the new slice, leaving a silent gap and a stale cursor; and
    * of two racing replacements the *older* response could win (WCR-03).
    */
-  let sliceGeneration = 0
+  // Zero means no jump or head has landed yet. A live frame can populate
+  // this first slice before its first GET, so even that merge must be newer
+  // than parkedGeneration to clear the loading placeholder.
+  let sliceGeneration = 1
   /**
    * The generation of the newest replacement that moves the slice somewhere
    * other than the head — a jump, a date jump, or `resumeAtHead`. A head load
    * issued before one of these must not paint: the reader asked to be elsewhere.
    */
   let parkedGeneration = 0
+  let pendingJump: Promise<HeadLoadOutcome> | undefined
+
+  async function trackJump(jump: Promise<HeadLoadOutcome>) {
+    pendingJump = jump
+    try {
+      return await jump
+    } finally {
+      if (pendingJump === jump) pendingJump = undefined
+    }
+  }
+
   /**
    * The issuing generation of the newest head page applied. Head loads ask for
    * the same thing, so whichever lands first may paint — but not one issued
    * before a head that already has, whose rows would be older.
    */
   let headGeneration = 0
+  // An overlapping warm refresh keeps the same slice and pagination cursor.
+  // A pre-suspension head arriving after recovery could therefore fold the
+  // old tail *after* the missed events. Fence those reads independently.
+  let recoveryGeneration = 0
   /**
    * Live events as they arrived, newest last, each with its arrival sequence.
    *
@@ -721,10 +740,14 @@ export function createTimelineStore(
    * ordering that wrapping this function moved measured scroll positions and
    * broke nine tests. Instrumentation must not perturb what it measures.
    */
-  async function fetchPage(query: {
-    cursor?: string
-    at_ts?: number
-  }): Promise<{ events: EventDto[]; next: string | null } | null> {
+  async function fetchPage(
+    query: {
+      cursor?: string
+      at_ts?: number
+    },
+    recovery?: Recovery,
+  ): Promise<{ events: EventDto[]; next: string | null } | null> {
+    const issued = recoveryGeneration
     const kind =
       query.at_ts !== undefined
         ? 'jump'
@@ -736,6 +759,9 @@ export function createTimelineStore(
       roomId,
       thread: threadRoot !== undefined,
     })
+    const cancelled = () =>
+      recovery?.signal.aborted ||
+      (kind === 'head' && issued !== recoveryGeneration)
     type Page = { events: EventDto[]; next: string | null }
     const settled = (page: Page | null): Page | null => {
       perfMark('timeline:fetch:end', {
@@ -749,30 +775,34 @@ export function createTimelineStore(
     }
     try {
       const pageQuery = { limit: PAGE_LIMIT, ...query }
-      const { data, error: apiError } =
-        threadRoot === undefined
-          ? await api.GET(
-              '/v1/accounts/{account_id}/rooms/{room_id}/timeline',
-              {
+      const { data, error: apiError } = await recoveryRead(
+        recovery,
+        threadRoot === undefined ? 'room' : 'thread',
+        () =>
+          threadRoot === undefined
+            ? api.GET('/v1/accounts/{account_id}/rooms/{room_id}/timeline', {
+                signal: recovery?.signal,
                 params: {
                   path: { account_id: accountId, room_id: roomId },
                   query: pageQuery,
                 },
-              },
-            )
-          : await api.GET(
-              '/v1/accounts/{account_id}/rooms/{room_id}/threads/{root_id}/timeline',
-              {
-                params: {
-                  path: {
-                    account_id: accountId,
-                    room_id: roomId,
-                    root_id: threadRoot,
+              })
+            : api.GET(
+                '/v1/accounts/{account_id}/rooms/{room_id}/threads/{root_id}/timeline',
+                {
+                  signal: recovery?.signal,
+                  params: {
+                    path: {
+                      account_id: accountId,
+                      room_id: roomId,
+                      root_id: threadRoot,
+                    },
+                    query: pageQuery,
                   },
-                  query: pageQuery,
                 },
-              },
-            )
+              ),
+      )
+      if (cancelled()) return settled(null)
       if (apiError !== undefined) {
         error.value = apiErrorMessage(apiError)
         return settled(null)
@@ -784,7 +814,8 @@ export function createTimelineStore(
         next: data.data.next_cursor ?? null,
       })
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : String(cause)
+      if (!cancelled())
+        error.value = cause instanceof Error ? cause.message : String(cause)
       return settled(null)
     }
   }
@@ -848,9 +879,12 @@ export function createTimelineStore(
   /// *know* the slice reflects what they asked for must read this rather than
   /// the store-wide `error` signal, which sends/edits/redactions and the
   /// re-decryption retry also write (PR review on #136).
-  async function replaceSlice(query: {
-    at_ts?: number
-  }): Promise<HeadLoadOutcome> {
+  async function replaceSlice(
+    query: {
+      at_ts?: number
+    },
+    recovery?: Recovery,
+  ): Promise<HeadLoadOutcome> {
     // `loading` swaps the whole timeline for a placeholder, which is right
     // for both callers — the first load has nothing to show and a jump is
     // *leaving* what is shown (the remount also re-anchors the view on the
@@ -864,7 +898,9 @@ export function createTimelineStore(
       parkedGeneration = generation
     }
     const liveIssuedAt = liveSeq
-    const page = await fetchPage(query)
+    const issued = recoveryGeneration
+    const page = await fetchPage(query, recovery)
+    if (head && issued !== recoveryGeneration) return 'superseded'
     // A jump is owned by the newest replacement alone. A head load is also
     // owned past a *sibling head load*, since both ask for the same page:
     // waiting on the newest alone let a sibling stalled on a slow link hold
@@ -880,7 +916,12 @@ export function createTimelineStore(
         loading.value = false
         return outcome
       }
-      events.value = page.events
+      // A notification jump can land while an offline send is still pending.
+      // Keep its preview and retry action unless the page confirms the send.
+      events.value =
+        events.value.length === 0
+          ? page.events
+          : [...page.events, ...unconfirmedEchoes(page.events)]
       nextCursor.value = page.next
       reachedStart.value = page.next === null
       // Only a *settled* head load may declare the slice live — flipping the
@@ -908,7 +949,7 @@ export function createTimelineStore(
     startTs: number,
     endTs: number,
     anchor: ((event: EventDto) => boolean) | undefined,
-  ): Promise<void> {
+  ): Promise<HeadLoadOutcome> {
     loading.value = true
     const generation = ++sliceGeneration
     parkedGeneration = generation
@@ -933,9 +974,9 @@ export function createTimelineStore(
       resolveReplyTargets(page.events)
       replayLiveSince(liveIssuedAt)
     }
-    if (generation === sliceGeneration) {
-      loading.value = false
-    }
+    if (generation !== sliceGeneration) return 'superseded'
+    loading.value = false
+    return page === null ? 'failed' : 'applied'
   }
 
   function dateJumpAnchors(
@@ -970,6 +1011,13 @@ export function createTimelineStore(
     return rest
   }
 
+  function unconfirmedEchoes(page: readonly EventDto[]): TimelineEvent[] {
+    return dropConfirmedEchoes(
+      events.value.filter((e) => e.localEcho !== undefined),
+      page,
+    )
+  }
+
   /**
    * The newest page, folded into an already-loaded slice (ADR 0061 gap-fill,
    * WCR-05). Replacing the slice wholesale teleported a scrolled-back user to
@@ -985,10 +1033,17 @@ export function createTimelineStore(
   /// three ways this declines — a failed fetch, a superseded generation, and the
   /// deliberate no-op on a parked slice below — which a caller cannot otherwise
   /// tell apart from success, since the no-op leaves every signal untouched.
-  async function refreshHead(report?: FoldReport): Promise<HeadLoadOutcome> {
+  async function refreshHead(
+    report?: FoldReport,
+    recovery?: Recovery,
+  ): Promise<HeadLoadOutcome> {
     const generation = sliceGeneration
+    if (recovery) recoveryGeneration += 1
+    const issued = recoveryGeneration
     const liveIssuedAt = liveSeq
-    const page = await fetchPage({})
+    const page = await fetchPage({}, recovery)
+    if (recovery?.signal.aborted || issued !== recoveryGeneration)
+      return 'superseded'
     if (page === null) {
       // As `replaceSlice` does when its newest load fails: lift a placeholder
       // nothing else will. After `resumeAtHead` the flag can belong to a
@@ -1045,10 +1100,7 @@ export function createTimelineStore(
       // so it stays at the tail exactly as it does in the merge below —
       // dropping any this page confirms. Before this, re-entering a room whose
       // slice had moved on silently discarded the user's pending send.
-      const echoes = dropConfirmedEchoes(
-        events.value.filter((e) => e.localEcho !== undefined),
-        page.events,
-      )
+      const echoes = unconfirmedEchoes(page.events)
       events.value = [...page.events, ...echoes]
       if (report !== undefined) {
         // The gap was wider than a page, so this is a lower bound.
@@ -2155,7 +2207,17 @@ export function createTimelineStore(
     // slice — the reconnect gap-fill — merges instead (WCR-05).
     // `atEnd` flips inside the load's success path, never eagerly — a failed
     // head fetch must leave a jumped-back slice marked as history.
-    loadLatest: () => {
+    loadLatest: function loadLatest(recovery): Promise<HeadLoadOutcome> {
+      // A head replacement would supersede a cold jump. Let the jump win,
+      // but still repair a missed head if it fails and we stayed here.
+      if (recovery && pendingJump && parkedGeneration === sliceGeneration) {
+        const generation = sliceGeneration
+        return pendingJump.then((outcome) => {
+          if (generation !== sliceGeneration || recovery.signal.aborted)
+            return 'superseded'
+          return outcome === 'failed' ? loadLatest(recovery) : 'declined'
+        })
+      }
       // When the load began, so the readout can tell a settle from an
       // abandoned open of this room apart from one belonging to the current
       // open: this store outlives the page, and nothing aborts its fetch.
@@ -2164,7 +2226,9 @@ export function createTimelineStore(
       // already hold, i.e. what the live feed missed while the room was away.
       const report: FoldReport = { added: null, replaced: false }
       const load =
-        events.value.length === 0 ? replaceSlice({}) : refreshHead(report)
+        events.value.length === 0
+          ? replaceSlice({}, recovery)
+          : refreshHead(report, recovery)
       // The room-open readout needs the outcome, because `timeline:fetch:end`
       // only says the request came back, not whether its page was applied.
       // Marked beside the returned promise rather than chained into it: an
@@ -2187,20 +2251,20 @@ export function createTimelineStore(
       )
       return load
     },
-    jumpTo: async (atTs: number) => {
+    jumpTo: (atTs: number, recovery) => {
       // The page at `atTs` ends somewhere in history. Pessimistic on purpose:
       // a jump near the present costs one `loadNewer` that comes back empty
       // and flips this back, which is cheaper than ever faking contiguity.
       reachedEnd.value = false
-      return replaceSlice({ at_ts: atTs })
+      return trackJump(replaceSlice({ at_ts: atTs }, recovery))
     },
-    jumpToDate: (
+    jumpToDate: async (
       startTs: number,
       endTs: number,
       anchor?: (event: EventDto) => boolean,
     ) => {
       reachedEnd.value = false
-      return replaceSliceForDate(startTs, endTs, anchor)
+      await trackJump(replaceSliceForDate(startTs, endTs, anchor))
     },
     loadNewer,
 

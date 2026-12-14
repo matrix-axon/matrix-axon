@@ -156,6 +156,7 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::rooms::room_previews,
         crate::routes::invites::list_invites,
         crate::routes::rooms::room_members,
+        crate::routes::member_page::member_page,
         crate::routes::rooms::room_timeline,
         crate::routes::rooms::room_threads,
         crate::routes::rooms::thread_timeline,

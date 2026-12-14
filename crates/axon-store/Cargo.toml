@@ -7,6 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# Only axon-sync's encrypted bridge fixture exercises the admission transaction.
+bridge-spike = ["dep:sha2"]
+
 [dependencies]
 axon-core = { workspace = true }
 # Depend on the driver crates directly rather than the `sqlx` umbrella: the
@@ -22,6 +26,7 @@ include_dir = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 chrono = { workspace = true, features = ["serde"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true, optional = true }
 tracing = { workspace = true }
 ruma-html = { workspace = true }
 ruma-identifiers-validation = { workspace = true }
@@ -29,4 +34,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "rt"] }
 
 [dev-dependencies]
+# The PostgreSQL suite runs this crate's unit tests without feature flags.
+sha2 = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

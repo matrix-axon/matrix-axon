@@ -101,13 +101,28 @@ pub enum DetailWrite {
 /// The room's membership epoch while the account is active and joined.
 /// `$1` is the account. `room_id` is a SQL expression supplied by the caller.
 pub(crate) fn joined_epoch_sql(room_id: &str) -> String {
+    joined_room_sql(room_id, JoinUse::Acquisition)
+}
+
+enum JoinUse {
+    Acquisition,
+    CachedRoles,
+}
+
+fn joined_room_sql(room_id: &str, purpose: JoinUse) -> String {
+    // A redacted join retains the membership field. It still permits a
+    // local SDK read, but does not authorize a homeserver request.
+    let evidence = match purpose {
+        JoinUse::Acquisition => "AND m.redacted IS DISTINCT FROM true",
+        JoinUse::CachedRoles => "",
+    };
     format!("SELECT s.membership_epoch FROM room_summaries s \
     JOIN accounts ac ON ac.account_id = s.account_id \
     WHERE s.account_id = $1 AND s.room_id = {room_id} AND NOT s.hidden_left AND ac.state = 'active' \
       AND EXISTS (SELECT 1 FROM room_state m WHERE m.account_id = s.account_id \
           AND m.room_id = s.room_id AND m.event_type = 'm.room.member' \
           AND m.state_key = ac.user_id AND m.content->>'membership' = 'join' \
-          AND m.redacted IS DISTINCT FROM true) \
+          {evidence}) \
       AND NOT EXISTS (SELECT 1 FROM room_upstream_reconcile r \
           WHERE r.account_id = s.account_id AND r.room_id = s.room_id AND r.state = 'gone')")
 }
@@ -189,6 +204,23 @@ impl Store {
             .collect();
         let eligible = self.joined_epoch(account_id, room_id).await?.is_some();
         Ok(DetailSnapshot { eligible, rows })
+    }
+
+    /// Whether to consult the joined SDK room for local member roles.
+    /// Never use this as the acquisition fence.
+    pub async fn can_read_cached_roles(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<bool, StoreError> {
+        let joined = joined_room_sql("$2", JoinUse::CachedRoles);
+        Ok(
+            sqlx_core::query_scalar::query_scalar(&format!("SELECT EXISTS ({joined})"))
+                .bind(account_id)
+                .bind(room_id)
+                .fetch_one(&self.read_pool)
+                .await?,
+        )
     }
 
     /// The membership epoch to fence a job with, or `None` when the account

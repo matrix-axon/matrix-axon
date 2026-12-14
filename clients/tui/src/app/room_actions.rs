@@ -375,7 +375,7 @@ impl App {
         Some(action_for_room(&room, kind, user_id, reason))
     }
 
-    fn request_or_perform_room_action(&mut self, action: PendingRoomAction) {
+    pub(super) fn request_or_perform_room_action(&mut self, action: PendingRoomAction) {
         let held_back = |kind: RoomActionKind| {
             self.pending_memberships
                 .get(&(action.key.clone(), kind))
@@ -574,6 +574,9 @@ impl App {
     /// ([`JOIN_OPEN_READ_DELAYS`]), and the watch ends on its own if no
     /// covering list arrives. Neither path records a pending membership.
     /// An open prompt keeps its room and its entry line until it ends.
+    /// `room_title` is only status text. `key.room_id` is what was sent and
+    /// what the list is searched for. For `/join` the two are the same typed
+    /// id or alias; a `/space` preview join titles the room by its name.
     async fn finish_join(&mut self, outcome: RoomActionOutcome) {
         let account_id = outcome.action.key.account_id;
         let typed = outcome.action.room_title.clone();
@@ -588,7 +591,7 @@ impl App {
                 let refresh_error = self.refresh_room_list().await;
                 self.settle_timed_out_join(
                     account_id,
-                    &typed,
+                    &resolved,
                     &typed,
                     refresh_error,
                     "join",
@@ -628,9 +631,11 @@ impl App {
 
     /// A join or an inbox accept whose HTTP call returned 504.
     ///
-    /// `lookup` is what the room list is searched for: the typed id or alias
-    /// for `/join`, the invite's room id for an accept. `title` is the text
-    /// in the status line. `restore` puts `/join` back when the composer is
+    /// `lookup` is what the room list is searched for: the id or alias the
+    /// join sent (what `/join` typed, or a `/space` child's room id), or the
+    /// invite's room id for an accept. `title` is the text in the status
+    /// line, never a lookup key: a room's display name can equal another
+    /// room's alias. `restore` puts `/join` back when the composer is
     /// empty; an inbox accept passes `None` and leaves the composer alone.
     async fn settle_timed_out_join(
         &mut self,
@@ -736,8 +741,8 @@ impl App {
     }
 
     /// Remember a room the join did not find in the list just read.
-    /// `target` is the resolved room id after a `200`, or the typed id or
-    /// alias after a `504`.
+    /// `target` is the resolved room id after a `200`, or the id or alias
+    /// the join sent after a `504`.
     fn arm_pending_join_open(&mut self, account_id: Uuid, target: &str) {
         let now = Instant::now();
         self.pending_join_open = Some(PendingJoinOpen {

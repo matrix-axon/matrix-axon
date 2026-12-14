@@ -1,0 +1,40 @@
+name: Install nFPM
+description: >-
+  Install one pinned nFPM release onto PATH. The version and checksums live
+  only here, so a bump is one edit. package.yml and package-tui.yml both use it.
+
+inputs:
+  asset:
+    description: "nFPM release asset suffix: Linux_x86_64 or Linux_arm64"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Install nFPM
+      shell: bash
+      env:
+        NFPM_ASSET: ${{ inputs.asset }}
+      run: |
+        set -euo pipefail
+        version=2.47.0
+        case "$NFPM_ASSET" in
+          Linux_x86_64)
+            # sha256 of nfpm_2.47.0_Linux_x86_64.tar.gz
+            sha256=0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783
+            ;;
+          Linux_arm64)
+            # sha256 of nfpm_2.47.0_Linux_arm64.tar.gz
+            sha256=1c0f5f2999b9a974bfb04fdb0cc3306096de530ac5dbb25d739cc5f5219c919c
+            ;;
+          *)
+            echo "::error::unknown nFPM asset: $NFPM_ASSET" >&2
+            exit 1
+            ;;
+        esac
+        curl -fsSL -o /tmp/nfpm.tgz \
+          "https://github.com/goreleaser/nfpm/releases/download/v${version}/nfpm_${version}_${NFPM_ASSET}.tar.gz"
+        echo "${sha256}  /tmp/nfpm.tgz" | sha256sum -c -
+        tar -xz -C /tmp -f /tmp/nfpm.tgz nfpm
+        sudo mv /tmp/nfpm /usr/local/bin/nfpm
+        nfpm --version

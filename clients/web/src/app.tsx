@@ -881,6 +881,32 @@ function ShellChrome() {
   const exclusiveModal = sasOpen || pickerOpen
   const verificationInboxCount = verification.inboxCount.value
 
+  // A second tap on the same URL is a fresh request too. Keep the retry
+  // lifetime local to this navigation, separate from bookmarks and search.
+  const [tap, setTap] = useState<{
+    url: string
+    controller: AbortController
+  } | null>(null)
+  // A lookup can discover the thread after the tap. Keep the controller
+  // and shared lookup across that one explicit replacement of the URL.
+  const controller = tap?.url === location.url ? tap.controller : undefined
+  const notificationRecovery = useMemo(() => {
+    if (!controller) return undefined
+    return {
+      reason: 'notification' as const,
+      signal: controller.signal,
+      followThread(url: string) {
+        setTap((current) =>
+          current?.controller === controller ? { ...current, url } : current,
+        )
+      },
+    }
+  }, [controller])
+  useLayoutEffect(() => () => controller?.abort(), [controller])
+  useLayoutEffect(() => {
+    if (tap && !controller) setTap(null)
+  }, [tap, controller])
+
   // Open the room a notification tap names. A thread reply is not on the main
   // timeline, so that tap keeps the thread open. The platform holds a tap that
   // reached the page before this shell mounted, and delivers it on subscribe.
@@ -890,7 +916,9 @@ function ShellChrome() {
       return
     }
     return subscribe((click) => {
-      location.route(notificationPath(click))
+      const url = notificationPath(click)
+      location.route(url)
+      setTap({ url, controller: new AbortController() })
     })
   }, [svcPlatform, location])
 
@@ -1025,6 +1053,7 @@ function ShellChrome() {
   )
   const shellActions = useMemo(
     () => ({
+      notificationRecovery,
       jumpAction,
       setJumpAction,
       openUnreadThreads: () => {
@@ -1039,6 +1068,7 @@ function ShellChrome() {
       setRoomChrome,
     }),
     [
+      notificationRecovery,
       jumpAction,
       roomChrome,
       sasOpen,

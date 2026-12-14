@@ -53,11 +53,32 @@ pub struct ResolvedPowerLevels {
     pub users: HashMap<String, i64>,
     /// The room's creators, who hold an infinite level and never appear in
     /// `users` from room version 12 onwards (ADR 0137 decision 4, issue 324).
-    /// Sorted, and empty for an earlier room version.
+    /// Keep IDs in ascending string order for the binary search in [`Self::for_user`].
+    /// Empty for earlier room versions.
     pub privileged_creators: Vec<String>,
     /// The caller's own level, resolved with the room version's rules, so a
     /// client need not know about creators to gate an edit.
     pub own_level: ResolvedUserLevel,
+}
+
+impl ResolvedPowerLevels {
+    /// Resolve a member using the room-version rules already applied by the SDK.
+    pub fn for_user(&self, user_id: &str) -> ResolvedUserLevel {
+        if self
+            .privileged_creators
+            .binary_search_by(|id| id.as_str().cmp(user_id))
+            .is_ok()
+        {
+            ResolvedUserLevel::Infinite
+        } else {
+            ResolvedUserLevel::Int(
+                self.users
+                    .get(user_id)
+                    .copied()
+                    .unwrap_or(self.users_default),
+            )
+        }
+    }
 }
 
 /// One user's resolved power level: an integer, or infinite for a room

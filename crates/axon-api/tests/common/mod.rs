@@ -1109,6 +1109,10 @@ pub enum PowerLevelsCall {
         room_id: String,
         changes: PowerLevelChanges,
     },
+    CachedRead {
+        account_id: Uuid,
+        room_id: String,
+    },
     GetPowerLevels {
         account_id: Uuid,
         room_id: String,
@@ -1188,6 +1192,21 @@ impl StubPowerLevels {
 
 #[async_trait]
 impl PowerLevelsSender for StubPowerLevels {
+    async fn cached_power_levels(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Option<ResolvedPowerLevels> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(PowerLevelsCall::CachedRead {
+                account_id,
+                room_id: room_id.to_owned(),
+            });
+        self.outcome.to_result().ok().map(|_| self.read.clone())
+    }
+
     async fn set_power_levels(
         &self,
         account_id: Uuid,

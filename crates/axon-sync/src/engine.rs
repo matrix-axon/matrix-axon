@@ -1502,6 +1502,14 @@ pub(crate) fn mark_room_state_changes(
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Metadata);
     }
+    // Roles are resolved at read time. A changed power level or creator
+    // can move a member into or out of a min_level page without a join.
+    if event_type == "m.room.member"
+        || (state_key.is_empty() && matches!(event_type, "m.room.create" | "m.room.power_levels"))
+    {
+        ctx.room_details
+            .mark(room_id.as_str(), RoomDetailSource::Members);
+    }
     if event_type == "m.room.pinned_events" && state_key.is_empty() {
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Pinned);

@@ -5,21 +5,15 @@ use std::time::Duration;
 
 use axon_core::{UtdReason, UtdReasonKind};
 use axum::{extract::State, routing::post, Json, Router};
-use matrix_sdk::deserialized_responses::{
-    DecryptedRoomEvent, TimelineEvent, VerificationLevel, VerificationState,
-};
-use matrix_sdk::ruma::{device_id, room_id, user_id, DeviceKeyAlgorithm, UserId};
-use matrix_sdk::{Client, ClientBuilder, Room, SqliteCryptoStore, SqliteStoreConfig, WeakClient};
+use matrix_sdk::ruma::{device_id, room_id, user_id};
+use matrix_sdk::{Client, ClientBuilder, SqliteCryptoStore, SqliteStoreConfig, WeakClient};
 use matrix_sdk_base::crypto::olm::{ForwarderData, InboundGroupSession, SenderData};
 use matrix_sdk_base::crypto::store::{
     types::{Changes, DeviceChanges},
     CryptoStore,
 };
-use matrix_sdk_base::crypto::types::events::room::encrypted::{
-    EncryptedEvent, RoomEventEncryptionScheme,
-};
 use matrix_sdk_base::crypto::types::{
-    requests::AnyOutgoingRequest, DeviceKeys, EventEncryptionAlgorithm, SigningKey,
+    requests::AnyOutgoingRequest, DeviceKeys, EventEncryptionAlgorithm,
 };
 use matrix_sdk_base::crypto::vodozemac::megolm::{GroupSession, SessionConfig};
 use matrix_sdk_base::crypto::{
@@ -35,73 +29,10 @@ use super::{
 use crate::client::{build_account_client, sqlite_config, AccountClient};
 use crate::meta::{sender_trust, MISMATCHED_SENDER};
 
-/// The caller selects a bridge for this account and room. The SDK has already
-/// checked the event normally and returned it as a trust refusal.
-async fn decrypt_bridge_message(
-    room: &AccountClient<Room>,
-    bridge: &UserId,
-    refused: &TimelineEvent,
-) -> Option<TimelineEvent> {
-    if super::utd_reason(refused) != Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER)) {
-        return None;
-    }
+mod policy;
+mod replay;
 
-    let event: EncryptedEvent = refused.raw().deserialize_as_unchecked().ok()?;
-    let RoomEventEncryptionScheme::MegolmV1AesSha2(content) = &event.content.scheme else {
-        return None;
-    };
-    let session = room
-        .crypto_store_for_test()
-        .get_inbound_group_session(room.room_id(), &content.session_id)
-        .await
-        .ok()??;
-    if session.has_been_imported() || session.forwarder_data.is_some() {
-        return None;
-    }
-
-    let encryption = room.client().encryption();
-    let identity = encryption.get_user_identity(bridge).await.ok()??;
-    if identity.has_verification_violation() {
-        return None;
-    }
-    let session_signing_key = session
-        .signing_keys()
-        .get(&DeviceKeyAlgorithm::Ed25519)
-        .and_then(SigningKey::ed25519)?;
-    // Bind both device identity keys to the directly received session.
-    // The encrypted envelope's device ID and keys are not authoritative.
-    let bridge_devices = encryption.get_user_devices(bridge).await.ok()?;
-    if !bridge_devices.devices().any(|device| {
-        !device.is_deleted()
-            && device.is_cross_signed_by_owner()
-            && device.curve25519_key() == Some(session.sender_key())
-            && device.ed25519_key() == Some(session_signing_key)
-    }) {
-        return None;
-    }
-
-    let encryption_info = room
-        .get_encryption_info(&content.session_id, &event.sender)
-        .await?;
-    if encryption_info.verification_state
-        != VerificationState::Unverified(VerificationLevel::MismatchedSender)
-    {
-        return None;
-    }
-    let (plaintext, _) = session.decrypt(&event).await.ok()?;
-    if plaintext.get("type")?.as_str()? != "m.room.message" {
-        return None;
-    }
-
-    Some(TimelineEvent::from_decrypted(
-        DecryptedRoomEvent {
-            event: serde_json::from_value(plaintext.into()).ok()?,
-            encryption_info,
-            unsigned_encryption_info: None,
-        },
-        None,
-    ))
-}
+use policy::decrypt_bridge_message;
 
 fn strict_builder() -> ClientBuilder {
     Client::builder().with_decryption_settings(DecryptionSettings {
@@ -130,6 +61,16 @@ async fn wait_for_store_shutdown(client: WeakClient, store: Option<Weak<SqliteCr
 
 #[tokio::test]
 async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_message() {
+    exercise_bridge(false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn bridge_spike_replay_across_linked_reads_history_and_live_retries() {
+    exercise_bridge(true).await;
+}
+
+async fn exercise_bridge(with_postgres: bool) {
     let bridge = OlmMachine::new(user_id!("@bridge:localhost"), device_id!("BRIDGE")).await;
     let room_id = room_id!("!bridged:localhost");
     let dir = tempfile::tempdir().unwrap();
@@ -277,11 +218,16 @@ async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_m
     let decrypted = decrypt_bridge_message(&room, bridge.user_id(), &refused)
         .await
         .expect("the selected bridge now owns a cross-signed device");
-    let (content, _) = super::extract_decrypted(&decrypted).unwrap();
+    let (content, _) = super::extract_decrypted(&decrypted.timeline).unwrap();
     assert_eq!(content["body"], "encrypted fixture");
-    let info = super::decrypted_encryption_info(&decrypted).unwrap();
+    let info = super::decrypted_encryption_info(&decrypted.timeline).unwrap();
     assert_eq!(sender_trust(&info.verification_state), MISMATCHED_SENDER);
     assert!(info.sender_device.is_none());
+
+    if with_postgres {
+        replay::exercise(&room, bridge.user_id(), &decrypted.envelope, &mut outbound).await;
+        return;
+    }
 
     // The same ciphertext has no usable session in a second receiving account.
     let other_dir = tempfile::tempdir().unwrap();

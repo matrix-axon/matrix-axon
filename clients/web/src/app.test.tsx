@@ -193,7 +193,7 @@ describe('App', () => {
     expect(getByRole('button', { name: 'Sign in' })).toBeTruthy()
   })
 
-  it('opens the room a notification tap names', async () => {
+  function renderForTap() {
     let deliver: ((click: NotificationClick) => void) | null = null
     const services = testServices({
       platform: {
@@ -206,12 +206,14 @@ describe('App', () => {
     installNotificationRouteHandlers()
     render(<App services={services} />)
     expect(deliver).not.toBeNull()
-    deliver!({
-      accountId: ACCOUNT,
-      roomId: ROOM,
-      eventId: '$evt',
-      threadRootId: null,
-    })
+    return (eventId: string, threadRootId: string | null) => {
+      deliver!({ accountId: ACCOUNT, roomId: ROOM, eventId, threadRootId })
+    }
+  }
+
+  it('opens the room a notification tap names', async () => {
+    const tap = renderForTap()
+    tap('$evt', null)
     await waitFor(() =>
       expect(window.location.pathname).toBe(
         `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
@@ -220,27 +222,79 @@ describe('App', () => {
     expect(window.location.search).toBe('?event=%24evt')
   })
 
+  it.each(['room', 'thread', 'discovered thread'])(
+    'recovers a %s notification after both lookup and jump fail transiently',
+    async (scope) => {
+      const thread = scope !== 'room'
+      const tap = renderForTap()
+      const target = {
+        account_id: ACCOUNT,
+        room_id: ROOM,
+        event_id: '$tap',
+        relates_to: thread ? { rel_type: 'm.thread', event_id: '$root' } : null,
+        origin_ts: 1234,
+        arrival_order: 1,
+        sender: '@bob:hs',
+        type: 'm.room.message',
+        body: 'target after resume',
+        content: { msgtype: 'm.text', body: 'target after resume' },
+      }
+      let lookups = 0
+      let jumps = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/events/%24tap`, () =>
+          ++lookups === 1
+            ? HttpResponse.error()
+            : HttpResponse.json({ data: target }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId${thread ? '/threads/:rootId' : ''}/timeline`,
+          ({ request }) => {
+            const jump =
+              new URL(request.url).searchParams.get('at_ts') === '1234'
+            if (jump && ++jumps === 1)
+              return new HttpResponse(null, { status: 503 })
+            return HttpResponse.json({
+              data: { events: jump ? [target] : [], next_cursor: null },
+            })
+          },
+        ),
+      )
+      tap('$tap', scope === 'thread' ? '$root' : null)
+      await screen.findByText('target after resume', {}, { timeout: 2500 })
+      expect(window.location.search).toBe(
+        thread ? '?thread=%24root&event=%24tap' : '?event=%24tap',
+      )
+      expect([lookups, jumps]).toEqual([2, 2])
+    },
+  )
+
   it('opens the thread a reply notification names', async () => {
-    let deliver: ((click: NotificationClick) => void) | null = null
-    const services = testServices({
-      platform: {
-        onNotificationClick: (handler) => {
-          deliver = handler
-          return () => {}
-        },
-      },
-    })
-    installNotificationRouteHandlers()
-    render(<App services={services} />)
-    deliver!({
-      accountId: ACCOUNT,
-      roomId: ROOM,
-      eventId: '$reply',
-      threadRootId: '$root',
-    })
+    const tap = renderForTap()
+    tap('$reply', '$root')
     await waitFor(() =>
       expect(window.location.search).toBe('?thread=%24root&event=%24reply'),
     )
+  })
+
+  it('cancels the old lookup when another notification opens', async () => {
+    const tap = renderForTap()
+    let calls = 0
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/events/%24first`,
+        () => {
+          calls++
+          return HttpResponse.error()
+        },
+      ),
+    )
+    tap('$first', null)
+    await waitFor(() => expect(calls).toBe(1))
+    tap('$second', null)
+    await waitFor(() => expect(window.location.search).toBe('?event=%24second'))
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    expect(calls).toBe(1)
   })
 
   it('signed in renders the shell with settings, brand home, and the room-list sidebar', async () => {

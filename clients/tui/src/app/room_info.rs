@@ -73,7 +73,8 @@ impl ReadState {
 
 /// A pasted Matrix ID or display name fits. Anything longer cannot be a
 /// substring of a field this short, and a huge paste must not be stored.
-const MEMBER_FILTER_MAX_CHARS: usize = 1024;
+/// The longest query a popup list filter keeps (`/whereami`, `/space`).
+pub(super) const MEMBER_FILTER_MAX_CHARS: usize = 1024;
 
 /// One read's last good value, kept when a later refresh fails so the popup
 /// does not go blank over a transient error.
@@ -1214,7 +1215,7 @@ fn snapshot_gap_phrase<T>(snapshot: &MetadataSnapshot<T>, unknown: &str, absent:
 
 /// Refresh failures never replace a conclusive value. Only allowlisted labels
 /// reach the terminal; an unknown category is still an unsuccessful refresh.
-fn refresh_note(refresh: &DetailRefreshDto) -> String {
+pub(super) fn refresh_note(refresh: &DetailRefreshDto) -> String {
     let mut notes = Vec::new();
     if let Some(failure) = &refresh.failure {
         let category = match failure.as_str() {
@@ -1287,7 +1288,7 @@ fn single_field<T>(
     }
 }
 
-fn format_datetime(ts: i64, time_format: TimeFormat) -> String {
+pub(super) fn format_datetime(ts: i64, time_format: TimeFormat) -> String {
     let date = Local
         .timestamp_millis_opt(ts)
         .single()
@@ -1966,7 +1967,7 @@ fn member_matches(member: &MemberDto, folded_query: &str) -> bool {
 /// Unicode lowercase, then Latin accents folded to their base letter, so
 /// "ärger" matches "Ärger" and "jose" matches "José".
 /// Combining marks produced by lowercase (Turkish İ) are dropped.
-fn fold_match_key(value: &str) -> String {
+pub(super) fn fold_match_key(value: &str) -> String {
     let mut folded = String::new();
     for ch in value.chars().flat_map(char::to_lowercase) {
         if is_combining_mark(ch) {

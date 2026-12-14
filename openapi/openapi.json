@@ -5875,7 +5875,7 @@
           "rooms"
         ],
         "summary": "List room members",
-        "description": "List the current members of a room — the resolved `m.room.member` state,\none entry per user. Useful for seeding a display-name map without requiring\nmembership events to appear in the loaded timeline. An unknown\n`account_id`/`room_id` yields an empty list (200), not a 404.",
+        "description": "List locally projected `m.room.member` state, one entry per user.\nLazy loading can leave this list partial. Use `/members/page` for paging,\nsearch, coverage and roles. Useful for seeding a display-name map without requiring\nmembership events to appear in the loaded timeline. An unknown\n`account_id`/`room_id` yields an empty list (200), not a 404.",
         "operationId": "room_members",
         "parameters": [
           {
@@ -5919,6 +5919,135 @@
                 "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
               }
             },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/rooms/{room_id}/members/page": {
+      "get": {
+        "tags": [
+          "rooms"
+        ],
+        "summary": "List and search projected room members",
+        "description": "Reads local state only. Membership can be partial even on the last page.\nOrdered by membership (join, invite, knock, ban), folded display name\nor Matrix ID, then Matrix ID. Re-read on room_details.changed source members.",
+        "operationId": "member_page",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "membership",
+            "in": "query",
+            "description": "Comma-separated subset of join, invite, knock and ban. Defaults to all four.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Substring of the display name or Matrix ID, ignoring case and Latin accents.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "min_level",
+            "in": "query",
+            "description": "Minimum resolved power level. Infinite levels always match.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Number of rows to return, from 1 to 500. Defaults to 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque next_cursor from a page with the same room and filters.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching projected members and role availability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_MemberPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid filter, limit, room ID or cursor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "roles_unavailable when min_level requires unavailable levels",
             "content": {
               "application/json": {
                 "schema": {
@@ -13389,6 +13518,54 @@
           }
         }
       },
+      "ApiResponse_MemberPage": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "members",
+              "total",
+              "complete",
+              "snapshot",
+              "roles"
+            ],
+            "properties": {
+              "complete": {
+                "type": "boolean",
+                "description": "False while the list is based only on lazily loaded state."
+              },
+              "members": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PageMember"
+                }
+              },
+              "next_cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "roles": {
+                "$ref": "#/components/schemas/MemberRoles"
+              },
+              "snapshot": {
+                "$ref": "#/components/schemas/MemberSnapshot"
+              },
+              "total": {
+                "type": "integer",
+                "description": "Matching members across all pages of the available data.",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      },
       "ApiResponse_MintedTokenDto": {
         "type": "object",
         "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
@@ -18861,6 +19038,81 @@
           }
         }
       },
+      "MemberPage": {
+        "type": "object",
+        "required": [
+          "members",
+          "total",
+          "complete",
+          "snapshot",
+          "roles"
+        ],
+        "properties": {
+          "complete": {
+            "type": "boolean",
+            "description": "False while the list is based only on lazily loaded state."
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageMember"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "roles": {
+            "$ref": "#/components/schemas/MemberRoles"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/MemberSnapshot"
+          },
+          "total": {
+            "type": "integer",
+            "description": "Matching members across all pages of the available data.",
+            "minimum": 0
+          }
+        }
+      },
+      "MemberRoles": {
+        "type": "string",
+        "enum": [
+          "resolved",
+          "unavailable"
+        ]
+      },
+      "MemberSnapshot": {
+        "type": "object",
+        "required": [
+          "status",
+          "refresh"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "fetched_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "refresh": {
+            "$ref": "#/components/schemas/DetailRefreshDto"
+          },
+          "status": {
+            "$ref": "#/components/schemas/HomeserverDetailStatus"
+          }
+        }
+      },
       "MintTokenRequest": {
         "type": "object",
         "description": "Body of `POST /v1/management/tokens`.",
@@ -19123,6 +19375,52 @@
           "sign_in_available": {
             "type": "boolean",
             "description": "Whether a sign-in with this identity is currently possible: OAuth is\nenabled and so is this identity's provider. False means the identity is\nbound but cannot produce a session."
+          }
+        }
+      },
+      "PageMember": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "membership"
+        ],
+        "properties": {
+          "avatar_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Avatar from the membership event, without a profile lookup."
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_creator": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True for privileged creators. Null when roles are unavailable."
+          },
+          "membership": {
+            "type": "string"
+          },
+          "power_level": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/UserPowerLevelDto",
+                "description": "Null when roles are unavailable."
+              }
+            ]
+          },
+          "user_id": {
+            "type": "string"
           }
         }
       },

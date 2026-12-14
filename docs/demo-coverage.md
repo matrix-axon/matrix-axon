@@ -44,6 +44,7 @@ shows it.
 | DM title derived from the other member                  | `rooms`               | `rooms`                                                                                                                       | `rooms`         |
 | Timeline text, sender names, day separators             | `timeline`            | `timeline`                                                                                                                    | `timeline`      |
 | Formatted (HTML) messages with links                    | `timeline`            | `timeline`                                                                                                                    | `timeline`      |
+| Mobile foreground and notification recovery             | **n/a**               | **n/a**                                                                                                                       | **not covered** |
 | Timeline media collapse/expand                          | **n/a**               | **not covered** — tested in `timeline-media-visibility.spec.ts`; demo drivers do not invoke commands                          | **not covered** |
 | Bundled URL preview text/image cards (MSC4095)          | **n/a**               | **not covered** — browser checks in `clients/web/e2e/composer-link-previews.spec.ts`                                          | **not covered** |
 | Matrix-link cards (ADR 0138)                            | **n/a**               | **not covered** — demo corpus has no message linking to another event; component tests in `MatrixLinkCards.test.tsx`          | **not covered** |
@@ -105,6 +106,10 @@ shows it.
 | State-event notices (ADR 0083)                          | **not covered**       | **not covered**                                                                                                               | **not covered** |
 
 ## Why the uncovered rows are uncovered
+
+- **Mobile foreground and notification recovery.**
+  The mobile demo stays in the foreground.
+  `notification-tap-read.spec.ts` simulates a missed message and a failed request on resume, and `app.test.tsx` exercises room and thread notification taps.
 
 - **Reply avatar spacing.**
   The reply scenes show quoted messages, but do not assert that the quoted sender's avatar stays clear of long text on mobile.
@@ -213,6 +218,9 @@ shows it.
   The reaction case is worth distinguishing from the two rows above it:
   `timeline` covers badges that were already in the aggregate at load, and `react` covers this client reacting to itself.
   Neither exercises an `m.reaction` frame arriving over the WS for someone else's reaction, which is a different code path — the frame patches the target message's aggregate rather than being rendered as a row of its own.
+- **Space children in the TUI.** `/space [name]` pages a joined space's direct children, shows the space-directory crawl, names unjoined children from it, previews one from `/discovery`, and joins it on request (ADR 0135 PR 3).
+  The demo corpus already has what a scene needs: `salmon-count` is an unjoined child of the watershed space.
+  No TUI pilot scene opens the popup, so the "Unjoined space children and join preview" row stays not covered in the TUI column; a scene belongs in the separate smoke-silo follow-up.
 - **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the loaded `/members` projection, and separately scoped homeserver aliases and directory publication (ADRs 0114 and 0135).
   The popup can filter that loaded list from the keyboard (#656).
   An open popup refreshes each metadata/count/homeserver source on its `room_details.changed` notification, and all five reads on reconnect or explicit refresh.

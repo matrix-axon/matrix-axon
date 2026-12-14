@@ -72,7 +72,7 @@ pub(crate) fn capture_room_redaction_proofs() -> String {
 /// Match the room, then accept SDK-pruned evidence, same-server authority,
 /// or cached permission to redact others' events, as state repair does.
 /// Aliases are compile-time SQL identifiers, never external input.
-fn redaction_with_current_authority(redaction: &str, target: &str) -> String {
+pub(crate) fn redaction_with_current_authority(redaction: &str, target: &str) -> String {
     let identity = redaction_identity(redaction, target);
     let immutable = immutable_redaction_authority(redaction, target);
     let sender_level = power_number(&format!("COALESCE(power.content#>ARRAY['users',{redaction}.sender], power.content->'users_default','0'::jsonb)"));

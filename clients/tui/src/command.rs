@@ -37,6 +37,8 @@ pub enum Command {
     Event(String),
     Whoami,
     Whereami,
+    /// /space [name] — browse the current or named space's children (ADR 0135).
+    Space(Option<String>),
     Identity(Option<(IdentityChangeKind, String)>),
     Search(crate::search::SearchCommandInput),
     React(Option<String>),
@@ -157,6 +159,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::supported("/event", true),
     SlashCommand::supported("/whoami", false),
     SlashCommand::supported("/whereami", false),
+    SlashCommand::supported("/space", true),
     SlashCommand::supported("/identity", true),
     SlashCommand::supported("/search", true),
     SlashCommand::supported("/react", true),
@@ -199,11 +202,11 @@ pub(crate) const HELP_COMMAND_GROUPS: &[(usize, &str)] = &[
     (8, "Navigation"),
     (15, "Account management"),
     (20, "Information"),
-    (24, "Message actions"),
-    (29, "Room actions"),
-    (36, "Verification"),
-    (38, "System"),
-    (44, "Pending"),
+    (26, "Message actions"),
+    (31, "Room actions"),
+    (38, "Verification"),
+    (40, "System"),
+    (46, "Pending"),
 ];
 
 pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
@@ -335,6 +338,11 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/whereami",
         insert_text: "/whereami",
         description: "show room information",
+    },
+    HelpCommand {
+        label: "/space [name]",
+        insert_text: "/space ",
+        description: "browse the current or named space's rooms; preview and join unjoined ones",
     },
     // ── Message actions ──────────────────────────────────────────────────────
     HelpCommand {
@@ -526,6 +534,7 @@ pub fn parse(input: &str) -> Command {
         "event" => Command::Invalid("/event requires an event id".to_owned()),
         "whoami" => Command::Whoami,
         "whereami" => Command::Whereami,
+        "space" => Command::Space((!arg.is_empty()).then(|| arg.to_owned())),
         "identity" => {
             let tokens: Vec<_> = arg.split_whitespace().take(3).collect();
             match tokens.as_slice() {
@@ -1255,6 +1264,33 @@ mod tests {
         assert_eq!(parse("/?"), Command::Help);
     }
 
+    /// Adding a command shifts every later group: this names each group's
+    /// first command so a stale index fails here, not in the `/help` popup.
+    #[test]
+    fn each_help_group_starts_on_its_first_command() {
+        let firsts: Vec<(&str, &str)> = HELP_COMMAND_GROUPS
+            .iter()
+            .map(|&(index, group)| (group, HELP_COMMANDS[index].label))
+            .collect();
+        assert_eq!(
+            firsts,
+            [
+                ("Messaging", "plain text"),
+                ("Navigation", "/room <room>, /switch <room>"),
+                (
+                    "Account management",
+                    "/login [user] [password] [homeserver]"
+                ),
+                ("Information", "/status"),
+                ("Message actions", "/search [field:value...] <query>"),
+                ("Room actions", "/leave, /part"),
+                ("Verification", "/verify [device_id|@user:server]"),
+                ("System", "/help, /?"),
+                ("Pending", "/jump <date>"),
+            ]
+        );
+    }
+
     #[test]
     fn help_lists_filter_and_sort_commands() {
         let labels: Vec<&str> = HELP_COMMANDS.iter().map(|command| command.label).collect();
@@ -1283,6 +1319,20 @@ mod tests {
     #[test]
     fn parses_whoami() {
         assert_eq!(parse("/whoami"), Command::Whoami);
+    }
+
+    #[test]
+    fn parses_space_with_an_optional_name() {
+        assert_eq!(parse("/space"), Command::Space(None));
+        assert_eq!(
+            parse("/space  Watershed Council "),
+            Command::Space(Some("Watershed Council".to_owned()))
+        );
+        // The pre-release name is gone, not an alias.
+        assert_eq!(
+            parse("/children"),
+            Command::Unknown("unknown command: /children".to_owned())
+        );
     }
 
     #[test]

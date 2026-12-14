@@ -32,6 +32,7 @@ import { setPerfApiBase, setPerfEnabled, setTelemetrySink } from './perf'
 import {
   browserPlatform,
   isInstalledDisplay,
+  isMobileShell,
   isTauriRuntime,
   type Platform,
 } from './platform'
@@ -1321,7 +1322,7 @@ export function connectThreadReadMarkers(
  * the default "recent" sort and optional preview stay recent through a
  * session; an unknown room triggers a list re-read — how a newly joined room
  * appears), every `room_display_name.changed` frame retitles its unnamed room
- * (ADR 0118), and a reconnect re-reads the list outright — the bus is lossy,
+ * (ADR 0118), and reconnects and mobile resumes re-read the list — the bus is lossy,
  * and joins/renames missed while disconnected have no other repair path.
  * Returns the unsubscribe; the app graph keeps the subscription for its life.
  */
@@ -1340,11 +1341,8 @@ export function connectLiveRooms(
       rooms.noteDisplayName(frame.accountId, name.roomId, name.displayName)
     }
   })
-  const dispose = effect(() => {
-    if (live.reconnects.value === 0) {
-      return
-    }
-    void rooms.refresh()
+  const dispose = live.onRecovery((recovery) => {
+    void rooms.refresh(recovery)
   })
   return () => {
     unsubscribe()
@@ -2032,6 +2030,7 @@ export function createServices(
   // Same-origin by default (the dev/reverse proxy); a cross-origin base is set
   // for separately-hosted deployments, exactly as the HTTP client resolves it.
   const live = createLiveConnection({
+    mobile: isMobileShell(),
     socketFactory: () => {
       // A WebSocket bakes the token into its subprotocols at construction, so
       // the token must be available synchronously. Token-paste (M-W6) is sync;
