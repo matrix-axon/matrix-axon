@@ -124,6 +124,24 @@ function liveMessage(
   }
 }
 
+/** A live `m.room.member` state event for `stateKey` in the DM. */
+function liveMember(
+  eventId: string,
+  stateKey: string,
+  avatarUrl: string | null,
+): EventDto {
+  return {
+    ...liveMessage(eventId, stateKey, 600, UNNAMED.room_id),
+    type: 'm.room.member',
+    state_key: stateKey,
+    body: null,
+    content: {
+      membership: 'join',
+      ...(avatarUrl === null ? {} : { avatar_url: avatarUrl }),
+    } as never,
+  }
+}
+
 /** Mirrors `ROOM_TITLE_CACHE_KEY`, which the store keeps private. */
 const TITLE_CACHE_KEY = 'axon.room_titles.v1'
 
@@ -1370,6 +1388,116 @@ describe('createRoomsStore', () => {
     expect(store.titles.value.get(roomKey(unnamedPlain))).toBe('Alice, Carol')
     expect(store.dmAvatar(roomKey(unnamedPlain))).toBeNull()
     expect(store.dmAvatar(roomKey(pictured))).toBeNull()
+  })
+
+  it("re-reads a rendered DM row's peer avatar when their membership changes", async () => {
+    // The production report: the peer changed their avatar, the open room
+    // showed the new one, and the row kept the old one for the session.
+    let avatar = 'mxc://hs/bob'
+    let memberCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        () => {
+          memberCalls += 1
+          return HttpResponse.json({
+            data: [DM_MEMBERS[0], { ...DM_MEMBERS[1], avatar_url: avatar }],
+          })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+    )
+
+    avatar = 'mxc://hs/bob-new'
+    store.noteTimelineEvent(
+      liveMember('$avatar', '@bob:example.org', 'mxc://hs/bob-new'),
+    )
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob-new'),
+    )
+    expect(memberCalls).toBe(2)
+  })
+
+  it("re-reads on a member event only for a row that asked, and not for the account's own", async () => {
+    let memberCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        () => {
+          memberCalls += 1
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    // A bridge refreshing contact profiles touches every portal DM: a row
+    // that has not rendered asks when it does, not now.
+    store.noteTimelineEvent(liveMember('$one', '@bob:example.org', null))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(memberCalls).toBe(0)
+
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await vi.waitFor(() => expect(memberCalls).toBe(1))
+    // The account's own avatar is not the row's.
+    store.noteTimelineEvent(
+      liveMember('$two', '@me:example.org', 'mxc://hs/me-new'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(memberCalls).toBe(1)
+  })
+
+  it('drops a DM avatar read overtaken by a membership change', async () => {
+    let releaseFirst = () => {}
+    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+    let memberCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        async () => {
+          memberCalls += 1
+          if (memberCalls === 1) {
+            // Read before the change, answered after it.
+            await firstHeld
+            return HttpResponse.json({ data: DM_MEMBERS })
+          }
+          return HttpResponse.json({
+            data: [
+              DM_MEMBERS[0],
+              { ...DM_MEMBERS[1], avatar_url: 'mxc://hs/bob-new' },
+            ],
+          })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await vi.waitFor(() => expect(memberCalls).toBe(1))
+    store.noteTimelineEvent(
+      liveMember('$avatar', '@bob:example.org', 'mxc://hs/bob-new'),
+    )
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob-new'),
+    )
+
+    releaseFirst()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob-new')
   })
 
   it('holds DM avatar reads while a room page loads', async () => {

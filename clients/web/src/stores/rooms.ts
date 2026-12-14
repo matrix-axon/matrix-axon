@@ -23,11 +23,7 @@ import {
   type MemberDto,
   type RoomDto,
 } from './room-list'
-import type {
-  DmAvatarEntry,
-  RoomListCache,
-  RoomListServerView,
-} from './room-list-cache'
+import type { RoomListCache, RoomListServerView } from './room-list-cache'
 import { mergeRoomListDelta } from './room-list-delta'
 import type { EventDto } from './timeline'
 import type { MemberDirectory } from './member-directory'
@@ -336,22 +332,10 @@ export interface RoomsStore {
 /** How many member-list fetches run at once when resolving DM avatars. */
 const DM_AVATAR_FETCH_CONCURRENCY = 4
 /**
- * How long a resolved DM peer avatar, cached or not, is trusted before a
- * rendered row asks again. Nothing tells the list that the other person
- * changed their picture, so this bounds how long it shows the old one.
- */
-export const DM_AVATAR_MAX_AGE_MS = 24 * 60 * 60 * 1000
-/**
  * How long resolved DM avatars wait to be written back. Rows mount together,
  * so their reads land in a burst; one record write covers the burst.
  */
 const DM_AVATAR_CACHE_WRITE_DELAY_MS = 2_000
-/**
- * How long DM-avatar reads wait on the cached avatars before going out anyway.
- * The same stalled-IndexedDB case as `SERVER_VIEW_RESTORE_DEADLINE_MS`: a
- * restore that never answers must not leave every DM row a letter.
- */
-export const DM_AVATAR_RESTORE_DEADLINE_MS = 500
 /** Rooms per `POST /v1/rooms/previews`: the server's cap. */
 const PREVIEW_BATCH_ROOMS = 50
 /**
@@ -447,22 +431,32 @@ export function createRoomsStore(
   const confirmed = signal(false)
   const error = signal<string | null>(null)
   const titles = signal<ReadonlyMap<string, string>>(loadTitleCache(storage))
-  /** DM peer avatars by room key, as read this session or restored. */
-  const dmAvatarEntries = new Map<string, DmAvatarEntry>()
+  /**
+   * DM peer avatars by room key (`null`: the peer has none), as read this
+   * session or restored from the room-list cache.
+   */
+  const dmAvatarEntries = new Map<string, string | null>()
   /** One DM-avatar signal per room, so an avatar landing wakes only its row. */
   const dmAvatarSlots = new Map<string, Signal<string | null>>()
-  /** Keys this session has queued a DM-avatar read for, or found fresh. */
+  /**
+   * Keys whose row has asked for a DM-avatar read this session. A cached
+   * avatar is only a first paint: Axon serves an avatar's media only while
+   * the room's current state names it (`room_state_authorizes_avatar`), so a
+   * superseded one would 404 and fall back to the letter. Every rendered row
+   * therefore re-reads once a session, whatever the cache holds.
+   */
   const requested = new Set<string>()
+  /**
+   * The latest DM-avatar read started for each key. An answer from an older
+   * read, overtaken by a re-read after a membership change, is dropped.
+   */
+  const dmAvatarReads = new Map<string, number>()
+  let dmAvatarReadSeq = 0
   /** Rooms waiting for a DM-avatar read. */
   const dmAvatarQueue: RoomDto[] = []
   let dmAvatarActive = 0
-  /**
-   * Whether this session's cached DM avatars have been read back. Reads wait
-   * for it, so a row rendered before the restore lands does not ask for an
-   * avatar the cache already holds. `idle` until a restore starts.
-   */
-  let dmAvatarRestore: 'idle' | 'reading' | 'done' =
-    cache === null ? 'done' : 'idle'
+  /** Whether this session has started reading its cached DM avatars back. */
+  let dmAvatarRestoreStarted = false
   /** The scheduled write-back of resolved DM avatars, if any. */
   let dmAvatarWriteTimer: ReturnType<typeof setTimeout> | null = null
   /** Preview cache keys: `${roomKey}\0${last_event_id}`. */
@@ -601,6 +595,7 @@ export function createRoomsStore(
   async function fetchDmAvatar(
     room: RoomDto,
     generation: number,
+    read: number,
   ): Promise<void> {
     const epoch = options.memberDirectory?.epoch(room.account_id) ?? 0
     let data
@@ -632,6 +627,10 @@ export function createRoomsStore(
       return
     }
     options.memberDirectory?.record(room.account_id, data.data, epoch)
+    if (dmAvatarReads.get(roomKey(room)) !== read) {
+      // A membership change started a newer read of this roster.
+      return
+    }
     const avatar = dmPeerAvatarFromMembers(room.account_user_id, data.data)
     if (avatar === undefined) {
       // Not exactly one other member: a partial list, or not a 1:1. Neither
@@ -639,7 +638,7 @@ export function createRoomsStore(
       // shown stays, and the next launch asks again.
       return
     }
-    setDmAvatar(roomKey(room), { avatar, at: Date.now() })
+    setDmAvatar(roomKey(room), avatar)
     scheduleDmAvatarWrite()
   }
 
@@ -648,19 +647,17 @@ export function createRoomsStore(
     if (existing !== undefined) {
       return existing
     }
-    const created = signal<string | null>(
-      dmAvatarEntries.get(key)?.avatar ?? null,
-    )
+    const created = signal<string | null>(dmAvatarEntries.get(key) ?? null)
     dmAvatarSlots.set(key, created)
     return created
   }
 
-  function setDmAvatar(key: string, entry: DmAvatarEntry): void {
-    dmAvatarEntries.set(key, entry)
+  function setDmAvatar(key: string, avatar: string | null): void {
+    dmAvatarEntries.set(key, avatar)
     const slot = dmAvatarSlots.get(key)
     if (slot !== undefined) {
       // A signal ignores an equal write, so an unchanged answer wakes no row.
-      slot.value = entry.avatar
+      slot.value = avatar
     }
   }
 
@@ -674,10 +671,32 @@ export function createRoomsStore(
     }
     requested.add(key)
     dmAvatarQueue.push(room)
-    if (dmAvatarRestore === 'idle') {
+    if (!dmAvatarRestoreStarted) {
       void restoreDmAvatars()
     }
     pumpDmAvatars()
+  }
+
+  /**
+   * A live `m.room.member` event in a direct room: the peer may have changed
+   * their avatar, or left. Re-read the roster now, but only for a room whose
+   * row has asked this session; any other row asks when it renders. That
+   * bound matters: a bridge refreshing its contacts' profiles sends one of
+   * these to every portal DM at once.
+   */
+  function noteDmMemberEvent(room: RoomDto, event: EventDto): void {
+    if (
+      event.type !== 'm.room.member' ||
+      event.state_key === room.account_user_id ||
+      !wantsDmPeerAvatar(room)
+    ) {
+      return
+    }
+    const key = roomKey(room)
+    if (!requested.delete(key)) {
+      return
+    }
+    hydrateDmAvatar(room)
   }
 
   /**
@@ -687,64 +706,49 @@ export function createRoomsStore(
    */
   function pumpDmAvatars(): void {
     while (
-      dmAvatarRestore === 'done' &&
       !previewsHeld() &&
       dmAvatarActive < DM_AVATAR_FETCH_CONCURRENCY &&
       dmAvatarQueue.length > 0
     ) {
       const room = dmAvatarQueue.shift()!
-      const known = dmAvatarEntries.get(roomKey(room))
-      if (known !== undefined && Date.now() - known.at < DM_AVATAR_MAX_AGE_MS) {
-        continue
-      }
+      dmAvatarReadSeq += 1
+      dmAvatarReads.set(roomKey(room), dmAvatarReadSeq)
       dmAvatarActive += 1
-      void fetchDmAvatar(room, sessionGeneration).finally(() => {
-        dmAvatarActive -= 1
-        pumpDmAvatars()
-      })
+      void fetchDmAvatar(room, sessionGeneration, dmAvatarReadSeq).finally(
+        () => {
+          dmAvatarActive -= 1
+          pumpDmAvatars()
+        },
+      )
     }
   }
 
   /**
-   * Read this reader's cached DM avatars back, once a session. Started at
-   * construction so a cached avatar paints with its row, and again by the
-   * first row of a session that began after a sign-out.
+   * Read this reader's cached DM avatars back, once a session, as a first
+   * paint. Started at construction so a cached avatar shows with its row, and
+   * by the first row of a session that began after a sign-out. Reads do not
+   * wait for it: each rendered row re-reads anyway (`requested`).
    */
   async function restoreDmAvatars(): Promise<void> {
-    dmAvatarRestore = 'reading'
+    dmAvatarRestoreStarted = true
     const generation = sessionGeneration
-    // Past the deadline, reads go out; a restore landing later still fills
-    // whatever this session has not read itself.
-    const deadline = setTimeout(() => {
-      if (generation === sessionGeneration && dmAvatarRestore === 'reading') {
-        dmAvatarRestore = 'done'
-        pumpDmAvatars()
-      }
-    }, DM_AVATAR_RESTORE_DEADLINE_MS)
-    let restored: ReadonlyMap<string, DmAvatarEntry> | undefined
+    let restored: ReadonlyMap<string, string | null> | undefined
     try {
       restored = await cache?.readDmAvatars()
     } catch {
-      // An unreadable cache costs a `/members` read per row, nothing more.
-    } finally {
-      clearTimeout(deadline)
+      // An unreadable cache costs the first paint, nothing more.
     }
     if (generation !== sessionGeneration) {
-      // The session ended mid-read: these were the previous reader's, and
-      // `resetSession` already set the next session's restore back to idle.
+      // The session ended mid-read: these were the previous reader's.
       return
     }
-    for (const [key, entry] of restored ?? []) {
+    for (const [key, avatar] of restored ?? []) {
       // A read this session already answered is newer than any cached one.
-      // One the deadline started and that is still out lands after this and
-      // replaces the cached answer, which is right: it is the newer one, and
-      // only a roster with exactly one other member writes at all.
+      // One still out lands after this and replaces it.
       if (!dmAvatarEntries.has(key)) {
-        setDmAvatar(key, entry)
+        setDmAvatar(key, avatar)
       }
     }
-    dmAvatarRestore = 'done'
-    pumpDmAvatars()
   }
 
   function scheduleDmAvatarWrite(): void {
@@ -1799,6 +1803,7 @@ export function createRoomsStore(
     cancelDmAvatarWrite()
     dmAvatarQueue.length = 0
     dmAvatarEntries.clear()
+    dmAvatarReads.clear()
     requested.clear()
     for (const slot of dmAvatarSlots.values()) {
       if (slot.peek() !== null) {
@@ -1807,7 +1812,7 @@ export function createRoomsStore(
     }
     // A plain variable, not a signal: an unconditional write keeps this
     // idempotent. The next reader's first row restores their own avatars.
-    dmAvatarRestore = cache === null ? 'done' : 'idle'
+    dmAvatarRestoreStarted = false
     clearTitleCache(storage)
     if (
       rooms.value.length === 0 &&
@@ -1889,9 +1894,7 @@ export function createRoomsStore(
 
   void hydrate()
   // Beside the row restore, so a cached peer avatar paints with its row.
-  if (dmAvatarRestore === 'idle') {
-    void restoreDmAvatars()
-  }
+  void restoreDmAvatars()
   // Alongside the paint, not after it: the first refresh waits on this to
   // send its cursor, and both are IndexedDB reads.
   void restoreServerView()
@@ -2536,6 +2539,7 @@ export function createRoomsStore(
         return
       }
       applyRoomMetadata(index, event)
+      noteDmMemberEvent(rooms.value[index], event)
       return
     }
     const room = noteActivityRoom(
