@@ -58,6 +58,8 @@ use tokio::time::error::Elapsed;
 
 #[cfg(test)]
 mod bridge_spike;
+#[cfg(test)]
+mod sdk_replay;
 pub(crate) mod trust;
 
 /// Bound on one room's key-backup download, retries and the local key import
@@ -747,6 +749,9 @@ async fn redecrypt_one(
     row: &PendingUtd,
     index: Option<&IndexHandle>,
 ) -> Attempt {
+    if row.room_id != room.room_id().as_str() || row.raw_event["event_id"] != row.event_id {
+        return Attempt::StillUtd(UtdReason::new(UtdReasonKind::Other));
+    }
     let raw: Raw<OriginalSyncRoomEncryptedEvent> =
         match serde_json::from_value(row.raw_event.clone()) {
             Ok(raw) => raw,
@@ -791,20 +796,25 @@ async fn redecrypt_one(
     let body_text = crate::meta::body_text(&content).map(str::to_owned);
     let relates_to = crate::meta::relates_to(&content);
 
+    let Some(info) = decrypted_encryption_info(&decrypted) else {
+        return Attempt::Failed;
+    };
+    let meta = crate::meta::crypto_meta(info);
     let arrival_order = match store
-        .update_decrypted_event(
-            account_id,
-            &row.event_id,
-            &content,
-            &event_type,
-            body_text.as_deref(),
-            relates_to.as_ref(),
+        .recover_decrypted_event(
+            row,
+            &meta.as_event_crypto(account_id, &row.event_id),
+            axon_store::Decryption {
+                content: &content,
+                event_type: &event_type,
+                decrypted_body_text: body_text.as_deref(),
+                relates_to: relates_to.as_ref(),
+            },
         )
         .await
     {
         Ok(arrival_order) => {
-            // debug, not info, to match the sibling failure log a few lines up:
-            // a startup sweep can back-fill thousands of rows in one burst, and
+            // A startup sweep can back-fill thousands of rows in one burst, and
             // the per-account count already logged in `sweep_pending_utds` is
             // the info-level signal that matters for routine visibility.
             tracing::debug!(
@@ -815,11 +825,11 @@ async fn redecrypt_one(
                 ?arrival_order,
                 "re-decrypted UTD"
             );
-            // The body is now available, so re-indexing is owed. `update_decrypted_event`
+            // The body is now available, so re-indexing is owed. `recover_decrypted_event`
             // wrote that obligation to `search_outbox` transactionally (this event plus
             // any relation target the now-decrypted body reveals); this is just the
             // best-effort wakeup hint (M9).
-            if let Some(index) = index {
+            if let Some(index) = index.filter(|_| arrival_order.is_some()) {
                 index.notify();
             }
             arrival_order
@@ -829,30 +839,13 @@ async fn redecrypt_one(
                 %account_id,
                 room_id = %room.room_id(),
                 event_id = row.event_id,
-                error = %err,
+                reason = err.diagnostic_reason(),
                 "failed to back-fill re-decrypted event"
             );
             return Attempt::WriteFailed;
         }
     };
 
-    // Record the crypto-provenance siblings now that we know how it decrypted —
-    // a UTD had no EncryptionInfo at persist time. Best-effort; never fatal.
-    if let Some(info) = decrypted_encryption_info(&decrypted) {
-        let meta = crate::meta::crypto_meta(info);
-        if let Err(err) = store
-            .upsert_event_crypto(&meta.as_event_crypto(account_id, &row.event_id))
-            .await
-        {
-            tracing::warn!(
-                %account_id,
-                room_id = %room.room_id(),
-                event_id = row.event_id,
-                error = %err,
-                "failed to persist crypto sibling for re-decrypted event"
-            );
-        }
-    }
     Attempt::Decrypted(arrival_order)
 }
 
@@ -954,7 +947,7 @@ pub(crate) fn pending_utd_for_persisted(
 /// Safe on a duplicate delivery of an event that is already decrypted. The row
 /// is built from the incoming envelope, so this can run for it, but
 /// `upsert_event` never rewrites an existing row's `content` (its conflict
-/// clause touches only `inline_media_urls`), and `update_decrypted_event` writes
+/// clause touches only `inline_media_urls`), and `recover_decrypted_event` writes
 /// only `WHERE content IS NULL`, so the second back-fill is a no-op and queues no
 /// search-outbox entry. The cost is one local decrypt plus that guarded no-op
 /// update. A lookup to skip them would add a database round trip to every new

@@ -384,7 +384,7 @@ impl Store {
             && matches!(s.event_type, "m.room.power_levels" | "m.room.create");
         let (_, changed, space_member_changed) = if purge || authority || own_membership {
             let mut tx = self.pool.begin().await?;
-            if authority {
+            if authority || purge {
                 crate::event_visibility::lock_redaction_scope(&mut tx, s.account_id, s.room_id)
                     .await?;
             }
@@ -401,7 +401,7 @@ impl Store {
                     .await?;
             }
             if written && purge {
-                Self::room_purge_watermark(s.account_id, s.room_id, true, &mut *tx).await?;
+                Self::room_purge_watermark(s.account_id, s.room_id, true, &mut tx).await?;
             }
             if own_membership && changed {
                 // Any new own member event starts a new membership epoch (ADR

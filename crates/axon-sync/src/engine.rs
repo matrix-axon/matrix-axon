@@ -24,7 +24,7 @@ use axon_search::IndexHandle;
 use axon_store::{
     Account, AccountAuthKind, AccountDataUpsert, EventCiphertext, EventCrypto, NewEvent,
     PendingUtd, RoomInviteSnapshot, RoomStateRedaction, RoomStateUpsert, RoomUnreadCounts, Store,
-    StoreError, UpsertedEvent,
+    StoreError, TimelineWriteOutcome, UpsertedEvent,
 };
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::EncryptionInfo;
@@ -878,9 +878,9 @@ pub(crate) async fn persist_timeline_event(
     // The live sync path: persist and emit the fresh event to `/v1/ws`. A UTD
     // gets one local decryption retry first (see [`persist_live_event`]), which
     // records its reason, so nothing comes back. This handler passes
-    // [`LiveUtdRecheck`]. The unit tests call [`persist_live_event`] with their
+    // [`LocalUtdRecheck`]. The unit tests call [`persist_live_event`] with their
     // own counter, so they do not cover this call (#949, #1220).
-    let recheck = LiveUtdRecheck {
+    let recheck = LocalUtdRecheck {
         room: &room,
         store: &ctx.store,
         account_id: ctx.account_id,
@@ -915,12 +915,14 @@ pub(crate) async fn persist_timeline_event(
 /// rejects its values) is an empty [`Persisted`]. Any other failed write is
 /// [`EventWriteFailed`].
 ///
-/// There is no per-row re-check here, unlike the live path: a backfill can
+/// A failed paged decrypt gets no per-row recheck here. A backfill can
 /// store thousands of permanently undecryptable rows, and each re-check would
 /// be another SDK decrypt attempt (and warning) for a row that cannot succeed.
 /// The backfill driver instead re-checks, once per page, only the sessions
 /// whose keys arrived while the page was written
 /// ([`redecrypt::KeyArrivalWatch`], #947).
+/// A successful redelivery of a stored UTD retries the original ciphertext
+/// and can emit a recovery update for the existing row.
 #[must_use = "a backfilled UTD's reason is recorded by the caller"]
 pub(crate) async fn persist_backfilled_event(
     ctx: &PersistContext,
@@ -952,7 +954,15 @@ pub(crate) async fn persist_backfilled_event(
         raw_val,
         room.room_id().as_str(),
         tev.encryption_info().map(|info| info.as_ref()),
-        UtdCheck::Known(redecrypt::utd_reason(tev)),
+        UtdCheck::Known(
+            redecrypt::utd_reason(tev),
+            &LocalUtdRecheck {
+                room,
+                store: &ctx.store,
+                account_id: ctx.account_id,
+                index: ctx.index.as_ref(),
+            },
+        ),
     )
     .await
 }
@@ -975,22 +985,23 @@ enum UtdCheck<'a> {
     /// Those tests do not call [`persist_timeline_event`] (#1220).
     Recheck(&'a dyn PersistedUtdRecheck),
     /// The backfill path: the SDK's reason for a paged UTD, handed back to the
-    /// caller to record with its page. Nothing is emitted live.
-    Known(Option<axon_core::UtdReason>),
+    /// caller to record with its page. A successful redelivery that encounters
+    /// a stored UTD can publish a recovery after retrying that original row.
+    Known(Option<axon_core::UtdReason>, &'a dyn PersistedUtdRecheck),
 }
 
-/// One local decryption attempt for a UTD row that was just written.
+/// One local decryption attempt for a stored UTD.
 ///
 /// [`persist_event_core`] calls this once for a live `m.room.encrypted` row
-/// and never for any other event. [`LiveUtdRecheck`] is the production
+/// and on a successful redelivery of a stored UTD. [`LocalUtdRecheck`] is the production
 /// implementation; it delegates to [`redecrypt::recheck_persisted_utd`].
 #[async_trait]
 trait PersistedUtdRecheck: Send + Sync {
     async fn recheck(&self, row: &PendingUtd) -> redecrypt::Attempt;
 }
 
-/// The live path's re-check: one local decrypt of `row` in `room`.
-struct LiveUtdRecheck<'a> {
+/// One local decrypt of a newly pending or redelivered row.
+struct LocalUtdRecheck<'a> {
     room: &'a Room,
     store: &'a Store,
     account_id: Uuid,
@@ -998,7 +1009,7 @@ struct LiveUtdRecheck<'a> {
 }
 
 #[async_trait]
-impl PersistedUtdRecheck for LiveUtdRecheck<'_> {
+impl PersistedUtdRecheck for LocalUtdRecheck<'_> {
     async fn recheck(&self, row: &PendingUtd) -> redecrypt::Attempt {
         redecrypt::recheck_persisted_utd(self.room, self.store, self.account_id, row, self.index)
             .await
@@ -1023,10 +1034,11 @@ trait TimelineWrite: Send + Sync {
         &'a self,
         row: &'a EventCiphertext<'_>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send + 'a;
-    fn upsert_event_crypto<'a>(
+    fn upsert_decrypted_event<'a>(
         &'a self,
+        ev: &'a NewEvent<'_>,
         row: &'a EventCrypto<'_>,
-    ) -> impl Future<Output = Result<Option<String>, StoreError>> + Send + 'a;
+    ) -> impl Future<Output = Result<TimelineWriteOutcome, StoreError>> + Send + 'a;
 }
 
 impl TimelineWrite for Store {
@@ -1038,11 +1050,12 @@ impl TimelineWrite for Store {
         Store::insert_event_ciphertext(self, row).await
     }
 
-    async fn upsert_event_crypto(
+    async fn upsert_decrypted_event(
         &self,
+        ev: &NewEvent<'_>,
         row: &EventCrypto<'_>,
-    ) -> Result<Option<String>, StoreError> {
-        Store::upsert_event_crypto(self, row).await
+    ) -> Result<TimelineWriteOutcome, StoreError> {
+        Store::upsert_decrypted_event(self, ev, row).await
     }
 }
 
@@ -1067,11 +1080,11 @@ fn ingest_from(ctx: &PersistContext) -> Ingest<'_, Store> {
 
 /// Persist one event from the live sync handler.
 ///
-/// [`persist_timeline_event`] is that handler. It builds [`LiveUtdRecheck`]
+/// [`persist_timeline_event`] is that handler. It builds [`LocalUtdRecheck`]
 /// from the room and calls this with [`ingest_from`]. The re-check variant is
 /// fixed here: a UTD is attempted once after its row is written. Backfill does
 /// not call this. It passes the SDK's reason to [`persist_event_core`] as
-/// [`UtdCheck::Known`] and emits nothing.
+/// [`UtdCheck::Known`] and emits no new timeline frame.
 ///
 /// The unit tests call this function with their own [`PersistedUtdRecheck`].
 /// Changing the variant here to [`UtdCheck::Known`], or dropping the attempt,
@@ -1196,13 +1209,50 @@ async fn persist_event_core<S: TimelineWrite>(
     // The returned id is the event's arrival order, which the live frame carries
     // so a `/v1/ws` subscriber and a later timeline read agree on it (ADR 0089).
     // Don't write sibling rows if the event row didn't land — they FK to it.
-    let (arrival_order, created) = match ingest.rows.upsert_event_outcome(&new_ev).await {
-        Ok(upserted) => (upserted.arrival_order, upserted.created),
+    let result = if let Some(info) = enc_info {
+        let meta = crate::meta::crypto_meta(info);
+        ingest
+            .rows
+            .upsert_decrypted_event(&new_ev, &meta.as_event_crypto(ingest.account_id, &event_id))
+            .await
+    } else {
+        ingest
+            .rows
+            .upsert_event_outcome(&new_ev)
+            .await
+            .map(|event| TimelineWriteOutcome::Stored(event, None))
+    };
+    let (arrival_order, created, stored_trust) = match result {
+        Ok(TimelineWriteOutcome::Stored(upserted, trust)) => {
+            (upserted.arrival_order, upserted.created, trust)
+        }
+        Ok(TimelineWriteOutcome::Pending(row)) => {
+            let (UtdCheck::Recheck(recheck) | UtdCheck::Known(_, recheck)) = utd;
+            match recheck.recheck(&row).await {
+                redecrypt::Attempt::Decrypted(Some(order)) => {
+                    redecrypt::publish_decrypted(
+                        ingest.live_tx,
+                        ingest.account_id,
+                        &room_id,
+                        &event_id,
+                        order,
+                    );
+                }
+                redecrypt::Attempt::WriteFailed => return Err(EventWriteFailed),
+                _ => {}
+            }
+            return Ok(Persisted::default());
+        }
+        Ok(TimelineWriteOutcome::Mismatch) => {
+            tracing::debug!(account_id = %ingest.account_id, %room_id, %event_id, "decryption differs from stored event");
+            return Ok(Persisted::default());
+        }
         Err(err) if !err.is_value_rejection() => {
             tracing::warn!(
                 account_id = %ingest.account_id,
                 event_id = %event_id,
-                error = %err,
+                room_id = %room_id,
+                reason = err.diagnostic_reason(),
                 "failed to persist event"
             );
             return Err(EventWriteFailed);
@@ -1215,7 +1265,7 @@ async fn persist_event_core<S: TimelineWrite>(
                 account_id = %ingest.account_id,
                 event_id = %event_id,
                 room_id = %room_id,
-                error = %err,
+                reason = err.diagnostic_reason(),
                 "the store rejects this event's values; skipping it"
             );
             return Ok(Persisted::default());
@@ -1240,18 +1290,14 @@ async fn persist_event_core<S: TimelineWrite>(
         index.notify();
     }
 
-    // Sibling rows are best-effort: a failure here must not take down sync. Done
-    // *before* the live emit so the frame can carry the verdict actually persisted
-    // (the `COALESCE`d snapshot), not the freshly-derived one — they diverge on a
-    // duplicate delivery whose trust changed, and a live subscriber must see the
-    // same immutable snapshot a later timeline read returns (ADR 0031).
-    let stored_trust = persist_event_siblings(
+    // Only the redundant ciphertext copy is best-effort. The pending
+    // event row already contains the complete encrypted envelope.
+    persist_event_ciphertext(
         ingest.rows,
         ingest.account_id,
         &event_id,
         &room_id,
         ciphertext,
-        enc_info,
     )
     .await;
 
@@ -1263,7 +1309,7 @@ async fn persist_event_core<S: TimelineWrite>(
             redecrypt::Attempt::Failed | redecrypt::Attempt::WriteFailed => (None, None),
         },
         // Every stored UTD, session id or not: the SDK already classified it.
-        (Some(row), UtdCheck::Known(Some(reason))) => {
+        (Some(row), UtdCheck::Known(Some(reason), _)) => {
             return Ok(Persisted {
                 created,
                 utd: Some((row, reason)),
@@ -1312,23 +1358,13 @@ async fn persist_event_core<S: TimelineWrite>(
     Ok(Persisted { created, utd: None })
 }
 
-/// Write the crypto sibling rows for an event already persisted to `events`.
-/// `ciphertext` is the `m.room.encrypted` content for UTDs (`None` otherwise);
-/// `enc_info` is the SDK decryption info for decrypted events (`None` for UTDs).
-///
-/// Returns the **effective stored `sender_trust`** verdict (the `COALESCE`d value
-/// the crypto-sibling upsert settled on), so the caller can emit a live frame
-/// carrying the persisted snapshot rather than the freshly-derived verdict — they
-/// diverge on a duplicate delivery whose trust changed (ADR 0031). `None` for a
-/// UTD (no `enc_info`), an unencrypted event, or if the sibling write failed.
-async fn persist_event_siblings<S: TimelineWrite>(
+async fn persist_event_ciphertext<S: TimelineWrite>(
     rows: &S,
     account_id: Uuid,
     event_id: &str,
     room_id: &str,
     ciphertext: Option<serde_json::Value>,
-    enc_info: Option<&EncryptionInfo>,
-) -> Option<String> {
+) {
     if let Some(ciphertext) = ciphertext {
         let algorithm = ciphertext
             .get("algorithm")
@@ -1356,20 +1392,6 @@ async fn persist_event_siblings<S: TimelineWrite>(
             tracing::warn!(%account_id, event_id, error = %err, "failed to persist ciphertext sibling");
         }
     }
-
-    if let Some(info) = enc_info {
-        let meta = crate::meta::crypto_meta(info);
-        match rows
-            .upsert_event_crypto(&meta.as_event_crypto(account_id, event_id))
-            .await
-        {
-            Ok(stored_trust) => return stored_trust,
-            Err(err) => {
-                tracing::warn!(%account_id, event_id, error = %err, "failed to persist crypto sibling");
-            }
-        }
-    }
-    None
 }
 
 /// A missing redacted_because marker is not proof of original content.
@@ -2612,7 +2634,7 @@ async fn run_account(
     // So backfill and the watchers no longer start after it; it runs beside
     // them, as it always ran beside the re-decryption queue spawned above. Both
     // may decrypt the same row: only the sweep downloads from the backup, and
-    // `update_decrypted_event` writes only a row that is still UTD, so the
+    // `recover_decrypted_event` writes only a row that is still UTD, so the
     // second write (and its search-outbox entry) is a no-op. While the gate is
     // shut the sweep just waits; the gate logs that at warn, and `/v1/status`
     // shows it under `waiting`. It shares the re-decryption queue's token and
@@ -5654,7 +5676,8 @@ mod persisted_utd_recheck_tests {
     use super::{persist_live_event, Ingest, PersistedUtdRecheck, TimelineWrite};
     use crate::redecrypt::Attempt;
     use axon_store::{
-        EventCiphertext, EventCrypto, NewEvent, PendingUtd, StoreError, UpsertedEvent,
+        EventCiphertext, EventCrypto, NewEvent, PendingUtd, StoreError, TimelineWriteOutcome,
+        UpsertedEvent,
     };
 
     struct Log {
@@ -5705,19 +5728,24 @@ mod persisted_utd_recheck_tests {
             Ok(())
         }
 
-        async fn upsert_event_crypto(
+        async fn upsert_decrypted_event(
             &self,
+            ev: &NewEvent<'_>,
             row: &EventCrypto<'_>,
-        ) -> Result<Option<String>, StoreError> {
+        ) -> Result<TimelineWriteOutcome, StoreError> {
             if self.fail_crypto {
                 return Err(StoreError::Sqlx(sqlx_core::Error::PoolClosed));
             }
+            let outcome = self.upsert_event_outcome(ev).await?;
             self.log
                 .lock()
                 .expect("log")
                 .crypto_trust
                 .push((row.event_id.to_owned(), row.sender_trust.map(str::to_owned)));
-            Ok(self.stored_trust.clone())
+            Ok(TimelineWriteOutcome::Stored(
+                outcome,
+                self.stored_trust.clone(),
+            ))
         }
     }
 
@@ -5982,7 +6010,7 @@ mod persisted_utd_recheck_tests {
     }
 
     #[tokio::test]
-    async fn a_failed_crypto_sibling_still_emits_the_frame() {
+    async fn a_failed_crypto_sibling_rolls_back_and_suppresses_the_frame() {
         let observed = observe(
             message("$msg:example.org"),
             Attempt::Decrypted(Some(7)),
@@ -5994,12 +6022,10 @@ mod persisted_utd_recheck_tests {
             },
         )
         .await;
-        assert!(!observed.failed);
-        assert_eq!(observed.log.stored, ["$msg:example.org"]);
+        assert!(observed.failed);
+        assert!(observed.log.stored.is_empty());
         assert!(observed.log.crypto_trust.is_empty());
         assert!(observed.log.attempts.is_empty());
-        let frame = observed.frame.expect("live frame");
-        assert!(frame.sender_trust.is_none());
-        assert!(frame.content.is_some());
+        assert!(observed.frame.is_none());
     }
 }

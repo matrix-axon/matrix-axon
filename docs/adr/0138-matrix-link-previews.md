@@ -105,7 +105,8 @@ The path already carries `PUT` (edit) and `DELETE` (redact); this adds `GET`.
    An edit is applied when the homeserver bundles it in `unsigned["m.relations"]["m.replace"]`, which servers implementing Matrix 1.7 (MSC3925) do with the whole replacement event.
    The replacement is decrypted and judged in the same way, and is used only if it is a valid edit by the original sender under the same rules as stored edits; it then replaces `content` and `body`, sets `edited: true`, and its own `sender_trust` is the one returned.
    Without a bundled replacement, `edited` is false.
-5. **Not stored.** An event fetched this way is not written to the store.
+5. **No timeline insertion.** A fetched event stays out of the timeline.
+   A successful Megolm decryption records only [replay evidence](0147-cross-signed-bridge-messages.md#durable-replay-protection) in PostgreSQL.
    Timeline reads come straight from the store, and an isolated old event in a room still being backfilled, or capped, would appear beyond a gap.
    It also keeps rooms the account has left out of the store and the search index.
    Each fetched event's content is kept in memory for an hour, for its media (§ 4); the event itself is read again in each new session.

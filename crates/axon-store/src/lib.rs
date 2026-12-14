@@ -22,7 +22,6 @@ mod instance_preferences;
 mod invites;
 mod matrix_oauth_acquire;
 mod media_uploads;
-#[cfg(any(test, feature = "bridge-spike"))]
 pub mod megolm_replay;
 mod member_counts;
 mod member_snapshots;
@@ -58,9 +57,9 @@ pub use device_state::{DeviceStateRead, DeviceStateRow, DeviceStateUpsert};
 pub use display_names::DisplayNameWrite;
 pub use error::StoreError;
 pub use events::{
-    AppliedEdit, EventCiphertext, EventCrypto, EventSenderTrust, NewEvent, PendingUtd,
-    ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, TrustRefusedEvent, UpsertedEvent,
-    UtdReasonUpdate,
+    AppliedEdit, Decryption, EventCiphertext, EventCrypto, EventSenderTrust, NewEvent, PendingUtd,
+    ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, TimelineWriteOutcome,
+    TrustRefusedEvent, UpsertedEvent, UtdReasonUpdate,
 };
 pub use history_verify::{
     HistoryVerifyCounts, HistoryVerifyRow, VerifyPageLookup, VerifyStop, VerifyStops, VerifyTotals,

@@ -707,9 +707,10 @@ mod tests {
         let builder = Client::builder()
             .homeserver_url("http://127.0.0.1:9")
             .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11]);
-        let client = crate::client::build_account_client(builder, &config)
-            .await
-            .unwrap();
+        let client =
+            crate::client::build_account_client(builder, &config, crate::megolm_replay::deny_all())
+                .await
+                .unwrap();
         let store = Arc::downgrade(client.crypto_store_for_test());
         let mut state = ClientState::default();
         state.put(client);

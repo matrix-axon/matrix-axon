@@ -5,9 +5,9 @@
 //! the store does not have. The reader asks the account's homeserver for
 //! `GET /_matrix/client/v3/rooms/{roomId}/event/{eventId}`, decrypts the answer
 //! the way backfill decrypts a paged event, and judges its redaction and any
-//! bundled edit by the rules the store's timeline applies. Nothing it reads is
-//! written to the store: timeline reads come straight from the store, and an
-//! isolated old event would appear beyond a backfill gap.
+//! bundled edit by the rules the store's timeline applies. Successful decryptions reserve replay
+//! fingerprints (ADR 0147). No timeline row is inserted, since an isolated
+//! old event would appear beyond a backfill gap.
 //!
 //! The request is a background caller of the homeserver's load gate (ADR
 //! 0122): it runs only because a message is on screen, and no one asked for
@@ -245,18 +245,37 @@ impl LinkedEventReader {
         // That is accepted (the SDK de-duplicates and backs off those
         // downloads, and backfill and live sync start the same ones far more
         // often), not overlooked.
-        let server_json: Value = serde_json::from_str(raw.json().get())
-            .map_err(|err| LinkedEventError::Upstream(format!("unreadable event: {err}")))?;
-        let original = decrypted(crate::backfill::decrypt_paged_event(&room, raw).await);
-        let replacement = match bundled_replacement(&server_json) {
-            Some(raw) => Some(decrypted(
-                crate::backfill::decrypt_paged_event(&room, raw).await,
-            )),
-            None => None,
-        };
-        assemble(room_id.as_str(), &server_json, original, replacement)
-            .ok_or_else(|| LinkedEventError::Upstream("malformed event".to_owned()))
+        decrypt_linked_event(&room, &event_id, raw).await
     }
+}
+
+pub(crate) async fn decrypt_linked_event(
+    room: &matrix_sdk::Room,
+    event_id: &EventId,
+    raw: Raw<AnyTimelineEvent>,
+) -> Result<LinkedEvent, LinkedEventError> {
+    let room_id = room.room_id();
+    let server_json: Value = serde_json::from_str(raw.json().get())
+        .map_err(|err| LinkedEventError::Upstream(format!("unreadable event: {err}")))?;
+    // Reject a substituted response before it can reserve an event ID.
+    if server_json["event_id"] != event_id.as_str()
+        || server_json
+            .get("room_id")
+            .is_some_and(|id| id != room_id.as_str())
+    {
+        return Err(LinkedEventError::Upstream(
+            "linked event identity mismatch".to_owned(),
+        ));
+    }
+    let original = decrypted(crate::backfill::decrypt_paged_event(room, raw).await);
+    let replacement = match bundled_replacement(&server_json) {
+        Some(raw) => Some(decrypted(
+            crate::backfill::decrypt_paged_event(room, raw).await,
+        )),
+        None => None,
+    };
+    assemble(room_id.as_str(), &server_json, original, replacement)
+        .ok_or_else(|| LinkedEventError::Upstream("malformed event".to_owned()))
 }
 
 /// Send the request with the SDK's retries off: a struggling homeserver gets

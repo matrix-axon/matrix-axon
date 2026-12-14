@@ -137,9 +137,12 @@ Local leave state and its purge intent commit together, so an enqueue failure ca
 A later leave advances a pending watermark; retrying an earlier leave keeps its captured watermark so later rejoin events survive.
 Retry pages rotate past persistent failures so the first 100 failing rooms cannot starve all later rooms.
 Room cleanup removes only events captured by that watermark and enqueues per-event search removals, preserving later messages and rejoin metadata.
-[ADR 0147](adr/0147-cross-signed-bridge-messages.md) reserves `megolm_replay` for account-scoped replay fingerprints.
-Only the test fixture writes them today.
-They survive room purge because the SDK can retain the corresponding sessions, and account deletion removes them in batches of at most 1000 rows.
+[ADR 0147](adr/0147-cross-signed-bridge-messages.md#durable-replay-protection) records account-scoped replay fingerprints in `megolm_replay` for successful Megolm decryptions, including linked reads.
+This applies regardless of bridge selection and the insecure-device setting.
+Existing plaintext without authenticated evidence has no retroactive coverage.
+The SDK withholds plaintext on conflict or database failure, with a two-second budget per check on the ordinary write pool.
+Allow roughly 375 MiB per million distinct bindings including indexes, based on a local PostgreSQL sample.
+Replay fingerprints survive room purge because the SDK can retain the corresponding sessions, and account deletion removes them in batches of at most 1000 rows.
 Room-summary rebuild remains transactional on the maintenance pool; account/session-wide pending-UTD scans use its longer deadline too.
 Sync ingestion writes one event per statement; unread projections operate on one row per room; live search drains use indexed, limited outbox batches with ordinary deadlines.
 Search-index seeding and outbox pruning use their own connection and the longer maintenance deadline.

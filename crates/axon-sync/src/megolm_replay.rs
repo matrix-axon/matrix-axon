@@ -1,0 +1,83 @@
+//! ADR 0147. The callback runs during SDK sync, including while the SDK holds
+//! its state-store lock. Never call back into the client or wait on a room
+//! lock here. Use the existing, deadline-limited write pool.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axon_store::megolm_replay::{Binding, Claim};
+use axon_store::Store;
+use futures_util::future::BoxFuture;
+use matrix_sdk_base::crypto::{MegolmReplayCheck, MegolmReplayGuard};
+use uuid::Uuid;
+
+struct AccountGuard {
+    account_id: Uuid,
+    store: Store,
+}
+
+pub(crate) fn guard(account_id: Uuid, store: &Store) -> Arc<dyn MegolmReplayGuard> {
+    Arc::new(AccountGuard {
+        account_id,
+        store: store.clone(),
+    })
+}
+
+impl MegolmReplayGuard for AccountGuard {
+    fn check<'a>(&'a self, check: MegolmReplayCheck<'a>) -> BoxFuture<'a, bool> {
+        let account_id = self.account_id;
+        let room_id = check.room_id;
+        let event_id = check.event_id;
+        let key = Binding {
+            account: account_id,
+            session_id: check.session_id,
+            index: check.message_index,
+            event_id: event_id.as_str(),
+            room: room_id.as_str(),
+            sender: check.sender.as_str(),
+            timestamp: check.origin_server_ts.0.into(),
+            message: &check.message.to_bytes(),
+        }
+        .prepare();
+        Box::pin(async move {
+            // A lost commit acknowledgment is safe to retry. Bound the total
+            // wait, even if pool acquisition or an account lock is stalled.
+            let reserve = || {
+                self.store
+                    .claim_megolm(&key, check.user_id.as_str(), check.device_id.as_str())
+            };
+            let result = tokio::time::timeout(Duration::from_secs(2), async {
+                match reserve().await {
+                    Err(err) if !err.is_value_rejection() => {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        reserve().await
+                    }
+                    other => other,
+                }
+            })
+            .await;
+            let reason = match result {
+                Ok(Ok(Claim::First | Claim::Repeat)) => return true,
+                Ok(Ok(Claim::Conflict)) => "replay_conflict",
+                Ok(Ok(Claim::Inactive)) => "inactive_recipient",
+                Ok(Err(err)) => err.diagnostic_reason(),
+                Err(_) => "replay_timeout",
+            };
+            tracing::warn!(%account_id, %room_id, %event_id, reason, "withholding Megolm plaintext");
+            false
+        })
+    }
+}
+
+/// Isolated SDK tests without an account database may only exercise the
+/// decryption path if they install their own guard.
+#[cfg(test)]
+pub(crate) fn deny_all() -> Arc<dyn MegolmReplayGuard> {
+    struct Deny;
+    impl MegolmReplayGuard for Deny {
+        fn check<'a>(&'a self, _: MegolmReplayCheck<'a>) -> BoxFuture<'a, bool> {
+            Box::pin(async { false })
+        }
+    }
+    Arc::new(Deny)
+}

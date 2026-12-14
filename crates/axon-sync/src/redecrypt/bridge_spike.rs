@@ -42,7 +42,9 @@ fn strict_builder() -> ClientBuilder {
 
 async fn persistent_client(config: &SqliteStoreConfig, app: Router) -> AccountClient {
     let builder = homeserver_builder(strict_builder(), app).await;
-    let client = build_account_client(builder, config).await.unwrap();
+    let client = build_account_client(builder, config, crate::megolm_replay::deny_all())
+        .await
+        .unwrap();
     restore_test_session(&client).await;
     client
 }
@@ -147,7 +149,16 @@ async fn exercise_bridge(with_postgres: bool) {
     drop(old_client);
     wait_for_store_shutdown(old_client_ref, None).await;
 
-    let client = persistent_client(&config, app.clone()).await;
+    let db = if with_postgres {
+        Some(replay::recipient(&app, &config).await)
+    } else {
+        None
+    };
+    let client = if let Some((client, _, _)) = &db {
+        client.clone()
+    } else {
+        persistent_client(&config, app.clone()).await
+    };
     assert_eq!(
         client
             .encryption()
@@ -224,8 +235,16 @@ async fn exercise_bridge(with_postgres: bool) {
     assert_eq!(sender_trust(&info.verification_state), MISMATCHED_SENDER);
     assert!(info.sender_device.is_none());
 
-    if with_postgres {
-        replay::exercise(&room, bridge.user_id(), &decrypted.envelope, &mut outbound).await;
+    if let Some((_, store, account)) = db {
+        replay::exercise(
+            &room,
+            bridge.user_id(),
+            &decrypted.envelope,
+            &mut outbound,
+            store,
+            account,
+        )
+        .await;
         return;
     }
 

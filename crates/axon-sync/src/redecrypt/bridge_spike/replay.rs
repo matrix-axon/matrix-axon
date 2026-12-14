@@ -140,31 +140,48 @@ impl Receiver<'_> {
     }
 }
 
-pub(super) async fn exercise(
-    room: &AccountClient<Room>,
-    bridge: &UserId,
-    raw: &Value,
-    outbound: &mut GroupSession,
-) {
-    let url = std::env::var("DATABASE_URL").unwrap();
-    let store = Store::connect(&url, 3).await.unwrap();
-    let client = room.client();
-    // Keep the SDK recipient fixed. A unique homeserver URL gives every run
-    // a new (user_id, homeserver_url) even after an interrupted fixture.
+pub(super) async fn recipient(
+    app: &axum::Router,
+    config: &matrix_sdk::SqliteStoreConfig,
+) -> (AccountClient, Store, Uuid) {
+    let store = Store::connect(&std::env::var("DATABASE_URL").unwrap(), 3)
+        .await
+        .unwrap();
     let account = store
         .upsert_account(
-            client.user_id().unwrap().as_str(),
+            "@backup:localhost",
             &format!("https://{}.example.org", Uuid::new_v4()),
         )
         .await
         .unwrap()
         .account_id;
+    let builder = super::homeserver_builder(super::strict_builder(), app.clone()).await;
+    let client = super::build_account_client(
+        builder,
+        config,
+        crate::megolm_replay::guard(account, &store),
+    )
+    .await
+    .unwrap();
+    super::restore_test_session(&client).await;
     query("UPDATE accounts SET device_id=$2, exclude_insecure_devices=true WHERE account_id=$1")
         .bind(account)
         .bind(client.device_id().unwrap().as_str())
         .execute(store.pool())
         .await
         .unwrap();
+    (client, store, account)
+}
+
+pub(super) async fn exercise(
+    room: &AccountClient<Room>,
+    bridge: &UserId,
+    raw: &Value,
+    outbound: &mut GroupSession,
+    store: Store,
+    account: Uuid,
+) {
+    let url = std::env::var("DATABASE_URL").unwrap();
     let (live, mut frames) = broadcast::channel(8);
     let mut receiver = Receiver {
         room,
@@ -422,6 +439,43 @@ pub(super) async fn exercise(
         "origin_server_ts":2,"redacts":"$gone","content":{}}),
         )
         .await;
+    // A strict SDK success by the bot and a mismatch by a puppet can
+    // authenticate under the exact same session and ratchet index.
+    let ordinary = |mut packet: Value| {
+        packet["sender"] = json!(bridge);
+        packet["event_id"] = json!("$bot");
+        packet
+    };
+    let decrypt = |packet: Value| async move {
+        crate::backfill::decrypt_paged_event(room, serde_json::from_value(packet).unwrap()).await
+    };
+    // Fallback won earlier. A different bot event must not release plaintext.
+    let conflict = decrypt(ordinary(raw.clone())).await;
+    assert!(extract_decrypted(&conflict).is_none());
+    assert_eq!(
+        super::super::utd_reason(&conflict).unwrap().kind,
+        axon_core::UtdReasonKind::Other
+    );
+    // SDK wins first. A repeat remains readable even across mutable unsigned changes.
+    let puppet = next("$puppet");
+    let bot = ordinary(puppet.clone());
+    assert!(extract_decrypted(&decrypt(bot.clone()).await).is_some());
+    let mut again = bot.clone();
+    again["unsigned"] = json!({"age":50});
+    assert!(extract_decrypted(&decrypt(again).await).is_some());
+    assert_eq!(receiver.card(&puppet).await, Admission::Conflict);
+    let mut altered = bot.clone();
+    altered["origin_server_ts"] = json!(2);
+    assert!(extract_decrypted(&decrypt(altered).await).is_none());
+    assert!(extract_decrypted(&decrypt(ordinary(next("$new"))).await).is_none());
+    let race = next("$concurrent");
+    let mut competing = ordinary(race.clone());
+    competing["event_id"] = json!("$concurrent-bot");
+    let (sdk, fallback) = tokio::join!(decrypt(competing), receiver.card(&race));
+    assert!(matches!(
+        (extract_decrypted(&sdk).is_some(), fallback),
+        (true, Admission::Conflict) | (false, Admission::Linked)
+    ));
     let count = receiver.counts().await.0;
     assert_eq!(receiver.card(&redacted).await, Admission::Ineligible);
     receiver.persist(&redacted).await;
@@ -444,7 +498,10 @@ pub(super) async fn exercise(
         .await
         .unwrap());
     assert_eq!(receiver.card(&replay).await, Admission::Conflict);
+    assert!(extract_decrypted(&decrypt(bot.clone()).await).is_some());
+    assert_eq!(receiver.card(&puppet).await, Admission::Conflict);
     receiver.store.delete_account_row(account).await.unwrap();
+    assert!(extract_decrypted(&decrypt(bot).await).is_none());
     let remaining: i64 = query_scalar("SELECT count(*) FROM megolm_replay WHERE account_id=$1")
         .bind(account)
         .fetch_one(receiver.store.pool())

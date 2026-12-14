@@ -89,13 +89,13 @@ That evidence is a local snapshot, with no atomic transaction spanning SDK SQLit
 
 ### Durable replay protection
 
-The [admission transaction](../../crates/axon-store/src/megolm_replay.rs) implements [Matrix replay tracking](https://spec.matrix.org/latest/client-server-api/#mmegolmv1aes-sha2) for the test-only fallback.
+The [shared ledger](../../crates/axon-store/src/megolm_replay.rs) implements [Matrix replay tracking](https://spec.matrix.org/latest/client-server-api/#mmegolmv1aes-sha2) for every account, regardless of strict mode or bridge selection.
+Ordinary SDK decryptions and the test-only fallback use the same namespace because a bot and a puppet can share a session.
+Production bridge acceptance remains disabled.
 Use the authenticated session ID and returned unsigned 32-bit message index within one receiving account.
 Bind that pair to one event ID and enforce the reverse mapping too.
 Compare the room, claimed sender, wire timestamp and authenticated Megolm message bytes on every repeat.
 The `megolm_replay` table stores the account ID, index and domain-separated SHA-256 fingerprints of length-prefixed fields.
-The migration ships with the prototype so the tests exercise the deployed schema and account teardown.
-Production leaves the table empty until shared replay protection is ready.
 The table contains no message bodies, ciphertext or key material.
 A fingerprint can still be correlated with a known input.
 
@@ -106,15 +106,63 @@ Pagination can deliver lower unseen indexes.
 Mutable unsigned bundles do not change the binding.
 The ledger cannot tell which envelope was genuine if a different envelope arrived first.
 
-Take the existing room redaction lock and recheck the active account, device, strict setting, purge status and bridge selection.
 PostgreSQL uniqueness serializes competing claims across connections.
 After a conflict, compare both bindings in a fresh statement so a concurrent commit is visible.
+Check the active account, receiving user and current device on both statements.
+Only a new binding or an exact repeat authorizes release.
+Protection begins when a message passes this check.
+Previously decrypted events can lack ciphertext, so we do not guess their indexes or rebuild evidence from stored plaintext.
+Reading a historical plaintext projection does not run a new decryption.
+
+#### Ordinary SDK receive path
+
+The [vendored SDK patches](../../crates/third-party/README.md#authenticated-megolm-replay-guard) retain the index returned by authenticated decryption and supply the same Megolm message to an [account guard](../../crates/axon-sync/src/megolm_replay.rs).
+Use the parsed message's binary encoding, independent of JSON or base64 spelling.
+Validate the session and inner room and apply the SDK's existing trust policy first.
+The guard runs before SDK verification processing, push decisions, cache insertion and live dispatch.
+Check the parent before encrypted edits and thread summaries and apply the same guard separately to each encrypted child.
+This also covers explicit reads, history, key recovery and SDK cache retries.
+The [live handler](0015-event-store-schema.md) cannot reconstruct this evidence, and checking after dispatch would miss SDK consumers.
+
+Compute fingerprints before acquiring a connection.
+The guard may run under SDK locks, so never call back into the SDK or acquire a room lock.
+Allow two seconds total on the ordinary write pool, with one retry after 25 ms on a database error other than a value rejection.
+A refusal, timeout or database failure withholds plaintext and reports a decryption failure (`other` in Axon).
+Diagnostics carry account, room, event and reason without packet data.
+A short `FOR SHARE` lock protects the recipient during reservation.
+Holding it through timeline insertion can deadlock writers in different rooms when event-count triggers update the same account.
+
+Commit the reservation before returning plaintext to any consumer, including a linked read that never writes a timeline row.
+A crash or later write failure can leave a reservation alone.
+An exact redelivery can finish the write.
+Commit the event, crypto provenance, summary and search obligation together before emitting a live frame.
+If a successful redelivery encounters a pending event, re-decrypt its stored ciphertext and check that the row still matches before updating it.
+Only the winning recovery publishes the change.
+
+#### Test-only bridge admission
+
+The [bridge transaction](../../crates/axon-store/src/megolm_replay/bridge.rs) takes the existing room redaction lock and rechecks the active account, device, strict setting, purge status and bridge selection.
+Purge intent creation takes that same lock before reading the watermark, since a check for absence cannot lock a missing intent.
+Linked reads take `FOR KEY SHARE` on the summary to allow activity updates and `FOR SHARE` on the selection to fence revocation.
+A pending recovery takes `FOR NO KEY UPDATE` on the summary up front because it can also update that row.
 A remote linked read commits only replay evidence before returning a card.
 A pending event gains content, crypto provenance with the mandatory `mismatched_sender` verdict, room summary updates and search work in one transaction with its replay claim.
 Only a committed transition can publish a recovery.
 A failed write leaves the event pending.
 A room purge, redaction, new device or selection change cannot reset replay history.
 Only account removal deletes it, in bounded batches.
+
+#### Cost and retention
+
+A local PostgreSQL 18.7 sample with 100 messages per session used 392,740,864 bytes for one million bindings including indexes.
+Budget roughly 375 MiB per million distinct messages per account, plus operational headroom for WAL, bloat and backups.
+Do not prune based on missing local sessions, since they can return through key recovery.
+
+A single-client synthetic PostgreSQL test measured median write times of 4.57 ms with separate provenance writes and 3.46 ms with an early reservation and consolidated event transaction.
+A single combined transaction measured 2.17 ms but would authorize too late for SDK consumers.
+Under concurrent summary updates, changing the linked summary lock reduced median linked transaction time from 17.96 to 15.10 ms.
+Room serialization still limits throughput.
+These are local SQL comparisons with simplified inserts, not end-to-end sync latency estimates.
 
 ## Proof of concept
 
@@ -132,15 +180,15 @@ Withdrawing prior verification restores eligibility.
 The test exercises Axon's event representation and warning metadata without enabling production message acceptance.
 
 ```sh
-cargo test --locked -p axon-sync --lib bridge_spike
+cargo test --locked -p axon-sync --lib -- bridge_spike sdk_replay
 ```
 
-Set `DATABASE_URL` to a disposable PostgreSQL database for the next two tests.
-The first runs the encrypted SQLite fixture through the admission transaction.
-The second races independent PostgreSQL connections on the same Megolm index.
+The loopback SDK test exercises sliding sync, encrypted bundles and late-key cache recovery.
+Set `DATABASE_URL` to a disposable PostgreSQL database for the remaining tests.
+They exercise the permanent client, live frame and history writes, linked reads, failed writes, concurrent recovery, both orders of SDK and fallback acceptance, and overlapping claims, summary updates, revocation and purge.
 
 ```sh
-cargo test --locked -p axon-sync --lib bridge_spike -- --include-ignored
+cargo test --locked -p axon-sync --lib -- --include-ignored bridge_spike sdk_replay
 cargo test --locked -p axon-store --lib megolm_replay -- --ignored
 ```
 
@@ -164,19 +212,9 @@ Production integration and activation requirements are tracked in [issue #1420](
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.
-- Cover ordinary SDK successes and fallback successes with the same replay history before activation.
-  The bridge bot and a puppet can share a session.
-  Today the SDK discards the index and [the live handler lacks ciphertext](0015-event-store-schema.md), so a fallback-only ledger misses reuse across the two paths.
-  Obtain authenticated index and message evidence for successful SDK decryptions, measure the cost and test both delivery orders.
-  Historical successes without ciphertext cannot be reconstructed from current metadata.
-- Measure lock waits and delivery latency when bridge traffic competes with ordinary decryption and summary writes in a busy room.
-  Separate time waiting for the room redaction lock from time waiting for `FOR NO KEY UPDATE` on `room_summaries`, which even linked reads acquire.
-  If a lighter lock is needed, test concurrent summary updates, bridge revocation and room purge for deadlocks and stale admissions.
-- Measure growth of `megolm_replay` and its indexes at the combined SDK and fallback message rate.
-  Budget for account-lifetime retention or validate a compaction policy that preserves both the session-index and event ID checks.
-  A session missing from the local SDK store can return through key recovery.
-  Test replay after key recovery and room purge before allowing any pruning.
-  Use a new migration for any schema change.
+- Measure end-to-end sync and linked-read latency with production-sized histories and concurrent bridge traffic.
+  Track replay table and index growth against the account-lifetime budget.
+  Preserve both uniqueness checks and test key recovery and room purge before considering any compaction.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict.
   Verify the timelines and other message displays in client changes.

@@ -98,6 +98,10 @@ pub enum OlmError {
 /// Error representing a failure during a group encryption operation.
 #[derive(Error, Debug)]
 pub enum MegolmError {
+    /// The installed replay guard did not authorize this message.
+    #[error("Megolm replay check failed")]
+    ReplayCheckFailed,
+
     /// The event that should have been decrypted is malformed.
     #[error(transparent)]
     EventError(#[from] EventError),
