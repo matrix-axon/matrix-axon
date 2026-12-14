@@ -361,8 +361,11 @@ This is an upstream bug. If that occurs, switch to `corepack` to install pnpm:
 cd clients/web
 npm install -g corepack@latest
 corepack enable
-pnpm --version # corepack runs the version pinned in package.json
 ```
+
+`corepack enable` is enough: `pnpm` in `clients/web` then runs the version pinned
+in `package.json`. If `pnpm --version` there prints a different one, another pnpm
+install comes first on your `PATH`.
 
 ## Development
 

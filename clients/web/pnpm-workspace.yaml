@@ -5,9 +5,9 @@ allowBuilds:
 # Workspace level graph overrides
 #
 # Every entry below is a security floor for a transitive dependency, except the
-# `:peer` one at the end, which widens a peer range. The
-# `minimatch` entry is load-bearing: eslint and typescript-estree resolve 10.x
-# and `@redocly/openapi-core` pins 5.1.9, all below the fixed version. The
+# `:peer` one at the end, which widens a peer range. The `minimatch` entry is
+# load-bearing: eslint and typescript-estree resolve 10.x and
+# `@redocly/openapi-core` pins 5.1.9, all below the fixed version. The
 # `js-yaml`, `undici` and `zod` entries are precautionary: the versions they
 # would otherwise resolve to are already patched, so they only guard against a
 # future re-resolve, or a dependent that starts pinning an older release,
