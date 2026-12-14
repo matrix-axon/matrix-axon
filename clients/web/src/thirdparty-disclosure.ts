@@ -117,8 +117,8 @@ export function buildDisclosure(
 /**
  * Orchestrate disclosure generation with all side effects injected, so the
  * failure paths are testable. Any failure — the pnpm call *or* parsing its
- * output — degrades to an empty list with a warning rather than failing the
- * build.
+ * output — degrades to an empty list with a warning; whether that is
+ * acceptable is for `requireDisclosure` to decide.
  */
 export function collectDisclosure(
   runPnpm: () => string,
@@ -144,6 +144,24 @@ export function collectDisclosure(
     )
     return []
   }
+}
+
+/**
+ * Fail a production build whose disclosure is empty, since that bundle would
+ * ship our dependencies without their license texts. The dev server still
+ * runs without one.
+ */
+export function requireDisclosure(
+  licenses: ThirdPartyLicense[],
+  command: 'build' | 'serve',
+): ThirdPartyLicense[] {
+  if (command === 'build' && licenses.length === 0) {
+    throw new Error(
+      '[thirdparty] the third-party license disclosure is empty; refusing to build without it. ' +
+        'Run `pnpm licenses list --prod` in clients/web to see why.',
+    )
+  }
+  return licenses
 }
 
 /**

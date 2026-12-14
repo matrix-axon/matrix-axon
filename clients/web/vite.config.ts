@@ -16,6 +16,7 @@ import {
   collectDisclosure,
   pickLicenseFile,
   pnpmCommand,
+  requireDisclosure,
   type ThirdPartyLicense,
 } from './src/thirdparty-disclosure.ts'
 
@@ -337,7 +338,7 @@ function collectThirdPartyLicenses(): ThirdPartyLicense[] {
 
 const VIRTUAL_LICENSES_ID = 'virtual:thirdparty-licenses'
 
-function thirdPartyLicenses(): Plugin {
+function thirdPartyLicenses(command: 'build' | 'serve'): Plugin {
   const resolvedId = `\0${VIRTUAL_LICENSES_ID}`
   return {
     name: 'axon-thirdparty-licenses',
@@ -348,7 +349,8 @@ function thirdPartyLicenses(): Plugin {
       if (id !== resolvedId) {
         return null
       }
-      return `export default ${JSON.stringify(collectThirdPartyLicenses())}`
+      const licenses = requireDisclosure(collectThirdPartyLicenses(), command)
+      return `export default ${JSON.stringify(licenses)}`
     },
   }
 }
@@ -548,7 +550,7 @@ export default defineConfig(({ command, isPreview }) => ({
       : undefined,
   plugins: [
     preact(),
-    thirdPartyLicenses(),
+    thirdPartyLicenses(command),
     privacyPolicy(),
     versionManifestPlugin(),
     relocatableIndex(),
