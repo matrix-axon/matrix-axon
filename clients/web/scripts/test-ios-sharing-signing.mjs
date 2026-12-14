@@ -61,6 +61,12 @@ function generate(env, tauriFiles = {}) {
             dependencies: [],
             settings: { base: {} },
             info: { properties: {} },
+            preBuildScripts: [
+              {
+                name: 'Build Rust Code',
+                script: 'pnpm tauri ios xcode-script -v\n',
+              },
+            ],
           },
         },
       }),
@@ -101,6 +107,18 @@ function generate(env, tauriFiles = {}) {
     rmSync(root, { recursive: true, force: true })
   }
 }
+
+test(
+  'the Rust build phase starts in src-tauri',
+  { skip: process.platform !== 'darwin' },
+  () => {
+    const { project } = generate({})
+    assert.equal(
+      project.targets.axon_iOS.preBuildScripts[0].script,
+      'cd "${SRCROOT:?}/../.." && pnpm tauri ios xcode-script -v\n',
+    )
+  },
+)
 
 test(
   'archive signing matches the export entitlement environment',
