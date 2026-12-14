@@ -28,6 +28,15 @@ export interface RoomListCache {
   ): void
   /** Drop the server-view record, whose cursor is no use. Fire-and-forget. */
   forgetServerView(): void
+  /**
+   * The DM peer avatars this reader resolved (issue #992), by room key: an
+   * `mxc://` URL, or `null` when the peer has none. `undefined` for none, a
+   * disabled cache, or an unusable record. A first paint only: the store
+   * re-reads each rendered row once a session.
+   */
+  readDmAvatars(): Promise<ReadonlyMap<string, string | null> | undefined>
+  /** Persist the resolved DM peer avatars. Fire-and-forget. */
+  writeDmAvatars(entries: ReadonlyMap<string, string | null>): void
 }
 
 /**
@@ -54,6 +63,44 @@ const SERVER_VIEW_VERSION = 1
 
 /** Every server-view key starts with this; the reader's namespace follows. */
 const SERVER_VIEW_PREFIX = `room-list-server.v${SERVER_VIEW_VERSION}\0`
+
+/**
+ * DM peer avatars live in `meta` too, as their own record: they are learned
+ * one row at a time, long after the rows were written, and must not make
+ * every avatar rewrite the list.
+ */
+const DM_AVATARS_AREA: CacheArea = 'meta'
+
+/**
+ * Bumped when the DM-avatar record changes shape incompatibly. Version 1
+ * stored when each answer was read, for a freshness window that trusted a
+ * superseded avatar Axon no longer serves.
+ */
+const DM_AVATARS_VERSION = 2
+
+/** Every DM-avatar key starts with this; the reader's namespace follows. */
+const DM_AVATARS_PREFIX = `dm-avatars.v${DM_AVATARS_VERSION}\0`
+
+interface DmAvatarsRecord {
+  version: number
+  savedAt: number
+  /** `[roomKey, avatar]`: an array, not an object keyed by room. */
+  entries: [string, string | null][]
+}
+
+/** A record entry worth restoring: a key, and an `mxc://` URL or none. */
+function validDmAvatarEntry(value: unknown): value is [string, string | null] {
+  if (!Array.isArray(value) || value.length !== 2) {
+    return false
+  }
+  const [key, avatar] = value as unknown[]
+  return (
+    typeof key === 'string' &&
+    key !== '' &&
+    (avatar === null ||
+      (typeof avatar === 'string' && avatar.startsWith('mxc://')))
+  )
+}
 
 interface RoomListServerViewRecord {
   version: number
@@ -378,6 +425,66 @@ export function createRoomListCache({
           await cache.drop(SERVER_VIEW_AREA, `${SERVER_VIEW_PREFIX}${cacheKey}`)
         }
       })
+    },
+
+    async readDmAvatars() {
+      const cacheKey = await key()
+      if (cacheKey === null) {
+        return undefined
+      }
+      const record = await cache.read<DmAvatarsRecord>(
+        DM_AVATARS_AREA,
+        `${DM_AVATARS_PREFIX}${cacheKey}`,
+      )
+      if (
+        typeof record !== 'object' ||
+        record === null ||
+        record.version !== DM_AVATARS_VERSION ||
+        !Array.isArray(record.entries)
+      ) {
+        return undefined
+      }
+      // Entry by entry, like the painted rows: one bad entry costs one
+      // `/members` read, not the lot.
+      const entries = new Map<string, string | null>()
+      for (const entry of record.entries) {
+        if (validDmAvatarEntry(entry)) {
+          const [roomKeyValue, avatar] = entry
+          entries.set(roomKeyValue, avatar)
+        }
+      }
+      return entries.size === 0 ? undefined : entries
+    },
+
+    writeDmAvatars(entries) {
+      // As `write`: captured before any await, so a wipe starting from here
+      // on beats this write.
+      const generation = cache.generation
+      const snapshot: [string, string | null][] = [...entries]
+      void (async () => {
+        const cacheKey = await key()
+        if (cacheKey === null || cache.generation !== generation) {
+          return
+        }
+        const ownKey = `${DM_AVATARS_PREFIX}${cacheKey}`
+        const record: DmAvatarsRecord = {
+          version: DM_AVATARS_VERSION,
+          savedAt: Date.now(),
+          entries: snapshot,
+        }
+        await cache.write(DM_AVATARS_AREA, ownKey, record)
+        if (cache.generation !== generation) {
+          await cache.drop(DM_AVATARS_AREA, ownKey)
+          return
+        }
+        // One reader, one record; only this module's keys, since `meta` is
+        // shared.
+        for (const stale of await cache.keys(DM_AVATARS_AREA)) {
+          if (stale.startsWith(DM_AVATARS_PREFIX) && stale !== ownKey) {
+            await cache.drop(DM_AVATARS_AREA, stale)
+          }
+        }
+      })().catch(() => {})
     },
   }
 }

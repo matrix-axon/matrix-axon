@@ -513,6 +513,71 @@ describe('RoomList', () => {
     )
   })
 
+  it('asks for the peer avatar of a rendered DM row, named or not (issue #992)', async () => {
+    const namedDm = makeRoom({
+      room_id: '!bridged-dm:hs',
+      name: 'Bob (WhatsApp)',
+      is_direct: true,
+    })
+    const asked: string[] = []
+    // Through `configure`, after `renderPage`'s own handlers: msw takes the
+    // latest `use` first.
+    const answerMembers = () =>
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          ({ params }) => {
+            asked.push(String(params.roomId))
+            return HttpResponse.json({
+              data: [
+                { user_id: '@me:example.org', membership: 'join' },
+                {
+                  user_id: '@bob:example.org',
+                  membership: 'join',
+                  avatar_url: 'mxc://hs/bob',
+                },
+              ],
+            })
+          },
+        ),
+      )
+    const { services, findByText } = renderPage([OPS, namedDm], answerMembers)
+    expect(await findByText('Bob (WhatsApp)')).toBeTruthy()
+
+    await waitFor(() =>
+      expect(services.rooms.dmAvatar(roomKey(namedDm as never))).toBe(
+        'mxc://hs/bob',
+      ),
+    )
+    // The DM's row asked; the room that is not direct did not.
+    expect(asked).toEqual(['!bridged-dm:hs'])
+  })
+
+  it("drops a DM row's queued avatar read when the row unmounts (issue #992)", async () => {
+    const asked: string[] = []
+    let hold = () => {}
+    const configure = (services: ReturnType<typeof testServices>) => {
+      // Reads wait out a hold, so the row's read is still queued at unmount.
+      hold = services.rooms.holdPreviews()
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          ({ params }) => {
+            asked.push(String(params.roomId))
+            return HttpResponse.json({ data: [] })
+          },
+        ),
+      )
+    }
+    const { findByText, unmount } = renderPage([OPS, DM], configure)
+    expect(await findByText('Bob')).toBeTruthy()
+
+    unmount()
+    hold()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(asked).toEqual([])
+  })
+
   it('offers room actions from the control menu', async () => {
     const { container, findByText, getByRole } = renderPage()
 

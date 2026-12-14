@@ -1227,8 +1227,8 @@ it('does not treat a DM peer picture as the room avatar', async () => {
   server.use(
     // Registered before the shared factory: msw takes the first match, and
     // `handlers()` answers `/members` with an empty list.
-    // An unnamed direct room: the store resolves its title and peer
-    // avatar from members, which is what populates `dmAvatars`.
+    // A direct room with no avatar: the store resolves the peer's avatar
+    // from members, which is what `dmAvatar` reads.
     http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
       HttpResponse.json({
         data: [
@@ -1272,8 +1272,6 @@ it('does not treat a DM peer picture as the room avatar', async () => {
   )
   const services = testServices()
   await services.rooms.refresh()
-  await waitFor(() => expect(services.rooms.dmAvatars.value.size).toBe(1))
-
   const members = createMembersStore(services.api, ACCOUNT, DM)
   const view = render(
     <ServicesContext.Provider value={services}>
@@ -1291,7 +1289,11 @@ it('does not treat a DM peer picture as the room avatar', async () => {
     </ServicesContext.Provider>,
   )
 
-  // The panel shows the peer's picture, as the room list does.
+  // The panel asks for the peer's picture itself, since its row may be
+  // scrolled out of the list, and shows it as the room list does.
+  await waitFor(() =>
+    expect(services.rooms.dmAvatar(`${ACCOUNT}/${DM}`)).toBe('mxc://hs/bob'),
+  )
   await waitFor(() =>
     expect(
       view.container.querySelector('.room-info-identity .room-avatar'),

@@ -9,6 +9,7 @@ import {
   needsDerivedTitle,
   roomKey,
   roomListAvatarUrl,
+  wantsDmPeerAvatar,
   roomTitle,
   sortRooms,
   type MemberDto,
@@ -88,50 +89,92 @@ describe('dmPeerAvatarFromMembers', () => {
     ).toBe('mxc://hs/bob')
   })
 
-  it('returns null when the peer has no avatar, or the roster is not 1:1', () => {
+  it('returns null when the one peer has no avatar', () => {
     expect(
       dmPeerAvatarFromMembers('@me:hs', [
         member('@me:hs'),
         member('@bob:hs', 'Bob'),
       ]),
     ).toBeNull()
+  })
+
+  it('gives no answer when the roster does not hold exactly one other member', () => {
+    // A room of three is not a 1:1, and a lazily loaded list can be missing
+    // the peer: neither says the peer has no avatar.
     expect(
       dmPeerAvatarFromMembers('@me:hs', [
         member('@me:hs'),
         member('@bob:hs', 'Bob', 'mxc://hs/bob'),
         member('@carol:hs', 'Carol', 'mxc://hs/carol'),
       ]),
-    ).toBeNull()
-    expect(dmPeerAvatarFromMembers('@me:hs', [member('@me:hs')])).toBeNull()
+    ).toBeUndefined()
+    expect(
+      dmPeerAvatarFromMembers('@me:hs', [member('@me:hs')]),
+    ).toBeUndefined()
   })
 })
 
 describe('roomListAvatarUrl', () => {
-  const cache = new Map([[`${ACCOUNT}/!dm:hs`, 'mxc://hs/bob']])
+  const peer = 'mxc://hs/bob'
 
   it('prefers the room avatar over a DM peer avatar', () => {
     expect(
       roomListAvatarUrl(
-        room({ room_id: '!dm:hs', avatar_url: 'mxc://hs/room' }),
-        cache,
+        room({
+          room_id: '!dm:hs',
+          is_direct: true,
+          avatar_url: 'mxc://hs/room',
+        }),
+        peer,
       ),
     ).toBe('mxc://hs/room')
   })
 
-  it('uses the cached peer avatar for a direct room without a room avatar', () => {
+  it('uses the peer avatar for a direct room without a room avatar', () => {
     expect(
-      roomListAvatarUrl(room({ room_id: '!dm:hs', is_direct: true }), cache),
-    ).toBe('mxc://hs/bob')
+      roomListAvatarUrl(room({ room_id: '!dm:hs', is_direct: true }), peer),
+    ).toBe(peer)
+    // Named or not: a bridge or another client often names a DM.
     expect(
       roomListAvatarUrl(
         room({ room_id: '!dm:hs', is_direct: true, name: 'Bob' }),
-        cache,
+        peer,
       ),
-    ).toBe('mxc://hs/bob')
-    expect(roomListAvatarUrl(room({ room_id: '!dm:hs' }), cache)).toBeNull()
+    ).toBe(peer)
     expect(
-      roomListAvatarUrl(room({ room_id: '!ops:hs', name: 'Ops' }), cache),
+      roomListAvatarUrl(room({ room_id: '!dm:hs', is_direct: true }), null),
     ).toBeNull()
+    expect(roomListAvatarUrl(room({ room_id: '!dm:hs' }), peer)).toBeNull()
+    expect(
+      roomListAvatarUrl(room({ room_id: '!ops:hs', name: 'Ops' }), peer),
+    ).toBeNull()
+  })
+})
+
+describe('wantsDmPeerAvatar', () => {
+  it('wants one for a direct room with no avatar of its own, named or not', () => {
+    expect(
+      wantsDmPeerAvatar(room({ room_id: '!dm:hs', is_direct: true })),
+    ).toBe(true)
+    expect(
+      wantsDmPeerAvatar(
+        room({ room_id: '!dm:hs', is_direct: true, name: 'Bob' }),
+      ),
+    ).toBe(true)
+    expect(
+      wantsDmPeerAvatar(
+        room({ room_id: '!dm:hs', is_direct: true, avatar_url: ' ' }),
+      ),
+    ).toBe(true)
+  })
+
+  it('wants none for a room with an avatar, or one that is not direct', () => {
+    expect(
+      wantsDmPeerAvatar(
+        room({ room_id: '!dm:hs', is_direct: true, avatar_url: 'mxc://hs/r' }),
+      ),
+    ).toBe(false)
+    expect(wantsDmPeerAvatar(room({ room_id: '!ops:hs' }))).toBe(false)
   })
 })
 

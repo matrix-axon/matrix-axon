@@ -12,7 +12,7 @@ import {
 } from 'vitest'
 import { createApiClient } from '../api/client'
 import { memoryStorage } from '../test/memory-storage'
-import { isLikelyDm, roomKey, roomTitle } from './room-list'
+import { isLikelyDm, roomKey, roomTitle, type RoomDto } from './room-list'
 import type { EventDto } from './timeline'
 import { createMemberDirectory } from './member-directory'
 import {
@@ -124,6 +124,24 @@ function liveMessage(
   }
 }
 
+/** A live `m.room.member` state event for `stateKey` in the DM. */
+function liveMember(
+  eventId: string,
+  stateKey: string,
+  avatarUrl: string | null,
+): EventDto {
+  return {
+    ...liveMessage(eventId, stateKey, 600, UNNAMED.room_id),
+    type: 'm.room.member',
+    state_key: stateKey,
+    body: null,
+    content: {
+      membership: 'join',
+      ...(avatarUrl === null ? {} : { avatar_url: avatarUrl }),
+    } as never,
+  }
+}
+
 /** Mirrors `ROOM_TITLE_CACHE_KEY`, which the store keeps private. */
 const TITLE_CACHE_KEY = 'axon.room_titles.v1'
 
@@ -144,6 +162,18 @@ const DM_MEMBERS = [
     avatar_url: 'mxc://hs/bob',
   },
 ]
+
+/** The held row for `ref`, as a rendered row would hand it to the store. */
+function held(
+  store: ReturnType<typeof createRoomsStore>,
+  ref: RoomRef,
+): RoomDto {
+  const found = store.rooms.value.find((room) => roomKey(room) === roomKey(ref))
+  if (found === undefined) {
+    throw new Error(`no row for ${roomKey(ref)}`)
+  }
+  return found
+}
 
 /** One named room plus a DM the server titles `Bob`. */
 function useTitleHandlers(): void {
@@ -221,16 +251,25 @@ describe('createRoomsStore', () => {
     expect(store.titles.value.get(roomKey(UNNAMED))).toBe('Bob')
     expect(store.titles.value.get(roomKey(group))).toBe('Alice, Carol')
 
-    // The one `/members` request is the DM's, for its avatar; the title above
-    // still reads `Bob`, not the roster's `Robert`.
+    // The refresh itself reads no member list at all (issue #992).
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(memberCalls).toEqual([])
+
+    // A rendered row asks for its own: the one `/members` request is the
+    // DM's, for its avatar; the title above still reads `Bob`, not the
+    // roster's `Robert`.
+    for (const room of store.rooms.value) {
+      store.hydrateDmAvatar(room)
+    }
     await vi.waitFor(() =>
-      expect(store.dmAvatars.value.get(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
     )
     expect(memberCalls).toEqual(['!dm:hs'])
     expect(title(roomKey(UNNAMED))).toBe('Bob')
 
-    // A second refresh does not re-fetch a settled avatar.
+    // Neither a second refresh nor the row rendering again re-fetches it.
     await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
     await new Promise((resolve) => setTimeout(resolve, 10))
     expect(memberCalls).toHaveLength(1)
   })
@@ -289,13 +328,67 @@ describe('createRoomsStore', () => {
 
     const store = makeStore()
     await store.refresh()
+    // Read in a render, the way a row subscribes to it.
+    const seen: (string | null)[] = []
+    const dispose = effect(() => {
+      seen.push(store.dmAvatar(roomKey(UNNAMED)))
+    })
+    store.hydrateDmAvatar(held(store, NAMED))
+    store.hydrateDmAvatar(held(store, UNNAMED))
     await vi.waitFor(() =>
-      expect(store.dmAvatars.value.get(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
     )
-    expect(store.dmAvatars.value.has(roomKey(NAMED))).toBe(false)
+    expect(store.dmAvatar(roomKey(NAMED))).toBeNull()
+    expect(seen).toEqual([null, 'mxc://hs/bob'])
 
     store.resetSession()
-    expect(store.dmAvatars.value.size).toBe(0)
+    expect(store.dmAvatar(roomKey(UNNAMED))).toBeNull()
+    expect(seen).toEqual([null, 'mxc://hs/bob', null])
+    dispose()
+  })
+
+  it('wakes only the row whose avatar landed (issue #250)', async () => {
+    const other = { ...UNNAMED, room_id: '!dm2:hs' }
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED, other] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent('!dm:hs')}/members`,
+        () => HttpResponse.json({ data: DM_MEMBERS }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent('!dm2:hs')}/members`,
+        // A peer without an avatar: the answer is "none", the value the row
+        // already shows, so it must not wake the row.
+        () =>
+          HttpResponse.json({
+            data: [
+              DM_MEMBERS[0],
+              { user_id: '@carol:example.org', membership: 'join' },
+            ],
+          }),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    // Both rows rendered, each reading its own avatar.
+    const bobRow: (string | null)[] = []
+    const disposeBob = effect(() => {
+      bobRow.push(store.dmAvatar(roomKey(UNNAMED)))
+    })
+    let otherRenders = 0
+    const disposeOther = effect(() => {
+      store.dmAvatar(roomKey(other))
+      otherRenders += 1
+    })
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    store.hydrateDmAvatar(held(store, other))
+    await vi.waitFor(() => expect(bobRow).toEqual([null, 'mxc://hs/bob']))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(otherRenders).toBe(1)
+    disposeBob()
+    disposeOther()
   })
 
   it('persists room titles and starts the next store from the cache', async () => {
@@ -353,8 +446,9 @@ describe('createRoomsStore', () => {
     )
     const store = makeStore()
     await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
 
-    // Sign out with the `/members` burst still in flight.
+    // Sign out with the `/members` read still in flight.
     store.resetSession()
 
     release?.()
@@ -362,7 +456,7 @@ describe('createRoomsStore', () => {
 
     // An unguarded completion would show the previous reader's correspondent
     // in the next reader's list (#115).
-    expect(store.dmAvatars.value.size).toBe(0)
+    expect(store.dmAvatar(roomKey(UNNAMED))).toBeNull()
   })
 
   it('teaches the name directory nothing from a members fetch that lands after sign-out', async () => {
@@ -387,6 +481,7 @@ describe('createRoomsStore', () => {
     const directory = createMemberDirectory()
     const store = makeStore(memoryStorage(), { memberDirectory: directory })
     await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
     // Both `/members` readers out at once: the DM avatar's, and the roster
     // read behind "is there a DM with Bob already?".
     const lookup = store.createDm(ACCOUNT, '@bob:example.org')
@@ -415,6 +510,7 @@ describe('createRoomsStore', () => {
     const directory = createMemberDirectory()
     const store = makeStore(memoryStorage(), { memberDirectory: directory })
     await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
 
     await vi.waitFor(() =>
       expect(directory.lookup(ACCOUNT, '@bob:example.org')?.display_name).toBe(
@@ -459,10 +555,11 @@ describe('createRoomsStore', () => {
 
     const store = makeStore()
     await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
     await new Promise((resolve) => setTimeout(resolve, 10))
 
     expect(roomTitle(store.rooms.value[0], store.titles.value)).toBe('Bob')
-    expect(store.dmAvatars.value.has(roomKey(UNNAMED))).toBe(false)
+    expect(store.dmAvatar(roomKey(UNNAMED))).toBeNull()
     expect(store.error.value).toBeNull()
   })
 
@@ -1243,7 +1340,9 @@ describe('createRoomsStore', () => {
     expect(store.error.value).toBe('blocked')
   })
 
-  it('does not fetch members for a named direct room or an unnamed room that is not direct', async () => {
+  it('reads the peer avatar for a named direct room, but not for a room that is not direct or has an avatar', async () => {
+    // A bridge portal or another client often names a DM; its row still
+    // shows the other person's picture when the room has none of its own.
     const namedDirect = {
       ...NAMED,
       room_id: '!named-dm:hs',
@@ -1255,10 +1354,83 @@ describe('createRoomsStore', () => {
       is_direct: false,
       display_name: 'Alice, Carol',
     }
+    const pictured = {
+      ...UNNAMED,
+      room_id: '!pictured-dm:hs',
+      avatar_url: 'mxc://hs/room',
+    }
+    const memberCalls: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [namedDirect, unnamedPlain, pictured, UNNAMED],
+        }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          memberCalls.push(String(params.roomId))
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    for (const room of store.rooms.value) {
+      store.hydrateDmAvatar(room)
+    }
+
+    await vi.waitFor(() => {
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob')
+      expect(store.dmAvatar(roomKey(namedDirect))).toBe('mxc://hs/bob')
+    })
+    expect(memberCalls.sort()).toEqual(['!dm:hs', '!named-dm:hs'])
+    expect(store.titles.value.get(roomKey(unnamedPlain))).toBe('Alice, Carol')
+    expect(store.dmAvatar(roomKey(unnamedPlain))).toBeNull()
+    expect(store.dmAvatar(roomKey(pictured))).toBeNull()
+  })
+
+  it("re-reads a rendered DM row's peer avatar when their membership changes", async () => {
+    // The production report: the peer changed their avatar, the open room
+    // showed the new one, and the row kept the old one for the session.
+    let avatar = 'mxc://hs/bob'
     let memberCalls = 0
     server.use(
       http.get(`${BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({ data: [namedDirect, unnamedPlain, UNNAMED] }),
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        () => {
+          memberCalls += 1
+          return HttpResponse.json({
+            data: [DM_MEMBERS[0], { ...DM_MEMBERS[1], avatar_url: avatar }],
+          })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+    )
+
+    avatar = 'mxc://hs/bob-new'
+    store.noteTimelineEvent(
+      liveMember('$avatar', '@bob:example.org', 'mxc://hs/bob-new'),
+    )
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob-new'),
+    )
+    expect(memberCalls).toBe(2)
+  })
+
+  it("re-reads on a member event only for a row that asked, and not for the account's own", async () => {
+    let memberCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
       ),
       http.get(
         `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
@@ -1270,14 +1442,192 @@ describe('createRoomsStore', () => {
     )
     const store = makeStore()
     await store.refresh()
+    // A bridge refreshing contact profiles touches every portal DM: a row
+    // that has not rendered asks when it does, not now.
+    store.noteTimelineEvent(liveMember('$one', '@bob:example.org', null))
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(memberCalls).toBe(0)
 
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await vi.waitFor(() => expect(memberCalls).toBe(1))
+    // The account's own avatar is not the row's.
+    store.noteTimelineEvent(
+      liveMember('$two', '@me:example.org', 'mxc://hs/me-new'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(memberCalls).toBe(1)
+  })
+
+  it('drops a DM avatar read overtaken by a membership change', async () => {
+    let releaseFirst = () => {}
+    const firstHeld = new Promise<void>((resolve) => (releaseFirst = resolve))
+    let memberCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        async () => {
+          memberCalls += 1
+          if (memberCalls === 1) {
+            // Read before the change, answered after it.
+            await firstHeld
+            return HttpResponse.json({ data: DM_MEMBERS })
+          }
+          return HttpResponse.json({
+            data: [
+              DM_MEMBERS[0],
+              { ...DM_MEMBERS[1], avatar_url: 'mxc://hs/bob-new' },
+            ],
+          })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await vi.waitFor(() => expect(memberCalls).toBe(1))
+    store.noteTimelineEvent(
+      liveMember('$avatar', '@bob:example.org', 'mxc://hs/bob-new'),
+    )
     await vi.waitFor(() =>
-      expect(store.dmAvatars.value.get(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob-new'),
+    )
+
+    releaseFirst()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob-new')
+  })
+
+  it('holds DM avatar reads while a room page loads', async () => {
+    let memberCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        () => {
+          memberCalls += 1
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const release = store.holdPreviews()
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(memberCalls).toBe(0)
+
+    release()
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
     )
     expect(memberCalls).toBe(1)
-    expect(store.titles.value.get(roomKey(unnamedPlain))).toBe('Alice, Carol')
-    expect(store.dmAvatars.value.has(roomKey(unnamedPlain))).toBe(false)
-    expect(store.dmAvatars.value.has(roomKey(namedDirect))).toBe(false)
+  })
+
+  it('drops a queued DM avatar read when its row unmounts (issue #992)', async () => {
+    // A fast scroll mounts and unmounts many rows while reads are held or
+    // capped. Only the rows still mounted should be read.
+    const dms = Array.from({ length: 3 }, (_, index) => ({
+      ...UNNAMED,
+      room_id: `!dm${index}:hs`,
+    }))
+    const asked: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () => HttpResponse.json({ data: dms })),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          asked.push(String(params.roomId))
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const [scrolledPast, onScreen, scrolledBack] = store.rooms.value
+    const hold = store.holdPreviews()
+    store.hydrateDmAvatar(scrolledPast)()
+    const releaseOnScreen = store.hydrateDmAvatar(onScreen)
+    store.hydrateDmAvatar(scrolledBack)()
+    // Scrolled back into view: its row asks again.
+    store.hydrateDmAvatar(scrolledBack)
+    hold()
+
+    await vi.waitFor(() => expect(asked).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(asked.sort()).toEqual(['!dm1:hs', '!dm2:hs'])
+    expect(store.dmAvatar(roomKey(onScreen))).toBe('mxc://hs/bob')
+    expect(store.dmAvatar(roomKey(scrolledPast))).toBeNull()
+    // Unmounting after the read started changes nothing.
+    releaseOnScreen()
+    expect(store.dmAvatar(roomKey(onScreen))).toBe('mxc://hs/bob')
+  })
+
+  it('keeps a queued DM avatar read while another view of the room is mounted', async () => {
+    // The row and Room Information both ask for the same DM; the row
+    // scrolling away must not drop the panel's read.
+    const asked: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          asked.push(String(params.roomId))
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const hold = store.holdPreviews()
+    const releaseRow = store.hydrateDmAvatar(held(store, UNNAMED))
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    releaseRow()
+    // A release is idempotent: a second call is not another unmount.
+    releaseRow()
+    hold()
+
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+    )
+    expect(asked).toEqual([UNNAMED.room_id])
+  })
+
+  it('reads at most four DM avatars at once', async () => {
+    const dms = Array.from({ length: 6 }, (_, index) => ({
+      ...UNNAMED,
+      room_id: `!dm${index}:hs`,
+    }))
+    let inFlight = 0
+    let peak = 0
+    let answered = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () => HttpResponse.json({ data: dms })),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        async () => {
+          inFlight += 1
+          peak = Math.max(peak, inFlight)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+          inFlight -= 1
+          answered += 1
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    for (const room of store.rooms.value) {
+      store.hydrateDmAvatar(room)
+    }
+    await vi.waitFor(() => expect(answered).toBe(6))
+    expect(peak).toBe(4)
   })
 
   it('reuses an existing unnamed DM that is missing from m.direct', async () => {

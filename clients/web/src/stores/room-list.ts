@@ -95,42 +95,51 @@ export function memberDisplay(member: MemberDto): string {
 }
 
 /**
- * The other person's avatar in a 1:1 DM, or `null` when there isn't exactly
- * one other joined/invited member with an `mxc://` avatar. Unnamed rooms with
- * several people keep the letter fallback unless the room itself has an
- * avatar — this is the DM case only.
+ * The other person's avatar in a 1:1 DM: their avatar, `null` when the one
+ * other joined/invited member has none, or `undefined` when the roster does
+ * not hold exactly one other member.
+ *
+ * `undefined` is no answer rather than "no avatar": `/members` can be partial
+ * under lazy loading, and a room of three is not a 1:1 either way. A caller
+ * that keeps answers must not keep this one.
  */
 export function dmPeerAvatarFromMembers(
   selfUserId: string | null,
   members: readonly MemberDto[],
-): string | null {
+): string | null | undefined {
   const others = members.filter(
     (member) =>
       member.user_id !== selfUserId &&
       (member.membership === 'join' || member.membership === 'invite'),
   )
   if (others.length !== 1) {
-    return null
+    return undefined
   }
   const avatar = others[0].avatar_url
   return blank(avatar) ? null : avatar!
 }
 
 /**
+ * Whether a row shows the DM peer's avatar: a direct room, named or not, with
+ * no avatar of its own. Only these rooms are worth a `/members` read for it.
+ */
+export function wantsDmPeerAvatar(room: RoomDto): boolean {
+  return isLikelyDm(room) && blank(room.avatar_url)
+}
+
+/**
  * Avatar shown on a room-list row: the room's own `avatar_url` when set,
- * else a cached DM peer avatar, else none (the colored letter).
+ * else, for a direct room, the peer avatar the rooms store resolved
+ * (`dmAvatar`), else none (the colored letter).
  */
 export function roomListAvatarUrl(
   room: RoomDto,
-  dmAvatars: ReadonlyMap<string, string>,
+  dmAvatar: string | null,
 ): string | null {
   if (!blank(room.avatar_url)) {
     return room.avatar_url!
   }
-  if (!isLikelyDm(room)) {
-    return null
-  }
-  return dmAvatars.get(roomKey(room)) ?? null
+  return isLikelyDm(room) ? dmAvatar : null
 }
 
 /**
