@@ -1253,7 +1253,7 @@ async fn nested_space_browse_only_queues_for_an_explicit_joined_root_request() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn member_page_uses_cached_roles_and_never_schedules_acquisition() {
+async fn member_page_uses_cached_roles_and_only_pages_schedule_acquisition() {
     use common::{PowerLevelsCall, StubPowerLevels};
     let f = joined_room().await;
     let levels = Arc::new(StubPowerLevels::with_read(axon_core::ResolvedPowerLevels {
@@ -1293,7 +1293,7 @@ async fn member_page_uses_cached_roles_and_never_schedules_acquisition() {
     assert_eq!(
         data["snapshot"],
         json!({"status":"unknown","fetched_at":null,"expires_at":null,
-        "refresh":{"state":"idle","failure":null,"next_attempt_at":null}})
+        "refresh":{"state":"queued","failure":null,"next_attempt_at":null}})
     );
     assert_eq!(data["roles"], "resolved");
     assert_eq!(
@@ -1343,6 +1343,7 @@ async fn member_page_uses_cached_roles_and_never_schedules_acquisition() {
     assert_eq!(body["data"]["members"][0]["is_creator"], true);
     let (_, body) = get(&app, &format!("{url}/page?q=%40C%3Aloc")).await;
     assert_eq!(body["data"]["total"], 1);
+    assert_eq!(f.acquirer.take(), vec![RoomDetailJob::Members; 5]);
     let (_, body) = get(&app, &url).await;
     assert!(body["data"].is_array());
     assert!(f.acquirer.take().is_empty());
@@ -1423,7 +1424,7 @@ async fn member_page_withholds_redacted_profiles_and_unavailable_roles() {
     let (status, body) = get(&f.app, &format!("{url}?min_level=0")).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"]["code"], "roles_unavailable");
-    assert!(f.acquirer.take().is_empty());
+    assert_eq!(f.acquirer.take(), vec![RoomDetailJob::Members; 3]);
     f.store.delete_account_row(f.account_id).await.unwrap();
 }
 
@@ -1484,5 +1485,213 @@ async fn redacted_join_allows_cached_member_roles_but_never_acquisition() {
     assert_eq!(body["data"]["members"][0]["user_id"], user);
     assert_eq!(levels.calls().len(), 1);
     assert!(f.acquirer.take().is_empty());
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}
+
+/// Run with --release --ignored --nocapture against a disposable database.
+/// Walk to the deep cursor through the public API, including role resolution,
+/// response serialization and parsing in each timed request.
+#[tokio::test]
+#[ignore = "ADR 0137 page cost at the cap, requires Postgres"]
+async fn member_pages_at_snapshot_cap() {
+    let f = joined_room().await;
+    let app = axon_api::router(read_state(f.store.clone()).with_power_levels(Arc::new(
+        common::StubPowerLevels::with_read(Default::default()),
+    )));
+    let epoch = f
+        .store
+        .joined_epoch(f.account_id, &f.room_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let own: String =
+        sqlx_core::query_scalar::query_scalar("SELECT user_id FROM accounts WHERE account_id = $1")
+            .bind(f.account_id)
+            .fetch_one(f.store.pool())
+            .await
+            .unwrap();
+    let rows = (0..20_000)
+        .map(|i| {
+            let user = if i == 0 {
+                own.clone()
+            } else {
+                format!("@member{i:05}:localhost")
+            };
+            axon_store::SnapshotMember {
+                state_key: user.clone(),
+                sender: Some(user),
+                event_id: format!("$event{i}"),
+                origin_ts: 20,
+                membership: "join".into(),
+                redacted: false,
+                display_name: Some(format!("José {:05}", (i * 7919) % 20_000)),
+                avatar_url: Some(format!("mxc://localhost/avatar{i}")),
+            }
+        })
+        .collect();
+    let outcome = DetailOutcome::Members {
+        rows,
+        ttl_ms: 3_600_000,
+    };
+    for expected in [
+        axon_store::DetailWrite::Changed,
+        axon_store::DetailWrite::Unchanged,
+    ] {
+        let started = std::time::Instant::now();
+        assert_eq!(
+            f.store
+                .record_room_detail(
+                    f.account_id,
+                    &f.room_id,
+                    epoch,
+                    DetailKind::Members,
+                    "",
+                    &outcome
+                )
+                .await
+                .unwrap(),
+            expected
+        );
+        eprintln!("{expected:?} at cap in {:?}", started.elapsed());
+    }
+    let path = format!(
+        "/v1/accounts/{}/rooms/{}/members/page?limit=100",
+        f.account_id, f.room_id
+    );
+    let mut deep = path.clone();
+    for _ in 0..39 {
+        let (_, body) = get(&app, &deep.replace("limit=100", "limit=500")).await;
+        let cursor = body["data"]["next_cursor"].as_str().unwrap();
+        deep = format!("{path}&cursor={cursor}");
+    }
+    for url in [&path, &deep] {
+        let mut times = vec![];
+        for _ in 0..10 {
+            let now = std::time::Instant::now();
+            let (status, body) = get(&app, url).await;
+            times.push(now.elapsed());
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body["data"]["total"], 20_000);
+            assert_eq!(body["data"]["complete"], true);
+            assert_eq!(body["data"]["members"].as_array().unwrap().len(), 100);
+        }
+        times.sort();
+        eprintln!("100 rows, deep={}: {times:?}", url == &deep);
+    }
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn member_pages_merge_before_filtering_and_report_refresh_coverage() {
+    let f = joined_room().await;
+    let path = format!("/v1/accounts/{}/rooms/{}/members", f.account_id, f.room_id);
+    let page = format!("{path}/page?q=Jose&membership=join");
+    let epoch = f
+        .store
+        .joined_epoch(f.account_id, &f.room_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let record = |outcome| {
+        let store = f.store.clone();
+        let room = f.room_id.clone();
+        async move {
+            store
+                .record_room_detail(
+                    f.account_id,
+                    &room,
+                    epoch,
+                    DetailKind::Members,
+                    "",
+                    &outcome,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let rows = ["join", "leave"]
+        .into_iter()
+        .map(|membership| axon_store::SnapshotMember {
+            state_key: format!("@{membership}:localhost"),
+            event_id: format!("${membership}"),
+            origin_ts: 1,
+            membership: membership.into(),
+            sender: (membership == "join").then(|| "@join:localhost".into()),
+            redacted: false,
+            display_name: (membership == "join").then(|| "José".into()),
+            avatar_url: None,
+        })
+        .collect();
+    let answer = DetailOutcome::Members {
+        rows,
+        ttl_ms: 3_600_000,
+    };
+    for status in ["forbidden", "too_large"] {
+        record(answer.clone()).await;
+        // Even an equal-time projection written last loses to the departure.
+        f.state(
+            &f.room_id,
+            "m.room.member",
+            "@leave:localhost",
+            json!({"membership":"join","displayname":"Jose"}),
+        )
+        .await;
+        let body = get(&f.app, &page).await.1;
+        let data = &body["data"];
+        assert_eq!(data["total"], 1);
+        assert_eq!(data["members"][0]["user_id"], "@join:localhost");
+        assert_eq!(data["snapshot"]["status"], "available");
+        assert_eq!(data["complete"], true);
+        let legacy = get(&f.app, &path).await.1;
+        assert!(legacy["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["user_id"] != "@join:localhost"));
+        assert!(f.acquirer.take().is_empty());
+
+        f.sql("UPDATE room_detail_acquisitions SET expires_at = 0 WHERE account_id = $1 AND room_id = $2").await;
+        let body = get(&f.app, &page).await.1;
+        assert_eq!(body["data"]["snapshot"]["refresh"]["state"], "queued");
+        assert_eq!(body["data"]["complete"], true);
+        assert_eq!(f.acquirer.take(), [RoomDetailJob::Members]);
+
+        record(DetailOutcome::Failure {
+            category: "unauthorized",
+            retry_after_ms: None,
+            min_backoff_ms: 60_000,
+            max_backoff_ms: 1_800_000,
+        })
+        .await;
+        let body = get(&f.app, &page).await.1;
+        assert_eq!(body["data"]["complete"], false);
+        assert_eq!(body["data"]["members"][0]["user_id"], "@join:localhost");
+        assert_eq!(
+            body["data"]["snapshot"]["refresh"]["failure"],
+            "unauthorized"
+        );
+        assert!(f.acquirer.take().is_empty());
+
+        record(DetailOutcome::Answer {
+            status,
+            value: None,
+            ttl_ms: 3_600_000,
+        })
+        .await;
+        let body = get(&f.app, &page).await.1;
+        assert_eq!(body["data"]["complete"], false);
+        assert_eq!(body["data"]["snapshot"]["status"], status);
+        assert_eq!(body["data"]["members"][0]["user_id"], "@leave:localhost");
+        assert!(f.acquirer.take().is_empty());
+        let count: i64 = sqlx_core::query_scalar::query_scalar(
+            "SELECT count(*) FROM room_member_snapshots WHERE account_id = $1",
+        )
+        .bind(f.account_id)
+        .fetch_one(f.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(count, 0);
+    }
     f.store.delete_account_row(f.account_id).await.unwrap();
 }

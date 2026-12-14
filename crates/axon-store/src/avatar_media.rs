@@ -114,22 +114,36 @@ impl Store {
             return Ok(false);
         }
         let joined = active_join_memberships("$1", Some("avatar.room_id"));
+        let eligible = crate::room_detail_acquisition::joined_epoch_sql("snap.room_id");
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM ( \
-                 SELECT room_id, NULL::text AS join_event_id FROM room_state \
+                 SELECT room_id, NULL::text AS join_event_id, state_key, event_id FROM room_state \
                  WHERE account_id = $1 AND redacted IS DISTINCT FROM true \
                    AND ((event_type = 'm.room.avatar' AND state_key = '' \
                          AND octet_length(content->>'url') <= 2048 AND content->>'url' = $2) \
                      OR (event_type = 'm.room.member' \
                          AND octet_length(content->>'avatar_url') <= 2048 AND content->>'avatar_url' = $2)) \
                  UNION ALL \
-                 SELECT profile.room_id, profile.join_event_id FROM member_profile_avatars profile \
+                 SELECT profile.room_id, profile.join_event_id, profile.state_key, profile.member_event_id FROM member_profile_avatars profile \
                  JOIN room_state member USING (account_id, room_id, event_type, state_key) \
                  WHERE profile.account_id = $1 AND profile.avatar_url = $2 \
                    AND member.event_id = profile.member_event_id AND member.redacted IS DISTINCT FROM true \
                    AND jsonb_typeof(member.content->'avatar_url') IS DISTINCT FROM 'string' \
              ) avatar WHERE EXISTS (SELECT 1 FROM ({joined}) joined \
-                 WHERE avatar.join_event_id IS NULL OR joined.event_id = avatar.join_event_id))"
+                 WHERE avatar.join_event_id IS NULL OR joined.event_id = avatar.join_event_id)
+                 AND NOT EXISTS (
+                     SELECT FROM room_member_snapshots s
+                     WHERE s.account_id = $1 AND s.room_id = avatar.room_id AND s.state_key = avatar.state_key
+                       AND s.event_id = avatar.event_id AND s.redacted))
+             OR EXISTS (
+                 SELECT FROM room_member_snapshots snap
+                 WHERE snap.account_id = $1 AND octet_length(snap.avatar_url) <= 2048
+                   AND snap.avatar_url = $2 AND NOT snap.redacted
+                   AND EXISTS ({eligible})
+                   AND NOT EXISTS (
+                       SELECT FROM room_state p WHERE p.account_id = $1 AND p.room_id = snap.room_id
+                         AND p.event_type = 'm.room.member' AND p.state_key = snap.state_key
+                         AND (p.origin_ts > snap.origin_ts OR (p.event_id = snap.event_id AND p.redacted))))"
         );
         media_authorization("room avatar", async {
             Ok(sqlx_core::query_scalar::query_scalar(&sql)

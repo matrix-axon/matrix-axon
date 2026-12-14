@@ -3,7 +3,8 @@
 //!
 //! Reads never wait for the homeserver: they ask the account's worker for a
 //! job through [`RoomDetailAcquisitions`] and return what is cached. Each
-//! account run owns one worker, which takes one job at a time from a bounded
+//! account run owns two lanes (members and all other details, ADR 0137).
+//! Each takes one job at a time from a bounded
 //! queue keyed by (room, job), sends at most one request every
 //! [`JOB_INTERVAL`], and takes a [`HomeserverGate`] permit for each. Results
 //! commit only while the account is still joined in the membership epoch the
@@ -43,7 +44,8 @@ use crate::room_details::RoomDetailsChanges;
 /// Jobs one account may have waiting. Matches the member-count and redaction
 /// hint queues; about ten rooms' panels.
 pub(crate) const QUEUE_CAPACITY: usize = 32;
-/// The least time between the starts of two requests from one account.
+const MEMBERS_QUEUE_CAPACITY: usize = 4;
+/// The least time between the starts of two requests in one lane.
 pub(crate) const JOB_INTERVAL: Duration = Duration::from_millis(250);
 /// One request's deadline, from when it has a gate permit. These responses are
 /// tiny; a slower answer is load.
@@ -152,6 +154,7 @@ fn frame_source(job: RoomDetailJob) -> RoomDetailSource {
         RoomDetailJob::Hierarchy => RoomDetailSource::SpaceHierarchy,
         RoomDetailJob::BrowseHierarchy => RoomDetailSource::SpaceBrowse,
         RoomDetailJob::Summary => RoomDetailSource::Discovery,
+        RoomDetailJob::Members => RoomDetailSource::Members,
     }
 }
 
@@ -205,7 +208,12 @@ impl Queue {
         {
             return None;
         }
-        let dropped = (state.queued.len() >= QUEUE_CAPACITY)
+        let capacity = if job == RoomDetailJob::Members {
+            MEMBERS_QUEUE_CAPACITY
+        } else {
+            QUEUE_CAPACITY
+        };
+        let dropped = (state.queued.len() >= capacity)
             .then(|| state.queued.pop_front())
             .flatten();
         state.queued.push_back(Entry {
@@ -294,11 +302,16 @@ impl Queue {
     }
 }
 
-/// Every running account's acquisition queue. Cheap to clone; clones share
+struct Lanes {
+    details: Arc<Queue>,
+    members: Arc<Queue>,
+}
+
+/// Every running account's acquisition queues. Cheap to clone; clones share
 /// it. Requests for an account whose run is not active are dropped, and its
 /// jobs report idle.
 #[derive(Clone, Default)]
-pub struct RoomDetailAcquisitions(Arc<Mutex<HashMap<Uuid, Arc<Queue>>>>);
+pub struct RoomDetailAcquisitions(Arc<Mutex<HashMap<Uuid, Arc<Lanes>>>>);
 
 impl std::fmt::Debug for RoomDetailAcquisitions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -308,12 +321,15 @@ impl std::fmt::Debug for RoomDetailAcquisitions {
 }
 
 impl RoomDetailAcquisitions {
-    fn queue(&self, account_id: Uuid) -> Option<Arc<Queue>> {
+    fn queue(&self, account_id: Uuid, job: RoomDetailJob) -> Option<Arc<Queue>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&account_id)
-            .cloned()
+            .map(|lanes| match job {
+                RoomDetailJob::Members => lanes.members.clone(),
+                _ => lanes.details.clone(),
+            })
     }
 
     /// Ask `account_id`'s worker for `job` on `room_id`. Never waits. The
@@ -323,7 +339,7 @@ impl RoomDetailAcquisitions {
         let Ok(room_id) = OwnedRoomId::try_from(room_id) else {
             return;
         };
-        let Some(queue) = self.queue(account_id) else {
+        let Some(queue) = self.queue(account_id, job) else {
             return;
         };
         if let Some((dropped_room, dropped_job)) = queue.push(room_id, job) {
@@ -333,22 +349,25 @@ impl RoomDetailAcquisitions {
 
     /// Where `job` on `room_id` stands in `account_id`'s worker.
     pub fn activity(&self, account_id: Uuid, room_id: &str, job: RoomDetailJob) -> JobActivity {
-        self.queue(account_id)
+        self.queue(account_id, job)
             .map_or(JobActivity::Idle, |queue| queue.observe(room_id, job))
     }
 
     /// Give `account_id` a fresh queue for one account run. Dropping the
     /// registration removes it, unless a later run has replaced it.
     pub(crate) fn register(&self, account_id: Uuid, changes: RoomDetailsChanges) -> Registration {
-        let queue = Arc::new(Queue::new(changes));
+        let lanes = Arc::new(Lanes {
+            details: Arc::new(Queue::new(changes.clone())),
+            members: Arc::new(Queue::new(changes)),
+        });
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(account_id, Arc::clone(&queue));
+            .insert(account_id, Arc::clone(&lanes));
         Registration {
             registry: self.clone(),
             account_id,
-            queue,
+            lanes,
         }
     }
 }
@@ -357,12 +376,29 @@ impl RoomDetailAcquisitions {
 pub(crate) struct Registration {
     registry: RoomDetailAcquisitions,
     account_id: Uuid,
-    queue: Arc<Queue>,
+    lanes: Arc<Lanes>,
 }
 
 impl Registration {
-    pub(crate) fn queue(&self) -> Arc<Queue> {
-        Arc::clone(&self.queue)
+    /// Both lanes share the account run, cancellation and upstream gate.
+    pub(crate) fn start<U: Upstream + Clone + 'static>(
+        &self,
+        upstream: U,
+        store: Store,
+        changes: RoomDetailsChanges,
+        cancel: CancellationToken,
+    ) -> [tokio::task::JoinHandle<()>; 2] {
+        // Separate tasks keep parsing a large response off the details task.
+        [&self.lanes.details, &self.lanes.members].map(|queue| {
+            let worker = Worker::new(
+                upstream.clone(),
+                store.clone(),
+                self.account_id,
+                changes.clone(),
+                queue.clone(),
+            );
+            tokio::spawn(worker.run(cancel.clone()))
+        })
     }
 }
 
@@ -375,9 +411,23 @@ impl Drop for Registration {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if accounts
             .get(&self.account_id)
-            .is_some_and(|queue| Arc::ptr_eq(queue, &self.queue))
+            .is_some_and(|queue| Arc::ptr_eq(queue, &self.lanes))
         {
             accounts.remove(&self.account_id);
+        }
+        drop(accounts);
+        // Cancellation can interrupt a request without reaching step().
+        // Re-reads must see idle (or the replacement run) before we notify.
+        let state = self.lanes.members.lock();
+        if let Some(changes) = &self.lanes.members.changes {
+            for entry in state
+                .running
+                .iter()
+                .chain(&state.queued)
+                .filter(|e| e.observed)
+            {
+                changes.mark(entry.room_id.as_str(), RoomDetailSource::Members);
+            }
         }
     }
 }
@@ -428,6 +478,16 @@ pub(crate) struct Get<'a> {
 }
 
 impl Get<'_> {
+    fn members<'a>(segments: &'a [&'a str]) -> Get<'a> {
+        Get {
+            version: "v3",
+            segments,
+            query: &[],
+            body_limit: Some(members::MAX_MEMBERS_RESPONSE_BYTES),
+            timeout: members::MEMBERS_REQUEST_TIMEOUT,
+        }
+    }
+
     /// An ADR 0126 detail request: `v3`, no query, [`REQUEST_TIMEOUT`].
     fn detail<'a>(segments: &'a [&'a str], read_body: bool) -> Get<'a> {
         Get {
@@ -453,6 +513,7 @@ pub(crate) trait Upstream: Send + Sync {
 }
 
 /// The account's homeserver, behind its load gate.
+#[derive(Clone)]
 pub(crate) struct Homeserver {
     client: Client,
     http: reqwest::Client,
@@ -646,6 +707,10 @@ pub(crate) fn interpret(kind: DetailKind, reply: Reply) -> DetailOutcome {
         Reply::Failed(NoAnswer::Timeout) => failure("timeout", None),
         Reply::Failed(NoAnswer::Transport) => failure("transport", None),
         Reply::Failed(NoAnswer::Unauthorized) => failure("unauthorized", None),
+        Reply::TooLarge if kind == DetailKind::Members => {
+            answer("too_large", None, members::MEMBERS_TTL)
+        }
+        Reply::Ok(body) if kind == DetailKind::Members => members::parse(&body),
         Reply::TooLarge if kind == DetailKind::Absence => invalid(),
         Reply::TooLarge => answer("too_large", None, AVAILABLE_TTL),
         Reply::Ok(_) if kind == DetailKind::Absence => DetailOutcome::Present {
@@ -662,6 +727,9 @@ pub(crate) fn interpret(kind: DetailKind, reply: Reply) -> DetailOutcome {
         } => match (status, errcode.as_deref()) {
             (401, _) => failure("unauthorized", retry_after_ms),
             (403, _) => answer("forbidden", None, CONCLUSIVE_DENIAL_TTL),
+            (429, _) => failure("rate_limited", retry_after_ms),
+            (500..=599, _) => failure("server_error", retry_after_ms),
+            _ if kind == DetailKind::Members => failure("invalid_response", retry_after_ms),
             (404, Some("M_NOT_FOUND")) if kind == DetailKind::Absence => {
                 answer("absent", None, ABSENCE_TTL)
             }
@@ -676,8 +744,6 @@ pub(crate) fn interpret(kind: DetailKind, reply: Reply) -> DetailOutcome {
                     answer("unsupported", None, UNSUPPORTED_TTL)
                 }
             }
-            (429, _) => failure("rate_limited", retry_after_ms),
-            (500..=599, _) => failure("server_error", retry_after_ms),
             _ => invalid(),
         },
     }
@@ -714,7 +780,7 @@ fn answer_body(kind: DetailKind, body: &Value) -> Option<DetailOutcome> {
                 )
             })
         }
-        DetailKind::Absence => None,
+        DetailKind::Absence | DetailKind::Members => None,
     }
 }
 
@@ -722,6 +788,7 @@ fn answer_body(kind: DetailKind, body: &Value) -> Option<DetailOutcome> {
 fn outcome_label(outcome: &DetailOutcome) -> &'static str {
     match outcome {
         DetailOutcome::Answer { status, .. } => status,
+        DetailOutcome::Members { .. } => "available",
         DetailOutcome::Present { .. } => "present",
         DetailOutcome::Failure { category, .. } => category,
     }
@@ -831,8 +898,14 @@ impl<U: Upstream> Worker<U> {
             }
             // Returned above, before any membership read.
             RoomDetailJob::Summary => ran,
-            RoomDetailJob::LocalAliases | RoomDetailJob::DirectoryVisibility => {
+            RoomDetailJob::LocalAliases
+            | RoomDetailJob::DirectoryVisibility
+            | RoomDetailJob::Members => {
                 let (kind, segments) = match job {
+                    RoomDetailJob::Members => (
+                        DetailKind::Members,
+                        vec!["rooms", room_id.as_str(), "members"],
+                    ),
                     RoomDetailJob::LocalAliases => (
                         DetailKind::LocalAliases,
                         vec!["rooms", room_id.as_str(), "aliases"],
@@ -849,7 +922,10 @@ impl<U: Upstream> Worker<U> {
                     .room_detail_snapshot(account_id, room_id.as_str(), &[kind])
                     .await
                 {
-                    Ok(snapshot) if snapshot.rows.first().is_some_and(|row| !row.due) => {
+                    Ok(snapshot)
+                        if !snapshot.eligible
+                            || snapshot.rows.first().is_some_and(|row| !row.due) =>
+                    {
                         return ran
                     }
                     Ok(_) => {}
@@ -951,13 +1027,24 @@ impl<U: Upstream> Worker<U> {
         state_type: &str,
         segments: &[&str],
     ) -> Requested {
-        let (reply, elapsed_ms) = self
-            .paced(Get::detail(segments, kind != DetailKind::Absence))
-            .await;
+        let request = if kind == DetailKind::Members {
+            Get::members(segments)
+        } else {
+            Get::detail(segments, kind != DetailKind::Absence)
+        };
+        let (reply, elapsed_ms) = self.paced(request).await;
+        let response_bytes = match &reply {
+            Reply::Ok(body) => Some(body.len()),
+            _ => None,
+        };
         let outcome = interpret(kind, reply);
         let failed = matches!(outcome, DetailOutcome::Failure { .. });
         let account_id = self.account_id;
         let label = outcome_label(&outcome);
+        let member_count = match &outcome {
+            DetailOutcome::Members { rows, .. } => Some(rows.len()),
+            _ => None,
+        };
         let queue_depth = self.queue.depth();
         let kind_name = kind.as_str();
         if matches!(outcome, DetailOutcome::Present { .. }) {
@@ -984,7 +1071,7 @@ impl<U: Upstream> Worker<U> {
                 };
             }
         };
-        tracing::debug!(target: "axon_sync::acquisition", %account_id, %room_id, kind = kind_name, state_type, outcome = label, elapsed_ms, queue_depth, write = ?write, "room detail acquisition finished");
+        tracing::debug!(target: "axon_sync::acquisition", %account_id, %room_id, kind = kind_name, state_type, outcome = label, elapsed_ms, response_bytes, member_count, queue_depth, write = ?write, "room detail acquisition finished");
         // A failure that leaves the row unchanged repeats the last one.
         if failed && write == DetailWrite::Unchanged {
             tracing::warn!(target: "axon_sync::acquisition", %account_id, %room_id, kind = kind_name, state_type, outcome = label, elapsed_ms, "room detail acquisition keeps failing; backing off");
@@ -1031,6 +1118,7 @@ impl Ran {
 }
 
 mod hierarchy;
+mod members;
 mod summary;
 
 #[cfg(test)]

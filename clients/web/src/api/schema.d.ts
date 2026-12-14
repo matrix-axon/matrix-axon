@@ -1296,8 +1296,12 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List and search projected room members
-         * @description Reads local state only. Membership can be partial even on the last page.
+         * List and search room members
+         * @description Returns local data immediately. A joined room with missing or expired
+         *     coverage queues a full snapshot unless backed off. The snapshot lasts
+         *     one hour and wins timestamp ties against synced membership. Departures
+         *     are excluded before filtering and counting. Answers over 10 MiB or
+         *     20,000 entries including departures are withheld in full.
          *     Ordered by membership (join, invite, knock, ban), folded display name
          *     or Matrix ID, then Matrix ID. Re-read on room_details.changed source members.
          */
@@ -3561,7 +3565,10 @@ export interface components {
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
         ApiResponse_MemberPage: {
             data: {
-                /** @description False while the list is based only on lazily loaded state. */
+                /**
+                 * @description True with an available snapshot until a refresh after expiry fails.
+                 *     A failed refresh keeps stale rows visible unless forbidden or too large.
+                 */
                 complete: boolean;
                 members: components["schemas"]["PageMember"][];
                 next_cursor?: string | null;
@@ -6369,7 +6376,10 @@ export interface components {
             user_id: string;
         };
         MemberPage: {
-            /** @description False while the list is based only on lazily loaded state. */
+            /**
+             * @description True with an available snapshot until a refresh after expiry fails.
+             *     A failed refresh keeps stale rows visible unless forbidden or too large.
+             */
             complete: boolean;
             members: components["schemas"]["PageMember"][];
             next_cursor?: string | null;
@@ -12328,7 +12338,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Matching projected members and role availability */
+            /** @description Matching members, snapshot coverage and role availability */
             200: {
                 headers: {
                     [name: string]: unknown;

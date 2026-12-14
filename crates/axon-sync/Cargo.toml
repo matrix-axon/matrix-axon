@@ -33,7 +33,8 @@ tokio-util = { workspace = true, features = ["rt"] }
 futures-util = { workspace = true, features = ["std"] }
 uuid = { workspace = true, features = ["v4", "serde"] }
 chrono = { workspace = true, features = ["clock"] }
-serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 url = { workspace = true }
 reqwest = { workspace = true, features = ["rustls", "http2"] }
 mime = { workspace = true }

@@ -1,6 +1,7 @@
 # ADR 0137 — Complete member list and resolved member roles
 
-**Status:** Steps 1 and 2 implemented.
+**Status:** Steps 1–3 implemented.
+Production timing and the post-deployment count check remain open.
 [Issue 1467](https://github.com/matrix-axon/matrix-axon/issues/1467) tracks delivery across the server and clients.
 Server work continues in [issue 659](https://github.com/matrix-axon/matrix-axon/issues/659), part of [issue 653](https://github.com/matrix-axon/matrix-axon/issues/653).
 Extends the acquisition machinery of [ADR 0126](0126-room-detail-acquisition-and-coverage.md) under the rules of [ADR 0111](0111-cached-progressive-room-metadata.md), amends ADR 0126 decision 4 with a second job lane, and settles [issue 324](https://github.com/matrix-axon/matrix-axon/issues/324).
@@ -71,9 +72,11 @@ After a single `401` while sync refreshes the token, an expired snapshot therefo
 
 A new table, `room_member_snapshots`, holds one row per account, room, and user: the membership event's ID and `origin_server_ts`, and its membership, display name, and avatar URL.
 Departed members keep only the first three.
+For other members the store also keeps the sender for the existing redaction authorization check and a redaction flag.
+A stored redaction can therefore repair a snapshot-only event even when the SDK never cached it.
 The room's acquisition row (kind `members` in `room_detail_acquisitions`) carries the status, `fetched_at`, `expires_at`, and refresh fields, as for the other kinds.
 A commit updates the acquisition row and brings the room's snapshot rows into line with the response in one transaction.
-It writes only the users whose event ID differs or who are new, deletes the users the response no longer has, and leaves every other row untouched.
+It writes only new users, changed event IDs and newly redacted copies of the same event, deletes the users the response no longer has, and leaves every other row untouched.
 An hourly refresh of an unchanged room therefore writes no snapshot rows.
 The number of rows the commit wrote or deleted is the signal decision 5 uses to decide whether the snapshot changed.
 Snapshot rows are deleted with the acquisition row: on account removal and room purge through the summary foreign key, and on every new membership epoch through ADR 0126's trigger.
@@ -85,7 +88,8 @@ ADR 0111 keeps acquired data out of synced state, and a snapshot is a statement 
 
 A read merges the two per user by comparing events, never write times:
 
-- **Both sources have the user, with the same event:** they agree.
+- **Both sources have the user, with the same event:** either source can establish redaction, which removes both profile fields.
+  An unredacted replay cannot restore a redacted snapshot profile.
 - **Both have the user, with different events:** the event with the later `origin_server_ts` wins; on equal timestamps the snapshot wins, because it is the homeserver's resolved state.
   The `room_state` upsert uses the same `origin_server_ts` order but breaks ties the other way: it accepts an equal timestamp, so the later write wins, because sync's delivery order is the only tiebreak it has.
   The merge deliberately does not copy that tie-break: a row the upsert accepted on an equal timestamp still loses to the snapshot.
@@ -164,7 +168,7 @@ It returns:
   As for homeserver details, a room that is not joined reads as `unknown` and is never acquired.
 - **`roles` and `power_level`:** decision 4. `roles` is `"unavailable"`, and both `power_level` and `is_creator` are `null`, when the levels cannot be resolved; a client must not substitute `users_default`.
   A read with `min_level` then fails with `409` and the error code `roles_unavailable` rather than return an empty page, so a client cannot mistake it for a room with no moderators.
-- **Cost:** the read merges and folds the room's rows in memory, then filters, orders, and slices.
+- **Cost:** the read merges the room's rows in PostgreSQL and folds them in memory, then filters, orders, and slices.
   Its size is bounded by `MAX_SNAPSHOT_ENTRIES` plus the room's projection, and on the surveyed instance is at most about 2,600 rows.
   At `MAX_SNAPSHOT_ENTRIES` every page, each cursor page included, repeats that work over 20,000 rows, and a `members` frame makes a client re-read every page it holds.
   Step 3 measures a 100-row page read at the cap on the production host.
@@ -197,12 +201,13 @@ Role names such as "admin" and "moderator" stay a client presentation choice ove
 `RoomDetailSource` gains `members`, telling a client to re-read `/members/page`.
 It is published only when what a page would show may have changed, or when a refresh a client is waiting on is over:
 
-- **A snapshot commit** publishes when it wrote or deleted any snapshot row (decision 2).
+- **A snapshot commit** publishes when it wrote or deleted any snapshot row (decision 2), or changed coverage or the failure category.
 - **A job that a read reported as `queued` or `running`** publishes when it ends, as ADR 0126 decision 5 does for its jobs.
   It also publishes when it is dropped from the full `members` queue, as amended ADR 0126 decision 4 does for dropped jobs, so a panel showing "fetching" re-reads and its next read schedules the job again.
 - **A changed power-level or creation singleton** publishes because a resolved role or the result of a `min_level` filter can change without a membership event.
 - **A sync write to a `room_state` member row** publishes only when the store reports that the row changed and the new row wins the merge.
   A row wins when the room has no available snapshot, or the snapshot has no row for that user, or the snapshot's row has a strictly earlier `origin_server_ts`.
+  A matching redaction also publishes because it hides a profile even on a tie.
   That is one indexed lookup per changed row.
   The member rows that lazy loading re-delivers with most timeline batches are identical rewrites, so they publish nothing.
   A late or replayed event that loses to a newer snapshot event publishes nothing either.
@@ -214,14 +219,14 @@ A client re-reads the pages it holds on the frame, on reconnect, and on reopen, 
 
 In keeping with ADR 0121 decision 3, the limits are constants:
 
-| Constant                     | Value     | Why                                                                                                                                                         |
-| ---------------------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MAX_SNAPSHOT_ENTRIES`       | 20,000    | Entries including departed members; nearly eight times the largest surveyed room's 2,583; bounds the snapshot table per room and the read's in-memory merge |
-| `MAX_MEMBERS_RESPONSE_BYTES` | 10 MiB    | Admits `MAX_SNAPSHOT_ENTRIES` at up to about 520 bytes each, so the entry cap binds first at every measured average (311 to 436 bytes)                      |
-| `MEMBERS_QUEUE_CAPACITY`     | 4         | Member lists are opened one panel at a time; a few rooms' worth is enough, and the lane cannot grow into a backlog                                          |
-| `MEMBERS_REQUEST_TIMEOUT`    | 30 s      | A full member list is far larger than ADR 0126's tiny bodies; to be checked against the largest surveyed room                                               |
-| `MEMBERS_TTL`                | 1 h       | Sync misses joins and leaves inside timeline gaps, which large, busy rooms have most                                                                        |
-| `DEFAULT_PAGE` / `MAX_PAGE`  | 100 / 500 | A screenful or two per request; well under the TUI's 2 MiB response limit                                                                                   |
+| Constant                     | Value     | Why                                                                                                                                               |
+| ---------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MAX_SNAPSHOT_ENTRIES`       | 20,000    | Entries including departed members; nearly eight times the largest surveyed room's 2,583; bounds the snapshot table per room and the read's merge |
+| `MAX_MEMBERS_RESPONSE_BYTES` | 10 MiB    | Admits `MAX_SNAPSHOT_ENTRIES` at up to about 520 bytes each, so the entry cap binds first at every measured average (311 to 436 bytes)            |
+| `MEMBERS_QUEUE_CAPACITY`     | 4         | Member lists are opened one panel at a time; a few rooms' worth is enough, and the lane cannot grow into a backlog                                |
+| `MEMBERS_REQUEST_TIMEOUT`    | 30 s      | A full member list is far larger than ADR 0126's tiny bodies; to be checked against the largest surveyed room                                     |
+| `MEMBERS_TTL`                | 1 h       | Sync misses joins and leaves inside timeline gaps, which large, busy rooms have most                                                              |
+| `DEFAULT_PAGE` / `MAX_PAGE`  | 100 / 500 | A screenful or two per request; well under the TUI's 2 MiB response limit                                                                         |
 
 `available` and `too_large` stay fresh for `MEMBERS_TTL`, `forbidden` for ADR 0126's `CONCLUSIVE_DENIAL_TTL`, and failures take its `FAILURE_BACKOFF`.
 
@@ -283,3 +288,28 @@ Step 2 lets both clients start before step 3 lands; their PRs can follow step 2 
 - **Cost, in step 3:** a 100-row page read, first page and a deep cursor page, over a synthetic room at `MAX_SNAPSHOT_ENTRIES`, measured on the production host and recorded in the PR against the 100 ms threshold in decision 3.
 - **Live, on a disposable Synapse stack:** a room with more members than the projection holds becomes complete after one read; a join made while sync is paused appears after the next refresh; a v12 room's creator shows as such.
 - **Production, read-only:** after step 3, the largest surveyed room's `/members/page` `total` matches Synapse's non-departed member count.
+
+### Step 3 measurements, 2026-12-14
+
+On the development host (Core Ultra 5 125H, PostgreSQL 16.16 in Docker), the release-build HTTP test used 20,000 snapshot entries, including the synced local join.
+It exercised the router with cached roles supplied by the test adapter and measured response serialization and JSON decoding as well as the query, merge, folding and sort.
+Ten warm reads of 100 rows took 25.8–29.3 ms on the first page and 26.1–29.8 ms after 19,500 rows.
+The initial snapshot transaction took 545 ms and the identical refresh took 122 ms with no user rows rewritten.
+These local timings leave the production-host check against the 100 ms threshold outstanding.
+
+To repeat the measurement, set `DATABASE_URL` to a disposable PostgreSQL database and run this command from the repository root.
+
+```sh
+cargo test --release -p axon-api --test http member_pages_at_snapshot_cap -- --ignored --nocapture
+```
+
+On disposable Synapse 1.167.0, the legacy read returned one user and triggered no membership fetch.
+The paginated read acquired the ten joined users in a single 4,193-byte answer and resolved the v12 creator's infinite level.
+With sync delivery paused, a new join appeared after expiring the snapshot and reading again.
+The legacy projection still contained one user.
+
+For [issue 1091](https://github.com/matrix-axon/matrix-axon/issues/1091), a separate local room with 90 joined and ten departed members took 42,911 bytes for the unfiltered response.
+The next refresh with one additional join took 43,327 bytes.
+The loopback relay measured 10 and 17 ms respectively from sending the request to receiving the body.
+These are individual samples with synthetic profiles, and exclude the database commit.
+Each new room can still cost one full response even when the client requests one row.

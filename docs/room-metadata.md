@@ -211,10 +211,11 @@ The workers currently share traversal code but keep independent cursors and dead
 
 ## Paginated room members
 
-`GET /v1/accounts/{account_id}/rooms/{room_id}/members/page` searches the locally projected membership of one room ([ADR 0137](adr/0137-complete-member-list-and-resolved-roles.md), step 2).
+`GET /v1/accounts/{account_id}/rooms/{room_id}/members/page` searches the current members of one room ([ADR 0137](adr/0137-complete-member-list-and-resolved-roles.md)).
 For example, `GET …/members/page?membership=join&min_level=50&limit=25` lists up to 25 loaded joined members at level 50 or higher.
-The read never requests a member list or profiles from the homeserver.
-The legacy `GET …/members` still returns its unpaginated array for sender names and mentions.
+The page returns local data immediately.
+For an eligible joined room, it queues one unfiltered homeserver membership request when the snapshot is missing or expired and backoff has elapsed.
+The legacy `GET …/members` still returns its unpaginated projection for sender names and mentions and never requests a snapshot.
 
 - `membership` accepts any comma-separated subset of `join`, `invite`, `knock` and `ban`, in any order.
   Omit it for all four.
@@ -236,8 +237,22 @@ For an unusually long name that would exceed the cursor size limit, a change to 
 Restart from the first page on a cursor error, on reconnect, on reopening the panel and when `room_details.changed` names `members`.
 
 `data.total` counts matching loaded members across all pages.
-Even the last page reports `complete: false`, `snapshot.status: "unknown"` and `snapshot.refresh.state: "idle"` until [snapshot acquisition](https://github.com/matrix-axon/matrix-axon/issues/1469) ships.
-Use `/info` for authoritative counts.
+For each user the later membership event wins, with the homeserver snapshot winning equal timestamps.
+A redaction of the same event in either source hides the profile.
+A winning departure removes the user before filtering and counting.
+For authoritative joined and invited counts use `/info`.
+
+- `snapshot.status` starts at `unknown` and stays there outside an eligible join.
+  `snapshot.refresh.state` reports `queued`, `running` or `idle`.
+  Re-read on the `members` frame when an observed job ends or is evicted.
+- An `available` snapshot sets `complete: true` and expires an hour after `fetched_at`.
+  Times are Unix milliseconds.
+  Sync continues to update the list, so coverage stays complete while the first refresh is pending.
+- A failed refresh retains the snapshot but sets `complete: false` until success.
+  Inspect `snapshot.refresh.failure` and `next_attempt_at` for the reason and earliest retry time.
+- A 403 (`forbidden`) or a response over 10 MiB or 20,000 entries including departures (`too_large`) clears the snapshot.
+  For the next hour the page shows the partial projection alone.
+  A leave or rejoin clears the old snapshot and its status immediately.
 
 `data.roles` is `resolved` when the active account's joined SDK room supplies cached power levels.
 Otherwise it is `unavailable` and both `power_level` and `is_creator` are null.
@@ -514,16 +529,18 @@ A change made elsewhere to a room's aliases or publication is not seen until the
 ## Acquisition
 
 Absence confirmation and homeserver details share one acquisition worker per account run, canceled and joined with the run like the member-count worker ([ADR 0126](adr/0126-room-detail-acquisition-and-coverage.md) decision 4).
-The API reaches it through a consumer-owned port; it never waits for it.
+Member snapshots use a separate lane with four queued rooms and one request in flight per account.
+Both lanes share the homeserver gate and run lifetime.
+The API never waits for upstream work.
 
-- **Queue:** at most 32 jobs per account, keyed by room and kind (`local_aliases`, `directory_visibility`, `absence`, `hierarchy`, `summary`), so a duplicate request coalesces, including with the running job.
+- **Queue:** at most 32 jobs in the ordinary lane, keyed by room and kind (`local_aliases`, `directory_visibility`, `absence`, `hierarchy`, `summary`), so a duplicate request coalesces, including with the running job.
   When the queue is full the oldest job is dropped: the newest request is the panel a user is looking at now, and the next read of the dropped room asks again.
   A dropped job that a read reported as `queued` publishes its `room_details.changed` frame, so that panel re-reads rather than showing `queued` until it is reopened.
-- **Pacing:** one request at a time per account, at least 250 ms apart counted from when each request was sent, so one account's large room list cannot crowd out another account's work, and a room with every type absent fills in about 2.5 seconds.
+- **Pacing:** one request at a time per lane, at least 250 ms apart counted from when each request was sent, so one account's large room list cannot crowd out another account's work, and a room with every type absent fills in about 2.5 seconds.
 - **Gate:** each request takes a `HomeserverGate` permit as background work (ADR 0122).
-  Waiting for the permit is not part of the request's 10-second timeout (30 seconds for a hierarchy page, which can wait on federation for several remote children), and a timed-out request keeps its gate slot, which is what stops a slow homeserver from accumulating abandoned work.
+  Waiting for the permit is not part of the request's 10-second timeout (30 seconds for a hierarchy page or member snapshot), and a timed-out request keeps its gate slot, which is what stops a slow homeserver from accumulating abandoned work.
 - **Request:** sent with reqwest and the account's current access token rather than the SDK's `send`, without redirects.
-  A successful body is read through the same bounded reader as Matrix OAuth responses and refused past 64 KiB (2 MiB for a hierarchy page) before parsing; a successful absence check is discarded unread.
+  A successful body is read through the same bounded reader as Matrix OAuth responses and refused past 64 KiB (2 MiB for a hierarchy page, 10 MiB for a member snapshot) before parsing; a successful absence check is discarded unread.
   An error body of any request is read under a 4 KiB cap, for its `errcode` and `retry_after_ms` only.
   A `401` is a failure to back off from: token refresh stays with the account's sync.
 - **Backoff:** one minute after the first consecutive failure, doubling to 30 minutes, and never sooner than a `Retry-After` header (delta-seconds or an HTTP date) or `retry_after_ms`, capped at 24 hours.
@@ -536,9 +553,10 @@ The API reaches it through a consumer-owned port; it never waits for it.
   A sequence rather than a counter matters because a purge rebuild deletes and re-inserts summary rows; a restarted counter could hand a rejoined room the epoch an in-flight job recorded.
 - **Restart:** values, expirations, and backoff persist in `room_detail_acquisitions`; queue membership does not.
 - **Cleanup:** rows are deleted whenever a new membership epoch starts (so on leave, and on a rejoin whose leave sync never delivered), on purge and on account removal (through the `room_summaries` foreign key), and, for a confirmation, when a tuple of its type arrives.
-  The table is bounded by the account's joined rooms times ten kinds.
+  Each joined room has at most eleven acquisition rows and 20,000 member snapshot rows.
 
 Set `RUST_LOG=axon_sync::acquisition=debug` to log each request with `account_id`, `room_id`, `kind`, `state_type`, `outcome`, `elapsed_ms`, and queue depth.
+Member requests include the response size and entry count when available.
 A hierarchy page also logs its page number, page limit, returned, cached, `unlinked`, joined, and `unidentified` counts, the names of withheld fields, `not_returned` and orphan counts, and restarts.
 A room summary logs the endpoint it chose, its outcome (or `fenced`), the number of `via` servers, and the names of withheld fields.
 Repeated failures, `200` absence checks (a sync coverage gap), and crawls that stop at `pagination_loop` or `too_large` log at warn; a page asked again at a smaller limit logs at info.
@@ -570,11 +588,11 @@ A `room_details.changed` WebSocket frame tells a client which room or account re
 | `space_graph`        | `GET …/spaces/graph`       | A space link or the account's join, visibility, or parent-claim evidence changed                                                                                                 |
 | `space_browse`       | `GET …/space/browse`       | An explicit nested crawl updated the frame's joined root. Re-read `GET …/spaces/discovered` for cached sidebar memberships.                                                      |
 | `pinned`             | `GET …/pinned`             | The room's stored `m.room.pinned_events` singleton changed.                                                                                                                      |
-| `members`            | `GET …/members/page`       | A projected member, the room's power levels or its creation state changed.                                                                                                       |
+| `members`            | `GET …/members/page`       | A winning membership, snapshot or role input changed, or an observed refresh ended or was evicted.                                                                               |
 
 An acquisition job also publishes its source when it ends if a read reported it as `queued` or `running`, so a panel showing a refresh in progress learns it finished even when nothing changed.
 A job dropped from a full queue publishes its source only if a read had seen it.
-The panel's next read asks again for metadata, homeserver details, single-room discovery, or direct hierarchy enrichment as applicable.
+The panel's next read asks again for metadata, homeserver details, member snapshots, single-room discovery, or direct hierarchy enrichment as applicable.
 Nested browsing resumes on the next explicit POST.
 A crawl's later pages carry the first page's observation, so a client showing a crawl hears when a later page is dropped and can resume from its saved cursor.
 A page that only re-observes identical summaries publishes nothing until the crawl ends.

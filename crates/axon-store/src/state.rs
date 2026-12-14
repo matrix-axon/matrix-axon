@@ -552,7 +552,10 @@ impl Store {
                AND event_type IN ('m.space.child', 'm.space.parent')) \
              OR EXISTS (SELECT 1 FROM room_state \
              WHERE account_id = $1 AND room_id = $2 AND event_id = $3 \
-               AND event_type = 'm.room.member' AND redacted IS DISTINCT FROM true)",
+               AND event_type = 'm.room.member' AND redacted IS DISTINCT FROM true)
+             OR EXISTS (SELECT 1 FROM room_member_snapshots
+             WHERE account_id = $1 AND room_id = $2 AND event_id = $3
+               AND NOT redacted AND sender IS NOT NULL)",
         )
         .bind(account_id)
         .bind(room_id)
@@ -563,7 +566,8 @@ impl Store {
         .map_err(Into::into)
     }
 
-    /// Mirror a redacted SDK state form into an existing current tuple only.
+    /// Mirror a redacted SDK state form into existing current tuples,
+    /// including a matching acquired membership when sync lacks the event.
     /// The event-ID predicate is the concurrency guard against a replacement,
     /// purge, or account teardown while the SDK cache read was in flight.
     /// This does not insert state or advance freshness from historical data.
@@ -592,7 +596,15 @@ impl Store {
         .bind(redaction_event_id)
         .execute(&mut *tx)
         .await?;
-        let changed = result.rows_affected() != 0;
+        let mut changed = result.rows_affected() != 0;
+        if s.event_type == "m.room.member" {
+            changed |= sqlx_core::query::query(
+                "UPDATE room_member_snapshots SET redacted = true, display_name = NULL, avatar_url = NULL
+                 WHERE account_id = $1 AND room_id = $2 AND state_key = $3 AND event_id = $4
+                   AND NOT redacted AND sender IS NOT NULL"
+            ).bind(s.account_id).bind(s.room_id).bind(s.state_key).bind(s.event_id)
+                .execute(&mut *tx).await?.rows_affected() != 0;
+        }
         if changed && summary_display_state(s.event_type, s.state_key) {
             sqlx_core::query::query("SELECT refresh_room_summary_display($1, $2)")
                 .bind(s.account_id)
@@ -679,6 +691,13 @@ impl Store {
                    AND event_type = 'm.room.member' AND redacted IS DISTINCT FROM true
                    AND COALESCE(octet_length(content::text), 0) <= 131072
                    AND octet_length(r.raw_event::text) <= 65536
+                 UNION ALL
+                 SELECT 'm.room.member', state_key, event_id, sender, origin_ts,
+                        jsonb_build_object('membership', membership)
+                 FROM room_member_snapshots
+                 WHERE account_id = $1 AND room_id = $2 AND event_id = r.redacts
+                   AND NOT redacted AND sender IS NOT NULL
+                   AND octet_length(r.raw_event::text) <= 65536
                  LIMIT 1
              ) s ON true ORDER BY r.id DESC",
         )
@@ -697,38 +716,6 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(rows)
-    }
-
-    /// Read only the fields used by member pages through the hot read pool.
-    /// Keep the original membership even when a redaction strips the profile.
-    pub async fn projected_members(
-        &self,
-        account_id: Uuid,
-        room_id: &str,
-    ) -> Result<Vec<ProjectedMember>, StoreError> {
-        let rows = sqlx_core::query::query(
-            "SELECT state_key, content->>'membership' AS membership,
-                    CASE WHEN redacted IS DISTINCT FROM true AND jsonb_typeof(content->'displayname') = 'string'
-                         THEN content->>'displayname' END AS display_name,
-                    CASE WHEN redacted IS DISTINCT FROM true AND jsonb_typeof(content->'avatar_url') = 'string'
-                         THEN content->>'avatar_url' END AS avatar_url
-             FROM room_state
-             WHERE account_id = $1 AND room_id = $2 AND event_type = 'm.room.member'
-               AND content->>'membership' IN ('join', 'invite', 'knock', 'ban')"
-        )
-        .bind(account_id)
-        .bind(room_id)
-        .try_map(|row: PgRow| {
-            Ok(ProjectedMember {
-                user_id: row.try_get("state_key")?,
-                membership: row.try_get("membership")?,
-                display_name: row.try_get("display_name")?,
-                avatar_url: row.try_get("avatar_url")?,
-            })
-        })
-        .fetch_all(&self.read_pool)
-        .await?;
         Ok(rows)
     }
 

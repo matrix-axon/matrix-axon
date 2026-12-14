@@ -361,7 +361,7 @@ fn the_registry_ignores_stopped_accounts_and_keeps_a_newer_run() {
     let first = registry.register(account, changes());
     registry.request(account, "!r:localhost", RoomDetailJob::Absence);
     registry.request(account, "not a room id", RoomDetailJob::Absence);
-    assert_eq!(first.queue().depth(), 1);
+    assert_eq!(first.lanes.details.depth(), 1);
     assert_eq!(
         registry.activity(account, "!r:localhost", RoomDetailJob::Absence),
         JobActivity::Queued
@@ -375,12 +375,12 @@ fn the_registry_ignores_stopped_accounts_and_keeps_a_newer_run() {
     );
     registry.request(account, "!r:localhost", RoomDetailJob::Absence);
     assert_eq!(
-        second.queue().depth(),
+        second.lanes.details.depth(),
         1,
         "the older run's drop kept the newer queue"
     );
     drop(second);
-    assert!(registry.queue(account).is_none());
+    assert!(registry.queue(account, RoomDetailJob::Absence).is_none());
 }
 
 async fn sdk_client(address: std::net::SocketAddr) -> Client {
@@ -429,6 +429,9 @@ async fn mock_homeserver() -> (std::net::SocketAddr, Arc<AtomicBool>) {
                     Json(json!({"rooms": [], "query": uri.query()})).into_response()
                 } else if path.ends_with("/rooms/!r:localhost/aliases") {
                     Json(json!({"aliases": ["#a:localhost"]})).into_response()
+                } else if path.ends_with("/rooms/!big:localhost/members") {
+                    let chunks = (0..161).map(|_| Ok::<_, std::io::Error>(vec![b' '; 64 * 1024]));
+                    Body::from_stream(futures_util::stream::iter(chunks)).into_response()
                 } else if path.ends_with("/directory/list/room/!big:localhost") {
                     // Declared too large: refused before any of it is read.
                     vec![b' '; MAX_RESPONSE_BYTES + 1].into_response()
@@ -895,6 +898,7 @@ async fn unjoined_rooms_get_no_request() {
     )
     .await;
     for job in [
+        RoomDetailJob::Members,
         RoomDetailJob::Absence,
         RoomDetailJob::LocalAliases,
         RoomDetailJob::DirectoryVisibility,
@@ -909,6 +913,21 @@ async fn unjoined_rooms_get_no_request() {
 #[ignore = "requires Postgres"]
 async fn a_leave_and_rejoin_during_a_request_commits_nothing() {
     let mut f = fixture().await;
+    leave_and_rejoin_during_request(&f);
+    f.run(RoomDetailJob::Absence, false).await;
+    assert_eq!(
+        f.script.take_calls(),
+        [absence_path("m.room.encryption")],
+        "a membership change stops the job"
+    );
+    assert!(
+        f.rows(DetailKind::Absence).await.is_empty(),
+        "the rejoined room starts empty"
+    );
+    assert!(f.frames().is_empty());
+}
+
+fn leave_and_rejoin_during_request(f: &Fixture) {
     let (store, account_id, user) = (f.store.clone(), f.account_id, f.user.clone());
     *f.script.during_request.lock().unwrap() = Some(Box::new(move || {
         Box::pin(async move {
@@ -932,17 +951,6 @@ async fn a_leave_and_rejoin_during_a_request_commits_nothing() {
             .await;
         })
     }));
-    f.run(RoomDetailJob::Absence, false).await;
-    assert_eq!(
-        f.script.take_calls(),
-        [absence_path("m.room.encryption")],
-        "a membership change stops the job"
-    );
-    assert!(
-        f.rows(DetailKind::Absence).await.is_empty(),
-        "the rejoined room starts empty"
-    );
-    assert!(f.frames().is_empty());
 }
 
 #[tokio::test]
@@ -1041,4 +1049,5 @@ async fn requests_are_paced_from_their_admission() {
 }
 
 mod hierarchy;
+mod members;
 mod room_summary;
