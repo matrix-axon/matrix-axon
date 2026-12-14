@@ -1488,6 +1488,101 @@ async fn redacted_join_allows_cached_member_roles_but_never_acquisition() {
     f.store.delete_account_row(f.account_id).await.unwrap();
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn repairing_a_redacted_join_keeps_the_snapshot_without_refreshing_it() {
+    let f = joined_room().await;
+    let user = f
+        .store
+        .get_account(f.account_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id;
+    let join = f
+        .store
+        .room_state(f.account_id, &f.room_id, "m.room.member", &user)
+        .await
+        .unwrap()
+        .unwrap();
+    let epoch = f
+        .store
+        .joined_epoch(f.account_id, &f.room_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let rows = [
+        (&user[..], join.event_id.as_str()),
+        ("@peer:localhost", "$peer"),
+    ]
+    .into_iter()
+    .map(|(id, event)| axon_store::SnapshotMember {
+        state_key: id.into(),
+        event_id: event.into(),
+        origin_ts: 1,
+        membership: "join".into(),
+        sender: Some(id.into()),
+        redacted: false,
+        display_name: Some("Profile".into()),
+        avatar_url: None,
+    })
+    .collect();
+    f.store
+        .record_room_detail(
+            f.account_id,
+            &f.room_id,
+            epoch,
+            DetailKind::Members,
+            "",
+            &DetailOutcome::Members {
+                rows,
+                ttl_ms: 3_600_000,
+            },
+        )
+        .await
+        .unwrap();
+    f.sql(
+        "UPDATE room_detail_acquisitions SET expires_at = 0 WHERE account_id = $1 AND room_id = $2",
+    )
+    .await;
+    assert!(f
+        .store
+        .reconcile_redacted_room_state(
+            &RoomStateUpsert {
+                account_id: f.account_id,
+                room_id: &f.room_id,
+                event_type: "m.room.member",
+                state_key: &user,
+                event_id: &join.event_id,
+                sender: &user,
+                origin_ts: 1,
+                content: Some(json!({"membership":"join"})),
+            },
+            None
+        )
+        .await
+        .unwrap());
+    let path = format!(
+        "/v1/accounts/{}/rooms/{}/members/page",
+        f.account_id, f.room_id
+    );
+    let (status, body) = get(&f.app, &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["snapshot"]["status"], "available");
+    assert_eq!(data["complete"], true);
+    assert_eq!(data["total"], 2);
+    let members = data["members"].as_array().unwrap();
+    assert!(members
+        .iter()
+        .any(|m| m["user_id"] == user && m["display_name"].is_null()));
+    assert!(members
+        .iter()
+        .any(|m| m["user_id"] == "@peer:localhost" && m["display_name"] == "Profile"));
+    assert!(f.acquirer.take().is_empty());
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}
+
 /// Run with --release --ignored --nocapture against a disposable database.
 /// Walk to the deep cursor through the public API, including role resolution,
 /// response serialization and parsing in each timed request.

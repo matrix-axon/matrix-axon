@@ -307,6 +307,15 @@ struct Lanes {
     members: Arc<Queue>,
 }
 
+impl Lanes {
+    fn queue(&self, job: RoomDetailJob) -> &Arc<Queue> {
+        match job {
+            RoomDetailJob::Members => &self.members,
+            _ => &self.details,
+        }
+    }
+}
+
 /// Every running account's acquisition queues. Cheap to clone; clones share
 /// it. Requests for an account whose run is not active are dropped, and its
 /// jobs report idle.
@@ -326,10 +335,7 @@ impl RoomDetailAcquisitions {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&account_id)
-            .map(|lanes| match job {
-                RoomDetailJob::Members => lanes.members.clone(),
-                _ => lanes.details.clone(),
-            })
+            .map(|lanes| lanes.queue(job).clone())
     }
 
     /// Ask `account_id`'s worker for `job` on `room_id`. Never waits. The
@@ -349,8 +355,15 @@ impl RoomDetailAcquisitions {
 
     /// Where `job` on `room_id` stands in `account_id`'s worker.
     pub fn activity(&self, account_id: Uuid, room_id: &str, job: RoomDetailJob) -> JobActivity {
-        self.queue(account_id, job)
-            .map_or(JobActivity::Idle, |queue| queue.observe(room_id, job))
+        // Record the observation before unregistering can collect the
+        // final notifications. Lock order is registry, then queue.
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&account_id)
+            .map_or(JobActivity::Idle, |lanes| {
+                lanes.queue(job).observe(room_id, job)
+            })
     }
 
     /// Give `account_id` a fresh queue for one account run. Dropping the
@@ -418,15 +431,18 @@ impl Drop for Registration {
         drop(accounts);
         // Cancellation can interrupt a request without reaching step().
         // Re-reads must see idle (or the replacement run) before we notify.
-        let state = self.lanes.members.lock();
-        if let Some(changes) = &self.lanes.members.changes {
+        for queue in [&self.lanes.details, &self.lanes.members] {
+            let Some(changes) = &queue.changes else {
+                continue;
+            };
+            let state = queue.lock();
             for entry in state
                 .running
                 .iter()
                 .chain(&state.queued)
                 .filter(|e| e.observed)
             {
-                changes.mark(entry.room_id.as_str(), RoomDetailSource::Members);
+                changes.mark(entry.room_id.as_str(), frame_source(entry.job));
             }
         }
     }

@@ -117,14 +117,14 @@ impl Store {
         let eligible = crate::room_detail_acquisition::joined_epoch_sql("snap.room_id");
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM ( \
-                 SELECT room_id, NULL::text AS join_event_id, state_key, event_id FROM room_state \
+                 SELECT room_id, NULL::text AS join_event_id, state_key, event_id, origin_ts FROM room_state \
                  WHERE account_id = $1 AND redacted IS DISTINCT FROM true \
                    AND ((event_type = 'm.room.avatar' AND state_key = '' \
                          AND octet_length(content->>'url') <= 2048 AND content->>'url' = $2) \
                      OR (event_type = 'm.room.member' \
                          AND octet_length(content->>'avatar_url') <= 2048 AND content->>'avatar_url' = $2)) \
                  UNION ALL \
-                 SELECT profile.room_id, profile.join_event_id, profile.state_key, profile.member_event_id FROM member_profile_avatars profile \
+                 SELECT profile.room_id, profile.join_event_id, profile.state_key, profile.member_event_id, member.origin_ts FROM member_profile_avatars profile \
                  JOIN room_state member USING (account_id, room_id, event_type, state_key) \
                  WHERE profile.account_id = $1 AND profile.avatar_url = $2 \
                    AND member.event_id = profile.member_event_id AND member.redacted IS DISTINCT FROM true \
@@ -134,7 +134,8 @@ impl Store {
                  AND NOT EXISTS (
                      SELECT FROM room_member_snapshots s
                      WHERE s.account_id = $1 AND s.room_id = avatar.room_id AND s.state_key = avatar.state_key
-                       AND s.event_id = avatar.event_id AND s.redacted))
+                       AND ((s.event_id = avatar.event_id AND s.redacted)
+                            OR (s.event_id <> avatar.event_id AND s.origin_ts >= avatar.origin_ts))))
              OR EXISTS (
                  SELECT FROM room_member_snapshots snap
                  WHERE snap.account_id = $1 AND octet_length(snap.avatar_url) <= 2048

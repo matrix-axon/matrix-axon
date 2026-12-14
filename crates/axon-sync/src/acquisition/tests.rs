@@ -349,6 +349,45 @@ async fn a_request_is_admitted_only_with_a_gate_permit() {
     waiting.abort();
 }
 
+#[tokio::test]
+async fn stopping_a_run_notifies_observed_jobs_in_both_lanes() {
+    let registry = RoomDetailAcquisitions::default();
+    let account = Uuid::new_v4();
+    let changes = changes();
+    let run = registry.register(account, changes.clone());
+    for job in [
+        RoomDetailJob::LocalAliases,
+        RoomDetailJob::Absence,
+        RoomDetailJob::Members,
+    ] {
+        registry.request(account, ROOM, job);
+        assert_eq!(registry.activity(account, ROOM, job), JobActivity::Queued);
+    }
+    registry.request(
+        account,
+        "!unobserved:localhost",
+        RoomDetailJob::DirectoryVisibility,
+    );
+    run.lanes.details.next().await;
+    run.lanes.details.sending(true);
+    drop(run);
+    assert_eq!(
+        registry.activity(account, ROOM, RoomDetailJob::LocalAliases),
+        JobActivity::Idle
+    );
+    let pending = changes.take_pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(
+        pending[ROOM],
+        [
+            RoomDetailSource::HomeserverDetails,
+            RoomDetailSource::Metadata,
+            RoomDetailSource::Members,
+        ]
+        .into()
+    );
+}
+
 #[test]
 fn the_registry_ignores_stopped_accounts_and_keeps_a_newer_run() {
     let registry = RoomDetailAcquisitions::default();

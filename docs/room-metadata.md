@@ -240,9 +240,10 @@ Restart from the first page on a cursor error, on reconnect, on reopening the pa
 For each user the later membership event wins, with the homeserver snapshot winning equal timestamps.
 A redaction of the same event in either source hides the profile.
 A winning departure removes the user before filtering and counting.
+A winning snapshot event supersedes any avatar from an older membership event, including a fallback profile avatar.
 For authoritative joined and invited counts use `/info`.
 
-- `snapshot.status` starts at `unknown` and stays there outside an eligible join.
+- `snapshot.status` starts at `unknown` and stays there outside an active join.
   `snapshot.refresh.state` reports `queued`, `running` or `idle`.
   Re-read on the `members` frame when an observed job ends or is evicted.
 - An `available` snapshot sets `complete: true` and expires an hour after `fetched_at`.
@@ -258,7 +259,7 @@ For authoritative joined and invited counts use `/info`.
 Otherwise it is `unavailable` and both `power_level` and `is_creator` are null.
 In that case a request with `min_level` returns 409 with `error.code` equal to `roles_unavailable`.
 A cold or busy account can temporarily have unavailable roles.
-A redacted membership that retains `membership: join` still allows local role resolution.
+A redacted membership that retains `membership: join` still allows local role resolution and access to the cached snapshot.
 It does not authorize a homeserver fetch.
 
 ## Room member identity changes

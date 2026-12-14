@@ -21,6 +21,8 @@ pub struct SnapshotMember {
 
 pub struct MemberListing {
     pub members: Vec<ProjectedMember>,
+    /// A redacted join permits cached membership and role reads only.
+    pub joined: bool,
     pub eligible: bool,
     pub snapshot: Option<DetailRow>,
 }
@@ -90,11 +92,9 @@ impl Store {
             .await?;
         let mut details =
             Self::read_details(&mut tx, account_id, room_id, &[DetailKind::Members]).await?;
-        let snapshot = if details.eligible {
-            details.rows.pop()
-        } else {
-            None
-        };
+        let joined =
+            details.eligible || Self::can_read_cached_members(&mut tx, account_id, room_id).await?;
+        let snapshot = details.rows.pop().filter(|_| joined);
         let available = snapshot
             .as_ref()
             .and_then(|row| row.value_status.as_deref())
@@ -132,6 +132,7 @@ impl Store {
         tx.commit().await?;
         Ok(MemberListing {
             members,
+            joined,
             eligible: details.eligible,
             snapshot,
         })

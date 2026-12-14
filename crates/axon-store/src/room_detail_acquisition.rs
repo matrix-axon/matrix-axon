@@ -114,15 +114,15 @@ pub(crate) fn joined_epoch_sql(room_id: &str) -> String {
 
 enum JoinUse {
     Acquisition,
-    CachedRoles,
+    CachedMembers,
 }
 
 fn joined_room_sql(room_id: &str, purpose: JoinUse) -> String {
     // A redacted join retains the membership field. It still permits a
-    // local SDK read, but does not authorize a homeserver request.
+    // local snapshot or SDK read, but cannot authorize a homeserver request.
     let evidence = match purpose {
         JoinUse::Acquisition => "AND m.redacted IS DISTINCT FROM true",
-        JoinUse::CachedRoles => "",
+        JoinUse::CachedMembers => "",
     };
     format!("SELECT s.membership_epoch FROM room_summaries s \
     JOIN accounts ac ON ac.account_id = s.account_id \
@@ -229,19 +229,19 @@ impl Store {
         Ok(DetailSnapshot { eligible, rows })
     }
 
-    /// Whether to consult the joined SDK room for local member roles.
+    /// Local membership and role reads share a join check with the page.
     /// Never use this as the acquisition fence.
-    pub async fn can_read_cached_roles(
-        &self,
+    pub(crate) async fn can_read_cached_members(
+        conn: &mut sqlx_postgres::PgConnection,
         account_id: Uuid,
         room_id: &str,
     ) -> Result<bool, StoreError> {
-        let joined = joined_room_sql("$2", JoinUse::CachedRoles);
+        let joined = joined_room_sql("$2", JoinUse::CachedMembers);
         Ok(
             sqlx_core::query_scalar::query_scalar(&format!("SELECT EXISTS ({joined})"))
                 .bind(account_id)
                 .bind(room_id)
-                .fetch_one(&self.read_pool)
+                .fetch_one(conn)
                 .await?,
         )
     }
