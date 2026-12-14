@@ -341,6 +341,22 @@ Axon's own request log records `/v1/media-stream/{ticket}` in place of the ticke
 
 A proxy's error log can still contain a ticket, in the request line of a proxied request that failed. Keep error logs private.
 
+## Streamed media sends
+
+`send-media` streams the original from its staging file to the homeserver's `POST /_matrix/media/v3/upload` instead of reading it into memory ([ADR 0143](adr/0143-stream-staged-media-uploads.md) section 4).
+In an encrypted room each 64 KiB chunk is encrypted as it is read (AES-256-CTR, with SHA-256 over the ciphertext), so a send holds a few chunks of the original in memory whatever its size.
+The request carries the staged length as `Content-Length`, follows no redirect and is never retried, apart from one resend after the SDK refreshes an expired access token.
+Thumbnails and bundled preview images are small and still go through the SDK's buffered upload.
+
+| Setting (`[media]`)                     | Default | Meaning                                                                                                    |
+| --------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------- |
+| `upstream_upload_stall_timeout_secs`    | 60      | Cancels an original's upload when the homeserver takes none of it for this long.                           |
+| `upstream_upload_response_timeout_secs` | 60      | How long the homeserver has to answer once the last byte is sent; raise it for slow media finalisation.    |
+| `max_concurrent_upstream_uploads`       | 4       | Originals uploading at once. A send waits for a slot within its deadline, separate from staging's writers. |
+
+`send-media` still answers synchronously, so `upstream_upload_timeout_secs` still bounds the room lookup and the original's upload as a whole, and the 100 MiB upload limit is unchanged.
+The asynchronous send that lifts it is the rest of [issue 1185](https://github.com/matrix-axon/matrix-axon/issues/1185).
+
 ## Base path
 
 `[server] base_path` (`AXON_SERVER__BASE_PATH`) is the path at which clients reach the server, API included ([ADR 0144](adr/0144-serve-the-web-client-under-a-path.md)).

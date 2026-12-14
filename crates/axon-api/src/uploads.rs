@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use axon_core::{MediaAttachment, MediaSendKind};
+use axon_core::{AttachmentBody, MediaAttachment, MediaSendKind};
 use bytes::Bytes;
 use futures_util::Stream;
 use uuid::Uuid;
@@ -56,6 +56,41 @@ pub struct ClaimedUpload {
     pub bytes: Vec<u8>,
 }
 
+/// A staged upload claimed for a media send without reading it (ADR 0143
+/// section 4): its bytes stay in the staging file, which the send streams.
+#[derive(Debug, Clone)]
+pub struct ClaimedFile {
+    pub upload_id: Uuid,
+    pub kind: MediaUploadKindDto,
+    pub filename: String,
+    pub content_type: Option<String>,
+    /// The file's length, checked against the staged row when claimed.
+    pub size_bytes: u64,
+    pub body: ClaimedBody,
+}
+
+/// Where a [`ClaimedFile`]'s bytes are.
+#[derive(Debug, Clone)]
+pub enum ClaimedBody {
+    /// The staging file, immutable while the upload is claimed.
+    File(std::path::PathBuf),
+    /// Read whole, by a service with no staging files.
+    Bytes(Vec<u8>),
+}
+
+impl From<ClaimedUpload> for ClaimedFile {
+    fn from(upload: ClaimedUpload) -> Self {
+        Self {
+            upload_id: upload.upload_id,
+            kind: upload.kind,
+            filename: upload.filename,
+            content_type: upload.content_type,
+            size_bytes: upload.size_bytes,
+            body: ClaimedBody::Bytes(upload.bytes),
+        }
+    }
+}
+
 /// Every consumer of a claimed upload (`send_media`, `set_room_avatar`, and
 /// future M19f profile-avatar routes) needs the same bytes handed to the
 /// outbound-message/room-settings gateway as a [`MediaAttachment`]; sharing
@@ -73,7 +108,7 @@ impl From<ClaimedUpload> for MediaAttachment {
             filename: upload.filename,
             content_type: upload.content_type,
             size_bytes: upload.size_bytes,
-            bytes: upload.bytes,
+            body: AttachmentBody::Bytes(upload.bytes),
             width: None,
             height: None,
             duration_ms: None,
@@ -206,6 +241,21 @@ pub trait StagedUploadService: Send + Sync {
         account_id: Uuid,
         upload_id: Uuid,
     ) -> Result<ClaimedUpload, StageUploadError>;
+
+    /// Claim an upload for a media send without reading it, as
+    /// [`claim_upload`](Self::claim_upload) claims it otherwise: the same
+    /// ownership, state and limit checks, and the claim is released when they
+    /// fail. The file's length must match the staged row. The default reads
+    /// the upload whole, for a service with no staging files.
+    async fn claim_upload_file(
+        &self,
+        account_id: Uuid,
+        upload_id: Uuid,
+    ) -> Result<ClaimedFile, StageUploadError> {
+        self.claim_upload(account_id, upload_id)
+            .await
+            .map(ClaimedFile::from)
+    }
 
     async fn complete_upload(
         &self,

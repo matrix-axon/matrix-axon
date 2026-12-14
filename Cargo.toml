@@ -60,6 +60,7 @@ tokio-util = { version = "0.7", default-features = false }
 futures-util = { version = "0.3", default-features = false }
 axum  = { version = "0.8" }
 bytes = { version = "1" }
+http-body = { version = "1" }
 
 # Database. sqlx-core / sqlx-postgres are pinned exactly: axon-store depends on
 # their semver-exempt `_`-prefixed features (runtime + TLS provider selection),

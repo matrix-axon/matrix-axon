@@ -112,8 +112,8 @@ pub use sync_status::{AccountSyncSnapshot, SyncStatusProvider};
 pub use trust::{CurrentTrust, SenderTrustService, TrustBundle, TrustError, TrustSnapshot};
 pub use upload_limit::{UploadLimit, UploadLimitProvider};
 pub use uploads::{
-    ClaimedUpload, SendThumbnail, SendThumbnailer, StageUploadError, StageUploadRequest,
-    StagedUpload, StagedUploadService, UploadStream,
+    ClaimedBody, ClaimedFile, ClaimedUpload, SendThumbnail, SendThumbnailer, StageUploadError,
+    StageUploadRequest, StagedUpload, StagedUploadService, UploadStream,
 };
 pub use verification::{FlowStage, FlowSummary, VerificationService, VerifyError};
 pub use web::web_client_embedded;

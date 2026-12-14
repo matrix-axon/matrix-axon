@@ -57,8 +57,61 @@ pub enum MediaSendKind {
     Audio,
 }
 
-/// Claimed media bytes and metadata passed from the API upload substrate to the
-/// outbound message gateway.
+/// Where a claimed attachment's bytes are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentBody {
+    /// Held in memory: room and profile avatars, which a buffered claim reads
+    /// whole, and tests.
+    Bytes(Vec<u8>),
+    /// Still in its staging file, which a media send streams to the
+    /// homeserver chunk by chunk (ADR 0143 section 4).
+    Staged(StagedFile),
+}
+
+impl AttachmentBody {
+    /// The bytes held in memory, or `None` for a staged file.
+    pub fn into_bytes(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            Self::Staged(_) => None,
+        }
+    }
+}
+
+/// A claimed upload's staging file, read in place.
+///
+/// The file is immutable while its upload is claimed, and the claim's
+/// owner settles it only once every clone of `lease` has dropped. Whatever
+/// reads the file keeps a clone until it has stopped reading, so the file is
+/// never released for another send, or removed, under a reader that is still
+/// running, such as a blocking read whose send was cancelled (ADR 0143
+/// section 4). The lease is opaque: only dropping it means anything.
+#[derive(Clone)]
+pub struct StagedFile {
+    pub path: std::path::PathBuf,
+    pub lease: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl std::fmt::Debug for StagedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StagedFile")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Two staged files are the same file.
+impl PartialEq for StagedFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+    }
+}
+
+impl Eq for StagedFile {}
+
+/// A claimed media attachment and its metadata, passed from the API upload
+/// substrate to the outbound message gateway. `size_bytes` is the length of
+/// `body`.
 ///
 /// `width`, `height` and `duration_ms` are what the event's `info` declares,
 /// already validated for `kind` (ADR 0142 section 4). `thumbnail`, when set,
@@ -70,7 +123,7 @@ pub struct MediaAttachment {
     pub filename: String,
     pub content_type: Option<String>,
     pub size_bytes: u64,
-    pub bytes: Vec<u8>,
+    pub body: AttachmentBody,
     pub width: Option<u64>,
     pub height: Option<u64>,
     pub duration_ms: Option<u64>,

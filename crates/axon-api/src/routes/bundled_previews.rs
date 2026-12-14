@@ -155,7 +155,7 @@ pub(super) async fn send(
             let attachment = match &request.media {
                 Some(media) => {
                     let attachment = super::media_send::claim_attachment(
-                        &*uploads, account_id, media, &mut claims.ids,
+                        &*uploads, account_id, media, &mut claims,
                     ).await?;
                     Some(super::media_send::inspect_image(attachment, thumbnailer, account_id, &room_id, media))
                 }

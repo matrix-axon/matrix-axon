@@ -45,6 +45,8 @@ mod matrix_oauth_flow;
 mod matrix_oauth_grant;
 mod media;
 mod media_stream;
+mod media_upload;
+pub use media_upload::OriginalUploads;
 mod preview_generation;
 pub use preview_generation::{AcquiredPreview, HomeserverPreviewGenerator, PreviewFailure};
 mod member_counts;

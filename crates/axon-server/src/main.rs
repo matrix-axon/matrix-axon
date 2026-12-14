@@ -296,7 +296,10 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // missing avatar URLs without client-side fan-out. The bearer-token verifier
     // (M7b) is backed straight by the store.
     let sender = Arc::new(GatewayAdapter::new(
-        sync_engine.gateway(),
+        sync_engine.gateway().with_original_uploads(
+            axon_sync::OriginalUploads::new(&config.media)
+                .context("building the media upload HTTP client")?,
+        ),
         GatewayTimeouts {
             send_mutation: std::time::Duration::from_secs(config.sync.send_mutation_timeout_secs),
             upstream_upload: std::time::Duration::from_secs(

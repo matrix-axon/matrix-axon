@@ -8,13 +8,13 @@ use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use axon_core::{MediaAttachment, MediaSend, MediaSendKind};
+use axon_core::{AttachmentBody, MediaAttachment, MediaSend, MediaSendKind, StagedFile};
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::dto::{SendMediaInfo, SendMediaRequest, SendResultDto};
+use crate::dto::{MediaUploadKindDto, SendMediaInfo, SendMediaRequest, SendResultDto};
 use crate::response::{ApiError, ApiResponse};
-use crate::uploads::{SendThumbnail, StagedUploadService};
+use crate::uploads::{ClaimedBody, SendThumbnail, StagedUploadService};
 
 /// The largest integer a Matrix event may carry (canonical JSON).
 const MAX_MATRIX_INT: u64 = (1 << 53) - 1;
@@ -168,15 +168,39 @@ fn check_kind(kind: MediaSendKind, fields: &MediaFields) -> Result<(), ApiError>
 ///
 /// A wrong kind or an invalid thumbnail is a `400`. A thumbnail the decoder
 /// could not finish within its budget stays claimed and is left out.
+///
+/// The original is claimed without reading it: the send streams its staging
+/// file (ADR 0143 section 4), and `claims` holds the file's lease.
 pub(super) async fn claim_attachment(
     uploads: &dyn StagedUploadService,
     account_id: Uuid,
     fields: &MediaFields,
-    claimed: &mut Vec<Uuid>,
+    claims: &mut Claims,
 ) -> Result<MediaAttachment, ApiError> {
-    let upload = uploads.claim_upload(account_id, fields.upload_id).await?;
-    claimed.push(fields.upload_id);
-    let mut attachment: MediaAttachment = upload.into();
+    let upload = uploads
+        .claim_upload_file(account_id, fields.upload_id)
+        .await?;
+    claims.ids.push(fields.upload_id);
+    let body = match upload.body {
+        ClaimedBody::File(path) => AttachmentBody::Staged(claims.lease(path)),
+        ClaimedBody::Bytes(bytes) => AttachmentBody::Bytes(bytes),
+    };
+    let mut attachment = MediaAttachment {
+        kind: match upload.kind {
+            MediaUploadKindDto::Image => MediaSendKind::Image,
+            MediaUploadKindDto::File => MediaSendKind::File,
+            MediaUploadKindDto::Video => MediaSendKind::Video,
+            MediaUploadKindDto::Audio => MediaSendKind::Audio,
+        },
+        filename: upload.filename,
+        content_type: upload.content_type,
+        size_bytes: upload.size_bytes,
+        body,
+        width: None,
+        height: None,
+        duration_ms: None,
+        thumbnail: None,
+    };
     check_kind(attachment.kind, fields)?;
     if let Some(info) = &fields.info {
         attachment.width = info.width;
@@ -187,7 +211,7 @@ pub(super) async fn claim_attachment(
         let thumbnail = uploads
             .claim_send_thumbnail(account_id, id, CLIENT_THUMBNAIL_BUDGET)
             .await?;
-        claimed.push(id);
+        claims.ids.push(id);
         match thumbnail {
             SendThumbnail::Ready(thumbnail) => attachment.thumbnail = Some(thumbnail),
             SendThumbnail::Skipped(error_kind) => {
@@ -234,7 +258,17 @@ pub(super) struct Claims {
     room_id: String,
     /// Pushed to as each claim succeeds.
     pub ids: Vec<Uuid>,
+    /// Closed once every lease handed out by [`lease`](Self::lease) has
+    /// dropped. Settling waits for that, so a file is never released or
+    /// removed under a reader that is still running.
+    readers: Option<tokio::sync::mpsc::Receiver<()>>,
 }
+
+/// How long settling waits for a staging file's readers to stop. A reader
+/// whose send was cancelled stops after the chunk it is reading, so this is
+/// reached only by a read stuck on the disk, and then the claims settle
+/// anyway rather than stay `sending` until the next boot.
+const READERS_WAIT: Duration = Duration::from_secs(30);
 
 impl Claims {
     pub fn new(
@@ -247,12 +281,45 @@ impl Claims {
             account_id,
             room_id: room_id.to_owned(),
             ids: Vec::new(),
+            readers: None,
+        }
+    }
+
+    /// A claimed staging file, with a lease its readers hold.
+    pub fn lease(&mut self, path: std::path::PathBuf) -> StagedFile {
+        let (lease, readers) = tokio::sync::mpsc::channel::<()>(1);
+        // One send claims one original, so one receiver is enough; a second
+        // file would replace it, and its readers would go unwaited.
+        debug_assert!(self.readers.is_none(), "one staged file per send");
+        self.readers = Some(readers);
+        StagedFile {
+            path,
+            lease: std::sync::Arc::new(lease),
         }
     }
 
     pub async fn settle(mut self, sent: bool) {
         let ids = std::mem::take(&mut self.ids);
+        wait_for_readers(self.readers.take(), self.account_id).await;
         settle_claims(&*self.uploads, self.account_id, &self.room_id, ids, sent).await;
+    }
+}
+
+/// Wait, within [`READERS_WAIT`], until every lease on the claimed file has
+/// dropped. Nothing sends on the channel: `recv` returns `None` once the
+/// last sender, inside the last lease, is gone.
+async fn wait_for_readers(readers: Option<tokio::sync::mpsc::Receiver<()>>, account_id: Uuid) {
+    let Some(mut readers) = readers else {
+        return;
+    };
+    let started = Instant::now();
+    if tokio::time::timeout(READERS_WAIT, async {
+        while readers.recv().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tracing::warn!(%account_id, waited_ms = started.elapsed().as_millis(), "a staged file's reader did not stop; settling its claims anyway");
     }
 }
 
@@ -265,9 +332,11 @@ impl Drop for Claims {
         let (account_id, room_id) = (self.account_id, std::mem::take(&mut self.room_id));
         tracing::warn!(%account_id, %room_id, count = ids.len(), "send ended without settling its uploads; releasing them");
         let uploads = self.uploads.clone();
+        let readers = self.readers.take();
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn(async move {
+                    wait_for_readers(readers, account_id).await;
                     settle_claims(&*uploads, account_id, &room_id, ids, false).await;
                 });
             }
@@ -571,6 +640,95 @@ mod tests {
         MediaFields {
             upload_id: Uuid::new_v4(),
             ..MediaFields::default()
+        }
+    }
+
+    /// Records the order of settlement against the file's readers.
+    #[derive(Default)]
+    struct Settled(std::sync::Mutex<Vec<&'static str>>);
+
+    #[async_trait::async_trait]
+    impl StagedUploadService for Settled {
+        async fn stage_upload(
+            &self,
+            _: crate::uploads::StageUploadRequest,
+            _: crate::uploads::UploadStream,
+        ) -> Result<crate::uploads::StagedUpload, crate::uploads::StageUploadError> {
+            unreachable!()
+        }
+        async fn delete_upload(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<(), crate::uploads::StageUploadError> {
+            unreachable!()
+        }
+        async fn claim_upload(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<crate::uploads::ClaimedUpload, crate::uploads::StageUploadError> {
+            unreachable!()
+        }
+        async fn complete_upload(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<(), crate::uploads::StageUploadError> {
+            self.0.lock().unwrap().push("completed");
+            Ok(())
+        }
+        async fn release_upload(
+            &self,
+            _: Uuid,
+            _: Uuid,
+        ) -> Result<(), crate::uploads::StageUploadError> {
+            self.0.lock().unwrap().push("released");
+            Ok(())
+        }
+    }
+
+    /// ADR 0143 section 4: a claimed staging file is settled only once its
+    /// last reader, such as a cancelled send's producer, has let go of it,
+    /// whether the send settles it or a panic drops its claims.
+    #[tokio::test]
+    async fn claims_settle_only_after_the_file_is_let_go() {
+        for settle in [true, false] {
+            let uploads = std::sync::Arc::new(Settled::default());
+            let mut claims = Claims::new(uploads.clone(), Uuid::new_v4(), "!room:example.org");
+            claims.ids.push(Uuid::new_v4());
+            let file = claims.lease("/staged/original".into());
+            let reader = file.lease.clone();
+            drop(file);
+
+            let settling = tokio::spawn(async move {
+                if settle {
+                    claims.settle(true).await;
+                } else {
+                    drop(claims);
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(
+                uploads.0.lock().unwrap().is_empty(),
+                "settled under a reader"
+            );
+            uploads.0.lock().unwrap().push("reader stopped");
+            drop(reader);
+            settling.await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while uploads.0.lock().unwrap().len() < 2 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("settled once the reader stopped");
+            let expected = if settle { "completed" } else { "released" };
+            assert_eq!(
+                *uploads.0.lock().unwrap(),
+                ["reader stopped", expected],
+                "settle {settle}"
+            );
         }
     }
 
