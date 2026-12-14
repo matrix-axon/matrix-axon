@@ -891,6 +891,7 @@ not set` — it archives for `iphoneos` while you asked for a simulator. The
   A refresh never fetches `/members` (issue #992).
   The DM peer avatar is the one `/members` read a row makes: each rendered row, and the room info panel, calls `rooms.hydrateDmAvatar` for a direct room with no avatar of its own, named or not (`wantsDmPeerAvatar`).
   Never move that read back onto the refresh or loop it over the whole list: an account has thousands of rooms and hundreds of DMs.
+  Return its release from the effect: a read still queued when the row unmounts is dropped, so a fast scroll does not leave the rows on screen waiting behind those scrolled past.
   The room-list cache keeps each answer only as a first paint: every rendered row still re-reads once a session, and a live `m.room.member` event in a DM whose row has asked re-reads it at once.
   Never trust a cached peer avatar for longer: Axon serves an avatar's media only while the room's current state names it, so a superseded one 404s and the row falls back to the letter.
   A roster without exactly one other member is no answer and is not cached.

@@ -301,11 +301,10 @@ export function RoomInfoPanel({
       ? roomListAvatarUrl(room, rooms.dmAvatar(roomKey(room)))
       : null
   // The panel can be open on a DM whose row is scrolled out of the list.
-  useEffect(() => {
-    if (room !== undefined) {
-      rooms.hydrateDmAvatar(room)
-    }
-  }, [rooms, room])
+  useEffect(
+    () => (room !== undefined ? rooms.hydrateDmAvatar(room) : undefined),
+    [rooms, room],
+  )
   /**
    * What is actually editable. Deliberately *not* the display fallback: a DM
    * peer's profile picture is not this room's `m.room.avatar`, and treating it

@@ -1413,9 +1413,9 @@ function RoomRow({
   const showPreview = previewEnabled && preview !== undefined
   // Per rendered row, like the preview: the list is windowed, so this asks
   // for the DMs on screen rather than every DM in the account (issue #992).
-  useEffect(() => {
-    rooms.hydrateDmAvatar(room)
-  }, [rooms, room])
+  // The cleanup drops the read if it has not started when the row scrolls
+  // away.
+  useEffect(() => rooms.hydrateDmAvatar(room), [rooms, room])
 
   const moveBy = (toIndex: number, debounce: boolean) => {
     favourites.move(key, toIndex, visibleKeys, favouriteCount, {

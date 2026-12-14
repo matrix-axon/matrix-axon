@@ -1528,6 +1528,77 @@ describe('createRoomsStore', () => {
     expect(memberCalls).toBe(1)
   })
 
+  it('drops a queued DM avatar read when its row unmounts (issue #992)', async () => {
+    // A fast scroll mounts and unmounts many rows while reads are held or
+    // capped. Only the rows still mounted should be read.
+    const dms = Array.from({ length: 3 }, (_, index) => ({
+      ...UNNAMED,
+      room_id: `!dm${index}:hs`,
+    }))
+    const asked: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () => HttpResponse.json({ data: dms })),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          asked.push(String(params.roomId))
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const [scrolledPast, onScreen, scrolledBack] = store.rooms.value
+    const hold = store.holdPreviews()
+    store.hydrateDmAvatar(scrolledPast)()
+    const releaseOnScreen = store.hydrateDmAvatar(onScreen)
+    store.hydrateDmAvatar(scrolledBack)()
+    // Scrolled back into view: its row asks again.
+    store.hydrateDmAvatar(scrolledBack)
+    hold()
+
+    await vi.waitFor(() => expect(asked).toHaveLength(2))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(asked.sort()).toEqual(['!dm1:hs', '!dm2:hs'])
+    expect(store.dmAvatar(roomKey(onScreen))).toBe('mxc://hs/bob')
+    expect(store.dmAvatar(roomKey(scrolledPast))).toBeNull()
+    // Unmounting after the read started changes nothing.
+    releaseOnScreen()
+    expect(store.dmAvatar(roomKey(onScreen))).toBe('mxc://hs/bob')
+  })
+
+  it('keeps a queued DM avatar read while another view of the room is mounted', async () => {
+    // The row and Room Information both ask for the same DM; the row
+    // scrolling away must not drop the panel's read.
+    const asked: string[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        ({ params }) => {
+          asked.push(String(params.roomId))
+          return HttpResponse.json({ data: DM_MEMBERS })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const hold = store.holdPreviews()
+    const releaseRow = store.hydrateDmAvatar(held(store, UNNAMED))
+    store.hydrateDmAvatar(held(store, UNNAMED))
+    releaseRow()
+    // A release is idempotent: a second call is not another unmount.
+    releaseRow()
+    hold()
+
+    await vi.waitFor(() =>
+      expect(store.dmAvatar(roomKey(UNNAMED))).toBe('mxc://hs/bob'),
+    )
+    expect(asked).toEqual([UNNAMED.room_id])
+  })
+
   it('reads at most four DM avatars at once', async () => {
     const dms = Array.from({ length: 6 }, (_, index) => ({
       ...UNNAMED,

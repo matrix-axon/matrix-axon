@@ -553,6 +553,31 @@ describe('RoomList', () => {
     expect(asked).toEqual(['!bridged-dm:hs'])
   })
 
+  it("drops a DM row's queued avatar read when the row unmounts (issue #992)", async () => {
+    const asked: string[] = []
+    let hold = () => {}
+    const configure = (services: ReturnType<typeof testServices>) => {
+      // Reads wait out a hold, so the row's read is still queued at unmount.
+      hold = services.rooms.holdPreviews()
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          ({ params }) => {
+            asked.push(String(params.roomId))
+            return HttpResponse.json({ data: [] })
+          },
+        ),
+      )
+    }
+    const { findByText, unmount } = renderPage([OPS, DM], configure)
+    expect(await findByText('Bob')).toBeTruthy()
+
+    unmount()
+    hold()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(asked).toEqual([])
+  })
+
   it('offers room actions from the control menu', async () => {
     const { container, findByText, getByRole } = renderPage()
 

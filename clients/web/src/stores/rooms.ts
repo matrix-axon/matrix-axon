@@ -163,11 +163,12 @@ export interface RoomsStore {
   dmAvatar(key: string): string | null
   /**
    * Resolve the peer avatar for one rendered direct room with no room avatar,
-   * named or not, unless this session already asked or a cached answer is
-   * fresh (issue #992). Called per rendered row, never for the whole list:
-   * each is a `/members` read.
+   * named or not, once a session (issue #992). Called per rendered row, never
+   * for the whole list: each is a `/members` read. Returns the release to call
+   * when the row unmounts: a read still queued then is dropped, so rows
+   * scrolled past do not hold up the ones on screen.
    */
-  hydrateDmAvatar(room: RoomDto): void
+  hydrateDmAvatar(room: RoomDto): () => void
 
   /** Fetch the room list (server-side membership filtering per ADR 0037). */
   refresh(recovery?: Recovery): Promise<void>
@@ -454,6 +455,11 @@ export function createRoomsStore(
   let dmAvatarReadSeq = 0
   /** Rooms waiting for a DM-avatar read. */
   const dmAvatarQueue: RoomDto[] = []
+  /**
+   * How many mounted rows (or Room Information panels) want each key's
+   * avatar. Not session state: it counts mounts, so `resetSession` keeps it.
+   */
+  const dmAvatarViewers = new Map<string, number>()
   let dmAvatarActive = 0
   /** Whether this session has started reading its cached DM avatars back. */
   let dmAvatarRestoreStarted = false
@@ -661,10 +667,39 @@ export function createRoomsStore(
     }
   }
 
-  function hydrateDmAvatar(room: RoomDto): void {
+  function hydrateDmAvatar(room: RoomDto): () => void {
     if (!wantsDmPeerAvatar(room)) {
-      return
+      return () => {}
     }
+    const key = roomKey(room)
+    dmAvatarViewers.set(key, (dmAvatarViewers.get(key) ?? 0) + 1)
+    requestDmAvatar(room)
+    let released = false
+    return () => {
+      if (released) {
+        return
+      }
+      released = true
+      const viewers = (dmAvatarViewers.get(key) ?? 1) - 1
+      if (viewers > 0) {
+        dmAvatarViewers.set(key, viewers)
+        return
+      }
+      dmAvatarViewers.delete(key)
+      // A read not yet started is dropped, and the row asks again if it
+      // scrolls back. Otherwise a fast scroll through hundreds of DMs queues a
+      // read for every row passed, and the rows on screen wait behind them.
+      const queued = dmAvatarQueue.findIndex(
+        (waiting) => roomKey(waiting) === key,
+      )
+      if (queued !== -1) {
+        dmAvatarQueue.splice(queued, 1)
+        requested.delete(key)
+      }
+    }
+  }
+
+  function requestDmAvatar(room: RoomDto): void {
     const key = roomKey(room)
     if (requested.has(key)) {
       return
@@ -696,7 +731,7 @@ export function createRoomsStore(
     if (!requested.delete(key)) {
       return
     }
-    hydrateDmAvatar(room)
+    requestDmAvatar(room)
   }
 
   /**
