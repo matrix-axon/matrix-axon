@@ -101,7 +101,8 @@ pub use identities::{
 };
 pub use machine::{
     BootstrapCrossSigningError, CrossSigningBootstrapRequests, EncryptionSyncChanges,
-    MegolmReplayCheck, MegolmReplayGuard, OlmMachine, OlmMachineBuilder, UncommittedCrossSigningReset,
+    MegolmReplayCheck, MegolmReplayGuard, OlmMachine, OlmMachineBuilder,
+    UncommittedCrossSigningReset,
 };
 use matrix_sdk_common::deserialized_responses::{DecryptedRoomEvent, UnableToDecryptInfo};
 #[cfg(feature = "qrcode")]

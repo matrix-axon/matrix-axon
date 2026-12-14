@@ -8,7 +8,7 @@ The vendored directories are server dependencies, excluded from workspace member
 
 `member-count-provenance.patch` contains the member-count changes relative to that release.
 Apply `encryption-state-monotonic.patch` afterward for the encryption-state correction below.
-Apply `megolm-replay-base.patch` last for the receive guard below.
+The base patches change `src/room/room_info.rs`, `src/store/migration_helpers.rs`, `src/response_processors/room/msc4186/mod.rs`, `src/client.rs`, and `src/store/mod.rs`.
 The upstream license and copyright notices are preserved.
 Registry bookkeeping, the nested Cargo lockfile, and the upstream wasm runner configuration are omitted.
 

@@ -127,8 +127,8 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
         .await
         .unwrap();
     assert_eq!(bob.len(), 1);
-    assert_eq!(bob[0].event.event_id, "$trust-130");
-    assert!(bob[0].event.trust_refused);
+    assert_eq!(bob[0].event_id, "$trust-130");
+    assert!(bob[0].trust_refused);
     assert!(store
         .trust_refused_batch(account, Some("@unknown:localhost"), 0)
         .await
@@ -153,8 +153,8 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
     );
     let first = store.trust_refused_batch(account, None, 0).await.unwrap();
     assert_eq!(first.len(), 128);
-    assert_eq!(first[0].event.event_id, "$trust-1");
-    assert_eq!(first[127].event.event_id, "$trust-128");
+    assert_eq!(first[0].event_id, "$trust-1");
+    assert_eq!(first[127].event_id, "$trust-128");
     let first_end = first[127].id;
     assert!(store
         .checkpoint_trust_refused_retry(account, 0, Some(first_end))
@@ -177,7 +177,7 @@ async fn trust_refused_retry_is_scoped_paged_and_checkpointed() {
         .unwrap();
     assert_eq!(
         last.iter()
-            .map(|row| row.event.event_id.as_str())
+            .map(|row| row.event_id.as_str())
             .collect::<Vec<_>>(),
         ["$trust-129", "$trust-130"]
     );
@@ -309,7 +309,7 @@ async fn pending_utd_is_found_then_back_filled_idempotently() {
     assert!(startup.iter().any(|p| p.event_id == event_id));
 
     let marked = store
-        .mark_utd_startup_redecrypt_attempted(account_id, std::slice::from_ref(&event_id))
+        .mark_utd_startup_redecrypt_attempted(account_id, &[arrival_order])
         .await
         .expect("mark startup attempted");
     assert_eq!(marked, 1);
@@ -1890,14 +1890,20 @@ async fn utd_reason_is_recorded_read_and_cleared() {
         let store = store.clone();
         let room_id = room_id.clone();
         async move {
-            let refs: Vec<UtdReasonUpdate<'_>> = batch
-                .iter()
-                .map(|(id, reason)| UtdReasonUpdate {
+            let mut refs = Vec::with_capacity(batch.len());
+            for (event_id, reason) in &batch {
+                let row = store
+                    .get_event(account_id, event_id)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                refs.push(UtdReasonUpdate {
+                    id: row.id,
                     room_id: &room_id,
-                    event_id: id,
+                    event_id,
                     reason,
-                })
-                .collect();
+                });
+            }
             store
                 .record_utd_reasons(account_id, &refs)
                 .await
@@ -1924,6 +1930,7 @@ async fn utd_reason_is_recorded_read_and_cleared() {
         .record_utd_reasons(
             account_id,
             &[UtdReasonUpdate {
+                id: store.get_event(account_id, &utd).await.unwrap().unwrap().id,
                 room_id: "!other:localhost",
                 event_id: &utd,
                 reason: &UtdReason::new(UtdReasonKind::Other),

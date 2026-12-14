@@ -738,6 +738,8 @@ fn needs_decryption(raw: &Raw<AnyTimelineEvent>) -> bool {
 
 /// Why [`fetch_page`] returned no page.
 enum FetchError {
+    /// Local replay storage was unavailable. Retry the same page after backoff.
+    ReplayUnavailable,
     /// The homeserver answered with an error, or the request failed in transit.
     Homeserver(matrix_sdk::Error),
     /// The request was still unanswered after the page timeout.
@@ -799,7 +801,10 @@ async fn fetch_page(
     let key_arrivals = KeyArrivalWatch::start(&client).await;
     let mut events = Vec::with_capacity(response.chunk.len());
     for raw in response.chunk {
-        events.push(decrypt_paged_event(room, raw).await);
+        let event = crate::megolm_replay::track_failure(decrypt_paged_event(room, raw))
+            .await
+            .map_err(|_| FetchError::ReplayUnavailable)?;
+        events.push(event);
     }
 
     // `state` is ignored: the paged timeline events are what backfill persists, and
@@ -992,7 +997,8 @@ async fn backfill_room_page(
         _ = cancel.cancelled() => return PageOutcome::Abandoned,
         result = fetch_page(gate, room, request, params.page_timeout) => match result {
             Ok(m) => m,
-            Err(FetchError::Homeserver(err)) => {
+            Err(FetchError::ReplayUnavailable) => return PageOutcome::Failed(PageFailure::StoreWrite),
+                Err(FetchError::Homeserver(err)) => {
                 let failure = PageFailure::of(&err, had_token);
                 tracing::warn!(account_id = %account_id, room_id = %room_id, error = %err, failure = failure.as_str(), "backfill: /messages page failed");
                 return PageOutcome::Failed(failure);
@@ -1051,6 +1057,45 @@ async fn backfill_room_page(
     } else {
         PageOutcome::Idle
     }
+}
+
+/// Exercise the actual pager against the SDK replay fixture. The page
+/// contains one repeat and one definitive replay refusal.
+#[cfg(test)]
+pub(crate) async fn assert_replay_backoff(ctx: &PersistContext, room: &matrix_sdk::Room) {
+    let params = BackfillParams::from_config(&SyncConfig::default());
+    let gate = HomeserverGate::for_test();
+    let cancel = CancellationToken::new();
+    let page = || backfill_room_page(ctx, &params, &gate, room, None, &cancel);
+    let cursor = || {
+        ctx.store
+            .get_room_backfill(ctx.account_id, room.room_id().as_str())
+    };
+    let mut lock = ctx.store.pool().begin().await.unwrap();
+    sqlx_core::query::query("SELECT 1 FROM accounts WHERE account_id=$1 FOR UPDATE")
+        .bind(ctx.account_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let stalled = tokio::time::timeout(Duration::from_secs(5), page())
+        .await
+        .unwrap();
+    assert!(matches!(
+        stalled,
+        PageOutcome::Failed(PageFailure::StoreWrite)
+    ));
+    assert!(cursor().await.unwrap().is_none());
+    lock.rollback().await.unwrap();
+    assert!(matches!(page().await, PageOutcome::Paged));
+    assert_eq!(
+        cursor()
+            .await
+            .unwrap()
+            .unwrap()
+            .oldest_seen_token
+            .as_deref(),
+        Some("next")
+    );
 }
 
 #[cfg(test)]

@@ -186,12 +186,7 @@ async fn retry_senders(
                     let Some(last) = batch.last() else { break };
                     after_id = last.id;
                     counts
-                        .retry_batch(
-                            client,
-                            ctx,
-                            batch.into_iter().map(|row| row.event).collect(),
-                            Some(sender.as_str()),
-                        )
+                        .retry_batch(client, ctx, batch, Some(sender.as_str()))
                         .await;
                 }
                 Err(error) => {
@@ -271,21 +266,18 @@ async fn resume_account(
             break;
         };
         scan_after = last.id;
-        let (keys, events): (Vec<_>, Vec<_>) = batch
-            .into_iter()
-            .map(|row| ((row.id, row.event.event_id.clone()), row.event))
-            .unzip();
-        let summary = counts.retry_batch(client, ctx, events, None).await;
+        let keys: Vec<_> = batch.iter().map(|row| row.id).collect();
+        let summary = counts.retry_batch(client, ctx, batch, None).await;
         // Leave the durable cursor before the first row without a stored
         // attempt. Keep scanning in memory so a room that is still missing
         // cannot hold up independent rooms later in the backlog.
         if !blocked {
-            let stored: HashSet<_> = summary.attempted_event_ids.into_iter().collect();
+            let stored: HashSet<_> = summary.attempted_row_ids.into_iter().collect();
             let next = keys
                 .into_iter()
-                .take_while(|(_, event_id)| stored.contains(event_id))
+                .take_while(|id| stored.contains(id))
                 .last()
-                .map_or(cursor, |(id, _)| id);
+                .unwrap_or(cursor);
             blocked = next < scan_after;
             if next != cursor {
                 if !store
@@ -329,7 +321,7 @@ impl RetryCounts {
         self.selected += selected;
         self.decrypted += summary.decrypted;
         self.still_refused += summary.still_refused;
-        tracing::info!(account_id = %ctx.account_id, sender, selected, stored_attempts = summary.attempted_event_ids.len(), decrypted = summary.decrypted,
+        tracing::info!(account_id = %ctx.account_id, sender, selected, stored_attempts = summary.attempted_row_ids.len(), decrypted = summary.decrypted,
             still_refused = summary.still_refused, "trust-refused message retry batch finished");
         summary
     }

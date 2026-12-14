@@ -148,6 +148,7 @@ impl Store {
         .prepare();
         let mut tx = self.pool.begin().await?;
         event_visibility::lock_redaction_scope(&mut tx, account, room).await?;
+        super::lock_event(&mut tx, account, crypto.event_id).await?;
         if !message.eligible(&mut tx, &destination).await? {
             return Ok(message.ineligible("account_room_or_selection_changed"));
         }

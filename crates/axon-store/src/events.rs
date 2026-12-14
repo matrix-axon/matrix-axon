@@ -145,6 +145,8 @@ pub struct Decryption<'a> {
 /// `content` + `event_type` via [`Store::recover_decrypted_event`].
 #[derive(Debug, Clone)]
 pub struct PendingUtd {
+    /// Stable row identity across purge and re-insertion of a Matrix event ID.
+    pub id: i64,
     /// Matrix event ID — the key for the back-fill update.
     pub event_id: String,
     /// Matrix room ID the event belongs to (needed to get the `Room` handle).
@@ -156,15 +158,11 @@ pub struct PendingUtd {
     pub trust_refused: bool,
 }
 
-/// A trust-refused event paired with its `events.id` pagination key.
-pub struct TrustRefusedEvent {
-    pub id: i64,
-    pub event: PendingUtd,
-}
-
 /// One row's reason for [`Store::record_utd_reasons`].
 #[derive(Debug, Clone, Copy)]
 pub struct UtdReasonUpdate<'a> {
+    /// Only update the generation selected by the decrypt attempt.
+    pub id: i64,
     /// The room the row belongs to; matched as well as the event id, like the
     /// back-fill does.
     pub room_id: &'a str,
@@ -177,6 +175,7 @@ pub struct UtdReasonUpdate<'a> {
 impl sqlx_core::from_row::FromRow<'_, PgRow> for PendingUtd {
     fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
         Ok(PendingUtd {
+            id: row.try_get("id")?,
             event_id: row.try_get("event_id")?,
             room_id: row.try_get("room_id")?,
             raw_event: row.try_get("raw_event")?,
@@ -187,7 +186,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for PendingUtd {
 
 /// Columns selected for a [`PendingUtd`].
 const PENDING_UTD_COLUMNS: &str =
-    "event_id, room_id, raw_event, COALESCE(utd_reason = 'sender_not_trusted', false) AS trust_refused";
+    "id, event_id, room_id, raw_event, COALESCE(utd_reason = 'sender_not_trusted', false) AS trust_refused";
 
 const TRUST_REFUSED_BATCH_SIZE: i64 = 128;
 
@@ -717,7 +716,7 @@ impl Store {
     }
 
     /// Caller holds the room redaction lock for this transaction.
-    async fn write_event(
+    pub(crate) async fn write_event(
         db: &mut PgConnection,
         ev: &NewEvent<'_>,
     ) -> Result<UpsertedEvent, StoreError> {
@@ -941,34 +940,26 @@ impl Store {
         account_id: Uuid,
         sender: Option<&str>,
         after_id: i64,
-    ) -> Result<Vec<TrustRefusedEvent>, StoreError> {
+    ) -> Result<Vec<PendingUtd>, StoreError> {
         let sender_filter = if sender.is_some() {
             "AND sender = $4"
         } else {
             ""
         };
         let sql = format!(
-            "SELECT id, {PENDING_UTD_COLUMNS} FROM events \
+            "SELECT {PENDING_UTD_COLUMNS} FROM events \
              WHERE account_id = $1 AND id > $2 AND content IS NULL \
                AND utd_reason = 'sender_not_trusted' {sender_filter} \
              ORDER BY id LIMIT $3"
         );
-        let mut query = sqlx_core::query::query(&sql)
+        let mut query = sqlx_core::query_as::query_as::<Postgres, PendingUtd>(&sql)
             .bind(account_id)
             .bind(after_id)
             .bind(TRUST_REFUSED_BATCH_SIZE);
         if let Some(sender) = sender {
             query = query.bind(sender);
         }
-        Ok(query
-            .try_map(|row: PgRow| {
-                Ok(TrustRefusedEvent {
-                    id: row.try_get("id")?,
-                    event: sqlx_core::from_row::FromRow::from_row(&row)?,
-                })
-            })
-            .fetch_all(&self.maintenance_pool)
-            .await?)
+        Ok(query.fetch_all(&self.maintenance_pool).await?)
     }
 
     /// Load pending UTDs for the startup sweep. The default excludes rows
@@ -1008,19 +999,19 @@ impl Store {
     pub async fn mark_utd_startup_redecrypt_attempted(
         &self,
         account_id: Uuid,
-        event_ids: &[String],
+        row_ids: &[i64],
     ) -> Result<u64, StoreError> {
-        if event_ids.is_empty() {
+        if row_ids.is_empty() {
             return Ok(0);
         }
         let result = sqlx_core::query::query(
             "UPDATE events \
              SET utd_startup_redecrypt_attempted_at = now() \
-             WHERE account_id = $1 AND event_id = ANY($2) AND content IS NULL \
+             WHERE account_id = $1 AND id = ANY($2) AND content IS NULL \
                AND utd_startup_redecrypt_attempted_at IS NULL",
         )
         .bind(account_id)
-        .bind(event_ids)
+        .bind(row_ids)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected())
@@ -1096,12 +1087,13 @@ impl Store {
         crate::event_visibility::lock_redaction_scope(&mut tx, account, &row.room_id).await?;
         let pending: Option<bool> = sqlx_core::query_scalar::query_scalar(
             "SELECT content IS NULL AND event_type='m.room.encrypted' AND raw_event=$4 \
-             FROM events WHERE account_id=$1 AND room_id=$2 AND event_id=$3 FOR UPDATE",
+             FROM events WHERE account_id=$1 AND room_id=$2 AND event_id=$3 AND id=$5 FOR UPDATE",
         )
         .bind(account)
         .bind(&row.room_id)
         .bind(&row.event_id)
         .bind(&row.raw_event)
+        .bind(row.id)
         .fetch_optional(&mut *tx)
         .await?;
         if pending != Some(true) {
@@ -1178,6 +1170,7 @@ impl Store {
         if reasons.is_empty() {
             return Ok(Vec::new());
         }
+        let ids: Vec<i64> = reasons.iter().map(|u| u.id).collect();
         let room_ids: Vec<&str> = reasons.iter().map(|u| u.room_id).collect();
         let event_ids: Vec<&str> = reasons.iter().map(|u| u.event_id).collect();
         let kinds: Vec<&str> = reasons.iter().map(|u| u.reason.kind.as_str()).collect();
@@ -1185,9 +1178,9 @@ impl Store {
         let changed = sqlx_core::query_scalar::query_scalar::<Postgres, String>(
             "UPDATE events AS e \
              SET utd_reason = v.kind, utd_reason_detail = v.detail \
-             FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[]) \
-                  AS v(room_id, event_id, kind, detail) \
-             WHERE e.account_id = $1 AND e.room_id = v.room_id AND e.event_id = v.event_id \
+             FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::bigint[]) \
+                  AS v(room_id, event_id, kind, detail, id) \
+             WHERE e.account_id = $1 AND e.room_id = v.room_id AND e.event_id = v.event_id AND e.id = v.id \
                AND e.content IS NULL \
                AND (e.utd_reason IS DISTINCT FROM v.kind \
                     OR e.utd_reason_detail IS DISTINCT FROM v.detail) \
@@ -1198,6 +1191,7 @@ impl Store {
         .bind(&event_ids)
         .bind(&kinds)
         .bind(&details)
+        .bind(&ids)
         .fetch_all(&self.pool)
         .await?;
         Ok(changed)

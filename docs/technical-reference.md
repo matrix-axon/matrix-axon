@@ -141,6 +141,9 @@ Room cleanup removes only events captured by that watermark and enqueues per-eve
 This applies regardless of bridge selection and the insecure-device setting.
 Existing plaintext without authenticated evidence has no retroactive coverage.
 The SDK withholds plaintext on conflict or database failure, with a two-second budget per check on the ordinary write pool.
+A pending encrypted envelope prevents a different message from reserving its event ID while keys are missing.
+History, gap and verification pagers retry the same page on temporary ledger failures.
+Startup recovery leaves failed writes and replacement rows eligible for a later boot.
 Allow roughly 375 MiB per million distinct bindings including indexes, based on a local PostgreSQL sample.
 Replay fingerprints survive room purge because the SDK can retain the corresponding sessions, and account deletion removes them in batches of at most 1000 rows.
 Room-summary rebuild remains transactional on the maintenance pool; account/session-wide pending-UTD scans use its longer deadline too.

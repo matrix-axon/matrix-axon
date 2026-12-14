@@ -44,7 +44,8 @@ impl MegolmReplayGuard for Capture {
     }
 }
 
-fn server(room: &RoomId, timeline: Vec<Value>) -> Router {
+fn server(room: &RoomId, timeline: Vec<Value>, history: Vec<Value>) -> Router {
+    let page = json!({"start":"start","end":"next","chunk":history});
     let response = json!({"pos":"1","lists":{},"rooms":{(room.as_str()):{
         "initial":true,"required_state":[{
             "type":"m.room.member","state_key":"@backup:localhost",
@@ -56,6 +57,8 @@ fn server(room: &RoomId, timeline: Vec<Value>) -> Router {
     Router::new().fallback(move |uri: axum::http::Uri| {
         let body = if uri.path().ends_with("/sync") {
             response.clone()
+        } else if uri.path().ends_with("/messages") {
+            page.clone()
         } else {
             json!({})
         };
@@ -140,7 +143,7 @@ async fn sdk_replay_checks_live_history_bundles_and_cache_recovery() {
     );
     let client = client_with_homeserver(
         builder,
-        server(room_id, vec![live.clone(), alias.clone(), late]),
+        server(room_id, vec![live.clone(), alias.clone(), late], vec![]),
     )
     .await;
     sync(&client, room_id).await;
@@ -315,9 +318,14 @@ async fn sdk_replay_live_storage_history_and_recovery() {
 
     let dir = tempfile::tempdir().unwrap();
     let config = crate::client::sqlite_config(dir.path(), &uuid::Uuid::new_v4().to_string());
+    let historical = encrypted_event(room_id, "$history", &mut outbound, &sender_key);
     let builder = super::backup_gate_tests::homeserver_builder(
         Client::builder(),
-        server(room_id, vec![live.clone(), alias.clone(), late]),
+        server(
+            room_id,
+            vec![live.clone(), alias.clone(), late],
+            vec![historical, alias],
+        ),
     )
     .await;
     let client = crate::client::build_account_client(
@@ -410,6 +418,29 @@ async fn sdk_replay_live_storage_history_and_recovery() {
             .created
     );
     assert_eq!(count().await, 2);
+    // No reservation exists for the pending message. A different packet
+    // with a known key must not take its ID before the original key arrives.
+    let substitute = encrypted_event(room_id, "$late", &mut outbound, &sender_key);
+    let rejected =
+        decrypt_paged_event(&room, serde_json::from_value(substitute.clone()).unwrap()).await;
+    assert!(super::extract_decrypted(&rejected).is_none());
+    let skipped = persist_backfilled_event(&ctx, &room, &rejected)
+        .await
+        .unwrap();
+    assert!(!skipped.created && skipped.utd.is_none());
+    assert_eq!(count().await, 2);
+    assert_eq!(
+        store
+            .get_event(account_id, "$late")
+            .await
+            .unwrap()
+            .unwrap()
+            .utd_reason
+            .unwrap()
+            .kind,
+        axon_core::UtdReasonKind::MissingKey
+    );
+
     // Late key recovery races the SDK's cache recovery, and either may claim
     // first. Only the pending-row winner commits the content and its trust.
     crypto
@@ -440,6 +471,10 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     let recovered = store.get_event(account_id, "$late").await.unwrap().unwrap();
     assert!(recovered.content.is_some() && recovered.sender_trust.is_some());
     assert_eq!(count().await, 3);
+    assert!(super::extract_decrypted(
+        &decrypt_paged_event(&room, serde_json::from_value(substitute).unwrap()).await
+    )
+    .is_none());
 
     let packet = encrypted_event(room_id, "$failure", &mut outbound, &sender_key);
     let candidate =
@@ -505,10 +540,26 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         relates_to: None,
         decrypted_body_text: None,
     };
-    let order = store.upsert_event(&pending).await.unwrap();
+    // The linked read won the opposite race. A conflicting pending write
+    // cannot take its place between reservation and timeline delivery.
+    let wrong_card = encrypted_event(room_id, "$card", &mut outbound, &sender_key);
+    let wrong_card = decrypt_paged_event(&room, serde_json::from_value(wrong_card).unwrap()).await;
+    assert!(
+        !persist_backfilled_event(&ctx, &room, &wrong_card)
+            .await
+            .unwrap()
+            .created
+    );
+    assert!(store
+        .get_event(account_id, "$card")
+        .await
+        .unwrap()
+        .is_none());
+
+    let order = replace_pending_during_sweep(&client, &ctx, pending).await;
     let substitute = encrypted_event(room_id, "$alias", &mut outbound, &sender_key);
     let substitute = decrypt_paged_event(&room, serde_json::from_value(substitute).unwrap()).await;
-    assert!(super::extract_decrypted(&substitute).is_some());
+    assert!(super::extract_decrypted(&substitute).is_none());
     assert!(
         !persist_backfilled_event(&ctx, &room, &substitute)
             .await
@@ -539,26 +590,17 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     assert_eq!(update.arrival_order, order);
     let recovered = store.get_event(account_id, "$card").await.unwrap().unwrap();
     assert!(recovered.content.is_some() && recovered.sender_trust.is_some());
-    assert_eq!(count().await, 5);
+    assert_eq!(count().await, 4);
 
-    // A recipient lock must not stall SDK processing indefinitely. After
-    // releasing the lock the exact same packet remains admissible.
-    let mut lock = store.pool().begin().await.unwrap();
-    query("SELECT 1 FROM accounts WHERE account_id=$1 FOR UPDATE")
-        .bind(account_id)
-        .execute(&mut *lock)
+    crate::backfill::assert_replay_backoff(&ctx, &room).await;
+    assert!(store
+        .get_event(account_id, "$history")
         .await
-        .unwrap();
-    let repeat = || decrypt_paged_event(&room, serde_json::from_value(live.clone()).unwrap());
-    let stalled = tokio::time::timeout(Duration::from_secs(4), repeat())
-        .await
-        .unwrap();
-    assert_eq!(
-        super::utd_reason(&stalled).unwrap().kind,
-        axon_core::UtdReasonKind::Other
-    );
-    lock.rollback().await.unwrap();
-    assert!(super::extract_decrypted(&repeat().await).is_some());
+        .unwrap()
+        .unwrap()
+        .content
+        .is_some());
+    assert_eq!(count().await, 5);
 
     // A ledger outage must withhold even previously authorized messages.
     store.pool().close().await;
@@ -573,4 +615,67 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         .delete_account_row(account_id)
         .await
         .unwrap();
+}
+
+/// Simulate a purge and re-insertion after the startup sweep loads its batch.
+/// Even an equivalent ciphertext has a new row identity.
+async fn replace_pending_during_sweep(
+    client: &Client,
+    ctx: &crate::engine::PersistContext,
+    mut pending: axon_store::NewEvent<'_>,
+) -> i64 {
+    let store = &ctx.store;
+    let account_id = ctx.account_id;
+    let original = store.upsert_event(&pending).await.unwrap();
+    let startup_rows = || store.pending_utds_for_startup_attempt(account_id, false, true);
+    let old = startup_rows()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == original)
+        .unwrap();
+    sqlx_core::query::query("DELETE FROM events WHERE account_id=$1 AND id=$2")
+        .bind(account_id)
+        .bind(original)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    pending.raw_event["unsigned"] = json!({"age":5});
+    let replacement = store.upsert_event(&pending).await.unwrap();
+    assert_ne!(replacement, original);
+
+    let sweep = super::RedecryptContext {
+        store,
+        account_id,
+        index: None,
+        live_tx: &ctx.live_tx,
+    };
+    let result = super::redecrypt_rows(client, &sweep, vec![old.clone()], None, None).await;
+    assert_eq!(result.attempted, 1);
+    assert_eq!(result.decrypted, 0);
+    assert!(result.attempted_row_ids.is_empty());
+
+    // Reason and marker writes can also race a purge after decryption.
+    let reason = axon_core::UtdReason::new(axon_core::UtdReasonKind::Other);
+    assert!(super::record_utd_reasons(store, account_id, &[(&old, reason)]).await);
+    assert_eq!(
+        store
+            .mark_utd_startup_redecrypt_attempted(account_id, &[original])
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(startup_rows()
+        .await
+        .unwrap()
+        .iter()
+        .any(|row| row.id == replacement));
+    assert!(store
+        .get_event(account_id, pending.event_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .utd_reason
+        .is_none());
+    replacement
 }

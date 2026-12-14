@@ -124,10 +124,23 @@ Check the parent before encrypted edits and thread summaries and apply the same 
 This also covers explicit reads, history, key recovery and SDK cache retries.
 The [live handler](0015-event-store-schema.md) cannot reconstruct this evidence, and checking after dispatch would miss SDK consumers.
 
-Compute fingerprints before acquiring a connection.
+Compute the incoming fingerprints before acquiring a connection.
+Serialize reservations and pending inserts with a transaction-scoped advisory lock on the account and event ID.
+Take the room redaction lock first when writing a pending event or admitting a bridge message.
+Under the event lock, read the other side in a fresh snapshot.
+If a pending envelope exists, decode its Megolm message and compare the session and binding before reserving.
+If a reservation exists, reject an incompatible pending insert.
+This preserves the original envelope for late-key recovery without letting an unauthenticated packet create a reservation.
+A hash collision on the lock can serialize unrelated events, but the checks still use the full identifiers and fingerprints.
+
 The guard may run under SDK locks, so never call back into the SDK or acquire a room lock.
 Allow two seconds total on the ordinary write pool, with one retry after 25 ms on a database error other than a value rejection.
-A refusal, timeout or database failure withholds plaintext and reports a decryption failure (`other` in Axon).
+A refusal, timeout or database failure withholds plaintext.
+A definitive replay conflict is a decryption failure (`other` in Axon).
+For explicit decryption, track transient failures of the parent check within the decrypt future.
+The history, gap and verification pagers back off and retry the same page without advancing the cursor.
+An encrypted child's refusal does not veto an accepted parent.
+Live sync rechecks a newly stored undecryptable event once, and a failed reservation leaves it eligible for the startup sweep.
 Diagnostics carry account, room, event and reason without packet data.
 A short `FOR SHARE` lock protects the recipient during reservation.
 Holding it through timeline insertion can deadlock writers in different rooms when event-count triggers update the same account.
@@ -138,6 +151,8 @@ An exact redelivery can finish the write.
 Commit the event, crypto provenance, summary and search obligation together before emitting a live frame.
 If a successful redelivery encounters a pending event, re-decrypt its stored ciphertext and check that the row still matches before updating it.
 Only the winning recovery publishes the change.
+Match recovery, reason updates and startup markers to the original database row ID so a purge and reinsertion cannot inherit an earlier attempt.
+A recovery that updated no row counts as neither a success nor a reason to skip a future attempt.
 
 #### Test-only bridge admission
 
@@ -162,7 +177,11 @@ A single-client synthetic PostgreSQL test measured median write times of 4.57 ms
 A single combined transaction measured 2.17 ms but would authorize too late for SDK consumers.
 Under concurrent summary updates, changing the linked summary lock reduced median linked transaction time from 17.96 to 15.10 ms.
 Room serialization still limits throughput.
-These are local SQL comparisons with simplified inserts, not end-to-end sync latency estimates.
+These local SQL comparisons used simplified inserts and predate the event advisory lock and pending-envelope lookup.
+A separate PostgreSQL 18.7 run compared the reservation transaction alone, with one local client and 2,400 successful first claims per variant.
+Adding the advisory lock and an indexed lookup that found no pending event raised the median from 1.39 to 1.52 ms and the 95th percentile from 1.64 to 1.93 ms.
+This excludes decoding an existing envelope, lock contention and SDK processing.
+End-to-end latency with those checks remains to be measured.
 
 ## Proof of concept
 

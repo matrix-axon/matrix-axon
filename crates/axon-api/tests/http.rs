@@ -1916,6 +1916,12 @@ async fn event_read_carries_utd_reason() {
         .record_utd_reasons(
             account_id,
             &[axon_store::UtdReasonUpdate {
+                id: store
+                    .get_event(account_id, &utds[0])
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .id,
                 room_id: &room_id,
                 event_id: &utds[0],
                 reason: &axon_core::UtdReason::withheld("m.unverified"),

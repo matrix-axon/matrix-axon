@@ -24,7 +24,7 @@ use axon_search::IndexHandle;
 use axon_store::{
     Account, AccountAuthKind, AccountDataUpsert, EventCiphertext, EventCrypto, NewEvent,
     PendingUtd, RoomInviteSnapshot, RoomStateRedaction, RoomStateUpsert, RoomUnreadCounts, Store,
-    StoreError, TimelineWriteOutcome, UpsertedEvent,
+    StoreError, TimelineWriteOutcome,
 };
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::EncryptionInfo;
@@ -1029,7 +1029,7 @@ trait TimelineWrite: Send + Sync {
     fn upsert_event_outcome<'a>(
         &'a self,
         ev: &'a NewEvent<'_>,
-    ) -> impl Future<Output = Result<UpsertedEvent, StoreError>> + Send + 'a;
+    ) -> impl Future<Output = Result<TimelineWriteOutcome, StoreError>> + Send + 'a;
     fn insert_event_ciphertext<'a>(
         &'a self,
         row: &'a EventCiphertext<'_>,
@@ -1042,8 +1042,18 @@ trait TimelineWrite: Send + Sync {
 }
 
 impl TimelineWrite for Store {
-    async fn upsert_event_outcome(&self, ev: &NewEvent<'_>) -> Result<UpsertedEvent, StoreError> {
-        Store::upsert_event_outcome(self, ev).await
+    async fn upsert_event_outcome(
+        &self,
+        ev: &NewEvent<'_>,
+    ) -> Result<TimelineWriteOutcome, StoreError> {
+        if ev.event_type == "m.room.encrypted" {
+            self.upsert_pending_event(ev, crate::megolm_replay::message_bytes)
+                .await
+        } else {
+            Store::upsert_event_outcome(self, ev)
+                .await
+                .map(|event| TimelineWriteOutcome::Stored(event, None))
+        }
     }
 
     async fn insert_event_ciphertext(&self, row: &EventCiphertext<'_>) -> Result<(), StoreError> {
@@ -1176,12 +1186,6 @@ async fn persist_event_core<S: TimelineWrite>(
     } else {
         None
     };
-    let pending_utd = redecrypt::pending_utd_for_persisted(
-        &event_type,
-        ev.event_id().as_str(),
-        room_id,
-        &raw_val,
-    );
     let origin_ts = saturating_i64(u64::from(ev.origin_server_ts().0));
     let event_id = ev.event_id().as_str().to_owned();
     let room_id = room_id.to_owned();
@@ -1216,11 +1220,7 @@ async fn persist_event_core<S: TimelineWrite>(
             .upsert_decrypted_event(&new_ev, &meta.as_event_crypto(ingest.account_id, &event_id))
             .await
     } else {
-        ingest
-            .rows
-            .upsert_event_outcome(&new_ev)
-            .await
-            .map(|event| TimelineWriteOutcome::Stored(event, None))
+        ingest.rows.upsert_event_outcome(&new_ev).await
     };
     let (arrival_order, created, stored_trust) = match result {
         Ok(TimelineWriteOutcome::Stored(upserted, trust)) => {
@@ -1301,6 +1301,13 @@ async fn persist_event_core<S: TimelineWrite>(
     )
     .await;
 
+    let pending_utd = redecrypt::pending_utd_for_persisted(
+        arrival_order,
+        &event_type,
+        &event_id,
+        &room_id,
+        &new_ev.raw_event,
+    );
     let emit_live = matches!(utd, UtdCheck::Recheck(_));
     let (utd_reason, decrypted_arrival_order) = match (pending_utd, utd) {
         (Some(row), UtdCheck::Recheck(recheck)) => match recheck.recheck(&row).await {
@@ -5701,7 +5708,7 @@ mod persisted_utd_recheck_tests {
         async fn upsert_event_outcome(
             &self,
             ev: &NewEvent<'_>,
-        ) -> Result<UpsertedEvent, StoreError> {
+        ) -> Result<TimelineWriteOutcome, StoreError> {
             if self.fail {
                 return Err(StoreError::Sqlx(sqlx_core::Error::PoolClosed));
             }
@@ -5710,10 +5717,13 @@ mod persisted_utd_recheck_tests {
                 .expect("log")
                 .stored
                 .push(ev.event_id.to_owned());
-            Ok(UpsertedEvent {
-                arrival_order: 7,
-                created: true,
-            })
+            Ok(TimelineWriteOutcome::Stored(
+                UpsertedEvent {
+                    arrival_order: 7,
+                    created: true,
+                },
+                None,
+            ))
         }
 
         async fn insert_event_ciphertext(
@@ -5736,7 +5746,10 @@ mod persisted_utd_recheck_tests {
             if self.fail_crypto {
                 return Err(StoreError::Sqlx(sqlx_core::Error::PoolClosed));
             }
-            let outcome = self.upsert_event_outcome(ev).await?;
+            let TimelineWriteOutcome::Stored(outcome, _) = self.upsert_event_outcome(ev).await?
+            else {
+                unreachable!()
+            };
             self.log
                 .lock()
                 .expect("log")
