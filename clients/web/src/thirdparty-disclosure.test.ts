@@ -4,6 +4,7 @@ import {
   collectDisclosure,
   pickLicenseFile,
   pnpmCommand,
+  requireDisclosure,
 } from './thirdparty-disclosure'
 
 describe('pickLicenseFile', () => {
@@ -140,6 +141,27 @@ describe('collectDisclosure', () => {
     expect(result).toHaveLength(1)
     expect(result[0].name).toBe('alpha')
     expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+describe('requireDisclosure', () => {
+  const alpha = {
+    name: 'alpha',
+    version: '1.0.0',
+    license: 'MIT',
+    text: 'LICENSE TEXT',
+  }
+
+  it('refuses to build with an empty disclosure', () => {
+    expect(() => requireDisclosure([], 'build')).toThrow('disclosure is empty')
+  })
+
+  it('lets the dev server run without one', () => {
+    expect(requireDisclosure([], 'serve')).toEqual([])
+  })
+
+  it('passes a populated disclosure through', () => {
+    expect(requireDisclosure([alpha], 'build')).toEqual([alpha])
   })
 })
 

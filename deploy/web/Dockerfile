@@ -24,8 +24,11 @@ WORKDIR /web
 # corepack honors. (pnpm-workspace.yaml carries only an allowBuilds note — no
 # workspace globs — so a manifest-only copy resolves cleanly.)
 COPY clients/web/package.json clients/web/pnpm-lock.yaml clients/web/pnpm-workspace.yaml ./
-RUN --mount=type=cache,target=/pnpm-store \
-    pnpm install --frozen-lockfile --store-dir=/pnpm-store
+# Keep pnpm's store at its default location, in this stage's layers. The build's
+# `pnpm licenses list` reads it, and a BuildKit cache mount is absent from later
+# RUN steps and isn't restored with CI's layer cache. This stage is discarded,
+# so the runtime image doesn't grow.
+RUN pnpm install --frozen-lockfile
 
 # Sources, then the production build. The .git dir is excluded from the build
 # context, so vite's git-based version stamp can't run; pass the commit in as
