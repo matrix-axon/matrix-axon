@@ -56,6 +56,49 @@ fn member_limits_include_departures_and_never_accept_partial_results() {
 }
 
 #[test]
+fn malformed_profile_fields_do_not_invalidate_membership() {
+    let mut alice = event("alice", "join");
+    alice["content"]["displayname"] = json!(42);
+    let mut bob = event("bob", "invite");
+    bob["content"]["avatar_url"] = json!({"url": "mxc://localhost/bad"});
+    let mut left = event("left", "leave");
+    left["content"]["avatar_url"] = json!([]);
+    let mut carol = event("carol", "join");
+    carol["content"]["displayname"] = json!("bad\0name");
+    carol["content"]["avatar_url"] = Value::Null;
+    let mut dave = event("dave", "join");
+    dave["content"] = json!({"membership": "join"});
+
+    let kind = DetailKind::Members;
+    let DetailOutcome::Members { rows, .. } =
+        interpret(kind, list(vec![alice, bob, left, carol, dave]))
+    else {
+        panic!("unusable profile fields must not discard the snapshot")
+    };
+    assert_eq!(rows.len(), 5);
+    assert!(rows[0].display_name.is_none());
+    assert_eq!(
+        rows[0].avatar_url.as_deref(),
+        Some("mxc://localhost/avatar")
+    );
+    assert_eq!(rows[1].display_name.as_deref(), Some("Profile"));
+    assert!(rows[1].avatar_url.is_none());
+    assert_eq!(rows[2].membership, "leave");
+    assert!(rows[2..]
+        .iter()
+        .all(|m| m.display_name.is_none() && m.avatar_url.is_none()));
+
+    let mut bad_id = event("bad", "join");
+    bad_id["state_key"] = json!("invalid");
+    for invalid in [bad_id, event("bad", "invalid")] {
+        assert_eq!(
+            label(kind, list(vec![event("ok", "join"), invalid])),
+            "invalid_response"
+        );
+    }
+}
+
+#[test]
 fn member_queue_coalesces_and_only_evicts_its_own_oldest_observer() {
     let registry = RoomDetailAcquisitions::default();
     let account = Uuid::new_v4();
@@ -150,11 +193,19 @@ async fn member_refresh_notifies_observers_and_respects_failure_deadlines() {
     let mut f = fixture().await;
     let path = format!("rooms/{ROOM}/members");
     let job = RoomDetailJob::Members;
-    let reply = list(vec![event("alice", "join"), event("bob", "leave")]);
+    // A malformed profile on a departed user must not put the whole room
+    // into failure backoff or cause a second download before expiry.
+    let mut left = event("bob", "leave");
+    left["content"]["displayname"] = json!({"invalid": true});
+    let reply = list(vec![event("alice", "join"), left]);
     f.script.reply(path.clone(), reply.clone());
     f.run(job, false).await;
     assert_eq!(f.script.take_calls(), std::slice::from_ref(&path));
     assert_eq!(f.frames(), [RoomDetailSource::Members]);
+    let snapshot = &f.rows(DetailKind::Members).await[0];
+    assert_eq!(snapshot.value_status.as_deref(), Some("available"));
+    assert!(snapshot.failure.is_none());
+    assert!(snapshot.next_attempt_at.is_none());
     f.run(job, false).await;
     assert!(f.script.take_calls().is_empty());
     for observed in [false, true] {

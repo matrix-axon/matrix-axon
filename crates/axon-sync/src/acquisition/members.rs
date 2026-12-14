@@ -59,8 +59,23 @@ struct Event {
 #[derive(Deserialize)]
 struct Content {
     membership: String,
+    #[serde(default, deserialize_with = "profile_string")]
     displayname: Option<String>,
+    #[serde(default, deserialize_with = "profile_string")]
     avatar_url: Option<String>,
+}
+
+// Match the lazy projection's string-only profile fields. Borrow the
+// raw JSON so even a large object or array can be skipped without building
+// a value tree. PostgreSQL text also cannot store a NUL.
+fn profile_string<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let raw = <&RawValue>::deserialize(d)?.get();
+    if !raw.starts_with('"') {
+        return Ok(None);
+    }
+    Ok(serde_json::from_str::<String>(raw)
+        .ok()
+        .filter(|value| !value.contains('\0')))
 }
 
 #[derive(Deserialize)]
@@ -112,8 +127,6 @@ pub(super) fn parse(body: &[u8]) -> DetailOutcome {
             Some(&row.state_key),
             Some(&row.event_id),
             row.sender.as_ref(),
-            row.display_name.as_ref(),
-            row.avatar_url.as_ref(),
         ]
         .into_iter()
         .flatten()

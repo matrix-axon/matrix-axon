@@ -239,6 +239,7 @@ Restart from the first page on a cursor error, on reconnect, on reopening the pa
 `data.total` counts matching loaded members across all pages.
 For each user the later membership event wins, with the homeserver snapshot winning equal timestamps.
 A redaction of the same event in either source hides the profile.
+If a homeserver supplies a non-string display name or avatar URL, or a string containing a null character, Axon omits just that field from the snapshot.
 A winning departure removes the user before filtering and counting.
 A winning snapshot event supersedes any avatar from an older membership event, including a fallback profile avatar.
 For authoritative joined and invited counts use `/info`.

@@ -1,7 +1,8 @@
 # ADR 0137 — Complete member list and resolved member roles
 
 **Status:** Steps 1–3 implemented.
-Production timing and the post-deployment count check remain open.
+The production-host benchmark passed.
+The post-deployment count check remains open.
 [Issue 1467](https://github.com/matrix-axon/matrix-axon/issues/1467) tracks delivery across the server and clients.
 Server work continues in [issue 659](https://github.com/matrix-axon/matrix-axon/issues/659), part of [issue 653](https://github.com/matrix-axon/matrix-axon/issues/653).
 Extends the acquisition machinery of [ADR 0126](0126-room-detail-acquisition-and-coverage.md) under the rules of [ADR 0111](0111-cached-progressive-room-metadata.md), amends ADR 0126 decision 4 with a second job lane, and settles [issue 324](https://github.com/matrix-axon/matrix-axon/issues/324).
@@ -295,7 +296,11 @@ On the development host (Core Ultra 5 125H, PostgreSQL 16.16 in Docker), the rel
 It exercised the router with cached roles supplied by the test adapter and measured response serialization and JSON decoding as well as the query, merge, folding and sort.
 Ten warm reads of 100 rows took 25.8–29.3 ms on the first page and 26.1–29.8 ms after 19,500 rows.
 The initial snapshot transaction took 545 ms and the identical refresh took 122 ms with no user rows rewritten.
-These local timings leave the production-host check against the 100 ms threshold outstanding.
+
+On 2026-12-14 the same release test ran on the production host in a network-isolated container with a disposable PostgreSQL 16.15 database, two CPUs and 640 MiB of memory.
+Ten reads of 100 rows took 29.7–47.7 ms on the first page and 29.6–48.1 ms after 19,500 rows.
+The initial snapshot transaction took 511 ms and the identical refresh took 159 ms.
+All 20 reads finished below the 100 ms threshold in decision 3, so the server continues to merge and order on each read.
 
 To repeat the measurement, set `DATABASE_URL` to a disposable PostgreSQL database and run this command from the repository root.
 
