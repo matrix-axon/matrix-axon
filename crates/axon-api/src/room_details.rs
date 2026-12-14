@@ -221,7 +221,7 @@ pub struct RoomHomeserverDetailsDto {
 }
 
 /// The cached value, timing, and refresh of one homeserver detail.
-fn detail_parts(
+pub(crate) fn detail_parts(
     row: Option<&DetailRow>,
     activity: JobActivity,
 ) -> (

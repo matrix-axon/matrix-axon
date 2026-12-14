@@ -395,6 +395,16 @@ pub trait PowerLevelsSender: Send + Sync {
         changes: PowerLevelChanges,
     ) -> Result<(), SendError>;
 
+    /// Best-effort read from an already connected, joined SDK room.
+    /// Never connect or fetch upstream to decorate a member page.
+    async fn cached_power_levels(
+        &self,
+        _account_id: Uuid,
+        _room_id: &str,
+    ) -> Option<ResolvedPowerLevels> {
+        None
+    }
+
     /// Read this room's fully resolved power levels (defaults filled in).
     async fn power_levels(
         &self,

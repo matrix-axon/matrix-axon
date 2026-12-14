@@ -1250,3 +1250,239 @@ async fn nested_space_browse_only_queues_for_an_explicit_joined_root_request() {
     assert!(f.acquirer.take().is_empty());
     f.store.delete_account_row(f.account_id).await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn member_page_uses_cached_roles_and_never_schedules_acquisition() {
+    use common::{PowerLevelsCall, StubPowerLevels};
+    let f = joined_room().await;
+    let levels = Arc::new(StubPowerLevels::with_read(axon_core::ResolvedPowerLevels {
+        users_default: 7,
+        users: [("@b:localhost".to_owned(), 50)].into(),
+        privileged_creators: vec!["@a:localhost".into()],
+        ..Default::default()
+    }));
+    let app = axon_api::router(
+        read_state(f.store.clone())
+            .with_power_levels(levels.clone())
+            .with_room_detail_acquisition(f.acquirer.clone()),
+    );
+    for (id, name, membership) in [
+        ("@a:localhost", "José", "join"),
+        ("@b:localhost", "Jose", "join"),
+        ("@c:localhost", "Jose", "invite"),
+        ("@d:localhost", "Jose", "ban"),
+        ("@e:localhost", "Jose", "knock"),
+        ("@f:localhost", "Jose", "leave"),
+    ] {
+        f.state(
+            &f.room_id,
+            "m.room.member",
+            id,
+            json!({"membership":membership,"displayname":name}),
+        )
+        .await;
+    }
+    let url = format!("/v1/accounts/{}/rooms/{}/members", f.account_id, f.room_id);
+    let page = format!("{url}/page?q=JOSE&limit=2");
+    let (status, body) = get(&app, &page).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["total"], 5);
+    assert_eq!(data["complete"], false);
+    assert_eq!(
+        data["snapshot"],
+        json!({"status":"unknown","fetched_at":null,"expires_at":null,
+        "refresh":{"state":"idle","failure":null,"next_attempt_at":null}})
+    );
+    assert_eq!(data["roles"], "resolved");
+    assert_eq!(
+        data["members"][0],
+        json!({"user_id":"@a:localhost","membership":"join","display_name":"José",
+        "avatar_url":null,"power_level":"infinite","is_creator":true})
+    );
+    assert_eq!(data["members"][1]["power_level"], 50);
+    assert_eq!(data["members"][1]["is_creator"], false);
+    assert_eq!(
+        levels.calls(),
+        [PowerLevelsCall::CachedRead {
+            account_id: f.account_id,
+            room_id: f.room_id.clone()
+        }]
+    );
+
+    // Removing the boundary member cannot skip the next invitation.
+    let cursor = data["next_cursor"].as_str().unwrap();
+    f.state(
+        &f.room_id,
+        "m.room.member",
+        "@b:localhost",
+        json!({"membership":"leave"}),
+    )
+    .await;
+    let (_, body) = get(
+        &app,
+        &format!("{page}&cursor={cursor}&membership=join,invite,knock,ban"),
+    )
+    .await;
+    let data = &body["data"];
+    assert_eq!(data["total"], 4);
+    assert_eq!(data["members"][0]["user_id"], "@c:localhost");
+    assert_eq!(data["members"][0]["power_level"], 7);
+    assert_eq!(data["members"][1]["membership"], "knock");
+    let last = data["next_cursor"].as_str().unwrap();
+    let (_, body) = get(&app, &format!("{page}&cursor={last}")).await;
+    assert_eq!(body["data"]["members"][0]["membership"], "ban");
+    assert_eq!(body["data"]["next_cursor"], Value::Null);
+    let (_, body) = get(
+        &app,
+        &format!("{url}/page?membership=invite,join&min_level=999"),
+    )
+    .await;
+    assert_eq!(body["data"]["total"], 1);
+    assert_eq!(body["data"]["members"][0]["is_creator"], true);
+    let (_, body) = get(&app, &format!("{url}/page?q=%40C%3Aloc")).await;
+    assert_eq!(body["data"]["total"], 1);
+    let (_, body) = get(&app, &url).await;
+    assert!(body["data"].is_array());
+    assert!(f.acquirer.take().is_empty());
+    let n = levels.calls().len();
+    for query in [
+        "membership=leave",
+        "membership=join,broken",
+        "membership=",
+        "limit=0",
+        "limit=501",
+        "cursor=???",
+        &format!("cursor={cursor}"),
+    ] {
+        assert_eq!(
+            get(&app, &format!("{url}/page?{query}")).await.0,
+            StatusCode::BAD_REQUEST,
+            "{query}"
+        );
+    }
+    // With no current join the projection is still readable, but even a
+    // populated SDK cache cannot supply current roles.
+    let (status, body) = get(
+        &app,
+        &format!(
+            "/v1/accounts/{}/rooms/!unknown:localhost/members/page",
+            f.account_id
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["roles"], "unavailable");
+    assert_eq!(body["data"]["total"], 0);
+    assert_eq!(levels.calls().len(), n);
+    assert!(f.acquirer.take().is_empty());
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn member_page_withholds_redacted_profiles_and_unavailable_roles() {
+    let f = joined_room().await;
+    let state = RoomStateUpsert {
+        account_id: f.account_id,
+        room_id: &f.room_id,
+        event_type: "m.room.member",
+        state_key: "@private:localhost",
+        event_id: "$redacted",
+        sender: "@private:localhost",
+        origin_ts: 4,
+        content: Some(
+            json!({"membership":"join","displayname":"Sensitive","avatar_url":"mxc://localhost/private"}),
+        ),
+    };
+    f.store
+        .upsert_room_state_with_redaction(
+            &state,
+            None,
+            RoomStateRedaction::Redacted { event_id: None },
+        )
+        .await
+        .unwrap();
+    let url = format!(
+        "/v1/accounts/{}/rooms/{}/members/page",
+        f.account_id, f.room_id
+    );
+    let (status, body) = get(&f.app, &format!("{url}?q=private")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["roles"], "unavailable");
+    assert_eq!(
+        body["data"]["members"],
+        json!([{"user_id":"@private:localhost","membership":"join",
+        "display_name":null,"avatar_url":null,"power_level":null,"is_creator":null}])
+    );
+    assert_eq!(
+        get(&f.app, &format!("{url}?q=sensitive")).await.1["data"]["total"],
+        0
+    );
+    let (status, body) = get(&f.app, &format!("{url}?min_level=0")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"]["code"], "roles_unavailable");
+    assert!(f.acquirer.take().is_empty());
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn redacted_join_allows_cached_member_roles_but_never_acquisition() {
+    let f = joined_room().await;
+    let user = f
+        .store
+        .get_account(f.account_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .user_id;
+    let levels = Arc::new(common::StubPowerLevels::with_read(
+        axon_core::ResolvedPowerLevels {
+            privileged_creators: vec![user.clone()],
+            ..Default::default()
+        },
+    ));
+    let app = axon_api::router(
+        read_state(f.store.clone())
+            .with_power_levels(levels.clone())
+            .with_room_detail_acquisition(f.acquirer.clone()),
+    );
+    f.store
+        .upsert_room_state_with_redaction(
+            &RoomStateUpsert {
+                account_id: f.account_id,
+                room_id: &f.room_id,
+                event_type: "m.room.member",
+                state_key: &user,
+                event_id: "$redacted-join",
+                sender: &user,
+                origin_ts: 2,
+                content: Some(json!({"membership":"join"})),
+            },
+            Some(&user),
+            RoomStateRedaction::Redacted { event_id: None },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        f.store
+            .joined_epoch(f.account_id, &f.room_id)
+            .await
+            .unwrap(),
+        None
+    );
+    let path = format!(
+        "/v1/accounts/{}/rooms/{}/members/page?min_level=50",
+        f.account_id, f.room_id
+    );
+    let (status, body) = get(&app, &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["roles"], "resolved");
+    assert_eq!(body["data"]["members"][0]["power_level"], "infinite");
+    assert_eq!(body["data"]["members"][0]["user_id"], user);
+    assert_eq!(levels.calls().len(), 1);
+    assert!(f.acquirer.take().is_empty());
+    f.store.delete_account_row(f.account_id).await.unwrap();
+}

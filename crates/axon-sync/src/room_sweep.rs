@@ -106,7 +106,7 @@ impl RoomSweep {
         account_id: Uuid,
         cancel: &CancellationToken,
         worker: &'static str,
-        include_space_links: bool,
+        include_keyed_state: bool,
     ) -> Option<Vec<(OwnedRoomId, bool)>> {
         if cancel.is_cancelled() {
             return None;
@@ -122,7 +122,7 @@ impl RoomSweep {
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => return None,
-            result = tokio::time::timeout(Duration::from_secs(2), store.state_reconciliation_rooms(account_id, &self.cursor, include_space_links)) => result,
+            result = tokio::time::timeout(Duration::from_secs(2), store.state_reconciliation_rooms(account_id, &self.cursor, include_keyed_state)) => result,
         };
         match result {
             Ok(Ok(page)) => {

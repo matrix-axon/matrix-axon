@@ -1,0 +1,10 @@
+[
+  ["Ärger", "arger"],
+  ["José", "jose"],
+  ["Jose\u0301", "jose"],
+  ["İstanbul", "istanbul"],
+  ["Straße", "strasse"],
+  ["Ægir Œuvre Þór Łódź", "aegir oeuvre thor lodz"],
+  ["@ΜΑΡΙΑ:Example.org", "@μαρια:example.org"],
+  ["田中", "田中"]
+]

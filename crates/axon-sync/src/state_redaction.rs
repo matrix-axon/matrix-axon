@@ -49,6 +49,21 @@ const SPACE_LINK_TYPES: &[&str] = &["m.space.child", "m.space.parent"];
 
 type RepairCursor = (String, String);
 
+// A continuation must not restart an already drained scan. Otherwise a
+// room with many links and many redactions could keep itself queued forever.
+#[derive(Clone, Copy)]
+enum Visit {
+    Singletons,
+    Keyed,
+    Resume,
+}
+
+#[derive(Default)]
+struct RepairProgress {
+    links: Option<RepairCursor>,
+    members: Option<i64>,
+}
+
 pub(crate) async fn watch(
     client: Client,
     ctx: PersistContext,
@@ -57,7 +72,7 @@ pub(crate) async fn watch(
 ) {
     let mut tick = crate::room_sweep::interval();
     let mut sweep = crate::room_sweep::RoomSweep::new();
-    let mut pending = BTreeMap::<OwnedRoomId, RepairCursor>::new();
+    let mut pending = BTreeMap::<OwnedRoomId, RepairProgress>::new();
     let mut last_resumed = None;
     // Each tick advances the room sweep and gives one pending room another
     // page in round-robin order, even when hints keep arriving.
@@ -73,9 +88,25 @@ pub(crate) async fn watch(
         else {
             return;
         };
-        let mut rooms: HashMap<_, _> = page.into_iter().collect();
+        let mut rooms: HashMap<_, _> = page
+            .into_iter()
+            .map(|(room, keyed)| {
+                (
+                    room,
+                    if keyed {
+                        Visit::Keyed
+                    } else {
+                        Visit::Singletons
+                    },
+                )
+            })
+            .collect();
         // Live hints can precede the next room-page probe.
-        rooms.extend(take_hints(&mut hints).into_iter().map(|room| (room, true)));
+        rooms.extend(
+            take_hints(&mut hints)
+                .into_iter()
+                .map(|room| (room, Visit::Keyed)),
+        );
         let next = last_resumed
             .as_ref()
             .and_then(|last| {
@@ -85,20 +116,20 @@ pub(crate) async fn watch(
             })
             .or_else(|| pending.first_key_value());
         if let Some((room, _)) = next {
-            rooms.insert(room.clone(), true);
+            rooms.entry(room.clone()).or_insert(Visit::Resume);
             last_resumed = Some(room.clone());
         }
-        for (room_id, check_space_links) in rooms {
+        for (room_id, visit) in rooms {
             if cancel.is_cancelled() {
                 return;
             }
-            let mut after = pending.remove(&room_id);
+            let mut after = pending.remove(&room_id).unwrap_or_default();
             let outcome = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return,
-                result = tokio::time::timeout(Duration::from_secs(2), reconcile_joined_room(&ctx, &client, &room_id, check_space_links, &mut after)) => result,
+                result = tokio::time::timeout(Duration::from_secs(2), reconcile_joined_room(&ctx, &client, &room_id, visit, &mut after)) => result,
             };
-            if let Some(after) = after {
+            if after.links.is_some() || after.members.is_some() {
                 pending.insert(room_id.clone(), after);
             }
             if outcome.is_err() {
@@ -112,23 +143,34 @@ async fn reconcile_joined_room(
     ctx: &PersistContext,
     client: &Client,
     room_id: &OwnedRoomId,
-    check_space_links: bool,
-    after: &mut Option<RepairCursor>,
+    visit: Visit,
+    after: &mut RepairProgress,
 ) {
+    let fresh = matches!(visit, Visit::Keyed);
+    let check_links = fresh || after.links.is_some();
+    let check_members = fresh || after.members.is_some();
     let state = match client.get_room(room_id) {
         Some(room) => Some(room.state()),
-        // A space-link pass can use durable SDK membership even without a
+        // Keyed repair can use durable SDK membership even without a
         // live room. Ordinary sweep entries need no extra cache lookup.
-        None if check_space_links => stored_room_info(client, room_id)
+        None if check_links || check_members => stored_room_info(client, room_id)
             .await
             .map(|info| info.state()),
         None => None,
     };
     match state {
         Some(RoomState::Joined) => {
-            reconcile_room(ctx, client, room_id, check_space_links, after).await;
+            reconcile_room(ctx, client, room_id, check_links, &mut after.links).await;
+            if fresh && after.members.is_some() {
+                // A live redaction can be newer than the saved cursor. Check
+                // the newest page without losing progress on older targets.
+                reconcile_member_redactions(ctx, client, room_id, &mut None).await;
+            }
+            if check_members {
+                reconcile_member_redactions(ctx, client, room_id, &mut after.members).await;
+            }
         }
-        Some(_) => *after = None,
+        Some(_) => *after = RepairProgress::default(),
         // The SDK has no membership evidence yet. Keep the cursor for a retry.
         None => {}
     }
@@ -156,7 +198,7 @@ fn take_hints(hints: &mut mpsc::Receiver<OwnedRoomId>) -> HashSet<OwnedRoomId> {
 }
 
 /// Ordinary message redactions need no SDK singleton reads. A failed filter
-/// conservatively queues a hint; application of redaction is still SDK-only.
+/// conservatively queues a hint. A hint alone never authorizes redaction.
 pub(crate) async fn queue_redaction_hint(ctx: &PersistContext, room_id: &RoomId, target: &str) {
     let matched = tokio::time::timeout(
         Duration::from_secs(2),
@@ -191,7 +233,7 @@ pub(crate) async fn queue_state_hint(
 ) {
     match tokio::time::timeout(
         Duration::from_secs(2),
-        cached_state(ctx, client, room_id, event_type),
+        cached_state(ctx, client, room_id, event_type, ""),
     )
     .await
     {
@@ -205,7 +247,7 @@ pub(crate) async fn queue_state_hint(
     }
 }
 
-/// What the SDK cache holds for one singleton.
+/// What the SDK cache holds for one state tuple.
 enum Cached {
     /// The SDK never stored this state.
     Missing,
@@ -221,10 +263,11 @@ async fn cached_state(
     client: &Client,
     room_id: &RoomId,
     event_type: &str,
+    state_key: &str,
 ) -> Cached {
     let raw = match client
         .state_store()
-        .get_state_event(room_id, event_type.into(), "")
+        .get_state_event(room_id, event_type.into(), state_key)
         .await
     {
         Ok(Some(RawAnySyncOrStrippedState::Sync(raw))) => raw,
@@ -294,22 +337,82 @@ async fn reconcile_stored_state(
     let rules = info.room_version_rules_or_default();
     let levels = power_levels(client, room_id, &info, &rules).await;
     for candidate in candidates {
-        let event_type = candidate.event_type.clone();
         // Advance before the write so a locked tuple cannot starve the tail.
         // Unapplied tuples are eligible again when the next sweep wraps.
-        *after = Some((event_type.clone(), candidate.state_key.clone()));
-        if !redaction_authorized(&candidate.redaction, &candidate.sender, levels.as_ref()) {
-            tracing::debug!(account_id = %ctx.account_id, %room_id, event_type, "stored redaction is not authorized; left unapplied");
-            continue;
-        }
-        if let Some((ev, value)) = redact_stored(candidate, &rules.redaction) {
-            apply(ctx, room_id, &event_type, &ev, &value).await;
-        } else {
-            tracing::debug!(account_id = %ctx.account_id, %room_id, event_type, "stored state or its redaction is not redactable JSON");
-        }
+        *after = Some((candidate.event_type.clone(), candidate.state_key.clone()));
+        apply_stored(ctx, room_id, candidate, &rules, levels.as_ref(), false).await;
     }
     if !more {
         *after = None;
+    }
+}
+
+/// The SDK can prune a membership without dispatching it again. Follow
+/// stored redactions on both hints and sweeps (including after restart)
+/// and consult only the specific targeted SDK key.
+async fn reconcile_member_redactions(
+    ctx: &PersistContext,
+    client: &Client,
+    room_id: &OwnedRoomId,
+    after: &mut Option<i64>,
+) {
+    let candidates = match ctx
+        .store
+        .unapplied_member_redactions(ctx.account_id, room_id.as_str(), *after)
+        .await
+    {
+        Ok(candidates) => candidates,
+        Err(error) => {
+            tracing::warn!(account_id = %ctx.account_id, %room_id, reason = error.diagnostic_reason(), "member redaction read failed; sweep will retry");
+            return;
+        }
+    };
+    let more = candidates.len() == STATE_REDACTION_PAGE_SIZE;
+    if candidates.iter().all(|m| m.state.is_none()) {
+        *after = candidates.last().filter(|_| more).map(|m| m.arrival);
+        return;
+    }
+    let Some(info) = stored_room_info(client, room_id).await else {
+        return;
+    };
+    let rules = info.room_version_rules_or_default();
+    let levels = power_levels(client, room_id, &info, &rules).await;
+    for member in candidates {
+        // A blocked or unauthorized target cannot starve later repairs.
+        *after = Some(member.arrival);
+        let Some(s) = member.state else { continue };
+        if let Cached::Redacted(ev, value) =
+            cached_state(ctx, client, room_id, &s.event_type, &s.state_key).await
+        {
+            if ev.event_id().as_str() == s.event_id && ev.state_key() == s.state_key {
+                apply(ctx, room_id, &s.event_type, &ev, &value).await;
+                continue;
+            }
+        }
+        apply_stored(ctx, room_id, s, &rules, levels.as_ref(), member.proven).await;
+    }
+    if !more {
+        *after = None;
+    }
+}
+
+async fn apply_stored(
+    ctx: &PersistContext,
+    room_id: &OwnedRoomId,
+    candidate: UnappliedStateRedaction,
+    rules: &RoomVersionRules,
+    levels: Option<&RoomPowerLevels>,
+    proven: bool,
+) {
+    let event_type = candidate.event_type.clone();
+    if !proven && !redaction_authorized(&candidate.redaction, &candidate.sender, levels) {
+        tracing::debug!(account_id = %ctx.account_id, %room_id, event_type, "stored redaction is not authorized; left unapplied");
+        return;
+    }
+    if let Some((ev, value)) = redact_stored(candidate, &rules.redaction) {
+        apply(ctx, room_id, &event_type, &ev, &value).await;
+    } else {
+        tracing::debug!(account_id = %ctx.account_id, %room_id, event_type, "stored state or its redaction is not redactable JSON");
     }
 }
 
@@ -387,7 +490,7 @@ async fn reconcile_room(
     // seen before its pin state arrives can still be repaired.
     let mut stored_types = vec!["m.room.pinned_events"];
     for event_type in STATE_TYPES {
-        match cached_state(ctx, client, room_id, event_type).await {
+        match cached_state(ctx, client, room_id, event_type, "").await {
             Cached::Redacted(ev, value) => apply(ctx, room_id, event_type, &ev, &value).await,
             Cached::Missing if SUPPLEMENTARY_STATE_TYPES.contains(event_type) => {
                 stored_types.push(*event_type);
@@ -433,7 +536,14 @@ async fn apply(
     {
         Ok(true) => {
             tracing::debug!(account_id = %ctx.account_id, room_id = %room_id, event_type, event_id = %ev.event_id(), "reconciled redacted room state");
-            mark_room_state_changes(ctx, room_id, event_type, ev.state_key(), false);
+            // A redacted membership can no longer verify a space parent claim.
+            mark_room_state_changes(
+                ctx,
+                room_id,
+                event_type,
+                ev.state_key(),
+                event_type == "m.room.member",
+            );
         }
         Ok(false) => {}
         Err(_) => {
@@ -550,6 +660,178 @@ mod tests {
         (ctx, client, room_id, state_redaction_rx)
     }
 
+    async fn store_redaction(
+        ctx: &PersistContext,
+        room: &RoomId,
+        event_id: &str,
+        target: &str,
+        sender: &str,
+    ) -> serde_json::Value {
+        let raw = json!({"type":"m.room.redaction","event_id":event_id,"sender":sender,
+            "origin_server_ts":11,"redacts":target,"content":{"redacts":target}});
+        ctx.store
+            .upsert_event(&axon_store::NewEvent {
+                event_id,
+                room_id: room.as_str(),
+                account_id: ctx.account_id,
+                sender,
+                origin_ts: 11,
+                event_type: "m.room.redaction",
+                content: Some(raw["content"].clone()),
+                raw_event: raw.clone(),
+                megolm_session_id: None,
+                redacts: Some(target),
+                relates_to: None,
+                decrypted_body_text: None,
+            })
+            .await
+            .unwrap();
+        raw
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn late_member_redaction_repairs_the_page_without_state_redispatch() {
+        let (ctx, client, room, mut hints) = repair_fixture().await;
+        let member = "@alice:localhost";
+        let target = "$member:localhost";
+        let value = json!({"type":"m.room.member", "state_key":member, "sender":member,
+            "event_id":target, "origin_server_ts":10, "content":{"membership":"join",
+            "displayname":"Sensitive", "avatar_url":"mxc://localhost/private"}});
+        let raw: Raw<AnySyncStateEvent> = Raw::from_json_string(value.to_string()).unwrap();
+        let mut changes = StateChanges::default();
+        changes.add_state_event(&room, raw.deserialize().unwrap(), raw.clone());
+        client.state_store().save_changes(&changes).await.unwrap();
+        crate::engine::persist_room_state_value(
+            raw.deserialize().unwrap(),
+            &value,
+            &room,
+            &client,
+            &ctx,
+        )
+        .await;
+        ctx.room_details.take_pending();
+        let page = || ctx.store.projected_members(ctx.account_id, room.as_str());
+        assert_eq!(
+            page().await.unwrap()[0].display_name.as_deref(),
+            Some("Sensitive")
+        );
+
+        // No local moderator evidence. Only the SDK's exact redacted tuple
+        // authorizes this cross-server redaction.
+        let redaction = store_redaction(&ctx, &room, "$remove:other", target, "@mod:other").await;
+        let mut changes = StateChanges::default();
+        changes.add_redaction(
+            &room,
+            target.try_into().unwrap(),
+            Raw::from_json_string(redaction.to_string()).unwrap(),
+        );
+        client.state_store().save_changes(&changes).await.unwrap();
+        queue_redaction_hint(&ctx, &room, target).await;
+        let hinted = hints.try_recv().unwrap();
+        reconcile_joined_room(
+            &ctx,
+            &client,
+            &hinted,
+            Visit::Keyed,
+            &mut RepairProgress::default(),
+        )
+        .await;
+        let rows = page().await.unwrap();
+        assert_eq!(rows[0].membership, "join");
+        assert_eq!(rows[0].display_name, None);
+        assert_eq!(rows[0].avatar_url, None);
+        let row = ctx
+            .store
+            .room_state(ctx.account_id, room.as_str(), "m.room.member", member)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.redacted, Some(true));
+        assert_eq!(row.content, Some(json!({"membership":"join"})));
+        assert!(ctx.room_details.take_pending()[room.as_str()]
+            .contains(&axon_core::RoomDetailSource::Members));
+
+        // Neither replay nor a repeat hint may restore the profile.
+        crate::engine::persist_room_state_value(
+            raw.deserialize().unwrap(),
+            &value,
+            &room,
+            &client,
+            &ctx,
+        )
+        .await;
+        queue_redaction_hint(&ctx, &room, target).await;
+        assert!(hints.is_empty());
+        assert!(ctx.room_details.take_pending().is_empty());
+        assert_eq!(page().await.unwrap()[0].display_name, None);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn missed_member_hint_recovers_past_unrelated_redactions_and_ignores_replacements() {
+        let (ctx, client, room, _) = repair_fixture().await;
+        let state = RoomStateUpsert {
+            account_id: ctx.account_id,
+            room_id: room.as_str(),
+            event_type: "m.room.member",
+            state_key: "@alice:localhost",
+            event_id: "$old",
+            sender: "@alice:localhost",
+            origin_ts: 10,
+            content: Some(json!({"membership":"join","displayname":"Alice"})),
+        };
+        // Redaction before state, no live hint, no SDK copy of this tuple.
+        store_redaction(&ctx, &room, "$authorized", state.event_id, state.sender).await;
+        ctx.store.upsert_room_state(&state).await.unwrap();
+        store_redaction(&ctx, &room, "$unauthorized", state.event_id, "@x:other").await;
+        for i in 1..STATE_REDACTION_PAGE_SIZE {
+            store_redaction(
+                &ctx,
+                &room,
+                &format!("$other-{i}"),
+                "$message",
+                state.sender,
+            )
+            .await;
+        }
+        let sweep = ctx
+            .store
+            .state_reconciliation_rooms(ctx.account_id, "", true)
+            .await
+            .unwrap();
+        assert!(sweep.contains(&(room.to_string(), true)));
+        let mut progress = RepairProgress::default();
+        reconcile_joined_room(&ctx, &client, &room, Visit::Keyed, &mut progress).await;
+        assert!(progress.members.is_some());
+        assert!(ctx.room_details.take_pending().is_empty());
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut progress).await;
+        assert!(progress.members.is_none());
+        // A pending link page alone must not restart member history.
+        progress.links = Some(("m.space.child".into(), "!cursor:localhost".into()));
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut progress).await;
+        assert!(progress.members.is_none() && progress.links.is_none());
+        assert!(ctx.room_details.take_pending()[room.as_str()]
+            .contains(&axon_core::RoomDetailSource::Members));
+        let page = || ctx.store.projected_members(ctx.account_id, room.as_str());
+        assert_eq!(page().await.unwrap()[0].display_name, None);
+        ctx.store
+            .upsert_room_state(&RoomStateUpsert {
+                event_id: "$new",
+                origin_ts: 12,
+                ..state
+            })
+            .await
+            .unwrap();
+        reconcile_joined_room(&ctx, &client, &room, Visit::Keyed, &mut progress).await;
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut progress).await;
+        assert_eq!(
+            page().await.unwrap()[0].display_name.as_deref(),
+            Some("Alice")
+        );
+        assert!(ctx.room_details.take_pending().is_empty());
+    }
+
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn stored_space_repair_resumes_past_a_timeout_and_unauthorized_prefix() {
@@ -578,25 +860,7 @@ mod tests {
             } else {
                 "@foreign:example.org"
             };
-            let raw = json!({"type":"m.room.redaction","event_id":event_id,"sender":sender,
-                "origin_server_ts":11,"redacts":target,"content":{"redacts":target}});
-            ctx.store
-                .upsert_event(&axon_store::NewEvent {
-                    event_id: &event_id,
-                    room_id: room.as_str(),
-                    account_id: ctx.account_id,
-                    sender,
-                    origin_ts: 11,
-                    event_type: "m.room.redaction",
-                    content: Some(raw["content"].clone()),
-                    raw_event: raw,
-                    megolm_session_id: None,
-                    redacts: Some(&target),
-                    relates_to: None,
-                    decrypted_body_text: None,
-                })
-                .await
-                .unwrap();
+            store_redaction(&ctx, &room, &event_id, &target, sender).await;
         }
         let mut lock = ctx.store.pool().begin().await.unwrap();
         sqlx_core::query::query(
@@ -609,18 +873,18 @@ mod tests {
         .execute(&mut *lock)
         .await
         .unwrap();
-        let mut after = None;
+        let mut after = RepairProgress::default();
         assert!(tokio::time::timeout(
             Duration::from_millis(250),
-            reconcile_joined_room(&ctx, &client, &room, true, &mut after)
+            reconcile_joined_room(&ctx, &client, &room, Visit::Keyed, &mut after)
         )
         .await
         .is_err());
-        assert_eq!(after, Some(("m.space.child".into(), key(0))));
+        assert_eq!(after.links, Some(("m.space.child".into(), key(0))));
         lock.rollback().await.unwrap();
 
-        reconcile_joined_room(&ctx, &client, &room, true, &mut after).await;
-        assert_eq!(after, Some(("m.space.child".into(), key(last))));
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut after).await;
+        assert_eq!(after.links, Some(("m.space.child".into(), key(last))));
         for (i, redacted) in [(0, None), (1, None), (last, Some(true))] {
             let state = ctx
                 .store
@@ -635,6 +899,7 @@ mod tests {
             [axon_core::RoomDetailSource::SpaceGraph].into()
         );
 
+        let mut after = after.links;
         reconcile_room(&ctx, &client, &room, true, &mut after).await;
         assert!(after.is_none());
         reconcile_room(&ctx, &client, &room, true, &mut after).await;
@@ -655,17 +920,22 @@ mod tests {
         let (ctx, client, _, _) = repair_fixture().await;
         let room = "!missing:localhost".parse().unwrap();
         let cursor = ("m.space.child".to_owned(), "!child:localhost".to_owned());
-        let mut after = Some(cursor.clone());
+        let mut after = RepairProgress {
+            links: Some(cursor.clone()),
+            members: Some(23),
+        };
 
-        reconcile_joined_room(&ctx, &client, &room, true, &mut after).await;
-        assert_eq!(after, Some(cursor));
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut after).await;
+        assert_eq!(after.links, Some(cursor));
+        assert_eq!(after.members, Some(23));
 
         let mut changes = StateChanges::default();
         changes.add_room(RoomInfo::new(&room, RoomState::Left));
         client.state_store().save_changes(&changes).await.unwrap();
 
-        reconcile_joined_room(&ctx, &client, &room, true, &mut after).await;
-        assert_eq!(after, None);
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut after).await;
+        assert_eq!(after.links, None);
+        assert_eq!(after.members, None);
     }
 
     #[tokio::test]
@@ -687,7 +957,7 @@ mod tests {
         };
         ctx.store.upsert_room_state(&state).await.unwrap();
         assert!(matches!(
-            cached_state(&ctx, &client, &room, event_type).await,
+            cached_state(&ctx, &client, &room, event_type, "").await,
             Cached::Missing
         ));
 
@@ -743,7 +1013,7 @@ mod tests {
                 crate::engine::persist_room_state_value(ev, &value, room, client, ctx).await;
             }
         };
-        use axon_core::RoomDetailSource::{Metadata, SpaceGraph};
+        use axon_core::RoomDetailSource::{Members, Metadata, SpaceGraph};
         // Creation state can arrive while a membership write is in flight.
         persist(
             "m.room.member",
@@ -754,7 +1024,7 @@ mod tests {
         .await;
         assert_eq!(
             ctx.room_details.take_pending()[room.as_str()],
-            [SpaceGraph].into()
+            [SpaceGraph, Members].into()
         );
         persist(
             "m.room.create",
@@ -763,12 +1033,15 @@ mod tests {
             json!({"type":"m.space","room_version":"11"}),
         )
         .await;
-        ctx.room_details.take_pending();
+        assert_eq!(
+            ctx.room_details.take_pending()[room.as_str()],
+            [Metadata, SpaceGraph, Members].into()
+        );
         let levels = json!({"users":{"@alice:localhost":0},"state_default":50});
         persist("m.room.power_levels", "", "$demotion", levels.clone()).await;
         assert_eq!(
             ctx.room_details.take_pending()[room.as_str()],
-            [Metadata, SpaceGraph].into()
+            [Metadata, SpaceGraph, Members].into()
         );
         persist("m.room.power_levels", "", "$demotion", levels).await;
         assert!(ctx.room_details.take_pending().is_empty());
@@ -781,8 +1054,16 @@ mod tests {
         .await;
         assert_eq!(
             ctx.room_details.take_pending()[room.as_str()],
-            [SpaceGraph].into()
+            [SpaceGraph, Members].into()
         );
+        persist(
+            "m.room.member",
+            "@alice:localhost",
+            "$departure",
+            json!({"membership":"leave"}),
+        )
+        .await;
+        assert!(ctx.room_details.take_pending().is_empty());
     }
 
     /// A synced redaction must prune supplementary state even if the SDK
@@ -1187,7 +1468,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 axon_core::RoomDetailSource::Metadata,
-                axon_core::RoomDetailSource::SpaceGraph
+                axon_core::RoomDetailSource::SpaceGraph,
+                axon_core::RoomDetailSource::Members
             ]
         );
         // Repeated repair is idempotent; it cannot recreate purged state.

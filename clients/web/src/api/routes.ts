@@ -62,6 +62,7 @@ export const API_ROUTES = [
   '/v1/accounts/{account_id}/rooms/{room_id}/kick',
   '/v1/accounts/{account_id}/rooms/{room_id}/leave',
   '/v1/accounts/{account_id}/rooms/{room_id}/members',
+  '/v1/accounts/{account_id}/rooms/{room_id}/members/page',
   '/v1/accounts/{account_id}/rooms/{room_id}/metadata',
   '/v1/accounts/{account_id}/rooms/{room_id}/name',
   '/v1/accounts/{account_id}/rooms/{room_id}/notification-mode',

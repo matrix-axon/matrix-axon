@@ -99,28 +99,39 @@ Absence of the SDK marker does not prove that content is original rather than se
 An empty object or NULL content alone never establishes redaction.
 Already-redacted state can retain room-version-protected fields and remain `available` or `partial`.
 Axon uses the SDK's retained content instead of implementing its own pruning rules.
-A raw timeline redaction row alone never changes the metadata's evidence or withholds its content, with one exception below for state the SDK never holds.
+A raw timeline redaction alone never establishes that the sender was authorized to redact the target.
 This also avoids withholding legitimate protected fields in pre-migration rows that already contain a redacted form.
 
-A bounded worker reconciles SDK-redacted singleton state into the shared `room_state` projection.
-It covers the eight metadata types plus name, topic, avatar, and tombstone, so `/metadata`, `/info`, room-list summaries, and space display enrichment use the same retained state.
-It does not enumerate membership or space-link state keys.
-Live redactions enqueue a hint only if the target event ID matches a current metadata/display singleton in the same account and room.
-The filter uses fixed primary-key probes, with a two-second deadline; failure conservatively queues a hint, without treating the timeline row as evidence.
+A bounded worker reconciles redacted state into the shared `room_state` projection.
+It checks the eight metadata types plus name, topic, avatar, tombstone and pins, as well as space links and member events.
+Live redactions enqueue a hint when the target event ID matches a current tuple of one of these types in the same account and room.
+The filter uses indexed lookups with a two-second deadline and conservatively queues a hint on failure.
 Marker-free singleton state writes check only their own SDK cache entry and enqueue a hint if that same event is already redacted there.
 Ordinary message redactions and normal initial hydration therefore do not enqueue full room scans.
 The state-write check closes redaction-before-state delivery races when the target filter saw no tuple yet.
 These checks wait for bounded local I/O, never for the subsequent repair.
-Each account has one paced worker, a 32-entry hint queue, and at most eight active rooms per tick: four hints and four rooms from a keyset-paged room-summary sweep.
+Each account has one paced worker and a 32-entry hint queue.
+Each tick handles up to four hinted rooms, four rooms from a keyset-paged room-summary sweep and one pending room in round-robin order.
 Duplicate hints coalesce; draining stops at four distinct rooms, leaving the channel tail for the next tick.
 Queue overflow and interrupted jobs heal through subsequent sweeps.
-The worker reads twelve singleton SDK cache entries per room, bounds raw JSON before decoding to 128 KiB, and uses a two-second deadline for each room and each sweep-page read.
+The worker reads thirteen singleton SDK cache entries per room, bounds raw JSON before decoding to 128 KiB, and uses a two-second deadline for each room and each sweep-page read.
 Guest-access and server-ACL state usually reaches Axon only through the supplementary connection, so the SDK cache may hold no copy to repair from, and that connection does not redeliver a redacted target.
 When the SDK has no entry of either type, the worker makes one more bounded query for a stored `m.room.redaction` event targeting Axon's current tuple of that type (tuples up to 128 KiB, redactions up to 64 KiB, under the reconciliation deadlines).
 A homeserver delivers redactions it has accepted but not applied: from room version 3 it applies one only after confirming that its sender may redact others' events or is on the target sender's server.
 The worker applies a stored redaction only under that same rule, using the room's current power levels from the SDK cache; without them, only a redaction from the target sender's server applies.
 It then redacts the tuple as the SDK store would: ruma's `redact` under the room-version rules of the SDK's stored room info.
 The result goes through the same event-ID-guarded repair write, so a replacement is never touched by its predecessor's redaction.
+
+For member repair the worker follows stored redactions newest first in pages of 32, looking up current member tuples by target event ID without scanning the member list.
+Each sweep revisits the redaction history of joined rooms, including ordinary message redactions that match no member.
+The work per pass grows with the number of stored redactions even when no profiles change.
+Rechecking older redactions lets the worker repair a member event that arrived after its redaction or lacked authorization evidence on the first pass.
+A new hint checks the newest page even while an older page is pending.
+The worker uses the SDK's redacted copy when the event ID and state key match.
+Otherwise it requires a stored redaction proof or the authorization check above before applying room-version pruning.
+The startup migration builds partial indexes on `events` and `room_state` for these lookups.
+Both tables are scanned once and writes to them can wait until the migration commits.
+
 Ticks run once per second with missed ticks skipped; after a complete sweep the next sweep waits five minutes.
 That idle interval reduces repeated background SQLite reads; retained non-joined rooms can still occupy cheap sweep-page slots, but the worker checks SDK membership before reading singleton state.
 All acquisition is local SDK cache I/O; this worker makes no homeserver requests.
@@ -197,6 +208,43 @@ The TUI's `/whereami` (ADR 0114) and the web client's Room Information Members r
 
 Two maintenance improvements remain deferred: sharing each account's traversal between the count and redaction workers to reduce database round trips, and automatically checking that the documented SDK patch reproduces the vendored source from the pinned release archive.
 The workers currently share traversal code but keep independent cursors and deadlines.
+
+## Paginated room members
+
+`GET /v1/accounts/{account_id}/rooms/{room_id}/members/page` searches the locally projected membership of one room ([ADR 0137](adr/0137-complete-member-list-and-resolved-roles.md), step 2).
+For example, `GET …/members/page?membership=join&min_level=50&limit=25` lists up to 25 loaded joined members at level 50 or higher.
+The read never requests a member list or profiles from the homeserver.
+The legacy `GET …/members` still returns its unpaginated array for sender names and mentions.
+
+- `membership` accepts any comma-separated subset of `join`, `invite`, `knock` and `ban`, in any order.
+  Omit it for all four.
+  An empty value, `leave` or any other group returns 400.
+- `q` matches a substring of the display name or Matrix ID using Unicode lowercase and Latin accent folding.
+  For example, `q=jose` matches “José”.
+  A redacted membership contributes neither a display name nor an avatar.
+  If the redaction arrives later, the old profile can remain visible and searchable until the local worker repairs it and emits `room_details.changed` with source `members`.
+- `min_level` is an inclusive integer threshold.
+  A privileged creator in a room using version 12 or later has `is_creator: true` and `power_level: "infinite"`, above every numeric threshold.
+  Other members have their explicit or default numeric power level.
+- `limit` defaults to 100 and accepts 1 through 500.
+  Pass the returned `next_cursor` as `cursor` with the same account, room and filters until it is null.
+  A malformed or mismatched cursor returns 400.
+
+The response's `data.members` array follows the group order above, then folded display name (Matrix ID when blank or absent), then Matrix ID.
+Pages reflect live state, so a rename or membership change can move a member across the cursor.
+For an unusually long name that would exceed the cursor size limit, a change to the boundary key can invalidate that cursor.
+Restart from the first page on a cursor error, on reconnect, on reopening the panel and when `room_details.changed` names `members`.
+
+`data.total` counts matching loaded members across all pages.
+Even the last page reports `complete: false`, `snapshot.status: "unknown"` and `snapshot.refresh.state: "idle"` until [snapshot acquisition](https://github.com/matrix-axon/matrix-axon/issues/1469) ships.
+Use `/info` for authoritative counts.
+
+`data.roles` is `resolved` when the active account's joined SDK room supplies cached power levels.
+Otherwise it is `unavailable` and both `power_level` and `is_creator` are null.
+In that case a request with `min_level` returns 409 with `error.code` equal to `roles_unavailable`.
+A cold or busy account can temporarily have unavailable roles.
+A redacted membership that retains `membership: join` still allows local role resolution.
+It does not authorize a homeserver fetch.
 
 ## Room member identity changes
 
@@ -522,6 +570,7 @@ A `room_details.changed` WebSocket frame tells a client which room or account re
 | `space_graph`        | `GET …/spaces/graph`       | A space link or the account's join, visibility, or parent-claim evidence changed                                                                                                 |
 | `space_browse`       | `GET …/space/browse`       | An explicit nested crawl updated the frame's joined root. Re-read `GET …/spaces/discovered` for cached sidebar memberships.                                                      |
 | `pinned`             | `GET …/pinned`             | The room's stored `m.room.pinned_events` singleton changed.                                                                                                                      |
+| `members`            | `GET …/members/page`       | A projected member, the room's power levels or its creation state changed.                                                                                                       |
 
 An acquisition job also publishes its source when it ends if a read reported it as `queued` or `running`, so a panel showing a refresh in progress learns it finished even when nothing changed.
 A job dropped from a full queue publishes its source only if a read had seen it.

@@ -35,6 +35,15 @@ fn summary_display_state(event_type: &str, state_key: &str) -> bool {
         )
 }
 
+/// Current membership fields needed for a page, with redacted profile data removed.
+#[derive(Debug, Clone)]
+pub struct ProjectedMember {
+    pub user_id: String,
+    pub membership: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
 /// Changes made by a current room-state write.
 #[derive(Debug)]
 pub struct RoomStateChanges {
@@ -42,6 +51,15 @@ pub struct RoomStateChanges {
     /// A third-party membership change can affect the space graph.
     /// Missing creation state is treated as a possible space.
     pub space_member_changed: bool,
+}
+
+/// One candidate in a room's redaction stream. A recorded timeline proof
+/// stays valid even if the moderator has since been demoted.
+pub struct MemberRedaction {
+    pub arrival: i64,
+    pub proven: bool,
+    /// None for an unrelated or already repaired target. Still advance the cursor.
+    pub state: Option<UnappliedStateRedaction>,
 }
 
 /// A current tuple and the stored redaction event that targets it
@@ -489,25 +507,27 @@ impl Store {
     }
 
     /// Keyset-page room IDs. State repair can also request a cheap partial
-    /// index probe for current, unredacted space links in each room.
+    /// index probe for space links or possible membership redactions.
     pub async fn state_reconciliation_rooms(
         &self,
         account_id: Uuid,
         after: &str,
-        include_space_links: bool,
+        include_keyed_state: bool,
     ) -> Result<Vec<(String, bool)>, StoreError> {
         let mut tx = self.reconciliation_transaction().await?;
         let rooms = sqlx_core::query_as::query_as::<Postgres, (String, bool)>(
             "SELECT summary.room_id, CASE WHEN $3::boolean THEN EXISTS (\
                  SELECT 1 FROM room_state s WHERE s.account_id = $1 AND s.room_id = summary.room_id \
                    AND s.event_type IN ('m.space.child', 'm.space.parent') \
-                   AND s.redacted IS DISTINCT FROM true) ELSE false END \
+                   AND s.redacted IS DISTINCT FROM true) OR EXISTS (\
+                 SELECT 1 FROM events r WHERE r.account_id = $1 AND r.room_id = summary.room_id \
+                   AND r.event_type = 'm.room.redaction' AND r.redacts IS NOT NULL) ELSE false END \
              FROM room_summaries summary WHERE summary.account_id = $1 AND summary.room_id > $2 \
              ORDER BY summary.room_id LIMIT 4",
         )
         .bind(account_id)
         .bind(after)
-        .bind(include_space_links)
+        .bind(include_keyed_state)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -515,7 +535,7 @@ impl Store {
     }
 
     /// Match a live redaction target against a fixed set of singleton types
-    /// and the two keyed space relationship types.
+    /// and keyed space links or an unredacted member tuple.
     pub async fn is_state_reconciliation_target(
         &self,
         account_id: Uuid,
@@ -529,7 +549,10 @@ impl Store {
                AND state_key = '' AND event_type = ANY($4)) \
              OR EXISTS (SELECT 1 FROM room_state \
              WHERE account_id = $1 AND room_id = $2 AND event_id = $3 \
-               AND event_type IN ('m.space.child', 'm.space.parent'))",
+               AND event_type IN ('m.space.child', 'm.space.parent')) \
+             OR EXISTS (SELECT 1 FROM room_state \
+             WHERE account_id = $1 AND room_id = $2 AND event_id = $3 \
+               AND event_type = 'm.room.member' AND redacted IS DISTINCT FROM true)",
         )
         .bind(account_id)
         .bind(room_id)
@@ -621,6 +644,91 @@ impl Store {
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// Walk the room's partial redaction index newest first and probe the
+    /// current member by event ID. The lateral limit keeps the lookup keyed
+    /// even for a room with many members and no matching redactions.
+    /// Each redaction gets its own position so an unauthorized one cannot
+    /// hide a later authorized redaction of the same member.
+    pub async fn unapplied_member_redactions(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        before: Option<i64>,
+    ) -> Result<Vec<MemberRedaction>, StoreError> {
+        use sqlx_core::from_row::FromRow;
+        let mut tx = self.reconciliation_transaction().await?;
+        // Limit before matching, so even a long run of ordinary message
+        // redactions advances in bounded steps. Only transfer matching JSON.
+        let rows = sqlx_core::query::query(
+            "SELECT r.id, s.*, CASE WHEN s.event_id IS NOT NULL THEN r.raw_event END AS redaction,
+                    EXISTS (SELECT 1 FROM event_redaction_proofs p
+                            WHERE p.account_id = $1 AND p.room_id = $2
+                              AND p.redaction_event_id = r.event_id AND p.target_event_id = s.event_id) AS proven
+             FROM (
+                 SELECT id, event_id, redacts, raw_event FROM events
+                 WHERE account_id = $1 AND room_id = $2 AND id < $3
+                   AND event_type = 'm.room.redaction' AND redacts IS NOT NULL
+                 ORDER BY id DESC LIMIT $4
+             ) r LEFT JOIN LATERAL (
+                 SELECT event_type, state_key, event_id, sender, origin_ts, content
+                 FROM room_state
+                 WHERE account_id = $1 AND room_id = $2 AND event_id = r.redacts
+                   AND event_type = 'm.room.member' AND redacted IS DISTINCT FROM true
+                   AND COALESCE(octet_length(content::text), 0) <= 131072
+                   AND octet_length(r.raw_event::text) <= 65536
+                 LIMIT 1
+             ) s ON true ORDER BY r.id DESC",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(before.unwrap_or(i64::MAX))
+        .bind(STATE_REDACTION_PAGE_SIZE as i64)
+        .try_map(|row: PgRow| {
+            Ok(MemberRedaction {
+                arrival: row.try_get("id")?,
+                proven: row.try_get("proven")?,
+                state: row.try_get::<Option<&str>, _>("event_id")?
+                    .map(|_| UnappliedStateRedaction::from_row(&row)).transpose()?,
+            })
+        })
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows)
+    }
+
+    /// Read only the fields used by member pages through the hot read pool.
+    /// Keep the original membership even when a redaction strips the profile.
+    pub async fn projected_members(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<Vec<ProjectedMember>, StoreError> {
+        let rows = sqlx_core::query::query(
+            "SELECT state_key, content->>'membership' AS membership,
+                    CASE WHEN redacted IS DISTINCT FROM true AND jsonb_typeof(content->'displayname') = 'string'
+                         THEN content->>'displayname' END AS display_name,
+                    CASE WHEN redacted IS DISTINCT FROM true AND jsonb_typeof(content->'avatar_url') = 'string'
+                         THEN content->>'avatar_url' END AS avatar_url
+             FROM room_state
+             WHERE account_id = $1 AND room_id = $2 AND event_type = 'm.room.member'
+               AND content->>'membership' IN ('join', 'invite', 'knock', 'ban')"
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .try_map(|row: PgRow| {
+            Ok(ProjectedMember {
+                user_id: row.try_get("state_key")?,
+                membership: row.try_get("membership")?,
+                display_name: row.try_get("display_name")?,
+                avatar_url: row.try_get("avatar_url")?,
+            })
+        })
+        .fetch_all(&self.read_pool)
+        .await?;
         Ok(rows)
     }
 

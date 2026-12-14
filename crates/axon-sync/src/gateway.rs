@@ -2911,7 +2911,31 @@ impl SdkGateway {
         room_id: &str,
     ) -> Result<ResolvedPowerLevels, GatewayError> {
         let room = self.room(account_id, room_id).await?;
-        ensure_joined(&room)?;
+        Self::read_power_levels(&room, account_id, room_id).await
+    }
+
+    /// A cold or busy account cannot supply roles. Never initiate a connection
+    /// from the member list or wait on the account lifecycle lock.
+    pub async fn cached_power_levels(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Option<ResolvedPowerLevels> {
+        let room = self
+            .manager
+            .cached(account_id)?
+            .room(&RoomId::parse(room_id).ok()?)?;
+        Self::read_power_levels(&room, account_id, room_id)
+            .await
+            .ok()
+    }
+
+    async fn read_power_levels(
+        room: &Room,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<ResolvedPowerLevels, GatewayError> {
+        ensure_joined(room)?;
         let power_levels = room
             .power_levels()
             .await
@@ -6003,6 +6027,14 @@ mod tests {
 
         assert_eq!(resolved.own_level, ResolvedUserLevel::Infinite);
         assert_eq!(
+            resolved.for_user("@zed:example.org"),
+            ResolvedUserLevel::Infinite
+        );
+        assert_eq!(
+            resolved.for_user("@bob:example.org"),
+            ResolvedUserLevel::Int(0)
+        );
+        assert_eq!(
             resolved.privileged_creators,
             vec!["@alice:example.org", "@zed:example.org"],
             "creators are listed, sorted, though `users` cannot name them"
@@ -6041,6 +6073,7 @@ mod tests {
         let resolved = resolve_power_levels(power_levels, &alice, uuid::Uuid::nil(), ROOM);
 
         assert_eq!(resolved.own_level, ResolvedUserLevel::Int(100));
+        assert_eq!(resolved.for_user(alice.as_str()), resolved.own_level);
         assert!(resolved.privileged_creators.is_empty());
         assert_eq!(resolved.users.get("@alice:example.org"), Some(&100));
     }
@@ -6301,6 +6334,21 @@ mod disowned_room_tests {
             .await
             .expect("restore a session so the leave is actually sent");
         client
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn cached_power_levels_do_not_wait_for_a_busy_client() {
+        let account_id = Uuid::new_v4();
+        let (gateway, manager) = gateway_for(serve(Router::new()).await, account_id).await;
+        let _guard = manager.lock_client_requests(account_id).await;
+        let levels = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            gateway.cached_power_levels(account_id, "!r:localhost"),
+        )
+        .await
+        .expect("a member page must not wait on account lifecycle work");
+        assert!(levels.is_none());
     }
 
     /// Review of #1210 and #1292: a profile avatar uploads outside the media

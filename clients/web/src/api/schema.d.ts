@@ -1273,12 +1273,35 @@ export interface paths {
         };
         /**
          * List room members
-         * @description List the current members of a room — the resolved `m.room.member` state,
-         *     one entry per user. Useful for seeding a display-name map without requiring
+         * @description List locally projected `m.room.member` state, one entry per user.
+         *     Lazy loading can leave this list partial. Use `/members/page` for paging,
+         *     search, coverage and roles. Useful for seeding a display-name map without requiring
          *     membership events to appear in the loaded timeline. An unknown
          *     `account_id`/`room_id` yields an empty list (200), not a 404.
          */
         get: operations["room_members"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/{account_id}/rooms/{room_id}/members/page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List and search projected room members
+         * @description Reads local state only. Membership can be partial even on the last page.
+         *     Ordered by membership (join, invite, knock, ban), folded display name
+         *     or Matrix ID, then Matrix ID. Re-read on room_details.changed source members.
+         */
+        get: operations["member_page"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3533,6 +3556,19 @@ export interface components {
                 avatar_url?: string | null;
                 display_name?: string | null;
                 user_id: string;
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_MemberPage: {
+            data: {
+                /** @description False while the list is based only on lazily loaded state. */
+                complete: boolean;
+                members: components["schemas"]["PageMember"][];
+                next_cursor?: string | null;
+                roles: components["schemas"]["MemberRoles"];
+                snapshot: components["schemas"]["MemberSnapshot"];
+                /** @description Matching members across all pages of the available data. */
+                total: number;
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -6332,6 +6368,26 @@ export interface components {
             /** @description Matrix user ID (the `m.room.member` state key). */
             user_id: string;
         };
+        MemberPage: {
+            /** @description False while the list is based only on lazily loaded state. */
+            complete: boolean;
+            members: components["schemas"]["PageMember"][];
+            next_cursor?: string | null;
+            roles: components["schemas"]["MemberRoles"];
+            snapshot: components["schemas"]["MemberSnapshot"];
+            /** @description Matching members across all pages of the available data. */
+            total: number;
+        };
+        /** @enum {string} */
+        MemberRoles: "resolved" | "unavailable";
+        MemberSnapshot: {
+            /** Format: int64 */
+            expires_at?: number | null;
+            /** Format: int64 */
+            fetched_at?: number | null;
+            refresh: components["schemas"]["DetailRefreshDto"];
+            status: components["schemas"]["HomeserverDetailStatus"];
+        };
         /** @description Body of `POST /v1/management/tokens`. */
         MintTokenRequest: {
             /**
@@ -6458,6 +6514,16 @@ export interface components {
              *     bound but cannot produce a session.
              */
             sign_in_available: boolean;
+        };
+        PageMember: {
+            /** @description Avatar from the membership event, without a profile lookup. */
+            avatar_url?: string | null;
+            display_name?: string | null;
+            /** @description True for privileged creators. Null when roles are unavailable. */
+            is_creator?: boolean | null;
+            membership: string;
+            power_level?: null | components["schemas"]["UserPowerLevelDto"];
+            user_id: string;
         };
         /**
          * @description Request body for setting a room's power levels (`PUT
@@ -12229,6 +12295,71 @@ export interface operations {
                 headers: {
                     /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
                     "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    member_page: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated subset of join, invite, knock and ban. Defaults to all four. */
+                membership?: string;
+                /** @description Substring of the display name or Matrix ID, ignoring case and Latin accents. */
+                q?: string;
+                /** @description Minimum resolved power level. Infinite levels always match. */
+                min_level?: number;
+                /** @description Number of rows to return, from 1 to 500. Defaults to 100. */
+                limit?: number;
+                /** @description Opaque next_cursor from a page with the same room and filters. */
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching projected members and role availability */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_MemberPage"];
+                };
+            };
+            /** @description Invalid filter, limit, room ID or cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description roles_unavailable when min_level requires unavailable levels */
+            409: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
