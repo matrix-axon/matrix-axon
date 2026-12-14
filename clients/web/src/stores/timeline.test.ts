@@ -241,6 +241,25 @@ describe('createTimelineStore', () => {
     const page = (events: EventDto[]) =>
       HttpResponse.json({ data: { events, next_cursor: null } })
 
+    it('leaves the placeholder to the next head when recovery is canceled', async () => {
+      server.use(http.get(TIMELINE_PATH, () => page([event('$live', 200)])))
+      const store = makeStore()
+      // A frame before the initial GET sends the recovery through refreshHead.
+      store.ingestLive(event('$live', 200))
+      const controller = new AbortController()
+      const load = store.loadLatest({
+        reason: 'resume',
+        signal: controller.signal,
+      })
+      controller.abort()
+      expect(await load).toBe('superseded')
+      expect(store.loading.value).toBe(true)
+      expect(store.error.value).toBeNull()
+
+      expect(await store.loadLatest()).toBe('applied')
+      expect(store.loading.value).toBe(false)
+    })
+
     it('ignores a warm pre-resume page that arrives after the repaired timeline', async () => {
       let release!: () => void
       const gate = new Promise<void>((resolve) => {

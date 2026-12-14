@@ -6186,50 +6186,61 @@ describe('RoomPage reconnect gap-fill', () => {
     expect(headLoads()).toBe(1)
   })
 
-  it('repairs missed messages, members and the room list on a short mobile resume without a socket open', async () => {
-    const services = testServices({ mobile: true })
-    services.live.start()
-    onTestFinished(() => services.live.stop())
-    const members = vi.fn(() => [member('@alice:hs', 'join', 'Alice')])
-    const { findByText } = renderRoom([event('$1', T0)], { services, members })
-    await waitFor(() => expect(members).toHaveBeenCalled())
-    members.mockClear()
-    await findByText('body of $1')
-    await services.rooms.ensureLoaded()
-    let lists = 0
-    let heads = 0
-    server.use(
-      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
-        ++lists === 1
-          ? new HttpResponse(null, { status: 503 })
-          : HttpResponse.json({ data: [] }),
-      ),
-      http.get(TIMELINE_PATH, () =>
-        ++heads === 1
-          ? HttpResponse.error()
-          : HttpResponse.json({
-              data: {
-                events: [event('$missed', T0 + 1), event('$1', T0)],
-                next_cursor: null,
-              },
-            }),
-      ),
-    )
-    const hidden = vi.spyOn(document, 'hidden', 'get')
-    try {
-      for (const value of [true, false]) {
-        hidden.mockReturnValue(value)
-        document.dispatchEvent(new Event('visibilitychange'))
+  it.each([
+    { hiddenMs: 999, rosters: 0 },
+    { hiddenMs: 1000, rosters: 1 },
+  ])(
+    'repairs messages and the room list after $hiddenMs ms hidden with $rosters roster reads',
+    async ({ hiddenMs, rosters }) => {
+      let now = T0
+      const services = testServices({ mobile: true, now: () => now })
+      services.live.start()
+      onTestFinished(() => services.live.stop())
+      const members = vi.fn(() => [member('@alice:hs', 'join', 'Alice')])
+      const { findByText } = renderRoom([event('$1', T0)], {
+        services,
+        members,
+      })
+      await waitFor(() => expect(members).toHaveBeenCalled())
+      members.mockClear()
+      await findByText('body of $1')
+      await services.rooms.ensureLoaded()
+      let lists = 0
+      let heads = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          ++lists === 1
+            ? new HttpResponse(null, { status: 503 })
+            : HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () =>
+          ++heads === 1
+            ? HttpResponse.error()
+            : HttpResponse.json({
+                data: {
+                  events: [event('$missed', T0 + 1), event('$1', T0)],
+                  next_cursor: null,
+                },
+              }),
+        ),
+      )
+      const hidden = vi.spyOn(document, 'hidden', 'get')
+      try {
+        for (const value of [true, false]) {
+          if (!value) now += hiddenMs
+          hidden.mockReturnValue(value)
+          document.dispatchEvent(new Event('visibilitychange'))
+        }
+        await findByText('body of $missed', {}, { timeout: 2500 })
+        await waitFor(() => expect(services.rooms.rooms.value).toEqual([]))
+        expect(members).toHaveBeenCalledTimes(rosters)
+        expect([lists, heads]).toEqual([2, 2])
+        expect(services.sockets).toHaveLength(1)
+      } finally {
+        hidden.mockRestore()
       }
-      await findByText('body of $missed', {}, { timeout: 2500 })
-      await waitFor(() => expect(services.rooms.rooms.value).toEqual([]))
-      expect(members).toHaveBeenCalledTimes(1)
-      expect([lists, heads]).toEqual([2, 2])
-      expect(services.sockets).toHaveLength(1)
-    } finally {
-      hidden.mockRestore()
-    }
-  })
+    },
+  )
 
   it('retries a failed reconnect read while the socket stays live', async () => {
     const services = testServices()
@@ -6254,17 +6265,22 @@ describe('RoomPage reconnect gap-fill', () => {
     expect(services.live.reconnects.value).toBe(1)
   })
 
-  it('still refetches the head when the socket reconnects in the room', async () => {
+  it('still refetches the head and roster when the socket reconnects in the room', async () => {
     const services = testServices()
     services.live.start()
     services.sockets[0].emitOpen()
     const { findByText } = renderRoom([event('$1', T0)], { services })
     expect(await findByText('body of $1')).toBeTruthy()
+    const roster = vi.spyOn(
+      services.memberStores.acquire(ACCOUNT, ROOM),
+      'refresh',
+    )
     const headLoads = countHeadLoads()
 
     reconnect(services)
 
     await waitFor(() => expect(headLoads()).toBe(1))
+    expect(roster).toHaveBeenCalledTimes(1)
   })
 })
 

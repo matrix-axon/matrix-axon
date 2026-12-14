@@ -81,8 +81,9 @@ that paints before `/v1/rooms` answers and reconciles in place, marked
 default and switchable off under Settings → General → Rooms, which also erases what
 was stored).
 
-On mobile, returning to the foreground refreshes the room list, the open room and its members, and the open thread even if the live connection stays open.
+On mobile, returning to the foreground refreshes the room list, the open room, and the open thread even if the live connection stays open.
 A quick reconnect covers the same refresh.
+The open room also refreshes its full member list after at least one second in the background or on any reconnect.
 If the network is still coming back, Axon retries transient failures up to three times, including the event lookup and timeline jump for a notification tap.
 Reading older messages keeps your place.
 With **Settings → Advanced → Performance instrumentation** enabled, `live:recovery` records each recovery request's trigger, scope, attempt, HTTP status, and cancellation state without identifiers or message text.

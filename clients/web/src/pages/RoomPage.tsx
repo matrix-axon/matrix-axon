@@ -151,6 +151,10 @@ const LAST_JOINED_MEMBER_LEAVE_CONFIRM =
 // timeout code here if the `/rooms/{join,knock}` error envelope grows one.
 const ROOM_ENTRY_TIMEOUT = /^(join|knock) timed out after \d+s$/i
 
+// Brief interruptions can still cost a message, but avoid fetching the
+// full member list for every flick of the notification shade.
+const MEMBER_REFRESH_AFTER_HIDDEN_MS = 1000
+
 // How far above the scroller a page starts loading, so it arrives during the
 // scroll rather than after the reader has stopped at the top edge.
 const SCROLL_BACK_PREFETCH_PX = 400
@@ -1494,7 +1498,12 @@ export function RoomPage() {
     () =>
       live.onRecovery((recovery) => {
         void timeline.loadLatest(recovery)
-        inBackground(members.refresh())
+        if (
+          recovery.reason === 'reconnect' ||
+          recovery.hiddenMs >= MEMBER_REFRESH_AFTER_HIDDEN_MS
+        ) {
+          inBackground(members.refresh())
+        }
       }),
     [live, timeline, members],
   )

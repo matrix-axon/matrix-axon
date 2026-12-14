@@ -78,6 +78,10 @@ export const REVIVE_AFTER_HIDDEN_MS = 10000
  */
 export const REVIVE_COALESCE_MS = 2000
 
+type RecoveryTrigger =
+  { reason: 'resume'; hiddenMs: number } | { reason: 'reconnect' }
+type RecoveryListener = (recovery: Recovery & RecoveryTrigger) => void
+
 export interface LiveConnection {
   /** The socket state, for the shell's connection indicator (step 4). */
   connection: ReadonlySignal<ConnectionState>
@@ -94,7 +98,7 @@ export interface LiveConnection {
    */
   subscribe(listener: FrameListener): () => void
   /** Refresh the mounted views even if a mobile resume never reopens the socket. */
-  onRecovery(listener: (recovery: Recovery) => void): () => void
+  onRecovery(listener: RecoveryListener): () => void
   /** Open the socket and keep it open (reconnecting on drops). Idempotent. */
   start(): void
   /** Tear the socket down and go `offline`; cancels any pending reconnect. */
@@ -206,10 +210,7 @@ export function createLiveConnection(
   // path still runs. A later open must cover the intervening gap as well.
   const resumeDelayMs = 150
   let resumeTimer: ReturnType<typeof setTimeout> | null = null
-  const recoveries = new Map<
-    (recovery: Recovery) => void,
-    AbortController | null
-  >()
+  const recoveries = new Map<RecoveryListener, AbortController | null>()
 
   function cancelRecovery() {
     if (resumeTimer !== null) clearTimeout(resumeTimer)
@@ -217,13 +218,13 @@ export function createLiveConnection(
     for (const controller of recoveries.values()) controller?.abort()
   }
 
-  function recover(reason: 'reconnect' | 'resume') {
+  function recover(trigger: RecoveryTrigger) {
     cancelRecovery()
     for (const listener of recoveries.keys()) {
       const controller = new AbortController()
       recoveries.set(listener, controller)
       try {
-        listener({ reason, signal: controller.signal })
+        listener({ ...trigger, signal: controller.signal })
       } catch {
         // As for frame dispatch, one consumer must not stop the others.
         console.warn('live connection: recovery listener failed')
@@ -346,7 +347,10 @@ export function createLiveConnection(
     if (hiddenAt === null) return
     const awayFor = clock() - hiddenAt
     if (options.mobile) {
-      resumeTimer = setTimeout(() => recover('resume'), resumeDelayMs)
+      resumeTimer = setTimeout(
+        () => recover({ reason: 'resume', hiddenMs: awayFor }),
+        resumeDelayMs,
+      )
     }
     hiddenAt = null
     if (awayFor >= REVIVE_AFTER_HIDDEN_MS) {
@@ -409,7 +413,7 @@ export function createLiveConnection(
       perfMark('live:open', { reconnect: everConnected })
       if (everConnected) {
         reconnects.value += 1
-        recover('reconnect')
+        recover({ reason: 'reconnect' })
       }
       everConnected = true
       connection.value = 'live'

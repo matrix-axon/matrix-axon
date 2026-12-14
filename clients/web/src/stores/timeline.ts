@@ -1042,7 +1042,8 @@ export function createTimelineStore(
     const issued = recoveryGeneration
     const liveIssuedAt = liveSeq
     const page = await fetchPage({}, recovery)
-    if (issued !== recoveryGeneration) return 'superseded'
+    if (recovery?.signal.aborted || issued !== recoveryGeneration)
+      return 'superseded'
     if (page === null) {
       // As `replaceSlice` does when its newest load fails: lift a placeholder
       // nothing else will. After `resumeAtHead` the flag can belong to a
