@@ -378,12 +378,29 @@ impl Attempt<'_> {
             .await
             .map_err(|_| GatewayError::Upstream("the media upload's reader panicked".to_owned()))?;
 
+        // A file that could not be read explains the failure, whatever the
+        // transport made of the broken body. A reader that was only stopped
+        // explains nothing: the transport or the answer stopped it, and
+        // those say what happened.
+        let read = match produced {
+            Ok(keys) => Some(keys),
+            Err(ProduceError::Cancelled) => None,
+            Err(ProduceError::Read(error)) => {
+                tracing::warn!(error_kind = ?error.kind(), "staged media could not be read");
+                return Err(
+                    GatewayError::Upstream("staged media could not be read".to_owned()).into(),
+                );
+            }
+            Err(ProduceError::Length) => {
+                return Err(GatewayError::Upstream(
+                    "staged media is not the length it was staged with".to_owned(),
+                )
+                .into());
+            }
+        };
         let (status, body) = match outcome {
             Ok(answer) => answer,
             Err(error) => {
-                // A body that failed because the file could not be read says
-                // so; anything else is the transport.
-                produced.map_err(ProduceError::into_error)?;
                 return Err(GatewayError::Overloaded(format!(
                     "media upload request failed: {}",
                     without_url(error)
@@ -394,13 +411,17 @@ impl Attempt<'_> {
         if !status.is_success() {
             return Err(answer_failure(status, body));
         }
-        let keys = produced.map_err(ProduceError::into_error)?;
         if !sent_whole {
             return Err(GatewayError::Upstream(
                 "homeserver answered the media upload before taking all of it".to_owned(),
             )
             .into());
         }
+        // The transport took every byte and the answer was a success, so the
+        // reader was left to finish.
+        let Some(keys) = read else {
+            return Err(GatewayError::Upstream("media upload cancelled".to_owned()).into());
+        };
         let content_uri = content_uri(body)?;
         Ok(match keys {
             Some(keys) => MediaSource::Encrypted(Box::new(EncryptedFile::new(
@@ -581,22 +602,6 @@ enum ProduceError {
     Read(io::Error),
     /// The file was not as long as its upload.
     Length,
-}
-
-impl ProduceError {
-    fn into_error(self) -> GatewayError {
-        match self {
-            // Only when the attempt had already failed for its own reason.
-            Self::Cancelled => GatewayError::Upstream("media upload cancelled".to_owned()),
-            Self::Read(e) => {
-                tracing::warn!(error_kind = ?e.kind(), "staged media could not be read");
-                GatewayError::Upstream("staged media could not be read".to_owned())
-            }
-            Self::Length => GatewayError::Upstream(
-                "staged media is not the length it was staged with".to_owned(),
-            ),
-        }
-    }
 }
 
 /// Hands chunks to the body from the producer's blocking thread.

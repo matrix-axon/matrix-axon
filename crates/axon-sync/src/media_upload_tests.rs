@@ -640,18 +640,23 @@ fn the_upload_url_keeps_the_homeserver_path() {
 }
 
 /// A homeserver that answers success before taking the whole body has not
-/// stored the file: the upload fails, and the producer stops.
+/// stored the file: the upload fails as such, and the producer stops.
 #[tokio::test]
 async fn an_answer_before_the_whole_body_fails() {
     for h2 in [false, true] {
-        let app = Router::new().route(
-            "/_matrix/media/v3/upload",
-            post(|body: axum::body::Body| async move {
-                drop(body);
-                stored()
-            }),
-        );
-        let address = serve(app).await;
+        let address = if h2 {
+            // HTTP/2 ends the stream's body on its own when the answer goes.
+            serve(Router::new().route(
+                "/_matrix/media/v3/upload",
+                post(|body: axum::body::Body| async move {
+                    drop(body);
+                    stored()
+                }),
+            ))
+            .await
+        } else {
+            answers_early_over_http_1_1().await
+        };
         let client = client(address).await;
         let bytes = sample(64 * 1024 * 1024);
         let staged = Staged::new(&bytes);
@@ -670,8 +675,90 @@ async fn an_answer_before_the_whole_body_fails() {
         let error = result.expect_err("an early answer is not a stored file");
         assert!(
             matches!(
-                error,
-                GatewayError::Upstream(_) | GatewayError::Overloaded(_)
+                &error,
+                GatewayError::Upstream(message)
+                    if message == "homeserver answered the media upload before taking all of it"
+            ),
+            "h2 {h2}: {error:?}"
+        );
+        staged.readers_stopped().await;
+    }
+}
+
+/// An HTTP/1.1 stand-in that answers success once it has the request's
+/// headers and then holds the connection without reading on. A server
+/// that closed it instead would race its answer against the reset.
+async fn answers_early_over_http_1_1() -> SocketAddr {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        let mut buffer = [0; 4096];
+        while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = stream.read(&mut buffer).await.unwrap();
+            assert_ne!(n, 0, "the request ended before its headers");
+            head.extend_from_slice(&buffer[..n]);
+        }
+        let body = r#"{"content_uri":"mxc://localhost/stored"}"#;
+        let answer = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(answer.as_bytes()).await.unwrap();
+        // Hold the connection open, unread, until the test ends.
+        std::future::pending::<()>().await;
+    });
+    address
+}
+
+/// A connection that breaks partway through a file larger than the queue
+/// is the transport failing, not the upload being cancelled: it counts as
+/// overload, carries the transport's error, and stops the producer.
+#[tokio::test]
+async fn a_connection_reset_mid_body_is_overload() {
+    for h2 in [false, true] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncReadExt as _;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            // Take the request's start, then close with bytes still unread,
+            // which resets the connection. HTTP/2 sends its first window
+            // without waiting for this end's settings, so the same cut works
+            // for both.
+            let mut buffer = vec![0; 64 * 1024];
+            let mut taken = 0;
+            while taken < 16 * 1024 {
+                match stream.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => taken += n,
+                }
+            }
+            drop(stream);
+        });
+        let client = client(address).await;
+        let bytes = sample(64 * 1024 * 1024);
+        let staged = Staged::new(&bytes);
+
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            upload(
+                &uploads_over(1, h2),
+                &client,
+                &staged.original(bytes.len() as u64),
+                false,
+            ),
+        )
+        .await
+        .expect("a reset ends the upload");
+        let error = result.expect_err("a reset connection stored nothing");
+        assert!(
+            matches!(
+                &error,
+                GatewayError::Overloaded(message)
+                    if message.starts_with("media upload request failed: ")
             ),
             "h2 {h2}: {error:?}"
         );
