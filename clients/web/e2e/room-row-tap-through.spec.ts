@@ -1,0 +1,139 @@
+import { expect, test, type Page } from '@playwright/test'
+import { signIn } from './helpers'
+
+/**
+ * A touch tap on a room row in the single-pane layout must open the room and
+ * nothing else. Chromium, Android's WebView included, dispatches a tap's
+ * `click` after `touchend` and hit-tests it against the page as it is *then*.
+ * When the row opened the room on `pointerup`, the room had replaced the list
+ * by the time that click arrived, and it landed on whatever sat under the
+ * finger: often a link preview card, which opened its URL. On the Android
+ * emulator's Chrome, three taps in four on a room already loaded did that.
+ *
+ * Chromium only: that hit test is Chromium's, and Playwright's tap drives its
+ * real gesture path.
+ */
+
+test.use({ viewport: { width: 360, height: 640 }, hasTouch: true })
+
+test.skip(
+  ({ browserName }) => browserName !== 'chromium',
+  'the late hit test of a tap is Chromium behaviour',
+)
+
+test.beforeEach(async ({ request }) => {
+  await request.post('/__e2e/bulk-rooms?count=20')
+})
+
+test.afterEach(async ({ request }) => {
+  await request.post('/__e2e/bulk-rooms?count=0')
+})
+
+/** Every room's timeline: enough link preview cards to cover the screen. */
+async function fillTimelinesWithPreviews(page: Page) {
+  await page.route(/\/rooms\/[^/]+\/timeline(\?|$)/, (route) => {
+    const match = /\/accounts\/([^/]+)\/rooms\/([^/]+)\/timeline/.exec(
+      route.request().url(),
+    )
+    const accountId = decodeURIComponent(match?.[1] ?? '')
+    const roomId = decodeURIComponent(match?.[2] ?? '')
+    const events = Array.from({ length: 12 }, (_, i) => {
+      const url = `https://example.test/article?n=${i}`
+      return {
+        account_id: accountId,
+        room_id: roomId,
+        event_id: `$preview-${i}`,
+        sender: '@alice:hs',
+        origin_ts: Date.now() - (12 - i) * 60_000,
+        arrival_order: i + 1,
+        type: 'm.room.message',
+        state_key: null,
+        body: url,
+        content: {
+          msgtype: 'm.text',
+          body: url,
+          'com.beeper.linkpreviews': [
+            {
+              matched_url: url,
+              'og:title': `Article ${i}`,
+              'og:site_name': 'Example',
+              'og:description': 'A card tall enough to sit under a room row.',
+            },
+          ],
+        },
+        relates_to: null,
+        redacted: false,
+        edited: false,
+        edit_count: 0,
+        reactions: null,
+      }
+    })
+    return route.fulfill({ json: { data: { events, next_cursor: null } } })
+  })
+}
+
+test('a touch tap on a room row does not also tap the room it opens', async ({
+  page,
+}) => {
+  await fillTimelinesWithPreviews(page)
+  // Record, and stop, every click that reaches a preview card.
+  await page.addInitScript(() => {
+    const clicks: string[] = []
+    Object.assign(window, { previewClicks: clicks })
+    document.addEventListener(
+      'click',
+      (event) => {
+        const card = (event.target as Element | null)?.closest?.(
+          '.link-preview-card',
+        )
+        if (card) {
+          clicks.push(card.getAttribute('href') ?? '')
+          event.preventDefault()
+        }
+      },
+      true,
+    )
+  })
+  await signIn(page)
+  await page.goto('/')
+
+  // A row in the lower half of the screen, where the room's newest cards sit
+  // once it opens.
+  const rows = page.locator('.room-list a.room-link')
+  await expect(rows.first()).toBeVisible()
+  const index = await rows.evaluateAll((links) =>
+    links.findIndex((link) => link.getBoundingClientRect().top > 400),
+  )
+  expect(index).toBeGreaterThan(0)
+  const box = (await rows.nth(index).boundingBox())!
+  const x = box.x + box.width / 2
+  const y = box.y + box.height / 2
+  const cards = page.locator('.room-stream .link-preview-card')
+
+  // The first tap opens the room cold; the rest find it loaded, so its cards
+  // are on screen before the tap's click is dispatched, as on a phone.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) {
+      await page.goBack()
+      await expect(rows.nth(index)).toBeVisible()
+    }
+    await page.touchscreen.tap(x, y)
+    await expect(cards.first()).toBeVisible()
+    await expect(page).toHaveURL(/\/rooms\//)
+  }
+  // Let a late click land before reading what happened.
+  await page.waitForTimeout(500)
+
+  // The test only means something if a card sits where the row was.
+  const cardUnderFinger = await page.evaluate(
+    ([px, py]) =>
+      document.elementFromPoint(px, py)?.closest('.link-preview-card') != null,
+    [x, y],
+  )
+  expect(cardUnderFinger).toBe(true)
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { previewClicks: string[] }).previewClicks,
+    ),
+  ).toEqual([])
+})

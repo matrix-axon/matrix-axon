@@ -461,17 +461,17 @@ test('narrow: Return in the room filter hands the composer the keyboard', async 
   await expect.poll(() => active(page)).toContain('TEXTAREA[Message ')
 })
 
-test('narrow: touch tap opens a room without a click event', async ({
-  page,
-}) => {
+test('narrow: touch tap opens a room on its click', async ({ page }) => {
   await signIn(page)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
 
   const firstRoom = page.locator('a.room-link').first()
   await expect(firstRoom).toBeVisible()
-  // A stationary down+up pair is a tap; navigation happens on pointerup so
-  // that touch *scroll* gestures over the list never open a room.
+  // A stationary down+up pair is a tap, and the room opens on the click that
+  // follows it. Opening on pointerup sent that click to whatever the room put
+  // under the finger (e2e/room-row-tap-through.spec.ts). A touch that moves
+  // is a scroll, and its click is swallowed.
   await firstRoom.dispatchEvent('pointerdown', {
     pointerType: 'touch',
     pointerId: 7,
@@ -480,6 +480,8 @@ test('narrow: touch tap opens a room without a click event', async ({
     pointerType: 'touch',
     pointerId: 7,
   })
+  await expect(page).toHaveURL('/')
+  await firstRoom.dispatchEvent('click')
 
   await expect(page).toHaveURL(/\/rooms\//)
   expect(await shown(page, '.sidebar')).toBe('hidden')
