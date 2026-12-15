@@ -72,7 +72,9 @@ pub use matrix_oauth_acquire::{
     CommitMatrixOAuthAcquire, FinalizeMatrixOAuthAcquire, MatrixOAuthAcquireBreadcrumb,
     MatrixOAuthAcquireFinalization,
 };
-pub use media_uploads::{MediaUpload, MediaUploadKind, MediaUploadState, NewMediaUpload};
+pub use media_uploads::{
+    MediaUpload, MediaUploadFootprint, MediaUploadKind, MediaUploadState, NewMediaUpload,
+};
 pub use member_counts::{MemberCountWrite, RoomMemberCounts};
 pub use migrations::{embedded_migrations, EmbeddedMigration};
 pub use oauth_authorization_requests::{AuthorizationRequest, NewAuthorizationRequest};

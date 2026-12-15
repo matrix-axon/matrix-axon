@@ -126,6 +126,16 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for MediaUpload {
     }
 }
 
+/// A staged upload's place on disk: see
+/// [`Store::list_media_upload_footprints`].
+#[derive(Debug, Clone)]
+pub struct MediaUploadFootprint {
+    pub account_id: Uuid,
+    pub upload_id: Uuid,
+    pub size_bytes: i64,
+    pub path: String,
+}
+
 const MEDIA_UPLOAD_COLUMNS: &str = "upload_id, account_id, kind, filename, content_type, \
     size_bytes, path, state, expires_at, created_at, updated_at";
 
@@ -313,6 +323,28 @@ impl Store {
         let rows = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
             .fetch_all(&self.pool)
             .await?;
+        Ok(rows)
+    }
+
+    /// Every row's id, length and file path, in any state: what staging holds
+    /// on disk, from which its byte budget is rebuilt at boot (ADR 0143
+    /// section 6).
+    pub async fn list_media_upload_footprints(
+        &self,
+    ) -> Result<Vec<MediaUploadFootprint>, StoreError> {
+        let rows = sqlx_core::query::query(
+            "SELECT account_id, upload_id, size_bytes, path FROM media_uploads",
+        )
+        .try_map(|row: PgRow| {
+            Ok(MediaUploadFootprint {
+                account_id: row.try_get("account_id")?,
+                upload_id: row.try_get("upload_id")?,
+                size_bytes: row.try_get("size_bytes")?,
+                path: row.try_get("path")?,
+            })
+        })
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows)
     }
 
