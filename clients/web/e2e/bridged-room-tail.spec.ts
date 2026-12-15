@@ -21,13 +21,76 @@ import { ACCOUNT_ID, openRoom, ROOM_URL } from './helpers'
 const BRIDGED_ROOM_URL = `/${ACCOUNT_ID}/rooms/${encodeURIComponent('!long:hs')}`
 const NEWEST = 'Bridged message 9'
 const OLDEST = 'Bridged message 0'
-/** How long the room's timeline reads must stay quiet to count as settled. */
-const QUIET_MS = 1000
+/**
+ * How long the room's timeline reads must stay quiet, with none in flight,
+ * to count as settled. The only gap left is client-side: from one read
+ * finishing to the next starting, which is a frame or two of layout.
+ */
+const QUIET_MS = 1500
 
 function isBridgedRoomTimeline(request: Request): boolean {
   return decodeURIComponent(new URL(request.url()).pathname).endsWith(
     '/rooms/!long:hs/timeline',
   )
+}
+
+/**
+ * Counts the bridged room's timeline reads, `at_ts` (forward-walk) reads
+ * among them, and waits for them to settle. Settling is "nothing in flight
+ * and nothing started or finished for `QUIET_MS`", not wall-clock quiet
+ * alone, which a slow runner can satisfy while a read is still out.
+ */
+function watchReads(page: Page) {
+  let reads = 0
+  let jumps = 0
+  let inFlight = 0
+  let lastActivity = Date.now()
+  const finished = (request: Request) => {
+    if (isBridgedRoomTimeline(request)) {
+      inFlight -= 1
+      lastActivity = Date.now()
+    }
+  }
+  page.on('request', (request) => {
+    if (!isBridgedRoomTimeline(request)) return
+    reads += 1
+    inFlight += 1
+    lastActivity = Date.now()
+    if (new URL(request.url()).searchParams.has('at_ts')) jumps += 1
+  })
+  page.on('requestfinished', finished)
+  page.on('requestfailed', finished)
+  return {
+    reads: () => reads,
+    jumps: () => jumps,
+    settled: () =>
+      expect
+        .poll(() => inFlight === 0 && Date.now() - lastActivity > QUIET_MS, {
+          timeout: 15_000,
+        })
+        .toBe(true),
+  }
+}
+
+/**
+ * Three visits, each left to settle, fill the slice to the retained bound
+ * with the tail on screen: the warm store keeps the slice and its cursor,
+ * so each visit's chain picks up where the last one stopped.
+ */
+async function fillToBound(
+  page: Page,
+  settled: () => Promise<void>,
+): Promise<void> {
+  const timeline = page.locator('.timeline')
+  for (let visit = 0; visit < 3; visit += 1) {
+    await page.locator(`a[href="${BRIDGED_ROOM_URL}"]`).click()
+    await expect(timeline.getByText(NEWEST)).toBeVisible()
+    await settled()
+    if (visit < 2) {
+      await page.locator(`a[href="${ROOM_URL}"]`).click()
+      await expect(page.locator('.media-figure').first()).toBeVisible()
+    }
+  }
 }
 
 async function setBridgeNoise(page: Page, enabled: boolean): Promise<void> {
@@ -51,14 +114,7 @@ test('re-entering a room of mostly hidden history keeps its messages', async ({
   page,
 }) => {
   await setBridgeNoise(page, true)
-  let reads = 0
-  let lastReadAt = Date.now()
-  page.on('request', (request) => {
-    if (isBridgedRoomTimeline(request)) {
-      reads += 1
-      lastReadAt = Date.now()
-    }
-  })
+  const { reads, settled } = watchReads(page)
   await openRoom(page)
 
   const timeline = page.locator('.timeline')
@@ -69,9 +125,7 @@ test('re-entering a room of mostly hidden history keeps its messages', async ({
     await expect(timeline.getByText(NEWEST)).toBeVisible()
     // Let the automatic chains run out. A visible message proves only the
     // first paint; the trim came after it.
-    await expect
-      .poll(() => Date.now() - lastReadAt, { timeout: 10_000 })
-      .toBeGreaterThan(QUIET_MS)
+    await settled()
     await expect(timeline.getByText(NEWEST)).toBeVisible()
     await expect(timeline.getByText(OLDEST)).toBeVisible()
     // Still at the live end: nothing was trimmed off it.
@@ -84,7 +138,7 @@ test('re-entering a room of mostly hidden history keeps its messages', async ({
   }
   // The chain really did page through the hidden history; without that the
   // visits above would pass against a room too short to trim.
-  expect(reads).toBeGreaterThan(8)
+  expect(reads()).toBeGreaterThan(8)
 })
 
 test('"Load older" at the cap grows the slice, then walks back past it', async ({
@@ -102,32 +156,11 @@ test('"Load older" at the cap grows the slice, then walks back past it', async (
   // room.
   test.setTimeout(90_000)
   await setBridgeNoise(page, true)
-  let jumps = 0
-  let lastReadAt = Date.now()
-  page.on('request', (request) => {
-    if (isBridgedRoomTimeline(request)) {
-      lastReadAt = Date.now()
-      if (new URL(request.url()).searchParams.has('at_ts')) jumps += 1
-    }
-  })
-  const settled = () =>
-    expect
-      .poll(() => Date.now() - lastReadAt, { timeout: 15_000 })
-      .toBeGreaterThan(QUIET_MS)
+  const { jumps, settled } = watchReads(page)
   await openRoom(page)
   const timeline = page.locator('.timeline')
-
-  // Three visits fill the slice to the bound with the tail on screen.
-  for (let visit = 0; visit < 3; visit += 1) {
-    await page.locator(`a[href="${BRIDGED_ROOM_URL}"]`).click()
-    await expect(timeline.getByText(NEWEST)).toBeVisible()
-    await settled()
-    if (visit < 2) {
-      await page.locator(`a[href="${ROOM_URL}"]`).click()
-      await expect(page.locator('.media-figure').first()).toBeVisible()
-    }
-  }
-  expect(jumps).toBe(0)
+  await fillToBound(page, settled)
+  expect(jumps()).toBe(0)
 
   // Twelve pages take the slice from 600 events to the 1,200 ceiling, with
   // nothing trimmed and so nothing to walk back.
@@ -138,7 +171,7 @@ test('"Load older" at the cap grows the slice, then walks back past it', async (
   }
   await settled()
   await expect(timeline.getByText(NEWEST)).toBeVisible()
-  expect(jumps).toBe(0)
+  expect(jumps()).toBe(0)
 
   for (let click = 0; click < 2; click += 1) {
     await older.click()
@@ -149,7 +182,7 @@ test('"Load older" at the cap grows the slice, then walks back past it', async (
     ).toHaveCount(0)
   }
   // The trims happened, and the walk is what undid them.
-  expect(jumps).toBeGreaterThan(0)
+  expect(jumps()).toBeGreaterThan(0)
 })
 
 test('scrolling up a little at the cap leaves the messages alone', async ({
@@ -163,31 +196,11 @@ test('scrolling up a little at the cap leaves the messages alone', async ({
   // window, set after `openRoom` sets its own, makes the ten messages
   // overflow, so there is room to scroll.
   await setBridgeNoise(page, true)
-  let jumps = 0
-  let lastReadAt = Date.now()
-  page.on('request', (request) => {
-    if (isBridgedRoomTimeline(request)) {
-      lastReadAt = Date.now()
-      if (new URL(request.url()).searchParams.has('at_ts')) jumps += 1
-    }
-  })
-  const settled = () =>
-    expect
-      .poll(() => Date.now() - lastReadAt, { timeout: 15_000 })
-      .toBeGreaterThan(QUIET_MS)
+  const { jumps, settled } = watchReads(page)
   await openRoom(page)
   await page.setViewportSize({ width: 1400, height: 420 })
   const timeline = page.locator('.timeline')
-
-  for (let visit = 0; visit < 3; visit += 1) {
-    await page.locator(`a[href="${BRIDGED_ROOM_URL}"]`).click()
-    await expect(timeline.getByText(NEWEST)).toBeVisible()
-    await settled()
-    if (visit < 2) {
-      await page.locator(`a[href="${ROOM_URL}"]`).click()
-      await expect(page.locator('.media-figure').first()).toBeVisible()
-    }
-  }
+  await fillToBound(page, settled)
   expect(
     await timeline.evaluate((el) => el.scrollHeight - el.clientHeight),
   ).toBeGreaterThan(60)
@@ -205,5 +218,5 @@ test('scrolling up a little at the cap leaves the messages alone', async ({
     ).toHaveCount(0)
   }
   // Nothing was trimmed, so there was nothing to walk back to.
-  expect(jumps).toBe(0)
+  expect(jumps()).toBe(0)
 })
