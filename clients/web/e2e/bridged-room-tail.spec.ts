@@ -136,3 +136,59 @@ test('an explicit "Load older" at the cap walks back to the messages', async ({
   // The trims happened, and the walk is what undid them.
   expect(jumps).toBeGreaterThan(0)
 })
+
+test('scrolling up a little at the cap leaves the messages alone', async ({
+  page,
+}) => {
+  // The tail is all this room has to draw, so a reader a few lines above the
+  // bottom still sees every message. That reader is not "at the tail" by
+  // scroll position, and the chain used to page past the bound there and
+  // trim the messages off the screen. The forward walk then fetched them
+  // back, and on a phone the two chains fought over every scroll. A short
+  // window, set after `openRoom` sets its own, makes the ten messages
+  // overflow, so there is room to scroll.
+  await setBridgeNoise(page, true)
+  let jumps = 0
+  let lastReadAt = Date.now()
+  page.on('request', (request) => {
+    if (isBridgedRoomTimeline(request)) {
+      lastReadAt = Date.now()
+      if (new URL(request.url()).searchParams.has('at_ts')) jumps += 1
+    }
+  })
+  const settled = () =>
+    expect
+      .poll(() => Date.now() - lastReadAt, { timeout: 15_000 })
+      .toBeGreaterThan(QUIET_MS)
+  await openRoom(page)
+  await page.setViewportSize({ width: 1400, height: 420 })
+  const timeline = page.locator('.timeline')
+
+  for (let visit = 0; visit < 3; visit += 1) {
+    await page.locator(`a[href="${BRIDGED_ROOM_URL}"]`).click()
+    await expect(timeline.getByText(NEWEST)).toBeVisible()
+    await settled()
+    if (visit < 2) {
+      await page.locator(`a[href="${ROOM_URL}"]`).click()
+      await expect(page.locator('.media-figure').first()).toBeVisible()
+    }
+  }
+  expect(
+    await timeline.evaluate((el) => el.scrollHeight - el.clientHeight),
+  ).toBeGreaterThan(60)
+
+  for (let step = 0; step < 3; step += 1) {
+    await timeline.evaluate((el) => {
+      el.scrollTop -= 20
+    })
+    await settled()
+    // Still in the slice, with the messages around it on screen.
+    await expect(timeline.getByText(NEWEST)).toBeAttached()
+    await expect(timeline.getByText('Bridged message 6')).toBeInViewport()
+    await expect(
+      timeline.getByRole('button', { name: 'Load newer messages' }),
+    ).toHaveCount(0)
+  }
+  // Nothing was trimmed, so there was nothing to walk back to.
+  expect(jumps).toBe(0)
+})
