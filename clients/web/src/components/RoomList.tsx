@@ -1560,8 +1560,13 @@ function RoomRow({
           if (!hasModifier(click)) {
             click.preventDefault()
             click.stopPropagation()
+            // A tap's click carries `detail` 1 (measured in Chromium and
+            // WebKit). A click with none came from no pointer, such as a
+            // screen reader's activation, so a tap whose own click never
+            // arrived must not claim it.
             if (
               tappedAt !== null &&
+              click.detail > 0 &&
               click.timeStamp - tappedAt < TOUCH_TAP_CLICK_WINDOW_MS
             ) {
               onNavigate(room, path)

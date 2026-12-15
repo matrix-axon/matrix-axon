@@ -144,7 +144,10 @@ test('a touch tap on a room row does not also tap the room it opens', async ({
     await expect(cards.first()).toBeVisible()
     await expect(page).toHaveURL(/\/rooms\//)
   }
-  // Let a late click land before reading what happened.
+  // A deliberate fixed wait: the assertion below is that no click reaches a
+  // card, and there is no event to wait for when nothing happens. A late click
+  // lands within a frame or two of the tap; too short a wait could only let
+  // the test pass wrongly, never make it flaky.
   await page.waitForTimeout(500)
 
   // The test only means something if a card sits where the row was.

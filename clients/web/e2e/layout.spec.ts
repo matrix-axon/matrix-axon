@@ -481,7 +481,8 @@ test('narrow: touch tap opens a room on its click', async ({ page }) => {
     pointerId: 7,
   })
   await expect(page).toHaveURL('/')
-  await firstRoom.dispatchEvent('click')
+  // A tap's click carries `detail` 1; one with none is not the tap's.
+  await firstRoom.dispatchEvent('click', { detail: 1 })
 
   await expect(page).toHaveURL(/\/rooms\//)
   expect(await shown(page, '.sidebar')).toBe('hidden')
