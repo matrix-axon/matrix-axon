@@ -53,7 +53,7 @@ pub enum RoomDetailSource {
     SpaceBrowse,
     /// `GET …/pinned`: the room's pinned-event state changed.
     Pinned,
-    /// A projected membership or an input to resolved member roles changed.
+    /// Membership or roles changed, or an observed member refresh ended.
     Members,
 }
 
@@ -75,6 +75,8 @@ pub const ABSENCE_ORDER: [&str; 8] = [
 /// 4). The queue holds at most one of each per room.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RoomDetailJob {
+    /// One unfiltered membership snapshot in the dedicated lane (ADR 0137).
+    Members,
     /// The homeserver-local aliases.
     LocalAliases,
     /// The room's directory publication.

@@ -705,3 +705,253 @@ async fn a_member_event_commits_with_its_epoch_advance() {
 
     common::cleanup_account(store.pool(), account_id).await;
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn member_snapshots_merge_by_event_not_transaction_order_and_fence_avatars() {
+    let store = common::migrated_store().await;
+    let (account_id, user) = account(&store).await;
+    common::insert_message(&store, account_id, ROOM, 1, "fixture").await;
+    membership(&store, account_id, &user, "join").await;
+    let epoch = store.joined_epoch(account_id, ROOM).await.unwrap().unwrap();
+    let record = |rows| {
+        let store = store.clone();
+        async move {
+            store
+                .record_room_detail(
+                    account_id,
+                    ROOM,
+                    epoch,
+                    DetailKind::Members,
+                    "",
+                    &DetailOutcome::Members {
+                        rows,
+                        ttl_ms: 3_600_000,
+                    },
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let mxc = "mxc://localhost/snap";
+    let peer = "@peer:localhost";
+    let snap = axon_store::SnapshotMember {
+        state_key: peer.into(),
+        sender: Some(peer.into()),
+        event_id: "$snap".into(),
+        membership: "join".into(),
+        origin_ts: 10,
+        redacted: false,
+        display_name: Some("Snapshot".into()),
+        avatar_url: Some(mxc.into()),
+    };
+    let authorized = || store.room_state_authorizes_avatar(account_id, mxc);
+    let read = || store.member_listing(account_id, ROOM);
+    let mut tx = store.pool().begin().await.unwrap();
+    sqlx_core::query::query(
+        "INSERT INTO room_state (account_id, room_id, event_type, state_key, event_id, sender, origin_ts, content)
+         VALUES ($1, $2, 'm.room.member', $3, '$leave', $3, 11, '{\"membership\":\"leave\"}')"
+    ).bind(account_id).bind(ROOM).bind(peer).execute(&mut *tx).await.unwrap();
+    assert_eq!(record(vec![snap.clone()]).await, DetailWrite::Changed);
+    assert!(authorized().await.unwrap());
+    assert_eq!(read().await.unwrap().members.len(), 2);
+    tx.commit().await.unwrap();
+    assert!(!authorized().await.unwrap());
+    assert_eq!(read().await.unwrap().members.len(), 1);
+
+    let newer = axon_store::SnapshotMember {
+        origin_ts: 12,
+        event_id: "$new".into(),
+        ..snap
+    };
+    record(vec![newer.clone()]).await;
+    assert!(authorized().await.unwrap());
+    let version = || {
+        sqlx_core::query_scalar::query_scalar::<_, String>(
+            "SELECT xmin::text FROM room_member_snapshots WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .fetch_one(store.pool())
+    };
+    let original = version().await.unwrap();
+    expire(&store, account_id).await;
+    assert_eq!(record(vec![newer.clone()]).await, DetailWrite::Unchanged);
+    assert_eq!(version().await.unwrap(), original);
+
+    let projected = RoomStateUpsert {
+        account_id,
+        room_id: ROOM,
+        event_type: "m.room.member",
+        state_key: peer,
+        event_id: "$new",
+        sender: peer,
+        origin_ts: 12,
+        content: Some(json!({"membership":"join"})),
+    };
+    store
+        .upsert_room_state_with_redaction(
+            &projected,
+            None,
+            axon_store::RoomStateRedaction::Redacted { event_id: None },
+        )
+        .await
+        .unwrap();
+    assert!(!authorized().await.unwrap());
+    assert!(read()
+        .await
+        .unwrap()
+        .members
+        .iter()
+        .all(|m| m.display_name.is_none() && m.avatar_url.is_none()));
+    let replacement = axon_store::SnapshotMember {
+        event_id: "$replacement".into(),
+        origin_ts: 13,
+        ..newer
+    };
+    record(vec![replacement.clone()]).await;
+    assert!(authorized().await.unwrap());
+    // A redacted refresh of the same event must also revoke a matching
+    // previously authorized projection, even when it is still unredacted.
+    store
+        .upsert_room_state(&RoomStateUpsert {
+            event_id: "$replacement",
+            origin_ts: 13,
+            content: Some(json!({"membership":"join", "avatar_url":mxc})),
+            ..projected
+        })
+        .await
+        .unwrap();
+    record(vec![axon_store::SnapshotMember {
+        redacted: true,
+        display_name: None,
+        avatar_url: None,
+        ..replacement.clone()
+    }])
+    .await;
+    assert!(!authorized().await.unwrap());
+    assert_eq!(
+        record(vec![replacement.clone()]).await,
+        DetailWrite::Unchanged
+    );
+    assert!(!authorized().await.unwrap());
+    store
+        .upsert_room_state(&RoomStateUpsert {
+            event_id: "$other",
+            origin_ts: 13,
+            content: Some(json!({"membership":"join"})),
+            ..projected
+        })
+        .await
+        .unwrap();
+    record(vec![]).await;
+    assert!(!authorized().await.unwrap());
+    record(vec![replacement.clone()]).await;
+    membership(&store, account_id, &user, "leave").await;
+    assert!(!authorized().await.unwrap());
+    membership(&store, account_id, &user, "join").await;
+    assert!(read().await.unwrap().snapshot.is_none());
+    assert_eq!(record(vec![replacement.clone()]).await, DetailWrite::Fenced);
+    assert!(!authorized().await.unwrap());
+    store.delete_account_row(account_id).await.unwrap();
+    assert_eq!(record(vec![replacement]).await, DetailWrite::Fenced);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn winning_snapshot_revokes_projected_and_fallback_avatars() {
+    let store = common::migrated_store().await;
+    let (account_id, user) = account(&store).await;
+    common::insert_message(&store, account_id, ROOM, 1, "fixture").await;
+    membership(&store, account_id, &user, "join").await;
+    let epoch = store.joined_epoch(account_id, ROOM).await.unwrap().unwrap();
+    let old = "mxc://localhost/old";
+    let fallback = "mxc://localhost/fallback";
+    let new = "mxc://localhost/new";
+    let alice = "@alice:localhost";
+    let bob = "@bob:localhost";
+    for (peer, content) in [
+        (alice, json!({"membership":"join","avatar_url":old})),
+        (bob, json!({"membership":"join"})),
+    ] {
+        store
+            .upsert_room_state(&RoomStateUpsert {
+                account_id,
+                room_id: ROOM,
+                event_type: "m.room.member",
+                state_key: peer,
+                event_id: &format!("${peer}"),
+                sender: peer,
+                origin_ts: 10,
+                content: Some(content),
+            })
+            .await
+            .unwrap();
+    }
+    let lookup = store
+        .begin_member_avatar_lookup(account_id, ROOM)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .record_member_avatar_observations(
+            &lookup,
+            &[axon_store::MemberAvatarObservation {
+                state_key: bob,
+                member_event_id: &format!("${bob}"),
+                avatar_url: Some(fallback),
+            }],
+        )
+        .await
+        .unwrap();
+    let authorized = |url| store.room_state_authorizes_avatar(account_id, url);
+    let changed = axon_store::SnapshotMember {
+        state_key: alice.into(),
+        event_id: "$changed".into(),
+        origin_ts: 10,
+        membership: "join".into(),
+        sender: Some(alice.into()),
+        redacted: false,
+        display_name: None,
+        avatar_url: Some(new.into()),
+    };
+    let left = axon_store::SnapshotMember {
+        state_key: bob.into(),
+        event_id: "$left".into(),
+        origin_ts: 11,
+        membership: "leave".into(),
+        sender: None,
+        redacted: false,
+        display_name: None,
+        avatar_url: None,
+    };
+    for (rows, wins) in [
+        (
+            vec![axon_store::SnapshotMember {
+                origin_ts: 9,
+                event_id: "$older".into(),
+                ..changed.clone()
+            }],
+            false,
+        ),
+        (vec![changed, left], true),
+    ] {
+        store
+            .record_room_detail(
+                account_id,
+                ROOM,
+                epoch,
+                DetailKind::Members,
+                "",
+                &DetailOutcome::Members {
+                    rows,
+                    ttl_ms: 3_600_000,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(authorized(old).await.unwrap(), !wins);
+        assert_eq!(authorized(fallback).await.unwrap(), !wins);
+        assert_eq!(authorized(new).await.unwrap(), wins);
+    }
+    store.delete_account_row(account_id).await.unwrap();
+}

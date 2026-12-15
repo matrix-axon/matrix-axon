@@ -1,9 +1,10 @@
-//! Paged, searchable membership over the local projection (ADR 0137 step 2).
+//! Paged, searchable membership over merged local state (ADR 0137).
 
 use std::sync::Arc;
 
 use axon_core::{
     member_search::fold_match_key, JobActivity, ResolvedPowerLevels, ResolvedUserLevel,
+    RoomDetailJob,
 };
 use axon_store::{ProjectedMember, Store};
 use axum::extract::State;
@@ -16,7 +17,9 @@ use uuid::Uuid;
 use crate::dto::UserPowerLevelDto;
 use crate::extract::{check_room_id, Path, Query};
 use crate::response::{ApiError, ApiResponse};
-use crate::room_details::{detail_parts, DetailRefreshDto, HomeserverDetailStatus};
+use crate::room_details::{
+    detail_parts, DetailRefreshDto, HomeserverDetailStatus, RoomDetailAcquirer,
+};
 use crate::sender::PowerLevelsSender;
 
 const GROUPS: [&str; 4] = ["join", "invite", "knock", "ban"];
@@ -46,7 +49,8 @@ pub struct MemberPage {
     next_cursor: Option<String>,
     /// Matching members across all pages of the available data.
     total: usize,
-    /// False while the list is based only on lazily loaded state.
+    /// True with an available snapshot until a refresh after expiry fails.
+    /// A failed refresh keeps stale rows visible unless forbidden or too large.
     complete: bool,
     snapshot: MemberSnapshot,
     roles: MemberRoles,
@@ -216,6 +220,8 @@ impl Filter {
         self,
         rows: Vec<ProjectedMember>,
         levels: Option<ResolvedPowerLevels>,
+        detail: Option<&axon_store::DetailRow>,
+        activity: JobActivity,
     ) -> Result<MemberPage, ApiError> {
         if self.min_level.is_some() && levels.is_none() {
             return Err(ApiError::roles_unavailable());
@@ -246,12 +252,12 @@ impl Filter {
                 next_cursor = Some(key.encode(self.scope));
             }
         }
-        let (status, fetched_at, expires_at, refresh) = detail_parts(None, JobActivity::Idle);
+        let (status, fetched_at, expires_at, refresh) = detail_parts(detail, activity);
         Ok(MemberPage {
             members,
             next_cursor,
             total,
-            complete: false,
+            complete: status == HomeserverDetailStatus::Available && refresh.failure.is_none(),
             snapshot: MemberSnapshot {
                 status,
                 fetched_at,
@@ -267,9 +273,13 @@ impl Filter {
     }
 }
 
-/// List and search projected room members
+/// List and search room members
 ///
-/// Reads local state only. Membership can be partial even on the last page.
+/// Returns local data immediately. A joined room with missing or expired
+/// coverage queues a full snapshot unless backed off. The snapshot lasts
+/// one hour and wins timestamp ties against synced membership. Departures
+/// are excluded before filtering and counting. Answers over 10 MiB or
+/// 20,000 entries including departures are withheld in full.
 /// Ordered by membership (join, invite, knock, ban), folded display name
 /// or Matrix ID, then Matrix ID. Re-read on room_details.changed source members.
 #[utoipa::path(
@@ -281,7 +291,7 @@ impl Filter {
         MemberQuery,
     ),
     responses(
-        (status = 200, description = "Matching projected members and role availability", body = ApiResponse<MemberPage>),
+        (status = 200, description = "Matching members, snapshot coverage and role availability", body = ApiResponse<MemberPage>),
         (status = 400, description = "Invalid filter, limit, room ID or cursor", body = crate::response::ErrorResponse),
         (status = 409, description = "roles_unavailable when min_level requires unavailable levels", body = crate::response::ErrorResponse),
     ),
@@ -289,23 +299,30 @@ impl Filter {
 )]
 pub async fn member_page(
     State(store): State<Store>,
+    State(acquirer): State<Arc<dyn RoomDetailAcquirer>>,
     State(power): State<Arc<dyn PowerLevelsSender>>,
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Query(q): Query<MemberQuery>,
 ) -> Result<ApiResponse<MemberPage>, ApiError> {
     check_room_id(&room_id)?;
     let filter = Filter::new(account_id, &room_id, q)?;
-    let (rows, joined) = tokio::try_join!(
-        store.projected_members(account_id, &room_id),
-        store.can_read_cached_roles(account_id, &room_id)
-    )?;
-    let levels = if joined {
+    let listing = store.member_listing(account_id, &room_id).await?;
+    let levels = if listing.joined {
         power.cached_power_levels(account_id, &room_id).await
     } else {
         None
     };
-    tracing::debug!(%account_id, %room_id, projected = rows.len(), roles_available = levels.is_some(), "read projected room members");
-    filter.page(rows, levels).map(ApiResponse::new)
+    let detail = listing.snapshot.as_ref();
+    let activity = if listing.eligible && detail.is_none_or(|row| row.due) {
+        acquirer.request(account_id, &room_id, RoomDetailJob::Members);
+        acquirer.activity(account_id, &room_id, RoomDetailJob::Members)
+    } else {
+        JobActivity::Idle
+    };
+    tracing::debug!(%account_id, %room_id, members = listing.members.len(), roles_available = levels.is_some(), ?activity, "read room members");
+    filter
+        .page(listing.members, levels, detail, activity)
+        .map(ApiResponse::new)
 }
 
 #[cfg(test)]
@@ -339,7 +356,7 @@ mod tests {
         let room = "!r:localhost";
         let first = Filter::new(account, room, query(None))
             .unwrap()
-            .page(rows(600), None)
+            .page(rows(600), None, None, JobActivity::Idle)
             .unwrap();
         assert_eq!(first.members.len(), 100);
         assert_eq!(first.total, 600);
@@ -347,7 +364,7 @@ mod tests {
         next.limit = Some(500);
         let last = Filter::new(account, room, next)
             .unwrap()
-            .page(rows(600), None)
+            .page(rows(600), None, None, JobActivity::Idle)
             .unwrap();
         assert_eq!(last.members.len(), 500);
         assert_eq!(last.members[0].user_id, "@0100:localhost");
@@ -355,7 +372,7 @@ mod tests {
         let token = |account_id, room_id| {
             Filter::new(account_id, room_id, query(None))
                 .unwrap()
-                .page(rows(101), None)
+                .page(rows(101), None, None, JobActivity::Idle)
                 .unwrap()
                 .next_cursor
         };
@@ -369,7 +386,7 @@ mod tests {
         let query_page = |cursor, count| {
             Filter::new(Uuid::nil(), "!r:localhost", query(cursor))
                 .unwrap()
-                .page(rows(count), None)
+                .page(rows(count), None, None, JobActivity::Idle)
                 .unwrap()
         };
         let first = query_page(None, 101);
@@ -397,14 +414,14 @@ mod tests {
         q.limit = Some(1);
         let first = Filter::new(account, room, q)
             .unwrap()
-            .page(members.clone(), None)
+            .page(members.clone(), None, None, JobActivity::Idle)
             .unwrap();
         assert_eq!(first.members[0].user_id, "@0001:localhost");
         let cursor = first.next_cursor.unwrap();
         assert!(cursor.len() <= MAX_CURSOR_BYTES);
         let next = || Filter::new(account, room, query(Some(cursor.clone()))).unwrap();
-        assert!(next().page(rows(2), None).is_err());
-        let last = next().page(members, None).unwrap();
+        assert!(next().page(rows(2), None, None, JobActivity::Idle).is_err());
+        let last = next().page(members, None, None, JobActivity::Idle).unwrap();
         assert_eq!(last.members[0].user_id, "@0000:localhost");
     }
 }

@@ -5935,8 +5935,8 @@
         "tags": [
           "rooms"
         ],
-        "summary": "List and search projected room members",
-        "description": "Reads local state only. Membership can be partial even on the last page.\nOrdered by membership (join, invite, knock, ban), folded display name\nor Matrix ID, then Matrix ID. Re-read on room_details.changed source members.",
+        "summary": "List and search room members",
+        "description": "Returns local data immediately. A joined room with missing or expired\ncoverage queues a full snapshot unless backed off. The snapshot lasts\none hour and wins timestamp ties against synced membership. Departures\nare excluded before filtering and counting. Answers over 10 MiB or\n20,000 entries including departures are withheld in full.\nOrdered by membership (join, invite, knock, ban), folded display name\nor Matrix ID, then Matrix ID. Re-read on room_details.changed source members.",
         "operationId": "member_page",
         "parameters": [
           {
@@ -6009,7 +6009,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Matching projected members and role availability",
+            "description": "Matching members, snapshot coverage and role availability",
             "content": {
               "application/json": {
                 "schema": {
@@ -13537,7 +13537,7 @@
             "properties": {
               "complete": {
                 "type": "boolean",
-                "description": "False while the list is based only on lazily loaded state."
+                "description": "True with an available snapshot until a refresh after expiry fails.\nA failed refresh keeps stale rows visible unless forbidden or too large."
               },
               "members": {
                 "type": "array",
@@ -19050,7 +19050,7 @@
         "properties": {
           "complete": {
             "type": "boolean",
-            "description": "False while the list is based only on lazily loaded state."
+            "description": "True with an available snapshot until a refresh after expiry fails.\nA failed refresh keeps stale rows visible unless forbidden or too large."
           },
           "members": {
             "type": "array",

@@ -1469,10 +1469,11 @@ pub(crate) async fn persist_room_state_value(
                 mark_room_state_changes(
                     ctx,
                     room_id,
-                    &event_type,
-                    &state_key,
+                    &upsert,
+                    matches!(evidence, RoomStateRedaction::Redacted { .. }),
                     changes.space_member_changed,
-                );
+                )
+                .await;
             }
         }
     }
@@ -1491,22 +1492,30 @@ pub(crate) async fn persist_room_state_value(
 /// Invalidate projections after either state ingestion or redaction repair
 /// commits. For claims without a reciprocal link, only membership and power
 /// changes in the parent space affect verification.
-pub(crate) fn mark_room_state_changes(
+pub(crate) async fn mark_room_state_changes(
     ctx: &PersistContext,
     room_id: &RoomId,
-    event_type: &str,
-    state_key: &str,
+    state: &RoomStateUpsert<'_>,
+    redacted: bool,
     space_member_changed: bool,
 ) {
+    let (event_type, state_key) = (state.event_type, state.state_key);
     if axon_core::room_details::is_metadata_state(event_type, state_key) {
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Metadata);
     }
     // Roles are resolved at read time. A changed power level or creator
     // can move a member into or out of a min_level page without a join.
-    if event_type == "m.room.member"
-        || (state_key.is_empty() && matches!(event_type, "m.room.create" | "m.room.power_levels"))
-    {
+    let member_change = if event_type == "m.room.member" {
+        state_key == ctx.local_user_id.as_ref() ||
+            ctx.store.member_change_visible(state, redacted).await.unwrap_or_else(|error| {
+                tracing::warn!(account_id = %ctx.account_id, %room_id, reason = error.diagnostic_reason(), "member comparison failed; invalidating page");
+                true
+            })
+    } else {
+        state_key.is_empty() && matches!(event_type, "m.room.create" | "m.room.power_levels")
+    };
+    if member_change {
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Members);
     }
@@ -2488,7 +2497,7 @@ async fn run_account(
         room_identity_cancel.clone(),
     ));
 
-    // Room-detail acquisition (ADR 0126): one paced worker per account run,
+    // Room-detail acquisition (ADRs 0126, 0137): two independently paced lanes
     // behind the homeserver gate. Reads reach it through the registration.
     // If its HTTP client cannot initialize, the account runs without it and
     // reads leave every detail unknown.
@@ -2501,17 +2510,13 @@ async fn run_account(
             let registration = manager
                 .room_detail_acquisitions()
                 .register(account.account_id, room_details.clone());
-            let handle = tokio::spawn(
-                crate::acquisition::Worker::new(
-                    homeserver,
-                    store.clone(),
-                    account.account_id,
-                    room_details.clone(),
-                    registration.queue(),
-                )
-                .run(acquisition_cancel.clone()),
+            let handles = registration.start(
+                homeserver,
+                store.clone(),
+                room_details.clone(),
+                acquisition_cancel.clone(),
             );
-            Some((registration, handle))
+            Some((registration, handles))
         }
         Err(error) => {
             tracing::warn!(target: "axon_sync::acquisition", account_id = %account.account_id, error = %error, "room detail acquisition disabled for this run: its HTTP client did not initialize");
@@ -2880,9 +2885,11 @@ async fn run_account(
     }
 
     acquisition_cancel.cancel();
-    if let Some((registration, handle)) = acquisition {
-        if let Err(err) = handle.await {
-            tracing::warn!(account_id = %account.account_id, error = %err, "room detail acquisition worker did not shut down cleanly");
+    if let Some((registration, handles)) = acquisition {
+        for handle in handles {
+            if let Err(err) = handle.await {
+                tracing::warn!(account_id = %account.account_id, error = %err, "room detail acquisition worker did not shut down cleanly");
+            }
         }
         drop(registration);
     }

@@ -310,7 +310,7 @@ struct RoomDetailsFramePayload {
     /// `identity_changes` (`GET …/info`), `space_graph` (the account's
     /// `GET …/spaces/graph`), `space_browse` (the root's
     /// `GET …/space/browse` and the account's cached discovered memberships),
-    /// and `pinned` (`GET …/pinned`), in that order.
+    /// `pinned` (`GET …/pinned`) and `members` (`GET …/members/page`), in that order.
     /// Clients ignore values they do not know. Route `space_graph` by the
     /// envelope's account ID alone. Its room ID names one affected room.
     sources: Vec<&'static str>,

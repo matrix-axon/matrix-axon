@@ -537,13 +537,8 @@ async fn apply(
         Ok(true) => {
             tracing::debug!(account_id = %ctx.account_id, room_id = %room_id, event_type, event_id = %ev.event_id(), "reconciled redacted room state");
             // A redacted membership can no longer verify a space parent claim.
-            mark_room_state_changes(
-                ctx,
-                room_id,
-                event_type,
-                ev.state_key(),
-                event_type == "m.room.member",
-            );
+            mark_room_state_changes(ctx, room_id, &state, true, event_type == "m.room.member")
+                .await;
         }
         Ok(false) => {}
         Err(_) => {
@@ -691,6 +686,119 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires Postgres"]
+    async fn snapshot_only_redaction_is_sticky_and_only_winning_sync_changes_notify() {
+        let (ctx, client, room, mut hints) = repair_fixture().await;
+        let peer = "@peer:localhost";
+        let target = "$snapshot:localhost";
+        let avatar = "mxc://localhost/snapshot";
+        let account = ctx.account_id;
+        let local = ctx.local_user_id.as_ref();
+        let store = &ctx.store;
+        sqlx_core::query::query("INSERT INTO room_summaries (account_id, room_id, last_activity_ts, last_event_id, last_event_row_id, last_activity_is_content) VALUES ($1, $2, 1, '$fixture', 1, false)")
+            .bind(account).bind(room.as_str()).execute(store.pool()).await.unwrap();
+        store
+            .upsert_room_state_for_local_user(
+                &RoomStateUpsert {
+                    account_id: account,
+                    room_id: room.as_str(),
+                    event_type: "m.room.member",
+                    state_key: local,
+                    event_id: "$local",
+                    sender: local,
+                    origin_ts: 1,
+                    content: Some(json!({"membership":"join"})),
+                },
+                Some(local),
+            )
+            .await
+            .unwrap();
+        let epoch = store
+            .joined_epoch(account, room.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        let outcome = axon_store::DetailOutcome::Members {
+            ttl_ms: 3_600_000,
+            rows: vec![axon_store::SnapshotMember {
+                state_key: peer.into(),
+                sender: Some(peer.into()),
+                event_id: target.into(),
+                origin_ts: 10,
+                membership: "join".into(),
+                redacted: false,
+                display_name: Some("Profile".into()),
+                avatar_url: Some(avatar.into()),
+            }],
+        };
+        let record = || {
+            store.record_room_detail(
+                account,
+                room.as_str(),
+                epoch,
+                axon_store::DetailKind::Members,
+                "",
+                &outcome,
+            )
+        };
+        assert_eq!(record().await.unwrap(), axon_store::DetailWrite::Changed);
+        assert!(store
+            .room_state_authorizes_avatar(account, avatar)
+            .await
+            .unwrap());
+        store_redaction(&ctx, &room, "$redaction:localhost", target, peer).await;
+        queue_redaction_hint(&ctx, &room, target).await;
+        assert_eq!(hints.try_recv().unwrap(), room);
+        reconcile_joined_room(
+            &ctx,
+            &client,
+            &room,
+            Visit::Keyed,
+            &mut RepairProgress::default(),
+        )
+        .await;
+        let notified = || {
+            ctx.room_details
+                .take_pending()
+                .get(room.as_str())
+                .is_some_and(|sources| sources.contains(&axon_core::RoomDetailSource::Members))
+        };
+        assert!(notified());
+        assert_eq!(record().await.unwrap(), axon_store::DetailWrite::Unchanged);
+        assert!(!store
+            .room_state_authorizes_avatar(account, avatar)
+            .await
+            .unwrap());
+        assert!(store
+            .member_listing(account, room.as_str())
+            .await
+            .unwrap()
+            .members
+            .iter()
+            .all(|m| m.display_name.is_none()));
+        for (ts, expected) in [(9, false), (10, false), (11, true), (11, false)] {
+            let value = json!({"type":"m.room.member", "state_key":peer, "sender":peer,
+                "event_id":format!("$sync{ts}:localhost"), "origin_server_ts":ts,
+                "content":{"membership":"join", "displayname":"Synced"}});
+            crate::engine::persist_room_state_value(
+                serde_json::from_value(value.clone()).unwrap(),
+                &value,
+                &room,
+                &client,
+                &ctx,
+            )
+            .await;
+            assert_eq!(notified(), expected, "event timestamp {ts}");
+            let listing = store.member_listing(account, room.as_str()).await.unwrap();
+            assert_eq!(
+                listing.members.iter().any(|m| m.display_name.is_some()),
+                ts > 10
+            );
+        }
+        store.delete_account_row(account).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
     async fn late_member_redaction_repairs_the_page_without_state_redispatch() {
         let (ctx, client, room, mut hints) = repair_fixture().await;
         let member = "@alice:localhost";
@@ -711,9 +819,9 @@ mod tests {
         )
         .await;
         ctx.room_details.take_pending();
-        let page = || ctx.store.projected_members(ctx.account_id, room.as_str());
+        let page = || ctx.store.member_listing(ctx.account_id, room.as_str());
         assert_eq!(
-            page().await.unwrap()[0].display_name.as_deref(),
+            page().await.unwrap().members[0].display_name.as_deref(),
             Some("Sensitive")
         );
 
@@ -737,7 +845,7 @@ mod tests {
             &mut RepairProgress::default(),
         )
         .await;
-        let rows = page().await.unwrap();
+        let rows = page().await.unwrap().members;
         assert_eq!(rows[0].membership, "join");
         assert_eq!(rows[0].display_name, None);
         assert_eq!(rows[0].avatar_url, None);
@@ -764,7 +872,7 @@ mod tests {
         queue_redaction_hint(&ctx, &room, target).await;
         assert!(hints.is_empty());
         assert!(ctx.room_details.take_pending().is_empty());
-        assert_eq!(page().await.unwrap()[0].display_name, None);
+        assert_eq!(page().await.unwrap().members[0].display_name, None);
     }
 
     #[tokio::test]
@@ -813,8 +921,8 @@ mod tests {
         assert!(progress.members.is_none() && progress.links.is_none());
         assert!(ctx.room_details.take_pending()[room.as_str()]
             .contains(&axon_core::RoomDetailSource::Members));
-        let page = || ctx.store.projected_members(ctx.account_id, room.as_str());
-        assert_eq!(page().await.unwrap()[0].display_name, None);
+        let page = || ctx.store.member_listing(ctx.account_id, room.as_str());
+        assert_eq!(page().await.unwrap().members[0].display_name, None);
         ctx.store
             .upsert_room_state(&RoomStateUpsert {
                 event_id: "$new",
@@ -826,7 +934,7 @@ mod tests {
         reconcile_joined_room(&ctx, &client, &room, Visit::Keyed, &mut progress).await;
         reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut progress).await;
         assert_eq!(
-            page().await.unwrap()[0].display_name.as_deref(),
+            page().await.unwrap().members[0].display_name.as_deref(),
             Some("Alice")
         );
         assert!(ctx.room_details.take_pending().is_empty());

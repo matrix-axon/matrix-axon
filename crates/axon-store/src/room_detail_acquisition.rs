@@ -1,6 +1,6 @@
 //! Account-scoped cache of what acquisition learned from the homeserver
 //! (ADR 0126 decisions 2-4): homeserver-local aliases, directory publication,
-//! and confirmations that a metadata state type is absent.
+//! confirmations that a metadata state type is absent and membership snapshots (ADR 0137).
 //!
 //! Never merged into `room_state`: synced state stays authoritative for what
 //! it covers, and these rows are deleted on leave, purge, and account removal.
@@ -19,6 +19,8 @@ pub enum DetailKind {
     DirectoryVisibility,
     /// `GET /rooms/{roomId}/state/{type}/`, one row per state type.
     Absence,
+    /// Complete room membership (ADR 0137).
+    Members,
 }
 
 impl DetailKind {
@@ -27,6 +29,7 @@ impl DetailKind {
             DetailKind::LocalAliases => "local_aliases",
             DetailKind::DirectoryVisibility => "directory_visibility",
             DetailKind::Absence => "absence",
+            DetailKind::Members => "members",
         }
     }
 }
@@ -62,6 +65,11 @@ pub struct DetailSnapshot {
 /// How one acquisition request ended, as the cache records it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DetailOutcome {
+    /// A complete answer. Never put profiles into the detail row's JSON.
+    Members {
+        rows: Vec<crate::SnapshotMember>,
+        ttl_ms: i64,
+    },
     /// A conclusive answer. It replaces the value, including a denial after
     /// an earlier `available`, and expires after `ttl_ms`.
     Answer {
@@ -106,15 +114,15 @@ pub(crate) fn joined_epoch_sql(room_id: &str) -> String {
 
 enum JoinUse {
     Acquisition,
-    CachedRoles,
+    CachedMembers,
 }
 
 fn joined_room_sql(room_id: &str, purpose: JoinUse) -> String {
     // A redacted join retains the membership field. It still permits a
-    // local SDK read, but does not authorize a homeserver request.
+    // local snapshot or SDK read, but cannot authorize a homeserver request.
     let evidence = match purpose {
         JoinUse::Acquisition => "AND m.redacted IS DISTINCT FROM true",
-        JoinUse::CachedRoles => "",
+        JoinUse::CachedMembers => "",
     };
     format!("SELECT s.membership_epoch FROM room_summaries s \
     JOIN accounts ac ON ac.account_id = s.account_id \
@@ -148,6 +156,16 @@ impl Store {
         room_id: &str,
         kinds: &[DetailKind],
     ) -> Result<DetailSnapshot, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::read_details(&mut conn, account_id, room_id, kinds).await
+    }
+
+    pub(crate) async fn read_details(
+        conn: &mut sqlx_postgres::PgConnection,
+        account_id: Uuid,
+        room_id: &str,
+        kinds: &[DetailKind],
+    ) -> Result<DetailSnapshot, StoreError> {
         let kinds: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
         let sql = format!(
             "WITH clock AS (SELECT {NOW_MS} AS now) \
@@ -174,7 +192,7 @@ impl Store {
             .bind(account_id)
             .bind(room_id)
             .bind(&kinds)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *conn)
             .await?;
         let rows = rows
             .into_iter()
@@ -202,23 +220,28 @@ impl Store {
                 },
             )
             .collect();
-        let eligible = self.joined_epoch(account_id, room_id).await?.is_some();
+        let eligible = sqlx_core::query_scalar::query_scalar::<_, i64>(&joined_epoch_sql("$2"))
+            .bind(account_id)
+            .bind(room_id)
+            .fetch_optional(conn)
+            .await?
+            .is_some();
         Ok(DetailSnapshot { eligible, rows })
     }
 
-    /// Whether to consult the joined SDK room for local member roles.
+    /// Local membership and role reads share a join check with the page.
     /// Never use this as the acquisition fence.
-    pub async fn can_read_cached_roles(
-        &self,
+    pub(crate) async fn can_read_cached_members(
+        conn: &mut sqlx_postgres::PgConnection,
         account_id: Uuid,
         room_id: &str,
     ) -> Result<bool, StoreError> {
-        let joined = joined_room_sql("$2", JoinUse::CachedRoles);
+        let joined = joined_room_sql("$2", JoinUse::CachedMembers);
         Ok(
             sqlx_core::query_scalar::query_scalar(&format!("SELECT EXISTS ({joined})"))
                 .bind(account_id)
                 .bind(room_id)
-                .fetch_one(&self.read_pool)
+                .fetch_one(conn)
                 .await?,
         )
     }
@@ -367,14 +390,15 @@ impl Store {
             },
         );
         let next = Next::from(previous.as_ref(), outcome, now);
-        let changed = match &previous {
+        let mut changed = match &previous {
             None => true,
             Some(old) => {
                 old.value_status != next.value_status
                     || old.value != next.value
                     || old.failure.as_deref() != next.failure
-                    // A refresh of a stale value makes it fresh again.
-                    || (next.expires_at.is_some_and(|at| at > now)
+                    // A member list stays complete across expiry until failure.
+                    // Only observers need to hear about an identical refresh.
+                    || (kind != DetailKind::Members && next.expires_at.is_some_and(|at| at > now)
                         && old.expires_at.is_none_or(|at| at <= now))
             }
         };
@@ -401,6 +425,10 @@ impl Store {
         .bind(next.next_attempt_at)
         .execute(&mut *tx)
         .await?;
+        if kind == DetailKind::Members {
+            changed |=
+                crate::member_snapshots::reconcile(&mut tx, account_id, room_id, outcome).await?;
+        }
         tx.commit().await?;
         Ok(if changed {
             DetailWrite::Changed
@@ -424,6 +452,15 @@ struct Next {
 impl Next {
     fn from(previous: Option<&Previous>, outcome: &DetailOutcome, now: i64) -> Self {
         match outcome {
+            DetailOutcome::Members { ttl_ms, .. } => Self::from(
+                previous,
+                &DetailOutcome::Answer {
+                    status: "available",
+                    value: None,
+                    ttl_ms: *ttl_ms,
+                },
+                now,
+            ),
             DetailOutcome::Answer {
                 status,
                 value,

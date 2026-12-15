@@ -25,6 +25,7 @@ sqlx-postgres = { workspace = true, features = ["migrate", "uuid", "chrono", "js
 include_dir = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 chrono = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }
 tracing = { workspace = true }
