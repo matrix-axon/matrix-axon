@@ -5469,6 +5469,16 @@ span.composer-attachment-thumb {
   font-size: 0.85rem;
 }
 
+.member-list-status {
+  display: grid;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+}
+
+.member-list-status p {
+  margin: 0;
+}
+
 .member-list {
   list-style: none;
   margin: 0;
@@ -5485,6 +5495,19 @@ span.composer-attachment-thumb {
   gap: 0.55rem;
   padding: 0.35rem 0;
   border-top: 1px solid var(--border);
+}
+
+.member-status {
+  display: grid;
+  justify-items: end;
+  gap: 0.25rem;
+  max-width: 9rem;
+  text-align: end;
+}
+
+.member-power {
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
 }
 
 .member-person {
@@ -5524,6 +5547,7 @@ span.composer-attachment-thumb {
 
 .member-name {
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 
 .member-copy code {

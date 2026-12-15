@@ -1,6 +1,6 @@
 # ADR 0137 — Complete member list and resolved member roles
 
-**Status:** Steps 1–3 implemented.
+**Status:** Steps 1–3 and 5 implemented.
 The production-host benchmark passed.
 The post-deployment count check remains open.
 [Issue 1467](https://github.com/matrix-axon/matrix-axon/issues/1467) tracks delivery across the server and clients.

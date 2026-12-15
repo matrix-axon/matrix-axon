@@ -221,6 +221,9 @@ shows it.
 - **Space children in the TUI.** `/space [name]` pages a joined space's direct children, shows the space-directory crawl, names unjoined children from it, previews one from `/discovery`, and joins it on request (ADR 0135 PR 3).
   The demo corpus already has what a scene needs: `salmon-count` is an unjoined child of the watershed space.
   No TUI pilot scene opens the popup, so the "Unjoined space children and join preview" row stays not covered in the TUI column; a scene belongs in the separate smoke-silo follow-up.
+- **Paginated members in web Room Information (ADR 0137).**
+  The desktop `rooms` and mobile `timeline` scenes open the panel.
+  Neither scene scrolls to the member section or demonstrates searching, loading another page, snapshot coverage, or resolved power levels.
 - **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the loaded `/members` projection, and separately scoped homeserver aliases and directory publication (ADRs 0114 and 0135).
   The popup can filter that loaded list from the keyboard (#656).
   An open popup refreshes each metadata/count/homeserver source on its `room_details.changed` notification, and all five reads on reconnect or explicit refresh.

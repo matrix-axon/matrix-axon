@@ -31,6 +31,7 @@ import { TIMELINE_STORE_LIMIT } from '../stores/timeline-cache'
 import { memoryStorage } from '../test/memory-storage'
 import {
   homeserverDetailsDto,
+  memberPage,
   metadataDto,
   roomPageReadHandlers,
 } from '../test/room-details'
@@ -238,6 +239,7 @@ function renderRoom(
   events: EventDto[],
   options: {
     members?: MemberDto[] | (() => MemberDto[])
+    roomMembers?: MemberDto[] | (() => MemberDto[])
     nextCursor?: string | null
     rooms?: RoomDto[]
     roomsPending?: boolean
@@ -276,7 +278,7 @@ function renderRoom(
         }),
     ),
     http.get(
-      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(roomId)}/members`,
       () =>
         HttpResponse.json({
           data:
@@ -293,6 +295,19 @@ function renderRoom(
         }),
     ),
   )
+  if (options.roomMembers !== undefined) {
+    server.use(
+      http.get(`${ROOM_PATH}/members/page`, () =>
+        HttpResponse.json({
+          data: memberPage(
+            typeof options.roomMembers === 'function'
+              ? options.roomMembers()
+              : options.roomMembers,
+          ),
+        }),
+      ),
+    )
+  }
   window.history.replaceState(
     null,
     '',
@@ -565,8 +580,7 @@ describe('RoomPage', () => {
 
   it('opens room information from the title button', async () => {
     const { findByLabelText, findByRole } = renderRoom([event('$1', T0)], {
-      members: [
-        member('@left:hs', 'leave', 'Left User'),
+      roomMembers: [
         member('@alice:hs', 'join', 'Alice'),
         member('@carol:hs', 'invite', 'Carol'),
       ],
@@ -599,7 +613,7 @@ describe('RoomPage', () => {
     expect(within(panel).queryByText('Full alias list')).toBeNull()
     expect(within(panel).getByText('Advertised aliases')).toBeTruthy()
     expect(within(panel).getByText('Aliases on your homeserver')).toBeTruthy()
-    expect(within(panel).getByText('Alice')).toBeTruthy()
+    expect(await within(panel).findByText('Alice')).toBeTruthy()
   })
 
   it('shows joined parent spaces from their child relationships', async () => {
@@ -661,49 +675,10 @@ describe('RoomPage', () => {
     ).toBeTruthy()
   })
 
-  it('sorts and filters the room information member roster', async () => {
-    const { container, findByLabelText, findByRole } = renderRoom(
-      [event('$1', T0)],
-      {
-        members: [
-          member('@zara:hs', 'leave', 'Zara'),
-          member('@bob:hs', 'join', 'Bob'),
-          member('@alice:hs', 'join', 'Alice'),
-          member('@ivy:hs', 'invite', 'Ivy'),
-        ],
-      },
-    )
-
-    await findByLabelText('Message Ops')
-    fireEvent.click(
-      await findByRole('button', { name: 'Open room information' }),
-    )
-
-    const panel = await findByLabelText('Room information')
-    await within(panel).findByText('Alice')
-    expect(
-      [...container.querySelectorAll('.member-row')].map(
-        (row) => row.querySelector('.member-name')?.textContent,
-      ),
-    ).toEqual(['Alice', 'Bob', 'Ivy', 'Zara'])
-
-    fireEvent.input(await findByLabelText('Filter members'), {
-      target: { value: 'invite' },
-    })
-
-    await waitFor(() =>
-      expect(
-        [...container.querySelectorAll('.member-row')].map(
-          (row) => row.querySelector('.member-name')?.textContent,
-        ),
-      ).toEqual(['Ivy']),
-    )
-  })
-
   it('refreshes members from the room information panel', async () => {
     let calls = 0
     const { findByLabelText, findByRole } = renderRoom([event('$1', T0)], {
-      members: () => {
+      roomMembers: () => {
         calls += 1
         return calls === 1
           ? [member('@alice:hs', 'join', 'Alice')]
@@ -774,7 +749,7 @@ describe('RoomPage', () => {
             is_direct: true,
           },
         ],
-        members: [
+        roomMembers: [
           member('@me:hs', 'join', 'Me'),
           member('@alice:hs', 'join', 'Alice'),
         ],
@@ -787,7 +762,7 @@ describe('RoomPage', () => {
     )
     const panel = await findByLabelText('Room information')
 
-    const aliceDm = within(panel).getByRole('button', {
+    const aliceDm = await within(panel).findByRole('button', {
       name: 'Open DM with Alice (@alice:hs)',
     })
     expect(aliceDm.getAttribute('title')).toBe('Open DM with Alice (@alice:hs)')
@@ -822,7 +797,7 @@ describe('RoomPage', () => {
     const { findByLabelText, findByRole, findByText } = renderRoom(
       [event('$1', T0)],
       {
-        members: [member('@alice:hs', 'join', 'Alice')],
+        roomMembers: [member('@alice:hs', 'join', 'Alice')],
       },
     )
 
@@ -832,7 +807,7 @@ describe('RoomPage', () => {
     )
     const panel = await findByLabelText('Room information')
     fireEvent.click(
-      within(panel).getByRole('button', {
+      await within(panel).findByRole('button', {
         name: 'Open DM with Alice (@alice:hs)',
       }),
     )
@@ -856,9 +831,9 @@ describe('RoomPage', () => {
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith('https://matrix.to/#/%23ops%3Ahs'),
     )
-    expect((await within(panel).findByRole('status')).textContent).toBe(
-      'Copied',
-    )
+    expect(
+      await within(panel).findByText('Copied', { exact: true }),
+    ).toBeTruthy()
   })
 
   it('copies a routable Matrix.to link for rooms without aliases', async () => {
@@ -905,16 +880,18 @@ describe('RoomPage', () => {
     let membersAfterInvite = false
     server.use(
       http.get(
-        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
         () =>
           HttpResponse.json({
-            data: membersAfterInvite
-              ? [
-                  member('@me:hs', 'join', 'Me'),
-                  member('@alice:hs', 'invite', 'Alice'),
-                  member('@bob:Example.NET', 'invite', 'Bob'),
-                ]
-              : [member('@me:hs', 'join', 'Me')],
+            data: memberPage(
+              membersAfterInvite
+                ? [
+                    member('@me:hs', 'join', 'Me'),
+                    member('@alice:hs', 'invite', 'Alice'),
+                    member('@bob:Example.NET', 'invite', 'Bob'),
+                  ]
+                : [member('@me:hs', 'join', 'Me')],
+            ),
           }),
       ),
       http.post(
@@ -948,6 +925,11 @@ describe('RoomPage', () => {
       await within(panel).findByText('Invited @alice:hs and @bob:Example.NET.'),
     ).toBeTruthy()
     expect((invite as HTMLInputElement).value).toBe('')
+    expect(
+      await within(panel).findByRole('button', {
+        name: 'Cancel invite for Alice (@alice:hs)',
+      }),
+    ).toBeTruthy()
   })
 
   it('cancels a pending invite from the room information status button', async () => {
@@ -966,7 +948,7 @@ describe('RoomPage', () => {
     const { findByLabelText, findByRole, queryByRole } = renderRoom(
       [event('$1', T0)],
       {
-        members: () =>
+        roomMembers: () =>
           inviteCanceled
             ? [member('@me:hs', 'join', 'Me')]
             : [

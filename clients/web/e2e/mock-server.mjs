@@ -1391,6 +1391,18 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && /\/rooms\/[^/]+\/upgrade$/.test(pathname)) {
     return json(res, { data: { tombstoned_to: null, upgraded_from: null } })
   }
+  if (method === 'GET' && /\/rooms\/[^/]+\/members\/page$/.test(pathname)) {
+    return json(res, {
+      data: {
+        members: [],
+        next_cursor: null,
+        total: 0,
+        complete: true,
+        roles: 'resolved',
+        snapshot: { status: 'available', refresh: { state: 'idle' } },
+      },
+    })
+  }
   if (method === 'GET' && /\/rooms\/[^/]+\/members$/.test(pathname)) {
     return json(res, { data: [] })
   }

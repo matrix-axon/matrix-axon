@@ -56,6 +56,10 @@ before starting a milestone.
   The open browse replays loaded pages from page one on matching browse and graph invalidations and on reconnect.
   Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
   The rail dialog refreshes direct children on root link changes, hierarchy invalidation, and reconnect, through local reads up to the hierarchy page limit.
+- **Room Information members** use `/members/page` (ADR 0137) with server search, snapshot coverage, and resolved power levels.
+  The panel replays its loaded pages on a matching `members` frame, on reconnect, and after invite and cancel-invite.
+  Closing the panel releases the list and reopening it starts at page one.
+  The room-open `/members` projection supplies display names and mentions.
 - **State is @preact/signals** in plain store factories
   (`src/stores/*.ts`), unit-testable without rendering. Direct
   `signal.value = x` writes are the idiom; the `react-hooks/immutability`

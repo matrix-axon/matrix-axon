@@ -1,6 +1,5 @@
 import { useLocation } from 'preact-iso'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { inBackground } from '../api/client'
 import { timelineEvent } from '../api/frames'
 import type { components } from '../api/schema'
 import {
@@ -51,6 +50,7 @@ import {
   localAliasesShown,
   memberCountsShown,
   memberListCoverage,
+  memberPowerLevelLabel,
   predecessorShown,
   roomVersionShown,
   serverAclShown,
@@ -67,7 +67,6 @@ import { PinnedMessageList } from './PinnedMessages'
 import { useLinkedRoomEntry } from './linked-room-entry'
 import { RoomSettingsForm } from './RoomSettingsForm'
 import { SpaceBrowsePanel } from './SpaceBrowsePanel'
-import { ErrorBanner } from './ErrorBanner'
 import { useModalFocus } from './use-modal-focus'
 import { useStartDm } from './use-start-dm'
 import { UserAvatar } from './UserAvatar'
@@ -98,13 +97,6 @@ function emptyRoomState(key: string): RoomStateSlice {
   }
 }
 
-const MEMBERSHIP_ORDER = new Map([
-  ['join', 0],
-  ['invite', 1],
-  ['leave', 2],
-  ['ban', 3],
-])
-
 export function RoomInfoPanel({
   accountId,
   roomId,
@@ -123,10 +115,10 @@ export function RoomInfoPanel({
   onClose: () => void
 }) {
   const location = useLocation()
-  const { rooms, search, spaces, api, live, roomDetails } = useServices()
+  const { rooms, search, spaces, api, live, roomDetails, roomMembers } =
+    useServices()
   const inviteInput = useRef<HTMLInputElement>(null)
   const { status: copyStatus, copy } = useCopyFeedback()
-  const [filter, setFilter] = useState('')
   const {
     startDm,
     pendingUserId: dmUserId,
@@ -312,22 +304,11 @@ export function RoomInfoPanel({
    * where DELETE clears nothing and the peer's picture stays on screen.
    */
   const roomAvatarMxc = room?.avatar_url ?? null
-  const roster = useMemo(
-    () => filteredMembers([...members.members.value.values()], filter),
-    [members.members.value, filter],
-  )
-  // Counted over every loaded member, not the filtered roster: the note is
-  // about what Axon has, not about what the filter shows.
-  const loadedJoined = useMemo(
-    () =>
-      [...members.members.value.values()].filter(
-        (member) => member.membership === 'join',
-      ).length,
-    [members.members.value],
-  )
-  const memberCoverage = members.loading.value
-    ? null
-    : memberListCoverage(loadedJoined, details.info.value)
+  const storedMembers = roomMembers.state.value
+  const memberList = storedMembers.key === detailsKey ? storedMembers : null
+  const memberPage = memberList?.page ?? null
+  const filter = memberList?.filter ?? ''
+  const roster = memberPage?.members ?? []
   const onlyJoinedMember =
     ownUserId !== null &&
     isOnlyJoinedMember(members.members.value.values(), ownUserId)
@@ -460,6 +441,10 @@ export function RoomInfoPanel({
   // Closing the panel stops showing the room, so opening it again re-reads.
   useEffect(() => () => roomDetails.show(null), [roomDetails])
   useEffect(() => {
+    roomMembers.show({ accountId, roomId })
+    return () => roomMembers.show(null)
+  }, [roomMembers, accountId, roomId])
+  useEffect(() => {
     roomDetails.show({ accountId, roomId, joined, space })
   }, [roomDetails, accountId, roomId, joined, space])
   useEffect(() => {
@@ -498,6 +483,8 @@ export function RoomInfoPanel({
     }
     setInviting(true)
     const result = await members.inviteUsers(invite.userIds)
+    // A batch can send some invites before a later one fails.
+    roomMembers.refresh(detailsKey)
     setInviting(false)
     if (!result.ok) {
       setInviteStatus(inviteErrorMessage(result))
@@ -524,6 +511,7 @@ export function RoomInfoPanel({
       )
       return
     }
+    roomMembers.refresh(detailsKey)
     setCancelInviteMember(null)
     setCancelInviteStatus(`Canceled invite for ${memberDisplay(member)}.`)
   }
@@ -1031,20 +1019,23 @@ export function RoomInfoPanel({
           <button
             type="button"
             class="ghost"
-            disabled={members.loading.value}
-            onClick={() => inBackground(members.refresh())}
+            disabled={memberList?.loading != null}
+            onClick={() => roomMembers.refresh(detailsKey)}
           >
-            {members.loading.value ? 'Refreshing…' : 'Refresh'}
+            {memberList?.loading === 'refresh' && memberPage !== null
+              ? 'Refreshing…'
+              : 'Refresh'}
           </button>
         </div>
-        <ErrorBanner error={members.error} />
         <label class="member-filter">
-          Filter members
+          Search members
           <input
             type="search"
             value={filter}
-            placeholder="Name, MXID, membership"
-            onInput={(event) => setFilter(event.currentTarget.value)}
+            placeholder="Name or Matrix ID"
+            onInput={(event) =>
+              roomMembers.setFilter(detailsKey, event.currentTarget.value)
+            }
           />
         </label>
         {dmError !== null && (
@@ -1066,17 +1057,41 @@ export function RoomInfoPanel({
             {cancelInviteStatus}
           </p>
         )}
-        {memberCoverage !== null && (
-          <p class="room-info-member-coverage muted">{memberCoverage}</p>
-        )}
-        {members.loading.value && members.members.value.size === 0 ? (
-          <p class="muted">Loading members…</p>
-        ) : roster.length === 0 ? (
-          <p class="muted">
-            {filter.trim() === ''
-              ? 'No members available.'
-              : 'No members match.'}
+        {memberList?.error != null && (
+          <p class="error" role="alert">
+            Could not load members. {memberList.error}
           </p>
+        )}
+        {memberPage !== null && (
+          <div class="member-list-status muted" role="status">
+            {memberList?.error != null ? (
+              <p>Showing the last loaded results.</p>
+            ) : (
+              <p>
+                Showing {roster.length} of {memberPage.total}{' '}
+                {filter.trim() === ''
+                  ? 'available members'
+                  : 'available matches'}
+                . {memberListCoverage(memberPage)}
+              </p>
+            )}
+            {memberPage.roles === 'unavailable' && (
+              <p>Power levels unavailable.</p>
+            )}
+          </div>
+        )}
+        {memberPage === null && memberList?.error == null ? (
+          <p class="muted" role="status">
+            Loading members…
+          </p>
+        ) : roster.length === 0 ? (
+          memberPage !== null && (
+            <p class="muted">
+              {filter.trim() === ''
+                ? 'No members available.'
+                : 'No matching members in the available list.'}
+            </p>
+          )
         ) : (
           <ol class="member-list">
             {roster.map((member) => {
@@ -1120,29 +1135,46 @@ export function RoomInfoPanel({
                       </span>
                     </button>
                   )}
-                  {member.membership === 'invite' ? (
-                    <button
-                      type="button"
-                      class="badge membership-invite membership-action"
-                      disabled={cancelInviteBusy}
-                      aria-label={`Cancel invite for ${display} (${member.user_id})`}
-                      title={`Cancel invite for ${display} (${member.user_id})`}
-                      onClick={() => {
-                        setCancelInviteStatus(null)
-                        setCancelInviteMember(member)
-                      }}
-                    >
-                      Invited
-                    </button>
-                  ) : (
-                    <span class={`badge membership-${member.membership}`}>
-                      {membershipLabel(member.membership)}
-                    </span>
-                  )}
+                  <div class="member-status">
+                    {member.membership === 'invite' ? (
+                      <button
+                        type="button"
+                        class="badge membership-invite membership-action"
+                        disabled={cancelInviteBusy}
+                        aria-label={`Cancel invite for ${display} (${member.user_id})`}
+                        title={`Cancel invite for ${display} (${member.user_id})`}
+                        onClick={() => {
+                          setCancelInviteStatus(null)
+                          setCancelInviteMember(member)
+                        }}
+                      >
+                        Invited
+                      </button>
+                    ) : (
+                      <span class={`badge membership-${member.membership}`}>
+                        {membershipLabel(member.membership)}
+                      </span>
+                    )}
+                    {memberPage?.roles === 'resolved' && (
+                      <span class="member-power muted">
+                        {memberPowerLevelLabel(member)}
+                      </span>
+                    )}
+                  </div>
                 </li>
               )
             })}
           </ol>
+        )}
+        {memberPage?.next_cursor != null && (
+          <button
+            type="button"
+            class="ghost"
+            disabled={memberList?.loading != null}
+            onClick={() => roomMembers.loadMore(detailsKey)}
+          >
+            {memberList?.loading === 'more' ? 'Loading…' : 'Show more'}
+          </button>
         )}
       </section>
       {leaveConfirmOpen && (
@@ -1620,31 +1652,6 @@ function LeaveRoomDialog({
       </div>
     </BodyPortal>
   )
-}
-
-function filteredMembers(members: MemberDto[], filter: string): MemberDto[] {
-  const query = filter.trim().toLocaleLowerCase()
-  return members
-    .filter((member) => {
-      if (query === '') {
-        return true
-      }
-      return [memberDisplay(member), member.user_id, member.membership].some(
-        (field) => field.toLocaleLowerCase().includes(query),
-      )
-    })
-    .sort((left, right) => {
-      const leftRank = MEMBERSHIP_ORDER.get(left.membership) ?? 99
-      const rightRank = MEMBERSHIP_ORDER.get(right.membership) ?? 99
-      if (leftRank !== rightRank) {
-        return leftRank - rightRank
-      }
-      return (
-        memberDisplay(left).localeCompare(memberDisplay(right), undefined, {
-          sensitivity: 'base',
-        }) || left.user_id.localeCompare(right.user_id)
-      )
-    })
 }
 
 function isOnlyJoinedMember(

@@ -3,6 +3,7 @@ import {
   discoveredRoom,
   hierarchyChild,
   homeserverDetailsDto,
+  memberPage,
   metadataDto,
   snapshot,
   spaceDiscovery,
@@ -457,25 +458,46 @@ describe('homeserver details (decision 3, value and note tables)', () => {
 })
 
 describe('memberListCoverage', () => {
-  const counts = (joined: number) => ({
-    member_counts: { joined, invited: 0, observed_at: 1 },
+  it('uses snapshot coverage independently of pagination', () => {
+    expect(
+      memberListCoverage(memberPage([], { total: 340, next_cursor: 'next' })),
+    ).toBe('Full member list available.')
+    expect(
+      memberListCoverage(
+        memberPage([], {
+          complete: false,
+          snapshot: { status: 'unknown', refresh: { state: 'queued' } },
+        }),
+      ),
+    ).toBe('Fetching the full member list…')
   })
 
-  it('explains a list shorter than the joined count', () => {
-    expect(memberListCoverage(12, counts(340))).toBe(
-      'Showing 12 of 340 joined members: Axon lists only the members your homeserver has sent it so far.',
-    )
-    expect(memberListCoverage(0, counts(1))).toBe(
-      'Showing 0 of 1 joined member: Axon lists only the members your homeserver has sent it so far.',
-    )
+  it.each([
+    ['too_large', 'The room is too large.'],
+    ['forbidden', 'The homeserver denied access.'],
+  ] as const)('explains the %s snapshot status', (status, reason) => {
+    expect(
+      memberListCoverage(
+        memberPage([], {
+          complete: false,
+          snapshot: { status, refresh: { state: 'idle' } },
+        }),
+      ),
+    ).toContain(reason)
   })
 
-  it('says nothing when the list is complete or the count unknown', () => {
-    expect(memberListCoverage(3, counts(3))).toBeNull()
-    // A stale count below the loaded list is not a gap either.
-    expect(memberListCoverage(4, counts(3))).toBeNull()
-    expect(memberListCoverage(3, { member_counts: null })).toBeNull()
-    expect(memberListCoverage(3, null)).toBeNull()
+  it('reports a failed refresh even when a previous snapshot is available', () => {
+    expect(
+      memberListCoverage(
+        memberPage([], {
+          complete: false,
+          snapshot: {
+            status: 'available',
+            refresh: { state: 'idle', failure: 'timeout' },
+          },
+        }),
+      ),
+    ).toBe('Full member list unavailable. The homeserver timed out.')
   })
 })
 
