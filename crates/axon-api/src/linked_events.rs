@@ -48,7 +48,7 @@ pub enum LinkedEventError {
     Invalid(String),
     /// The account is logged out or being deleted. → `409`.
     NotActive(String),
-    /// Not connected, or no capacity within the permit wait. → `503`.
+    /// Disconnected, out of read capacity, or unable to check replay history. → `503`.
     Unavailable(String),
     /// The homeserver failed. → `502`.
     Upstream(String),

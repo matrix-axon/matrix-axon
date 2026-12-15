@@ -139,7 +139,9 @@ A refusal, timeout or database failure withholds plaintext.
 A definitive replay conflict is a decryption failure (`other` in Axon).
 For explicit decryption, track transient failures of the parent check within the decrypt future.
 The history, gap and verification pagers back off and retry the same page without advancing the cursor.
-An encrypted child's refusal does not veto an accepted parent.
+An encrypted child's refusal does not veto an accepted parent inside the SDK.
+A linked read checks the original and any separately decrypted replacement in independent scopes.
+A temporary failure of either explicit check returns HTTP 503 so the client can retry the card.
 Live sync rechecks a newly stored undecryptable event once, and a failed reservation leaves it eligible for the startup sweep.
 Diagnostics carry account, room, event and reason without packet data.
 A short `FOR SHARE` lock protects the recipient during reservation.
@@ -231,7 +233,7 @@ Production integration and activation requirements are tracked in [issue #1420](
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.
-- Measure end-to-end sync and linked-read latency with production-sized histories and concurrent bridge traffic.
+- [Measure end-to-end sync and linked-read latency](https://github.com/matrix-axon/matrix-axon/issues/1496) with production-sized histories and concurrent bridge traffic.
   Track replay table and index growth against the account-lifetime budget.
   Preserve both uniqueness checks and test key recovery and room purge before considering any compaction.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.

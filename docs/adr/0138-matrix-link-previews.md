@@ -99,7 +99,8 @@ The path already carries `PUT` (edit) and `DELETE` (redact); this adds `GET`.
    Two answers mean there is nothing to show, and are a 404 here: a 404 with `M_NOT_FOUND`, and a 403 with `M_FORBIDDEN`, which is how a homeserver refuses an event the account may not read.
    Every other error, including a 403 or 404 with any other code, or none, is a 502, which the client treats as transient (§ 5), so a refusal from a proxy or a rate limit never leaves a card missing for the session.
 3. **Decrypted and judged as the timeline would.** An encrypted event is decrypted by the account's Matrix client, in the same way backfill decrypts a paged event, so any rule the client applies at decryption also applies here, including ADR 0136's exclusion of insecure devices once it is in force.
-   When it cannot be decrypted, it is returned with `content: null`, as a UTD.
+   Missing keys and definitive replay conflicts return `content: null`, as a UTD.
+   A temporary failure to check replay history for the original or a bundled edit returns 503 so the next render can retry without caching an undecryptable or stale card.
    A decrypted event carries the `sender_trust` verdict that ingestion would have recorded, computed from the decryption's `EncryptionInfo` by the same function (`meta::sender_trust`); § 5 says what the card does with it.
 4. **Redactions and edits.** A homeserver event that carries `unsigned.redacted_because` is returned with `redacted: true` and `content` and `body` null, as a redacted stored event is.
    An edit is applied when the homeserver bundles it in `unsigned["m.relations"]["m.replace"]`, which servers implementing Matrix 1.7 (MSC3925) do with the whole replacement event.

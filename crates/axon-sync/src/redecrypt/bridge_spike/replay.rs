@@ -447,7 +447,9 @@ pub(super) async fn exercise(
         packet
     };
     let decrypt = |packet: Value| async move {
-        crate::backfill::decrypt_paged_event(room, serde_json::from_value(packet).unwrap()).await
+        crate::backfill::decrypt_paged_event(room, serde_json::from_value(packet).unwrap())
+            .await
+            .unwrap()
     };
     // Fallback won earlier. A different bot event must not release plaintext.
     let conflict = decrypt(ordinary(raw.clone())).await;

@@ -21,7 +21,16 @@ use serde_json::{json, Value};
 
 use super::backup_gate_tests::client_with_homeserver;
 use super::key_arrival_tests::{encrypted_event, inbound_session};
-use crate::backfill::decrypt_paged_event;
+use crate::linked_event::LinkedEventError;
+
+async fn decrypt_packet(
+    room: &matrix_sdk::Room,
+    packet: Value,
+) -> matrix_sdk::deserialized_responses::TimelineEvent {
+    crate::backfill::decrypt_paged_event(room, serde_json::from_value(packet).unwrap())
+        .await
+        .unwrap()
+}
 
 #[derive(Default)]
 struct Capture(Mutex<Vec<(String, u32, Vec<u8>)>>);
@@ -189,7 +198,7 @@ async fn sdk_replay_checks_live_history_bundles_and_cache_recovery() {
     thread["event_id"] = json!("$thread");
     let edit = encrypted_event(room_id, "$edit", &mut outbound, &sender_key);
     bundled["unsigned"] = json!({"m.relations":{"m.replace":edit,"m.thread":{"latest_event":thread,"count":1,"current_user_participated":false}}});
-    let decrypted = decrypt_paged_event(&room, serde_json::from_value(bundled).unwrap()).await;
+    let decrypted = decrypt_packet(&room, bundled).await;
     assert!(
         super::extract_decrypted(&decrypted).is_some(),
         "bundled parent was not decrypted"
@@ -234,7 +243,7 @@ async fn sdk_replay_checks_live_history_bundles_and_cache_recovery() {
     let mut malformed = wrong.clone();
     malformed["content"]["ciphertext"] = json!("invalid");
     for packet in [damaged, wrong, malformed] {
-        let rejected = decrypt_paged_event(&room, serde_json::from_value(packet).unwrap()).await;
+        let rejected = decrypt_packet(&room, packet).await;
         assert!(super::extract_decrypted(&rejected).is_none());
     }
     assert!(!capture
@@ -379,12 +388,13 @@ async fn sdk_replay_live_storage_history_and_recovery() {
             .unwrap()
     };
     assert_eq!(count().await, 1);
+    // Keep concurrent SDK decrypt futures off the test thread's stack.
     let card = |id, packet| {
-        crate::linked_event::decrypt_linked_event(
+        Box::pin(crate::linked_event::decrypt_linked_event(
             &room,
             id,
             serde_json::from_value(packet).unwrap(),
-        )
+        ))
     };
     let mut linked = encrypted_event(room_id, "$card", &mut outbound, &sender_key);
     assert!(card(event_id!("$different"), linked.clone()).await.is_err());
@@ -409,7 +419,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         .unwrap()
         .content
         .is_none());
-    let history = decrypt_paged_event(&room, serde_json::from_value(live.clone()).unwrap()).await;
+    let history = decrypt_packet(&room, live.clone()).await;
     assert!(super::extract_decrypted(&history).is_some());
     assert!(
         !persist_backfilled_event(&ctx, &room, &history)
@@ -421,8 +431,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     // No reservation exists for the pending message. A different packet
     // with a known key must not take its ID before the original key arrives.
     let substitute = encrypted_event(room_id, "$late", &mut outbound, &sender_key);
-    let rejected =
-        decrypt_paged_event(&room, serde_json::from_value(substitute.clone()).unwrap()).await;
+    let rejected = decrypt_packet(&room, substitute.clone()).await;
     assert!(super::extract_decrypted(&rejected).is_none());
     let skipped = persist_backfilled_event(&ctx, &room, &rejected)
         .await
@@ -471,14 +480,10 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     let recovered = store.get_event(account_id, "$late").await.unwrap().unwrap();
     assert!(recovered.content.is_some() && recovered.sender_trust.is_some());
     assert_eq!(count().await, 3);
-    assert!(super::extract_decrypted(
-        &decrypt_paged_event(&room, serde_json::from_value(substitute).unwrap()).await
-    )
-    .is_none());
+    assert!(super::extract_decrypted(&decrypt_packet(&room, substitute).await).is_none());
 
     let packet = encrypted_event(room_id, "$failure", &mut outbound, &sender_key);
-    let candidate =
-        decrypt_paged_event(&room, serde_json::from_value(packet.clone()).unwrap()).await;
+    let candidate = decrypt_packet(&room, packet.clone()).await;
     assert_eq!(count().await, 4);
 
     // A failed second sibling write rolls back content, the first sibling,
@@ -515,7 +520,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     .await
     .unwrap();
     assert!(!queued);
-    let retry = decrypt_paged_event(&room, serde_json::from_value(packet).unwrap()).await;
+    let retry = decrypt_packet(&room, packet).await;
     assert!(
         persist_backfilled_event(&ctx, &room, &retry)
             .await
@@ -543,7 +548,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     // The linked read won the opposite race. A conflicting pending write
     // cannot take its place between reservation and timeline delivery.
     let wrong_card = encrypted_event(room_id, "$card", &mut outbound, &sender_key);
-    let wrong_card = decrypt_paged_event(&room, serde_json::from_value(wrong_card).unwrap()).await;
+    let wrong_card = decrypt_packet(&room, wrong_card).await;
     assert!(
         !persist_backfilled_event(&ctx, &room, &wrong_card)
             .await
@@ -558,7 +563,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
 
     let order = replace_pending_during_sweep(&client, &ctx, pending).await;
     let substitute = encrypted_event(room_id, "$alias", &mut outbound, &sender_key);
-    let substitute = decrypt_paged_event(&room, serde_json::from_value(substitute).unwrap()).await;
+    let substitute = decrypt_packet(&room, substitute).await;
     assert!(super::extract_decrypted(&substitute).is_none());
     assert!(
         !persist_backfilled_event(&ctx, &room, &substitute)
@@ -576,7 +581,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         .is_none());
 
     linked["unsigned"] = json!({"age":101});
-    let redelivery = decrypt_paged_event(&room, serde_json::from_value(linked).unwrap()).await;
+    let redelivery = decrypt_packet(&room, linked).await;
     assert!(
         !persist_backfilled_event(&ctx, &room, &redelivery)
             .await
@@ -602,9 +607,57 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         .is_some());
     assert_eq!(count().await, 5);
 
-    // A ledger outage must withhold even previously authorized messages.
+    // A stale card would persist in the client cache. Both an encrypted
+    // original and an independently decrypted edit must surface a retry.
+    let edit = json!({
+        "room_id": room_id, "type": "m.room.message", "content": {
+            "m.relates_to": {"rel_type": "m.replace", "event_id": "$original"},
+            "m.new_content": {"msgtype": "m.text", "body": "updated"},
+            "msgtype": "m.text", "body": "* updated"
+        }
+    });
+    let mut replacement = live.clone();
+    replacement["event_id"] = json!("$replacement");
+    replacement["content"]["ciphertext"] = json!(outbound.encrypt(edit.to_string()).to_base64());
+    let mut edited = json!({
+        "event_id": "$original", "type": "m.room.message", "origin_server_ts": 1,
+        "sender": live["sender"], "content": {"msgtype": "m.text", "body": "original"},
+        "unsigned": {"m.relations": {"m.replace": replacement}}
+    });
+    let (original, bundled) =
+        crate::megolm_replay::with_stalled_ledger(&store, account_id, async {
+            tokio::join!(
+                card(event_id!("$live"), live.clone()),
+                card(event_id!("$original"), edited.clone())
+            )
+        })
+        .await;
+    assert_eq!(original, Err(LinkedEventError::ReplayUnavailable));
+    assert_eq!(bundled, Err(LinkedEventError::ReplayUnavailable));
+    assert_eq!(count().await, 5);
+    assert!(card(event_id!("$live"), live.clone())
+        .await
+        .unwrap()
+        .content
+        .is_some());
+    let retried = card(event_id!("$original"), edited.clone()).await.unwrap();
+    assert!(retried.edited);
+    assert_eq!(retried.body.as_deref(), Some("updated"));
+    assert_eq!(count().await, 6);
+
+    // The SDK itself must still withhold even previously authorized messages.
     store.pool().close().await;
-    let denied = decrypt_paged_event(&room, serde_json::from_value(live).unwrap()).await;
+    assert_eq!(
+        card(event_id!("$live"), live.clone()).await,
+        Err(LinkedEventError::ReplayUnavailable)
+    );
+    // The bundled edit is irrelevant once the original is redacted.
+    edited["unsigned"]["redacted_because"] = json!({"event_id":"$redaction"});
+    assert!(card(event_id!("$original"), edited).await.unwrap().redacted);
+    let denied = room
+        .decrypt_event(&serde_json::from_value(live).unwrap(), None)
+        .await
+        .unwrap();
     assert_eq!(
         super::utd_reason(&denied).unwrap().kind,
         axon_core::UtdReasonKind::Other

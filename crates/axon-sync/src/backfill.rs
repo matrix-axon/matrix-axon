@@ -707,17 +707,20 @@ fn timing_out(state: Option<&RoomBackfillState>) -> bool {
 ///
 /// An event whose keys haven't arrived yet comes back as a UTD `TimelineEvent`
 /// rather than an error, exactly as on the live path; the re-decryption queue
-/// back-fills it once keys arrive.
+/// back-fills it once keys arrive. A transient ledger failure instead tells
+/// both pagers and linked reads to retry. Scope this check to one event so a
+/// separately decrypted edit gets its own result.
 pub(crate) async fn decrypt_paged_event(
     room: &matrix_sdk::Room,
     raw: Raw<AnyTimelineEvent>,
-) -> TimelineEvent {
+) -> Result<TimelineEvent, crate::megolm_replay::ReplayUnavailable> {
     if needs_decryption(&raw) {
-        if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
-            return event;
+        let decrypt = room.decrypt_event(raw.cast_ref_unchecked(), None);
+        if let Ok(event) = crate::megolm_replay::track_failure(decrypt).await? {
+            return Ok(event);
         }
     }
-    TimelineEvent::from_plaintext(raw.cast())
+    Ok(TimelineEvent::from_plaintext(raw.cast()))
 }
 
 /// Whether a paged event is an original `m.room.encrypted` message-like event, and
@@ -801,7 +804,7 @@ async fn fetch_page(
     let key_arrivals = KeyArrivalWatch::start(&client).await;
     let mut events = Vec::with_capacity(response.chunk.len());
     for raw in response.chunk {
-        let event = crate::megolm_replay::track_failure(decrypt_paged_event(room, raw))
+        let event = decrypt_paged_event(room, raw)
             .await
             .map_err(|_| FetchError::ReplayUnavailable)?;
         events.push(event);
@@ -997,8 +1000,10 @@ async fn backfill_room_page(
         _ = cancel.cancelled() => return PageOutcome::Abandoned,
         result = fetch_page(gate, room, request, params.page_timeout) => match result {
             Ok(m) => m,
-            Err(FetchError::ReplayUnavailable) => return PageOutcome::Failed(PageFailure::StoreWrite),
-                Err(FetchError::Homeserver(err)) => {
+            Err(FetchError::ReplayUnavailable) => {
+                return PageOutcome::Failed(PageFailure::StoreWrite);
+            }
+            Err(FetchError::Homeserver(err)) => {
                 let failure = PageFailure::of(&err, had_token);
                 tracing::warn!(account_id = %account_id, room_id = %room_id, error = %err, failure = failure.as_str(), "backfill: /messages page failed");
                 return PageOutcome::Failed(failure);
@@ -1060,7 +1065,7 @@ async fn backfill_room_page(
 }
 
 /// Exercise the actual pager against the SDK replay fixture. The page
-/// contains one repeat and one definitive replay refusal.
+/// contains one new message and one definitive replay refusal.
 #[cfg(test)]
 pub(crate) async fn assert_replay_backoff(ctx: &PersistContext, room: &matrix_sdk::Room) {
     let params = BackfillParams::from_config(&SyncConfig::default());
@@ -1071,21 +1076,14 @@ pub(crate) async fn assert_replay_backoff(ctx: &PersistContext, room: &matrix_sd
         ctx.store
             .get_room_backfill(ctx.account_id, room.room_id().as_str())
     };
-    let mut lock = ctx.store.pool().begin().await.unwrap();
-    sqlx_core::query::query("SELECT 1 FROM accounts WHERE account_id=$1 FOR UPDATE")
-        .bind(ctx.account_id)
-        .execute(&mut *lock)
-        .await
-        .unwrap();
-    let stalled = tokio::time::timeout(Duration::from_secs(5), page())
-        .await
-        .unwrap();
+    let stalled =
+        crate::megolm_replay::with_stalled_ledger(&ctx.store, ctx.account_id, Box::pin(page()))
+            .await;
     assert!(matches!(
         stalled,
         PageOutcome::Failed(PageFailure::StoreWrite)
     ));
     assert!(cursor().await.unwrap().is_none());
-    lock.rollback().await.unwrap();
     assert!(matches!(page().await, PageOutcome::Paged));
     assert_eq!(
         cursor()

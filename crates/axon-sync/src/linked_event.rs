@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use axon_store::{AccountState, Store};
 use matrix_sdk::config::RequestConfig;
-use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::AnyTimelineEvent;
@@ -87,6 +86,9 @@ pub enum LinkedEventError {
     /// No slot or gate permit within [`PERMIT_WAIT`]. `503`.
     #[error("too many linked-event reads in flight")]
     Busy,
+    /// A temporary failure to check the event or its bundled edit. `503`.
+    #[error("replay check temporarily unavailable")]
+    ReplayUnavailable,
     /// The homeserver did not answer within [`REQUEST_TIMEOUT`]. `504`.
     #[error("homeserver did not answer in time")]
     TimedOut,
@@ -150,7 +152,8 @@ impl LinkedEventReader {
                 | LinkedEventError::UnknownAccount(_)
                 | LinkedEventError::NotActive(_)
                 | LinkedEventError::NotConnected(_)
-                | LinkedEventError::Busy),
+                | LinkedEventError::Busy
+                | LinkedEventError::ReplayUnavailable),
             ) => tracing::debug!(
                 account_id = %account_id,
                 room_id,
@@ -267,12 +270,13 @@ pub(crate) async fn decrypt_linked_event(
             "linked event identity mismatch".to_owned(),
         ));
     }
-    let original = decrypted(crate::backfill::decrypt_paged_event(room, raw).await);
+    let original = decrypt_for_card(room, raw).await?;
+    // An edit cannot contribute to a redacted or undecryptable card.
     let replacement = match bundled_replacement(&server_json) {
-        Some(raw) => Some(decrypted(
-            crate::backfill::decrypt_paged_event(room, raw).await,
-        )),
-        None => None,
+        Some(raw) if !is_redacted(&server_json) && original.json["type"] != ENCRYPTED => {
+            Some(decrypt_for_card(room, raw).await?)
+        }
+        _ => None,
     };
     assemble(room_id.as_str(), &server_json, original, replacement)
         .ok_or_else(|| LinkedEventError::Upstream("malformed event".to_owned()))
@@ -325,12 +329,18 @@ pub(crate) struct Decrypted {
     sender_trust: Option<&'static str>,
 }
 
-fn decrypted(event: TimelineEvent) -> Decrypted {
+async fn decrypt_for_card(
+    room: &matrix_sdk::Room,
+    raw: Raw<AnyTimelineEvent>,
+) -> Result<Decrypted, LinkedEventError> {
+    let event = crate::backfill::decrypt_paged_event(room, raw)
+        .await
+        .map_err(|_| LinkedEventError::ReplayUnavailable)?;
     let json = serde_json::from_str(event.raw().json().get()).unwrap_or(Value::Null);
     let sender_trust = event
         .encryption_info()
         .map(|info| crate::meta::sender_trust(&info.verification_state));
-    Decrypted { json, sender_trust }
+    Ok(Decrypted { json, sender_trust })
 }
 
 /// The whole replacement event a homeserver implementing Matrix 1.7 (MSC3925)

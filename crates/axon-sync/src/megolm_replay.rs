@@ -21,6 +21,7 @@ tokio::task_local! {
     static RETRYABLE: Cell<Option<bool>>;
 }
 
+#[derive(Debug)]
 pub(crate) struct ReplayUnavailable;
 
 pub(crate) async fn track_failure<T>(
@@ -127,4 +128,24 @@ pub(crate) fn deny_all() -> Arc<dyn MegolmReplayGuard> {
         }
     }
     Arc::new(Deny)
+}
+
+/// Block the guard's recipient check until the operation reports its timeout.
+#[cfg(test)]
+pub(crate) async fn with_stalled_ledger<T>(
+    store: &Store,
+    account_id: Uuid,
+    attempt: impl Future<Output = T>,
+) -> T {
+    let mut lock = store.pool().begin().await.unwrap();
+    sqlx_core::query::query("SELECT 1 FROM accounts WHERE account_id=$1 FOR UPDATE")
+        .bind(account_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), attempt)
+        .await
+        .expect("replay check must time out");
+    lock.rollback().await.unwrap();
+    result
 }
