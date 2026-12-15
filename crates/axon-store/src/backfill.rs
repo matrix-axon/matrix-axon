@@ -337,8 +337,7 @@ impl Store {
     /// received after the leave, including a later rejoin.
     /// Global account data (`room_id = ''`) is preserved. Idempotent.
     pub async fn purge_room(&self, account_id: Uuid, room_id: &str) -> Result<(), StoreError> {
-        let through_event_id =
-            Self::room_purge_watermark(account_id, room_id, false, &self.pool).await?;
+        let through_event_id = self.reserve_purge(account_id, room_id, false).await?;
         self.delete_event_batches(account_id, Some(room_id), Some(through_event_id))
             .await?;
         self.delete_state_batches(account_id, Some(room_id), Some(through_event_id))
@@ -387,7 +386,7 @@ impl Store {
         account_id: Uuid,
         room_id: &str,
     ) -> Result<i64, StoreError> {
-        let through = Self::room_purge_watermark(account_id, room_id, true, &self.pool).await?;
+        let through = self.reserve_purge(account_id, room_id, true).await?;
         self.purge_wakeup.notify_one();
         Ok(through)
     }
@@ -397,15 +396,28 @@ impl Store {
         self.purge_wakeup.notified().await;
     }
 
-    pub(crate) async fn room_purge_watermark<'e, E>(
+    // A negative check for an intent cannot lock an absent row. Serialize
+    // creation with admission, then release before the bounded purge batches.
+    async fn reserve_purge(
+        &self,
         account_id: Uuid,
         room_id: &str,
         advance: bool,
-        executor: E,
-    ) -> Result<i64, StoreError>
-    where
-        E: sqlx_core::executor::Executor<'e, Database = Postgres>,
-    {
+    ) -> Result<i64, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        crate::event_visibility::lock_redaction_scope(&mut tx, account_id, room_id).await?;
+        let through = Self::room_purge_watermark(account_id, room_id, advance, &mut tx).await?;
+        tx.commit().await?;
+        Ok(through)
+    }
+
+    /// Caller holds the room redaction lock before writing any room state.
+    pub(crate) async fn room_purge_watermark(
+        account_id: Uuid,
+        room_id: &str,
+        advance: bool,
+        executor: &mut sqlx_postgres::PgConnection,
+    ) -> Result<i64, StoreError> {
         let (through_event_id,): (i64,) = sqlx_core::query_as::query_as(
             "INSERT INTO room_purge_intents (account_id, room_id, through_event_id) \
              SELECT $1, $2, CASE WHEN is_called THEN last_value ELSE 0 END FROM events_id_seq \
@@ -483,7 +495,7 @@ mod purge_watermark_tests {
             .await
             .unwrap();
         let through =
-            Store::room_purge_watermark(account.account_id, "!empty:localhost", true, &mut *tx)
+            Store::room_purge_watermark(account.account_id, "!empty:localhost", true, &mut tx)
                 .await
                 .unwrap();
         assert_eq!(through, 0);

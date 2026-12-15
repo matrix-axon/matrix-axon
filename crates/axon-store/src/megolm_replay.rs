@@ -1,45 +1,18 @@
-//! ADR 0147 admission transaction. Only the test-only bridge spike calls it.
-//! The caller proves device ownership, authenticates the ciphertext and checks
-//! message policy before submitting a candidate. Never claim a header on sight.
+//! ADR 0147. One durable namespace for all successful Megolm decryptions.
+//! Never claim an unverified header. The session, index and message bytes must
+//! all come from the very decryption whose plaintext the caller will release.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx_core::{query::query, query_scalar::query_scalar};
 use sqlx_postgres::PgConnection;
 
-use crate::{event_visibility, events::Decryption, EventCrypto, Store, StoreError};
+use crate::{event_visibility, NewEvent, Store, StoreError, TimelineWriteOutcome};
 
-pub struct BridgeMessage<'a> {
-    pub crypto: EventCrypto<'a>,
-    pub recipient: &'a str,
-    pub recipient_device: &'a str,
-    pub room_id: &'a str,
-    pub bridge: &'a str,
-    pub sender: &'a str,
-    pub origin_ts: i64,
-    pub message_index: u32,
-    /// Authenticated Megolm message, independent of JSON/base64 encoding.
-    pub message: &'a [u8],
-}
-
-pub enum Destination<'a> {
-    /// A remote linked read must not insert an isolated timeline row.
-    Linked,
-    /// Recover only the same ciphertext row we checked.
-    Pending {
-        envelope: &'a Value,
-        content: &'a Value,
-    },
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Admission {
-    Linked,
-    Recovered(i64),
-    Duplicate,
-    Conflict,
-    Ineligible,
-}
+#[cfg(any(test, feature = "bridge-spike"))]
+mod bridge;
+#[cfg(any(test, feature = "bridge-spike"))]
+pub use bridge::{Admission, BridgeMessage, Destination};
 
 fn fingerprint(domain: &[u8], fields: &[&[u8]]) -> [u8; 32] {
     let mut hash = Sha256::new();
@@ -53,49 +26,214 @@ fn fingerprint(domain: &[u8], fields: &[&[u8]]) -> [u8; 32] {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Claim {
+pub enum Claim {
     First,
     Repeat,
     Conflict,
+    Inactive,
 }
 
 /// No bridge-specific identifiers in either key. A change of configuration
 /// cannot create a new namespace for an already used Megolm index.
-struct Binding<'a> {
+#[derive(Clone, Copy)]
+pub struct Binding<'a> {
+    pub account: uuid::Uuid,
+    pub session_id: &'a str,
+    pub index: u32,
+    pub event_id: &'a str,
+    pub room: &'a str,
+    pub sender: &'a str,
+    pub timestamp: i64,
+    pub message: &'a [u8],
+}
+
+/// The lookup ID and fingerprints. Compute these before taking any database locks.
+pub struct ReplayKey {
+    event_id: String,
     account: uuid::Uuid,
-    session_id: &'a str,
-    index: u32,
-    event_id: &'a str,
-    room: &'a str,
-    sender: &'a str,
-    timestamp: i64,
-    message: &'a [u8],
+    session: [u8; 32],
+    index: i64,
+    event: [u8; 32],
+    binding: [u8; 32],
 }
 
 impl Binding<'_> {
-    async fn claim(&self, db: &mut PgConnection) -> Result<Claim, StoreError> {
+    pub fn prepare(self) -> ReplayKey {
         let account = self.account;
         let session = fingerprint(b"session", &[self.session_id.as_bytes()]);
         let index = i64::from(self.index);
         let event = fingerprint(b"event", &[self.event_id.as_bytes()]);
-        let binding = fingerprint(
-            b"binding",
-            &[
-                self.room.as_bytes(),
-                self.sender.as_bytes(),
-                &self.timestamp.to_be_bytes(),
-                self.message,
-            ],
-        );
+        let binding = binding_hash(self.room, self.sender, self.timestamp, self.message);
+        ReplayKey {
+            event_id: self.event_id.to_owned(),
+            account,
+            session,
+            index,
+            event,
+            binding,
+        }
+    }
+}
+
+fn binding_hash(room: &str, sender: &str, timestamp: i64, message: &[u8]) -> [u8; 32] {
+    fingerprint(
+        b"binding",
+        &[
+            room.as_bytes(),
+            sender.as_bytes(),
+            &timestamp.to_be_bytes(),
+            message,
+        ],
+    )
+}
+
+/// Compare the pending envelope using the same binary encoding as the SDK.
+/// Unauthenticated input can veto a substitution, never create a reservation.
+fn compatible(
+    raw: &Value,
+    room: &str,
+    session: &[u8],
+    binding: &[u8],
+    decode: fn(&str) -> Option<Vec<u8>>,
+) -> bool {
+    let content = &raw["content"];
+    let (Some(sender), Some(ts), Some(id), Some(ciphertext)) = (
+        raw["sender"].as_str(),
+        raw["origin_server_ts"].as_i64(),
+        content["session_id"].as_str(),
+        content["ciphertext"].as_str(),
+    ) else {
+        return false;
+    };
+    fingerprint(b"session", &[id.as_bytes()]) == session
+        && decode(ciphertext)
+            .is_some_and(|message| binding_hash(room, sender, ts, &message) == binding)
+}
+
+// Both a reservation and a pending event can be absent. Serialize creation
+// for this account/event pair before reading either in a fresh snapshot.
+// Timeline and bridge writers take the room lock first. SDK checks never do.
+async fn lock_event(
+    db: &mut PgConnection,
+    account: uuid::Uuid,
+    event_id: &str,
+) -> Result<(), StoreError> {
+    query("SELECT pg_advisory_xact_lock(hashtextextended($1, 1420))")
+        .bind(format!("{account}:{event_id}"))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+impl Store {
+    /// Reserve a binding before SDK verification processing, cache insertion
+    /// or dispatch. A crash after this commit leaves an admissible exact repeat.
+    pub async fn claim_megolm(
+        &self,
+        key: &ReplayKey,
+        recipient: &str,
+        device: &str,
+        decode: fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<Claim, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        lock_event(&mut tx, key.account, &key.event_id).await?;
+        let pending: Option<(String, Value)> = sqlx_core::query_as::query_as(
+            "SELECT room_id, raw_event FROM events WHERE account_id=$1 AND event_id=$2 \
+             AND content IS NULL AND event_type='m.room.encrypted'",
+        )
+        .bind(key.account)
+        .bind(&key.event_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((room, raw)) = pending {
+            if !compatible(&raw, &room, &key.session, &key.binding, decode) {
+                return Ok(Claim::Conflict);
+            }
+        }
+        let decision = key.claim(&mut tx, recipient, device).await?;
+        tx.commit().await?;
+        Ok(decision)
+    }
+
+    /// A guarded decrypt may have won before this UTD reached persistence.
+    /// Never let a conflicting pending envelope occupy the reserved event ID.
+    pub async fn upsert_pending_event(
+        &self,
+        ev: &NewEvent<'_>,
+        decode: fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<TimelineWriteOutcome, StoreError> {
+        if ev.event_type != "m.room.encrypted" || ev.content.is_some() {
+            return Ok(TimelineWriteOutcome::Mismatch);
+        }
+        let mut tx = self.pool.begin().await?;
+        event_visibility::lock_redaction_scope(&mut tx, ev.account_id, ev.room_id).await?;
+        lock_event(&mut tx, ev.account_id, ev.event_id).await?;
+        let reserved: Option<(Vec<u8>, Vec<u8>)> = sqlx_core::query_as::query_as(
+            "SELECT session_hash, binding FROM megolm_replay WHERE account_id=$1 AND event_hash=$2",
+        )
+        .bind(ev.account_id)
+        .bind(fingerprint(b"event", &[ev.event_id.as_bytes()]).as_slice())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some((session, binding)) = reserved {
+            if !compatible(&ev.raw_event, ev.room_id, &session, &binding, decode) {
+                return Ok(TimelineWriteOutcome::Mismatch);
+            }
+        }
+        let outcome = Self::write_event(&mut tx, ev).await?;
+        if !outcome.created {
+            // A duplicate must not attach its reason or ciphertext to a
+            // different envelope, or emit a UTD over a recovered event.
+            let same: bool = query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM events WHERE account_id=$1 AND id=$2 AND room_id=$3 \
+                 AND content IS NULL AND raw_event=$4)",
+            )
+            .bind(ev.account_id)
+            .bind(outcome.arrival_order)
+            .bind(ev.room_id)
+            .bind(&ev.raw_event)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !same {
+                return Ok(TimelineWriteOutcome::Mismatch);
+            }
+        }
+        tx.commit().await?;
+        Ok(TimelineWriteOutcome::Stored(outcome, None))
+    }
+}
+
+impl ReplayKey {
+    async fn claim(
+        &self,
+        db: &mut PgConnection,
+        recipient: &str,
+        device: &str,
+    ) -> Result<Claim, StoreError> {
+        let Self {
+            account,
+            session,
+            index,
+            event,
+            binding,
+            ..
+        } = self;
+        // Keep the account lock inside the reservation. Extending FOR SHARE
+        // over a timeline INSERT would deadlock concurrent events when the
+        // events_total trigger upgrades that lock in different rooms.
         let inserted = query(
             "INSERT INTO megolm_replay (account_id, session_hash, message_index, event_hash, binding) \
-             VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+             SELECT account_id,$2,$3,$4,$5 FROM accounts \
+             WHERE account_id=$1 AND state='active' AND user_id=$6 AND device_id=$7 \
+             FOR SHARE ON CONFLICT DO NOTHING",
         )
         .bind(account)
         .bind(session.as_slice())
         .bind(index)
         .bind(event.as_slice())
         .bind(binding.as_slice())
+        .bind(recipient)
+        .bind(device)
         .execute(&mut *db)
         .await?;
         if inserted.rows_affected() == 1 {
@@ -103,183 +241,25 @@ impl Binding<'_> {
         }
         // A concurrent winner can be invisible to the INSERT's snapshot.
         // Require one row matching BOTH unique constraints and all evidence.
-        let exact: bool = query_scalar(
+        let exact: Option<bool> = query_scalar(
             "SELECT EXISTS (SELECT 1 FROM megolm_replay WHERE account_id=$1 \
-             AND session_hash=$2 AND message_index=$3 AND event_hash=$4 AND binding=$5)",
+             AND session_hash=$2 AND message_index=$3 AND event_hash=$4 AND binding=$5) \
+             FROM accounts WHERE account_id=$1 AND state='active' AND user_id=$6 AND device_id=$7 FOR SHARE",
         )
         .bind(account)
         .bind(session.as_slice())
         .bind(index)
         .bind(event.as_slice())
         .bind(binding.as_slice())
-        .fetch_one(db)
-        .await?;
-        Ok(if exact {
-            Claim::Repeat
-        } else {
-            Claim::Conflict
-        })
-    }
-}
-
-impl BridgeMessage<'_> {
-    fn ineligible(&self, reason: &'static str) -> Admission {
-        tracing::debug!(
-            account_id = %self.crypto.account_id,
-            room_id = self.room_id,
-            event_id = self.crypto.event_id,
-            reason,
-            "bridge message admission refused"
-        );
-        Admission::Ineligible
-    }
-
-    async fn eligible(&self, db: &mut PgConnection) -> Result<bool, StoreError> {
-        // Lock the summary before the selection, as set_room_bridge does.
-        // The decryption write can update the same summary.
-        let account = self.crypto.account_id;
-        let active: Option<bool> = query_scalar(
-            "SELECT TRUE FROM room_summaries r JOIN accounts a USING (account_id) \
-             WHERE account_id=$1 AND room_id=$2 AND a.state='active' AND a.exclude_insecure_devices \
-             AND a.user_id=$3 AND a.device_id=$4 AND NOT EXISTS (SELECT 1 FROM room_purge_intents \
-                 WHERE account_id=$1 AND room_id=$2) FOR SHARE OF a FOR NO KEY UPDATE OF r",
-        )
-        .bind(account)
-        .bind(self.room_id)
-        .bind(self.recipient)
-        .bind(self.recipient_device)
-        .fetch_optional(&mut *db)
-        .await?;
-        if active.is_none() {
-            return Ok(false);
-        }
-        Ok(query(
-            "SELECT 1 FROM room_bridges WHERE account_id=$1 AND room_id=$2 \
-             AND bridge_user_id=$3 FOR SHARE",
-        )
-        .bind(account)
-        .bind(self.room_id)
-        .bind(self.bridge)
+        .bind(recipient)
+        .bind(device)
         .fetch_optional(db)
-        .await?
-        .is_some())
-    }
-
-    async fn linked_available(&self, db: &mut PgConnection) -> Result<bool, StoreError> {
-        // Defer to the stored projection if ingestion won while the card was
-        // loading. A redaction can also precede a still-absent target.
-        let valid = event_visibility::redaction_with_current_authority("redaction", "target");
-        let sql = format!(
-            "SELECT NOT EXISTS (SELECT 1 FROM events WHERE account_id=$1 AND event_id=$2) \
-             AND NOT EXISTS (SELECT 1 FROM events redaction CROSS JOIN \
-              (SELECT $1::uuid account_id, $2::text event_id, $3::text room_id, \
-                      $4::text sender, NULL::jsonb raw_event) target WHERE {valid})"
-        );
-        Ok(query_scalar(&sql)
-            .bind(self.crypto.account_id)
-            .bind(self.crypto.event_id)
-            .bind(self.room_id)
-            .bind(self.sender)
-            .fetch_one(db)
-            .await?)
-    }
-}
-
-impl Store {
-    /// Release no content until this succeeds. A repeat from a linked read
-    /// may still owe a pending-row transition. Only its winner may publish.
-    pub async fn admit_bridge_message(
-        &self,
-        message: &BridgeMessage<'_>,
-        destination: Destination<'_>,
-    ) -> Result<Admission, StoreError> {
-        let crypto = &message.crypto;
-        let Some(session_id) = crypto.session_id else {
-            return Ok(message.ineligible("missing_session_id"));
-        };
-        if crypto.sender_trust != Some("mismatched_sender")
-            || crypto.device_id.is_some()
-            || crypto.forwarded
-            || crypto.verification_state != "unverified"
-        {
-            return Ok(message.ineligible("invalid_mismatch_provenance"));
-        }
-        let account = crypto.account_id;
-        let room = message.room_id;
-        let mut tx = self.pool.begin().await?;
-        event_visibility::lock_redaction_scope(&mut tx, account, room).await?;
-        if !message.eligible(&mut tx).await? {
-            return Ok(message.ineligible("account_room_or_selection_changed"));
-        }
-        let claim = Binding {
-            account,
-            session_id,
-            index: message.message_index,
-            event_id: crypto.event_id,
-            room,
-            sender: message.sender,
-            timestamp: message.origin_ts,
-            message: message.message,
-        }
-        .claim(&mut tx)
         .await?;
-        if matches!(claim, Claim::Conflict) {
-            return Ok(Admission::Conflict);
-        }
-        // Every early return rolls back a tentative claim and any writes.
-        let outcome = match destination {
-            Destination::Linked => {
-                if !message.linked_available(&mut tx).await? {
-                    return Ok(message.ineligible("linked_target_stored_or_redacted"));
-                }
-                Admission::Linked
-            }
-            Destination::Pending { envelope, content } => {
-                let redacted = event_visibility::event_is_redacted("e");
-                let sql = format!(
-                    "SELECT content IS NULL AND event_type='m.room.encrypted' FROM events e \
-                     WHERE account_id=$1 AND room_id=$2 AND event_id=$3 AND sender=$4 AND origin_ts=$5 \
-                     AND megolm_session_id=$6 AND NOT {redacted} \
-                     AND raw_event#>'{{unsigned,redacted_because}}' IS NULL \
-                     AND raw_event - ARRAY['unsigned','sticky','msc4354_sticky'] \
-                       = $7::jsonb - ARRAY['unsigned','sticky','msc4354_sticky'] FOR UPDATE"
-                );
-                let pending: Option<bool> = query_scalar(&sql)
-                    .bind(account)
-                    .bind(room)
-                    .bind(crypto.event_id)
-                    .bind(message.sender)
-                    .bind(message.origin_ts)
-                    .bind(session_id)
-                    .bind(envelope)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                match (pending, claim) {
-                    (Some(false), Claim::Repeat) => return Ok(Admission::Duplicate),
-                    (Some(true), _) => {}
-                    _ => return Ok(message.ineligible("pending_target_changed_or_redacted")),
-                }
-                let decryption = Decryption {
-                    content,
-                    event_type: "m.room.message",
-                    decrypted_body_text: content.get("body").and_then(Value::as_str),
-                    relates_to: content.get("m.relates_to"),
-                };
-                let Some(order) =
-                    Self::write_decryption(&mut tx, account, room, crypto.event_id, decryption)
-                        .await?
-                else {
-                    return Ok(message.ineligible("pending_update_lost"));
-                };
-                let stored = Self::write_event_crypto(&mut tx, crypto).await?;
-                if stored.as_deref() != crypto.sender_trust {
-                    return Ok(message.ineligible("stored_warning_mismatch"));
-                }
-                Admission::Recovered(order)
-            }
-        };
-        tx.commit().await?;
-        Ok(outcome)
+        Ok(match exact {
+            Some(true) => Claim::Repeat,
+            Some(false) => Claim::Conflict,
+            None => Claim::Inactive,
+        })
     }
 }
 
@@ -305,6 +285,14 @@ mod tests {
             .await
             .unwrap()
             .account_id;
+        let user = store.get_account(a).await.unwrap().unwrap().user_id;
+        let other = store.get_account(b).await.unwrap().unwrap().user_id;
+        query("UPDATE accounts SET device_id='DEV' WHERE account_id IN ($1,$2)")
+            .bind(a)
+            .bind(b)
+            .execute(store.pool())
+            .await
+            .unwrap();
         let original = Binding {
             account: a,
             session_id: "session",
@@ -332,7 +320,14 @@ mod tests {
                 .fetch_one(&mut *second)
                 .await
                 .unwrap();
-            assert_eq!(winner.claim(&mut first).await.unwrap(), Claim::First);
+            assert_eq!(
+                winner
+                    .prepare()
+                    .claim(&mut first, &user, "DEV")
+                    .await
+                    .unwrap(),
+                Claim::First
+            );
             let contender = Binding {
                 event_id: contender_id,
                 ..winner
@@ -352,8 +347,9 @@ mod tests {
                 }
                 first.commit().await.unwrap();
             };
+            let contender = contender.prepare();
             let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                tokio::join!(release, contender.claim(&mut second))
+                tokio::join!(release, contender.claim(&mut second, &user, "DEV"))
             })
             .await
             .unwrap();
@@ -379,15 +375,46 @@ mod tests {
                 ..original
             },
         ] {
-            assert_eq!(changed.claim(&mut db).await.unwrap(), Claim::Conflict);
+            assert_eq!(
+                changed
+                    .prepare()
+                    .claim(&mut db, &user, "DEV")
+                    .await
+                    .unwrap(),
+                Claim::Conflict
+            );
+        }
+        for (name, device) in [(&user, "STALE"), (&other, "DEV")] {
+            assert_eq!(
+                original
+                    .prepare()
+                    .claim(&mut db, name, device)
+                    .await
+                    .unwrap(),
+                Claim::Inactive
+            );
         }
         let independent = Binding {
             account: b,
             ..original
         };
-        assert_eq!(independent.claim(&mut db).await.unwrap(), Claim::First);
+        assert_eq!(
+            independent
+                .prepare()
+                .claim(&mut db, &other, "DEV")
+                .await
+                .unwrap(),
+            Claim::First
+        );
         store.delete_account_row(a).await.unwrap();
-        assert_eq!(independent.claim(&mut db).await.unwrap(), Claim::Repeat);
+        assert_eq!(
+            independent
+                .prepare()
+                .claim(&mut db, &other, "DEV")
+                .await
+                .unwrap(),
+            Claim::Repeat
+        );
         store.delete_account_row(b).await.unwrap();
     }
 }

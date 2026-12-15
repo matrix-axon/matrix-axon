@@ -1,0 +1,233 @@
+--- a/src/error.rs
++++ b/src/error.rs
+@@ -98,6 +98,10 @@
+ /// Error representing a failure during a group encryption operation.
+ #[derive(Error, Debug)]
+ pub enum MegolmError {
++    /// The installed replay guard did not authorize this message.
++    #[error("Megolm replay check failed")]
++    ReplayCheckFailed,
++
+     /// The event that should have been decrypted is malformed.
+     #[error(transparent)]
+     EventError(#[from] EventError),
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -100,8 +100,9 @@
+     OwnUserIdentityData, UserDevices, UserIdentity, UserIdentityData,
+ };
+ pub use machine::{
+-    BootstrapCrossSigningError, CrossSigningBootstrapRequests, EncryptionSyncChanges, OlmMachine,
+-    OlmMachineBuilder, UncommittedCrossSigningReset,
++    BootstrapCrossSigningError, CrossSigningBootstrapRequests, EncryptionSyncChanges,
++    MegolmReplayCheck, MegolmReplayGuard, OlmMachine, OlmMachineBuilder,
++    UncommittedCrossSigningReset,
+ };
+ use matrix_sdk_common::deserialized_responses::{DecryptedRoomEvent, UnableToDecryptInfo};
+ #[cfg(feature = "qrcode")]
+--- a/src/machine/mod.rs
++++ b/src/machine/mod.rs
+@@ -132,6 +132,38 @@
+     pub encryption_info: EncryptionInfo,
+ }
+ 
++/// Authenticated Megolm message and the envelope it was delivered in.
++/// Only the session, message (including index), and inner room are authenticated.
++/// The sender, event ID and timestamp are claims to bind on first observation.
++#[derive(Debug)]
++pub struct MegolmReplayCheck<'a> {
++    /// Local user of the decrypting machine.
++    pub user_id: &'a UserId,
++    /// Local device of the decrypting machine.
++    pub device_id: &'a DeviceId,
++    /// Room checked against the session.
++    pub room_id: &'a RoomId,
++    /// ID of the session used for decryption.
++    pub session_id: &'a str,
++    /// Index returned by authenticated decryption.
++    pub message_index: u32,
++    /// Original authenticated message.
++    pub message: &'a vodozemac::megolm::MegolmMessage,
++    /// Event ID supplied by the server.
++    pub event_id: &'a ruma::EventId,
++    /// Claimed sender.
++    pub sender: &'a UserId,
++    /// Original timestamp, before any timeline correction.
++    pub origin_server_ts: MilliSecondsSinceUnixEpoch,
++}
++
++/// Authorize a successful decryption before releasing plaintext. Implementations
++/// must bound waits and must never call back into the client during sync.
++pub trait MegolmReplayGuard: Send + Sync {
++    /// Return true only for a committed first observation or an exact repeat.
++    fn check<'a>(&'a self, check: MegolmReplayCheck<'a>) -> BoxFuture<'a, bool>;
++}
++
+ /// A builder object to help creating an [`OlmMachine`] instance.
+ pub struct OlmMachineBuilder {
+     /// The unique id of the user that owns the machine to be built.
+@@ -143,6 +175,7 @@
+     /// `CryptoStore` implementation. If not populated, a [`MemoryStore`] will
+     /// be created.
+     store: Option<Arc<DynCryptoStore>>,
++    replay_guard: Option<Arc<dyn MegolmReplayGuard>>,
+ 
+     /// Optional override for the vodozemac `Account` that will be used for this
+     /// OlmMachine.
+@@ -165,6 +198,7 @@
+             user_id: user_id.to_owned(),
+             device_id: device_id.to_owned(),
+             store: None,
++            replay_guard: None,
+             custom_account: None,
+             #[cfg(feature = "experimental-x509-identity-verification")]
+             x509_verifier: None,
+@@ -182,6 +216,12 @@
+     /// [`CryptoStore`]: crate::store::CryptoStore
+     pub fn with_crypto_store(mut self, store: impl IntoCryptoStore) -> Self {
+         self.store = Some(store.into_crypto_store());
++        self
++    }
++
++    /// Install an optional account-scoped Megolm replay guard.
++    pub fn with_replay_guard(mut self, guard: Option<Arc<dyn MegolmReplayGuard>>) -> Self {
++        self.replay_guard = guard;
+         self
+     }
+ 
+@@ -243,6 +283,7 @@
+ }
+ 
+ pub struct OlmMachineInner {
++    replay_guard: Option<Arc<dyn MegolmReplayGuard>>,
+     /// The unique user id that owns this account.
+     user_id: OwnedUserId,
+     /// The unique device ID of the device that holds this account.
+@@ -338,6 +379,7 @@
+             identity_manager,
+             self.store().private_identity(),
+             None,
++            self.inner.replay_guard.clone(),
+         ))
+     }
+ 
+@@ -376,6 +418,7 @@
+         identity_manager: IdentityManager,
+         user_identity: Arc<Mutex<PrivateCrossSigningIdentity>>,
+         maybe_backup_key: Option<MegolmV1BackupKey>,
++        replay_guard: Option<Arc<dyn MegolmReplayGuard>>,
+     ) -> Self {
+         let group_session_manager = GroupSessionManager::new(store.clone());
+ 
+@@ -393,6 +436,7 @@
+         let backup_machine = BackupMachine::new(store.clone(), maybe_backup_key);
+ 
+         let inner = Arc::new(OlmMachineInner {
++            replay_guard,
+             user_id: store.user_id().to_owned(),
+             device_id: device_id.to_owned(),
+             user_identity,
+@@ -414,6 +458,7 @@
+             user_id,
+             device_id,
+             store,
++            replay_guard,
+             custom_account,
+             #[cfg(feature = "experimental-x509-identity-verification")]
+             x509_verifier,
+@@ -534,6 +579,7 @@
+             identity_manager,
+             identity,
+             maybe_backup_key,
++            replay_guard,
+         ))
+     }
+ 
+@@ -2275,7 +2321,7 @@
+         event: &EncryptedEvent,
+         content: &SupportedEventEncryptionSchemes<'_>,
+         decryption_settings: &DecryptionSettings,
+-    ) -> MegolmResult<(JsonObject, Arc<EncryptionInfo>)> {
++    ) -> MegolmResult<(JsonObject, Arc<EncryptionInfo>, u32)> {
+         let session =
+             self.get_inbound_group_session_or_error(room_id, content.session_id()).await?;
+ 
+@@ -2288,7 +2334,7 @@
+ 
+         let result = session.decrypt(event).await;
+         match result {
+-            Ok((decrypted_event, _)) => {
++            Ok((decrypted_event, message_index)) => {
+                 let encryption_info = self.get_encryption_info(&session, &event.sender).await?;
+ 
+                 self.check_sender_trust_requirement(
+@@ -2297,7 +2343,10 @@
+                     &decryption_settings.sender_device_trust_requirement,
+                 )?;
+ 
+-                Ok((decrypted_event, encryption_info))
++                if session.session_id() != content.session_id() || session.room_id() != room_id {
++                    return Err(MegolmError::ReplayCheckFailed);
++                }
++                Ok((decrypted_event, encryption_info, message_index))
+             }
+             Err(error) => Err(
+                 if let MegolmError::Decryption(DecryptionError::UnknownMessageIndex(_, _)) = error {
+@@ -2533,7 +2582,37 @@
+             warn!("Failed to decrypt a room event: {e}");
+         }
+ 
+-        let (mut decrypted_event, encryption_info) = result?;
++        let (mut decrypted_event, encryption_info, message_index) = result?;
++
++        #[cfg(feature = "experimental-encrypted-state-events")]
++        self.verify_packed_state_key(
++            &event,
++            &serde_json::from_value(decrypted_event.clone().into())?,
++        )?;
++
++        // Check the parent first. An unsigned child must not reserve the
++        // parent's index. Each child re-enters this function independently.
++        if let Some(guard) = &self.inner.replay_guard {
++            let message = match content {
++                SupportedEventEncryptionSchemes::MegolmV1AesSha2(c) => &c.ciphertext,
++                #[cfg(feature = "experimental-algorithms")]
++                SupportedEventEncryptionSchemes::MegolmV2AesSha2(c) => &c.ciphertext,
++            };
++            let check = MegolmReplayCheck {
++                user_id: self.user_id(),
++                device_id: self.device_id(),
++                room_id,
++                session_id: content.session_id(),
++                message_index,
++                message,
++                event_id: &event.event_id,
++                sender: &event.sender,
++                origin_server_ts: event.origin_server_ts,
++            };
++            if !guard.check(check).await {
++                return Err(MegolmError::ReplayCheckFailed);
++            }
++        }
+ 
+         let mut unsigned_encryption_info = None;
+         if decrypt_unsigned {
+@@ -2545,9 +2624,6 @@
+ 
+         let decrypted_event =
+             serde_json::from_value::<Raw<AnyTimelineEvent>>(decrypted_event.into())?;
+-
+-        #[cfg(feature = "experimental-encrypted-state-events")]
+-        self.verify_packed_state_key(&event, &decrypted_event)?;
+ 
+         Ok(DecryptedRoomEvent { event: decrypted_event, encryption_info, unsigned_encryption_info })
+     }
+@@ -3457,7 +3533,7 @@
+         Decryption(DecryptionError::UnknownMessageIndex(_, _)) => {
+             UnableToDecryptReason::UnknownMegolmMessageIndex
+         }
+-        Decryption(_) => UnableToDecryptReason::MegolmDecryptionFailure,
++        Decryption(_) | ReplayCheckFailed => UnableToDecryptReason::MegolmDecryptionFailure,
+         JsonError(_) => UnableToDecryptReason::PayloadDeserializationFailure,
+         MismatchedIdentityKeys(_) => UnableToDecryptReason::MismatchedIdentityKeys,
+         SenderIdentityNotTrusted(level) => UnableToDecryptReason::SenderIdentityNotTrusted(level),

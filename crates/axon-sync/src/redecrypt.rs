@@ -58,6 +58,8 @@ use tokio::time::error::Elapsed;
 
 #[cfg(test)]
 mod bridge_spike;
+#[cfg(test)]
+mod sdk_replay;
 pub(crate) mod trust;
 
 /// Bound on one room's key-backup download, retries and the local key import
@@ -128,12 +130,12 @@ pub struct RedecryptSummary {
     pub timed_out: bool,
     /// Rows refused again by the SDK because of sender trust.
     still_refused: usize,
-    /// Event IDs that actually reached `redecrypt_one` and whose outcome was
+    /// Store row IDs that actually reached `redecrypt_one` and whose outcome was
     /// stored (i.e. excludes rows skipped for a missing room handle, and rows
     /// whose back-fill or reason write failed). Only these are safe to mark as
     /// startup-attempted; any other row must remain eligible for retry on the
     /// next boot.
-    attempted_event_ids: Vec<String>,
+    attempted_row_ids: Vec<i64>,
 }
 
 impl RedecryptSummary {
@@ -425,7 +427,7 @@ pub(crate) async fn sweep_pending_utds(
         // for the next boot's sweep, or it would be stuck (see PR #244
         // review).
         match store
-            .mark_utd_startup_redecrypt_attempted(account_id, &summary.attempted_event_ids)
+            .mark_utd_startup_redecrypt_attempted(account_id, &summary.attempted_row_ids)
             .await
         {
             Ok(marked) => summary.startup_marked = marked,
@@ -661,19 +663,20 @@ async fn redecrypt_rows(
             }
             summary.attempted += 1;
             match redecrypt_one(&room, store, account_id, row, index).await {
-                Attempt::Decrypted(arrival_order) => {
-                    if let Some(arrival_order) = arrival_order {
-                        publish_decrypted(
-                            live_tx,
-                            account_id,
-                            &row.room_id,
-                            &row.event_id,
-                            arrival_order,
-                        );
-                    }
+                Attempt::Decrypted(Some(arrival_order)) => {
+                    publish_decrypted(
+                        live_tx,
+                        account_id,
+                        &row.room_id,
+                        &row.event_id,
+                        arrival_order,
+                    );
                     summary.decrypted += 1;
-                    summary.attempted_event_ids.push(row.event_id.clone());
+                    summary.attempted_row_ids.push(row.id);
                 }
+                // A lost race or replacement is not a committed attempt on
+                // the current row. The trust worker can rescan from its cursor.
+                Attempt::Decrypted(None) => {}
                 Attempt::StillUtd(reason) => {
                     summary.still_refused +=
                         usize::from(reason.kind == UtdReasonKind::SenderNotTrusted);
@@ -714,8 +717,8 @@ async fn flush_reasons(
     }
     if record_utd_reasons(store, account_id, reasons).await {
         summary
-            .attempted_event_ids
-            .extend(reasons.iter().map(|(row, _)| row.event_id.clone()));
+            .attempted_row_ids
+            .extend(reasons.iter().map(|(row, _)| row.id));
     }
     reasons.clear();
 }
@@ -747,6 +750,9 @@ async fn redecrypt_one(
     row: &PendingUtd,
     index: Option<&IndexHandle>,
 ) -> Attempt {
+    if row.room_id != room.room_id().as_str() || row.raw_event["event_id"] != row.event_id {
+        return Attempt::StillUtd(UtdReason::new(UtdReasonKind::Other));
+    }
     let raw: Raw<OriginalSyncRoomEncryptedEvent> =
         match serde_json::from_value(row.raw_event.clone()) {
             Ok(raw) => raw,
@@ -763,9 +769,11 @@ async fn redecrypt_one(
             }
         };
 
-    let decrypted = match room.decrypt_event(&raw, None).await {
-        Ok(ev) => ev,
-        Err(err) => {
+    let decrypted = match crate::megolm_replay::track_failure(room.decrypt_event(&raw, None)).await
+    {
+        Err(_) => return Attempt::WriteFailed,
+        Ok(Ok(ev)) => ev,
+        Ok(Err(err)) => {
             tracing::debug!(
                 %account_id,
                 room_id = %room.room_id(),
@@ -791,20 +799,25 @@ async fn redecrypt_one(
     let body_text = crate::meta::body_text(&content).map(str::to_owned);
     let relates_to = crate::meta::relates_to(&content);
 
+    let Some(info) = decrypted_encryption_info(&decrypted) else {
+        return Attempt::Failed;
+    };
+    let meta = crate::meta::crypto_meta(info);
     let arrival_order = match store
-        .update_decrypted_event(
-            account_id,
-            &row.event_id,
-            &content,
-            &event_type,
-            body_text.as_deref(),
-            relates_to.as_ref(),
+        .recover_decrypted_event(
+            row,
+            &meta.as_event_crypto(account_id, &row.event_id),
+            axon_store::Decryption {
+                content: &content,
+                event_type: &event_type,
+                decrypted_body_text: body_text.as_deref(),
+                relates_to: relates_to.as_ref(),
+            },
         )
         .await
     {
         Ok(arrival_order) => {
-            // debug, not info, to match the sibling failure log a few lines up:
-            // a startup sweep can back-fill thousands of rows in one burst, and
+            // A startup sweep can back-fill thousands of rows in one burst, and
             // the per-account count already logged in `sweep_pending_utds` is
             // the info-level signal that matters for routine visibility.
             tracing::debug!(
@@ -815,11 +828,11 @@ async fn redecrypt_one(
                 ?arrival_order,
                 "re-decrypted UTD"
             );
-            // The body is now available, so re-indexing is owed. `update_decrypted_event`
+            // The body is now available, so re-indexing is owed. `recover_decrypted_event`
             // wrote that obligation to `search_outbox` transactionally (this event plus
             // any relation target the now-decrypted body reveals); this is just the
             // best-effort wakeup hint (M9).
-            if let Some(index) = index {
+            if let Some(index) = index.filter(|_| arrival_order.is_some()) {
                 index.notify();
             }
             arrival_order
@@ -829,30 +842,13 @@ async fn redecrypt_one(
                 %account_id,
                 room_id = %room.room_id(),
                 event_id = row.event_id,
-                error = %err,
+                reason = err.diagnostic_reason(),
                 "failed to back-fill re-decrypted event"
             );
             return Attempt::WriteFailed;
         }
     };
 
-    // Record the crypto-provenance siblings now that we know how it decrypted —
-    // a UTD had no EncryptionInfo at persist time. Best-effort; never fatal.
-    if let Some(info) = decrypted_encryption_info(&decrypted) {
-        let meta = crate::meta::crypto_meta(info);
-        if let Err(err) = store
-            .upsert_event_crypto(&meta.as_event_crypto(account_id, &row.event_id))
-            .await
-        {
-            tracing::warn!(
-                %account_id,
-                room_id = %room.room_id(),
-                event_id = row.event_id,
-                error = %err,
-                "failed to persist crypto sibling for re-decrypted event"
-            );
-        }
-    }
     Attempt::Decrypted(arrival_order)
 }
 
@@ -867,6 +863,7 @@ pub(crate) async fn record_utd_reasons(
     let batch: Vec<UtdReasonUpdate<'_>> = reasons
         .iter()
         .map(|(row, reason)| UtdReasonUpdate {
+            id: row.id,
             room_id: &row.room_id,
             event_id: &row.event_id,
             reason,
@@ -917,12 +914,14 @@ pub(crate) async fn record_utd_reasons(
 /// now holds. A UTD with no readable session id is included: the key-arrival
 /// drain can never find it, but it still needs a reason.
 pub(crate) fn pending_utd_for_persisted(
+    id: i64,
     event_type: &str,
     event_id: &str,
     room_id: &str,
     raw_event: &Value,
 ) -> Option<PendingUtd> {
     (event_type == "m.room.encrypted").then(|| PendingUtd {
+        id,
         event_id: event_id.to_owned(),
         room_id: room_id.to_owned(),
         raw_event: raw_event.clone(),
@@ -951,14 +950,9 @@ pub(crate) fn pending_utd_for_persisted(
 /// [`Attempt::WriteFailed`] when that write failed, so the live frame never
 /// carries a reason the table does not hold.
 ///
-/// Safe on a duplicate delivery of an event that is already decrypted. The row
-/// is built from the incoming envelope, so this can run for it, but
-/// `upsert_event` never rewrites an existing row's `content` (its conflict
-/// clause touches only `inline_media_urls`), and `update_decrypted_event` writes
-/// only `WHERE content IS NULL`, so the second back-fill is a no-op and queues no
-/// search-outbox entry. The cost is one local decrypt plus that guarded no-op
-/// update. A lookup to skip them would add a database round trip to every new
-/// UTD to save work on a rare re-delivery.
+/// The store skips conflicting pending deliveries and duplicates of recovered
+/// events. If another writer wins after persistence, recovery checks the row
+/// ID and stored envelope again before committing content or publishing.
 pub(crate) async fn recheck_persisted_utd(
     room: &Room,
     store: &Store,
@@ -1977,7 +1971,7 @@ mod tests {
     #[test]
     fn a_persisted_utd_becomes_a_pending_row_for_recheck() {
         let envelope: Value = serde_json::from_str(UTD_ENCRYPTED).expect("fixture");
-        let row = pending_utd_for_persisted("m.room.encrypted", "$e", "!r:x", &envelope)
+        let row = pending_utd_for_persisted(1, "m.room.encrypted", "$e", "!r:x", &envelope)
             .expect("a UTD with a session id is rechecked");
         assert_eq!(row.event_id, "$e");
         assert_eq!(row.room_id, "!r:x");
@@ -1988,11 +1982,11 @@ mod tests {
     fn only_a_stored_utd_is_rechecked_with_or_without_a_session() {
         let envelope: Value = serde_json::from_str(UTD_ENCRYPTED).expect("fixture");
         // Decrypted by the SDK before dispatch: stored with its real type.
-        assert!(pending_utd_for_persisted("m.room.message", "$e", "!r:x", &envelope).is_none());
+        assert!(pending_utd_for_persisted(1, "m.room.message", "$e", "!r:x", &envelope).is_none());
         // No session id: the drain can never match it, but it still needs a
         // reason, so the ingest path gets a row for it.
         let malformed: Value = serde_json::from_str(MALFORMED).expect("fixture");
-        let row = pending_utd_for_persisted("m.room.encrypted", "$e", "!r:x", &malformed)
+        let row = pending_utd_for_persisted(1, "m.room.encrypted", "$e", "!r:x", &malformed)
             .expect("a sessionless UTD is still a pending row");
         assert_eq!(row.raw_event, malformed);
     }
@@ -2154,7 +2148,7 @@ mod tests {
             startup_marked: 0,
             timed_out: false,
             still_refused: 0,
-            attempted_event_ids: Vec::new(),
+            attempted_row_ids: Vec::new(),
         };
         let out = RedecryptSummary::timed_out(summary);
         assert!(out.timed_out);

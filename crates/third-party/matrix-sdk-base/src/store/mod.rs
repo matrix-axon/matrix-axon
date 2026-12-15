@@ -803,6 +803,8 @@ impl StateChanges {
 pub struct StoreConfig {
     #[cfg(feature = "e2e-encryption")]
     pub(crate) crypto_store: Arc<DynCryptoStore>,
+    #[cfg(feature = "e2e-encryption")]
+    pub(crate) replay_guard: Option<Arc<dyn matrix_sdk_crypto::MegolmReplayGuard>>,
     pub(crate) state_store: Arc<DynStateStore>,
     pub(crate) event_cache_store: event_cache_store::EventCacheStoreLock,
     pub(crate) media_store: media_store::MediaStoreLock,
@@ -826,6 +828,8 @@ impl StoreConfig {
         Self {
             #[cfg(feature = "e2e-encryption")]
             crypto_store: matrix_sdk_crypto::store::MemoryStore::new().into_crypto_store(),
+            #[cfg(feature = "e2e-encryption")]
+            replay_guard: None,
             state_store: Arc::new(MemoryStore::new()),
             event_cache_store: event_cache_store::EventCacheStoreLock::new(
                 event_cache_store::MemoryStore::new(),
@@ -845,6 +849,13 @@ impl StoreConfig {
     #[cfg(feature = "e2e-encryption")]
     pub fn crypto_store(mut self, store: impl IntoCryptoStore) -> Self {
         self.crypto_store = store.into_crypto_store();
+        self
+    }
+
+    /// Guard successful Megolm decryptions, including during sync and cache recovery.
+    #[cfg(feature = "e2e-encryption")]
+    pub fn replay_guard(mut self, guard: Arc<dyn matrix_sdk_crypto::MegolmReplayGuard>) -> Self {
+        self.replay_guard = Some(guard);
         self
     }
 

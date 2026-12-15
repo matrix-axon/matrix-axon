@@ -1083,12 +1083,13 @@ export interface paths {
          *     the timeline shows it; a stored event in another room is a 404, since event
          *     ids are unique and the link is wrong. Otherwise, for a room the account has
          *     joined or left, the account's homeserver is asked, and its answer is
-         *     decrypted, judged and returned without being stored; its media fields are
-         *     kept for an hour, so the media routes can serve its image when the request
-         *     names this event (`room_id` and `event_id`). Any other room, and a
-         *     homeserver `404 M_NOT_FOUND` or `403 M_FORBIDDEN`, is a 404. The homeserver
-         *     read waits for capacity at most a few seconds before answering 503; a 502,
-         *     503 or 504 is transient.
+         *     decrypted and returned without adding a timeline row. Successful Megolm
+         *     decryptions record replay evidence. A temporary failure to check the event
+         *     or its bundled edit returns 503. Media fields are kept for an hour so the
+         *     media routes can serve its image when the request names this event
+         *     (`room_id` and `event_id`). Any other room, and a homeserver `404 M_NOT_FOUND`
+         *     or `403 M_FORBIDDEN`, is a 404. The homeserver read waits for capacity at
+         *     most a few seconds before answering 503. A 502, 503 or 504 is transient.
          */
         get: operations["get_linked_event"];
         /**
@@ -11523,7 +11524,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The account is not connected, or no capacity for the read. Transient */
+            /** @description Account disconnected, read capacity exhausted, or replay check unavailable. Transient */
             503: {
                 headers: {
                     [name: string]: unknown;

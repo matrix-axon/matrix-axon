@@ -387,6 +387,7 @@ impl<'a> Verifier<'a> {
             _ = self.cancel.cancelled() => return WalkPage::Abandoned,
             result = fetch_page(self.gate, room, request, self.params.page_timeout) => match result {
                 Ok(page) => page,
+                Err(FetchError::ReplayUnavailable) => return WalkPage::Failed(PageFailure::StoreWrite),
                 Err(FetchError::Homeserver(err)) => {
                     let failure = PageFailure::of(&err, had_token);
                     tracing::warn!(account_id = %account_id, room_id = %room_id, error = %err, failure = failure.as_str(), "history verify: /messages page failed");

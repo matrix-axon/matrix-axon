@@ -4702,7 +4702,7 @@
           "events"
         ],
         "summary": "Get a linked event",
-        "description": "Read one event in one room for a Matrix-link card (ADR 0138 section 3).\nAn event stored for this account and this room comes from the store, as\nthe timeline shows it; a stored event in another room is a 404, since event\nids are unique and the link is wrong. Otherwise, for a room the account has\njoined or left, the account's homeserver is asked, and its answer is\ndecrypted, judged and returned without being stored; its media fields are\nkept for an hour, so the media routes can serve its image when the request\nnames this event (`room_id` and `event_id`). Any other room, and a\nhomeserver `404 M_NOT_FOUND` or `403 M_FORBIDDEN`, is a 404. The homeserver\nread waits for capacity at most a few seconds before answering 503; a 502,\n503 or 504 is transient.",
+        "description": "Read one event in one room for a Matrix-link card (ADR 0138 section 3).\nAn event stored for this account and this room comes from the store, as\nthe timeline shows it; a stored event in another room is a 404, since event\nids are unique and the link is wrong. Otherwise, for a room the account has\njoined or left, the account's homeserver is asked, and its answer is\ndecrypted and returned without adding a timeline row. Successful Megolm\ndecryptions record replay evidence. A temporary failure to check the event\nor its bundled edit returns 503. Media fields are kept for an hour so the\nmedia routes can serve its image when the request names this event\n(`room_id` and `event_id`). Any other room, and a homeserver `404 M_NOT_FOUND`\nor `403 M_FORBIDDEN`, is a 404. The homeserver read waits for capacity at\nmost a few seconds before answering 503. A 502, 503 or 504 is transient.",
         "operationId": "get_linked_event",
         "parameters": [
           {
@@ -4804,7 +4804,7 @@
             }
           },
           "503": {
-            "description": "The account is not connected, or no capacity for the read. Transient",
+            "description": "Account disconnected, read capacity exhausted, or replay check unavailable. Transient",
             "content": {
               "application/json": {
                 "schema": {

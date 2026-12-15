@@ -694,6 +694,7 @@ impl Filler<'_> {
             _ = self.cancel.cancelled() => return GapPage::Abandoned,
             result = fetch_page(self.gate, room, request, self.params.page_timeout) => match result {
                 Ok(page) => page,
+                Err(FetchError::ReplayUnavailable) => return GapPage::Failed(PageFailure::StoreWrite),
                 Err(FetchError::Homeserver(err)) => {
                     let failure = PageFailure::of(&err, had_token);
                     tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, failure = failure.as_str(), "gap fill: /messages page failed");

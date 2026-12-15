@@ -49,6 +49,7 @@ mod media_upload;
 pub use media_upload::OriginalUploads;
 mod preview_generation;
 pub use preview_generation::{AcquiredPreview, HomeserverPreviewGenerator, PreviewFailure};
+mod megolm_replay;
 mod member_counts;
 mod member_profiles;
 mod meta;

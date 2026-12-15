@@ -26,6 +26,7 @@ fn map_err(err: SyncLinkedEventError) -> LinkedEventError {
         SyncLinkedEventError::Busy => {
             LinkedEventError::Unavailable("too many linked-event reads in flight".to_owned())
         }
+        SyncLinkedEventError::ReplayUnavailable => LinkedEventError::Unavailable(err.to_string()),
         SyncLinkedEventError::TimedOut => {
             LinkedEventError::Timeout("the homeserver did not answer in time".to_owned())
         }
@@ -68,5 +69,18 @@ impl LinkedEventSource for LinkedEventAdapter {
             .await
             .map(map_event)
             .map_err(map_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linked_event_replay_outage_is_retryable() {
+        assert!(matches!(
+            map_err(SyncLinkedEventError::ReplayUnavailable),
+            LinkedEventError::Unavailable(_)
+        ));
     }
 }

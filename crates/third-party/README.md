@@ -8,7 +8,7 @@ The vendored directories are server dependencies, excluded from workspace member
 
 `member-count-provenance.patch` contains the member-count changes relative to that release.
 Apply `encryption-state-monotonic.patch` afterward for the encryption-state correction below.
-Only `src/room/room_info.rs`, `src/store/migration_helpers.rs`, and `src/response_processors/room/msc4186/mod.rs` differ from the published crate.
+The base patches change `src/room/room_info.rs`, `src/store/migration_helpers.rs`, `src/response_processors/room/msc4186/mod.rs`, `src/client.rs`, and `src/store/mod.rs`.
 The upstream license and copyright notices are preserved.
 Registry bookkeeping, the nested Cargo lockfile, and the upstream wasm runner configuration are omitted.
 
@@ -117,3 +117,22 @@ cargo test -p matrix-sdk-crypto --lib test_capture_room_key_withheld_for_reused_
 
 The regression checks that counts survive reuse of a Megolm session after the withheld notices have been sent, and that a later sharing pass clears the report when no devices are excluded.
 Remove these patches once the SDK exposes equivalent per-send information.
+
+## Authenticated Megolm replay guard
+
+Apply `megolm-replay-crypto.patch` after `room-key-withheld-crypto.patch` in the crypto crate.
+Apply `megolm-replay-base.patch` after both earlier base patches.
+Run `patch -p1 --fuzz=0` from each clean release directory for each patch in order, then compare the entire resulting `src/` with the vendored copy.
+
+[ADR 0147](../../docs/adr/0147-cross-signed-bridge-messages.md) requires a decision before any SDK consumer can use a successful decryption.
+The stock 0.20.0 machine drops the authenticated message index, and the handler receives no ciphertext on success.
+The optional guard receives evidence after decryption, room and policy checks, before processing encrypted unsigned children or returning plaintext.
+Every encrypted child gets its own check.
+Refusal follows the ordinary decryption failure path.
+The guard changes no sender trust requirement and cannot release a trust refusal.
+Axon installs it on every permanent account client through `StoreConfig`.
+Base retains it across client cloning and machine regeneration.
+
+The Axon sync maintainers own these patches until a released SDK offers an equivalent pre-release check with authenticated evidence.
+On upgrade, check every successful room decryption path, including SDK-internal verification, bundles, cache retries and machine recreation.
+Run the [ADR 0147 tests](../../docs/adr/0147-cross-signed-bridge-messages.md#proof-of-concept) before dropping or refreshing either patch.

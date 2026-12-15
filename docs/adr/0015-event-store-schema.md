@@ -96,9 +96,9 @@ mature, no-server-secret path is interactive verification in M5.
 
 - A decrypted timeline row is re-verifiable via its megolm/device siblings;
   redactions are honored without destroying the underlying ciphertext.
-- Crypto siblings are best-effort writes (logged, never fatal to sync), so a
-  sibling write failure can leave provenance gaps — acceptable for a derived,
-  re-derivable table.
+- Under [ADR 0147](0147-cross-signed-bridge-messages.md), new decryptions reserve a replay fingerprint before dispatch.
+  Decrypted content and both provenance siblings commit together before publication.
+  The separate UTD ciphertext copy remains best effort because the event row already retains its envelope.
 - Live-decrypted events have no `event_ciphertext` row (see finding above). If we
   ever need ciphertext for *all* events we'd have to capture it pre-decryption,
   which the SDK's handler API does not currently expose.

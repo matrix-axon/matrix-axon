@@ -266,6 +266,7 @@ impl<T> AccountClient<T> {
 pub(crate) async fn build_account_client(
     builder: ClientBuilder,
     config: &SqliteStoreConfig,
+    guard: Arc<dyn matrix_sdk_base::crypto::MegolmReplayGuard>,
 ) -> Result<AccountClient, SyncError> {
     let (state, event_cache, media, crypto_store) = tokio::try_join!(
         SqliteStateStore::open_with_config(config),
@@ -279,7 +280,8 @@ pub(crate) async fn build_account_client(
         .state_store(state)
         .event_cache_store(event_cache)
         .media_store(media)
-        .crypto_store(Arc::clone(&crypto_store));
+        .crypto_store(Arc::clone(&crypto_store))
+        .replay_guard(guard);
     let sdk = builder
         .store_config(stores)
         .build()
@@ -309,7 +311,13 @@ pub(crate) async fn connect_account(
         .account_session(account.account_id, store_key)
         .await?
         .ok_or_else(|| SyncError::NoCredential(account.user_id.clone()))?;
-    let client = restore_account_client(account, config, session).await?;
+    let client = restore_account_client(
+        account,
+        config,
+        session,
+        crate::megolm_replay::guard(account.account_id, store),
+    )
+    .await?;
     tracing::info!(account_id = %account.account_id, user_id = %account.user_id, "restored session");
     Ok(client)
 }
@@ -324,6 +332,7 @@ async fn restore_account_client(
     account: &Account,
     config: &SyncConfig,
     session: StoredAccountSession,
+    guard: Arc<dyn matrix_sdk_base::crypto::MegolmReplayGuard>,
 ) -> Result<AccountClient, SyncError> {
     let store_key = config
         .store_key
@@ -339,6 +348,7 @@ async fn restore_account_client(
             account.exclude_insecure_devices,
         ),
         &sqlite_config(&data_dir, store_key),
+        guard,
     )
     .await?;
     restore(&client, account, session).await?;
@@ -380,6 +390,7 @@ pub(crate) async fn login_new_device(
         let client = build_account_client(
             client_builder(&account.homeserver_url, false, false),
             &sqlite_config(&data_dir, store_key),
+            crate::megolm_replay::guard(account.account_id, store),
         )
         .await?;
 
@@ -476,6 +487,7 @@ pub(crate) async fn import_token_new_device(
         let client = build_account_client(
             client_builder(&account.homeserver_url, false, false),
             &sqlite_config(&data_dir, store_key),
+            crate::megolm_replay::guard(account.account_id, store),
         )
         .await?;
 
@@ -1101,6 +1113,7 @@ mod tests {
                 refresh_token: "oauth-refresh".to_owned(),
                 client_id: "axon-public-client".to_owned(),
             },
+            crate::megolm_replay::deny_all(),
         )
         .await
         .unwrap();
@@ -1152,6 +1165,7 @@ mod tests {
                 refresh_token: "oauth-refresh".to_owned(),
                 client_id: "axon-public-client".to_owned(),
             },
+            crate::megolm_replay::deny_all(),
         )
         .await
         .is_err());
