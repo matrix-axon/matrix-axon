@@ -3,6 +3,23 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.7 - 2026-12-15
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(server): stream a media send's original to the homeserver by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1465
+#### Bug Fixes
+* fix(web): show DM peer avatars for named DMs, fetched per visible row and cached by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1477
+* fix(web): ship the third-party license list in the Docker image by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1478
+* fix(web): make check:api run on Windows by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1480
+#### Dependencies
+* build(web): upgrade to pnpm 12.29.0 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1479
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.6...v0.3.7
+
 ## v0.3.6 - 2026-12-14
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
