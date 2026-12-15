@@ -155,10 +155,14 @@ pub enum StageUploadError {
     /// The body exceeded the account's effective upload limit (ADR 0143
     /// section 6). -> `413`.
     TooLarge { cap: u64 },
-    /// The client upload timed out. -> `503`.
+    /// The client upload timed out: no staging writer came free, its body
+    /// stalled, or finalising it took too long (ADR 0143 section 5). -> `503`.
     Timeout(String),
     /// A bounded generated-upload quota is full. -> `503`.
     Capacity,
+    /// Staging already holds `media.max_staged_upload_bytes` (ADR 0143
+    /// section 6). -> `503`.
+    BudgetFull,
     /// Local filesystem/database failure. Logged and returned as a generic `500`.
     Internal(String),
 }
@@ -172,6 +176,7 @@ impl StageUploadError {
             Self::TooLarge { .. } => "too_large",
             Self::Timeout(_) => "timeout",
             Self::Capacity => "quota",
+            Self::BudgetFull => "staging_budget",
             Self::Internal(_) => "internal",
         }
     }

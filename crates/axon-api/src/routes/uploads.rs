@@ -38,7 +38,7 @@ const MAX_CONTENT_TYPE_CHARS: usize = 255;
         (status = 403, description = "Account cannot accept media mutations", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
         (status = 413, description = "Upload larger than the account's `media_upload_limit.max_bytes`: the lower of the server's own cap and the homeserver's `m.upload.size`. Refused before staging when `Content-Length` already exceeds it.", body = crate::response::ErrorResponse),
-        (status = 503, description = "Upload timed out", body = crate::response::ErrorResponse),
+        (status = 503, description = "Upload not staged now; retry later. Every staging writer stayed busy for `media.upload_request_timeout_secs`, the body made no progress for `media.upload_stall_timeout_secs`, finalising it timed out, or staging already holds `media.max_staged_upload_bytes` (message `staged upload budget is full`).", body = crate::response::ErrorResponse),
     ),
     tag = "media",
 )]

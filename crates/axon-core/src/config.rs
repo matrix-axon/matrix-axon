@@ -630,11 +630,28 @@ pub struct MediaConfig {
     /// which it advertises as `media_upload_limit` (ADR 0143 section 6).
     #[serde(default = "default_media_max_upload_bytes")]
     pub max_upload_bytes: u64,
-    /// Wall-clock budget for accepting one upload request, in seconds. Bounds a
-    /// slow or stalled client before the bytes reach any homeserver. Defaults to
-    /// 60.
+    /// Bounds the two ends of a staged upload, in seconds, each on its own:
+    /// the wait for a staging writer, and finalisation (flushing the file to
+    /// disk and recording it). The body in between is bounded by
+    /// `upload_stall_timeout_secs` instead, so a large file over a slow link
+    /// is not cut off while it keeps arriving (ADR 0143 section 5). Defaults
+    /// to 60.
     #[serde(default = "default_media_upload_request_timeout_secs")]
     pub upload_request_timeout_secs: u64,
+    /// Cancel a client's upload to staging when none of its body reaches the
+    /// staging file for this many seconds (ADR 0143 section 5). Defaults
+    /// to 60.
+    #[serde(default = "default_media_upload_stall_timeout_secs")]
+    pub upload_stall_timeout_secs: u64,
+    /// Most bytes staging may hold on disk at once, across accounts: uploads
+    /// being written, staged files, and files claimed by a send until they
+    /// are deleted (ADR 0143 section 6). An upload that would pass it is
+    /// refused with `503`. Unset, it is `max_concurrent_uploads ×
+    /// max_upload_bytes`, room for the uploads in flight at once and not for
+    /// a backlog of unsent files, which count until `staged_upload_ttl_secs`
+    /// expires them. Read it through [`MediaConfig::staged_upload_budget`].
+    #[serde(default)]
+    pub max_staged_upload_bytes: Option<u64>,
     /// Wall-clock budget for the later homeserver upload, in seconds: a media
     /// send's room lookup and original upload (its event then has
     /// `sync.send_mutation_timeout_secs`, ADR 0142 section 8), the whole of a
@@ -1203,6 +1220,10 @@ fn default_media_upload_request_timeout_secs() -> u64 {
     60
 }
 
+fn default_media_upload_stall_timeout_secs() -> u64 {
+    60
+}
+
 fn default_media_upstream_upload_timeout_secs() -> u64 {
     60
 }
@@ -1332,6 +1353,11 @@ impl MediaConfig {
         // The streamed upload's bounds (ADR 0143 section 5).
         for (name, value) in [
             (
+                "upload_request_timeout_secs",
+                self.upload_request_timeout_secs,
+            ),
+            ("upload_stall_timeout_secs", self.upload_stall_timeout_secs),
+            (
                 "upstream_upload_stall_timeout_secs",
                 self.upstream_upload_stall_timeout_secs,
             ),
@@ -1350,6 +1376,15 @@ impl MediaConfig {
                 )));
             }
         }
+        // An upload larger than the staging budget could never be staged.
+        let budget = self.staged_upload_budget()?;
+        if budget < self.max_upload_bytes {
+            return Err(ConfigError::Validation(format!(
+                "media.max_staged_upload_bytes ({budget}) must not be less than \
+                 media.max_upload_bytes ({})",
+                self.max_upload_bytes
+            )));
+        }
         // A streamed object larger than the reservable room could never be
         // reserved at all, so an explicit setting above it is a mistake.
         if let Some(max_stream_bytes) = self.max_stream_bytes {
@@ -1367,6 +1402,28 @@ impl MediaConfig {
             }
         }
         Ok(())
+    }
+
+    /// The staging budget (ADR 0143 section 6): `max_staged_upload_bytes`
+    /// when set, else `max_concurrent_uploads × max_upload_bytes`. An
+    /// explicit zero, or a default that overflows, is a configuration error.
+    pub fn staged_upload_budget(&self) -> Result<u64, ConfigError> {
+        match self.max_staged_upload_bytes {
+            Some(0) => Err(ConfigError::Validation(
+                "media.max_staged_upload_bytes must be positive".into(),
+            )),
+            Some(budget) => Ok(budget),
+            None => u64::try_from(self.max_concurrent_uploads)
+                .ok()
+                .and_then(|writers| writers.checked_mul(self.max_upload_bytes))
+                .ok_or_else(|| {
+                    ConfigError::Validation(
+                        "media.max_concurrent_uploads × media.max_upload_bytes overflows; \
+                         set media.max_staged_upload_bytes"
+                            .into(),
+                    )
+                }),
+        }
     }
 
     /// The most that in-flight stream reservations may hold together:
@@ -1414,6 +1471,8 @@ impl Default for MediaConfig {
             max_stream_bytes: None,
             max_upload_bytes: default_media_max_upload_bytes(),
             upload_request_timeout_secs: default_media_upload_request_timeout_secs(),
+            upload_stall_timeout_secs: default_media_upload_stall_timeout_secs(),
+            max_staged_upload_bytes: None,
             upstream_upload_timeout_secs: default_media_upstream_upload_timeout_secs(),
             upstream_upload_stall_timeout_secs: default_media_upstream_upload_stall_timeout_secs(),
             upstream_upload_response_timeout_secs:
@@ -2183,8 +2242,14 @@ mod tests {
             assert_eq!(config.media.stream_byte_limit(), 2 * 1024 * 1024 * 1024);
             assert_eq!(config.media.max_upload_bytes, 100 * 1024 * 1024);
             assert_eq!(config.media.upload_request_timeout_secs, 60);
+            assert_eq!(config.media.upload_stall_timeout_secs, 60);
             assert_eq!(config.media.upstream_upload_timeout_secs, 60);
             assert_eq!(config.media.max_concurrent_uploads, 4);
+            assert_eq!(config.media.max_staged_upload_bytes, None);
+            assert_eq!(
+                config.media.staged_upload_budget().unwrap(),
+                4 * 100 * 1024 * 1024
+            );
             assert_eq!(config.media.upstream_upload_stall_timeout_secs, 60);
             assert_eq!(config.media.upstream_upload_response_timeout_secs, 60);
             assert_eq!(config.media.max_concurrent_upstream_uploads, 4);
@@ -2278,6 +2343,9 @@ mod tests {
             ("AXON_MEDIA__UPSTREAM_UPLOAD_STALL_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__UPSTREAM_UPLOAD_RESPONSE_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__MAX_CONCURRENT_UPSTREAM_UPLOADS", "0"),
+            ("AXON_MEDIA__UPLOAD_REQUEST_TIMEOUT_SECS", "0"),
+            ("AXON_MEDIA__UPLOAD_STALL_TIMEOUT_SECS", "0"),
+            ("AXON_MEDIA__MAX_STAGED_UPLOAD_BYTES", "0"),
         ] {
             figment::Jail::expect_with(|jail| {
                 jail.clear_env();
@@ -2287,6 +2355,41 @@ mod tests {
                 Ok(())
             });
         }
+    }
+
+    /// ADR 0143 section 6: the staging budget follows the writer count and
+    /// upload limit unless set, must hold one largest upload, and refuses a
+    /// default that overflows instead of wrapping.
+    #[test]
+    fn staged_upload_budget_defaults_and_bounds() {
+        let media = |writers: usize, max_upload: u64, budget: Option<u64>| MediaConfig {
+            max_concurrent_uploads: writers,
+            max_upload_bytes: max_upload,
+            max_staged_upload_bytes: budget,
+            ..MediaConfig::default()
+        };
+        assert_eq!(media(3, 1000, None).staged_upload_budget().unwrap(), 3000);
+        assert_eq!(
+            media(3, 1000, Some(1500)).staged_upload_budget().unwrap(),
+            1500
+        );
+        assert!(media(3, 1000, Some(1500)).validate().is_ok());
+        assert!(media(3, 1000, Some(1000)).validate().is_ok());
+        assert!(media(3, 1000, Some(999)).validate().is_err());
+        assert!(media(2, u64::MAX, None).staged_upload_budget().is_err());
+        assert!(media(2, u64::MAX, None).validate().is_err());
+        assert!(media(2, u64::MAX, Some(u64::MAX)).validate().is_ok());
+
+        figment::Jail::expect_with(|jail| {
+            jail.clear_env();
+            jail.set_env("DATABASE_URL", "postgres://u:p@localhost/db");
+            jail.set_env("AXON_MEDIA__MAX_STAGED_UPLOAD_BYTES", "524288000");
+            jail.set_env("AXON_MEDIA__UPLOAD_STALL_TIMEOUT_SECS", "90");
+            let config = Config::load(None).expect("load");
+            assert_eq!(config.media.staged_upload_budget().unwrap(), 524_288_000);
+            assert_eq!(config.media.upload_stall_timeout_secs, 90);
+            Ok(())
+        });
     }
 
     #[test]
