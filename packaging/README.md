@@ -33,6 +33,9 @@ Set `ARCH=arm64` for aarch64 packages.
 
 CI (`.github/workflows/package.yml`) builds amd64 on `ubuntu-22.04` and arm64 on
 `ubuntu-22.04-arm` so Bookworm/Jammy can run the glibc-2.35 binary.
+Both packages declare that floor (`libc6 (>= 2.35)` on the `.deb`, `glibc >= 2.35` on the `.rpm`) in `overrides.*.depends`, because nFPM does not derive shared-library dependencies.
+The package manager therefore refuses to install them on Debian 11 or RHEL 9.
+The CI inspect step in each package workflow fails if the line goes missing.
 On `v*` / `beta-*` / `alpha-*` tags it attaches the `.deb` and `.rpm` files to
 the GitHub Release (alongside the zip archives from `cross-build.yml`).
 Each is attached twice: under its versioned name, and under a name with no version (`axon-server_amd64.deb`, `axon-server_arm64.deb`, `axon-server.x86_64.rpm`, `axon-server.aarch64.rpm`).

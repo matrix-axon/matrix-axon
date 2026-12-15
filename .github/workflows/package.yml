@@ -146,6 +146,10 @@ jobs:
           dpkg --contents "$deb"
           rpm -qp --info "$rpm"
           rpm -qp --list "$rpm"
+          # nFPM does not derive library dependencies, so the glibc floor the
+          # binary was built against must be declared on both packages.
+          dpkg-deb --field "$deb" Depends | grep -F 'libc6 (>= 2.35)'
+          rpm -qp --requires "$rpm" | grep -Fx 'glibc >= 2.35'
           # The packages redistribute the Rust dependencies, so their license
           # notices have to travel with the binary.
           notices=/usr/share/doc/axon-server/THIRDPARTY
