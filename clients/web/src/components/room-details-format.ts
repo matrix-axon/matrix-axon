@@ -547,22 +547,46 @@ export function memberCountsShown(info: RoomInfoDto): Shown {
   return shownValue(`${counts.joined} joined · ${counts.invited} invited`)
 }
 
-/**
- * Why the member list is shorter than the Members count, or `null` when it is
- * not (or the count is unknown). `GET …/members` returns only the members sync
- * has delivered — Matrix loads them lazily — so a large room lists a handful
- * while `member_counts` reports hundreds. The complete list is issue 659's
- * server work; until then the panel says the list is partial rather than let
- * it pass for everyone.
- */
-export function memberListCoverage(
-  loadedJoined: number,
-  info: RoomInfoDto | null,
-): string | null {
-  const joined = info?.member_counts?.joined
-  if (typeof joined !== 'number' || loadedJoined >= joined) return null
-  const noun = joined === 1 ? 'member' : 'members'
-  return `Showing ${loadedJoined} of ${joined} joined ${noun}: Axon lists only the members your homeserver has sent it so far.`
+const MEMBER_REFRESH_FAILURE: Record<Schemas['RefreshFailure'], string> = {
+  timeout: 'The homeserver timed out.',
+  server_error: 'The homeserver returned an error.',
+  rate_limited: 'The homeserver rate-limited the request.',
+  transport: 'Axon could not reach the homeserver.',
+  unauthorized: 'The homeserver rejected the account credentials.',
+  invalid_response: 'The homeserver returned an invalid member list.',
+}
+
+export function memberListCoverage(page: Schemas['MemberPage']): string {
+  const { status, refresh } = page.snapshot
+  if (page.complete) return 'Full member list available.'
+  if (refreshBusy(refresh)) return 'Fetching the full member list…'
+  switch (status) {
+    case 'too_large':
+      return 'Full member list unavailable. The room is too large.'
+    case 'forbidden':
+      return 'Full member list unavailable. The homeserver denied access.'
+    case 'unsupported':
+      return 'This homeserver does not support a full member list.'
+    case 'not_found':
+      return 'The homeserver could not find this room.'
+    default: {
+      const reason = refresh.failure
+        ? MEMBER_REFRESH_FAILURE[refresh.failure]
+        : null
+      return reason === null
+        ? 'Full member list unavailable. Axon has no current snapshot.'
+        : `Full member list unavailable. ${reason}`
+    }
+  }
+}
+
+export function memberPowerLevelLabel(member: Schemas['PageMember']): string {
+  if (member.power_level === 'infinite') {
+    return member.is_creator ? 'Creator · Power level ∞' : 'Power level ∞'
+  }
+  return member.power_level == null
+    ? 'Power level unavailable'
+    : `Power level ${member.power_level}`
 }
 
 export type DiscoveredRoomDto = Schemas['DiscoveredRoomDto']

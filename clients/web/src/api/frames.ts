@@ -142,6 +142,7 @@ export interface RoomDisplayNameChange {
  * § Change notification). Each names one endpoint to re-read:
  *
  * - `metadata`: `GET …/metadata`
+ * - `members`: `GET …/members/page`
  * - `member_counts` and `identity_changes`: `GET …/info`
  * - `homeserver_details`: `GET …/homeserver_details`
  * - `space_hierarchy`: `GET …/space/hierarchy` (the frame's room is the space)
@@ -152,6 +153,7 @@ export interface RoomDisplayNameChange {
 export type RoomDetailSource =
   | 'metadata'
   | 'member_counts'
+  | 'members'
   | 'identity_changes'
   | 'homeserver_details'
   | 'space_hierarchy'
@@ -163,6 +165,7 @@ export type RoomDetailSource =
 const ROOM_DETAIL_SOURCES: ReadonlySet<string> = new Set<RoomDetailSource>([
   'metadata',
   'member_counts',
+  'members',
   'identity_changes',
   'homeserver_details',
   'space_hierarchy',

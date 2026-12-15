@@ -217,6 +217,13 @@ The page returns local data immediately.
 For an eligible joined room, it queues one unfiltered homeserver membership request when the snapshot is missing or expired and backoff has elapsed.
 The legacy `GET …/members` still returns its unpaginated projection for sender names and mentions and never requests a snapshot.
 
+In the web client, open Room Information and go to Members.
+Search by name or Matrix ID.
+Choose **Show more** for the next page or **Show all** to load all available matches in batches.
+**Stop loading** cancels the bulk read and keeps the pages already loaded.
+**Refresh** also updates the projection used for sender names and mentions.
+The panel shows whether the full list is available, being fetched, or unavailable, alongside each member's resolved power level when the server can supply it.
+
 - `membership` accepts any comma-separated subset of `join`, `invite`, `knock` and `ban`, in any order.
   Omit it for all four.
   An empty value, `leave` or any other group returns 400.

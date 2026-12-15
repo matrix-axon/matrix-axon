@@ -25,8 +25,10 @@ import {
   hierarchyChild,
   hierarchyPage,
   homeserverDetailsDto,
+  memberPage,
   metadataDto,
   roomDiscovery,
+  roomPageReadHandlers,
   snapshot,
   spaceDiscovery,
   spaceReadHandlers,
@@ -39,7 +41,10 @@ const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const FIRST = '!first:hs'
 const SECOND = '!second:hs'
 
-const server = setupServer(...spaceReadHandlers(TEST_BASE_URL, 404))
+const server = setupServer(
+  ...spaceReadHandlers(TEST_BASE_URL, 404),
+  ...roomPageReadHandlers(TEST_BASE_URL),
+)
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => {
   cleanup()
@@ -208,11 +213,11 @@ it('copies a populated detail on click and skips placeholders', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   server.use(...handlers())
-  const { getByRole, findByRole, queryByRole } = renderPanel(FIRST)
+  const { getByRole, findByText, queryByRole } = renderPanel(FIRST)
 
   fireEvent.click(getByRole('button', { name: 'Copy Room ID' }))
   await waitFor(() => expect(writeText).toHaveBeenCalledWith(FIRST))
-  expect((await findByRole('status')).textContent).toBe('Copied')
+  expect(await findByText('Copied', { exact: true })).toBeTruthy()
 
   fireEvent.click(getByRole('button', { name: 'Copy Name' }))
   await waitFor(() => expect(writeText).toHaveBeenCalledWith('First'))
@@ -357,16 +362,10 @@ it('loads fresh member counts when opening over the timeline and retries a faile
   response = new Promise<Response>((resolve) => {
     failRead = resolve
   })
-  const { container, getByRole, findByText, members } = renderPanel(
-    FIRST,
-    {},
-    new Map(),
-    services,
-  )
+  const { getByRole, findByText } = renderPanel(FIRST, {}, new Map(), services)
   expect(detail('Members')).toBe('Loading…')
   expect(services.roomDetails.state.value.identityChanges).toEqual([warning])
-  await members.refresh()
-  expect(container.querySelector('.room-info-member-coverage')).toBeNull()
+  expect(await findByText(/Full member list available/)).toBeTruthy()
 
   failRead!(
     HttpResponse.json(
@@ -377,15 +376,13 @@ it('loads fresh member counts when opening over the timeline and retries a faile
   expect(await findByText('Could not load member counts: offline')).toBeTruthy()
   expect(detail('Members')).toBe('Unavailable')
   expect(services.roomDetails.state.value.identityChanges).toEqual([warning])
-  expect(container.querySelector('.room-info-member-coverage')).toBeNull()
+  expect(await findByText(/Full member list available/)).toBeTruthy()
 
   response = undefined
   joined = 4
   fireEvent.click(getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(detail('Members')).toBe('4 joined · 0 invited'))
-  expect(
-    container.querySelector('.room-info-member-coverage')?.textContent,
-  ).toContain('Showing 0 of 4 joined members')
+  expect(await findByText(/Full member list available/)).toBeTruthy()
 })
 
 it('confirms before joining a relationship link, and reports a failed join', async () => {
@@ -1344,28 +1341,23 @@ function renderSwitchable(onClose = () => {}) {
 
 it('confirms before a member DM discards an unsaved edit', async () => {
   server.use(
-    // Overrides go before the factory: msw takes the first match, and
-    // `handlers()` answers `/members` with an empty list.
     http.get(
-      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
       () =>
         HttpResponse.json({
-          data: [
+          data: memberPage([
             {
               user_id: '@bob:example.org',
               membership: 'join',
               display_name: 'Bob',
             },
-          ],
+          ]),
         }),
     ),
     ...handlers(),
   )
-  // The panel does not fetch members itself — `RoomPage` owns that store and
-  // populates it — so seed one here rather than rendering an empty roster.
   const services = testServices()
   const members = createMembersStore(services.api, ACCOUNT, FIRST)
-  await members.refresh()
   const view = render(
     <ServicesContext.Provider value={services}>
       <LocationProvider>
@@ -1910,53 +1902,355 @@ it('never renders details the store holds for a different room', () => {
   expect(detail('Members')).toBe('Loading…')
 })
 
-it('says when the member list is shorter than the joined count (issue 659)', async () => {
-  const memberRow = (userId: string, membership: string) => ({
-    user_id: userId,
-    membership,
-    display_name: userId.slice(1, userId.indexOf(':')),
-    avatar_url: null,
-  })
-  let loaded = [
-    memberRow('@me:example.org', 'join'),
-    memberRow('@alice:hs', 'join'),
-    // Invites do not count toward the joined total.
-    memberRow('@carol:hs', 'invite'),
-  ]
+it('pages matching members from the server and refreshes coverage and roles on a member frame', async () => {
+  const alice = {
+    user_id: '@alice:hs',
+    display_name: 'Alice',
+    membership: 'join',
+    power_level: 'infinite' as const,
+    is_creator: true,
+  }
+  const bob = {
+    user_id: '@bob:hs',
+    display_name: 'Bob',
+    membership: 'join',
+    power_level: -5,
+  }
+  const charlie = {
+    user_id: '@charlie:hs',
+    display_name: 'Charlie',
+    membership: 'invite',
+    power_level: 0,
+  }
+  const cara = {
+    user_id: '@cara:hs',
+    display_name: 'Cara',
+    membership: 'join',
+    power_level: 10,
+  }
+  const reads: Array<[string | null, string | null]> = []
+  let complete = false
   server.use(
     http.get(
-      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
-      () => HttpResponse.json({ data: loaded }),
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+      ({ request }) => {
+        const params = new URL(request.url).searchParams
+        const query = params.get('q')
+        const cursor = params.get('cursor')
+        reads.push([query, cursor])
+        if (query !== null) {
+          return HttpResponse.json({ data: memberPage([cara]) })
+        }
+        return HttpResponse.json({
+          data: memberPage(
+            cursor === null ? [alice] : complete ? [charlie] : [bob],
+            {
+              complete,
+              total: 2,
+              next_cursor:
+                cursor === null
+                  ? complete
+                    ? 'new-cursor'
+                    : 'first-cursor'
+                  : null,
+              snapshot: complete
+                ? { status: 'available', refresh: { state: 'idle' } }
+                : { status: 'unknown', refresh: { state: 'running' } },
+            },
+          ),
+        })
+      },
     ),
     ...handlers(),
   )
-  const { container, getByLabelText, members } = renderPanel(FIRST)
-  // `RoomPage` loads the roster; the panel only renders it.
-  await members.refresh()
-  const coverage = () =>
-    container.querySelector('.room-info-member-coverage')?.textContent ?? null
-  await waitFor(() =>
-    expect(coverage()).toBe(
-      'Showing 2 of 3 joined members: Axon lists only the members your homeserver has sent it so far.',
-    ),
-  )
-  // The note is about what Axon has, so filtering the list does not change it.
-  fireEvent.input(getByLabelText('Filter members'), {
-    target: { value: 'alice' },
-  })
-  expect(coverage()).toContain('Showing 2 of 3')
+  const view = renderPanel(FIRST)
+  const region = within(view.getByRole('region', { name: 'Members' }))
+  expect(await region.findByText(/Fetching the full member list/)).toBeTruthy()
+  expect(await region.findByText('Creator · Power level ∞')).toBeTruthy()
+  fireEvent.click(region.getByRole('button', { name: 'Show more' }))
+  expect(await region.findByText('Power level -5')).toBeTruthy()
+  expect(region.queryByRole('button', { name: 'Show more' })).toBeNull()
 
-  cleanup()
-  loaded = [...loaded, memberRow('@bob:hs', 'join')]
-  const complete = renderPanel(FIRST)
-  await complete.members.refresh()
-  await waitFor(() =>
-    expect(complete.container.querySelectorAll('.member-row').length).toBe(4),
+  complete = true
+  view.services.live.start()
+  view.services.sockets[0]!.emitOpen()
+  for (const sources of [['member_counts'], ['members'], ['members']]) {
+    view.services.sockets[0]!.emitMessage(
+      JSON.stringify({
+        type: 'room_details.changed',
+        account_id: ACCOUNT,
+        payload: { room_id: FIRST, sources },
+      }),
+    )
+  }
+  expect(await region.findByText('Charlie')).toBeTruthy()
+  expect(region.queryByText('Bob')).toBeNull()
+  expect(region.getByText(/Full member list available/)).toBeTruthy()
+  expect(reads).toEqual([
+    [null, null],
+    [null, 'first-cursor'],
+    [null, null],
+    [null, 'new-cursor'],
+  ])
+
+  const search = region.getByLabelText('Search members')
+  fireEvent.input(search, { target: { value: 'C' } })
+  fireEvent.input(search, { target: { value: 'CÁ' } })
+  expect(region.queryByText('Charlie')).toBeNull()
+  expect(await region.findByText('Cara')).toBeTruthy()
+  expect(region.getByText('Power level 10')).toBeTruthy()
+  expect(reads.slice(4)).toEqual([['CÁ', null]])
+})
+
+it('loads all search matches progressively, stops the active read, and resumes from the held cursor', async () => {
+  const reads: Array<[string | null, string | null, string | null]> = []
+  let pending:
+    { signal: AbortSignal; resolve: (response: Response) => void } | undefined
+  const rows = ['Alice', 'Alicia', 'Alina'].map((display_name) => ({
+    user_id: `@${display_name.toLowerCase()}:hs`,
+    display_name,
+    membership: 'join',
+  }))
+  const reply = (index: number, next_cursor: string | null) =>
+    HttpResponse.json({
+      data: memberPage([rows[index]!], {
+        total: rows.length,
+        next_cursor,
+        complete: false,
+        snapshot: { status: 'forbidden', refresh: { state: 'idle' } },
+      }),
+    })
+  server.use(
+    http.get(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+      ({ request }) => {
+        const params = new URL(request.url).searchParams
+        const q = params.get('q')
+        const cursor = params.get('cursor')
+        reads.push([q, cursor, params.get('limit')])
+        if (q === null) return HttpResponse.json({ data: memberPage() })
+        if (cursor === null) return reply(0, 'second')
+        if (cursor === 'second') return reply(1, 'third')
+        if (pending) return reply(2, null)
+        return new Promise<Response>((resolve) => {
+          pending = { signal: request.signal, resolve }
+        })
+      },
+    ),
+    ...handlers(),
   )
-  await waitFor(() => expect(detail('Members')).toBe('3 joined · 1 invited'))
+  const view = renderPanel(FIRST)
+  const region = within(view.getByRole('region', { name: 'Members' }))
+  fireEvent.input(region.getByLabelText('Search members'), {
+    target: { value: 'Ali' },
+  })
+  expect(await region.findByText('Alice')).toBeTruthy()
+
+  fireEvent.click(region.getByRole('button', { name: 'Show all' }))
   expect(
-    complete.container.querySelector('.room-info-member-coverage'),
-  ).toBeNull()
+    await region.findByText(
+      /Showing 2 of 3 available matches\. Loading more pages/,
+    ),
+  ).toBeTruthy()
+  await waitFor(() => expect(pending).toBeDefined())
+  fireEvent.click(region.getByRole('button', { name: 'Stop loading' }))
+  expect(pending?.signal.aborted).toBe(true)
+  pending?.resolve(reply(2, null))
+  expect(region.queryByText('Alina')).toBeNull()
+  expect(region.getByText('Alicia')).toBeTruthy()
+
+  fireEvent.click(region.getByRole('button', { name: 'Show all' }))
+  expect(await region.findByText('Alina')).toBeTruthy()
+  expect(
+    region.getByText(
+      /Showing 3 of 3 available matches.*homeserver denied access/,
+    ),
+  ).toBeTruthy()
+  expect(region.queryByRole('button', { name: 'Show more' })).toBeNull()
+  expect(reads.filter(([query]) => query !== null)).toEqual([
+    ['Ali', null, '50'],
+    ['Ali', 'second', '500'],
+    ['Ali', 'third', '500'],
+    ['Ali', 'third', '500'],
+  ])
+})
+
+it.each([1, 2])(
+  'restarts a refresh once when %i replay cursor requests fail',
+  async (failures) => {
+    const cursors: Array<string | null> = []
+    let refreshing = false
+    let remainingFailures = failures
+    const page = (name: string, next_cursor: string | null) =>
+      HttpResponse.json({
+        data: memberPage(
+          [
+            {
+              user_id: `@${name.toLowerCase()}:hs`,
+              display_name: name,
+              membership: 'join',
+            },
+          ],
+          { total: 2, next_cursor },
+        ),
+      })
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+        ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor')
+          cursors.push(cursor)
+          if (!refreshing)
+            return cursor === null
+              ? page('Alice', 'initial')
+              : page('Bob', null)
+          if (cursor === null) {
+            return remainingFailures === failures
+              ? page('Stale', 'expired')
+              : page('Cara', 'fresh')
+          }
+          if (remainingFailures > 0) {
+            remainingFailures -= 1
+            return HttpResponse.json(
+              {
+                error: {
+                  code: 'bad_request',
+                  message: 'member cursor expired, restart paging',
+                },
+              },
+              { status: 400 },
+            )
+          }
+          return page('Dan', null)
+        },
+      ),
+      ...handlers(),
+    )
+    const view = renderPanel(FIRST)
+    const region = within(view.getByRole('region', { name: 'Members' }))
+    expect(await region.findByText('Alice')).toBeTruthy()
+    fireEvent.click(region.getByRole('button', { name: 'Show more' }))
+    expect(await region.findByText('Bob')).toBeTruthy()
+
+    refreshing = true
+    fireEvent.click(region.getByRole('button', { name: 'Refresh' }))
+    if (failures === 1) {
+      expect(await region.findByText('Dan')).toBeTruthy()
+      expect(region.getByText('Cara')).toBeTruthy()
+      expect(region.queryByText('Alice')).toBeNull()
+    } else {
+      expect((await region.findByRole('alert')).textContent).toContain(
+        'member cursor expired',
+      )
+      expect(region.getByText('Alice')).toBeTruthy()
+      expect(region.getByText('Bob')).toBeTruthy()
+    }
+    expect(region.queryByText('Stale')).toBeNull()
+    expect(cursors).toEqual([null, 'initial', null, 'expired', null, 'fresh'])
+  },
+)
+
+it('keeps the last loaded rows when a member refresh fails and recovers on retry', async () => {
+  let fail = false
+  server.use(
+    http.get(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+      () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: 'unavailable', message: 'Offline' } },
+              { status: 503 },
+            )
+          : HttpResponse.json({
+              data: memberPage(
+                [
+                  {
+                    user_id: '@alice:hs',
+                    display_name: 'Alice',
+                    membership: 'join',
+                  },
+                ],
+                { roles: 'unavailable' },
+              ),
+            }),
+    ),
+    ...handlers(),
+  )
+  const view = renderPanel(FIRST)
+  const region = within(view.getByRole('region', { name: 'Members' }))
+  const refresh = () =>
+    fireEvent.click(region.getByRole('button', { name: 'Refresh' }))
+  expect(await region.findByText('Power levels unavailable.')).toBeTruthy()
+  fail = true
+  refresh()
+  expect((await region.findByRole('alert')).textContent).toContain('Offline')
+  expect(region.getByText('Alice')).toBeTruthy()
+  expect(region.getByText('Showing the last loaded results.')).toBeTruthy()
+  expect(region.queryByText(/Full member list available/)).toBeNull()
+
+  fail = false
+  refresh()
+  expect(await region.findByText(/Full member list available/)).toBeTruthy()
+  expect(region.queryByRole('alert')).toBeNull()
+})
+
+it('refreshes members on reconnect and reopen, and aborts a read when changing rooms', async () => {
+  const services = testServices()
+  let firstReads = 0
+  let pendingSignal: AbortSignal | undefined
+  let rejectRead: ((response: Response) => void) | undefined
+  server.use(
+    http.get(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+      ({ params, request }) => {
+        if (decodeURIComponent(String(params.roomId)) === SECOND) {
+          return HttpResponse.json({
+            data: memberPage([
+              { user_id: '@bob:hs', display_name: 'Bob', membership: 'join' },
+            ]),
+          })
+        }
+        firstReads += 1
+        if (firstReads === 3) {
+          pendingSignal = request.signal
+          return new Promise<Response>((resolve) => {
+            rejectRead = resolve
+          })
+        }
+        return HttpResponse.json({
+          data: memberPage([
+            {
+              user_id: '@alice:hs',
+              display_name: `Alice ${firstReads}`,
+              membership: 'join',
+            },
+          ]),
+        })
+      },
+    ),
+    ...handlers(),
+  )
+  const view = renderPanel(FIRST, {}, new Map(), services)
+  expect(await view.findByText('Alice 1')).toBeTruthy()
+  services.live.start()
+  services.sockets[0]!.emitOpen()
+  window.dispatchEvent(new Event('online'))
+  services.sockets[1]!.emitOpen()
+  expect(await view.findByText('Alice 2')).toBeTruthy()
+
+  fireEvent.click(view.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(pendingSignal).toBeDefined())
+  view.showRoom(SECOND)
+  expect(view.queryByText('Alice 2')).toBeNull()
+  expect(await view.findByText('Bob')).toBeTruthy()
+  expect(pendingSignal?.aborted).toBe(true)
+  rejectRead?.(HttpResponse.error())
+
+  view.unmount()
+  expect(services.roomMembers.state.peek().page).toBeNull()
+  const reopened = renderPanel(FIRST, {}, new Map(), services)
+  expect(await reopened.findByText('Alice 4')).toBeTruthy()
+  services.live.stop()
 })
 
 it.each([

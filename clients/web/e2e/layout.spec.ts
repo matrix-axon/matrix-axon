@@ -619,23 +619,19 @@ test('narrow: starting a DM from room information uncovers the new timeline', as
 }) => {
   await signIn(page)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.route(/\/rooms\/[^/]+\/members$/, (route) =>
+  await page.route(/\/rooms\/[^/]+\/members\/page(?:\?.*)?$/, (route) =>
     route.fulfill({
       json: {
-        data: [
-          {
-            user_id: '@me:hs',
-            membership: 'join',
-            display_name: 'Me',
-            avatar_url: null,
-          },
-          {
-            user_id: '@alice:hs',
-            membership: 'join',
-            display_name: 'Alice',
-            avatar_url: null,
-          },
-        ],
+        data: {
+          members: [
+            { user_id: '@me:hs', membership: 'join', display_name: 'Me' },
+            { user_id: '@alice:hs', membership: 'join', display_name: 'Alice' },
+          ],
+          total: 2,
+          complete: true,
+          roles: 'unavailable',
+          snapshot: { status: 'available', refresh: { state: 'idle' } },
+        },
       },
     }),
   )
@@ -904,86 +900,222 @@ test('narrow: room information details wrap inside the panel', async ({
   expect(overflow.right).toBeLessThanOrEqual(390)
 })
 
-test('narrow: room information scrolls when the member list overflows', async ({
-  page,
-}) => {
-  await signIn(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  const members = [
-    {
-      user_id: '@me:hs',
-      membership: 'join',
-      display_name: 'Me',
-      avatar_url: null,
-    },
-    ...Array.from({ length: 30 }, (_, index) => {
-      const number = String(index + 1).padStart(2, '0')
-      return {
-        user_id: `@member${number}:hs`,
+for (const width of [390, 1024, 1440]) {
+  test(`room information scrolls and pages members at ${width}px`, async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.setViewportSize({ width, height: 844 })
+    const members = [
+      {
+        user_id: '@me:hs',
         membership: 'join',
-        display_name: `Member ${number}`,
-        avatar_url: null,
-      }
-    }),
-  ]
-  await page.route(/\/rooms\/[^/]+\/members$/, (route) =>
-    route.fulfill({ json: { data: members } }),
-  )
-
-  await page.goto(ROOM_URL)
-  await expect(page.locator('.timeline')).toBeVisible()
-  await page
-    .getByRole('banner')
-    .getByRole('button', { name: 'Open room information' })
-    .click()
-  const panel = page.getByRole('complementary', { name: 'Room information' })
-  await expect(panel).toBeVisible()
-
-  const initial = await panel.evaluate((element) => ({
-    clientHeight: element.clientHeight,
-    overflowY: getComputedStyle(element).overflowY,
-    scrollHeight: element.scrollHeight,
-    scrollTop: element.scrollTop,
-  }))
-  expect(initial.overflowY).toBe('auto')
-  expect(initial.scrollHeight).toBeGreaterThan(initial.clientHeight)
-  expect(initial.scrollTop).toBe(0)
-
-  await panel.hover()
-  // Firefox translates one wheel event into a smaller scroll than Chromium.
-  // Repeat the user gesture so the last row is reached in every browser.
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await page.mouse.wheel(0, 5000)
-  }
-  await expect
-    .poll(() => panel.evaluate((element) => element.scrollTop))
-    .toBeGreaterThan(0)
-
-  const lastMember = panel.getByText('Member 30', { exact: true })
-  await expect(lastMember).toBeVisible()
-  await expect
-    .poll(() =>
-      // The tolerance has to be *passed in*: this runs in the browser, so it
-      // cannot close over the module constant. It matters more here than at the
-      // matcher-based sites — a sub-pixel overhang makes the poll condition
-      // never become true, and the failure is a bare "expected true, received
-      // false" after the poll times out rather than an assertion naming the two
-      // edges that missed each other.
-      lastMember.evaluate((element, tolerance) => {
-        const panel = element.closest<HTMLElement>('.room-info-panel')
-        if (panel === null) {
-          return false
+        display_name: 'Me',
+        power_level: 'infinite',
+        is_creator: true,
+      },
+      ...Array.from({ length: 30 }, (_, index) => {
+        const number = String(index + 1).padStart(2, '0')
+        return {
+          user_id: `@member${number}:hs`,
+          membership: 'join',
+          display_name: `Member ${number}`,
+          power_level: 0,
         }
-        const panelBox = panel.getBoundingClientRect()
-        const memberBox = element.getBoundingClientRect()
-        return (
-          memberBox.top >= panelBox.top - tolerance &&
-          memberBox.bottom <= panelBox.bottom + tolerance
-        )
-      }, LAYOUT_EDGE_TOLERANCE_PX),
+      }),
+    ]
+    await page.route(/\/rooms\/[^/]+\/members\/page(?:\?.*)?$/, (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor')
+      return route.fulfill({
+        json: {
+          data: {
+            members:
+              cursor === 'page-two' ? members.slice(21) : members.slice(0, 21),
+            next_cursor: cursor === 'page-two' ? null : 'page-two',
+            total: members.length,
+            complete: true,
+            roles: 'resolved',
+            snapshot: { status: 'available', refresh: { state: 'idle' } },
+          },
+        },
+      })
+    })
+
+    await page.goto(ROOM_URL)
+    await expect(page.locator('.timeline')).toBeVisible()
+    await page.getByRole('button', { name: 'Open room information' }).click()
+    const panel = page.getByRole('complementary', { name: 'Room information' })
+    await expect(panel).toBeVisible()
+
+    await expect(panel.getByText('Creator · Power level ∞')).toBeVisible()
+    await expect(
+      panel.getByText(/Showing 21 of 31 available members/),
+    ).toBeVisible()
+    const showMore = panel.getByRole('button', { name: 'Show more' })
+    await expect(panel.getByText('Member 30', { exact: true })).toHaveCount(0)
+
+    const initial = await panel.evaluate((element) => ({
+      clientHeight: element.clientHeight,
+      overflowY: getComputedStyle(element).overflowY,
+      scrollHeight: element.scrollHeight,
+      scrollTop: element.scrollTop,
+    }))
+    expect(initial.overflowY).toBe('auto')
+    expect(initial.scrollHeight).toBeGreaterThan(initial.clientHeight)
+    expect(initial.scrollTop).toBe(0)
+
+    await panel.hover()
+    // Firefox translates one wheel event into a smaller scroll than Chromium.
+    // Repeat the user gesture so the last row is reached in every browser.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await page.mouse.wheel(0, 5000)
+    }
+    await expect
+      .poll(() => panel.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(0)
+
+    await showMore.click()
+    await expect(
+      panel.getByText(/Showing 31 of 31 available members/),
+    ).toBeVisible()
+    await expect(showMore).toHaveCount(0)
+    await panel.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+
+    const lastMember = panel.getByText('Member 30', { exact: true })
+    await expect(lastMember).toBeVisible()
+    await expect
+      .poll(() =>
+        // The tolerance has to be *passed in*: this runs in the browser, so it
+        // cannot close over the module constant. It matters more here than at the
+        // matcher-based sites — a sub-pixel overhang makes the poll condition
+        // never become true, and the failure is a bare "expected true, received
+        // false" after the poll times out rather than an assertion naming the two
+        // edges that missed each other.
+        lastMember.evaluate((element, tolerance) => {
+          const panel = element.closest<HTMLElement>('.room-info-panel')
+          if (panel === null) {
+            return false
+          }
+          const panelBox = panel.getBoundingClientRect()
+          const memberBox = element.getBoundingClientRect()
+          return (
+            memberBox.top >= panelBox.top - tolerance &&
+            memberBox.bottom <= panelBox.bottom + tolerance
+          )
+        }, LAYOUT_EDGE_TOLERANCE_PX),
+      )
+      .toBe(true)
+  })
+}
+
+for (const width of [390, 1440]) {
+  test(`room information loads all members in a bounded window at ${width}px`, async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.setViewportSize({ width, height: 844 })
+    const total = 1051
+    const reads: Array<[number, number]> = []
+    let resume = () => {}
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve
+    })
+    await page.route(
+      /\/rooms\/[^/]+\/members\/page(?:\?.*)?$/,
+      async (route) => {
+        const params = new URL(route.request().url()).searchParams
+        const start = Number(params.get('cursor') ?? 0)
+        const limit = Number(params.get('limit'))
+        reads.push([start, limit])
+        if (start === 550) await paused
+        const end = Math.min(start + limit, total)
+        return route.fulfill({
+          json: {
+            data: {
+              members: Array.from({ length: end - start }, (_, index) => ({
+                user_id: `@member${start + index}:hs`,
+                display_name: `Member ${start + index}`,
+                membership: 'join',
+                power_level: 0,
+              })),
+              complete: true,
+              snapshot: { status: 'available', refresh: { state: 'idle' } },
+              roles: 'resolved',
+              total,
+              next_cursor: end === total ? null : String(end),
+            },
+          },
+        })
+      },
     )
-    .toBe(true)
-})
+
+    await page.goto(ROOM_URL)
+    await page.getByRole('button', { name: 'Open room information' }).click()
+    const panel = page.getByRole('complementary', { name: 'Room information' })
+    const section = panel.getByRole('region', { name: 'Members' })
+    const showAll = section.getByRole('button', { name: 'Show all' })
+    const refresh = section.getByRole('button', {
+      name: 'Refresh',
+      exact: true,
+    })
+    await expect(showAll).toBeEnabled()
+    expect((await showAll.boundingBox())!.x).toBeLessThan(
+      (await refresh.boundingBox())!.x,
+    )
+    const rows = section.getByRole('listitem')
+    try {
+      await expect(rows.first()).toHaveAttribute('aria-setsize', String(total))
+      await showAll.click()
+      await expect(
+        section.getByText(/Showing 550 of 1051 available members/),
+      ).toBeVisible()
+      await expect(rows.first()).toHaveAttribute('aria-setsize', String(total))
+    } finally {
+      resume()
+    }
+    await expect(
+      section.getByText(/Showing 1051 of 1051 available members/),
+    ).toBeVisible()
+    expect(reads).toEqual([
+      [0, 50],
+      [50, 500],
+      [550, 500],
+      [1050, 500],
+    ])
+    await expect(showAll).toBeDisabled()
+
+    expect(await rows.count()).toBeLessThan(50)
+    const edge = rows.last()
+    const position = Number(await edge.getAttribute('aria-posinset'))
+    await edge
+      .getByRole('button')
+      .evaluate((button: HTMLButtonElement) =>
+        button.focus({ preventScroll: true }),
+      )
+    await page.keyboard.press('Tab')
+    await expect(
+      section.getByRole('button', {
+        name: `Open DM with Member ${position} (@member${position}:hs)`,
+      }),
+    ).toBeFocused()
+
+    await panel.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    const last = section.getByRole('button', {
+      name: 'Open DM with Member 1050 (@member1050:hs)',
+    })
+    await expect(last).toBeInViewport()
+    await expect(
+      section.getByRole('button', {
+        name: `Open DM with Member ${position} (@member${position}:hs)`,
+      }),
+    ).toBeFocused()
+    expect(await rows.count()).toBeLessThan(50)
+  })
+}
 
 test('collapsing the sidebar survives a reload', async ({ page }) => {
   await openRoom(page)

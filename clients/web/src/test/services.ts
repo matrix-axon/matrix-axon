@@ -61,6 +61,7 @@ import { createSettingsStore } from '../stores/settings'
 import { createLinkPreviewCache } from '../composer-link-previews'
 import { createLinkedEventCache } from '../linked-events'
 import { createRoomDetailsStore } from '../stores/room-details'
+import { createRoomMembersStore } from '../stores/room-members'
 import { createSpaceBrowseStore } from '../stores/space-browse'
 import { createSpacesStore } from '../stores/spaces'
 import {
@@ -350,6 +351,7 @@ export function testServices(
     verification,
     spaces,
     roomDetails,
+    roomMembers: createRoomMembersStore(api, live),
     railSpaceBrowse: createSpaceBrowseStore(api, live),
     search,
     threadUnread,

@@ -14,12 +14,30 @@ export type RoomHomeserverDetailsDto = Schemas['RoomHomeserverDetailsDto']
 export function roomPageReadHandlers(baseUrl: string) {
   const room = `${baseUrl}/v1/accounts/:accountId/rooms/:roomId`
   return [
+    http.get(`${room}/members/page`, () =>
+      HttpResponse.json({ data: memberPage() }),
+    ),
     http.get(`${room}/info`, () => HttpResponse.json({ data: {} })),
     http.get(`${room}/pinned`, () => HttpResponse.json({ data: [] })),
   ]
 }
 
 const IDLE = { state: 'idle' as const }
+
+export function memberPage(
+  members: Schemas['PageMember'][] = [],
+  overrides: Partial<Schemas['MemberPage']> = {},
+): Schemas['MemberPage'] {
+  return {
+    members,
+    total: members.length,
+    next_cursor: null,
+    complete: true,
+    roles: 'resolved',
+    snapshot: { status: 'available', refresh: IDLE },
+    ...overrides,
+  }
+}
 
 /** A cached snapshot with `content`, as the server reports one. */
 export function snapshot<C>(content: C, extra: Record<string, unknown> = {}) {
