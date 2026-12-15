@@ -1176,7 +1176,15 @@ impl StagingJob {
                         }
                     }
                 }
-                file.abort().await;
+                if let Some(left) = file.abort().await {
+                    // The file could not be removed: it stays counted, as a
+                    // file with no row, which the sweeper's reclaim retries.
+                    tracing::warn!(%account_id, %upload_id, path = %left.display(), "a failed upload's staged file could not be removed; it stays counted until the reclaim pass removes it");
+                    if let Some(reservation) = reservation.take() {
+                        let bytes = reservation.bytes();
+                        reservation.commit(upload_id, bytes, left);
+                    }
+                }
             }
         }
         drop(reservation);
@@ -1469,15 +1477,23 @@ impl StagingFile {
     }
 
     /// Wait for any operation still running, close the file, and remove it
-    /// under either name.
-    async fn abort(&mut self) {
+    /// under either name. Returns the path of a file that could not be
+    /// removed, so its bytes can stay counted.
+    async fn abort(&mut self) -> Option<PathBuf> {
         if let Some(running) = self.inflight.take() {
             let _ = running.await;
         }
         drop(self.handle().take());
-        remove_file_if_exists(&self.tmp_path).await;
-        remove_file_if_exists(&self.final_path).await;
+        let tmp_gone = remove_file_if_exists(&self.tmp_path).await;
+        let final_gone = remove_file_if_exists(&self.final_path).await;
         self.cleanup.disarm();
+        if !tmp_gone {
+            Some(self.tmp_path.clone())
+        } else if !final_gone {
+            Some(self.final_path.clone())
+        } else {
+            None
+        }
     }
 }
 
@@ -2740,6 +2756,74 @@ mod tests {
         stage_body(&service, account_id, None, vec![b"after"])
             .await
             .expect("the writer came back");
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// A failed upload whose file cannot be removed keeps its bytes counted,
+    /// as a file with no row, and the sweeper's reclaim removes it once it
+    /// can. A read-only account directory makes the unlink fail.
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_failed_upload_whose_file_stays_keeps_its_bytes_counted() {
+        use axon_api::StagedUploadService;
+        use std::os::unix::fs::PermissionsExt;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = Arc::new(configured_uploads(
+            store.clone(),
+            dir.path().into(),
+            |config| {
+                config.upload_stall_timeout_secs = 1;
+            },
+        ));
+        service.rebuild_budget().await.unwrap();
+        let baseline = service.budget.used();
+        let account_dir = dir.path().join(account_id.to_string());
+        let set_mode = |mode| {
+            std::fs::set_permissions(&account_dir, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+
+        let upload = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .stage_upload(file_request(account_id, Some(10)), stalling_body(b"1234"))
+                    .await
+            })
+        };
+        eventually("the upload's file exists", || {
+            std::fs::read_dir(&account_dir).is_ok_and(|mut entries| entries.next().is_some())
+        })
+        .await;
+        set_mode(0o555);
+        if std::fs::File::create(account_dir.join("probe")).is_ok() {
+            // Root ignores the mode, so the unlink cannot be made to fail.
+            set_mode(0o755);
+            let _ = upload.await;
+            store.delete_account_row(account_id).await.expect("cleanup");
+            return;
+        }
+        assert_timeout(upload.await.unwrap(), "stalled");
+        eventually("the file stays counted as a tracked file", || {
+            service.budget.tracked().len() == 1
+        })
+        .await;
+        assert_eq!(service.budget.used(), baseline + 10);
+        let files = || std::fs::read_dir(&account_dir).unwrap().count();
+        assert_eq!(files(), 1);
+        let writers = service.concurrent_uploads.clone();
+        eventually("the writer is free", || {
+            writers.available_permits() == service.concurrent_uploads_total
+        })
+        .await;
+
+        set_mode(0o755);
+        service.reclaim_rowless_files().await;
+        assert_eq!(service.budget.used(), baseline);
+        assert!(service.budget.tracked().is_empty());
+        assert_eq!(files(), 0);
         store.delete_account_row(account_id).await.expect("cleanup");
     }
 

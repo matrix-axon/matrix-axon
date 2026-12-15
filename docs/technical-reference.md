@@ -293,6 +293,12 @@ The staging budget counts uploads being written, staged files that have not been
 A body with a `Content-Length` reserves that length before it waits for a writer; one without reserves as it arrives, and is refused up front if the budget has no byte left.
 An upload that would pass the budget gets `503` with the message `staged upload budget is full`, which is distinct from the generated-thumbnail quota's `generated thumbnail staging quota reached`.
 Space comes back when a send completes, when the client deletes the upload, when the expiry sweep removes an upload unsent after `staged_upload_ttl_secs`, and, at the sweep's next pass, when the account is deleted.
+
+The default budget is sized for concurrency: room for `max_concurrent_uploads` uploads of `max_upload_bytes` each, in flight at once.
+It is not sized for a backlog. An upload that is never sent keeps its bytes until the expiry sweep removes it, 24 hours later at the default TTL.
+At the defaults, four abandoned 100 MiB uploads fill the budget, and every upload is refused until they expire or are deleted.
+Raise `max_staged_upload_bytes` if clients stage large files well ahead of sending them, or if the server logs `stage_upload refused: staged upload budget is full`.
+Shortening `staged_upload_ttl_secs` also frees abandoned uploads sooner, but it also limits how long a client may wait between staging and sending.
 At startup the server counts the staged files from the database, after removing temporary and row-less files, before accepting uploads.
 Files are flushed to disk, with their directory entry where the platform supports it, before the database records them.
 

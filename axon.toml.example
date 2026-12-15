@@ -241,8 +241,11 @@ request_timeout_secs = 15
 # upload_stall_timeout_secs = 60
 # Most bytes staging holds on disk at once, across accounts; an upload past it
 # gets a 503. Must not be less than max_upload_bytes. Unset, it is
-# max_concurrent_uploads x max_upload_bytes (400 MiB). Separate from
-# max_bytes: on a volume shared with the media cache, leave room for both.
+# max_concurrent_uploads x max_upload_bytes (400 MiB): room for the uploads in
+# flight, not for unsent files kept until staged_upload_ttl_secs, so a few
+# large unsent uploads can fill it for a day. Raise it if users see "staged
+# upload budget is full". Separate from max_bytes: on a volume shared with the
+# media cache, leave room for both.
 # max_staged_upload_bytes = 419430400
 # upstream_upload_timeout_secs = 60
 # A media send streams its original from the staged file (ADR 0143): it is

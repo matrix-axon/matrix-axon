@@ -153,6 +153,11 @@ pub(crate) struct Reservation {
 }
 
 impl Reservation {
+    /// The bytes reserved now.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
     /// Grow the reservation to at least `total` bytes.
     pub(crate) fn grow_to(&mut self, total: u64) -> Result<(), BudgetError> {
         let Some(more) = total.checked_sub(self.bytes).filter(|more| *more > 0) else {

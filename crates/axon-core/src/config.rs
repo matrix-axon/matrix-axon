@@ -647,8 +647,9 @@ pub struct MediaConfig {
     /// being written, staged files, and files claimed by a send until they
     /// are deleted (ADR 0143 section 6). An upload that would pass it is
     /// refused with `503`. Unset, it is `max_concurrent_uploads ×
-    /// max_upload_bytes`. Read it through
-    /// [`MediaConfig::staged_upload_budget`].
+    /// max_upload_bytes`, room for the uploads in flight at once and not for
+    /// a backlog of unsent files, which count until `staged_upload_ttl_secs`
+    /// expires them. Read it through [`MediaConfig::staged_upload_budget`].
     #[serde(default)]
     pub max_staged_upload_bytes: Option<u64>,
     /// Wall-clock budget for the later homeserver upload, in seconds: a media
