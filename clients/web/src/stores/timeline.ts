@@ -297,15 +297,18 @@ export interface TimelineStore {
    * history, and treating them as failure is what strands an automatic
    * scroll-back on the message before them.
    *
-   * `keepTail` refuses a page that would push the slice past its retained
-   * bound, because the trim drops the *newest* rows. An automatic chain
-   * passes it while the reader is looking at the slice's tail. Without it, a
+   * `mayTrim` vets a page that would push the slice past its retained
+   * bound. The trim drops the *newest* rows, and `mayTrim` is handed exactly
+   * those rows; returning `false` refuses the page. An automatic chain passes
+   * it so that a trim never takes rows the reader can see. Without it, a
    * chain crossing a long run of hidden state events (a bridge renaming a
    * room hundreds of times) trimmed away every message the reader had open,
    * leaving an empty room behind a "Load older" button. A refusal returns
-   * `false` without fetching, the same signal as any other "stop paging".
+   * `false`, the same signal as any other "stop paging".
    */
-  loadOlder(options?: { keepTail?: boolean }): Promise<boolean>
+  loadOlder(options?: {
+    mayTrim?: (dropped: readonly TimelineEvent[]) => boolean
+  }): Promise<boolean>
   /**
    * Append the next newer run after a jump (forward scroll toward the
    * present). The read API pages backwards only, so this probes `at_ts`
@@ -735,13 +738,14 @@ export function createTimelineStore(
     return [...history.slice(0, RETAINED_EVENT_LIMIT), ...echoes]
   }
 
-  /** Whether prepending `incoming` history rows would make the trim drop any. */
-  function wouldTrimTail(incoming: number): boolean {
-    let history = 0
-    for (const event of events.value) {
-      if (event.localEcho === undefined) history += 1
-    }
-    return history + incoming > RETAINED_EVENT_LIMIT
+  /**
+   * The rows `trimRetainedTail` would drop if `incoming` older history rows
+   * were prepended: the newest history past the bound, oldest first.
+   */
+  function trimmedBy(incoming: number): TimelineEvent[] {
+    const history = events.value.filter((e) => e.localEcho === undefined)
+    const excess = history.length + incoming - RETAINED_EVENT_LIMIT
+    return excess > 0 ? history.slice(-excess) : []
   }
 
   /**
@@ -2528,11 +2532,16 @@ export function createTimelineStore(
       if (cursor === null || loadingOlder.value) {
         return false
       }
-      const keepTail = options?.keepTail === true
+      const mayTrim = options?.mayTrim
+      const refused = (incoming: number): boolean => {
+        if (mayTrim === undefined) return false
+        const dropped = trimmedBy(incoming)
+        return dropped.length > 0 && !mayTrim(dropped)
+      }
       // A full page is the most the server can return, so checking against
       // it here saves the fetch. The check after the fetch is the one that
       // counts: live rows can land while the page is in flight.
-      if (keepTail && wouldTrimTail(PAGE_LIMIT)) {
+      if (refused(PAGE_LIMIT)) {
         perfMark('timeline:older:kept-tail', {
           roomId,
           loaded: events.value.length,
@@ -2550,7 +2559,7 @@ export function createTimelineStore(
         if (page === null || generation !== sliceGeneration) {
           return false
         }
-        if (keepTail && wouldTrimTail(page.events.length)) {
+        if (refused(page.events.length)) {
           // Dropped whole. Prepending only part of it would leave the cursor
           // pointing past rows the slice never held.
           perfMark('timeline:older:kept-tail', {

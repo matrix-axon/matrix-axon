@@ -3709,6 +3709,22 @@ describe('RoomPage', () => {
      * cap. On the prototype, so it is in place before the scroller mounts.
      * Returns the restore.
      */
+    /** Puts an event's row `top` px below the top of the scroller. */
+    function placeRow(container: Element, eventId: string, top: number) {
+      const row = [...container.querySelectorAll('[data-event-id]')].find(
+        (el) => el.getAttribute('data-event-id') === eventId,
+      )!
+      row.getBoundingClientRect = () =>
+        ({
+          top,
+          bottom: top + 40,
+          left: 0,
+          right: 0,
+          height: 40,
+          width: 0,
+        }) as DOMRect
+    }
+
     function scrollAwayFromTail(): () => void {
       const saved = ['scrollHeight', 'clientHeight'].map(
         (key) =>
@@ -3843,6 +3859,87 @@ describe('RoomPage', () => {
       expect(queryByRole('button', { name: 'Load newer messages' })).toBeNull()
     })
 
+    it('stops at the cap while the tail is on screen above the bottom', async () => {
+      // A reader a few lines above the bottom of a bridged room still has
+      // every message on screen: hidden rows add no height, so the tail is
+      // all there is. Scrolling up there let the chain trim the messages
+      // they were reading. Only a tail well below the screen may go.
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { container, findByText, getByText } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+      for (const expected of [6, 11, 12]) {
+        await fire()
+        await waitFor(() => expect(calls).toBe(expected))
+      }
+
+      const scroller = container.querySelector<HTMLElement>('.timeline')!
+      const geometry = (scrollHeight: number, scrollTop: number) => {
+        Object.defineProperty(scroller, 'scrollHeight', {
+          configurable: true,
+          value: scrollHeight,
+        })
+        Object.defineProperty(scroller, 'clientHeight', {
+          configurable: true,
+          value: 500,
+        })
+        scroller.scrollTop = scrollTop
+        fireEvent.scroll(scroller)
+      }
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+      // 200 px above the bottom: not "at the tail", but the tail is in view.
+      // The row is put out of reach, so what holds is the slice's end: the
+      // 49 hidden rows dropped with it sit there, a trim would bring "Load
+      // newer" on screen, and the walk would fetch them straight back.
+      placeRow(container, '$newest', 1100)
+      geometry(1000, 300)
+      await fire()
+      await settle()
+      expect(calls).toBe(12)
+
+      // Far from the bottom, but the message itself is drawn on screen.
+      geometry(5000, 0)
+      placeRow(container, '$newest', 300)
+      await fire()
+      await settle()
+      expect(calls).toBe(12)
+      expect(getByText('still here')).toBeTruthy()
+
+      // Once the message is more than a screen below, the page may trim it.
+      placeRow(container, '$newest', 4000)
+      await fire()
+      await waitFor(() => expect(calls).toBe(13))
+    })
+
     it('holds the tail at the cap through the keyboard’s transient scroll', async () => {
       // The slice sits at the cap with the tail on screen. Focusing the
       // composer brings the keyboard up, and its scroll lands while
@@ -3888,13 +3985,15 @@ describe('RoomPage', () => {
       }
 
       // Focus at the tail arms the pin; then the keyboard's scroll arrives
-      // with a transient height that reads as scrolled up.
+      // with a transient height that puts the tail far below the box. Only
+      // the pin can hold it here: by geometry alone the trim looks safe.
       const scroller = container.querySelector<HTMLElement>('.timeline')!
       container.querySelector('textarea')!.focus()
       Object.defineProperty(scroller, 'scrollHeight', {
         configurable: true,
-        value: 1000,
+        value: 5000,
       })
+      placeRow(container, '$newest', 4000)
       Object.defineProperty(scroller, 'clientHeight', {
         configurable: true,
         value: 460,

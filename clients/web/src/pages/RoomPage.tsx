@@ -3044,11 +3044,14 @@ function Timeline({
     // the intent. What bounds memory is the store's retained-slice trim.
     //
     // That trim drops the newest rows, so the chain must not set it off while
-    // the reader is looking at them. Hidden events add no height, so a room
-    // whose recent history is mostly bridge state keeps the tail on screen
-    // and the top sentinel in band at once. Paging past the bound there
-    // emptied the view (`keepTail`). A reader who has scrolled up is reading
-    // the old end, and the trim stays as it was.
+    // the reader can see them (`mayTrim`). Hidden events add no height, so a
+    // room whose recent history is mostly bridge state keeps the tail on
+    // screen and the top sentinel in band at once. Paging past the bound
+    // there emptied the view. "Scrolled up" is not the same as "out of
+    // sight": in such a room, a reader a few lines from the bottom still has
+    // every message on screen, so the rule is about where the dropped rows
+    // are drawn, not about where the scroller sits. A reader deep in a long
+    // history, with the tail a screen or more below, trims as before.
     const pump = async () => {
       if (timeline.atStart.value) {
         // Nothing left to page. Bailing before the chain starts, rather than
@@ -3094,23 +3097,22 @@ function Timeline({
               page,
               loaded: timeline.events.value.length,
             })
-            // Measured per page, not per chain: a reader can scroll away from
-            // the tail mid-chain, and from then on trimming it is harmless.
-            // Read live, since the sentinel's ref can run before the
-            // scroller's on mount. `keyboardPin` comes first: while the
-            // keyboard opens, its scroll lands with a transient
-            // `clientHeight`, and both the geometry and `stickToBottom` (which
-            // `onScroll` has just overwritten) read "scrolled up" for a
-            // reader who never left the tail. The pump's frame runs before
-            // the pin's, so without this one page trimmed the tail on every
-            // composer focus once the slice sat at the cap.
-            const tailRoot = scroller.current ?? sentinel.closest('.timeline')
-            const keepTail =
-              keyboardPin.current ||
-              (tailRoot instanceof HTMLElement
-                ? isScrolledToTimelineBottom(tailRoot)
-                : stickToBottom.current)
-            const advanced = await timeline.loadOlder({ keepTail })
+            // Asked per page, from live geometry: a reader can scroll away
+            // from the tail mid-chain. Read the scroller live too, since the
+            // sentinel's ref can run before the scroller's on mount.
+            // `keyboardPin` comes first: while the keyboard opens, its scroll
+            // lands with a transient `clientHeight`, and the geometry can put
+            // rows the reader never stopped seeing below the box. The pump's
+            // frame runs before the pin's.
+            const mayTrim = (dropped: readonly TimelineEvent[]) => {
+              const tailRoot = scroller.current ?? sentinel.closest('.timeline')
+              return (
+                !keyboardPin.current &&
+                tailRoot instanceof HTMLElement &&
+                !trimReachesView(tailRoot, dropped)
+              )
+            }
+            const advanced = await timeline.loadOlder({ mayTrim })
             perfMark('timeline:auto-page:fetched', {
               page,
               advanced,
@@ -3976,6 +3978,44 @@ function JumpDialog({
 
 function isScrolledToTimelineBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 2
+}
+
+/**
+ * Whether trimming `dropped` (the slice's newest rows) would take anything
+ * from the screen, or from the screen's height below it.
+ *
+ * Two checks, because a dropped row may not be drawn at all. A drawn one
+ * counts by its own position. Hidden ones have no position, but trimming
+ * them still pulls the slice's end up to where they were. If that end is
+ * already within a screen, the trim would bring "Load newer" into view, and
+ * the forward walk would fetch the same rows straight back. The margin of a
+ * screen height means a reader who flicks down once does not land on that
+ * edge either.
+ */
+function trimReachesView(
+  scroller: HTMLElement,
+  dropped: readonly TimelineEvent[],
+): boolean {
+  const reach = scroller.clientHeight * 2
+  if (
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <=
+    scroller.clientHeight
+  ) {
+    return true
+  }
+  const ids = new Set(dropped.map((event) => event.event_id))
+  const top = scroller.getBoundingClientRect().top
+  for (const row of scroller.querySelectorAll<HTMLElement>('[data-event-id]')) {
+    const id = row.getAttribute('data-event-id')
+    if (
+      id !== null &&
+      ids.has(id) &&
+      row.getBoundingClientRect().top - top <= reach
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 /**

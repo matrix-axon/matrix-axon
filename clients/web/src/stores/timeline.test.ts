@@ -1194,7 +1194,7 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(false)
     })
 
-    it('keepTail refuses a page that would trim the tail, without fetching', async () => {
+    it('mayTrim refuses a page that would trim the tail, without fetching', async () => {
       let reads = 0
       server.use(
         // Counts, then falls through to the paged history behind it.
@@ -1206,14 +1206,15 @@ describe('createTimelineStore', () => {
       const store = makeStore()
       await store.loadLatest()
       // Eleven more pages reach the bound exactly; that one still fits.
+      const keep = () => false
       for (let page = 0; page < 11; page += 1) {
-        expect(await store.loadOlder({ keepTail: true })).toBe(true)
+        expect(await store.loadOlder({ mayTrim: keep })).toBe(true)
       }
       expect(store.events.value).toHaveLength(600)
       const before = store.events.value.map((e) => e.event_id)
       const readsBefore = reads
 
-      expect(await store.loadOlder({ keepTail: true })).toBe(false)
+      expect(await store.loadOlder({ mayTrim: keep })).toBe(false)
 
       // Nothing fetched, nothing dropped, still at the live end.
       expect(reads).toBe(readsBefore)
@@ -1228,7 +1229,7 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(false)
     })
 
-    it('keepTail drops a page that live rows pushed over the bound in flight', async () => {
+    it('mayTrim drops a page that live rows pushed over the bound in flight', async () => {
       let hold: Promise<void> | null = null
       const cursors: (string | null)[] = []
       server.use(
@@ -1250,7 +1251,7 @@ describe('createTimelineStore', () => {
       hold = new Promise((resolve) => {
         release = resolve
       })
-      const older = store.loadOlder({ keepTail: true })
+      const older = store.loadOlder({ mayTrim: () => false })
       // One live row lands while the page is in flight: 551 + 50 > 600.
       store.ingestLive(event('$live', 500_000))
       release()
@@ -1263,6 +1264,29 @@ describe('createTimelineStore', () => {
       hold = null
       await store.loadOlder()
       expect(cursors.at(-1)).toBe(cursors.at(-2))
+    })
+
+    it('mayTrim is shown exactly the newest rows the page would drop', async () => {
+      server.use(cursorPagedHistory(1000))
+      const store = makeStore()
+      await store.loadLatest()
+      for (let page = 0; page < 11; page += 1) {
+        await store.loadOlder()
+      }
+      expect(store.events.value).toHaveLength(600)
+
+      const seen: string[][] = []
+      const allow = (dropped: readonly { event_id: string }[]) => {
+        seen.push(dropped.map((e) => e.event_id))
+        return true
+      }
+      expect(await store.loadOlder({ mayTrim: allow })).toBe(true)
+
+      // Asked twice, before and after the fetch, about the same 50 rows.
+      const newest = Array.from({ length: 50 }, (_, i) => `$e${950 + i}`)
+      expect(seen).toEqual([newest, newest])
+      expect(store.events.value.at(-1)?.event_id).toBe('$e949')
+      expect(store.atEnd.value).toBe(false)
     })
 
     it('a trimmed slice stops taking live events and walks back forward', async () => {
