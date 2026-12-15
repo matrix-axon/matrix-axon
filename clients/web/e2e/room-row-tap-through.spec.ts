@@ -97,18 +97,41 @@ test('a touch tap on a room row does not also tap the room it opens', async ({
   await signIn(page)
   await page.goto('/')
 
-  // A row in the lower half of the screen, where the room's newest cards sit
-  // once it opens.
   const rows = page.locator('.room-list a.room-link')
+  const cards = page.locator('.room-stream .link-preview-card')
   await expect(rows.first()).toBeVisible()
-  const index = await rows.evaluateAll((links) =>
-    links.findIndex((link) => link.getBoundingClientRect().top > 400),
+
+  // Find where a room puts a card. Every room's timeline is the same, so
+  // open one, take the middle of a card fully on screen, and come back. Font
+  // metrics move the cards between machines, so the point is measured, never
+  // assumed: on a CI runner a fixed row landed between two cards.
+  await rows.first().tap()
+  await expect(cards.first()).toBeVisible()
+  const point = await cards.evaluateAll((all) => {
+    const onScreen = all
+      .map((card) => card.getBoundingClientRect())
+      .filter((box) => box.top >= 0 && box.bottom <= window.innerHeight)
+    const box = onScreen.at(-1)
+    return box === undefined
+      ? null
+      : { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+  })
+  expect(point).not.toBeNull()
+  const { x, y } = point!
+  await page.goBack()
+
+  // The row under that point, after the first: tapping it puts a card under
+  // the finger once its room opens.
+  await expect(rows.first()).toBeVisible()
+  const index = await rows.evaluateAll(
+    (links, py) =>
+      links.findIndex((link) => {
+        const box = link.getBoundingClientRect()
+        return box.top <= py && py < box.bottom
+      }),
+    y,
   )
   expect(index).toBeGreaterThan(0)
-  const box = (await rows.nth(index).boundingBox())!
-  const x = box.x + box.width / 2
-  const y = box.y + box.height / 2
-  const cards = page.locator('.room-stream .link-preview-card')
 
   // The first tap opens the room cold; the rest find it loaded, so its cards
   // are on screen before the tap's click is dispatched, as on a phone.
