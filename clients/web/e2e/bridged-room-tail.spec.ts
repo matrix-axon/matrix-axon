@@ -86,3 +86,53 @@ test('re-entering a room of mostly hidden history keeps its messages', async ({
   // visits above would pass against a room too short to trim.
   expect(reads).toBeGreaterThan(8)
 })
+
+test('an explicit "Load older" at the cap walks back to the messages', async ({
+  page,
+}) => {
+  // The button is an explicit request, so it pages past the bound and the
+  // trim drops the newest rows. The forward walk must then bring them back.
+  // The first click trims only into the last rename burst, which any walk
+  // crosses. The second trims into the bursts themselves, leaving a day of
+  // quiet under a full page of renames. That is the shape where the old walk
+  // alternated a 12 h and a 24 h probe until its budget ran out, and left
+  // "Load newer messages" on an empty room.
+  await setBridgeNoise(page, true)
+  let jumps = 0
+  let lastReadAt = Date.now()
+  page.on('request', (request) => {
+    if (isBridgedRoomTimeline(request)) {
+      lastReadAt = Date.now()
+      if (new URL(request.url()).searchParams.has('at_ts')) jumps += 1
+    }
+  })
+  const settled = () =>
+    expect
+      .poll(() => Date.now() - lastReadAt, { timeout: 15_000 })
+      .toBeGreaterThan(QUIET_MS)
+  await openRoom(page)
+  const timeline = page.locator('.timeline')
+
+  // Three visits fill the slice to the bound with the tail on screen.
+  for (let visit = 0; visit < 3; visit += 1) {
+    await page.locator(`a[href="${BRIDGED_ROOM_URL}"]`).click()
+    await expect(timeline.getByText(NEWEST)).toBeVisible()
+    await settled()
+    if (visit < 2) {
+      await page.locator(`a[href="${ROOM_URL}"]`).click()
+      await expect(page.locator('.media-figure').first()).toBeVisible()
+    }
+  }
+  expect(jumps).toBe(0)
+
+  for (let click = 0; click < 3; click += 1) {
+    await timeline.getByRole('button', { name: 'Load older messages' }).click()
+    await settled()
+    await expect(timeline.getByText(NEWEST)).toBeVisible()
+    await expect(
+      timeline.getByRole('button', { name: 'Load newer messages' }),
+    ).toHaveCount(0)
+  }
+  // The trims happened, and the walk is what undid them.
+  expect(jumps).toBeGreaterThan(0)
+})
