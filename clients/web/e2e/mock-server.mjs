@@ -600,6 +600,82 @@ function synthTimeline(n) {
   }))
 }
 /**
+ * The bridged room's history `SECOND_ROOM_ID` serves instead of its seed, or
+ * null. Set via `/__e2e/bridge-noise?enabled=true`, and built once there, so
+ * every read in a test sees the same timestamps even across a UTC midnight:
+ * a long run of renames a
+ * bridge bot sent (state events, hidden by default), then a few messages.
+ * Unlike every other fixture it pages by cursor, `limit` at a time, because
+ * the failure it reproduces (#1491) lives in the cursor chain: automatic
+ * scroll-back crossing hidden history until the retained-slice trim dropped
+ * the newest rows. The spec that sets this must reset it.
+ */
+let bridgeNoise = null
+/**
+ * Thirty daily bursts of 60 renames a minute apart, then the room's only
+ * messages two days after the last burst. Bursts are the production shape
+ * (the corten bridge renames in runs), and the day-long quiet between them
+ * is what a forward walk from a trimmed tail has to cross.
+ */
+const BRIDGE_NOISE_DAYS = 30
+const BRIDGE_NOISE_PER_DAY = 60
+const BRIDGE_NOISE_MESSAGES = 10
+function bridgeNoiseHistory(now) {
+  const DAY = 86_400_000
+  const MINUTE = 60_000
+  // Midnight-aligned, so the bursts and the messages keep their spacing.
+  const start = Math.floor(now / DAY) * DAY - 34 * DAY
+  const row = (id, ts, fields) => ({
+    account_id: ACCOUNT_ID,
+    event_id: id,
+    room_id: SECOND_ROOM_ID,
+    origin_ts: ts,
+    arrival_order: ts,
+    relates_to: null,
+    redacted: false,
+    redaction_event_id: null,
+    sender_trust: null,
+    edited: false,
+    edit_count: 0,
+    latest_edit_ts: null,
+    reactions: null,
+    ...fields,
+  })
+  const renames = []
+  for (let day = 0; day < BRIDGE_NOISE_DAYS; day += 1) {
+    for (let i = 0; i < BRIDGE_NOISE_PER_DAY; i += 1) {
+      const n = day * BRIDGE_NOISE_PER_DAY + i
+      renames.push(
+        row(
+          `$bridge-rename-${n}:hs`,
+          start + day * DAY + 20 * 60 * MINUTE + i * MINUTE,
+          {
+            sender: '@bridgebot:hs',
+            state_key: '',
+            type: 'm.room.name',
+            content: {
+              name: n % 2 === 0 ? 'Bridged contact' : 'Bridged Contact',
+            },
+            body: null,
+          },
+        ),
+      )
+    }
+  }
+  const messagesAt = start + (BRIDGE_NOISE_DAYS + 1) * DAY + 12 * 60 * MINUTE
+  const messages = Array.from({ length: BRIDGE_NOISE_MESSAGES }, (_, i) =>
+    row(`$bridge-message-${i}:hs`, messagesAt + i * MINUTE, {
+      sender: '@bob:hs',
+      state_key: null,
+      type: 'm.room.message',
+      content: { msgtype: 'm.text', body: `Bridged message ${i}` },
+      body: `Bridged message ${i}`,
+    }),
+  )
+  // Oldest first, as `timeline` is.
+  return [...renames, ...messages]
+}
+/**
  * Room settings written through M19d (`PUT .../name`, `.../topic`,
  * `.../avatar`). `/v1/rooms` reads these back, so a spec can assert the whole
  * round trip rather than just that a request was sent. `power_levels` below
@@ -1339,6 +1415,26 @@ async function handleApi(req, res, url) {
     // the un-jumped read keeps returning everything, as the other specs'
     // fixtures assume.
     const roomId = decodeURIComponent(pathname.split('/').at(-2))
+    if (bridgeNoise !== null && roomId === SECOND_ROOM_ID) {
+      // Newest first, `limit` at a time; the cursor is the offset from the
+      // newest end, and `at_ts` bounds the page from above.
+      const limit = Number(url.searchParams.get('limit') ?? 50)
+      const atTs = url.searchParams.get('at_ts')
+      const cursor = url.searchParams.get('cursor')
+      let pool = [...bridgeNoise].reverse()
+      if (atTs !== null) {
+        pool = pool.filter((event) => event.origin_ts <= Number(atTs))
+      }
+      const from = cursor === null ? 0 : Number(cursor.slice('noise-'.length))
+      const end = from + limit
+      return json(res, {
+        data: {
+          events: pool.slice(from, end),
+          next_cursor:
+            atTs === null && end < pool.length ? `noise-${end}` : null,
+        },
+      })
+    }
     if (timelineStall && roomId === ROOM_ID) {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.write('{"data":{"events":[')
@@ -1740,6 +1836,15 @@ const server = createServer((req, res) => {
     const dropped = timeline.length - SEEDED_TIMELINE_LENGTH
     timeline.length = SEEDED_TIMELINE_LENGTH
     return json(res, { data: { dropped } })
+  }
+  // Whether the second room serves the bridged, cursor-paged history; see
+  // `bridgeNoise`. The spec that sets this must reset it.
+  if (req.method === 'POST' && url.pathname === '/__e2e/bridge-noise') {
+    bridgeNoise =
+      url.searchParams.get('enabled') === 'true'
+        ? bridgeNoiseHistory(Date.now())
+        : null
+    return json(res, { data: { bridge_noise: bridgeNoise !== null } })
   }
   // How many synthetic message events the timeline GET prepends. Zero by
   // default; the perf lane raises it to mount a long, un-windowed timeline.

@@ -232,6 +232,14 @@ const LIVE_LOG_LIMIT = PAGE_LIMIT
  * screenful on any device, so the cap is invisible in normal reading.
  */
 const RETAINED_EVENT_LIMIT = PAGE_LIMIT * 12
+/**
+ * The hard ceiling for a slice that an explicit "Load older" grew past
+ * `RETAINED_EVENT_LIMIT` rather than trim rows on screen (`refusal: 'grow'`).
+ * Only a room whose loaded history fits in a couple of screens gets here,
+ * which means mostly hidden rows that mount nothing. Past it, the trim
+ * applies again, so the warm-store arithmetic still has a bound.
+ */
+const GROWN_EVENT_LIMIT = RETAINED_EVENT_LIMIT * 2
 
 /**
  * What a head load did. Callers that gate on "the slice reflects the live head"
@@ -296,8 +304,25 @@ export interface TimelineStore {
    * `true`. Runs of state events, redactions, or thread replies are ordinary
    * history, and treating them as failure is what strands an automatic
    * scroll-back on the message before them.
+   *
+   * `mayTrim` vets a page that would push the slice past its retained
+   * bound. The trim drops the *newest* rows, and `mayTrim` is handed exactly
+   * those rows; returning `false` refuses the page. An automatic chain passes
+   * it so that a trim never takes rows the reader can see. Without it, a
+   * chain crossing a long run of hidden state events (a bridge renaming a
+   * room hundreds of times) trimmed away every message the reader had open,
+   * leaving an empty room behind a "Load older" button. A refusal returns
+   * `false`, the same signal as any other "stop paging".
+   *
+   * With `refusal: 'grow'`, a refused page is prepended anyway and the
+   * slice keeps its newest rows, up to `GROWN_EVENT_LIMIT`. That is for an
+   * explicit request: refusing it would leave the button doing nothing, and
+   * trimming would empty the screen until the forward walk restored it.
    */
-  loadOlder(): Promise<boolean>
+  loadOlder(options?: {
+    mayTrim?: (dropped: readonly TimelineEvent[]) => boolean
+    refusal?: 'skip' | 'grow'
+  }): Promise<boolean>
   /**
    * Append the next newer run after a jump (forward scroll toward the
    * present). The read API pages backwards only, so this probes `at_ts`
@@ -713,18 +738,31 @@ export function createTimelineStore(
    * Local echoes are never dropped — they are the user's unsent work, and the
    * cut stops short of the oldest one rather than taking it.
    */
-  function trimRetainedTail(slice: TimelineEvent[]): TimelineEvent[] {
-    if (slice.length <= RETAINED_EVENT_LIMIT) {
+  function trimRetainedTail(
+    slice: TimelineEvent[],
+    limit = RETAINED_EVENT_LIMIT,
+  ): TimelineEvent[] {
+    if (slice.length <= limit) {
       return slice
     }
     // The same history/echo split `loadNewer` and `refreshHead` use: echoes
     // are not history, they ride at the tail wherever the history ends.
     const history = slice.filter((event) => event.localEcho === undefined)
-    if (history.length <= RETAINED_EVENT_LIMIT) {
+    if (history.length <= limit) {
       return slice
     }
     const echoes = slice.filter((event) => event.localEcho !== undefined)
-    return [...history.slice(0, RETAINED_EVENT_LIMIT), ...echoes]
+    return [...history.slice(0, limit), ...echoes]
+  }
+
+  /**
+   * The rows `trimRetainedTail` would drop if `incoming` older history rows
+   * were prepended: the newest history past the bound, oldest first.
+   */
+  function trimmedBy(incoming: number): TimelineEvent[] {
+    const history = events.value.filter((e) => e.localEcho === undefined)
+    const excess = history.length + incoming - RETAINED_EVENT_LIMIT
+    return excess > 0 ? history.slice(-excess) : []
   }
 
   /**
@@ -1155,9 +1193,23 @@ export function createTimelineStore(
    * enough ahead to contain new events but near enough that the returned
    * page still overlaps what is loaded; overlap is what proves the appended
    * run is contiguous. The window doubles over quiet stretches (an empty
-   * probe), and — one honesty improvement over the TUI original — *halves*
-   * when a full page floats entirely above the tail, instead of accepting a
-   * page that may hide a gap beneath itself.
+   * probe), and — one honesty improvement over the TUI original — a full
+   * page floating entirely above the tail is never accepted on its own,
+   * since it may hide a gap beneath itself.
+   *
+   * Once a page has floated, every later probe aims strictly between the
+   * range already proved covered and that page's bottom. The first aims just
+   * under the floating page: one read there either reaches down to the
+   * covered range, which joins the two, or floats itself, a page lower.
+   * Only then does the walk halve the gap, and after each halving it tries
+   * just under again. Each probe either raises the covered range or lowers
+   * the floating bottom, so the walk cannot revisit a timestamp. Aiming by
+   * a window measured from the pivot instead let it alternate between a
+   * covered probe (doubled back up) and the floating page (halved back
+   * down) until the budget ran out: 12 h and 24 h above a bridge-noise
+   * tail, 30-odd reads a second, and the slice never moved. Halving alone
+   * stopped that, but proved an empty gap one bit at a time: ten reads, on
+   * the same page each time, to close 284 ms under a burst of renames.
    */
   /**
    * Returning `null` means *inconclusive* (a fetch failed or the probe
@@ -1178,9 +1230,38 @@ export function createTimelineStore(
      * the pivot has shown *everything* up to where it was aimed.
      */
     let knownUpTo = pivot
+    /**
+     * The lowest page seen floating above `knownUpTo` (ascending). Once its
+     * bottom meets the covered range, the two together are contiguous. That
+     * union is how a burst wider than one page stays reachable: no single
+     * window both overlaps the tail and bites into the burst, so neither
+     * page alone can ever be accepted.
+     */
+    let floating: EventDto[] | null = null
+    /** Whether the next aim at a floating page goes just under it. */
+    let undercut = true
+    const joined = (): EventDto[] | null =>
+      floating !== null && floating[0].origin_ts <= knownUpTo + 1
+        ? [...(chosen ?? []), ...floating].sort(
+            (a, b) => a.origin_ts - b.origin_ts,
+          )
+        : null
     for (let probe = 0; probe < 32; probe += 1) {
       const now = Date.now()
-      const atTs = Math.min(pivot + window, now)
+      // `joined()` returned null last time round, so the floating bottom is
+      // at least two above `knownUpTo`: both aims below lie strictly between
+      // them. Just under the floating page, one probe either closes the join
+      // or floats a page lower (and with events above the pivot already in
+      // hand, ends the walk with that progress). After an undercut that
+      // floated, halve the unknown range once.
+      const under: boolean = floating !== null && (undercut || chosenAfter > 0)
+      const atTs =
+        floating === null
+          ? Math.min(pivot + window, now)
+          : under
+            ? floating[0].origin_ts - 1
+            : knownUpTo + Math.floor((floating[0].origin_ts - knownUpTo) / 2)
+      undercut = true
       const page = await fetchPage({ at_ts: atTs })
       if (page === null) {
         return null
@@ -1190,7 +1271,15 @@ export function createTimelineStore(
         if (atTs >= now) {
           return chosen ?? []
         }
-        window *= 2
+        if (floating === null) {
+          window *= 2
+        } else {
+          // Nothing at or before `atTs` at all, so nothing in the range up
+          // to it either.
+          knownUpTo = atTs
+          const run = joined()
+          if (run !== null) return run
+        }
         continue
       }
       if (slice[0].origin_ts <= pivot) {
@@ -1201,33 +1290,30 @@ export function createTimelineStore(
         if (atTs >= now || chosenAfter >= PAGE_LIMIT / 2) {
           return chosen
         }
-        window *= 2
+        // An overlap aimed just under the floating page always joins it here.
+        const run = joined()
+        if (run !== null) return run
+        if (floating === null) {
+          window *= 2
+        }
         continue
       }
       // The page floats above the tail, which may hide a gap beneath it —
       // *unless* its bottom meets the range an overlap page already proved
-      // covered. That union is how a burst wider than one page stays
-      // reachable: no single window both overlaps the tail and bites into
-      // the burst, so neither page alone can ever be accepted.
-      const oldest = slice[0].origin_ts
-      if (oldest <= knownUpTo + 1) {
-        return [...(chosen ?? []), ...slice].sort(
-          (a, b) => a.origin_ts - b.origin_ts,
-        )
+      // covered.
+      if (floating === null || slice[0].origin_ts < floating[0].origin_ts) {
+        floating = slice
       }
+      // A floating page under the floating page: the gap holds more than a
+      // page, so the next probe halves it rather than stepping down by one.
+      undercut = !under
+      const run = joined()
+      if (run !== null) return run
       if (chosenAfter > 0) {
         // Contiguous progress in hand beats aiming for more (the TUI's rule,
-        // and the loop's termination guarantee).
+        // and with the halving, the loop's termination guarantee).
         return chosen
       }
-      if (window <= 1) {
-        // Cannot aim closer: >= PAGE_LIMIT events share the millisecond
-        // above the tail. Take the page; the alternative is never advancing.
-        return slice
-      }
-      // Aim at the floating page's own bottom — a blind halving can hop over
-      // it forever when a quiet stretch sits under the burst.
-      window = Math.max(1, Math.min(Math.floor(window / 2), oldest - pivot))
     }
     return chosenAfter > 0 ? chosen : null
   }
@@ -2471,9 +2557,27 @@ export function createTimelineStore(
       return ok
     },
 
-    async loadOlder() {
+    async loadOlder(options) {
       const cursor = nextCursor.value
       if (cursor === null || loadingOlder.value) {
+        return false
+      }
+      const mayTrim = options?.mayTrim
+      const grow = options?.refusal === 'grow'
+      const refused = (incoming: number): boolean => {
+        if (mayTrim === undefined) return false
+        const dropped = trimmedBy(incoming)
+        return dropped.length > 0 && !mayTrim(dropped)
+      }
+      // A full page is the most the server can return, so checking against
+      // it here saves the fetch. The check after the fetch is the one that
+      // counts: live rows can land while the page is in flight.
+      if (!grow && refused(PAGE_LIMIT)) {
+        perfMark('timeline:older:kept-tail', {
+          roomId,
+          loaded: events.value.length,
+          fetched: false,
+        })
         return false
       }
       loadingOlder.value = true
@@ -2486,8 +2590,29 @@ export function createTimelineStore(
         if (page === null || generation !== sliceGeneration) {
           return false
         }
+        const keep = refused(page.events.length)
+        if (keep && !grow) {
+          // Dropped whole. Prepending only part of it would leave the cursor
+          // pointing past rows the slice never held.
+          perfMark('timeline:older:kept-tail', {
+            roomId,
+            loaded: events.value.length,
+            fetched: true,
+          })
+          return false
+        }
         const merged = [...page.events, ...events.value]
-        const retained = trimRetainedTail(merged)
+        const retained = trimRetainedTail(
+          merged,
+          keep ? GROWN_EVENT_LIMIT : RETAINED_EVENT_LIMIT,
+        )
+        if (keep) {
+          perfMark('timeline:older:grew', {
+            roomId,
+            loaded: merged.length,
+            trimmed: merged.length - retained.length,
+          })
+        }
         if (retained.length !== merged.length) {
           // The slice no longer runs to the room's tail. That is exactly the
           // state a date jump creates, so the machinery for it already

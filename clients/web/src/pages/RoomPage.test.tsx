@@ -3702,10 +3702,62 @@ describe('RoomPage', () => {
       expect(calls).toBe(6)
     })
 
+    /**
+     * Give every timeline scroller a reader who has scrolled up to the old
+     * end: jsdom's all-zero geometry otherwise reads as "at the tail", where
+     * the chain keeps the newest rows rather than paging past the retained
+     * cap. On the prototype, so it is in place before the scroller mounts.
+     * Returns the restore.
+     */
+    /** Puts an event's row `top` px below the top of the scroller. */
+    function placeRow(container: Element, eventId: string, top: number) {
+      const row = [...container.querySelectorAll('[data-event-id]')].find(
+        (el) => el.getAttribute('data-event-id') === eventId,
+      )!
+      row.getBoundingClientRect = () =>
+        ({
+          top,
+          bottom: top + 40,
+          left: 0,
+          right: 0,
+          height: 40,
+          width: 0,
+        }) as DOMRect
+    }
+
+    function scrollAwayFromTail(): () => void {
+      const saved = ['scrollHeight', 'clientHeight'].map(
+        (key) =>
+          [
+            key,
+            Object.getOwnPropertyDescriptor(Element.prototype, key),
+          ] as const,
+      )
+      for (const [key, original] of saved) {
+        Object.defineProperty(Element.prototype, key, {
+          configurable: true,
+          get(this: Element) {
+            if (this.classList.contains('timeline')) {
+              return key === 'scrollHeight' ? 5000 : 500
+            }
+            return original?.get?.call(this) ?? 0
+          },
+        })
+      }
+      return () => {
+        for (const [key, original] of saved) {
+          if (original !== undefined) {
+            Object.defineProperty(Element.prototype, key, original)
+          }
+        }
+      }
+    }
+
     it('keeps paging after the slice reaches its retained cap', async () => {
       // Full pages, so the store starts trimming its newest end partway
       // through. A chain that measured progress by slice *length* would read
-      // the trim as "nothing loaded" and stall from there on.
+      // the trim as "nothing loaded" and stall from there on. The reader has
+      // scrolled up, so the trimmed rows are off screen.
       let calls = 0
       server.use(
         http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
@@ -3729,14 +3781,278 @@ describe('RoomPage', () => {
         `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
       )
       const { fire } = installIntersectionObserver()
-      render(routedRoomPage(testServices()))
-      await waitFor(() => expect(calls).toBe(1))
+      const restore = scrollAwayFromTail()
+      try {
+        const { container } = render(routedRoomPage(testServices()))
+        await waitFor(() => expect(calls).toBe(1))
+        const scroller = await waitFor(() => {
+          const found = container.querySelector<HTMLElement>('.timeline')
+          expect(found).not.toBeNull()
+          return found!
+        })
+        // Past the mount-time pins (the composer focus re-pins two frames
+        // later), the reader scrolls up, off the tail.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        scroller.scrollTop = 0
+        fireEvent.scroll(scroller)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(scroller.scrollTop).toBe(0)
 
-      // Four arrivals at the top: 20 pages, well past the 12-page cap.
-      for (const expected of [6, 11, 16, 21]) {
+        // Four arrivals at the top: 20 pages, well past the 12-page cap.
+        for (const expected of [6, 11, 16, 21]) {
+          await fire()
+          await waitFor(() => expect(calls).toBe(expected))
+        }
+      } finally {
+        restore()
+      }
+    })
+
+    it('stops at the retained cap rather than trim the tail in view', async () => {
+      // A bridged room: the newest page holds the only message, and every
+      // page behind it is hidden state. Nothing adds height, so the reader
+      // sees the tail and the top sentinel at once. Paging past the cap
+      // trimmed the newest rows, message included, and left an empty room
+      // behind "Load older messages".
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { findByText, getByText, queryByRole } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+
+      // The head and eleven older pages fill the cap exactly; arrivals past
+      // that fetch nothing.
+      for (const expected of [6, 11, 12, 12]) {
         await fire()
         await waitFor(() => expect(calls).toBe(expected))
       }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(calls).toBe(12)
+      expect(getByText('still here')).toBeTruthy()
+      expect(queryByRole('button', { name: 'Load newer messages' })).toBeNull()
+    })
+
+    it('stops at the cap while the tail is on screen above the bottom', async () => {
+      // A reader a few lines above the bottom of a bridged room still has
+      // every message on screen: hidden rows add no height, so the tail is
+      // all there is. Scrolling up there let the chain trim the messages
+      // they were reading. Only a tail well below the screen may go.
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { container, findByText, getByText } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+      for (const expected of [6, 11, 12]) {
+        await fire()
+        await waitFor(() => expect(calls).toBe(expected))
+      }
+
+      const scroller = container.querySelector<HTMLElement>('.timeline')!
+      const geometry = (scrollHeight: number, scrollTop: number) => {
+        Object.defineProperty(scroller, 'scrollHeight', {
+          configurable: true,
+          value: scrollHeight,
+        })
+        Object.defineProperty(scroller, 'clientHeight', {
+          configurable: true,
+          value: 500,
+        })
+        scroller.scrollTop = scrollTop
+        fireEvent.scroll(scroller)
+      }
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
+
+      // 200 px above the bottom: not "at the tail", but the tail is in view.
+      // The row is put out of reach, so what holds is the slice's end: the
+      // 49 hidden rows dropped with it sit there, a trim would bring "Load
+      // newer" on screen, and the walk would fetch them straight back.
+      placeRow(container, '$newest', 1100)
+      geometry(1000, 300)
+      await fire()
+      await settle()
+      expect(calls).toBe(12)
+
+      // Far from the bottom, but the message itself is drawn on screen.
+      geometry(5000, 0)
+      placeRow(container, '$newest', 300)
+      await fire()
+      await settle()
+      expect(calls).toBe(12)
+      expect(getByText('still here')).toBeTruthy()
+
+      // Once the message is more than a screen below, the page may trim it.
+      placeRow(container, '$newest', 4000)
+      await fire()
+      await waitFor(() => expect(calls).toBe(13))
+    })
+
+    it('grows rather than trims when “Load older” is tapped beside the tail', async () => {
+      // The button is an explicit request, so it pages past the bound. With
+      // the newest message on screen it keeps that message and grows the
+      // slice, rather than trim it and leave "Load newer" in its place.
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { findByText, getByText, queryByRole } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+      for (const expected of [6, 11, 12]) {
+        await fire()
+        await waitFor(() => expect(calls).toBe(expected))
+      }
+
+      fireEvent.click(getByText('Load older messages'))
+      await waitFor(() => expect(calls).toBe(13))
+      await waitFor(() => expect(getByText('Load older messages')).toBeTruthy())
+      expect(getByText('still here')).toBeTruthy()
+      expect(queryByRole('button', { name: 'Load newer messages' })).toBeNull()
+    })
+
+    it('holds the tail at the cap through the keyboard’s transient scroll', async () => {
+      // The slice sits at the cap with the tail on screen. Focusing the
+      // composer brings the keyboard up, and its scroll lands while
+      // `clientHeight` is still mid-animation: the geometry, and the
+      // `stickToBottom` that `onScroll` just wrote, both read "scrolled up".
+      // The scroll-back pump runs before the pin's frame, so reading either
+      // one trimmed the newest page, message included, on every focus.
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { container, findByText, getByText } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+      for (const expected of [6, 11, 12]) {
+        await fire()
+        await waitFor(() => expect(calls).toBe(expected))
+      }
+
+      // Focus at the tail arms the pin; then the keyboard's scroll arrives
+      // with a transient height that puts the tail far below the box. Only
+      // the pin can hold it here: by geometry alone the trim looks safe.
+      const scroller = container.querySelector<HTMLElement>('.timeline')!
+      container.querySelector('textarea')!.focus()
+      Object.defineProperty(scroller, 'scrollHeight', {
+        configurable: true,
+        value: 5000,
+      })
+      placeRow(container, '$newest', 4000)
+      Object.defineProperty(scroller, 'clientHeight', {
+        configurable: true,
+        value: 460,
+      })
+      scroller.scrollTop = 0
+      fireEvent.scroll(scroller)
+      await fire()
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(calls).toBe(12)
+      expect(getByText('still here')).toBeTruthy()
     })
 
     it('crosses a page that lands but adds nothing to the slice', async () => {

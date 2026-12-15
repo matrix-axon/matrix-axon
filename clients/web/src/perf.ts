@@ -77,6 +77,10 @@ const OVERLAY_PREFIXES = [
   'timeline:anchor',
   'timeline:auto-page:fetched',
   'timeline:auto-page:stop',
+  // Why a chain stopped at the retained cap instead of trimming the tail.
+  'timeline:older:kept-tail',
+  // A "Load older" that grew past the cap rather than trim rows on screen.
+  'timeline:older:grew',
   'timeline:keyboard',
   'transition:',
   'boot:',

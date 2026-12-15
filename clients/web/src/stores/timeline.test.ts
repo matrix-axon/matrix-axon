@@ -1003,6 +1003,43 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(true)
     })
 
+    it('walks under a floating page instead of bouncing between two probes', async () => {
+      // The production shape (a bridge renaming a room in bursts): nothing for
+      // 20 h above the pivot, then 60 events a minute apart. The probe a day
+      // up returns a full page floating above the tail, and the probe 12 h up
+      // proves only the quiet stretch. Aiming by a window measured from the
+      // pivot doubled back to the floating page and halved back to 12 h until
+      // the budget ran out, and the slice never moved. Halving the gap
+      // instead fixed that, but took a read per bit of it; one read just
+      // under the floating page proves the quiet stretch at once.
+      const HOUR = 3_600_000
+      const pivot = 1000
+      const burst = Array.from({ length: 60 }, (_, i) =>
+        event(`$b${i}`, pivot + 20 * HOUR + i * 60_000),
+      )
+      const probes: number[] = []
+      server.use(
+        // Records, then falls through to the paged history behind it.
+        http.get(TIMELINE_PATH, ({ request }) => {
+          const atTs = new URL(request.url).searchParams.get('at_ts')
+          if (atTs !== null) probes.push(Number(atTs))
+        }),
+        pagedTimeline([event('$pivot', pivot), ...burst]),
+      )
+      const store = makeStore()
+      await store.jumpTo(pivot)
+      probes.length = 0
+
+      await store.loadNewer()
+
+      expect(store.events.value.map((e) => e.event_id)).toEqual([
+        '$pivot',
+        ...burst.map((e) => e.event_id),
+      ])
+      // A day up floats; just under that page reaches the pivot and joins.
+      expect(probes).toEqual([pivot + 24 * HOUR, burst[10].origin_ts - 1])
+    })
+
     it('suppresses live appends while jumped, resumes at the end', async () => {
       const all = [event('$1', 100), event('$2', 200)]
       server.use(pagedTimeline(all))
@@ -1116,7 +1153,17 @@ describe('createTimelineStore', () => {
         event(`$e${i}`, (i + 1) * 100),
       )
       return http.get(TIMELINE_PATH, ({ request }) => {
-        const cursor = new URL(request.url).searchParams.get('cursor')
+        const params = new URL(request.url).searchParams
+        const atTs = params.get('at_ts')
+        if (atTs !== null) {
+          // The newest page at or before `at_ts`, as the endpoint serves it;
+          // `loadNewer` probes with nothing else.
+          const pool = all.filter((e) => e.origin_ts <= Number(atTs))
+          return HttpResponse.json({
+            data: { events: pool.slice(-50).reverse(), next_cursor: null },
+          })
+        }
+        const cursor = params.get('cursor')
         const page = cursor === null ? 0 : Number(cursor)
         const end = total - page * 50
         const start = Math.max(0, end - 50)
@@ -1148,6 +1195,136 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(false)
     })
 
+    it('mayTrim refuses a page that would trim the tail, without fetching', async () => {
+      let reads = 0
+      server.use(
+        // Counts, then falls through to the paged history behind it.
+        http.get(TIMELINE_PATH, () => {
+          reads += 1
+        }),
+        cursorPagedHistory(1000),
+      )
+      const store = makeStore()
+      await store.loadLatest()
+      // Eleven more pages reach the bound exactly; that one still fits.
+      const keep = () => false
+      for (let page = 0; page < 11; page += 1) {
+        expect(await store.loadOlder({ mayTrim: keep })).toBe(true)
+      }
+      expect(store.events.value).toHaveLength(600)
+      const before = store.events.value.map((e) => e.event_id)
+      const readsBefore = reads
+
+      expect(await store.loadOlder({ mayTrim: keep })).toBe(false)
+
+      // Nothing fetched, nothing dropped, still at the live end.
+      expect(reads).toBe(readsBefore)
+      expect(store.events.value.map((e) => e.event_id)).toEqual(before)
+      expect(store.events.value.at(-1)?.event_id).toBe('$e999')
+      expect(store.atEnd.value).toBe(true)
+      expect(store.atStart.value).toBe(false)
+
+      // Without it, the same call pages and trims as before.
+      expect(await store.loadOlder()).toBe(true)
+      expect(store.events.value.at(-1)?.event_id).toBe('$e949')
+      expect(store.atEnd.value).toBe(false)
+    })
+
+    it('mayTrim drops a page that live rows pushed over the bound in flight', async () => {
+      let hold: Promise<void> | null = null
+      const cursors: (string | null)[] = []
+      server.use(
+        // Records and optionally stalls, then falls through to the history.
+        http.get(TIMELINE_PATH, async ({ request }) => {
+          cursors.push(new URL(request.url).searchParams.get('cursor'))
+          if (hold !== null) await hold
+        }),
+        cursorPagedHistory(1000),
+      )
+      const store = makeStore()
+      await store.loadLatest()
+      for (let page = 0; page < 10; page += 1) {
+        await store.loadOlder()
+      }
+      expect(store.events.value).toHaveLength(550)
+
+      let release = () => {}
+      hold = new Promise((resolve) => {
+        release = resolve
+      })
+      const older = store.loadOlder({ mayTrim: () => false })
+      // One live row lands while the page is in flight: 551 + 50 > 600.
+      store.ingestLive(event('$live', 500_000))
+      release()
+
+      expect(await older).toBe(false)
+      expect(store.events.value).toHaveLength(551)
+      expect(store.events.value.at(-1)?.event_id).toBe('$live')
+      expect(store.atEnd.value).toBe(true)
+      // The cursor did not move: a later read asks for the same page.
+      hold = null
+      await store.loadOlder()
+      expect(cursors.at(-1)).toBe(cursors.at(-2))
+    })
+
+    it('mayTrim is shown exactly the newest rows the page would drop', async () => {
+      server.use(cursorPagedHistory(1000))
+      const store = makeStore()
+      await store.loadLatest()
+      for (let page = 0; page < 11; page += 1) {
+        await store.loadOlder()
+      }
+      expect(store.events.value).toHaveLength(600)
+
+      const seen: string[][] = []
+      const allow = (dropped: readonly { event_id: string }[]) => {
+        seen.push(dropped.map((e) => e.event_id))
+        return true
+      }
+      expect(await store.loadOlder({ mayTrim: allow })).toBe(true)
+
+      // Asked twice, before and after the fetch, about the same 50 rows.
+      const newest = Array.from({ length: 50 }, (_, i) => `$e${950 + i}`)
+      expect(seen).toEqual([newest, newest])
+      expect(store.events.value.at(-1)?.event_id).toBe('$e949')
+      expect(store.atEnd.value).toBe(false)
+    })
+
+    it("refusal 'grow' keeps the newest rows, up to twice the bound", async () => {
+      server.use(cursorPagedHistory(2000))
+      const store = makeStore()
+      await store.loadLatest()
+      for (let page = 0; page < 11; page += 1) {
+        await store.loadOlder()
+      }
+      expect(store.events.value).toHaveLength(600)
+      const keep = () => false
+
+      // Refused trims grow the slice instead, and the cursor moves on.
+      for (let page = 0; page < 12; page += 1) {
+        expect(await store.loadOlder({ mayTrim: keep, refusal: 'grow' })).toBe(
+          true,
+        )
+      }
+      expect(store.events.value).toHaveLength(1200)
+      expect(store.events.value[0].event_id).toBe('$e800')
+      expect(store.events.value.at(-1)?.event_id).toBe('$e1999')
+      expect(store.atEnd.value).toBe(true)
+
+      // Past the ceiling, the trim applies again.
+      expect(await store.loadOlder({ mayTrim: keep, refusal: 'grow' })).toBe(
+        true,
+      )
+      expect(store.events.value).toHaveLength(1200)
+      expect(store.events.value[0].event_id).toBe('$e750')
+      expect(store.events.value.at(-1)?.event_id).toBe('$e1949')
+      expect(store.atEnd.value).toBe(false)
+
+      // An automatic page with the tail kept is still refused outright.
+      expect(await store.loadOlder({ mayTrim: keep })).toBe(false)
+      expect(store.events.value[0].event_id).toBe('$e750')
+    })
+
     it('a trimmed slice stops taking live events and walks back forward', async () => {
       server.use(cursorPagedHistory(1000))
       const store = makeStore()
@@ -1162,9 +1339,12 @@ describe('createTimelineStore', () => {
       store.ingestLive(event('$live', 500_000))
       expect(store.events.value.at(-1)?.event_id).toBe('$e799')
 
-      // Coming back down walks forward through what the trim dropped.
+      // Coming back down walks forward through what the trim dropped, with
+      // no hole at the seam.
       await store.loadNewer()
-      expect(store.events.value.at(-1)?.event_id).not.toBe('$e799')
+      const ids = store.events.value.map((e) => e.event_id)
+      expect(ids.at(-1)).not.toBe('$e799')
+      expect(ids[ids.indexOf('$e799') + 1]).toBe('$e800')
     })
 
     it('never trims a pending local echo off the tail', async () => {

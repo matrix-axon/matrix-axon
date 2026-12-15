@@ -12,11 +12,14 @@ import {
  * the persisted timeline cache, so a room's warm store and (from phase 3) its
  * persisted page fall out of the LRU together.
  *
- * The ceiling is bounded arithmetic rather than a guess: a store holds at most
+ * The ceiling is bounded arithmetic rather than a guess: a store holds
  * `RETAINED_EVENT_LIMIT` (600) events at the 806 B/event the ADR measured on a
- * production account, so 30 rooms *all* scrolled fully back is ~14 MB, and the
- * realistic case is far below it — the median room in that account holds ~20
- * events, putting 30 rooms at well under a megabyte. No DOM is retained: rows
+ * production account, so 30 rooms *all* scrolled fully back is ~14 MB. A
+ * store that "Load older" grew rather than trim rows on screen can hold up to
+ * twice that (`GROWN_EVENT_LIMIT`), which only a room of mostly hidden history
+ * reaches; 30 of those would be ~28 MB. The realistic case is far below
+ * either: the median room in that account holds ~20 events, putting 30 rooms
+ * at well under a megabyte. No DOM is retained: rows
  * belong to the mounted `RoomPage`, not to the store.
  */
 export const TIMELINE_STORE_LIMIT = 30
