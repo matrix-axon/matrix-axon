@@ -3,6 +3,24 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.8 - 2026-12-15
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* fix: guard SDK Megolm decryptions against shared replay history by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1486
+#### Features
+* feat(server): stall-bound staging uploads and cap staged bytes by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1487
+* feat(web): paginate Room Information members and show power levels by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1488
+#### Bug Fixes
+* fix(web): keep a bridged room's messages when scroll-back crosses hidden history by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1492
+#### Build and CI
+* fix(packaging): declare the glibc 2.35 floor on the deb and rpm packages by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1490
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.7...v0.3.8
+
 ## v0.3.7 - 2026-12-15
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
