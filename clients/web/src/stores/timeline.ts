@@ -1181,13 +1181,18 @@ export function createTimelineStore(
    * since it may hide a gap beneath itself.
    *
    * Once a page has floated, every later probe aims strictly between the
-   * range already proved covered and that page's bottom, halving it. Each
-   * probe then either raises the covered range or lowers the floating
-   * bottom, so the walk cannot revisit a timestamp. Aiming by a window
-   * measured from the pivot instead let it alternate between a covered
-   * probe (doubled back up) and the floating page (halved back down) until
-   * the budget ran out: 12 h and 24 h above a bridge-noise tail, 30-odd
-   * reads a second, and the slice never moved.
+   * range already proved covered and that page's bottom. The first aims just
+   * under the floating page: one read there either reaches down to the
+   * covered range, which joins the two, or floats itself, a page lower.
+   * Only then does the walk halve the gap, and after each halving it tries
+   * just under again. Each probe either raises the covered range or lowers
+   * the floating bottom, so the walk cannot revisit a timestamp. Aiming by
+   * a window measured from the pivot instead let it alternate between a
+   * covered probe (doubled back up) and the floating page (halved back
+   * down) until the budget ran out: 12 h and 24 h above a bridge-noise
+   * tail, 30-odd reads a second, and the slice never moved. Halving alone
+   * stopped that, but proved an empty gap one bit at a time: ten reads, on
+   * the same page each time, to close 284 ms under a burst of renames.
    */
   /**
    * Returning `null` means *inconclusive* (a fetch failed or the probe
@@ -1216,6 +1221,8 @@ export function createTimelineStore(
      * page alone can ever be accepted.
      */
     let floating: EventDto[] | null = null
+    /** Whether the next aim at a floating page goes just under it. */
+    let undercut = true
     const joined = (): EventDto[] | null =>
       floating !== null && floating[0].origin_ts <= knownUpTo + 1
         ? [...(chosen ?? []), ...floating].sort(
@@ -1226,15 +1233,18 @@ export function createTimelineStore(
       const now = Date.now()
       // `joined()` returned null last time round, so the floating bottom is
       // at least two above `knownUpTo`: both aims below lie strictly between
-      // them. With events above the pivot already in hand, aim just under the
-      // floating page, where one probe either closes the join or ends the
-      // walk with that progress. Otherwise halve the unknown range.
+      // them. Just under the floating page, one probe either closes the join
+      // or floats a page lower (and with events above the pivot already in
+      // hand, ends the walk with that progress). After an undercut that
+      // floated, halve the unknown range once.
+      const under: boolean = floating !== null && (undercut || chosenAfter > 0)
       const atTs =
         floating === null
           ? Math.min(pivot + window, now)
-          : chosenAfter > 0
+          : under
             ? floating[0].origin_ts - 1
             : knownUpTo + Math.floor((floating[0].origin_ts - knownUpTo) / 2)
+      undercut = true
       const page = await fetchPage({ at_ts: atTs })
       if (page === null) {
         return null
@@ -1277,6 +1287,9 @@ export function createTimelineStore(
       if (floating === null || slice[0].origin_ts < floating[0].origin_ts) {
         floating = slice
       }
+      // A floating page under the floating page: the gap holds more than a
+      // page, so the next probe halves it rather than stepping down by one.
+      undercut = !under
       const run = joined()
       if (run !== null) return run
       if (chosenAfter > 0) {

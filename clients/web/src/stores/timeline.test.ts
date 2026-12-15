@@ -1009,7 +1009,9 @@ describe('createTimelineStore', () => {
       // up returns a full page floating above the tail, and the probe 12 h up
       // proves only the quiet stretch. Aiming by a window measured from the
       // pivot doubled back to the floating page and halved back to 12 h until
-      // the budget ran out, and the slice never moved.
+      // the budget ran out, and the slice never moved. Halving the gap
+      // instead fixed that, but took a read per bit of it; one read just
+      // under the floating page proves the quiet stretch at once.
       const HOUR = 3_600_000
       const pivot = 1000
       const burst = Array.from({ length: 60 }, (_, i) =>
@@ -1034,9 +1036,8 @@ describe('createTimelineStore', () => {
         '$pivot',
         ...burst.map((e) => e.event_id),
       ])
-      // No timestamp read twice, and well inside the probe budget.
-      expect(new Set(probes).size).toBe(probes.length)
-      expect(probes.length).toBeLessThan(16)
+      // A day up floats; just under that page reaches the pivot and joins.
+      expect(probes).toEqual([pivot + 24 * HOUR, burst[10].origin_ts - 1])
     })
 
     it('suppresses live appends while jumped, resumes at the end', async () => {
