@@ -678,9 +678,10 @@ describe('RoomList', () => {
 
   it('opens a room on a mobile tap', async () => {
     history.replaceState(null, '', '/')
-    const { findByText } = renderPage()
+    const { findByText, services } = renderPage()
     const ops = await findByText('Ops')
     const link = ops.closest('a.room-link')!
+    const before = services.composerFocus.value
 
     fireEvent(
       link,
@@ -700,10 +701,65 @@ describe('RoomList', () => {
         clientY: 20,
       }),
     )
+    // Not yet: the list must still be there when the tap's click arrives, or
+    // Android's WebView delivers that click to whatever the room put under the
+    // finger, such as a link preview card.
+    expect(location.pathname).toBe('/')
+
+    // A tap's click carries `detail` 1, as Chromium and WebKit send it.
+    const click = new MouseEvent('click', {
+      bubbles: true,
+      cancelable: true,
+      detail: 1,
+    })
+    link.dispatchEvent(click)
+
+    expect(click.defaultPrevented).toBe(true)
+    expect(location.pathname).toBe(
+      `/${ACCOUNT}/rooms/${encodeURIComponent('!ops:hs')}`,
+    )
+    // A tap leaves focus alone, even where the list stays beside the room, so
+    // the soft keyboard does not open over a room the user only meant to read.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(services.composerFocus.value).toBe(before)
+  })
+
+  it('does not let a tap whose click never came claim a later non-pointer click', async () => {
+    history.replaceState(null, '', '/')
+    const { findByText, services } = renderPage()
+    const ops = await findByText('Ops')
+    const link = ops.closest('a.room-link')!
+    const before = services.composerFocus.value
+
+    fireEvent(
+      link,
+      roomPointerEvent('pointerdown', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 20,
+        clientY: 20,
+      }),
+    )
+    fireEvent(
+      link,
+      roomPointerEvent('pointerup', {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: 20,
+        clientY: 20,
+      }),
+    )
+    // No click follows the tap. A click with no `detail`, as a screen reader
+    // sends, is not the tap's: it opens the room as a click does, and hands
+    // the composer the keyboard where the list stays beside the room.
+    link.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true }),
+    )
 
     expect(location.pathname).toBe(
       `/${ACCOUNT}/rooms/${encodeURIComponent('!ops:hs')}`,
     )
+    await waitFor(() => expect(services.composerFocus.value).toBe(before + 1))
   })
 
   it('opens a room click with one history entry', async () => {

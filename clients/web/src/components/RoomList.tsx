@@ -77,6 +77,12 @@ const ESTIMATED_ROW_PITCH = 64
  *  never mounts thousands of rows. Corrected before paint. */
 const ASSUMED_VIEWPORT = 1200
 const TOUCH_TAP_SLOP_PX = 10
+/**
+ * How long after a touch tap's `pointerup` its `click` still counts as that
+ * tap. Browsers dispatch it within a frame or two; this only stops a stale
+ * tap from turning a much later mouse click into a touch activation.
+ */
+const TOUCH_TAP_CLICK_WINDOW_MS = 1000
 
 const EMPTY_UNREAD_KEYS: ReadonlySet<string> = new Set()
 
@@ -1333,7 +1339,10 @@ function RoomRow({
   dragSource: () => string | null
   onDragKey: (key: string | null) => void
   onMoved: (key: string) => void
-  /** Navigate on touch taps, but leave touch scroll gestures to the browser. */
+  /**
+   * A touch tap on the row: navigate, leaving focus alone. Touch scroll
+   * gestures stay the browser's.
+   */
   onNavigate: (room: RoomDto, path: string) => void
   /**
    * A mouse click on the row: navigate, then hand the keyboard to the new
@@ -1371,6 +1380,11 @@ function RoomRow({
     startY: number
     moved: boolean
   } | null>(null)
+  /**
+   * When the last touch on this row ended as a tap, so the `click` that
+   * follows it opens the room as a touch tap rather than as a mouse click.
+   */
+  const touchTapAt = useRef<number | null>(null)
   const previewEnabled = settings.previewRoom.value
   const preview = previewEnabled ? rooms.preview(key) : undefined
   /** The room the user is reading. `aria-current` is both the state and the CSS hook. */
@@ -1472,6 +1486,7 @@ function RoomRow({
         }}
         aria-current={open ? 'page' : undefined}
         onPointerDown={(pointerEvent) => {
+          touchTapAt.current = null
           if (pointerEvent.pointerType === 'mouse') {
             return
           }
@@ -1518,10 +1533,13 @@ function RoomRow({
             suppressSyntheticClick()
             return
           }
-          pointerEvent.preventDefault()
-          pointerEvent.stopPropagation()
-          suppressSyntheticClick()
-          onNavigate(room, path)
+          // The tap's `click` opens the room. Opening it here, on `pointerup`,
+          // swapped the list for the room before that click arrived, and
+          // Android's WebView hit-tests a tap's click when it dispatches it:
+          // it landed on whatever the room put under the finger, often a link
+          // preview card, which opened its URL. A `preventDefault` here does
+          // not stop that click; only `touchend`'s would.
+          touchTapAt.current = pointerEvent.timeStamp
         }}
         onClickCapture={(click) => {
           if (!suppressNextClick.current) {
@@ -1537,10 +1555,24 @@ function RoomRow({
             clearSyntheticClickSuppression()
             return
           }
+          const tappedAt = touchTapAt.current
+          touchTapAt.current = null
           if (!hasModifier(click)) {
             click.preventDefault()
             click.stopPropagation()
-            onPointerActivate(room, path)
+            // A tap's click carries `detail` 1 (measured in Chromium and
+            // WebKit). A click with none came from no pointer, such as a
+            // screen reader's activation, so a tap whose own click never
+            // arrived must not claim it.
+            if (
+              tappedAt !== null &&
+              click.detail > 0 &&
+              click.timeStamp - tappedAt < TOUCH_TAP_CLICK_WINDOW_MS
+            ) {
+              onNavigate(room, path)
+            } else {
+              onPointerActivate(room, path)
+            }
             return
           }
           rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)
