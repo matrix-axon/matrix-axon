@@ -1018,30 +1018,38 @@ for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 844 })
     const total = 1051
     const reads: Array<[number, number]> = []
-    await page.route(/\/rooms\/[^/]+\/members\/page(?:\?.*)?$/, (route) => {
-      const params = new URL(route.request().url()).searchParams
-      const start = Number(params.get('cursor') ?? 0)
-      const limit = Number(params.get('limit'))
-      reads.push([start, limit])
-      const end = Math.min(start + limit, total)
-      return route.fulfill({
-        json: {
-          data: {
-            members: Array.from({ length: end - start }, (_, index) => ({
-              user_id: `@member${start + index}:hs`,
-              display_name: `Member ${start + index}`,
-              membership: 'join',
-              power_level: 0,
-            })),
-            complete: true,
-            snapshot: { status: 'available', refresh: { state: 'idle' } },
-            roles: 'resolved',
-            total,
-            next_cursor: end === total ? null : String(end),
-          },
-        },
-      })
+    let resume = () => {}
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve
     })
+    await page.route(
+      /\/rooms\/[^/]+\/members\/page(?:\?.*)?$/,
+      async (route) => {
+        const params = new URL(route.request().url()).searchParams
+        const start = Number(params.get('cursor') ?? 0)
+        const limit = Number(params.get('limit'))
+        reads.push([start, limit])
+        if (start === 550) await paused
+        const end = Math.min(start + limit, total)
+        return route.fulfill({
+          json: {
+            data: {
+              members: Array.from({ length: end - start }, (_, index) => ({
+                user_id: `@member${start + index}:hs`,
+                display_name: `Member ${start + index}`,
+                membership: 'join',
+                power_level: 0,
+              })),
+              complete: true,
+              snapshot: { status: 'available', refresh: { state: 'idle' } },
+              roles: 'resolved',
+              total,
+              next_cursor: end === total ? null : String(end),
+            },
+          },
+        })
+      },
+    )
 
     await page.goto(ROOM_URL)
     await page.getByRole('button', { name: 'Open room information' }).click()
@@ -1056,7 +1064,17 @@ for (const width of [390, 1440]) {
     expect((await showAll.boundingBox())!.x).toBeLessThan(
       (await refresh.boundingBox())!.x,
     )
-    await showAll.click()
+    const rows = section.getByRole('listitem')
+    try {
+      await expect(rows.first()).toHaveAttribute('aria-setsize', String(total))
+      await showAll.click()
+      await expect(
+        section.getByText(/Showing 550 of 1051 available members/),
+      ).toBeVisible()
+      await expect(rows.first()).toHaveAttribute('aria-setsize', String(total))
+    } finally {
+      resume()
+    }
     await expect(
       section.getByText(/Showing 1051 of 1051 available members/),
     ).toBeVisible()
@@ -1068,7 +1086,6 @@ for (const width of [390, 1440]) {
     ])
     await expect(showAll).toBeDisabled()
 
-    const rows = section.getByRole('listitem')
     expect(await rows.count()).toBeLessThan(50)
     const edge = rows.last()
     const position = Number(await edge.getAttribute('aria-posinset'))

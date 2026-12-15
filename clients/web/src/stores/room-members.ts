@@ -79,6 +79,7 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
     }
     let cursor = append ? previous.page?.next_cursor : null
     const cursors = new Set<string>()
+    let restarted = false
     const q = previous.filter.trim()
     const publish = (page: MemberPage) => {
       state.value = {
@@ -88,7 +89,7 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
     }
 
     try {
-      do {
+      while (true) {
         if (cursor != null) {
           if (cursors.has(cursor))
             throw new Error('The server repeated a member page.')
@@ -113,10 +114,20 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
         )
         if (!applied()) return
         if (data === undefined) {
-          if (append && response.status === 400) {
-            // An oversized sort key can disappear while its cursor is held.
-            owner.refreshPending = true
-            return
+          // An oversized sort key can disappear while its cursor is held,
+          // including between pages of a refresh replay.
+          if (cursor != null && response.status === 400) {
+            if (append) {
+              owner.refreshPending = true
+              return
+            }
+            if (!restarted) {
+              restarted = true
+              cursor = null
+              cursors.clear()
+              members.clear()
+              continue
+            }
           }
           state.value = { ...state.peek(), error: apiErrorMessage(error) }
           return
@@ -124,13 +135,15 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
         const page = data.data
         for (const member of page.members) members.set(member.user_id, member)
         cursor = page.next_cursor
+        const finished =
+          cursor == null ||
+          mode === 'more' ||
+          (!append && members.size >= retained)
         // Publish each explicitly requested page for progress and cancellation.
         // A refresh replaces the previous slice only when the replay finishes.
-        if (append || cursor == null || members.size >= retained) publish(page)
-      } while (
-        cursor != null &&
-        (mode === 'all' || (!append && members.size < retained))
-      )
+        if (append || finished) publish(page)
+        if (finished) break
+      }
     } catch (cause) {
       if (applied()) {
         state.value = {

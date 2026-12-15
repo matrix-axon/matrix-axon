@@ -1037,7 +1037,10 @@ export function RoomInfoPanel({
               type="button"
               class="ghost"
               disabled={memberList?.loading != null}
-              onClick={() => roomMembers.refresh(detailsKey)}
+              onClick={() => {
+                roomMembers.refresh(detailsKey)
+                void members.refresh()
+              }}
             >
               {memberList?.loading === 'refresh' && memberPage !== null
                 ? 'Refreshing…'
@@ -1103,7 +1106,7 @@ export function RoomInfoPanel({
           <p class="muted" role="status">
             Loading members…
           </p>
-        ) : roster.length === 0 ? (
+        ) : memberPage === null || roster.length === 0 ? (
           memberPage !== null && (
             <p class="muted">
               {filter.trim() === ''
@@ -1114,6 +1117,12 @@ export function RoomInfoPanel({
         ) : (
           <RoomMemberList
             members={roster}
+            setSize={
+              memberPage.next_cursor != null &&
+              memberPage.total <= roster.length
+                ? -1
+                : Math.max(memberPage.total, roster.length)
+            }
             ownUserId={ownUserId}
             renderMember={(member) => {
               const display = memberDisplay(member)

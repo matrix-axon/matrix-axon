@@ -677,17 +677,22 @@ describe('RoomPage', () => {
 
   it('refreshes members from the room information panel', async () => {
     let calls = 0
-    const { findByLabelText, findByRole } = renderRoom([event('$1', T0)], {
-      roomMembers: () => {
-        calls += 1
-        return calls === 1
-          ? [member('@alice:hs', 'join', 'Alice')]
-          : [
-              member('@alice:hs', 'join', 'Alice'),
-              member('@bob:hs', 'join', 'Bob'),
-            ]
+    let senderName = 'Original sender'
+    const { findByLabelText, findByRole, findByText } = renderRoom(
+      [event('$1', T0)],
+      {
+        members: () => [member('@alice:hs', 'join', senderName)],
+        roomMembers: () => {
+          calls += 1
+          return calls === 1
+            ? [member('@alice:hs', 'join', 'Alice')]
+            : [
+                member('@alice:hs', 'join', 'Alice'),
+                member('@bob:hs', 'join', 'Bob'),
+              ]
+        },
       },
-    })
+    )
 
     await findByLabelText('Message Ops')
     fireEvent.click(
@@ -695,10 +700,13 @@ describe('RoomPage', () => {
     )
     const panel = await findByLabelText('Room information')
     expect(await within(panel).findByText('Alice')).toBeTruthy()
+    expect(await findByText('Original sender')).toBeTruthy()
 
+    senderName = 'Renamed sender'
     fireEvent.click(await findByRole('button', { name: 'Refresh' }))
 
     expect(await within(panel).findByText('Bob')).toBeTruthy()
+    expect(await findByText('Renamed sender')).toBeTruthy()
   })
 
   it('opens an existing DM from a room information member row', async () => {

@@ -2075,6 +2075,81 @@ it('loads all search matches progressively, stops the active read, and resumes f
   ])
 })
 
+it.each([1, 2])(
+  'restarts a refresh once when %i replay cursor requests fail',
+  async (failures) => {
+    const cursors: Array<string | null> = []
+    let refreshing = false
+    let remainingFailures = failures
+    const page = (name: string, next_cursor: string | null) =>
+      HttpResponse.json({
+        data: memberPage(
+          [
+            {
+              user_id: `@${name.toLowerCase()}:hs`,
+              display_name: name,
+              membership: 'join',
+            },
+          ],
+          { total: 2, next_cursor },
+        ),
+      })
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+        ({ request }) => {
+          const cursor = new URL(request.url).searchParams.get('cursor')
+          cursors.push(cursor)
+          if (!refreshing)
+            return cursor === null
+              ? page('Alice', 'initial')
+              : page('Bob', null)
+          if (cursor === null) {
+            return remainingFailures === failures
+              ? page('Stale', 'expired')
+              : page('Cara', 'fresh')
+          }
+          if (remainingFailures > 0) {
+            remainingFailures -= 1
+            return HttpResponse.json(
+              {
+                error: {
+                  code: 'bad_request',
+                  message: 'member cursor expired, restart paging',
+                },
+              },
+              { status: 400 },
+            )
+          }
+          return page('Dan', null)
+        },
+      ),
+      ...handlers(),
+    )
+    const view = renderPanel(FIRST)
+    const region = within(view.getByRole('region', { name: 'Members' }))
+    expect(await region.findByText('Alice')).toBeTruthy()
+    fireEvent.click(region.getByRole('button', { name: 'Show more' }))
+    expect(await region.findByText('Bob')).toBeTruthy()
+
+    refreshing = true
+    fireEvent.click(region.getByRole('button', { name: 'Refresh' }))
+    if (failures === 1) {
+      expect(await region.findByText('Dan')).toBeTruthy()
+      expect(region.getByText('Cara')).toBeTruthy()
+      expect(region.queryByText('Alice')).toBeNull()
+    } else {
+      expect((await region.findByRole('alert')).textContent).toContain(
+        'member cursor expired',
+      )
+      expect(region.getByText('Alice')).toBeTruthy()
+      expect(region.getByText('Bob')).toBeTruthy()
+    }
+    expect(region.queryByText('Stale')).toBeNull()
+    expect(cursors).toEqual([null, 'initial', null, 'expired', null, 'fresh'])
+  },
+)
+
 it('keeps the last loaded rows when a member refresh fails and recovers on retry', async () => {
   let fail = false
   server.use(

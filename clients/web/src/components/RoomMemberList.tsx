@@ -16,10 +16,12 @@ const INITIAL_ROWS = 24
  */
 export function RoomMemberList({
   members,
+  setSize,
   ownUserId,
   renderMember,
 }: {
   members: readonly PageMember[]
+  setSize: number
   ownUserId: string | null
   renderMember(member: PageMember): ComponentChildren
 }) {
@@ -185,8 +187,8 @@ export function RoomMemberList({
             class="member-row"
             data-member-id={member.user_id}
             data-member-index={index}
-            aria-posinset={windowed ? index + 1 : undefined}
-            aria-setsize={windowed ? members.length : undefined}
+            aria-posinset={index + 1}
+            aria-setsize={setSize}
             style={windowed ? { '--member-index': index } : undefined}
           >
             {renderMember(member)}
