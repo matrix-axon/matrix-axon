@@ -9902,7 +9902,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Upload timed out */
+            /** @description Upload not staged now; retry later. Every staging writer stayed busy for `media.upload_request_timeout_secs`, the body made no progress for `media.upload_stall_timeout_secs`, finalising it timed out, or staging already holds `media.max_staged_upload_bytes` (message `staged upload budget is full`). */
             503: {
                 headers: {
                     [name: string]: unknown;

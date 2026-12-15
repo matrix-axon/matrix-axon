@@ -417,6 +417,9 @@ impl From<crate::uploads::StageUploadError> for ApiError {
             StageUploadError::Capacity => {
                 ApiError::service_unavailable("generated thumbnail staging quota reached")
             }
+            StageUploadError::BudgetFull => {
+                ApiError::service_unavailable("staged upload budget is full")
+            }
             StageUploadError::Internal(msg) => {
                 tracing::error!(error = %msg, "staged upload error serving request");
                 ApiError::internal()
@@ -628,6 +631,36 @@ mod tests {
             body["user_ids"],
             json!(["@amy:localhost", "@zed:localhost"])
         );
+    }
+
+    /// ADR 0143 section 6: a full staging budget and the generated-thumbnail
+    /// quota are both `503 service_unavailable`, told apart by message, in
+    /// the envelope every staging error already uses.
+    #[tokio::test]
+    async fn staging_refusals_are_503s_with_their_own_messages() {
+        use crate::uploads::StageUploadError;
+        for (error, message) in [
+            (StageUploadError::BudgetFull, "staged upload budget is full"),
+            (
+                StageUploadError::Capacity,
+                "generated thumbnail staging quota reached",
+            ),
+            (
+                StageUploadError::Timeout("upload stalled: no data for 60s".into()),
+                "upload stalled: no data for 60s",
+            ),
+        ] {
+            let response = ApiError::from(error).into_response();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(
+                body,
+                json!({ "error": { "code": "service_unavailable", "message": message } })
+            );
+        }
     }
 
     /// Every other error keeps the plain `{ "error": … }` envelope.

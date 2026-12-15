@@ -274,6 +274,32 @@ Refusals log `error_kind="upload_too_large"` at `WARN`.
 
 Raising the limit takes more than `media.max_upload_bytes`: the homeserver's own limit and any reverse proxy in front of either server must allow the size too.
 
+## Staging uploads
+
+`POST /v1/accounts/{account_id}/media/uploads` streams the body to a file under `media.uploads_dir`, and a later send claims it ([ADR 0143](adr/0143-stream-staged-media-uploads.md) sections 5 and 6).
+The body has no total deadline: a large file over a slow link is staged as long as it keeps arriving.
+
+| Setting (`[media]`)           | Default                                       | Meaning                                                                                                       |
+| ----------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `max_concurrent_uploads`      | 4                                             | Uploads written at once. Another waits for a writer.                                                          |
+| `upload_request_timeout_secs` | 60                                            | The longest wait for a writer, and, separately, for finalising an upload (flushing it to disk, recording it). |
+| `upload_stall_timeout_secs`   | 60                                            | Cancels an upload when none of its body reaches the file for this long.                                       |
+| `max_staged_upload_bytes`     | `max_concurrent_uploads` × `max_upload_bytes` | Most bytes staging holds on disk at once, across accounts. Must not be less than `max_upload_bytes`.          |
+
+No writer in time, a stalled body, a slow finalisation and a full budget (below) are each a `503 service_unavailable` with its own message, and the client can retry.
+The upload's file is removed, and its writer and bytes freed, only once any write still running has stopped.
+
+The staging budget counts uploads being written, staged files that have not been sent, and files a send has claimed, until each file is deleted.
+A body with a `Content-Length` reserves that length before any of it is written; one without reserves as it arrives.
+An upload that would pass the budget gets `503` with the message `staged upload budget is full`, which is distinct from the generated-thumbnail quota's `generated thumbnail staging quota reached`.
+Space comes back when a send completes, when the client deletes the upload, when the expiry sweep removes an upload unsent after `staged_upload_ttl_secs`, and, at the sweep's next pass, when the account is deleted.
+At startup the server counts the staged files from the database, after removing temporary and row-less files, before accepting uploads.
+Files are flushed to disk, with their directory entry where the platform supports it, before the database records them.
+
+The budget and the media cache (`media.max_bytes`) are separate.
+When `uploads_dir` and the cache directory share a volume, it needs room for both, plus the server's other data.
+At the defaults that is 400 MiB of staging beside a 5 GiB cache.
+
 ## Image sends
 
 For staged sends, `media.send_thumbnails` defaults to `true`.

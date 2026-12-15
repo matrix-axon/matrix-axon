@@ -35,6 +35,7 @@ mod push;
 mod room_identity;
 mod search;
 mod send_thumbnail;
+mod staging_budget;
 mod status;
 mod token;
 mod trust;

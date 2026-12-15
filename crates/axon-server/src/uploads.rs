@@ -25,9 +25,12 @@ use axon_core::MediaConfig;
 use axon_store::{AccountState, MediaUploadKind, NewMediaUpload, Store};
 use chrono::{TimeDelta, Utc};
 use futures_util::StreamExt;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Semaphore;
+use tokio::io::AsyncReadExt;
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
+
+use crate::staging_budget::{BudgetError, Reservation, StagingBudget};
 
 // Recovery validates bounded rasters on a separate CPU/memory budget. Raising
 // the configured upload-writer count must not increase concurrent decodes.
@@ -126,8 +129,18 @@ pub struct FilesystemStagedUploads {
     /// Each account's effective limit (ADR 0143 section 6). `None` stages up
     /// to `max_upload_bytes` for every account.
     upload_limits: Option<Arc<dyn UploadLimitProvider>>,
+    /// `media.upload_request_timeout_secs`: the bound on waiting for a
+    /// writer, and separately on finalising an upload (ADR 0143 section 5).
     upload_timeout: Duration,
+    /// `media.upload_stall_timeout_secs`: the longest an upload's body may go
+    /// without any of it reaching the staging file.
+    stall_timeout: Duration,
     ttl: Duration,
+    /// `media.max_staged_upload_bytes` and what counts against it (ADR 0143
+    /// section 6).
+    budget: Arc<StagingBudget>,
+    /// Serialises rebuilding `budget` when it is not ready.
+    budget_rebuild: tokio::sync::Mutex<()>,
     concurrent_uploads: Arc<Semaphore>,
     recovery_reads: Arc<Semaphore>,
     /// `config.max_concurrent_uploads`, kept alongside the semaphore purely for
@@ -254,13 +267,20 @@ impl FilesystemStagedUploads {
             config.staged_upload_ttl_secs > 0,
             "media.staged_upload_ttl_secs must be greater than zero"
         );
+        anyhow::ensure!(
+            config.upload_stall_timeout_secs > 0,
+            "media.upload_stall_timeout_secs must be greater than zero"
+        );
         Ok(Self {
             store,
             root: config.uploads_dir.clone(),
             max_upload_bytes: config.max_upload_bytes,
             upload_limits: None,
             upload_timeout: Duration::from_secs(config.upload_request_timeout_secs),
+            stall_timeout: Duration::from_secs(config.upload_stall_timeout_secs),
             ttl: Duration::from_secs(config.staged_upload_ttl_secs),
+            budget: StagingBudget::new(config.staged_upload_budget()?),
+            budget_rebuild: tokio::sync::Mutex::new(()),
             concurrent_uploads: Arc::new(Semaphore::new(config.max_concurrent_uploads)),
             recovery_reads: Arc::new(Semaphore::new(MAX_CONCURRENT_PREVIEW_RECOVERY)),
             concurrent_uploads_total: config.max_concurrent_uploads,
@@ -300,88 +320,120 @@ impl FilesystemStagedUploads {
         Ok(())
     }
 
-    async fn stage_upload_inner(
+    /// Rebuild the staging budget from the rows unless it is ready (ADR 0143
+    /// section 6). [`Self::reconcile_boot`] does it before the listener
+    /// binds; if that failed, the next upload retries it before reserving.
+    pub(crate) async fn rebuild_budget(&self) -> Result<(), StageUploadError> {
+        let _rebuilding = self.budget_rebuild.lock().await;
+        if self.budget.is_ready() {
+            return Ok(());
+        }
+        let rows = self
+            .store
+            .list_media_upload_footprints()
+            .await
+            .map_err(internal)?;
+        let files = rows.len();
+        self.budget.rebuild(rows.into_iter().map(|row| {
+            (
+                row.upload_id,
+                u64::try_from(row.size_bytes).unwrap_or_default(),
+                PathBuf::from(row.path),
+            )
+        }));
+        tracing::info!(
+            files,
+            staged_bytes = self.budget.used(),
+            max_staged_upload_bytes = self.budget.capacity(),
+            "staged-upload budget rebuilt from the rows"
+        );
+        Ok(())
+    }
+
+    /// Wait for a staging writer, at most `upload_request_timeout_secs` (ADR
+    /// 0143 section 5).
+    async fn acquire_writer(
+        &self,
+        account_id: Uuid,
+    ) -> Result<OwnedSemaphorePermit, StageUploadError> {
+        let queued_at = Instant::now();
+        let available_permits = self.concurrent_uploads.available_permits();
+        let permit = tokio::time::timeout(
+            self.upload_timeout,
+            self.concurrent_uploads.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| {
+            tracing::warn!(
+                account_id = %account_id,
+                timeout_secs = self.upload_timeout.as_secs(),
+                max_concurrent_uploads = self.concurrent_uploads_total,
+                "stage_upload refused: no staging writer came free"
+            );
+            StageUploadError::Timeout(format!(
+                "no upload slot came free within {}s",
+                self.upload_timeout.as_secs()
+            ))
+        })?
+        .map_err(|err| StageUploadError::Internal(err.to_string()))?;
+        let wait = queued_at.elapsed();
+        // Anything more than trivial wait means every permit was in use — worth
+        // knowing even on success, since it's the leading signal that uploads are
+        // backing up (a slow/stuck upload elsewhere, or genuine load).
+        if wait > Duration::from_millis(50) {
+            tracing::warn!(
+                account_id = %account_id,
+                wait_ms = wait.as_millis(),
+                available_permits_before_wait = available_permits,
+                max_concurrent_uploads = self.concurrent_uploads_total,
+                "stage_upload waited for a concurrent-upload permit"
+            );
+        }
+        Ok(permit)
+    }
+
+    /// Admit one upload and write it: wait for a writer, check the account,
+    /// reserve from the budget, then hand the rest to a [`StagingJob`] task.
+    ///
+    /// The task owns the writer and the reservation, so a caller that goes
+    /// away (a disconnected client) cannot release either while a write is
+    /// still running or its file is still on disk.
+    async fn stage(
         &self,
         request: StageUploadRequest,
-        mut body: UploadStream,
+        body: UploadStream,
         generated: bool,
         cap: u64,
     ) -> Result<StagedUpload, StageUploadError> {
-        self.check_account(request.account_id).await?;
-
-        let upload_id = Uuid::new_v4();
-        let account_dir = self.root.join(request.account_id.to_string());
-        tokio::fs::create_dir_all(&account_dir)
-            .await
-            .map_err(internal)?;
-        let tmp_path = account_dir.join(format!(".{upload_id}.tmp"));
-        let final_path = account_dir.join(upload_id.to_string());
-        let mut cleanup = CleanupFileGuard::new(tmp_path.clone());
-        let mut file = tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-            .await
-            .map_err(internal)?;
-
-        let mut size = 0_u64;
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|err| StageUploadError::Invalid(err.to_string()))?;
-            size = size
-                .checked_add(chunk.len() as u64)
-                .ok_or(StageUploadError::TooLarge { cap })?;
-            if size > cap {
-                return Err(StageUploadError::TooLarge { cap });
-            }
-            file.write_all(&chunk).await.map_err(internal)?;
-        }
-        file.sync_all().await.map_err(internal)?;
-        drop(file);
-
-        tokio::fs::rename(&tmp_path, &final_path)
-            .await
-            .map_err(internal)?;
-        cleanup.move_to(final_path.clone());
-        let path = final_path_to_string(&final_path)?;
-        let expires_at = Utc::now()
-            + TimeDelta::from_std(self.ttl)
-                .map_err(|err| StageUploadError::Internal(err.to_string()))?;
-        let metadata = NewMediaUpload {
-            upload_id,
-            account_id: request.account_id,
-            kind: match request.kind {
-                axon_api::MediaUploadKindDto::Image => MediaUploadKind::Image,
-                axon_api::MediaUploadKindDto::File => MediaUploadKind::File,
-                axon_api::MediaUploadKindDto::Video => MediaUploadKind::Video,
-                axon_api::MediaUploadKindDto::Audio => MediaUploadKind::Audio,
-            },
-            filename: &request.filename,
-            content_type: request.content_type.as_deref(),
-            size_bytes: i64::try_from(size).map_err(|_| StageUploadError::TooLarge { cap })?,
-            path: &path,
-            expires_at,
+        let account_id = request.account_id;
+        self.rebuild_budget().await?;
+        let permit = self.acquire_writer(account_id).await?;
+        self.check_account(account_id).await?;
+        // A declared length is reserved whole up front, so a body that
+        // cannot fit is refused before any of it is written. The rest is
+        // reserved as it arrives.
+        let declared = request.declared_bytes.unwrap_or_default().min(cap);
+        let reservation = self
+            .budget
+            .try_reserve(declared)
+            .map_err(|err| budget_refusal(&self.budget, account_id, declared, err))?;
+        let job = StagingJob {
+            store: self.store.clone(),
+            budget: self.budget.clone(),
+            root: self.root.clone(),
+            ttl: self.ttl,
+            stall: self.stall_timeout,
+            finalize: self.upload_timeout,
+            cap,
+            generated,
+            request,
         };
-        let row = if generated {
-            self.store
-                .insert_generated_preview_upload(&metadata, 160, 64 * 1024 * 1024)
-                .await
-                .map_err(internal)?
-                .ok_or(StageUploadError::Capacity)?
-        } else {
-            self.store
-                .insert_media_upload(&metadata)
-                .await
-                .map_err(internal)?
-        };
-        cleanup.disarm();
-
-        Ok(StagedUpload {
-            upload_id: row.upload_id,
-            kind: request.kind,
-            filename: row.filename,
-            content_type: row.content_type,
-            size_bytes: row.size_bytes as u64,
-            expires_at: row.expires_at.to_rfc3339(),
+        let (respond, answer) = oneshot::channel();
+        tokio::spawn(job.run(body, permit, reservation, respond));
+        answer.await.unwrap_or_else(|_| {
+            Err(StageUploadError::Internal(
+                "staging task ended without an answer".into(),
+            ))
         })
     }
 
@@ -390,16 +442,9 @@ impl FilesystemStagedUploads {
         request: StageUploadRequest,
         body: UploadStream,
     ) -> Result<StagedUpload, StageUploadError> {
-        let _permit = self
-            .concurrent_uploads
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| StageUploadError::Internal("upload capacity closed".into()))?;
         // Generated previews are server-made images well under any limit, so
         // they keep Axon's own cap.
-        self.stage_upload_inner(request, body, true, self.max_upload_bytes)
-            .await
+        self.stage(request, body, true, self.max_upload_bytes).await
     }
 
     fn to_api_kind(kind: MediaUploadKind) -> axon_api::MediaUploadKindDto {
@@ -451,19 +496,27 @@ impl FilesystemStagedUploads {
         }
         self.prune_orphan_files().await;
         self.sweep_expired().await;
+        // What is left on disk now is the rows' files: count them before
+        // the first reservation (ADR 0143 section 6). A failure here is
+        // retried by the next upload.
+        if let Err(err) = self.rebuild_budget().await {
+            tracing::error!(
+                error = ?err,
+                "staged-upload reconcile: rebuilding the staging budget failed; the next upload retries"
+            );
+        }
     }
 
     /// Remove files under the uploads root with no matching `media_uploads`
     /// row in any state — the mirror of `axon-sync`'s
     /// `prune_orphan_store_dirs`/`prune_orphan_media_dirs`, keyed off row
-    /// existence the same way. A `stage_upload` whose outer timeout fires
-    /// after the rename is *not* what this catches — `CleanupFileGuard`
-    /// still unlinks the final file when the cancelled future drops, since
-    /// `disarm()` only runs after the row insert succeeds. What this catches
-    /// is what the guard can't: a `.{uuid}.tmp` (or already-renamed,
-    /// row-less) file left behind by a hard crash, where `Drop` never runs
-    /// (`kill -9`), or by a failed unlink. Never returns an error — a GC
-    /// failure must not block boot.
+    /// existence the same way. A `stage_upload` that fails or times out
+    /// after the rename is *not* what this catches — its `StagingJob`
+    /// removes the file under either name before giving back its writer.
+    /// What this catches is what the job can't: a `.{uuid}.tmp` (or
+    /// already-renamed, row-less) file left behind by a hard crash, where
+    /// cleanup never runs (`kill -9`), or by a failed unlink. Never returns
+    /// an error — a GC failure must not block boot.
     async fn prune_orphan_files(&self) {
         let known: HashSet<(Uuid, Uuid)> = match self.store.list_media_upload_ids().await {
             Ok(ids) => ids.into_iter().collect(),
@@ -785,43 +838,8 @@ impl StagedUploadService for FilesystemStagedUploads {
             );
             return Err(StageUploadError::TooLarge { cap });
         }
-        let queued_at = Instant::now();
-        let available_permits = self.concurrent_uploads.available_permits();
-        let _permit = self
-            .concurrent_uploads
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|err| StageUploadError::Internal(err.to_string()))?;
-        let wait = queued_at.elapsed();
-        // Anything more than trivial wait means every permit was in use — worth
-        // knowing even on success, since it's the leading signal that uploads are
-        // backing up (a slow/stuck upload elsewhere, or genuine load).
-        if wait > Duration::from_millis(50) {
-            tracing::warn!(
-                account_id = %account_id,
-                wait_ms = wait.as_millis(),
-                available_permits_before_wait = available_permits,
-                max_concurrent_uploads = self.concurrent_uploads_total,
-                "stage_upload waited for a concurrent-upload permit"
-            );
-        }
-        tracing::debug!(account_id = %account_id, filename = %request.filename, "stage_upload: permit acquired, starting write");
         let started_at = Instant::now();
-        let result = tokio::time::timeout(self.upload_timeout, self.stage_upload_inner(request, body, false, cap))
-            .await
-            .map_err(|_| {
-                tracing::warn!(
-                    account_id = %account_id,
-                    elapsed_ms = started_at.elapsed().as_millis(),
-                    timeout_secs = self.upload_timeout.as_secs(),
-                    "stage_upload timed out — request never completed within upload_request_timeout_secs"
-                );
-                StageUploadError::Timeout(format!(
-                    "upload timed out after {}s",
-                    self.upload_timeout.as_secs()
-                ))
-            })?;
+        let result = self.stage(request, body, false, cap).await;
         match &result {
             Ok(staged) => tracing::info!(
                 account_id = %account_id,
@@ -854,7 +872,7 @@ impl StagedUploadService for FilesystemStagedUploads {
         else {
             return Err(StageUploadError::NotFound("upload not found".to_owned()));
         };
-        remove_file_if_exists(Path::new(&row.path)).await;
+        self.remove_staged_file(&row).await;
         Ok(())
     }
 
@@ -907,7 +925,7 @@ impl StagedUploadService for FilesystemStagedUploads {
         else {
             return Err(StageUploadError::NotFound("upload not found".to_owned()));
         };
-        remove_file_if_exists(Path::new(&row.path)).await;
+        self.remove_staged_file(&row).await;
         Ok(())
     }
 
@@ -955,7 +973,50 @@ impl FilesystemStagedUploads {
             "staged-upload expiry sweep: pruning expired staged uploads"
         );
         for row in rows {
-            remove_file_if_exists(Path::new(&row.path)).await;
+            self.remove_staged_file(&row).await;
+        }
+    }
+
+    /// Remove the file of a row that is gone and stop counting it against
+    /// the budget, unless the file is still on disk.
+    async fn remove_staged_file(&self, row: &axon_store::MediaUpload) {
+        if remove_file_if_exists(Path::new(&row.path)).await {
+            self.budget.release(row.upload_id);
+        }
+    }
+
+    /// Remove the files of tracked uploads whose rows are gone by another
+    /// path than staging's own: an account's deletion cascades to its rows
+    /// and leaves its files. Also retries a removal that failed earlier.
+    /// Run by [`spawn_expiry_sweeper`] after each expiry sweep.
+    pub async fn reclaim_rowless_files(&self) {
+        // Listed before the rows: a file tracked by then had its row
+        // committed before the query, so a row missing from it was deleted.
+        let tracked = self.budget.tracked();
+        if tracked.is_empty() {
+            return;
+        }
+        let rows: HashSet<Uuid> = match self.store.list_media_upload_ids().await {
+            Ok(ids) => ids.into_iter().map(|(_, upload_id)| upload_id).collect(),
+            Err(err) => {
+                tracing::error!(error = %err, "staged-upload reclaim: listing rows failed; skipping");
+                return;
+            }
+        };
+        let mut reclaimed = 0_usize;
+        for (upload_id, path) in tracked {
+            if !rows.contains(&upload_id)
+                && remove_file_if_exists(&path).await
+                && self.budget.release(upload_id).is_some()
+            {
+                reclaimed += 1;
+            }
+        }
+        if reclaimed > 0 {
+            tracing::info!(
+                count = reclaimed,
+                "staged-upload reclaim: removed files whose rows are gone"
+            );
         }
     }
 }
@@ -998,8 +1059,408 @@ pub fn spawn_expiry_sweeper(uploads: Arc<FilesystemStagedUploads>) {
         loop {
             tick.tick().await;
             uploads.sweep_expired().await;
+            uploads.reclaim_rowless_files().await;
         }
     });
+}
+
+/// Log a refused reservation and say why.
+fn budget_refusal(
+    budget: &StagingBudget,
+    account_id: Uuid,
+    wanted: u64,
+    err: BudgetError,
+) -> StageUploadError {
+    match err {
+        BudgetError::Full => {
+            tracing::warn!(
+                account_id = %account_id,
+                wanted_bytes = wanted,
+                staged_bytes = budget.used(),
+                max_staged_upload_bytes = budget.capacity(),
+                "stage_upload refused: staged upload budget is full"
+            );
+            StageUploadError::BudgetFull
+        }
+        // `stage` rebuilds the accounting first, so this is a bug.
+        BudgetError::NotReady => {
+            StageUploadError::Internal("staged upload accounting is not ready".into())
+        }
+    }
+}
+
+type RowInsert = JoinHandle<Result<Option<axon_store::MediaUpload>, axon_store::StoreError>>;
+
+/// Why a [`StagingJob`] failed, and a row insert still running when its
+/// finalisation deadline passed, which the job undoes if it commits.
+struct Failure {
+    error: StageUploadError,
+    late_insert: Option<RowInsert>,
+}
+
+impl From<StageUploadError> for Failure {
+    fn from(error: StageUploadError) -> Self {
+        Self {
+            error,
+            late_insert: None,
+        }
+    }
+}
+
+/// One upload being written to staging, run as its own task by
+/// [`FilesystemStagedUploads::stage`].
+struct StagingJob {
+    store: Store,
+    budget: Arc<StagingBudget>,
+    root: PathBuf,
+    ttl: Duration,
+    stall: Duration,
+    finalize: Duration,
+    cap: u64,
+    generated: bool,
+    request: StageUploadRequest,
+}
+
+impl StagingJob {
+    /// Stage the upload and answer through `respond` as soon as the outcome
+    /// is known. On failure, the job then waits for any write still running,
+    /// undoes a row that committed after its deadline, and removes the file,
+    /// and only then gives back the reserved bytes and the writer (ADR 0143
+    /// section 5).
+    async fn run(
+        self,
+        body: UploadStream,
+        permit: OwnedSemaphorePermit,
+        reservation: Reservation,
+        respond: oneshot::Sender<Result<StagedUpload, StageUploadError>>,
+    ) {
+        let account_id = self.request.account_id;
+        let upload_id = Uuid::new_v4();
+        let mut file = StagingFile::new(&self.root, account_id, upload_id);
+        let mut reservation = Some(reservation);
+        match self
+            .write_and_commit(&mut file, &mut reservation, body, upload_id)
+            .await
+        {
+            Ok(staged) => {
+                let _ = respond.send(Ok(staged));
+            }
+            Err(Failure { error, late_insert }) => {
+                let _ = respond.send(Err(error));
+                if let Some(insert) = late_insert {
+                    if let Ok(Ok(Some(_))) = insert.await {
+                        if let Err(err) = self
+                            .store
+                            .delete_staged_media_upload(account_id, upload_id)
+                            .await
+                        {
+                            tracing::warn!(%account_id, %upload_id, error = %err, "failed to remove a staged upload row that committed after its deadline; the expiry sweep will");
+                        }
+                    }
+                }
+                file.abort().await;
+            }
+        }
+        drop(reservation);
+        drop(permit);
+    }
+
+    async fn write_and_commit(
+        &self,
+        file: &mut StagingFile,
+        reservation: &mut Option<Reservation>,
+        mut body: UploadStream,
+        upload_id: Uuid,
+    ) -> Result<StagedUpload, Failure> {
+        let account_id = self.request.account_id;
+        let cap = self.cap;
+        file.create().await.map_err(internal)?;
+
+        // The stall bound: from the last bytes written, the next ones must be
+        // read and written within `stall`, wherever the wait is.
+        let mut size = 0_u64;
+        let mut progress = tokio::time::Instant::now();
+        loop {
+            let deadline = progress + self.stall;
+            let chunk = match tokio::time::timeout_at(deadline, body.next()).await {
+                Err(_) => return Err(self.stalled(size).into()),
+                Ok(None) => break,
+                Ok(Some(Err(err))) => return Err(StageUploadError::Invalid(err.to_string()).into()),
+                Ok(Some(Ok(chunk))) => chunk,
+            };
+            if chunk.is_empty() {
+                continue;
+            }
+            size = size
+                .checked_add(chunk.len() as u64)
+                .filter(|size| *size <= cap)
+                .ok_or(StageUploadError::TooLarge { cap })?;
+            if let Some(reservation) = reservation.as_mut() {
+                reservation
+                    .grow_to(size)
+                    .map_err(|err| budget_refusal(&self.budget, account_id, size, err))?;
+            }
+            match file.write(chunk, deadline).await {
+                Ok(()) => progress = tokio::time::Instant::now(),
+                Err(WriteError::Stalled) => return Err(self.stalled(size).into()),
+                Err(WriteError::Io(err)) => return Err(internal(err).into()),
+            }
+        }
+
+        // Finalisation has its own deadline: flush the file and its directory
+        // entry to disk, then record the row.
+        let deadline = tokio::time::Instant::now() + self.finalize;
+        match file.finalize(deadline).await {
+            Ok(()) => {}
+            Err(WriteError::Stalled) => return Err(self.finalize_timed_out(size).into()),
+            Err(WriteError::Io(err)) => return Err(internal(err).into()),
+        }
+        let path = final_path_to_string(&file.final_path)?;
+        let expires_at = Utc::now()
+            + TimeDelta::from_std(self.ttl)
+                .map_err(|err| StageUploadError::Internal(err.to_string()))?;
+        let size_bytes = i64::try_from(size).map_err(|_| StageUploadError::TooLarge { cap })?;
+        let kind = match self.request.kind {
+            axon_api::MediaUploadKindDto::Image => MediaUploadKind::Image,
+            axon_api::MediaUploadKindDto::File => MediaUploadKind::File,
+            axon_api::MediaUploadKindDto::Video => MediaUploadKind::Video,
+            axon_api::MediaUploadKindDto::Audio => MediaUploadKind::Audio,
+        };
+        // Its own task, so a deadline never cancels an insert halfway: the
+        // job waits for one that runs late and removes its row.
+        let store = self.store.clone();
+        let filename = self.request.filename.clone();
+        let content_type = self.request.content_type.clone();
+        let generated = self.generated;
+        let mut insert: RowInsert = tokio::spawn(async move {
+            let metadata = NewMediaUpload {
+                upload_id,
+                account_id,
+                kind,
+                filename: &filename,
+                content_type: content_type.as_deref(),
+                size_bytes,
+                path: &path,
+                expires_at,
+            };
+            if generated {
+                store
+                    .insert_generated_preview_upload(&metadata, 160, 64 * 1024 * 1024)
+                    .await
+            } else {
+                store.insert_media_upload(&metadata).await.map(Some)
+            }
+        });
+        let row = match tokio::time::timeout_at(deadline, &mut insert).await {
+            Err(_) => {
+                return Err(Failure {
+                    error: self.finalize_timed_out(size),
+                    late_insert: Some(insert),
+                })
+            }
+            Ok(Err(err)) => return Err(internal(err).into()),
+            Ok(Ok(Err(err))) => return Err(internal(err).into()),
+            Ok(Ok(Ok(None))) => return Err(StageUploadError::Capacity.into()),
+            Ok(Ok(Ok(Some(row)))) => row,
+        };
+        file.keep();
+        if let Some(reservation) = reservation.take() {
+            reservation.commit(upload_id, size, file.final_path.clone());
+        }
+        Ok(StagedUpload {
+            upload_id: row.upload_id,
+            kind: self.request.kind,
+            filename: row.filename,
+            content_type: row.content_type,
+            size_bytes: row.size_bytes as u64,
+            expires_at: row.expires_at.to_rfc3339(),
+        })
+    }
+
+    fn stalled(&self, received: u64) -> StageUploadError {
+        tracing::warn!(
+            account_id = %self.request.account_id,
+            received_bytes = received,
+            stall_timeout_secs = self.stall.as_secs(),
+            "stage_upload stalled: no body bytes reached the staging file in time"
+        );
+        StageUploadError::Timeout(format!(
+            "upload stalled: no data for {}s",
+            self.stall.as_secs()
+        ))
+    }
+
+    fn finalize_timed_out(&self, size: u64) -> StageUploadError {
+        tracing::warn!(
+            account_id = %self.request.account_id,
+            size_bytes = size,
+            timeout_secs = self.finalize.as_secs(),
+            "stage_upload timed out finalising the staged file"
+        );
+        StageUploadError::Timeout(format!(
+            "upload finalisation timed out after {}s",
+            self.finalize.as_secs()
+        ))
+    }
+}
+
+/// Why a [`StagingFile`] operation failed.
+enum WriteError {
+    /// Its deadline passed first. The operation may still be running.
+    Stalled,
+    Io(std::io::Error),
+}
+
+/// A staged upload's file, written on the blocking pool.
+///
+/// A blocking write cannot be cancelled, so one that outlives its deadline
+/// is kept in `inflight`, and [`abort`](Self::abort) waits for it before
+/// removing the file.
+struct StagingFile {
+    root: PathBuf,
+    dir: PathBuf,
+    tmp_path: PathBuf,
+    final_path: PathBuf,
+    file: Arc<std::sync::Mutex<Option<std::fs::File>>>,
+    inflight: Option<JoinHandle<std::io::Result<()>>>,
+    /// Removes the file if the task panics.
+    cleanup: CleanupFileGuard,
+}
+
+impl StagingFile {
+    fn new(root: &Path, account_id: Uuid, upload_id: Uuid) -> Self {
+        let dir = root.join(account_id.to_string());
+        let tmp_path = dir.join(format!(".{upload_id}.tmp"));
+        Self {
+            root: root.to_owned(),
+            final_path: dir.join(upload_id.to_string()),
+            cleanup: CleanupFileGuard::new(tmp_path.clone()),
+            dir,
+            tmp_path,
+            file: Arc::new(std::sync::Mutex::new(None)),
+            inflight: None,
+        }
+    }
+
+    fn handle(&self) -> std::sync::MutexGuard<'_, Option<std::fs::File>> {
+        self.file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Create the account's directory if needed, durably, and the temporary
+    /// file.
+    async fn create(&mut self) -> std::io::Result<()> {
+        let (root, dir, tmp_path) = (self.root.clone(), self.dir.clone(), self.tmp_path.clone());
+        let file = tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&root)?;
+            match std::fs::create_dir(&dir) {
+                Ok(()) => sync_dir(&root)?,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+        })
+        .await
+        .map_err(std::io::Error::other)??;
+        *self.handle() = Some(file);
+        Ok(())
+    }
+
+    /// Run `op` on the blocking pool until `deadline`, keeping it in
+    /// `inflight` if it is still running then.
+    async fn run_until(
+        &mut self,
+        deadline: tokio::time::Instant,
+        op: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) -> Result<(), WriteError> {
+        let running = self.inflight.insert(tokio::task::spawn_blocking(op));
+        let finished = tokio::time::timeout_at(deadline, running)
+            .await
+            .map_err(|_| WriteError::Stalled)?;
+        self.inflight = None;
+        finished
+            .map_err(|err| WriteError::Io(std::io::Error::other(err)))?
+            .map_err(WriteError::Io)
+    }
+
+    async fn write(
+        &mut self,
+        chunk: bytes::Bytes,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), WriteError> {
+        let file = Arc::clone(&self.file);
+        self.run_until(deadline, move || {
+            use std::io::Write;
+            let mut file = file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            file.as_mut()
+                .ok_or_else(|| std::io::Error::other("staging file is closed"))?
+                .write_all(&chunk)
+        })
+        .await
+    }
+
+    /// Flush the file, move it to its final name, and flush the directory
+    /// entry, so the file is durable before its row commits (ADR 0143
+    /// section 6).
+    async fn finalize(&mut self, deadline: tokio::time::Instant) -> Result<(), WriteError> {
+        let file = Arc::clone(&self.file);
+        let (dir, tmp_path, final_path) = (
+            self.dir.clone(),
+            self.tmp_path.clone(),
+            self.final_path.clone(),
+        );
+        self.run_until(deadline, move || {
+            let file = file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .ok_or_else(|| std::io::Error::other("staging file is closed"))?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp_path, &final_path)?;
+            sync_dir(&dir)
+        })
+        .await?;
+        self.cleanup.move_to(self.final_path.clone());
+        Ok(())
+    }
+
+    /// The row committed: the file stays.
+    fn keep(&mut self) {
+        self.cleanup.disarm();
+    }
+
+    /// Wait for any operation still running, close the file, and remove it
+    /// under either name.
+    async fn abort(&mut self) {
+        if let Some(running) = self.inflight.take() {
+            let _ = running.await;
+        }
+        drop(self.handle().take());
+        remove_file_if_exists(&self.tmp_path).await;
+        remove_file_if_exists(&self.final_path).await;
+        self.cleanup.disarm();
+    }
+}
+
+/// Flush a directory's entries, where the platform supports it: Unix syncs
+/// an open directory, Windows cannot open one this way.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 fn final_path_to_string(path: &Path) -> Result<String, StageUploadError> {
@@ -1060,12 +1521,16 @@ fn remove_file_if_exists_sync(path: &Path) {
     }
 }
 
-async fn remove_file_if_exists(path: &Path) {
+/// Remove `path`, and say whether it is gone: removed now or already
+/// missing. A file that is still there stays counted against the staging
+/// budget.
+async fn remove_file_if_exists(path: &Path) -> bool {
     match tokio::fs::remove_file(path).await {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
         Err(err) => {
-            tracing::warn!(path = %path.display(), error = %err, "staged upload cleanup failed")
+            tracing::warn!(path = %path.display(), error = %err, "staged upload cleanup failed");
+            false
         }
     }
 }
@@ -1786,6 +2251,9 @@ mod tests {
                 uploads_dir: root,
                 max_upload_bytes: local_max,
                 max_concurrent_uploads: 1,
+                // The budget is not under test here, and other tests' rows
+                // count against it.
+                max_staged_upload_bytes: Some(u64::MAX),
                 ..axon_core::MediaConfig::default()
             },
         )
@@ -2113,6 +2581,338 @@ mod tests {
             axon_store::MediaUploadState::Staged,
             "a missing file's claim is released"
         );
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    use futures_util::StreamExt;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    /// A service configured by `configure` over the defaults, staging under
+    /// `root`.
+    fn configured_uploads(
+        store: axon_store::Store,
+        root: PathBuf,
+        configure: impl FnOnce(&mut axon_core::MediaConfig),
+    ) -> super::FilesystemStagedUploads {
+        let mut config = axon_core::MediaConfig {
+            uploads_dir: root,
+            ..axon_core::MediaConfig::default()
+        };
+        configure(&mut config);
+        super::FilesystemStagedUploads::new(store, &config).expect("configure staged uploads")
+    }
+
+    fn file_request(account_id: Uuid, declared: Option<u64>) -> axon_api::StageUploadRequest {
+        axon_api::StageUploadRequest {
+            account_id,
+            kind: axon_api::MediaUploadKindDto::File,
+            filename: "file.bin".into(),
+            content_type: None,
+            declared_bytes: declared,
+        }
+    }
+
+    /// A body that sends `first` and then nothing, without ending.
+    fn stalling_body(first: &'static [u8]) -> axon_api::UploadStream {
+        Box::pin(
+            futures_util::stream::once(async move { Ok(bytes::Bytes::from_static(first)) })
+                .chain(futures_util::stream::pending()),
+        )
+    }
+
+    /// Poll `check` for up to two seconds: a failed upload's cleanup runs
+    /// after its answer.
+    async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if check() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never true: {what}");
+    }
+
+    fn assert_timeout<T: std::fmt::Debug>(result: Result<T, StageUploadError>, says: &str) {
+        match result {
+            Err(StageUploadError::Timeout(message)) => {
+                assert!(message.contains(says), "{message:?} lacks {says:?}")
+            }
+            other => panic!("expected a timeout saying {says:?}, got {other:?}"),
+        }
+    }
+
+    /// ADR 0143 section 5: the body has no total deadline. One that keeps
+    /// arriving for well past `upload_request_timeout_secs` is staged, since
+    /// no gap in it reaches `upload_stall_timeout_secs`.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_progressing_upload_outlasts_the_request_timeout() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = configured_uploads(store.clone(), dir.path().into(), |config| {
+            config.upload_request_timeout_secs = 1;
+            config.upload_stall_timeout_secs = 1;
+        });
+        let body = futures_util::stream::iter(0..6).then(|_| async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            Ok(bytes::Bytes::from_static(b"slow"))
+        });
+        let started = Instant::now();
+        let staged = service
+            .stage_upload(file_request(account_id, None), Box::pin(body))
+            .await
+            .expect("a progressing upload is staged");
+        assert!(started.elapsed() > Duration::from_secs(2));
+        assert_eq!(staged.size_bytes, 24);
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// ADR 0143 section 5: a body that stops arriving is cancelled after
+    /// `upload_stall_timeout_secs`, its file is removed, and its writer and
+    /// reserved bytes come back.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_stalled_upload_is_cancelled_and_gives_back_its_writer_and_bytes() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = configured_uploads(store.clone(), dir.path().into(), |config| {
+            config.max_concurrent_uploads = 1;
+            config.upload_request_timeout_secs = 1;
+            config.upload_stall_timeout_secs = 1;
+        });
+        service.rebuild_budget().await.unwrap();
+        let baseline = service.budget.used();
+
+        let started = Instant::now();
+        let stalled = service
+            .stage_upload(file_request(account_id, Some(10)), stalling_body(b"1234"))
+            .await;
+        assert_timeout(stalled, "stalled");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(3),
+            "{elapsed:?}"
+        );
+        eventually("the stalled upload's bytes are given back", || {
+            service.budget.used() == baseline
+        })
+        .await;
+        assert_eq!(staged_files(dir.path(), account_id).await, 0);
+
+        // The only writer is free again.
+        stage_body(&service, account_id, None, vec![b"after"])
+            .await
+            .expect("the writer came back");
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// ADR 0143 section 5: `upload_request_timeout_secs` still bounds the
+    /// wait for a writer, now that the body has no total deadline to end a
+    /// slow upload holding one.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn waiting_for_a_writer_is_bounded() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = Arc::new(configured_uploads(
+            store.clone(),
+            dir.path().into(),
+            |config| {
+                config.max_concurrent_uploads = 1;
+                config.upload_request_timeout_secs = 1;
+                config.upload_stall_timeout_secs = 5;
+            },
+        ));
+        let holder = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .stage_upload(file_request(account_id, None), stalling_body(b"held"))
+                    .await
+            })
+        };
+        let writers = service.concurrent_uploads.clone();
+        eventually("the first upload holds the only writer", || {
+            writers.available_permits() == 0
+        })
+        .await;
+
+        let started = Instant::now();
+        let refused = stage_body(&service, account_id, None, vec![b"queued"]).await;
+        assert_timeout(refused, "no upload slot came free within 1s");
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        assert_timeout(holder.await.unwrap(), "stalled");
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// The bytes every row in the database stands for: what a rebuilt
+    /// budget starts from.
+    async fn rows_bytes(store: &axon_store::Store) -> u64 {
+        store
+            .list_media_upload_footprints()
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.size_bytes as u64)
+            .sum()
+    }
+
+    fn assert_budget_full<T: std::fmt::Debug>(result: Result<T, StageUploadError>) {
+        assert!(
+            matches!(result, Err(StageUploadError::BudgetFull)),
+            "expected BudgetFull, got {result:?}"
+        );
+    }
+
+    /// ADR 0143 section 6: the budget counts staged and claimed files across
+    /// a restart, refuses a declared or streamed body that would pass it
+    /// without leaving a file behind, and gets its bytes back from explicit
+    /// deletion, a completed send, an account's deletion and the expiry
+    /// sweep.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn the_staging_budget_is_enforced_rebuilt_and_released() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        // Rows other tests left count too, so the budget is set above them.
+        // Expired ones would go in the first reconcile, so sweep them now.
+        uploads(store.clone(), dir.path().into())
+            .sweep_expired()
+            .await;
+        let others = rows_bytes(&store).await;
+        let configure = |config: &mut axon_core::MediaConfig| {
+            config.max_upload_bytes = 8;
+            config.max_staged_upload_bytes = Some(others + 10);
+        };
+        let service = configured_uploads(store.clone(), dir.path().into(), configure);
+
+        let first = stage_body(&service, account_id, Some(6), vec![b"123456"])
+            .await
+            .expect("fits");
+        assert_eq!(service.budget.used(), others + 6);
+        // A declared length that cannot fit is refused before it is written.
+        assert_budget_full(stage_body(&service, account_id, Some(6), vec![b"abcdef"]).await);
+        // So is a streamed body, once it passes the budget.
+        assert_budget_full(stage_body(&service, account_id, None, vec![b"abc", b"def"]).await);
+        eventually("refused bodies give their bytes back", || {
+            service.budget.used() == others + 6
+        })
+        .await;
+        assert_eq!(staged_files(dir.path(), account_id).await, 1);
+
+        // Explicit deletion gives the bytes back.
+        service
+            .delete_upload(account_id, first.upload_id)
+            .await
+            .unwrap();
+        let second = stage_body(&service, account_id, None, vec![b"123", b"456"])
+            .await
+            .expect("fits after the deletion");
+        // A claimed file still counts, and so does a released one.
+        service
+            .claim_upload_file(account_id, second.upload_id)
+            .await
+            .unwrap();
+        assert_budget_full(stage_body(&service, account_id, Some(6), vec![b"abcdef"]).await);
+        service
+            .release_upload(account_id, second.upload_id)
+            .await
+            .unwrap();
+        assert_budget_full(stage_body(&service, account_id, Some(6), vec![b"abcdef"]).await);
+        drop(service);
+
+        // A restart counts the staged file from its row.
+        let service = configured_uploads(store.clone(), dir.path().into(), configure);
+        service.reconcile_boot().await;
+        assert_eq!(service.budget.used(), others + 6);
+        assert_budget_full(stage_body(&service, account_id, Some(6), vec![b"abcdef"]).await);
+
+        // A completed send gives the bytes back.
+        service
+            .claim_upload_file(account_id, second.upload_id)
+            .await
+            .unwrap();
+        service
+            .complete_upload(account_id, second.upload_id)
+            .await
+            .unwrap();
+        let third = stage_body(&service, account_id, Some(6), vec![b"abcdef"])
+            .await
+            .expect("fits after the send");
+
+        // Deleting the account leaves its file until the sweeper's reclaim.
+        let third_path = dir
+            .path()
+            .join(account_id.to_string())
+            .join(third.upload_id.to_string());
+        assert!(third_path.exists());
+        store.delete_account_row(account_id).await.expect("delete");
+        assert_eq!(service.budget.used(), others + 6);
+        service.reclaim_rowless_files().await;
+        assert_eq!(service.budget.used(), others);
+        assert!(!third_path.exists());
+        drop(service);
+
+        // The expiry sweep gives an unsent upload's bytes back.
+        let account_id = test_account(&store).await;
+        let service = configured_uploads(store.clone(), dir.path().into(), |config| {
+            configure(config);
+            config.staged_upload_ttl_secs = 1;
+        });
+        service.reconcile_boot().await;
+        stage_body(&service, account_id, Some(6), vec![b"123456"])
+            .await
+            .expect("fits");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_budget_full(stage_body(&service, account_id, Some(6), vec![b"abcdef"]).await);
+        service.sweep_expired().await;
+        stage_body(&service, account_id, Some(6), vec![b"abcdef"])
+            .await
+            .expect("fits after the sweep");
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// ADR 0143 section 6: reconcile removes a temporary file a crash left
+    /// and rebuilds the budget from the rows alone, before any reservation.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn boot_rebuilds_the_budget_after_removing_temporaries() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = uploads(store.clone(), dir.path().into());
+        assert!(!service.budget.is_ready(), "nothing is counted before boot");
+        service.sweep_expired().await;
+        let others = rows_bytes(&store).await;
+        let staged = stage_body(&service, account_id, None, vec![b"kept"])
+            .await
+            .unwrap();
+        let account_dir = dir.path().join(account_id.to_string());
+        let leftover = account_dir.join(format!(".{}.tmp", Uuid::new_v4()));
+        std::fs::write(&leftover, vec![0; 4096]).unwrap();
+        drop(service);
+
+        let service = uploads(store.clone(), dir.path().into());
+        service.reconcile_boot().await;
+        assert!(service.budget.is_ready());
+        assert!(!leftover.exists(), "a crash's temporary file is removed");
+        assert_eq!(service.budget.used(), others + 4);
+        service
+            .delete_upload(account_id, staged.upload_id)
+            .await
+            .unwrap();
+        assert_eq!(service.budget.used(), others);
         store.delete_account_row(account_id).await.expect("cleanup");
     }
 }
