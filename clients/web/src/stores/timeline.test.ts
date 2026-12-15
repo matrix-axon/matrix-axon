@@ -1003,6 +1003,42 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(true)
     })
 
+    it('walks under a floating page instead of bouncing between two probes', async () => {
+      // The production shape (a bridge renaming a room in bursts): nothing for
+      // 20 h above the pivot, then 60 events a minute apart. The probe a day
+      // up returns a full page floating above the tail, and the probe 12 h up
+      // proves only the quiet stretch. Aiming by a window measured from the
+      // pivot doubled back to the floating page and halved back to 12 h until
+      // the budget ran out, and the slice never moved.
+      const HOUR = 3_600_000
+      const pivot = 1000
+      const burst = Array.from({ length: 60 }, (_, i) =>
+        event(`$b${i}`, pivot + 20 * HOUR + i * 60_000),
+      )
+      const probes: number[] = []
+      server.use(
+        // Records, then falls through to the paged history behind it.
+        http.get(TIMELINE_PATH, ({ request }) => {
+          const atTs = new URL(request.url).searchParams.get('at_ts')
+          if (atTs !== null) probes.push(Number(atTs))
+        }),
+        pagedTimeline([event('$pivot', pivot), ...burst]),
+      )
+      const store = makeStore()
+      await store.jumpTo(pivot)
+      probes.length = 0
+
+      await store.loadNewer()
+
+      expect(store.events.value.map((e) => e.event_id)).toEqual([
+        '$pivot',
+        ...burst.map((e) => e.event_id),
+      ])
+      // No timestamp read twice, and well inside the probe budget.
+      expect(new Set(probes).size).toBe(probes.length)
+      expect(probes.length).toBeLessThan(16)
+    })
+
     it('suppresses live appends while jumped, resumes at the end', async () => {
       const all = [event('$1', 100), event('$2', 200)]
       server.use(pagedTimeline(all))
@@ -1116,7 +1152,17 @@ describe('createTimelineStore', () => {
         event(`$e${i}`, (i + 1) * 100),
       )
       return http.get(TIMELINE_PATH, ({ request }) => {
-        const cursor = new URL(request.url).searchParams.get('cursor')
+        const params = new URL(request.url).searchParams
+        const atTs = params.get('at_ts')
+        if (atTs !== null) {
+          // The newest page at or before `at_ts`, as the endpoint serves it;
+          // `loadNewer` probes with nothing else.
+          const pool = all.filter((e) => e.origin_ts <= Number(atTs))
+          return HttpResponse.json({
+            data: { events: pool.slice(-50).reverse(), next_cursor: null },
+          })
+        }
+        const cursor = params.get('cursor')
         const page = cursor === null ? 0 : Number(cursor)
         const end = total - page * 50
         const start = Math.max(0, end - 50)
@@ -1233,9 +1279,12 @@ describe('createTimelineStore', () => {
       store.ingestLive(event('$live', 500_000))
       expect(store.events.value.at(-1)?.event_id).toBe('$e799')
 
-      // Coming back down walks forward through what the trim dropped.
+      // Coming back down walks forward through what the trim dropped, with
+      // no hole at the seam.
       await store.loadNewer()
-      expect(store.events.value.at(-1)?.event_id).not.toBe('$e799')
+      const ids = store.events.value.map((e) => e.event_id)
+      expect(ids.at(-1)).not.toBe('$e799')
+      expect(ids[ids.indexOf('$e799') + 1]).toBe('$e800')
     })
 
     it('never trims a pending local echo off the tail', async () => {

@@ -1172,9 +1172,18 @@ export function createTimelineStore(
    * enough ahead to contain new events but near enough that the returned
    * page still overlaps what is loaded; overlap is what proves the appended
    * run is contiguous. The window doubles over quiet stretches (an empty
-   * probe), and — one honesty improvement over the TUI original — *halves*
-   * when a full page floats entirely above the tail, instead of accepting a
-   * page that may hide a gap beneath itself.
+   * probe), and — one honesty improvement over the TUI original — a full
+   * page floating entirely above the tail is never accepted on its own,
+   * since it may hide a gap beneath itself.
+   *
+   * Once a page has floated, every later probe aims strictly between the
+   * range already proved covered and that page's bottom, halving it. Each
+   * probe then either raises the covered range or lowers the floating
+   * bottom, so the walk cannot revisit a timestamp. Aiming by a window
+   * measured from the pivot instead let it alternate between a covered
+   * probe (doubled back up) and the floating page (halved back down) until
+   * the budget ran out: 12 h and 24 h above a bridge-noise tail, 30-odd
+   * reads a second, and the slice never moved.
    */
   /**
    * Returning `null` means *inconclusive* (a fetch failed or the probe
@@ -1195,9 +1204,33 @@ export function createTimelineStore(
      * the pivot has shown *everything* up to where it was aimed.
      */
     let knownUpTo = pivot
+    /**
+     * The lowest page seen floating above `knownUpTo` (ascending). Once its
+     * bottom meets the covered range, the two together are contiguous. That
+     * union is how a burst wider than one page stays reachable: no single
+     * window both overlaps the tail and bites into the burst, so neither
+     * page alone can ever be accepted.
+     */
+    let floating: EventDto[] | null = null
+    const joined = (): EventDto[] | null =>
+      floating !== null && floating[0].origin_ts <= knownUpTo + 1
+        ? [...(chosen ?? []), ...floating].sort(
+            (a, b) => a.origin_ts - b.origin_ts,
+          )
+        : null
     for (let probe = 0; probe < 32; probe += 1) {
       const now = Date.now()
-      const atTs = Math.min(pivot + window, now)
+      // `joined()` returned null last time round, so the floating bottom is
+      // at least two above `knownUpTo`: both aims below lie strictly between
+      // them. With events above the pivot already in hand, aim just under the
+      // floating page, where one probe either closes the join or ends the
+      // walk with that progress. Otherwise halve the unknown range.
+      const atTs =
+        floating === null
+          ? Math.min(pivot + window, now)
+          : chosenAfter > 0
+            ? floating[0].origin_ts - 1
+            : knownUpTo + Math.floor((floating[0].origin_ts - knownUpTo) / 2)
       const page = await fetchPage({ at_ts: atTs })
       if (page === null) {
         return null
@@ -1207,7 +1240,15 @@ export function createTimelineStore(
         if (atTs >= now) {
           return chosen ?? []
         }
-        window *= 2
+        if (floating === null) {
+          window *= 2
+        } else {
+          // Nothing at or before `atTs` at all, so nothing in the range up
+          // to it either.
+          knownUpTo = atTs
+          const run = joined()
+          if (run !== null) return run
+        }
         continue
       }
       if (slice[0].origin_ts <= pivot) {
@@ -1218,33 +1259,27 @@ export function createTimelineStore(
         if (atTs >= now || chosenAfter >= PAGE_LIMIT / 2) {
           return chosen
         }
-        window *= 2
+        // An overlap aimed just under the floating page always joins it here.
+        const run = joined()
+        if (run !== null) return run
+        if (floating === null) {
+          window *= 2
+        }
         continue
       }
       // The page floats above the tail, which may hide a gap beneath it —
       // *unless* its bottom meets the range an overlap page already proved
-      // covered. That union is how a burst wider than one page stays
-      // reachable: no single window both overlaps the tail and bites into
-      // the burst, so neither page alone can ever be accepted.
-      const oldest = slice[0].origin_ts
-      if (oldest <= knownUpTo + 1) {
-        return [...(chosen ?? []), ...slice].sort(
-          (a, b) => a.origin_ts - b.origin_ts,
-        )
+      // covered.
+      if (floating === null || slice[0].origin_ts < floating[0].origin_ts) {
+        floating = slice
       }
+      const run = joined()
+      if (run !== null) return run
       if (chosenAfter > 0) {
         // Contiguous progress in hand beats aiming for more (the TUI's rule,
-        // and the loop's termination guarantee).
+        // and with the halving, the loop's termination guarantee).
         return chosen
       }
-      if (window <= 1) {
-        // Cannot aim closer: >= PAGE_LIMIT events share the millisecond
-        // above the tail. Take the page; the alternative is never advancing.
-        return slice
-      }
-      // Aim at the floating page's own bottom — a blind halving can hop over
-      // it forever when a quiet stretch sits under the burst.
-      window = Math.max(1, Math.min(Math.floor(window / 2), oldest - pivot))
     }
     return chosenAfter > 0 ? chosen : null
   }
