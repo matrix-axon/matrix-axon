@@ -82,10 +82,15 @@ case $depends in
 esac
 
 # nFPM does not derive library dependencies; the glibc 2.35 floor is declared.
-if [ "$depends" != "libc6 (>= 2.35)" ]; then
-	echo "unexpected deb Depends: $depends" >&2
+# Match the entry, not the whole field, so a later runtime dependency does not
+# read as a wrong floor.
+case $depends in
+*'libc6 (>= 2.35)'*) ;;
+*)
+	echo "deb Depends lacks libc6 (>= 2.35): $depends" >&2
 	exit 1
-fi
+	;;
+esac
 rpm -qp --requires "$rpm" 2>/dev/null | grep -qx 'glibc >= 2.35'
 
 rpm -qp --queryformat '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n' "$rpm" | grep -qx 'axon-tui 9.9.9 1 x86_64'
