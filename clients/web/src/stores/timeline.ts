@@ -232,6 +232,14 @@ const LIVE_LOG_LIMIT = PAGE_LIMIT
  * screenful on any device, so the cap is invisible in normal reading.
  */
 const RETAINED_EVENT_LIMIT = PAGE_LIMIT * 12
+/**
+ * The hard ceiling for a slice that an explicit "Load older" grew past
+ * `RETAINED_EVENT_LIMIT` rather than trim rows on screen (`refusal: 'grow'`).
+ * Only a room whose loaded history fits in a couple of screens gets here,
+ * which means mostly hidden rows that mount nothing. Past it, the trim
+ * applies again, so the warm-store arithmetic still has a bound.
+ */
+const GROWN_EVENT_LIMIT = RETAINED_EVENT_LIMIT * 2
 
 /**
  * What a head load did. Callers that gate on "the slice reflects the live head"
@@ -305,9 +313,15 @@ export interface TimelineStore {
    * room hundreds of times) trimmed away every message the reader had open,
    * leaving an empty room behind a "Load older" button. A refusal returns
    * `false`, the same signal as any other "stop paging".
+   *
+   * With `refusal: 'grow'`, a refused page is prepended anyway and the
+   * slice keeps its newest rows, up to `GROWN_EVENT_LIMIT`. That is for an
+   * explicit request: refusing it would leave the button doing nothing, and
+   * trimming would empty the screen until the forward walk restored it.
    */
   loadOlder(options?: {
     mayTrim?: (dropped: readonly TimelineEvent[]) => boolean
+    refusal?: 'skip' | 'grow'
   }): Promise<boolean>
   /**
    * Append the next newer run after a jump (forward scroll toward the
@@ -724,18 +738,21 @@ export function createTimelineStore(
    * Local echoes are never dropped — they are the user's unsent work, and the
    * cut stops short of the oldest one rather than taking it.
    */
-  function trimRetainedTail(slice: TimelineEvent[]): TimelineEvent[] {
-    if (slice.length <= RETAINED_EVENT_LIMIT) {
+  function trimRetainedTail(
+    slice: TimelineEvent[],
+    limit = RETAINED_EVENT_LIMIT,
+  ): TimelineEvent[] {
+    if (slice.length <= limit) {
       return slice
     }
     // The same history/echo split `loadNewer` and `refreshHead` use: echoes
     // are not history, they ride at the tail wherever the history ends.
     const history = slice.filter((event) => event.localEcho === undefined)
-    if (history.length <= RETAINED_EVENT_LIMIT) {
+    if (history.length <= limit) {
       return slice
     }
     const echoes = slice.filter((event) => event.localEcho !== undefined)
-    return [...history.slice(0, RETAINED_EVENT_LIMIT), ...echoes]
+    return [...history.slice(0, limit), ...echoes]
   }
 
   /**
@@ -2546,6 +2563,7 @@ export function createTimelineStore(
         return false
       }
       const mayTrim = options?.mayTrim
+      const grow = options?.refusal === 'grow'
       const refused = (incoming: number): boolean => {
         if (mayTrim === undefined) return false
         const dropped = trimmedBy(incoming)
@@ -2554,7 +2572,7 @@ export function createTimelineStore(
       // A full page is the most the server can return, so checking against
       // it here saves the fetch. The check after the fetch is the one that
       // counts: live rows can land while the page is in flight.
-      if (refused(PAGE_LIMIT)) {
+      if (!grow && refused(PAGE_LIMIT)) {
         perfMark('timeline:older:kept-tail', {
           roomId,
           loaded: events.value.length,
@@ -2572,7 +2590,8 @@ export function createTimelineStore(
         if (page === null || generation !== sliceGeneration) {
           return false
         }
-        if (refused(page.events.length)) {
+        const keep = refused(page.events.length)
+        if (keep && !grow) {
           // Dropped whole. Prepending only part of it would leave the cursor
           // pointing past rows the slice never held.
           perfMark('timeline:older:kept-tail', {
@@ -2583,7 +2602,17 @@ export function createTimelineStore(
           return false
         }
         const merged = [...page.events, ...events.value]
-        const retained = trimRetainedTail(merged)
+        const retained = trimRetainedTail(
+          merged,
+          keep ? GROWN_EVENT_LIMIT : RETAINED_EVENT_LIMIT,
+        )
+        if (keep) {
+          perfMark('timeline:older:grew', {
+            roomId,
+            loaded: merged.length,
+            trimmed: merged.length - retained.length,
+          })
+        }
         if (retained.length !== merged.length) {
           // The slice no longer runs to the room's tail. That is exactly the
           // state a date jump creates, so the machinery for it already

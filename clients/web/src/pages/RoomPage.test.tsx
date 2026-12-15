@@ -3940,6 +3940,54 @@ describe('RoomPage', () => {
       await waitFor(() => expect(calls).toBe(13))
     })
 
+    it('grows rather than trims when “Load older” is tapped beside the tail', async () => {
+      // The button is an explicit request, so it pages past the bound. With
+      // the newest message on screen it keeps that message and grows the
+      // slice, rather than trim it and leave "Load newer" in its place.
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { findByText, getByText, queryByRole } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+      for (const expected of [6, 11, 12]) {
+        await fire()
+        await waitFor(() => expect(calls).toBe(expected))
+      }
+
+      fireEvent.click(getByText('Load older messages'))
+      await waitFor(() => expect(calls).toBe(13))
+      await waitFor(() => expect(getByText('Load older messages')).toBeTruthy())
+      expect(getByText('still here')).toBeTruthy()
+      expect(queryByRole('button', { name: 'Load newer messages' })).toBeNull()
+    })
+
     it('holds the tail at the cap through the keyboard’s transient scroll', async () => {
       // The slice sits at the cap with the tail on screen. Focusing the
       // composer brings the keyboard up, and its scroll lands while

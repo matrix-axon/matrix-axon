@@ -87,16 +87,20 @@ test('re-entering a room of mostly hidden history keeps its messages', async ({
   expect(reads).toBeGreaterThan(8)
 })
 
-test('an explicit "Load older" at the cap walks back to the messages', async ({
+test('"Load older" at the cap grows the slice, then walks back past it', async ({
   page,
 }) => {
-  // The button is an explicit request, so it pages past the bound and the
-  // trim drops the newest rows. The forward walk must then bring them back.
-  // The first click trims only into the last rename burst, which any walk
-  // crosses. The second trims into the bursts themselves, leaving a day of
-  // quiet under a full page of renames. That is the shape where the old walk
-  // alternated a 12 h and a 24 h probe until its budget ran out, and left
-  // "Load newer messages" on an empty room.
+  // The button is an explicit request, so it pages past the bound. With the
+  // messages on screen, it grows the slice rather than trim them, up to
+  // twice the bound; trimming them left "Loading…" at the bottom while the
+  // forward walk fetched them back. Past that ceiling the trim applies, and
+  // the walk must bring the messages back. The first trimming click cuts
+  // only into the last rename burst, which any walk crosses. The second cuts
+  // into the bursts themselves, leaving a day of quiet under a full page of
+  // renames: the shape where the old walk alternated a 12 h and a 24 h probe
+  // until its budget ran out, and left "Load newer messages" on an empty
+  // room.
+  test.setTimeout(90_000)
   await setBridgeNoise(page, true)
   let jumps = 0
   let lastReadAt = Date.now()
@@ -125,8 +129,19 @@ test('an explicit "Load older" at the cap walks back to the messages', async ({
   }
   expect(jumps).toBe(0)
 
-  for (let click = 0; click < 3; click += 1) {
-    await timeline.getByRole('button', { name: 'Load older messages' }).click()
+  // Twelve pages take the slice from 600 events to the 1,200 ceiling, with
+  // nothing trimmed and so nothing to walk back.
+  const older = timeline.getByRole('button', { name: 'Load older messages' })
+  for (let click = 0; click < 12; click += 1) {
+    await older.click()
+    await expect(older).toBeEnabled()
+  }
+  await settled()
+  await expect(timeline.getByText(NEWEST)).toBeVisible()
+  expect(jumps).toBe(0)
+
+  for (let click = 0; click < 2; click += 1) {
+    await older.click()
     await settled()
     await expect(timeline.getByText(NEWEST)).toBeVisible()
     await expect(

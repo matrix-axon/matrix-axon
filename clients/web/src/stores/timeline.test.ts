@@ -1290,6 +1290,41 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(false)
     })
 
+    it("refusal 'grow' keeps the newest rows, up to twice the bound", async () => {
+      server.use(cursorPagedHistory(2000))
+      const store = makeStore()
+      await store.loadLatest()
+      for (let page = 0; page < 11; page += 1) {
+        await store.loadOlder()
+      }
+      expect(store.events.value).toHaveLength(600)
+      const keep = () => false
+
+      // Refused trims grow the slice instead, and the cursor moves on.
+      for (let page = 0; page < 12; page += 1) {
+        expect(await store.loadOlder({ mayTrim: keep, refusal: 'grow' })).toBe(
+          true,
+        )
+      }
+      expect(store.events.value).toHaveLength(1200)
+      expect(store.events.value[0].event_id).toBe('$e800')
+      expect(store.events.value.at(-1)?.event_id).toBe('$e1999')
+      expect(store.atEnd.value).toBe(true)
+
+      // Past the ceiling, the trim applies again.
+      expect(await store.loadOlder({ mayTrim: keep, refusal: 'grow' })).toBe(
+        true,
+      )
+      expect(store.events.value).toHaveLength(1200)
+      expect(store.events.value[0].event_id).toBe('$e750')
+      expect(store.events.value.at(-1)?.event_id).toBe('$e1949')
+      expect(store.atEnd.value).toBe(false)
+
+      // An automatic page with the tail kept is still refused outright.
+      expect(await store.loadOlder({ mayTrim: keep })).toBe(false)
+      expect(store.events.value[0].event_id).toBe('$e750')
+    })
+
     it('a trimmed slice stops taking live events and walks back forward', async () => {
       server.use(cursorPagedHistory(1000))
       const store = makeStore()

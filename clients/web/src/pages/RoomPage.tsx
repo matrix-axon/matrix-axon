@@ -3104,14 +3104,10 @@ function Timeline({
             // lands with a transient `clientHeight`, and the geometry can put
             // rows the reader never stopped seeing below the box. The pump's
             // frame runs before the pin's.
-            const mayTrim = (dropped: readonly TimelineEvent[]) => {
-              const tailRoot = scroller.current ?? sentinel.closest('.timeline')
-              return (
-                !keyboardPin.current &&
-                tailRoot instanceof HTMLElement &&
-                !trimReachesView(tailRoot, dropped)
-              )
-            }
+            const mayTrim = trimOutOfView(
+              () => scroller.current ?? sentinel.closest('.timeline'),
+              keyboardPin,
+            )
             const advanced = await timeline.loadOlder({ mayTrim })
             perfMark('timeline:auto-page:fetched', {
               page,
@@ -3782,7 +3778,17 @@ function Timeline({
           type="button"
           class="timeline-edge"
           disabled={timeline.loadingOlder.value}
-          onClick={() => void timeline.loadOlder()}
+          // An explicit request, so it pages even at the bound. Where the
+          // trim would take rows on screen, the slice grows instead: in a
+          // room of mostly hidden history the button shares the screen with
+          // the newest messages, and trimming them blanked the view until
+          // the forward walk had fetched them back.
+          onClick={() =>
+            void timeline.loadOlder({
+              mayTrim: trimOutOfView(() => scroller.current, keyboardPin),
+              refusal: 'grow',
+            })
+          }
         >
           {timeline.loadingOlder.value ? 'Loading…' : 'Load older messages'}
         </button>
@@ -3978,6 +3984,25 @@ function JumpDialog({
 
 function isScrolledToTimelineBottom(el: HTMLElement): boolean {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 2
+}
+
+/**
+ * A `mayTrim` for `loadOlder`: the trim may go ahead only when the keyboard
+ * is not opening and none of the dropped rows is near the screen. Both are
+ * read when the store asks, before the fetch and again after it.
+ */
+function trimOutOfView(
+  root: () => Element | null,
+  keyboardPin: { readonly current: boolean },
+): (dropped: readonly TimelineEvent[]) => boolean {
+  return (dropped) => {
+    const el = root()
+    return (
+      !keyboardPin.current &&
+      el instanceof HTMLElement &&
+      !trimReachesView(el, dropped)
+    )
+  }
 }
 
 /**
