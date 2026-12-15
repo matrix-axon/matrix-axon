@@ -392,8 +392,12 @@ impl FilesystemStagedUploads {
         Ok(permit)
     }
 
-    /// Admit one upload and write it: wait for a writer, check the account,
-    /// reserve from the budget, then hand the rest to a [`StagingJob`] task.
+    /// Admit one upload and write it: check the account, reserve from the
+    /// budget, wait for a writer, then hand the rest to a [`StagingJob`]
+    /// task.
+    ///
+    /// The checks that can refuse come before the writer, so neither an
+    /// account lookup nor a full budget holds one of the writers.
     ///
     /// The task owns the writer and the reservation, so a caller that goes
     /// away (a disconnected client) cannot release either while a write is
@@ -406,17 +410,18 @@ impl FilesystemStagedUploads {
         cap: u64,
     ) -> Result<StagedUpload, StageUploadError> {
         let account_id = request.account_id;
-        self.rebuild_budget().await?;
-        let permit = self.acquire_writer(account_id).await?;
         self.check_account(account_id).await?;
+        self.rebuild_budget().await?;
         // A declared length is reserved whole up front, so a body that
         // cannot fit is refused before any of it is written. The rest is
-        // reserved as it arrives.
+        // reserved as it arrives; an unknown length is refused now if not
+        // one more byte fits.
         let declared = request.declared_bytes.unwrap_or_default().min(cap);
         let reservation = self
             .budget
             .try_reserve(declared)
             .map_err(|err| budget_refusal(&self.budget, account_id, declared, err))?;
+        let permit = self.acquire_writer(account_id).await?;
         let job = StagingJob {
             store: self.store.clone(),
             budget: self.budget.clone(),
@@ -619,7 +624,7 @@ async fn prune_orphan_files_in_account_dir(
             continue;
         };
         // A finalized upload file is `<uuid>`; a partial write in progress is
-        // `.{uuid}.tmp` (see `stage_upload_inner`).
+        // `.{uuid}.tmp` (see `StagingFile::create`).
         let id_str = file_name
             .strip_prefix('.')
             .and_then(|rest| rest.strip_suffix(".tmp"))
@@ -648,7 +653,7 @@ async fn prune_orphan_files_in_account_dir(
     // Reclaim the account dir itself once every file under it is gone —
     // otherwise a long-deleted account (whose row, and so every upload row
     // under it, cascaded away) leaves an empty `<account_id>/` behind
-    // forever. `stage_upload_inner` recreates it on demand, so this is safe
+    // forever. `StagingFile::create` recreates it on demand, so this is safe
     // even for a still-active account that simply has no staged uploads
     // right now. `DirectoryNotEmpty` is the expected/common case (a live
     // upload, or a non-uuid stray file, is still in there) — not an error.
@@ -1148,13 +1153,26 @@ impl StagingJob {
             Err(Failure { error, late_insert }) => {
                 let _ = respond.send(Err(error));
                 if let Some(insert) = late_insert {
-                    if let Ok(Ok(Some(_))) = insert.await {
+                    if let Ok(Ok(Some(row))) = insert.await {
                         if let Err(err) = self
                             .store
                             .delete_staged_media_upload(account_id, upload_id)
                             .await
                         {
-                            tracing::warn!(%account_id, %upload_id, error = %err, "failed to remove a staged upload row that committed after its deadline; the expiry sweep will");
+                            // The row stays, so its file does too, counted
+                            // like any staged file until the expiry sweep
+                            // removes both.
+                            tracing::warn!(%account_id, %upload_id, error = %err, "failed to remove a staged upload row that committed after its deadline; the expiry sweep will remove it and its file");
+                            file.keep();
+                            if let Some(reservation) = reservation.take() {
+                                reservation.commit(
+                                    upload_id,
+                                    u64::try_from(row.size_bytes).unwrap_or_default(),
+                                    file.final_path.clone(),
+                                );
+                            }
+                            drop(permit);
+                            return;
                         }
                     }
                 }
@@ -1174,12 +1192,17 @@ impl StagingJob {
     ) -> Result<StagedUpload, Failure> {
         let account_id = self.request.account_id;
         let cap = self.cap;
-        file.create().await.map_err(internal)?;
 
         // The stall bound: from the last bytes written, the next ones must be
-        // read and written within `stall`, wherever the wait is.
+        // read and written within `stall`, wherever the wait is. Creating
+        // the file is the first step under it.
         let mut size = 0_u64;
         let mut progress = tokio::time::Instant::now();
+        match file.create(progress + self.stall).await {
+            Ok(()) => progress = tokio::time::Instant::now(),
+            Err(WriteError::Stalled) => return Err(self.stalled(size).into()),
+            Err(WriteError::Io(err)) => return Err(internal(err).into()),
+        }
         loop {
             let deadline = progress + self.stall;
             let chunk = match tokio::time::timeout_at(deadline, body.next()).await {
@@ -1189,6 +1212,12 @@ impl StagingJob {
                 Ok(Some(Ok(chunk))) => chunk,
             };
             if chunk.is_empty() {
+                // Not progress, and a stream of them must not outrun the
+                // clock: `timeout_at` polls the body first, so one that is
+                // always ready never times out by itself.
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(self.stalled(size).into());
+                }
                 continue;
             }
             size = size
@@ -1349,25 +1378,28 @@ impl StagingFile {
     }
 
     /// Create the account's directory if needed, durably, and the temporary
-    /// file.
-    async fn create(&mut self) -> std::io::Result<()> {
+    /// file, by `deadline`. Like a write, a create that runs late is waited
+    /// for by [`abort`](Self::abort) before the file is removed.
+    async fn create(&mut self, deadline: tokio::time::Instant) -> Result<(), WriteError> {
         let (root, dir, tmp_path) = (self.root.clone(), self.dir.clone(), self.tmp_path.clone());
-        let file = tokio::task::spawn_blocking(move || {
+        let handle = Arc::clone(&self.file);
+        self.run_until(deadline, move || {
             std::fs::create_dir_all(&root)?;
             match std::fs::create_dir(&dir) {
                 Ok(()) => sync_dir(&root)?,
                 Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(err) => return Err(err),
             }
-            std::fs::OpenOptions::new()
+            let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&tmp_path)
+                .open(&tmp_path)?;
+            *handle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
+            Ok(())
         })
         .await
-        .map_err(std::io::Error::other)??;
-        *self.handle() = Some(file);
-        Ok(())
     }
 
     /// Run `op` on the blocking pool until `deadline`, keeping it in
@@ -2750,6 +2782,101 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(3));
 
         assert_timeout(holder.await.unwrap(), "stalled");
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// A body of empty chunks is no progress. One that is always ready
+    /// must still stall, though `timeout_at` polls it before its clock. The
+    /// empty chunks end after three seconds, so a regression stages the
+    /// upload and fails here rather than spinning forever.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_body_of_empty_chunks_stalls() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        let service = configured_uploads(store.clone(), dir.path().into(), |config| {
+            config.upload_stall_timeout_secs = 1;
+        });
+        let started = Instant::now();
+        let empty = futures_util::stream::repeat_with(|| Ok(bytes::Bytes::new()))
+            .take_while(move |_| std::future::ready(started.elapsed() < Duration::from_secs(3)));
+        let body =
+            futures_util::stream::once(async { Ok(bytes::Bytes::from_static(b"x")) }).chain(empty);
+        let stalled = service
+            .stage_upload(file_request(account_id, None), Box::pin(body))
+            .await;
+        assert_timeout(stalled, "stalled");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        eventually("the stalled upload's file is removed", || {
+            std::fs::read_dir(dir.path().join(account_id.to_string()))
+                .map(|entries| entries.count() == 0)
+                .unwrap_or(true)
+        })
+        .await;
+        store.delete_account_row(account_id).await.expect("cleanup");
+    }
+
+    /// ADR 0143 section 6: a full budget is refused before a writer is
+    /// taken, so a refused upload neither waits for one nor holds one, and
+    /// an upload of unknown length is refused when not one more byte fits.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_full_budget_refuses_without_waiting_for_a_writer() {
+        use axon_api::StagedUploadService;
+        let store = connect_store().await;
+        let account_id = test_account(&store).await;
+        let dir = tempfile::tempdir().unwrap();
+        uploads(store.clone(), dir.path().into())
+            .sweep_expired()
+            .await;
+        let others = rows_bytes(&store).await;
+        let service = Arc::new(configured_uploads(
+            store.clone(),
+            dir.path().into(),
+            |config| {
+                config.max_concurrent_uploads = 1;
+                config.max_upload_bytes = 4;
+                config.max_staged_upload_bytes = Some(others + 4);
+                config.upload_request_timeout_secs = 5;
+                config.upload_stall_timeout_secs = 5;
+            },
+        ));
+        // The only writer, and every byte of the budget, held by one upload.
+        let holder = {
+            let service = service.clone();
+            tokio::spawn(async move {
+                service
+                    .stage_upload(file_request(account_id, Some(4)), stalling_body(b"held"))
+                    .await
+            })
+        };
+        let writers = service.concurrent_uploads.clone();
+        eventually("the first upload holds the only writer", || {
+            writers.available_permits() == 0
+        })
+        .await;
+        assert_eq!(service.budget.used(), others + 4);
+
+        let started = Instant::now();
+        assert_budget_full(stage_body(&service, account_id, Some(1), vec![b"x"]).await);
+        assert_budget_full(
+            service
+                .stage_upload(file_request(account_id, None), stalling_body(b"x"))
+                .await,
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+
+        holder.abort();
         store.delete_account_row(account_id).await.expect("cleanup");
     }
 

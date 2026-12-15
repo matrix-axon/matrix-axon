@@ -1351,6 +1351,10 @@ impl MediaConfig {
         }
         // The streamed upload's bounds (ADR 0143 section 5).
         for (name, value) in [
+            (
+                "upload_request_timeout_secs",
+                self.upload_request_timeout_secs,
+            ),
             ("upload_stall_timeout_secs", self.upload_stall_timeout_secs),
             (
                 "upstream_upload_stall_timeout_secs",
@@ -2338,6 +2342,7 @@ mod tests {
             ("AXON_MEDIA__UPSTREAM_UPLOAD_STALL_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__UPSTREAM_UPLOAD_RESPONSE_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__MAX_CONCURRENT_UPSTREAM_UPLOADS", "0"),
+            ("AXON_MEDIA__UPLOAD_REQUEST_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__UPLOAD_STALL_TIMEOUT_SECS", "0"),
             ("AXON_MEDIA__MAX_STAGED_UPLOAD_BYTES", "0"),
         ] {

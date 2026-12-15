@@ -290,7 +290,7 @@ No writer in time, a stalled body, a slow finalisation and a full budget (below)
 The upload's file is removed, and its writer and bytes freed, only once any write still running has stopped.
 
 The staging budget counts uploads being written, staged files that have not been sent, and files a send has claimed, until each file is deleted.
-A body with a `Content-Length` reserves that length before any of it is written; one without reserves as it arrives.
+A body with a `Content-Length` reserves that length before it waits for a writer; one without reserves as it arrives, and is refused up front if the budget has no byte left.
 An upload that would pass the budget gets `503` with the message `staged upload budget is full`, which is distinct from the generated-thumbnail quota's `generated thumbnail staging quota reached`.
 Space comes back when a send completes, when the client deletes the upload, when the expiry sweep removes an upload unsent after `staged_upload_ttl_secs`, and, at the sweep's next pass, when the account is deleted.
 At startup the server counts the staged files from the database, after removing temporary and row-less files, before accepting uploads.

@@ -98,7 +98,9 @@ impl StagingBudget {
         state.ready = true;
     }
 
-    /// Reserve `bytes` for an upload about to be written.
+    /// Reserve `bytes` for an upload about to be written. An upload of
+    /// unknown length reserves nothing up front, so it is refused unless at
+    /// least one more byte fits.
     pub(crate) fn try_reserve(self: &Arc<Self>, bytes: u64) -> Result<Reservation, BudgetError> {
         let mut state = self.state();
         Self::take(&mut state, self.capacity, bytes)?;
@@ -113,7 +115,7 @@ impl StagingBudget {
             return Err(BudgetError::NotReady);
         }
         let used = state.reserved.saturating_add(state.file_bytes);
-        match used.checked_add(bytes) {
+        match used.checked_add(bytes.max(1)) {
             Some(total) if total <= capacity => {
                 state.reserved = state.reserved.saturating_add(bytes);
                 Ok(())
@@ -223,7 +225,10 @@ mod tests {
         // A dropped reservation returns its bytes.
         let second = budget.try_reserve(15).unwrap();
         assert_eq!(budget.used(), 100);
+        // With nothing left, even an upload of unknown length is refused.
+        assert_eq!(budget.try_reserve(0).err(), Some(BudgetError::Full));
         drop(second);
+        assert!(budget.try_reserve(0).is_ok());
         assert_eq!(budget.used(), 85);
 
         assert_eq!(budget.release(old), Some(30));
