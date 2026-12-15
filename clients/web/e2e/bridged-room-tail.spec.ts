@@ -1,0 +1,88 @@
+import { expect, test, type Page, type Request } from '@playwright/test'
+import { ACCOUNT_ID, openRoom, ROOM_URL } from './helpers'
+
+/**
+ * A bridged room whose recent history is almost all hidden state (a bridge
+ * bot renaming the room hundreds of times) must keep its messages on screen
+ * however often it is re-entered.
+ *
+ * The newest page holds the only messages, and every page behind it is
+ * hidden. Those pages add no height, so the top sentinel stays in its
+ * prefetch band and the automatic scroll-back chain keeps paging. The warm
+ * store keeps the slice and its cursor between visits, so each re-entry's
+ * chain picks up where the last stopped. Once the slice passed the retained
+ * bound, the trim dropped its newest rows: every message, leaving an empty
+ * room behind "Load older messages". Seen in production on a corten SMS
+ * bridge DM: messages on one open, an empty room on the next (#1491).
+ *
+ * jsdom has no IntersectionObserver, so only a browser runs the chain.
+ */
+
+const BRIDGED_ROOM_URL = `/${ACCOUNT_ID}/rooms/${encodeURIComponent('!long:hs')}`
+const NEWEST = 'Bridged message 9'
+const OLDEST = 'Bridged message 0'
+/** How long the room's timeline reads must stay quiet to count as settled. */
+const QUIET_MS = 1000
+
+function isBridgedRoomTimeline(request: Request): boolean {
+  return decodeURIComponent(new URL(request.url()).pathname).endsWith(
+    '/rooms/!long:hs/timeline',
+  )
+}
+
+async function setBridgeNoise(page: Page, enabled: boolean): Promise<void> {
+  const response = await page.request.post(
+    `/__e2e/bridge-noise?enabled=${enabled}`,
+  )
+  expect(response.ok()).toBe(true)
+}
+
+// The mock is one process shared by every spec, so the history swap must not
+// outlive this file. Reset before each test too, so a failed after-hook
+// cannot leak it into the next one.
+test.beforeEach(async ({ page }) => {
+  await setBridgeNoise(page, false)
+})
+test.afterEach(async ({ page }) => {
+  await setBridgeNoise(page, false)
+})
+
+test('re-entering a room of mostly hidden history keeps its messages', async ({
+  page,
+}) => {
+  await setBridgeNoise(page, true)
+  let reads = 0
+  let lastReadAt = Date.now()
+  page.on('request', (request) => {
+    if (isBridgedRoomTimeline(request)) {
+      reads += 1
+      lastReadAt = Date.now()
+    }
+  })
+  await openRoom(page)
+
+  const timeline = page.locator('.timeline')
+  // Six visits: before the fix every third one came up empty, its forward
+  // walk stuck probing 12 h and 24 h above a trimmed tail.
+  for (let visit = 0; visit < 6; visit += 1) {
+    await page.locator(`a[href="${BRIDGED_ROOM_URL}"]`).click()
+    await expect(timeline.getByText(NEWEST)).toBeVisible()
+    // Let the automatic chains run out. A visible message proves only the
+    // first paint; the trim came after it.
+    await expect
+      .poll(() => Date.now() - lastReadAt, { timeout: 10_000 })
+      .toBeGreaterThan(QUIET_MS)
+    await expect(timeline.getByText(NEWEST)).toBeVisible()
+    await expect(timeline.getByText(OLDEST)).toBeVisible()
+    // Still at the live end: nothing was trimmed off it.
+    await expect(
+      timeline.getByRole('button', { name: 'Load newer messages' }),
+    ).toHaveCount(0)
+
+    await page.locator(`a[href="${ROOM_URL}"]`).click()
+    await expect(page.locator('.media-figure').first()).toBeVisible()
+  }
+  // The chain really did page through the hidden history; without that the
+  // visits above would pass against a room too short to trim.
+  expect(reads).toBeGreaterThan(8)
+})

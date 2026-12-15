@@ -1148,6 +1148,77 @@ describe('createTimelineStore', () => {
       expect(store.atEnd.value).toBe(false)
     })
 
+    it('keepTail refuses a page that would trim the tail, without fetching', async () => {
+      let reads = 0
+      server.use(
+        // Counts, then falls through to the paged history behind it.
+        http.get(TIMELINE_PATH, () => {
+          reads += 1
+        }),
+        cursorPagedHistory(1000),
+      )
+      const store = makeStore()
+      await store.loadLatest()
+      // Eleven more pages reach the bound exactly; that one still fits.
+      for (let page = 0; page < 11; page += 1) {
+        expect(await store.loadOlder({ keepTail: true })).toBe(true)
+      }
+      expect(store.events.value).toHaveLength(600)
+      const before = store.events.value.map((e) => e.event_id)
+      const readsBefore = reads
+
+      expect(await store.loadOlder({ keepTail: true })).toBe(false)
+
+      // Nothing fetched, nothing dropped, still at the live end.
+      expect(reads).toBe(readsBefore)
+      expect(store.events.value.map((e) => e.event_id)).toEqual(before)
+      expect(store.events.value.at(-1)?.event_id).toBe('$e999')
+      expect(store.atEnd.value).toBe(true)
+      expect(store.atStart.value).toBe(false)
+
+      // Without it, the same call pages and trims as before.
+      expect(await store.loadOlder()).toBe(true)
+      expect(store.events.value.at(-1)?.event_id).toBe('$e949')
+      expect(store.atEnd.value).toBe(false)
+    })
+
+    it('keepTail drops a page that live rows pushed over the bound in flight', async () => {
+      let hold: Promise<void> | null = null
+      const cursors: (string | null)[] = []
+      server.use(
+        // Records and optionally stalls, then falls through to the history.
+        http.get(TIMELINE_PATH, async ({ request }) => {
+          cursors.push(new URL(request.url).searchParams.get('cursor'))
+          if (hold !== null) await hold
+        }),
+        cursorPagedHistory(1000),
+      )
+      const store = makeStore()
+      await store.loadLatest()
+      for (let page = 0; page < 10; page += 1) {
+        await store.loadOlder()
+      }
+      expect(store.events.value).toHaveLength(550)
+
+      let release = () => {}
+      hold = new Promise((resolve) => {
+        release = resolve
+      })
+      const older = store.loadOlder({ keepTail: true })
+      // One live row lands while the page is in flight: 551 + 50 > 600.
+      store.ingestLive(event('$live', 500_000))
+      release()
+
+      expect(await older).toBe(false)
+      expect(store.events.value).toHaveLength(551)
+      expect(store.events.value.at(-1)?.event_id).toBe('$live')
+      expect(store.atEnd.value).toBe(true)
+      // The cursor did not move: a later read asks for the same page.
+      hold = null
+      await store.loadOlder()
+      expect(cursors.at(-1)).toBe(cursors.at(-2))
+    })
+
     it('a trimmed slice stops taking live events and walks back forward', async () => {
       server.use(cursorPagedHistory(1000))
       const store = makeStore()

@@ -296,8 +296,16 @@ export interface TimelineStore {
    * `true`. Runs of state events, redactions, or thread replies are ordinary
    * history, and treating them as failure is what strands an automatic
    * scroll-back on the message before them.
+   *
+   * `keepTail` refuses a page that would push the slice past its retained
+   * bound, because the trim drops the *newest* rows. An automatic chain
+   * passes it while the reader is looking at the slice's tail. Without it, a
+   * chain crossing a long run of hidden state events (a bridge renaming a
+   * room hundreds of times) trimmed away every message the reader had open,
+   * leaving an empty room behind a "Load older" button. A refusal returns
+   * `false` without fetching, the same signal as any other "stop paging".
    */
-  loadOlder(): Promise<boolean>
+  loadOlder(options?: { keepTail?: boolean }): Promise<boolean>
   /**
    * Append the next newer run after a jump (forward scroll toward the
    * present). The read API pages backwards only, so this probes `at_ts`
@@ -725,6 +733,15 @@ export function createTimelineStore(
     }
     const echoes = slice.filter((event) => event.localEcho !== undefined)
     return [...history.slice(0, RETAINED_EVENT_LIMIT), ...echoes]
+  }
+
+  /** Whether prepending `incoming` history rows would make the trim drop any. */
+  function wouldTrimTail(incoming: number): boolean {
+    let history = 0
+    for (const event of events.value) {
+      if (event.localEcho === undefined) history += 1
+    }
+    return history + incoming > RETAINED_EVENT_LIMIT
   }
 
   /**
@@ -2471,9 +2488,21 @@ export function createTimelineStore(
       return ok
     },
 
-    async loadOlder() {
+    async loadOlder(options) {
       const cursor = nextCursor.value
       if (cursor === null || loadingOlder.value) {
+        return false
+      }
+      const keepTail = options?.keepTail === true
+      // A full page is the most the server can return, so checking against
+      // it here saves the fetch. The check after the fetch is the one that
+      // counts: live rows can land while the page is in flight.
+      if (keepTail && wouldTrimTail(PAGE_LIMIT)) {
+        perfMark('timeline:older:kept-tail', {
+          roomId,
+          loaded: events.value.length,
+          fetched: false,
+        })
         return false
       }
       loadingOlder.value = true
@@ -2484,6 +2513,16 @@ export function createTimelineStore(
         // it was fetched against no longer describes the loaded slice —
         // prepending would splice unrelated history in. Drop it (WCR-03).
         if (page === null || generation !== sliceGeneration) {
+          return false
+        }
+        if (keepTail && wouldTrimTail(page.events.length)) {
+          // Dropped whole. Prepending only part of it would leave the cursor
+          // pointing past rows the slice never held.
+          perfMark('timeline:older:kept-tail', {
+            roomId,
+            loaded: events.value.length,
+            fetched: true,
+          })
           return false
         }
         const merged = [...page.events, ...events.value]

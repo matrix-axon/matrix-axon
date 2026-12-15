@@ -3042,6 +3042,13 @@ function Timeline({
     // The cap therefore bounds an *unattended* chain, not a session: a reader
     // who keeps scrolling walks as far back as they keep asking for, which is
     // the intent. What bounds memory is the store's retained-slice trim.
+    //
+    // That trim drops the newest rows, so the chain must not set it off while
+    // the reader is looking at them. Hidden events add no height, so a room
+    // whose recent history is mostly bridge state keeps the tail on screen
+    // and the top sentinel in band at once. Paging past the bound there
+    // emptied the view (`keepTail`). A reader who has scrolled up is reading
+    // the old end, and the trim stays as it was.
     const pump = async () => {
       if (timeline.atStart.value) {
         // Nothing left to page. Bailing before the chain starts, rather than
@@ -3087,7 +3094,16 @@ function Timeline({
               page,
               loaded: timeline.events.value.length,
             })
-            const advanced = await timeline.loadOlder()
+            // Measured per page, not per chain: a reader can scroll away from
+            // the tail mid-chain, and from then on trimming it is harmless.
+            // Read live, since the sentinel's ref can run before the
+            // scroller's on mount.
+            const tailRoot = scroller.current ?? sentinel.closest('.timeline')
+            const keepTail =
+              tailRoot instanceof HTMLElement
+                ? isScrolledToTimelineBottom(tailRoot)
+                : stickToBottom.current
+            const advanced = await timeline.loadOlder({ keepTail })
             perfMark('timeline:auto-page:fetched', {
               page,
               advanced,

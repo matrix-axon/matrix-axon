@@ -3702,10 +3702,46 @@ describe('RoomPage', () => {
       expect(calls).toBe(6)
     })
 
+    /**
+     * Give every timeline scroller a reader who has scrolled up to the old
+     * end: jsdom's all-zero geometry otherwise reads as "at the tail", where
+     * the chain keeps the newest rows rather than paging past the retained
+     * cap. On the prototype, so it is in place before the scroller mounts.
+     * Returns the restore.
+     */
+    function scrollAwayFromTail(): () => void {
+      const saved = ['scrollHeight', 'clientHeight'].map(
+        (key) =>
+          [
+            key,
+            Object.getOwnPropertyDescriptor(Element.prototype, key),
+          ] as const,
+      )
+      for (const [key, original] of saved) {
+        Object.defineProperty(Element.prototype, key, {
+          configurable: true,
+          get(this: Element) {
+            if (this.classList.contains('timeline')) {
+              return key === 'scrollHeight' ? 5000 : 500
+            }
+            return original?.get?.call(this) ?? 0
+          },
+        })
+      }
+      return () => {
+        for (const [key, original] of saved) {
+          if (original !== undefined) {
+            Object.defineProperty(Element.prototype, key, original)
+          }
+        }
+      }
+    }
+
     it('keeps paging after the slice reaches its retained cap', async () => {
       // Full pages, so the store starts trimming its newest end partway
       // through. A chain that measured progress by slice *length* would read
-      // the trim as "nothing loaded" and stall from there on.
+      // the trim as "nothing loaded" and stall from there on. The reader has
+      // scrolled up, so the trimmed rows are off screen.
       let calls = 0
       server.use(
         http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
@@ -3729,14 +3765,82 @@ describe('RoomPage', () => {
         `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
       )
       const { fire } = installIntersectionObserver()
-      render(routedRoomPage(testServices()))
-      await waitFor(() => expect(calls).toBe(1))
+      const restore = scrollAwayFromTail()
+      try {
+        const { container } = render(routedRoomPage(testServices()))
+        await waitFor(() => expect(calls).toBe(1))
+        const scroller = await waitFor(() => {
+          const found = container.querySelector<HTMLElement>('.timeline')
+          expect(found).not.toBeNull()
+          return found!
+        })
+        // Past the mount-time pins (the composer focus re-pins two frames
+        // later), the reader scrolls up, off the tail.
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        scroller.scrollTop = 0
+        fireEvent.scroll(scroller)
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(scroller.scrollTop).toBe(0)
 
-      // Four arrivals at the top: 20 pages, well past the 12-page cap.
-      for (const expected of [6, 11, 16, 21]) {
+        // Four arrivals at the top: 20 pages, well past the 12-page cap.
+        for (const expected of [6, 11, 16, 21]) {
+          await fire()
+          await waitFor(() => expect(calls).toBe(expected))
+        }
+      } finally {
+        restore()
+      }
+    })
+
+    it('stops at the retained cap rather than trim the tail in view', async () => {
+      // A bridged room: the newest page holds the only message, and every
+      // page behind it is hidden state. Nothing adds height, so the reader
+      // sees the tail and the top sentinel at once. Paging past the cap
+      // trimmed the newest rows, message included, and left an empty room
+      // behind "Load older messages".
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { findByText, getByText, queryByRole } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+
+      // The head and eleven older pages fill the cap exactly; arrivals past
+      // that fetch nothing.
+      for (const expected of [6, 11, 12, 12]) {
         await fire()
         await waitFor(() => expect(calls).toBe(expected))
       }
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(calls).toBe(12)
+      expect(getByText('still here')).toBeTruthy()
+      expect(queryByRole('button', { name: 'Load newer messages' })).toBeNull()
     })
 
     it('crosses a page that lands but adds nothing to the slice', async () => {
