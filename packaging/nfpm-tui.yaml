@@ -37,3 +37,14 @@ contents:
     dst: /usr/share/doc/axon-tui/THIRDPARTY
     file_info:
       mode: 0644
+
+# The binary is built on ubuntu-22.04 (glibc 2.35) and nFPM does not derive
+# shared-library dependencies, so the floor is declared by hand. Keep it in
+# step with scripts/assert-glibc-floor.sh in the package workflow.
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+  rpm:
+    depends:
+      - glibc >= 2.35

@@ -81,6 +81,13 @@ case $depends in
 	;;
 esac
 
+# nFPM does not derive library dependencies; the glibc 2.35 floor is declared.
+if [ "$depends" != "libc6 (>= 2.35)" ]; then
+	echo "unexpected deb Depends: $depends" >&2
+	exit 1
+fi
+rpm -qp --requires "$rpm" 2>/dev/null | grep -qx 'glibc >= 2.35'
+
 rpm -qp --queryformat '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n' "$rpm" | grep -qx 'axon-tui 9.9.9 1 x86_64'
 rpm -qp --list "$rpm" | grep -Fq /usr/bin/axon-tui
 rpm -qp --queryformat '%{ARCH}\n' "$work/out-arm64/axon-tui-9.9.9-1.aarch64.rpm" | grep -qx aarch64
