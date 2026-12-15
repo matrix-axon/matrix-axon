@@ -3097,12 +3097,19 @@ function Timeline({
             // Measured per page, not per chain: a reader can scroll away from
             // the tail mid-chain, and from then on trimming it is harmless.
             // Read live, since the sentinel's ref can run before the
-            // scroller's on mount.
+            // scroller's on mount. `keyboardPin` comes first: while the
+            // keyboard opens, its scroll lands with a transient
+            // `clientHeight`, and both the geometry and `stickToBottom` (which
+            // `onScroll` has just overwritten) read "scrolled up" for a
+            // reader who never left the tail. The pump's frame runs before
+            // the pin's, so without this one page trimmed the tail on every
+            // composer focus once the slice sat at the cap.
             const tailRoot = scroller.current ?? sentinel.closest('.timeline')
             const keepTail =
-              tailRoot instanceof HTMLElement
+              keyboardPin.current ||
+              (tailRoot instanceof HTMLElement
                 ? isScrolledToTimelineBottom(tailRoot)
-                : stickToBottom.current
+                : stickToBottom.current)
             const advanced = await timeline.loadOlder({ keepTail })
             perfMark('timeline:auto-page:fetched', {
               page,

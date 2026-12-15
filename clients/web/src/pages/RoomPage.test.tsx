@@ -3843,6 +3843,71 @@ describe('RoomPage', () => {
       expect(queryByRole('button', { name: 'Load newer messages' })).toBeNull()
     })
 
+    it('holds the tail at the cap through the keyboard’s transient scroll', async () => {
+      // The slice sits at the cap with the tail on screen. Focusing the
+      // composer brings the keyboard up, and its scroll lands while
+      // `clientHeight` is still mid-animation: the geometry, and the
+      // `stickToBottom` that `onScroll` just wrote, both read "scrolled up".
+      // The scroll-back pump runs before the pin's frame, so reading either
+      // one trimmed the newest page, message included, on every focus.
+      let calls = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [] }),
+        ),
+        http.get(TIMELINE_PATH, () => {
+          calls += 1
+          return HttpResponse.json({
+            data: {
+              events: [
+                ...(calls === 1
+                  ? [event('$newest', T0, { body: 'still here' })]
+                  : []),
+                ...Array.from({ length: calls === 1 ? 49 : 50 }, (_, i) =>
+                  hidden(`$s${calls}-${i}`, T0 - calls * 100 - i),
+                ),
+              ],
+              next_cursor: `older-${calls}`,
+            },
+          })
+        }),
+      )
+      window.history.replaceState(
+        null,
+        '',
+        `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+      )
+      const { fire } = installIntersectionObserver()
+      const { container, findByText, getByText } = render(
+        routedRoomPage(testServices()),
+      )
+      await findByText('still here')
+      for (const expected of [6, 11, 12]) {
+        await fire()
+        await waitFor(() => expect(calls).toBe(expected))
+      }
+
+      // Focus at the tail arms the pin; then the keyboard's scroll arrives
+      // with a transient height that reads as scrolled up.
+      const scroller = container.querySelector<HTMLElement>('.timeline')!
+      container.querySelector('textarea')!.focus()
+      Object.defineProperty(scroller, 'scrollHeight', {
+        configurable: true,
+        value: 1000,
+      })
+      Object.defineProperty(scroller, 'clientHeight', {
+        configurable: true,
+        value: 460,
+      })
+      scroller.scrollTop = 0
+      fireEvent.scroll(scroller)
+      await fire()
+
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(calls).toBe(12)
+      expect(getByText('still here')).toBeTruthy()
+    })
+
     it('crosses a page that lands but adds nothing to the slice', async () => {
       // The reported stall: scroll-back stopping at the same message on every
       // browser. A page can advance the cursor while contributing no events
