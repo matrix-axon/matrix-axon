@@ -340,6 +340,9 @@ Composer insertion is covered by `clients/web/e2e/composer-emoji.spec.ts`: immed
 No recorded demo scene covers the composer emoji picker yet.
 A recorded demo scene for pack selection remains outstanding; the existing `react` scene continues to demonstrate Unicode reactions.
 
+The desktop `shortcuts` scene opens the help overlay, which lists the shortcut for quoting composer lines.
+`clients/web/e2e/composer-formatting.spec.ts` exercises the draft edit, undo and redo, and the rendered block quote.
+
 Standalone sticker selection is covered by `clients/web/e2e/stickers.spec.ts`, including personal and room packs, room/thread sends, draft preservation, original image rendering, keyboard dismissal, and narrow viewport containment.
 It is not yet shown in the recorded demo.
 
