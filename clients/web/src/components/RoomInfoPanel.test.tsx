@@ -2002,6 +2002,79 @@ it('pages matching members from the server and refreshes coverage and roles on a
   expect(reads.slice(4)).toEqual([['CÁ', null]])
 })
 
+it('loads all search matches progressively, stops the active read, and resumes from the held cursor', async () => {
+  const reads: Array<[string | null, string | null, string | null]> = []
+  let pending:
+    { signal: AbortSignal; resolve: (response: Response) => void } | undefined
+  const rows = ['Alice', 'Alicia', 'Alina'].map((display_name) => ({
+    user_id: `@${display_name.toLowerCase()}:hs`,
+    display_name,
+    membership: 'join',
+  }))
+  const reply = (index: number, next_cursor: string | null) =>
+    HttpResponse.json({
+      data: memberPage([rows[index]!], {
+        total: rows.length,
+        next_cursor,
+        complete: false,
+        snapshot: { status: 'forbidden', refresh: { state: 'idle' } },
+      }),
+    })
+  server.use(
+    http.get(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
+      ({ request }) => {
+        const params = new URL(request.url).searchParams
+        const q = params.get('q')
+        const cursor = params.get('cursor')
+        reads.push([q, cursor, params.get('limit')])
+        if (q === null) return HttpResponse.json({ data: memberPage() })
+        if (cursor === null) return reply(0, 'second')
+        if (cursor === 'second') return reply(1, 'third')
+        if (pending) return reply(2, null)
+        return new Promise<Response>((resolve) => {
+          pending = { signal: request.signal, resolve }
+        })
+      },
+    ),
+    ...handlers(),
+  )
+  const view = renderPanel(FIRST)
+  const region = within(view.getByRole('region', { name: 'Members' }))
+  fireEvent.input(region.getByLabelText('Search members'), {
+    target: { value: 'Ali' },
+  })
+  expect(await region.findByText('Alice')).toBeTruthy()
+
+  fireEvent.click(region.getByRole('button', { name: 'Show all' }))
+  expect(
+    await region.findByText(
+      /Showing 2 of 3 available matches\. Loading more pages/,
+    ),
+  ).toBeTruthy()
+  await waitFor(() => expect(pending).toBeDefined())
+  fireEvent.click(region.getByRole('button', { name: 'Stop loading' }))
+  expect(pending?.signal.aborted).toBe(true)
+  pending?.resolve(reply(2, null))
+  expect(region.queryByText('Alina')).toBeNull()
+  expect(region.getByText('Alicia')).toBeTruthy()
+
+  fireEvent.click(region.getByRole('button', { name: 'Show all' }))
+  expect(await region.findByText('Alina')).toBeTruthy()
+  expect(
+    region.getByText(
+      /Showing 3 of 3 available matches.*homeserver denied access/,
+    ),
+  ).toBeTruthy()
+  expect(region.queryByRole('button', { name: 'Show more' })).toBeNull()
+  expect(reads.filter(([query]) => query !== null)).toEqual([
+    ['Ali', null, '50'],
+    ['Ali', 'second', '500'],
+    ['Ali', 'third', '500'],
+    ['Ali', 'third', '500'],
+  ])
+})
+
 it('keeps the last loaded rows when a member refresh fails and recovers on retry', async () => {
   let fail = false
   server.use(

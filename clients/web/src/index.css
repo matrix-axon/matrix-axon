@@ -5469,6 +5469,13 @@ span.composer-attachment-thumb {
   font-size: 0.85rem;
 }
 
+.member-list-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
 .member-list-status {
   display: grid;
   gap: 0.25rem;
@@ -5495,6 +5502,27 @@ span.composer-attachment-thumb {
   gap: 0.55rem;
   padding: 0.35rem 0;
   border-top: 1px solid var(--border);
+}
+
+.member-list-windowed {
+  --member-row-pitch: 4.5rem;
+  position: relative;
+  block-size: calc(var(--member-row-pitch) * var(--member-count));
+  overflow-anchor: none;
+}
+
+.member-list-windowed .member-row {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: calc(var(--member-row-pitch) * var(--member-index));
+  block-size: var(--member-row-pitch);
+  box-sizing: border-box;
+}
+
+.member-list-windowed .member-copy > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .member-status {

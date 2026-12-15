@@ -218,7 +218,9 @@ For an eligible joined room, it queues one unfiltered homeserver membership requ
 The legacy `GET …/members` still returns its unpaginated projection for sender names and mentions and never requests a snapshot.
 
 In the web client, open Room Information and go to Members.
-Search by name or Matrix ID, or choose **Show more** to continue through the results.
+Search by name or Matrix ID.
+Choose **Show more** for the next page or **Show all** to load all available matches in batches.
+**Stop loading** cancels the bulk read and keeps the pages already loaded.
 The panel shows whether the full list is available, being fetched, or unavailable, alongside each member's resolved power level when the server can supply it.
 
 - `membership` accepts any comma-separated subset of `join`, `invite`, `knock` and `ban`, in any order.

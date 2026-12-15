@@ -9,10 +9,11 @@ type MemberPage = components['schemas']['MemberPage']
 type PageMember = components['schemas']['PageMember']
 
 const PAGE_SIZE = 50
+const BULK_PAGE_SIZE = 500
 const SEARCH_DELAY_MS = 250
 const CHANGE_DELAY_MS = 150
 
-type Read = 'refresh' | 'more'
+type Read = 'refresh' | 'more' | 'all'
 type Timer = ReturnType<typeof setTimeout>
 
 interface RoomTarget {
@@ -26,7 +27,6 @@ interface MemberSession extends RoomTarget {
   searchTimer?: Timer
   changeTimer?: Timer
   refreshPending: boolean
-  pagesLoaded: number
 }
 
 interface MemberListState {
@@ -62,25 +62,41 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
 
   async function read(owner: MemberSession, mode: Read) {
     const previous = state.peek()
-    const more = mode === 'more'
-    const pages = more ? 1 : Math.max(1, owner.pagesLoaded)
+    const append = mode !== 'refresh'
+    const batchSize = mode === 'more' ? PAGE_SIZE : BULK_PAGE_SIZE
+    // Refresh the open slice even if it mixed small and bulk pages. The server
+    // scopes the cursor to the filters, so the limit can change mid-walk.
+    const retained = previous.page?.members.length ?? 0
     const request = new AbortController()
     owner.request = request
     state.value = { ...previous, loading: mode, error: null }
 
     const applied = () => session === owner && owner.request === request
     const members = new Map<string, PageMember>()
-    if (more && previous.page !== null) {
+    if (append && previous.page !== null) {
       for (const member of previous.page.members)
         members.set(member.user_id, member)
     }
-    let cursor = more ? previous.page?.next_cursor : null
-    let page: MemberPage | null = null
-    let pagesRead = 0
+    let cursor = append ? previous.page?.next_cursor : null
+    const cursors = new Set<string>()
     const q = previous.filter.trim()
+    const publish = (page: MemberPage) => {
+      state.value = {
+        ...state.peek(),
+        page: { ...page, members: [...members.values()] },
+      }
+    }
 
     try {
-      while (pagesRead < pages) {
+      do {
+        if (cursor != null) {
+          if (cursors.has(cursor))
+            throw new Error('The server repeated a member page.')
+          cursors.add(cursor)
+        }
+        const limit = append
+          ? batchSize
+          : Math.min(batchSize, retained - members.size || PAGE_SIZE)
         const { data, error, response } = await api.GET(
           '/v1/accounts/{account_id}/rooms/{room_id}/members/page',
           {
@@ -88,7 +104,7 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
               path: { account_id: owner.accountId, room_id: owner.roomId },
               query: {
                 q: q || undefined,
-                limit: PAGE_SIZE,
+                limit,
                 cursor: cursor ?? undefined,
               },
             },
@@ -97,7 +113,7 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
         )
         if (!applied()) return
         if (data === undefined) {
-          if (more && response.status === 400) {
+          if (append && response.status === 400) {
             // An oversized sort key can disappear while its cursor is held.
             owner.refreshPending = true
             return
@@ -105,20 +121,16 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
           state.value = { ...state.peek(), error: apiErrorMessage(error) }
           return
         }
-        page = data.data
+        const page = data.data
         for (const member of page.members) members.set(member.user_id, member)
         cursor = page.next_cursor
-        pagesRead += 1
-        if (cursor == null) break
-      }
-
-      if (page !== null) {
-        owner.pagesLoaded = more ? owner.pagesLoaded + 1 : pagesRead
-        state.value = {
-          ...state.peek(),
-          page: { ...page, members: [...members.values()] },
-        }
-      }
+        // Publish each explicitly requested page for progress and cancellation.
+        // A refresh replaces the previous slice only when the replay finishes.
+        if (append || cursor == null || members.size >= retained) publish(page)
+      } while (
+        cursor != null &&
+        (mode === 'all' || (!append && members.size < retained))
+      )
     } catch (cause) {
       if (applied()) {
         state.value = {
@@ -128,14 +140,18 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
       }
     } finally {
       if (applied()) {
-        owner.request = undefined
-        if (owner.refreshPending) {
-          owner.refreshPending = false
-          void read(owner, 'refresh')
-        } else {
-          state.value = { ...state.peek(), loading: null }
-        }
+        finish(owner)
       }
+    }
+  }
+
+  function finish(owner: MemberSession) {
+    owner.request = undefined
+    if (owner.refreshPending) {
+      owner.refreshPending = false
+      void read(owner, 'refresh')
+    } else {
+      state.value = { ...state.peek(), loading: null }
     }
   }
 
@@ -180,8 +196,19 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
     session = null
     state.value = emptyMemberList(key)
     if (target === null || key === null) return
-    session = { ...target, key, refreshPending: false, pagesLoaded: 0 }
+    session = { ...target, key, refreshPending: false }
     void read(session, 'refresh')
+  }
+
+  function append(key: string, mode: 'all' | 'more') {
+    const previous = state.peek()
+    if (
+      session?.key === key &&
+      previous.loading === null &&
+      previous.page?.next_cursor != null
+    ) {
+      void read(session, mode)
+    }
   }
 
   return {
@@ -196,7 +223,6 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
         return
       }
       cancel(owner)
-      owner.pagesLoaded = 0
       state.value = { ...emptyMemberList(key), filter, loading: 'refresh' }
       owner.searchTimer = setTimeout(() => {
         owner.searchTimer = undefined
@@ -206,14 +232,13 @@ export function createRoomMembersStore(api: ApiClient, live: LiveConnection) {
     refresh(key: string) {
       if (session?.key === key) refresh(session)
     },
-    loadMore(key: string) {
-      if (
-        session?.key === key &&
-        state.peek().loading === null &&
-        state.peek().page?.next_cursor != null
-      ) {
-        void read(session, 'more')
-      }
+    loadMore: (key: string) => append(key, 'more'),
+    loadAll: (key: string) => append(key, 'all'),
+    stopLoadingAll(key: string) {
+      const owner = session
+      if (owner?.key !== key || state.peek().loading !== 'all') return
+      owner.request?.abort()
+      finish(owner)
     },
   }
 }

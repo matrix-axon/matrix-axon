@@ -65,6 +65,7 @@ import { Lightbox, LightboxImage } from './Lightbox'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
 import { PinnedMessageList } from './PinnedMessages'
 import { useLinkedRoomEntry } from './linked-room-entry'
+import { RoomMemberList } from './RoomMemberList'
 import { RoomSettingsForm } from './RoomSettingsForm'
 import { SpaceBrowsePanel } from './SpaceBrowsePanel'
 import { useModalFocus } from './use-modal-focus'
@@ -1016,16 +1017,33 @@ export function RoomInfoPanel({
       <section class="room-info-section" aria-labelledby="room-info-members">
         <div class="room-info-section-head">
           <h3 id="room-info-members">Members</h3>
-          <button
-            type="button"
-            class="ghost"
-            disabled={memberList?.loading != null}
-            onClick={() => roomMembers.refresh(detailsKey)}
-          >
-            {memberList?.loading === 'refresh' && memberPage !== null
-              ? 'Refreshing…'
-              : 'Refresh'}
-          </button>
+          <div class="member-list-actions">
+            <button
+              type="button"
+              class="ghost"
+              disabled={
+                memberList?.loading !== 'all' &&
+                (memberList?.loading != null || memberPage?.next_cursor == null)
+              }
+              onClick={() => {
+                if (memberList?.loading === 'all')
+                  roomMembers.stopLoadingAll(detailsKey)
+                else roomMembers.loadAll(detailsKey)
+              }}
+            >
+              {memberList?.loading === 'all' ? 'Stop loading' : 'Show all'}
+            </button>
+            <button
+              type="button"
+              class="ghost"
+              disabled={memberList?.loading != null}
+              onClick={() => roomMembers.refresh(detailsKey)}
+            >
+              {memberList?.loading === 'refresh' && memberPage !== null
+                ? 'Refreshing…'
+                : 'Refresh'}
+            </button>
+          </div>
         </div>
         <label class="member-filter">
           Search members
@@ -1072,7 +1090,8 @@ export function RoomInfoPanel({
                 {filter.trim() === ''
                   ? 'available members'
                   : 'available matches'}
-                . {memberListCoverage(memberPage)}
+                . {memberList?.loading === 'all' && 'Loading more pages… '}
+                {memberListCoverage(memberPage)}
               </p>
             )}
             {memberPage.roles === 'unavailable' && (
@@ -1093,12 +1112,14 @@ export function RoomInfoPanel({
             </p>
           )
         ) : (
-          <ol class="member-list">
-            {roster.map((member) => {
+          <RoomMemberList
+            members={roster}
+            ownUserId={ownUserId}
+            renderMember={(member) => {
               const display = memberDisplay(member)
               const dmLabel = `Open DM with ${display} (${member.user_id})`
               return (
-                <li class="member-row" key={member.user_id}>
+                <>
                   {member.user_id === ownUserId ? (
                     <span class="member-person">
                       <UserAvatar
@@ -1108,8 +1129,10 @@ export function RoomInfoPanel({
                         member={member}
                       />
                       <span class="member-copy">
-                        <span class="member-name">{display}</span>
-                        <code>{member.user_id}</code>
+                        <span class="member-name" title={display}>
+                          {display}
+                        </span>
+                        <code title={member.user_id}>{member.user_id}</code>
                       </span>
                     </span>
                   ) : (
@@ -1130,8 +1153,10 @@ export function RoomInfoPanel({
                         member={member}
                       />
                       <span class="member-copy">
-                        <span class="member-name">{display}</span>
-                        <code>{member.user_id}</code>
+                        <span class="member-name" title={display}>
+                          {display}
+                        </span>
+                        <code title={member.user_id}>{member.user_id}</code>
                       </span>
                     </button>
                   )}
@@ -1161,10 +1186,10 @@ export function RoomInfoPanel({
                       </span>
                     )}
                   </div>
-                </li>
+                </>
               )
-            })}
-          </ol>
+            }}
+          />
         )}
         {memberPage?.next_cursor != null && (
           <button

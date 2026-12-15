@@ -57,6 +57,8 @@ before starting a milestone.
   Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
   The rail dialog refreshes direct children on root link changes, hierarchy invalidation, and reconnect, through local reads up to the hierarchy page limit.
 - **Room Information members** use `/members/page` (ADR 0137) with server search, snapshot coverage, and resolved power levels.
+  **Show all** reads the current query in batches of 500 and **Stop loading** keeps the pages already loaded.
+  Long rosters window their rows inside the panel's scrollport.
   The panel replays its loaded pages on a matching `members` frame, on reconnect, and after invite and cancel-invite.
   Closing the panel releases the list and reopening it starts at page one.
   The room-open `/members` projection supplies display names and mentions.

@@ -1010,6 +1010,96 @@ for (const width of [390, 1024, 1440]) {
   })
 }
 
+for (const width of [390, 1440]) {
+  test(`room information loads all members in a bounded window at ${width}px`, async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.setViewportSize({ width, height: 844 })
+    const total = 1051
+    const reads: Array<[number, number]> = []
+    await page.route(/\/rooms\/[^/]+\/members\/page(?:\?.*)?$/, (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const start = Number(params.get('cursor') ?? 0)
+      const limit = Number(params.get('limit'))
+      reads.push([start, limit])
+      const end = Math.min(start + limit, total)
+      return route.fulfill({
+        json: {
+          data: {
+            members: Array.from({ length: end - start }, (_, index) => ({
+              user_id: `@member${start + index}:hs`,
+              display_name: `Member ${start + index}`,
+              membership: 'join',
+              power_level: 0,
+            })),
+            complete: true,
+            snapshot: { status: 'available', refresh: { state: 'idle' } },
+            roles: 'resolved',
+            total,
+            next_cursor: end === total ? null : String(end),
+          },
+        },
+      })
+    })
+
+    await page.goto(ROOM_URL)
+    await page.getByRole('button', { name: 'Open room information' }).click()
+    const panel = page.getByRole('complementary', { name: 'Room information' })
+    const section = panel.getByRole('region', { name: 'Members' })
+    const showAll = section.getByRole('button', { name: 'Show all' })
+    const refresh = section.getByRole('button', {
+      name: 'Refresh',
+      exact: true,
+    })
+    await expect(showAll).toBeEnabled()
+    expect((await showAll.boundingBox())!.x).toBeLessThan(
+      (await refresh.boundingBox())!.x,
+    )
+    await showAll.click()
+    await expect(
+      section.getByText(/Showing 1051 of 1051 available members/),
+    ).toBeVisible()
+    expect(reads).toEqual([
+      [0, 50],
+      [50, 500],
+      [550, 500],
+      [1050, 500],
+    ])
+    await expect(showAll).toBeDisabled()
+
+    const rows = section.getByRole('listitem')
+    expect(await rows.count()).toBeLessThan(50)
+    const edge = rows.last()
+    const position = Number(await edge.getAttribute('aria-posinset'))
+    await edge
+      .getByRole('button')
+      .evaluate((button: HTMLButtonElement) =>
+        button.focus({ preventScroll: true }),
+      )
+    await page.keyboard.press('Tab')
+    await expect(
+      section.getByRole('button', {
+        name: `Open DM with Member ${position} (@member${position}:hs)`,
+      }),
+    ).toBeFocused()
+
+    await panel.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    const last = section.getByRole('button', {
+      name: 'Open DM with Member 1050 (@member1050:hs)',
+    })
+    await expect(last).toBeInViewport()
+    await expect(
+      section.getByRole('button', {
+        name: `Open DM with Member ${position} (@member${position}:hs)`,
+      }),
+    ).toBeFocused()
+    expect(await rows.count()).toBeLessThan(50)
+  })
+}
+
 test('collapsing the sidebar survives a reload', async ({ page }) => {
   await openRoom(page)
 
