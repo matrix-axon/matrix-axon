@@ -234,6 +234,9 @@ pub enum MediaSendAdmission {
     Conflict(MediaSendConflict),
     /// This upload is missing, expired, or claimed by something else.
     UploadUnavailable(Uuid),
+    /// The request names this upload more than once. Nothing was looked up
+    /// or claimed: ADR 0143 section 1 requires distinct ids.
+    DuplicateUpload(Uuid),
     /// Other admissions of the same transaction kept inserting and abandoning
     /// it while this one waited. Nothing was claimed; try again shortly.
     Contended,
@@ -321,11 +324,19 @@ impl Store {
     ///   conflict, and a retry of any other send gets the current status.
     ///
     /// Reserving claims every upload in the same transaction: all of them,
-    /// or none and [`MediaSendAdmission::UploadUnavailable`].
+    /// or none and [`MediaSendAdmission::UploadUnavailable`]. A request that
+    /// names an upload twice is [`MediaSendAdmission::DuplicateUpload`],
+    /// before anything is looked up.
     pub async fn begin_media_send_admission(
         &self,
         request: &MediaSendAdmissionRequest<'_>,
     ) -> Result<MediaSendAdmission, StoreError> {
+        // `reserve` pairs each requested id with one claimed row, so a
+        // repeated id would name one upload twice. Refuse it up front.
+        let mut seen = std::collections::HashSet::with_capacity(request.upload_ids.len());
+        if let Some(repeated) = request.upload_ids.iter().find(|id| !seen.insert(**id)) {
+            return Ok(MediaSendAdmission::DuplicateUpload(*repeated));
+        }
         let mut tx = self.pool.begin().await?;
         let mut tries = 0;
         let row = loop {
@@ -669,7 +680,11 @@ impl Store {
     /// it was settled already.
     ///
     /// `failed` is the caller's claim that the event was never stored: a
-    /// failure before the event request, or an explicit rejection of it.
+    /// failure before the event request, or an explicit rejection of it. It
+    /// settles any active attempt. `sent` and `outcome_unknown` say the event
+    /// request was transmitted, so they settle only a `sending` attempt whose
+    /// dispatch marker is written; for any other attempt they are `None` and
+    /// change nothing.
     pub async fn settle_media_send(
         &self,
         send_id: Uuid,
@@ -677,7 +692,11 @@ impl Store {
         settlement: MediaSendSettlement<'_>,
         retry_retention: Duration,
     ) -> Result<Option<SettledMediaSend>, StoreError> {
-        self.settle_from(send_id, attempt, ACTIVE, settlement, retry_retention)
+        let from = match settlement {
+            MediaSendSettlement::Failed { .. } => ACTIVE,
+            MediaSendSettlement::Sent { .. } | MediaSendSettlement::OutcomeUnknown => &["sending"],
+        };
+        self.settle_from(send_id, attempt, from, settlement, retry_retention)
             .await
     }
 
@@ -743,14 +762,20 @@ impl Store {
         settlement: MediaSendSettlement<'_>,
         retry_retention: Duration,
     ) -> Result<Option<SettledMediaSend>, StoreError> {
+        // Only a failure can settle an attempt whose event request was never
+        // transmitted, and the marker precedes every transmission.
+        let needs_marker = !matches!(settlement, MediaSendSettlement::Failed { .. });
         let mut tx = self.pool.begin().await?;
         let held: Option<(Uuid,)> = sqlx_core::query_as::query_as(
             "SELECT send_id FROM media_sends \
-             WHERE send_id = $1 AND attempt = $2 AND state = ANY($3) FOR UPDATE",
+             WHERE send_id = $1 AND attempt = $2 AND state = ANY($3) \
+               AND (NOT $4 OR dispatched_attempt = attempt) \
+             FOR UPDATE",
         )
         .bind(send_id)
         .bind(attempt)
         .bind(from)
+        .bind(needs_marker)
         .fetch_optional(&mut *tx)
         .await?;
         if held.is_none() {

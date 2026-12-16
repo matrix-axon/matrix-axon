@@ -283,6 +283,21 @@ async fn claims_are_all_or_nothing_and_abandoning_releases_them() {
         txn.begin(&store, None, &[original, missing]).await,
         MediaSendAdmission::UploadUnavailable(id) if id == missing
     ));
+    assert!(matches!(
+        txn.begin(&store, None, &[original, original]).await,
+        MediaSendAdmission::DuplicateUpload(id) if id == original
+    ));
+    assert_eq!(
+        upload_row(&pool, original).await,
+        Some(("staged".into(), None))
+    );
+    let rows: (i64,) =
+        sqlx_core::query_as::query_as("SELECT count(*) FROM media_sends WHERE txn_id = $1")
+            .bind(&txn.txn_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.0, 0, "a repeated id reserves nothing");
     assert_eq!(
         upload_row(&pool, original).await,
         Some(("staged".into(), None))
@@ -445,6 +460,27 @@ async fn a_sent_attempt_consumes_its_uploads() {
     let original = staged(&store, account_id).await;
     let txn = Txn::new(account_id);
     let (send_id, attempt) = txn.admit(&store, None, &[original]).await;
+    // Neither outcome that says the event was transmitted can settle an
+    // attempt before its marker: queued, uploading, or sending unmarked.
+    let unsettled = |stage: &'static str| {
+        let store = &store;
+        async move {
+            for settlement in [
+                MediaSendSettlement::Sent { event_id: "$early" },
+                MediaSendSettlement::OutcomeUnknown,
+            ] {
+                assert!(
+                    store
+                        .settle_media_send(send_id, attempt, settlement, RETENTION)
+                        .await
+                        .unwrap()
+                        .is_none(),
+                    "{stage}"
+                );
+            }
+        }
+    };
+    unsettled("queued").await;
 
     assert!(
         !store
@@ -458,12 +494,18 @@ async fn a_sent_attempt_consumes_its_uploads() {
         .await
         .unwrap()
         .expect("started");
+    unsettled("uploading").await;
     let sending = store
         .media_send_uploaded(send_id, attempt)
         .await
         .unwrap()
         .expect("sending");
     assert_eq!(sending.state, MediaSendState::Sending);
+    unsettled("sending without the marker").await;
+    assert_eq!(
+        upload_row(&pool, original).await.map(|row| row.0),
+        Some("sending".into())
+    );
     assert!(store
         .mark_media_send_dispatched(send_id, attempt)
         .await
