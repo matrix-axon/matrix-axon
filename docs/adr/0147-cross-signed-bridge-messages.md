@@ -59,7 +59,7 @@ Production decryption still uses the SDK decision alone.
 
 ### Which messages qualify
 
-The [test-only policy](../../crates/axon-sync/src/redecrypt/bridge_spike/policy.rs) accepts original `m.room.message` events with valid text, notice, emote, image, audio, video or file content.
+The [test-only policy](../../crates/axon-sync/src/redecrypt/bridge/policy.rs) accepts original `m.room.message` events with valid text, notice, emote, image, audio, video or file content.
 It accepts replies and thread references only when the authenticated body supplies the relationship.
 An outer relationship must match the inner one.
 Reject state events, redactions, verification requests (including those inside `m.room.message`), unknown message types and other relations.
@@ -158,14 +158,23 @@ A recovery that updated no row counts as neither a success nor a reason to skip 
 
 #### Test-only bridge admission
 
+The [pending recovery path](../../crates/axon-sync/src/redecrypt.rs) keeps the paired account client through session drains, startup and manual sweeps, backup recovery and trust retries.
+Only an `axon-sync` unit-test build calls [bridge admission](../../crates/axon-sync/src/redecrypt/bridge.rs).
+The worker decrypts the stored envelope with the SDK on every attempt.
+Only a fresh `MismatchedSender` refusal on a paired room can trigger a selection lookup.
+The immediate live and backfill rechecks still use SDK-only handles.
+Production builds cannot invoke the fallback, even with all Cargo features enabled.
+
 The [bridge transaction](../../crates/axon-store/src/megolm_replay/bridge.rs) takes the existing room redaction lock and rechecks the active account, device, strict setting, purge status and bridge selection.
 Purge intent creation takes that same lock before reading the watermark, since a check for absence cannot lock a missing intent.
 Linked reads take `FOR KEY SHARE` on the summary to allow activity updates and `FOR SHARE` on the selection to fence revocation.
 A pending recovery takes `FOR NO KEY UPDATE` on the summary up front because it can also update that row.
 A remote linked read commits only replay evidence before returning a card.
 A pending event gains content, crypto provenance with the mandatory `mismatched_sender` verdict, room summary updates and search work in one transaction with its replay claim.
-Only a committed transition can publish a recovery.
-A failed write leaves the event pending.
+Check the pending database row ID as well as the envelope so an attempt started before a purge cannot recover a reinserted event.
+Only a committed transition wakes the indexer and lets the existing worker publish `timeline.event_decrypted`.
+A replay conflict records `other`.
+A failure reading the crypto store or committing admission leaves the event pending without recording a completed attempt.
 A room purge, redaction, new device or selection change cannot reset replay history.
 Only account removal deletes it, in bounded batches.
 
@@ -204,6 +213,10 @@ The test exercises Axon's event representation and warning metadata without enab
 cargo test --locked -p axon-sync --lib -- bridge_spike sdk_replay
 ```
 
+The PostgreSQL bridge fixture exercises the session drain before and after a key arrives, refreshes bridge selection and device evidence, and verifies that a blocked admission leaves the row eligible for the next startup sweep.
+It races two workers on one pending row and verifies that only the winner publishes a recovery.
+It also purges and reinserts the same ciphertext and checks that the stale attempt cannot reserve the index or update the replacement.
+
 The loopback SDK test exercises sliding sync, encrypted bundles and late-key cache recovery.
 Set `DATABASE_URL` to a disposable PostgreSQL database for the remaining tests.
 They exercise the permanent client, live frame and history writes, linked reads, failed writes, concurrent recovery, both orders of SDK and fallback acceptance, and overlapping claims, summary updates, revocation and purge.
@@ -233,6 +246,7 @@ Production integration and activation requirements are tracked in [issue #1420](
 - Use one fallback policy across Axon's live ingestion, history, linked-event reads, and re-decryption.
   Preserve the warning alongside accepted content wherever it is persisted or published.
   Check each encrypted bundled event independently, including edits that replace what the timeline displays.
+  Carry the mismatch warning separately from `sender_trust` so a valid edit can retain its own trust verdict without clearing a warning on the original.
 - [Measure end-to-end sync and linked-read latency](https://github.com/matrix-axon/matrix-axon/issues/1496) with production-sized histories and concurrent bridge traffic.
   Track replay table and index growth against the account-lifetime budget.
   Preserve both uniqueness checks and test key recovery and room purge before considering any compaction.
@@ -241,6 +255,7 @@ Production integration and activation requirements are tracked in [issue #1420](
   Verify the timelines and other message displays in client changes.
 - Handle stored trust refusals when the bot becomes cross-signed or the room's bridge policy changes.
   The current sender-scoped retry selects by the event's claimed sender, which is often a ghost account.
-  Verify bounded retries and live delivery on recovery.
+  Retry stored mismatches in rooms selecting the affected bridge in bounded, resumable batches.
+  Verify live delivery on recovery.
 - Exercise sending and receiving with a cross-signed bridge and an unsigned control on a disposable bridge deployment.
   Deployment self-signing is an operator action.

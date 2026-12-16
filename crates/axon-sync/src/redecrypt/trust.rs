@@ -10,6 +10,7 @@ use matrix_sdk::{ruma::OwnedUserId, Client};
 use tokio_util::sync::CancellationToken;
 
 use super::{redecrypt_rows, RedecryptContext, RedecryptSummary};
+use crate::client::AccountClient;
 
 const DEBOUNCE: Duration = Duration::from_secs(1);
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,7 +37,7 @@ impl RetryMode {
 
     pub(super) async fn run(
         self,
-        client: &Client,
+        client: &AccountClient,
         ctx: &RedecryptContext<'_>,
         cancel: &CancellationToken,
     ) {
@@ -99,7 +100,7 @@ async fn subscribe(client: &Client, account_id: uuid::Uuid) -> Option<SenderUpda
 }
 
 async fn watch_senders(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     mut updates: Option<SenderUpdates>,
 ) {
@@ -168,7 +169,7 @@ where
 }
 
 async fn retry_senders(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     senders: BTreeSet<OwnedUserId>,
 ) {
@@ -201,7 +202,11 @@ async fn retry_senders(
     }
 }
 
-async fn retry_account(client: &Client, ctx: &RedecryptContext<'_>, cancel: &CancellationToken) {
+async fn retry_account(
+    client: &AccountClient,
+    ctx: &RedecryptContext<'_>,
+    cancel: &CancellationToken,
+) {
     let account_id = ctx.account_id;
     let mut counts = RetryCounts::default();
     let mut started = false;
@@ -244,7 +249,7 @@ enum AccountPass {
 }
 
 async fn resume_account(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     counts: &mut RetryCounts,
     started: &mut bool,
@@ -309,7 +314,7 @@ struct RetryCounts {
 impl RetryCounts {
     async fn retry_batch(
         &mut self,
-        client: &Client,
+        client: &AccountClient,
         ctx: &RedecryptContext<'_>,
         rows: Vec<PendingUtd>,
         sender: Option<&str>,
@@ -399,7 +404,7 @@ mod tests {
             "/_matrix/client/v3/rooms/{room_id}/join",
             post(|Path(room_id): Path<String>| async move { Json(json!({"room_id": room_id})) }),
         );
-        let client = client_with_homeserver(builder, app).await;
+        let client = AccountClient::sdk_only(client_with_homeserver(builder, app).await);
         let ready = room_id!("!ready:localhost");
         let cold = room_id!("!cold:localhost");
         let mut ready_outbound = GroupSession::new(SessionConfig::version_1());

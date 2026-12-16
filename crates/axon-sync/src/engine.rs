@@ -2609,7 +2609,7 @@ async fn run_account(
     // handle so we drain it cleanly before returning (or restarting).
     let redecrypt_cancel = cancel.child_token();
     let redecrypt_handle = tokio::spawn({
-        let client = client.clone();
+        let client = account_client.clone();
         let store = store.clone();
         let account_id = account.account_id;
         let cancel = redecrypt_cancel.clone();
@@ -2651,7 +2651,7 @@ async fn run_account(
         strict_policy: account.exclude_insecure_devices,
     };
     let startup_sweep_handle = tokio::spawn({
-        let client = client.clone();
+        let client = account_client.clone();
         let store = store.clone();
         let account_id = account.account_id;
         let index = index.cloned();

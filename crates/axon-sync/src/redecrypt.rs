@@ -53,9 +53,12 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::client::AccountClient;
 use crate::homeserver_gate::{Caller, GateError, HomeserverGate, Outcome};
 use tokio::time::error::Elapsed;
 
+#[cfg(test)]
+mod bridge;
 #[cfg(test)]
 mod bridge_spike;
 #[cfg(test)]
@@ -252,7 +255,7 @@ fn extract_content_and_type(raw: &Raw<AnyTimelineEvent>) -> Option<(Value, Strin
 /// subscription means there is no `OlmMachine` (not logged in / E2EE off) — we
 /// log and return rather than spin.
 pub(crate) async fn run(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     cancel: &CancellationToken,
     withheld: mpsc::Receiver<WithheldSession>,
@@ -265,7 +268,7 @@ pub(crate) async fn run(
 }
 
 async fn run_session_queue(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     cancel: &CancellationToken,
     mut withheld: mpsc::Receiver<WithheldSession>,
@@ -377,7 +380,7 @@ pub(crate) fn queue_withheld(tx: &mpsc::Sender<WithheldSession>, account_id: Uui
 /// sweep waits for a permit, while recover and manual re-decryption, which a
 /// user is waiting on, never wait and only report their outcome.
 pub(crate) async fn sweep_pending_utds(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     scope: SweepScope,
     cancel: &CancellationToken,
@@ -445,7 +448,7 @@ pub(crate) async fn sweep_pending_utds(
 
 /// Drain the pending UTDs in `room_id` waiting on `session_id`.
 async fn redecrypt_session(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     room_id: &str,
     session_id: &str,
@@ -607,7 +610,7 @@ async fn unless_cancelled<F: Future>(
 /// themselves, so without this the sweep finds the rows but can't decrypt them.
 /// Each download goes through the homeserver gate as the given caller.
 async fn redecrypt_rows(
-    client: &Client,
+    client: &AccountClient,
     ctx: &RedecryptContext<'_>,
     rows: Vec<PendingUtd>,
     backup: Option<BackupSource<'_>>,
@@ -744,11 +747,26 @@ pub(crate) enum Attempt {
 /// still failed for the caller to record. Every failure path — an SDK error, a
 /// write error — is logged and swallowed.
 async fn redecrypt_one(
-    room: &Room,
+    room: &AccountClient<Room>,
     store: &Store,
     account_id: Uuid,
     row: &PendingUtd,
     index: Option<&IndexHandle>,
+) -> Attempt {
+    let attempt = recover_pending(room, store, account_id, row).await;
+    // Both transactions commit search work with the body. Only the writer
+    // that won the transition needs to wake the indexer.
+    if let (Attempt::Decrypted(Some(_)), Some(index)) = (&attempt, index) {
+        index.notify();
+    }
+    attempt
+}
+
+async fn recover_pending(
+    room: &AccountClient<Room>,
+    store: &Store,
+    account_id: Uuid,
+    row: &PendingUtd,
 ) -> Attempt {
     if row.room_id != room.room_id().as_str() || row.raw_event["event_id"] != row.event_id {
         return Attempt::StillUtd(UtdReason::new(UtdReasonKind::Other));
@@ -784,6 +802,12 @@ async fn redecrypt_one(
             return Attempt::Failed;
         }
     };
+
+    // Production has no bridge admission path, even with all features enabled.
+    #[cfg(test)]
+    if let Some(attempt) = bridge::recover(room, store, account_id, row, &decrypted).await {
+        return attempt;
+    }
 
     // `decrypt_event` returns a UTD `TimelineEvent` (not an error) when the key
     // still isn't available; only a genuine `Decrypted` kind yields content. A
@@ -828,13 +852,6 @@ async fn redecrypt_one(
                 ?arrival_order,
                 "re-decrypted UTD"
             );
-            // The body is now available, so re-indexing is owed. `recover_decrypted_event`
-            // wrote that obligation to `search_outbox` transactionally (this event plus
-            // any relation target the now-decrypted body reveals); this is just the
-            // best-effort wakeup hint (M9).
-            if let Some(index) = index.filter(|_| arrival_order.is_some()) {
-                index.notify();
-            }
             arrival_order
         }
         Err(err) => {
@@ -960,7 +977,8 @@ pub(crate) async fn recheck_persisted_utd(
     row: &PendingUtd,
     index: Option<&IndexHandle>,
 ) -> Attempt {
-    match redecrypt_one(room, store, account_id, row, index).await {
+    let room = AccountClient::sdk_only(room.clone());
+    match redecrypt_one(&room, store, account_id, row, index).await {
         Attempt::StillUtd(reason) => {
             if record_utd_reasons(store, account_id, &[(row, reason.clone())]).await {
                 Attempt::StillUtd(reason)
@@ -1102,7 +1120,7 @@ pub(crate) async fn recheck_backfilled_sessions(
         lagged = arrivals.iter().any(Option::is_none),
         "re-checking backfilled UTDs whose keys arrived during the page"
     );
-    let client = room.client();
+    let client = AccountClient::sdk_only(room.client());
     let mut rechecked = 0;
     for session_id in &sessions {
         if cancel.is_cancelled() {
@@ -1115,9 +1133,9 @@ pub(crate) async fn recheck_backfilled_sessions(
 }
 
 /// Parse a room ID string and look up its `Room` handle on the client.
-fn room_handle(client: &Client, room_id: &str) -> Option<Room> {
+fn room_handle(client: &AccountClient, room_id: &str) -> Option<AccountClient<Room>> {
     let room_id = RoomId::parse(room_id).ok()?;
-    client.get_room(&room_id)
+    client.room(&room_id)
 }
 
 /// The key-backup download against a stand-in homeserver (ADR 0122): what a
