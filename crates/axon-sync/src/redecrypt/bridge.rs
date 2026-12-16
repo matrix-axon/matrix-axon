@@ -29,6 +29,8 @@ pub(super) async fn admit(
     target: Target<'_>,
 ) -> Result<(Admission, Option<TimelineEvent>), &'static str> {
     let denied = (Admission::Ineligible, None);
+    // Skip the selection query on ordinary SDK results. The policy also
+    // checks the refusal so it can safely be called independently.
     if !policy::sender_mismatch(refused) || room.recovery_store().is_none() {
         return Ok(denied);
     }
@@ -110,7 +112,11 @@ pub(super) async fn recover(
         Ok((Admission::Duplicate | Admission::Stale, _)) => Attempt::Decrypted(None),
         Ok((Admission::Conflict, _)) => Attempt::StillUtd(UtdReason::new(UtdReasonKind::Other)),
         Ok((Admission::Ineligible, _)) => return None,
-        Ok((Admission::Linked, _)) => unreachable!("pending target cannot return a card"),
+        Ok((Admission::Linked, _)) => {
+            tracing::error!(%account_id, room_id = row.room_id, event_id = row.event_id,
+                "unexpected linked admission during pending recovery");
+            Attempt::WriteFailed
+        }
         Err(reason) => {
             tracing::warn!(%account_id, room_id = row.room_id, event_id = row.event_id,
                 reason, "bridge recovery failed");

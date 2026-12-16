@@ -172,8 +172,9 @@ A pending recovery takes `FOR NO KEY UPDATE` on the summary up front because it 
 A remote linked read commits only replay evidence before returning a card.
 A pending event gains content, crypto provenance with the mandatory `mismatched_sender` verdict, room summary updates and search work in one transaction with its replay claim.
 Check the pending database row ID as well as the envelope so an attempt started before a purge cannot recover a reinserted event.
+A separate redaction blocks admission but leaves the original row eligible to record the SDK refusal and startup marker.
 Only a committed transition wakes the indexer and lets the existing worker publish `timeline.event_decrypted`.
-A replay conflict records `other`.
+A replay conflict records `other` and stays outside trust retries because a change in trust cannot resolve a conflicting replay binding.
 A failure reading the crypto store or committing admission leaves the event pending without recording a completed attempt.
 A room purge, redaction, new device or selection change cannot reset replay history.
 Only account removal deletes it, in bounded batches.

@@ -239,7 +239,9 @@ pub(super) async fn late_key(
         .await
         .unwrap();
     drain().await;
-    assert!(read().await.content.is_none());
+    let blocked_device = read().await;
+    assert!(blocked_device.content.is_none());
+    assert_eq!(blocked_device.utd_reason, mismatch);
     device.set_local_trust(LocalTrust::Unset).await.unwrap();
 
     // An SDK-only handle cannot borrow another installation's crypto store.
@@ -281,6 +283,7 @@ pub(super) async fn late_key(
     assert!(frames.try_recv().is_err());
 
     drain().await;
+    // A repeated key notification must neither recover nor publish twice.
     drain().await;
     let recovered = read().await;
     assert!(recovered.utd_reason.is_none());
@@ -606,7 +609,13 @@ pub(super) async fn exercise(
     assert_eq!(receiver.card(&redacted).await, Admission::Ineligible);
     receiver.persist(&redacted).await;
     let gone = receiver.pending("$gone").await;
-    assert_eq!(receiver.recover(gone.clone()).await.decrypted, 0);
+    // A separate redaction leaves the pending row in place. Classify its
+    // SDK refusal once so the default startup sweep can skip it next time.
+    let result = receiver.recover(gone.clone()).await;
+    assert_eq!(result.decrypted, 0);
+    assert_eq!(result.still_refused, 1);
+    assert_eq!(result.attempted_row_ids, [gone.id]);
+    assert!(receiver.pending("$gone").await.trust_refused);
     assert_eq!(receiver.counts().await.0, count);
 
     receiver
