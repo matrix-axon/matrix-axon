@@ -117,7 +117,7 @@ pub(crate) fn map_sdk_err(err: matrix_sdk::Error) -> GatewayError {
 /// event is sent; the SDK carries it as `OlmError` through `Room::send` and
 /// `send_raw`. `VerifiedUserHasUnsignedDevice` is not mapped: only
 /// `ErrorOnVerifiedUserProblem`, which Axon never sets, raises it.
-fn trust_refusal(err: &matrix_sdk::Error) -> Option<SendTrustRefusal> {
+pub(crate) fn trust_refusal(err: &matrix_sdk::Error) -> Option<SendTrustRefusal> {
     let matrix_sdk::Error::OlmError(olm) = err else {
         return None;
     };
@@ -247,7 +247,7 @@ fn leave_fallback_is_unconfirmed(kind: Option<&ErrorKind>) -> bool {
 /// happily return a left/banned/invited room's stale cached state, which is
 /// exactly the kind of inconsistency-with-the-write-path this guard closes
 /// everywhere else.
-fn ensure_joined(room: &Room) -> Result<(), GatewayError> {
+pub(crate) fn ensure_joined(room: &Room) -> Result<(), GatewayError> {
     if room.state() != RoomState::Joined {
         return Err(GatewayError::Invalid(format!(
             "cannot write room state in room state {:?}; the room must be joined",
@@ -660,7 +660,7 @@ fn build_create_room_request(
 /// rewrite a `file` upload would not send as `m.file`. A client that stages a
 /// video as `file`, as every client did before the `video` kind, sends exactly
 /// what it sent before.
-fn effective_mime(
+pub(crate) fn effective_mime(
     kind: MediaSendKind,
     content_type: Option<&str>,
 ) -> Result<mime::Mime, GatewayError> {
@@ -699,7 +699,9 @@ fn effective_mime(
 /// duration its kind can carry (ADR 0142 section 4). The API has already
 /// refused a field the kind cannot carry; one that slips through is dropped
 /// here rather than sent.
-fn attachment_info(attachment: &MediaAttachment) -> Result<AttachmentInfo, GatewayError> {
+pub(crate) fn attachment_info(
+    attachment: &MediaAttachment,
+) -> Result<AttachmentInfo, GatewayError> {
     let size = UInt::new(attachment.size_bytes).ok_or_else(|| {
         GatewayError::Invalid("upload is too large for Matrix metadata".to_owned())
     })?;
@@ -745,7 +747,7 @@ fn attachment_info(attachment: &MediaAttachment) -> Result<AttachmentInfo, Gatew
 /// function is ever called, because the SDK's `Reply`/`make_for_thread` has
 /// no way to express it without a fallback `m.in_reply_to` (see
 /// [`SdkGateway::send_media`]).
-fn attachment_reply(relation: Relation<'_>) -> Result<Option<Reply>, GatewayError> {
+pub(crate) fn attachment_reply(relation: Relation<'_>) -> Result<Option<Reply>, GatewayError> {
     let Some(reply_to) = relation
         .reply_to
         .map(|id| EventId::parse(id).map_err(|e| GatewayError::Invalid(format!("reply_to: {e}"))))
@@ -775,7 +777,9 @@ fn attachment_reply(relation: Relation<'_>) -> Result<Option<Reply>, GatewayErro
 /// Returns the parsed thread root when so; `None` for every other shape (no
 /// relation, a plain reply, or an explicit in-thread reply), which the caller
 /// should route through the normal SDK attachment/reply path instead.
-fn thread_member_root(relation: Relation<'_>) -> Result<Option<OwnedEventId>, GatewayError> {
+pub(crate) fn thread_member_root(
+    relation: Relation<'_>,
+) -> Result<Option<OwnedEventId>, GatewayError> {
     match (relation.thread_root, relation.reply_to) {
         (Some(root), None) => {
             Ok(Some(EventId::parse(root).map_err(|e| {
@@ -911,7 +915,7 @@ pub(crate) async fn fresh_room_encryption(
 /// An uploaded `thumbnail` becomes `thumbnail_source` and `thumbnail_info`
 /// on an `m.image`, `m.video` or `m.file`, as the SDK's macro sets them.
 /// `m.audio` has no thumbnail in the Matrix spec, so it is dropped there.
-fn media_message_type(
+pub(crate) fn media_message_type(
     kind: MediaSendKind,
     filename: String,
     content_type: &mime::Mime,
@@ -998,7 +1002,7 @@ fn preview_image_info(
 
 /// One preview's MSC4095 entry, uploading its image, if it has one, into
 /// `room` (encrypted when `encrypted`).
-async fn preview_entry(
+pub(crate) async fn preview_entry(
     room: &Room,
     preview: axon_core::link_preview::LinkPreview,
     encrypted: bool,
@@ -1035,7 +1039,7 @@ fn set_preview_source(mut value: Value, source: MediaSource) -> Result<Value, Ga
     Ok(value)
 }
 
-fn validate_preview_media_source(source: &MediaSource) -> Result<(), GatewayError> {
+pub(crate) fn validate_preview_media_source(source: &MediaSource) -> Result<(), GatewayError> {
     use axon_core::link_preview::MAX_MXC_LENGTH;
     let url = match source {
         MediaSource::Plain(url) => url.as_str(),
@@ -1054,7 +1058,7 @@ fn validate_preview_media_source(source: &MediaSource) -> Result<(), GatewayErro
     Ok(())
 }
 
-async fn media_content_with_relation(
+pub(crate) async fn media_content_with_relation(
     room: &Room,
     mut content: RoomMessageEventContent,
     relation: Relation<'_>,
@@ -1202,7 +1206,10 @@ async fn send_with_previews_in_room(
 /// but not for a thumbnail's, so when the event is over the limit with its
 /// thumbnail, the thumbnail is dropped and the event checked again. An event
 /// that is over without it still fails.
-fn check_preview_content(room_id: &RoomId, content: &mut Value) -> Result<(), GatewayError> {
+pub(crate) fn check_preview_content(
+    room_id: &RoomId,
+    content: &mut Value,
+) -> Result<(), GatewayError> {
     use axon_core::link_preview::check_content;
     if check_content(content).is_err() {
         if let Some(info) = content.get_mut("info").and_then(Value::as_object_mut) {
@@ -1365,7 +1372,7 @@ fn media_transaction_id(room_id: &RoomId, txn_id: &str) -> OwnedTransactionId {
 /// rejected, failed or slow upload returns `None`, logged with an
 /// `error_kind`, and the event goes without a thumbnail. Encrypted when the
 /// original is.
-async fn upload_thumbnail(
+pub(crate) async fn upload_thumbnail(
     room: &Room,
     thumbnail: axon_core::MediaThumbnail,
     encrypted: bool,
@@ -1707,7 +1714,7 @@ fn set_media_caption(
     formatted.map(|f| FormattedBody::html(f.body))
 }
 
-fn message_relates_to(relation: Relation<'_>) -> Result<Option<Value>, GatewayError> {
+pub(crate) fn message_relates_to(relation: Relation<'_>) -> Result<Option<Value>, GatewayError> {
     if let Some(id) = relation.reply_to {
         EventId::parse(id).map_err(|e| GatewayError::Invalid(format!("reply_to: {e}")))?;
     }
@@ -2087,6 +2094,68 @@ impl SdkGateway {
         Ok(self
             .finish_outgoing_send(account_id, &room, sent, txn_id.is_some())
             .await)
+    }
+
+    /// Run one attempt of an asynchronous media send (ADR 0143 sections 2
+    /// and 4), reporting its progress to `ledger`, which also commits the
+    /// dispatch marker before the room event is transmitted.
+    ///
+    /// The original's upload is bounded only by the uploader's stall and
+    /// response deadlines. `bounds.upload` bounds resolving the room, the
+    /// encryption lookups and each preview image's upload; `bounds.thumbnail`
+    /// the thumbnail's; `bounds.event` building, preparing and sending the
+    /// event.
+    ///
+    /// Never fails: every way an attempt can end is a
+    /// [`MediaAttemptOutcome`], and `Failed` only when nothing was stored.
+    pub async fn send_media_attempt(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        attempt: axon_core::media_attempt::MediaAttempt<'_>,
+        ledger: Arc<dyn axon_core::media_attempt::MediaSendLedger>,
+        bounds: MediaSendBounds,
+    ) -> axon_core::media_attempt::MediaAttemptOutcome {
+        use crate::media_attempt::{self, Ended};
+        use axon_core::media_attempt::{MediaAttemptFailure, MediaAttemptOutcome};
+        use futures_util::FutureExt;
+        let (send_id, attempt_number) = (attempt.send_id, attempt.attempt);
+        let started = std::time::Instant::now();
+        let room = match tokio::time::timeout(bounds.upload, self.room(account_id, room_id)).await {
+            Ok(Ok(room)) => room,
+            Ok(Err(error)) => {
+                let failure = media_attempt::gateway_failure(&error);
+                tracing::warn!(%account_id, %room_id, %send_id, attempt = attempt_number, error_kind = failure.code, "async media send: could not resolve the room");
+                return MediaAttemptOutcome::Failed(failure);
+            }
+            Err(_) => {
+                tracing::warn!(%account_id, %room_id, %send_id, attempt = attempt_number, "async media send: resolving the room timed out");
+                return MediaAttemptOutcome::Failed(MediaAttemptFailure::retryable(
+                    axon_core::media_attempt::failure_codes::TIMEOUT,
+                ));
+            }
+        };
+        let refusals = self.upload_refusals(account_id, &room);
+        let ctx = media_attempt::AttemptContext {
+            room: &room,
+            account_id,
+            originals: &self.originals,
+            refusals: &refusals,
+            bounds,
+            ledger,
+        };
+        // Boxed for the same reason as `send_with_previews`.
+        let outcome = match media_attempt::run(&ctx, attempt).boxed().await {
+            Ok(sent) => MediaAttemptOutcome::Sent {
+                event_id: self
+                    .finish_outgoing_send(account_id, &room, sent, true)
+                    .await,
+            },
+            Err(Ended::Failed(failure)) => MediaAttemptOutcome::Failed(failure),
+            Err(Ended::Unknown) => MediaAttemptOutcome::OutcomeUnknown,
+        };
+        tracing::info!(%account_id, %room_id, %send_id, attempt = attempt_number, outcome = ?outcome, elapsed_ms = started.elapsed().as_millis(), "async media send attempt finished");
+        outcome
     }
 
     /// Edit a message by sending an `m.replace` replacement of `event_id`.

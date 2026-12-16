@@ -18,7 +18,9 @@
 //!   only case that transmits again, with the same transaction ID.
 //!
 //! `DispatchGuard` and `dispatch` are a prototype of the worker's boundary,
-//! with an in-memory marker standing in for the PostgreSQL record.
+//! with an in-memory marker standing in for the PostgreSQL record. The
+//! boundary itself is [`crate::media_attempt`] (issue 1463), whose tests
+//! share this module's loopback homeserver.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,12 +45,12 @@ use uuid::Uuid;
 
 use crate::gateway::fresh_room_encryption;
 
-const ROOM: &str = "!room:localhost";
-const USER: &str = "@sender:localhost";
+pub(crate) const ROOM: &str = "!room:localhost";
+pub(crate) const USER: &str = "@sender:localhost";
 
 /// How the loopback homeserver answers one room-event `PUT`.
 #[derive(Debug, Clone, Copy)]
-enum PutReply {
+pub(crate) enum PutReply {
     Ok,
     /// `401 M_UNKNOWN_TOKEN`: an explicit rejection of the access token.
     UnknownToken,
@@ -67,41 +69,59 @@ enum PutReply {
 /// A homeserver that records every request, in order, alongside every guard
 /// decision.
 #[derive(Debug, Default)]
-struct Homeserver {
-    log: Mutex<Vec<String>>,
+pub(crate) struct Homeserver {
+    pub(crate) log: Mutex<Vec<String>>,
     /// Sync responses, served in order; the last one repeats.
-    syncs: Mutex<VecDeque<Value>>,
+    pub(crate) syncs: Mutex<VecDeque<Value>>,
     /// Replies for successive event `PUT`s; `Ok` once exhausted.
-    puts: Mutex<VecDeque<PutReply>>,
+    pub(crate) puts: Mutex<VecDeque<PutReply>>,
     /// Transaction IDs of stored events.
-    stored: Mutex<Vec<String>>,
+    pub(crate) stored: Mutex<Vec<String>>,
     /// The room's `m.room.encryption` content as the homeserver holds it,
     /// whatever the SDK's cache says. `None` answers `M_NOT_FOUND`.
-    encryption_state: Mutex<Option<Value>>,
-    fail_members: AtomicBool,
+    pub(crate) encryption_state: Mutex<Option<Value>>,
+    pub(crate) fail_members: AtomicBool,
+    /// Media uploads: their `Content-Type` and length, in order.
+    pub(crate) uploads: Mutex<Vec<(String, usize)>>,
+    /// Replies for successive media uploads; `Ok` once exhausted.
+    pub(crate) upload_replies: Mutex<VecDeque<UploadReply>>,
+    /// Set as the room's encryption state when the first upload arrives, as
+    /// if encryption were enabled while the media were uploading.
+    pub(crate) encrypt_on_upload: Mutex<Option<Value>>,
+    /// Answer the encryption-state lookup with a server error.
+    pub(crate) fail_encryption_lookup: AtomicBool,
+}
+
+/// How the loopback homeserver answers one media upload.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum UploadReply {
+    /// `413 M_TOO_LARGE`.
+    TooLarge,
+    /// Answer after this long.
+    Delay(Duration),
 }
 
 impl Homeserver {
-    fn record(&self, line: String) {
+    pub(crate) fn record(&self, line: String) {
         self.log.lock().unwrap().push(line);
     }
 
-    fn log(&self) -> Vec<String> {
+    pub(crate) fn log(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
 
-    fn event_puts(&self) -> Vec<String> {
+    pub(crate) fn event_puts(&self) -> Vec<String> {
         self.log()
             .into_iter()
             .filter(|line| line.starts_with("PUT ") && line.contains("/send/"))
             .collect()
     }
 
-    fn position(&self, prefix: &str) -> Option<usize> {
+    pub(crate) fn position(&self, prefix: &str) -> Option<usize> {
         self.log().iter().position(|line| line.starts_with(prefix))
     }
 
-    async fn handle(&self, method: Method, uri: Uri, headers: HeaderMap) -> Response {
+    async fn handle(&self, method: Method, uri: Uri, headers: HeaderMap, body: usize) -> Response {
         let path = uri.path().to_owned();
         let token = headers
             .get("authorization")
@@ -111,6 +131,36 @@ impl Homeserver {
             .to_owned();
         self.record(format!("{method} {path} token={token}"));
 
+        if path.ends_with("/media/v3/upload") {
+            let content_type = headers
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let n = {
+                let mut uploads = self.uploads.lock().unwrap();
+                uploads.push((content_type, body));
+                uploads.len()
+            };
+            if let Some(content) = self.encrypt_on_upload.lock().unwrap().take() {
+                *self.encryption_state.lock().unwrap() = Some(content);
+            }
+            let reply = self.upload_replies.lock().unwrap().pop_front();
+            match reply {
+                Some(UploadReply::TooLarge) => {
+                    return matrix_error(StatusCode::PAYLOAD_TOO_LARGE, "M_TOO_LARGE", "big");
+                }
+                Some(UploadReply::Delay(delay)) => tokio::time::sleep(delay).await,
+                None => {}
+            }
+            return json_response(
+                StatusCode::OK,
+                json!({ "content_uri": format!("mxc://localhost/upload{n}") }),
+            );
+        }
+        if path.ends_with("/media/config") {
+            return json_response(StatusCode::OK, json!({ "m.upload.size": 1u64 << 30 }));
+        }
         if path.ends_with("/sync") {
             let mut syncs = self.syncs.lock().unwrap();
             let body = if syncs.len() > 1 {
@@ -180,6 +230,9 @@ impl Homeserver {
             };
         }
         if path.contains("/state/m.room.encryption") {
+            if self.fail_encryption_lookup.load(Ordering::SeqCst) {
+                return matrix_error(StatusCode::INTERNAL_SERVER_ERROR, "M_UNKNOWN", "down");
+            }
             return match self.encryption_state.lock().unwrap().clone() {
                 Some(content) => json_response(StatusCode::OK, content),
                 None => matrix_error(StatusCode::NOT_FOUND, "M_NOT_FOUND", "no state"),
@@ -218,7 +271,7 @@ fn member_event() -> Value {
     )
 }
 
-fn encryption_event() -> Value {
+pub(crate) fn encryption_event() -> Value {
     state_event(
         "m.room.encryption",
         "",
@@ -227,7 +280,7 @@ fn encryption_event() -> Value {
     )
 }
 
-fn joined_room_sync(batch: &str, state: Vec<Value>) -> Value {
+pub(crate) fn joined_room_sync(batch: &str, state: Vec<Value>) -> Value {
     json!({
         "next_batch": batch,
         "rooms": { "join": { ROOM: {
@@ -238,7 +291,7 @@ fn joined_room_sync(batch: &str, state: Vec<Value>) -> Value {
     })
 }
 
-fn initial_state(encrypted: bool) -> Vec<Value> {
+pub(crate) fn initial_state(encrypted: bool) -> Vec<Value> {
     let mut state = vec![
         state_event("m.room.create", "", json!({ "creator": USER }), "$create"),
         member_event(),
@@ -250,13 +303,17 @@ fn initial_state(encrypted: bool) -> Vec<Value> {
 }
 
 /// A client, logged in with a refresh token, that has synced `syncs[0]`.
-async fn synced_client(homeserver: &Arc<Homeserver>, syncs: Vec<Value>) -> Client {
+pub(crate) async fn synced_client(homeserver: &Arc<Homeserver>, syncs: Vec<Value>) -> Client {
     *homeserver.syncs.lock().unwrap() = syncs.into();
     let served = Arc::clone(homeserver);
-    let app = Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
-        let served = Arc::clone(&served);
-        async move { served.handle(method, uri, headers).await }
-    });
+    let app = Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: axum::body::Bytes| {
+            let served = Arc::clone(&served);
+            // The body is read before the answer, as a homeserver would, so
+            // a streamed upload is never answered early.
+            async move { served.handle(method, uri, headers, body.len()).await }
+        },
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -293,7 +350,7 @@ async fn synced_client(homeserver: &Arc<Homeserver>, syncs: Vec<Value>) -> Clien
     client
 }
 
-fn room(client: &Client) -> Room {
+pub(crate) fn room(client: &Client) -> Room {
     client.get_room(<&RoomId>::try_from(ROOM).unwrap()).unwrap()
 }
 
