@@ -105,6 +105,17 @@ export const pnpmImporterVersions = (text) => {
         `check-tauri-versions.mjs reads ${LOCKFILE_MAJOR}.x. Update its parser.`,
     )
   }
+  // The project always has direct dependencies, so finding none means the
+  // layout moved (a renamed `importers:` or `.` key, a new section name, a
+  // different indent). Fail here rather than leave it to `checkVersions`
+  // noticing a declared @tauri-apps package is missing, which only works
+  // while package.json declares one.
+  if (versions.size === 0) {
+    throw new Error(
+      "pnpm-lock.yaml: found no dependencies under importers -> '.'; " +
+        'its layout has changed. Update check-tauri-versions.mjs.',
+    )
+  }
   return versions
 }
 

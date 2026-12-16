@@ -109,6 +109,34 @@ test('refuses a lockfile major it was not written for', () => {
   assert.throws(() => pnpmImporterVersions(lock), /lockfileVersion 10\.0/)
 })
 
+// A layout change must fail here, in the parser, and not rely on
+// `checkVersions` noticing that a declared @tauri-apps package is missing.
+// That second guard only works while package.json declares one. (#1508)
+const nothingParsed = /found no dependencies under importers/
+
+test('refuses a lockfile with no importers section', () => {
+  const lock =
+    "lockfileVersion: '9.0'\n\nsettings:\n  autoInstallPeers: true\n\n" +
+    "packages:\n\n  '@tauri-apps/api@2.13.0':\n    resolution: {integrity: sha512-x}\n"
+  assert.throws(() => pnpmImporterVersions(lock), nothingParsed)
+})
+
+test('refuses a lockfile whose root importer was renamed', () => {
+  const lock = pnpmLock({ '@tauri-apps/api': '2.13.0' }).replace(
+    '\nimporters:\n\n  .:\n    dependencies:',
+    '\nimporters:\n\n  ./:\n    dependencies:',
+  )
+  assert.throws(() => pnpmImporterVersions(lock), nothingParsed)
+})
+
+test('refuses a lockfile whose dependency sections were renamed', () => {
+  const lock = pnpmLock({ '@tauri-apps/api': '2.13.0' }).replace(
+    '    dependencies:\n',
+    '    prodDependencies:\n',
+  )
+  assert.throws(() => pnpmImporterVersions(lock), nothingParsed)
+})
+
 // The #1506 first push: cargo moved fs and dialog, and the JS side stayed.
 test('reports a crate that moved minor while its JS package did not', () => {
   const deps = {
@@ -174,8 +202,8 @@ test('fails when a declared @tauri-apps package is missing from the lock', () =>
 test('fails when Cargo.lock has no tauri at all', () => {
   const result = checkVersions({
     cargoLock: cargoLock([['serde', '1.0.0']]),
-    pnpmLock: pnpmLock({}),
-    packageJson: packageJson({}),
+    pnpmLock: pnpmLock({ preact: '10.29.4' }),
+    packageJson: packageJson({ preact: '10.29.4' }),
   })
   assert.match(result.problems.join('\n'), /no `tauri` package/)
 })
