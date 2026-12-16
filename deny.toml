@@ -28,9 +28,10 @@ yanked = "deny"
 
 # The database here is RustSec's, which is **not** a superset of GitHub's.
 # GHSA-wrw7-89jp-8q8g — unsoundness in `glib::VariantStrIter`, which Dependabot
-# reports against the desktop shell — carries no CVE and no RUSTSEC id, and
-# cargo-deny does not see it at all (verified: it is not reported by either
-# workspace, with or without an ignore entry). So this lane *complements*
+# reported against the desktop shell until Tauri 2.13 moved it to glib 0.22 —
+# carries no CVE and no RUSTSEC id, and cargo-deny never saw it at all
+# (verified: it was not reported by either workspace, with or without an
+# ignore entry). So this lane *complements*
 # Dependabot rather than replacing it, and an empty `ignore` list is not
 # evidence that nothing is outstanding. See #413.
 #

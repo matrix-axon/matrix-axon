@@ -15,10 +15,6 @@ yanked = "deny"
 
 # Every entry needs a reason and a way out. #427 is the scheduled re-read.
 ignore = [
-
-  # `proc-macro-error` arrives through glib, which Tauri's GTK stack pins at
-  # ^0.18 -- the same pin that makes GHSA-wrw7-89jp-8q8g unfixable there (#413).
-  { id = "RUSTSEC-2024-0370", reason = "proc-macro-error, via glib 0.18 (see #413)" },
   # The zbus family was folded into `zbus` 6.0.0. Every Tauri plugin that
   # reaches it (notification, opener, single-instance) still requires
   # `zbus ^5`, so there is no upgrade to take until they move (#747).

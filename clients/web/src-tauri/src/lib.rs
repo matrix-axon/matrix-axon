@@ -476,7 +476,7 @@ fn forward_menu_command<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) 
 /// ask WebKit, so this deny stays.
 #[cfg(target_os = "linux")]
 fn allow_camera_capture<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
-    use webkit2gtk::glib::Cast as _;
+    use webkit2gtk::glib::prelude::Cast as _;
     use webkit2gtk::{
         PermissionRequestExt, UserMediaPermissionRequest, UserMediaPermissionRequestExt, WebViewExt,
     };
