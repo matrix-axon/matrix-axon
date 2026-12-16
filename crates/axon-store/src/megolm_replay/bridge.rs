@@ -300,8 +300,13 @@ mod tests {
             _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("did not observe both waiters"),
             _ = async {
                 loop {
-                    let waiting: i64 = query_scalar("SELECT count(*) FROM pg_stat_activity \
-                        WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))")
+                    // Read `pg_locks`, not `pg_stat_activity`: inside a
+                    // transaction the activity view is a snapshot taken at the
+                    // first read, so a waiter that had not registered by then
+                    // would never be counted and the loop would run out the
+                    // 3 s clock.
+                    let waiting: i64 = query_scalar("SELECT count(DISTINCT pid) FROM pg_locks \
+                        WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")
                         .fetch_one(&mut *tx).await.unwrap();
                     if waiting == 2 { break; }
                     tokio::time::sleep(Duration::from_millis(10)).await;
