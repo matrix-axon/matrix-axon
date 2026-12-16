@@ -225,6 +225,16 @@ async fn encryption_enabled_mid_upload_reuploads_as_ciphertext() {
         .filter(|line| line.starts_with("LEDGER marked"))
         .count();
     assert_eq!(marks, 1, "the marker comes after the ciphertext upload");
+    let last_upload = homeserver
+        .log()
+        .iter()
+        .rposition(|line| line.contains("/media/v3/upload"))
+        .unwrap();
+    assert!(
+        position(&homeserver, "LEDGER uploaded") > last_upload,
+        "the send reads as uploading through the re-upload: {:#?}",
+        homeserver.log()
+    );
     assert!(
         position(&homeserver, "LEDGER marked")
             > homeserver

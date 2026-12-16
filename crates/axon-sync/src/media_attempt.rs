@@ -199,14 +199,6 @@ pub(crate) async fn run(
         thumbnail = uploaded.thumbnail.is_some(), elapsed_ms = started.elapsed().as_millis(),
         "async media send: media uploaded"
     );
-    ctx.ledger.uploaded().await.map_err(|error| {
-        tracing::warn!(
-            account_id = %log.account_id, send_id = %log.send_id, error_kind = error.kind,
-            "async media send: could not record the upload; stopping before the event"
-        );
-        MediaAttemptFailure::retryable(code::INTERNAL)
-    })?;
-
     let caption = (!caption.is_empty()).then(|| match formatted {
         Some(f) => TextMessageEventContent::html(caption, f.body),
         None => TextMessageEventContent::plain(caption),
@@ -277,6 +269,16 @@ pub(crate) async fn run(
             }
         };
         if let Some(prepared) = prepared {
+            // The media this event refers to are all uploaded: only now does
+            // the send move on to `sending`, so a ciphertext re-upload above
+            // still reads as `uploading`. The marker needs `sending`.
+            ctx.ledger.uploaded().await.map_err(|error| {
+                tracing::warn!(
+                    account_id = %log.account_id, send_id = %log.send_id, error_kind = error.kind,
+                    "async media send: could not record the upload; stopping before the event"
+                );
+                MediaAttemptFailure::retryable(code::INTERNAL)
+            })?;
             // Step 4.
             return dispatch(ctx, &log, prepared).await;
         }

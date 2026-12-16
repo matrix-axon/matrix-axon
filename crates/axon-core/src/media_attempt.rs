@@ -65,7 +65,10 @@ impl std::error::Error for LedgerError {}
 
 /// The durable record an attempt reports to while it runs.
 pub trait MediaSendLedger: Send + Sync + std::fmt::Debug {
-    /// The attempt's media are uploaded, and it moves on to the event.
+    /// Every medium the event will refer to is uploaded, its encryption
+    /// checks have passed, and the attempt moves on to sending the event.
+    /// Called once, immediately before [`mark_dispatched`](Self::mark_dispatched)
+    /// can be.
     fn uploaded(&self) -> LedgerFuture<'_>;
 
     /// Commit the dispatch marker. Until this succeeds the room-event

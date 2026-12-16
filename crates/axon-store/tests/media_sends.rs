@@ -342,6 +342,98 @@ async fn concurrent_duplicates_reserve_once() {
     common::cleanup_account(&pool, account_id).await;
 }
 
+/// A duplicate whose insert loses to another admission, which is abandoned
+/// before the duplicate's lock is granted, finds the transaction free again
+/// and reserves it. It must not answer the conflict a `retry_of` with
+/// nothing to retry gets, which the caller cannot tell apart from this.
+///
+/// The interleaving, made deterministic: a raw transaction inserts the row
+/// and holds it uncommitted, so the duplicate's first lock finds nothing and
+/// its insert waits on that commit and then conflicts. A statement trigger,
+/// which fires for an insert that did nothing, deletes the row inside the
+/// duplicate's transaction: the abandon landing between the conflict and the
+/// lock.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_duplicate_that_outlives_an_abandoned_admission_reserves() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-send").await;
+    let upload = staged(&store, account_id).await;
+    let txn = Txn::new(account_id);
+    let first = Uuid::new_v4();
+
+    let fixture = [
+        format!(
+            "CREATE OR REPLACE FUNCTION media_sends_test_abandon() RETURNS trigger \
+             LANGUAGE plpgsql AS $$ BEGIN \
+               IF current_setting('axon.test_winner', true) IS DISTINCT FROM 'on' THEN \
+                 DELETE FROM media_sends WHERE send_id = '{first}'; \
+               END IF; \
+               RETURN NULL; \
+             END $$"
+        ),
+        "CREATE TRIGGER media_sends_test_abandon AFTER INSERT ON media_sends \
+         FOR EACH STATEMENT EXECUTE FUNCTION media_sends_test_abandon()"
+            .to_owned(),
+    ];
+    for statement in &fixture {
+        sqlx_core::query::query(statement)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let mut winner = pool.begin().await.unwrap();
+    // The trigger must not fire on the winner's own insert.
+    sqlx_core::query::query("SET LOCAL axon.test_winner = 'on'")
+        .execute(&mut *winner)
+        .await
+        .unwrap();
+    sqlx_core::query::query(
+        "INSERT INTO media_sends \
+           (send_id, account_id, room_id, txn_id, matrix_user_id, homeserver_url, \
+            device_id, fingerprint, state, provisional_attempt, provisional_selector) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'admitting', 1, 0)",
+    )
+    .bind(first)
+    .bind(account_id)
+    .bind(ROOM)
+    .bind(&txn.txn_id)
+    .bind(&txn.identity.matrix_user_id)
+    .bind(&txn.identity.homeserver_url)
+    .bind(&txn.identity.device_id)
+    .bind(&txn.fingerprint[..])
+    .execute(&mut *winner)
+    .await
+    .unwrap();
+    let ids = [upload];
+    let (duplicate, ()) = tokio::join!(txn.begin(&store, None, &ids), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        winner.commit().await.unwrap();
+    });
+
+    for statement in [
+        "DROP TRIGGER media_sends_test_abandon ON media_sends",
+        "DROP FUNCTION media_sends_test_abandon()",
+    ] {
+        sqlx_core::query::query(statement)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let MediaSendAdmission::Reserved {
+        send_id, uploads, ..
+    } = duplicate
+    else {
+        panic!("the duplicate reserves the freed transaction: {duplicate:?}");
+    };
+    assert_ne!(send_id, first);
+    assert_eq!(uploads[0].upload_id, upload);
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
 /// The worker's path to `sent`: the marker is written once and only while
 /// `sending`, and settling consumes the uploads in the same transaction.
 #[tokio::test]

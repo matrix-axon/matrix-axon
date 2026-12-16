@@ -124,14 +124,6 @@ pub trait MessageSender: Send + Sync {
         txn_id: Option<&str>,
     ) -> Result<String, SendError>;
 
-    /// Edit an existing message (`m.replace`); returns the replacement event id.
-    /// `edit.formatted` sets rich text on the replacement (see [`send_message`]).
-    /// The replacement keeps the original's `msgtype`; for a media message
-    /// `edit.body` is the new caption (see [`EditRequest`](crate::dto::EditRequest)).
-    /// `edit.previews` and `edit.current` decide its link previews (ADR 0132
-    /// section 8); new entries' images are already claimed.
-    ///
-    /// [`send_message`]: MessageSender::send_message
     /// Run one attempt of an asynchronous media send (ADR 0143 sections 2
     /// and 4): upload its media, prepare the event, and send it behind the
     /// dispatch marker `ledger` commits. Every way the attempt can end is an
@@ -149,6 +141,14 @@ pub trait MessageSender: Send + Sync {
         MediaAttemptOutcome::Failed(MediaAttemptFailure::retryable(failure_codes::NOT_CONNECTED))
     }
 
+    /// Edit an existing message (`m.replace`); returns the replacement event id.
+    /// `edit.formatted` sets rich text on the replacement (see [`send_message`]).
+    /// The replacement keeps the original's `msgtype`; for a media message
+    /// `edit.body` is the new caption (see [`EditRequest`](crate::dto::EditRequest)).
+    /// `edit.previews` and `edit.current` decide its link previews (ADR 0132
+    /// section 8); new entries' images are already claimed.
+    ///
+    /// [`send_message`]: MessageSender::send_message
     async fn edit(
         &self,
         account_id: Uuid,

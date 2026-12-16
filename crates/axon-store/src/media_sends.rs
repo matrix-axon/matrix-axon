@@ -234,7 +234,15 @@ pub enum MediaSendAdmission {
     Conflict(MediaSendConflict),
     /// This upload is missing, expired, or claimed by something else.
     UploadUnavailable(Uuid),
+    /// Other admissions of the same transaction kept inserting and abandoning
+    /// it while this one waited. Nothing was claimed; try again shortly.
+    Contended,
 }
+
+/// How many times one admission inserts its transaction's row after finding
+/// it gone. Each retry needs another admission to have inserted the row and
+/// abandoned it in between, so more than one is already rare.
+const ADMISSION_TRIES: u32 = 8;
 
 /// What [`Store::accept_media_send`] commits.
 #[derive(Debug, Clone, Copy)]
@@ -319,13 +327,25 @@ impl Store {
         request: &MediaSendAdmissionRequest<'_>,
     ) -> Result<MediaSendAdmission, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let mut row = lock_send(&mut tx, request).await?;
-        if row.is_none() {
+        let mut tries = 0;
+        let row = loop {
+            if let Some(row) = lock_send(&mut tx, request).await? {
+                break row;
+            }
             if request.retry_of.is_some() {
                 tx.rollback().await?;
                 return Ok(MediaSendAdmission::Conflict(
                     MediaSendConflict::NoAcceptedAttempt,
                 ));
+            }
+            // Each pass that ends here lost to another admission that
+            // inserted the row and then abandoned it before this lock was
+            // granted. Bounded, so a pathological run cannot hold the
+            // transaction open indefinitely.
+            tries += 1;
+            if tries > ADMISSION_TRIES {
+                tx.rollback().await?;
+                return Ok(MediaSendAdmission::Contended);
             }
             let send_id = Uuid::new_v4();
             let inserted = sqlx_core::query::query(
@@ -349,16 +369,9 @@ impl Store {
             if inserted == 1 {
                 return reserve(tx, request, send_id, 1).await;
             }
-            // Another admission inserted it first; wait for its commit.
-            row = lock_send(&mut tx, request).await?;
-        }
-        let Some(row) = row else {
-            // Inserted and then removed again before this lock was granted:
-            // an abandoned admission. The caller may simply try again.
-            tx.rollback().await?;
-            return Ok(MediaSendAdmission::Conflict(
-                MediaSendConflict::NoAcceptedAttempt,
-            ));
+            // Another admission inserted it first: lock it, which waits for
+            // that admission's commit. If it abandoned the row meanwhile,
+            // the lock finds nothing and this pass inserts again.
         };
         let outcome = admission_for(&row, request);
         match outcome {
