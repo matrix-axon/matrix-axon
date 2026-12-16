@@ -17,12 +17,10 @@ const INITIAL_ROWS = 24
 export function RoomMemberList({
   members,
   setSize,
-  ownUserId,
   renderMember,
 }: {
   members: readonly PageMember[]
   setSize: number
-  ownUserId: string | null
   renderMember(member: PageMember): ComponentChildren
 }) {
   const list = useRef<HTMLOListElement>(null)
@@ -161,14 +159,7 @@ export function RoomMemberList({
         )
           return
 
-        const step = backwards ? -1 : 1
-        let next = Number(row.dataset.memberIndex) + step
-        // The viewer's own row has no DM button.
-        if (
-          members[next]?.user_id === ownUserId &&
-          members[next]?.membership !== 'invite'
-        )
-          next += step
+        const next = Number(row.dataset.memberIndex) + (backwards ? -1 : 1)
         if (next < 0 || next >= members.length || (next >= start && next < end))
           return
         event.preventDefault()

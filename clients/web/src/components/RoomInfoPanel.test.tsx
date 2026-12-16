@@ -180,6 +180,7 @@ function renderPanel(
           roomTitles={roomTitles}
           members={members}
           onClose={() => {}}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
@@ -196,6 +197,7 @@ function renderPanel(
             roomTitles={new Map()}
             members={members}
             onClose={() => {}}
+            onOpenMember={() => {}}
           />
         </LocationProvider>
       </ServicesContext.Provider>,
@@ -862,6 +864,7 @@ it('confirms before discarding unsaved changes on close', async () => {
           roomTitles={new Map()}
           members={members}
           onClose={onClose}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
@@ -1138,6 +1141,7 @@ it('does not write back a field someone else changed while the editor was open',
           roomTitles={new Map()}
           members={members}
           onClose={() => {}}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>
@@ -1194,6 +1198,7 @@ it('stops offering to discard once the save is in flight', async () => {
           roomTitles={new Map()}
           members={members}
           onClose={onClose}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
@@ -1281,6 +1286,7 @@ it('does not treat a DM peer picture as the room avatar', async () => {
           roomTitles={services.rooms.titles.value}
           members={members}
           onClose={() => {}}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
@@ -1328,6 +1334,7 @@ function renderSwitchable(onClose = () => {}) {
           roomTitles={new Map()}
           members={members}
           onClose={onClose}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>
@@ -1339,7 +1346,7 @@ function renderSwitchable(onClose = () => {}) {
   }
 }
 
-it('confirms before a member DM discards an unsaved edit', async () => {
+it('confirms before opening member information discards an unsaved edit', async () => {
   server.use(
     http.get(
       `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members/page`,
@@ -1358,6 +1365,7 @@ it('confirms before a member DM discards an unsaved edit', async () => {
   )
   const services = testServices()
   const members = createMembersStore(services.api, ACCOUNT, FIRST)
+  const onOpenMember = vi.fn()
   const view = render(
     <ServicesContext.Provider value={services}>
       <LocationProvider>
@@ -1369,19 +1377,30 @@ it('confirms before a member DM discards an unsaved edit', async () => {
           roomTitles={new Map()}
           members={members}
           onClose={() => {}}
+          onOpenMember={onOpenMember}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
   )
-  const dm = await view.findByRole('button', { name: /Open DM with Bob/ })
+  const member = await view.findByRole('button', {
+    name: 'View information for Bob (@bob:example.org)',
+  })
 
   await openEditor(view)
   fireEvent.input(view.getByLabelText('Name'), { target: { value: 'Renamed' } })
-  fireEvent.click(dm)
+  fireEvent.click(member, { detail: 1 })
 
-  // Starting a DM navigates away and then closes the panel, so the guard has
-  // to run before the action, not at the onClose it ends with.
-  await view.findByRole('dialog', { name: 'Discard unsaved room settings' })
+  const dialog = await view.findByRole('dialog', {
+    name: 'Discard unsaved room settings',
+  })
+  expect(onOpenMember).not.toHaveBeenCalled()
+  fireEvent.click(
+    within(dialog).getByRole('button', { name: 'Discard changes' }),
+  )
+  expect(onOpenMember).toHaveBeenCalledWith(
+    expect.objectContaining({ user_id: '@bob:example.org' }),
+    false,
+  )
 })
 
 it('confirms before opening a related room discards an unsaved edit', async () => {
@@ -1534,6 +1553,7 @@ it('does not infer a parent from a removed cached space relationship', async () 
           roomTitles={new Map()}
           members={members}
           onClose={() => {}}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
@@ -1831,6 +1851,7 @@ it('does not read homeserver details for a room missing from the joined list', a
           roomTitles={new Map()}
           members={members}
           onClose={() => {}}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,
@@ -1894,6 +1915,7 @@ it('never renders details the store holds for a different room', () => {
           roomTitles={new Map()}
           members={createMembersStore(services.api, ACCOUNT, SECOND)}
           onClose={() => {}}
+          onOpenMember={() => {}}
         />
       </LocationProvider>
     </ServicesContext.Provider>,

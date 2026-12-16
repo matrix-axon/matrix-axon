@@ -151,6 +151,7 @@ export function UserInfoPanel({
   userId,
   ownUserId,
   members,
+  selectedMember,
   onClose,
   focusClose = false,
 }: {
@@ -158,7 +159,8 @@ export function UserInfoPanel({
   userId: string
   ownUserId: string | null
   members: MembersStore
-  onClose: () => void
+  selectedMember?: MemberDto
+  onClose: (reason: 'dismiss' | 'dm') => void
   /**
    * Move focus to Close. Set only for the keyboard activation that opened a
    * closed panel. A pointer open, and a switch to another person, leave focus
@@ -195,7 +197,7 @@ export function UserInfoPanel({
     invalidate,
   } = useStartDm(accountId, (roomId) => {
     location.route(localRoomPath(accountId, roomId, null))
-    onClose()
+    onClose('dm')
   })
 
   // Keyboard opens land on Close. The name button's accessible name is the
@@ -294,7 +296,9 @@ export function UserInfoPanel({
     }
   }, [api, accountId, userId, reconnects])
 
-  const roomMember = members.members.value.get(userId)
+  // The paginated roster can include members outside the sync projection.
+  // Keep the selected row for this opening until the live store has a row.
+  const roomMember = members.members.value.get(userId) ?? selectedMember
   const readyProfile = profile.status === 'ready' ? profile.value : null
   const shownMember = headerMember(userId, roomMember, readyProfile)
   const headerName =
@@ -317,7 +321,12 @@ export function UserInfoPanel({
     >
       <div class="overlay-head">
         <h2>User information</h2>
-        <button ref={closeButton} type="button" class="ghost" onClick={onClose}>
+        <button
+          ref={closeButton}
+          type="button"
+          class="ghost"
+          onClick={() => onClose('dismiss')}
+        >
           Close
         </button>
       </div>
