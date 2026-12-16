@@ -171,6 +171,7 @@ VIA_PRE_COMMIT: dict[str, Step] = {
     "hook-filters": Step(LINT, LINT_JOB, "check-hook-filters"),
     "hook-commands": Step(LINT, LINT_JOB, "check-hook-commands"),
     "bundle-version": Step(LINT, LINT_JOB, "check-bundle-version"),
+    "tauri-versions": Step(LINT, LINT_JOB, "check-tauri-versions"),
 }
 
 RUNNER: dict[str, Run] = {
