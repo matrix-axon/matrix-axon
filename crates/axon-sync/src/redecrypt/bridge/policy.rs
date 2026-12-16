@@ -190,6 +190,10 @@ pub(in crate::redecrypt) async fn decrypt_bridge_message(
     let (plaintext, index) = session.decrypt(&event).await.map_err(|_| Ineligible)?;
     let body = message_content(&plaintext.into(), envelope["content"].get("m.relates_to"))
         .ok_or(Ineligible)?;
+    // The SDK represents an unknown device in the verification state.
+    // Room::get_encryption_info returns None for a missing Olm machine or
+    // any lookup error, including store failures. We just loaded the session,
+    // so keep the row retryable if the SDK cannot refresh its metadata.
     let encryption_info = room
         .get_encryption_info(session.session_id(), &event.sender)
         .await

@@ -977,6 +977,8 @@ pub(crate) async fn recheck_persisted_utd(
     row: &PendingUtd,
     index: Option<&IndexHandle>,
 ) -> Attempt {
+    // Live and backfill rechecks only have an SDK room. Bridge recovery
+    // needs the matching client and crypto store together (ADR 0147, #1420).
     let room = AccountClient::sdk_only(room.clone());
     match redecrypt_one(&room, store, account_id, row, index).await {
         Attempt::StillUtd(reason) => {
