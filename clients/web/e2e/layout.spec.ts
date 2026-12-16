@@ -617,48 +617,72 @@ test('narrow: settings back navigation leaves the timeline uncovered', async ({
   await expectPaneCenterUncovered(page, '.timeline')
 })
 
-test('narrow: starting a DM from room information uncovers the new timeline', async ({
-  page,
-}) => {
-  await signIn(page)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.route(/\/rooms\/[^/]+\/members\/page(?:\?.*)?$/, (route) =>
-    route.fulfill({
-      json: {
-        data: {
-          members: [
-            { user_id: '@me:hs', membership: 'join', display_name: 'Me' },
-            { user_id: '@alice:hs', membership: 'join', display_name: 'Alice' },
-          ],
-          total: 2,
-          complete: true,
-          roles: 'unavailable',
-          snapshot: { status: 'available', refresh: { state: 'idle' } },
+for (const width of [390, 1440]) {
+  test(`room information opens a member profile before starting a DM at ${width}px`, async ({
+    page,
+  }, testInfo) => {
+    await signIn(page)
+    await page.setViewportSize({ width, height: 844 })
+    await page.route(/\/rooms\/[^/]+\/members\/page(?:\?.*)?$/, (route) =>
+      route.fulfill({
+        json: {
+          data: {
+            members: [
+              { user_id: '@me:hs', membership: 'join', display_name: 'Me' },
+              {
+                user_id: '@alice:hs',
+                membership: 'join',
+                display_name: 'Alice',
+              },
+            ],
+            total: 2,
+            complete: true,
+            roles: 'unavailable',
+            snapshot: { status: 'available', refresh: { state: 'idle' } },
+          },
         },
-      },
-    }),
-  )
-  await page.route(/\/rooms\/dm$/, (route) =>
-    route.fulfill({ json: { data: { room_id: '!dm:hs' } } }),
-  )
+      }),
+    )
+    const dmRequests: unknown[] = []
+    await page.route(/\/rooms\/dm$/, (route) => {
+      dmRequests.push(route.request().postDataJSON())
+      return route.fulfill({ json: { data: { room_id: '!dm:hs' } } })
+    })
 
-  await page.goto(ROOM_URL)
-  await expect(page.locator('.timeline')).toBeVisible()
-  await page.getByRole('button', { name: 'Open room information' }).click()
-  const panel = page.getByRole('complementary', { name: 'Room information' })
-  await expect(panel).toBeVisible()
+    await page.goto(ROOM_URL)
+    await expect(page.locator('.timeline')).toBeVisible()
+    await page.getByRole('button', { name: 'Open room information' }).click()
+    const panel = page.getByRole('complementary', { name: 'Room information' })
+    await expect(panel).toBeVisible()
 
-  await panel
-    .getByRole('button', { name: 'Open DM with Alice (@alice:hs)' })
-    .click()
+    const alice = panel.getByRole('button', {
+      name: 'View information for Alice (@alice:hs)',
+    })
+    if (width === 390 && testInfo.project.use.hasTouch) {
+      await alice.tap()
+    } else {
+      await alice.click()
+    }
+    const userInfo = page.getByRole('complementary', {
+      name: 'User information',
+    })
+    await expect(userInfo.getByText('@alice:hs', { exact: true })).toBeVisible()
+    await expect(panel).toHaveCount(0)
+    await expect(page).toHaveURL(ROOM_URL)
+    await expectPaneCenterUncovered(page, '#user-info-panel')
+    expect(dmRequests).toEqual([])
 
-  await expect(page).toHaveURL(
-    `/${ACCOUNT_ID}/rooms/${encodeURIComponent('!dm:hs')}`,
-  )
-  await expect(panel).toHaveCount(0)
-  await expect(page.locator('.timeline')).toBeVisible()
-  await expectPaneCenterUncovered(page, '.timeline')
-})
+    await userInfo.getByRole('button', { name: 'Direct message' }).click()
+
+    await expect(page).toHaveURL(
+      `/${ACCOUNT_ID}/rooms/${encodeURIComponent('!dm:hs')}`,
+    )
+    expect(dmRequests).toEqual([{ user_id: '@alice:hs' }])
+    await expect(userInfo).toHaveCount(0)
+    await expect(page.locator('.timeline')).toBeVisible()
+    await expectPaneCenterUncovered(page, '.timeline')
+  })
+}
 
 test('narrow: user information opens from a sender and a DM uncovers the timeline', async ({
   page,
@@ -1100,7 +1124,7 @@ for (const width of [390, 1440]) {
     await page.keyboard.press('Tab')
     await expect(
       section.getByRole('button', {
-        name: `Open DM with Member ${position} (@member${position}:hs)`,
+        name: `View information for Member ${position} (@member${position}:hs)`,
       }),
     ).toBeFocused()
 
@@ -1108,12 +1132,12 @@ for (const width of [390, 1440]) {
       element.scrollTop = element.scrollHeight
     })
     const last = section.getByRole('button', {
-      name: 'Open DM with Member 1050 (@member1050:hs)',
+      name: 'View information for Member 1050 (@member1050:hs)',
     })
     await expect(last).toBeInViewport()
     await expect(
       section.getByRole('button', {
-        name: `Open DM with Member ${position} (@member${position}:hs)`,
+        name: `View information for Member ${position} (@member${position}:hs)`,
       }),
     ).toBeFocused()
     expect(await rows.count()).toBeLessThan(50)

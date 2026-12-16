@@ -113,6 +113,13 @@ const server = setupServer(
     `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
     () => HttpResponse.json({ data: [] }),
   ),
+  http.get(
+    `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/users/:userId/profile`,
+    ({ params }) => HttpResponse.json({ data: { user_id: params.userId } }),
+  ),
+  http.get(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/devices`, () =>
+    HttpResponse.json({ data: { devices: [] } }),
+  ),
   // Drafts + read markers are hydrated on every room mount (M-W6 steps 5b/5c);
   // empty by default, and debounced writes are accepted.
   http.get(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () =>
@@ -709,7 +716,7 @@ describe('RoomPage', () => {
     expect(await findByText('Renamed sender')).toBeTruthy()
   })
 
-  it('opens an existing DM from a room information member row', async () => {
+  it('opens member information before the user chooses to open an existing DM', async () => {
     const existingRoom = '!dm:hs'
     let dmCalls = 0
     server.use(
@@ -765,35 +772,46 @@ describe('RoomPage', () => {
     )
 
     await findByLabelText('Message Ops')
-    fireEvent.click(
-      await findByRole('button', { name: 'Open room information' }),
-    )
-    const panel = await findByLabelText('Room information')
-
-    const aliceDm = await within(panel).findByRole('button', {
-      name: 'Open DM with Alice (@alice:hs)',
+    const openRoomInfo = await findByRole('button', {
+      name: 'Open room information',
     })
-    expect(aliceDm.getAttribute('title')).toBe('Open DM with Alice (@alice:hs)')
-    expect(
-      within(panel).queryByRole('button', {
-        name: 'Open DM with Me (@me:hs)',
-      }),
-    ).toBeNull()
+    fireEvent.click(openRoomInfo)
+    let panel = await findByLabelText('Room information')
+    const ownRow = await within(panel).findByRole('button', {
+      name: 'View information for Me (@me:hs)',
+    })
     expect(within(panel).getAllByText('Joined')).toHaveLength(2)
-    const aliceAvatar = aliceDm.querySelector('.user-avatar')
-    expect(aliceAvatar).toBeTruthy()
-    fireEvent.click(aliceAvatar!)
+    fireEvent.click(ownRow)
+    const ownInfo = within(await findByLabelText('User information'))
+    expect(ownInfo.getByText('@me:hs')).toBeTruthy()
+    expect(ownInfo.queryByRole('button', { name: 'Direct message' })).toBeNull()
+    fireEvent.click(ownInfo.getByRole('button', { name: 'Close' }))
 
+    fireEvent.click(openRoomInfo)
+    panel = await findByLabelText('Room information')
+    const aliceRow = await within(panel).findByRole('button', {
+      name: 'View information for Alice (@alice:hs)',
+    })
+    fireEvent.click(within(aliceRow).getByText('Alice'))
+    const aliceInfo = within(await findByLabelText('User information'))
+    expect(aliceInfo.getByText('@alice:hs')).toBeTruthy()
+    expect(aliceInfo.getByText('Joined')).toBeTruthy()
+    expect(queryByLabelText('Room information')).toBeNull()
+    expect(window.location.pathname).toBe(
+      `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
+    )
+    expect(dmCalls).toBe(0)
+    fireEvent.click(aliceInfo.getByRole('button', { name: 'Direct message' }))
     await waitFor(() =>
       expect(window.location.pathname).toBe(
         `/${ACCOUNT}/rooms/${encodeURIComponent(existingRoom)}`,
       ),
     )
-    await waitFor(() => expect(queryByLabelText('Room information')).toBeNull())
+    await waitFor(() => expect(queryByLabelText('User information')).toBeNull())
     expect(dmCalls).toBe(0)
   })
 
-  it('keeps the room information panel open when member DM creation fails', async () => {
+  it('keeps member information open when DM creation fails', async () => {
     server.use(
       http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () =>
         HttpResponse.json(
@@ -802,12 +820,9 @@ describe('RoomPage', () => {
         ),
       ),
     )
-    const { findByLabelText, findByRole, findByText } = renderRoom(
-      [event('$1', T0)],
-      {
-        roomMembers: [member('@alice:hs', 'join', 'Alice')],
-      },
-    )
+    const { findByLabelText, findByRole } = renderRoom([event('$1', T0)], {
+      roomMembers: [member('@alice:hs', 'join', 'Alice')],
+    })
 
     await findByLabelText('Message Ops')
     fireEvent.click(
@@ -816,12 +831,18 @@ describe('RoomPage', () => {
     const panel = await findByLabelText('Room information')
     fireEvent.click(
       await within(panel).findByRole('button', {
-        name: 'Open DM with Alice (@alice:hs)',
+        name: 'View information for Alice (@alice:hs)',
       }),
     )
 
-    expect(await findByText(/Could not start DM with @alice:hs/)).toBeTruthy()
-    expect(await findByLabelText('Room information')).toBeTruthy()
+    const userInfo = within(await findByLabelText('User information'))
+    fireEvent.click(userInfo.getByRole('button', { name: 'Direct message' }))
+    expect(
+      await userInfo.findByText(/Could not start DM with @alice:hs/),
+    ).toBeTruthy()
+    expect(
+      userInfo.getByRole('button', { name: 'Direct message' }),
+    ).toBeTruthy()
   })
 
   it('copies a Matrix.to room link from the room information panel', async () => {

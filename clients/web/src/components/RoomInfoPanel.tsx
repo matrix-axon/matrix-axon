@@ -69,7 +69,6 @@ import { RoomMemberList } from './RoomMemberList'
 import { RoomSettingsForm } from './RoomSettingsForm'
 import { SpaceBrowsePanel } from './SpaceBrowsePanel'
 import { useModalFocus } from './use-modal-focus'
-import { useStartDm } from './use-start-dm'
 import { UserAvatar } from './UserAvatar'
 
 type RoomUpgradeDto = components['schemas']['RoomUpgradeDto']
@@ -106,6 +105,7 @@ export function RoomInfoPanel({
   members,
   pinnedMessages,
   onClose,
+  onOpenMember,
 }: {
   accountId: string
   roomId: string
@@ -114,24 +114,13 @@ export function RoomInfoPanel({
   members: MembersStore
   pinnedMessages: PinnedMessages
   onClose: () => void
+  onOpenMember: (member: MemberDto, fromKeyboard: boolean) => void
 }) {
   const location = useLocation()
   const { rooms, search, spaces, api, live, roomDetails, roomMembers } =
     useServices()
   const inviteInput = useRef<HTMLInputElement>(null)
   const { status: copyStatus, copy } = useCopyFeedback()
-  const {
-    startDm,
-    pendingUserId: dmUserId,
-    error: dmError,
-    invalidate: invalidateDm,
-  } = useStartDm(accountId, (startedRoomId) => {
-    location.route(localRoomPath(accountId, startedRoomId, null))
-    onClose()
-  })
-  useEffect(() => {
-    invalidateDm()
-  }, [roomId, invalidateDm])
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteValue, setInviteValue] = useState('')
   const [inviteStatus, setInviteStatus] = useState<string | null>(null)
@@ -553,9 +542,8 @@ export function RoomInfoPanel({
 
   /**
    * Run `action`, confirming first if it would silently drop a half-typed
-   * rename. Every exit from this panel goes through here — closing, starting
-   * a DM with a member, opening a related room — because the guarantee is
-   * only worth anything if it covers all of them.
+   * rename. Closing the panel, opening a member's information, and opening
+   * a related room all go through this guard.
    *
    * Not while saving: the requests are already out, so the changes are not
    * unsaved and "Discard changes?" would be describing something that has
@@ -1059,11 +1047,6 @@ export function RoomInfoPanel({
             }
           />
         </label>
-        {dmError !== null && (
-          <p class="error" role="alert">
-            {dmError}
-          </p>
-        )}
         {cancelInviteStatus !== null && (
           <p
             class={
@@ -1123,52 +1106,33 @@ export function RoomInfoPanel({
                 ? -1
                 : Math.max(memberPage.total, roster.length)
             }
-            ownUserId={ownUserId}
             renderMember={(member) => {
               const display = memberDisplay(member)
-              const dmLabel = `Open DM with ${display} (${member.user_id})`
+              const infoLabel = `View information for ${display} (${member.user_id})`
               return (
                 <>
-                  {member.user_id === ownUserId ? (
-                    <span class="member-person">
-                      <UserAvatar
-                        accountId={accountId}
-                        userId={member.user_id}
-                        displayName={display}
-                        member={member}
-                      />
-                      <span class="member-copy">
-                        <span class="member-name" title={display}>
-                          {display}
-                        </span>
-                        <code title={member.user_id}>{member.user_id}</code>
+                  <button
+                    type="button"
+                    class="member-person member-identity-action"
+                    aria-label={infoLabel}
+                    title={infoLabel}
+                    onClick={({ detail }) =>
+                      guardingEdit(() => onOpenMember(member, detail === 0))
+                    }
+                  >
+                    <UserAvatar
+                      accountId={accountId}
+                      userId={member.user_id}
+                      displayName={display}
+                      member={member}
+                    />
+                    <span class="member-copy">
+                      <span class="member-name" title={display}>
+                        {display}
                       </span>
+                      <code title={member.user_id}>{member.user_id}</code>
                     </span>
-                  ) : (
-                    <button
-                      type="button"
-                      class="member-person member-identity-action"
-                      disabled={dmUserId !== null}
-                      aria-label={dmLabel}
-                      title={dmLabel}
-                      onClick={() =>
-                        guardingEdit(() => void startDm(member.user_id))
-                      }
-                    >
-                      <UserAvatar
-                        accountId={accountId}
-                        userId={member.user_id}
-                        displayName={display}
-                        member={member}
-                      />
-                      <span class="member-copy">
-                        <span class="member-name" title={display}>
-                          {display}
-                        </span>
-                        <code title={member.user_id}>{member.user_id}</code>
-                      </span>
-                    </button>
-                  )}
+                  </button>
                   <div class="member-status">
                     {member.membership === 'invite' ? (
                       <button

@@ -151,6 +151,7 @@ export function UserInfoPanel({
   userId,
   ownUserId,
   members,
+  selectedMember,
   onClose,
   focusClose = false,
 }: {
@@ -158,6 +159,7 @@ export function UserInfoPanel({
   userId: string
   ownUserId: string | null
   members: MembersStore
+  selectedMember?: MemberDto
   onClose: () => void
   /**
    * Move focus to Close. Set only for the keyboard activation that opened a
@@ -294,7 +296,9 @@ export function UserInfoPanel({
     }
   }, [api, accountId, userId, reconnects])
 
-  const roomMember = members.members.value.get(userId)
+  // The paginated roster can include members outside the sync projection.
+  // Keep the selected row for this opening until the live store has a row.
+  const roomMember = members.members.value.get(userId) ?? selectedMember
   const readyProfile = profile.status === 'ready' ? profile.value : null
   const shownMember = headerMember(userId, roomMember, readyProfile)
   const headerName =

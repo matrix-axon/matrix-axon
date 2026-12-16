@@ -242,6 +242,8 @@ export function RoomPage() {
   const location = useLocation()
   const accountId = params.accountId
   const roomId = params.roomId
+  /** Account and room: the page does not remount across either (ADR 0085). */
+  const viewScope = `${accountId}\0${roomId}`
   perfMark('room-page:render', {
     accountId,
     roomId,
@@ -339,8 +341,13 @@ export function RoomPage() {
     null,
   )
   const identityReviewOpener = useRef<HTMLButtonElement>(null)
-  const [userInfoUserId, setUserInfoUserId] = useState<string | null>(null)
-  /** The sender control that opened User information, restored on close. */
+  const [userInfo, setUserInfo] = useState<{
+    scope: string
+    userId: string
+    selectedMember?: MemberDto
+  } | null>(null)
+  const currentUserInfo = userInfo?.scope === viewScope ? userInfo : null
+  /** The control that opened User information, restored on close if mounted. */
   const userInfoOpener = useRef<HTMLElement | null>(null)
   /** True only for the keyboard activation that opened a closed panel. */
   const [userInfoFocusClose, setUserInfoFocusClose] = useState(false)
@@ -348,7 +355,7 @@ export function RoomPage() {
   // otherwise keep describing the previous room's sender against this room's
   // roster (or another account's profile read).
   useEffect(() => {
-    setUserInfoUserId(null)
+    setUserInfo(null)
   }, [accountId, roomId])
   const [jumpOpen, setJumpOpen] = useState(false)
   const [dateJumpStart, setDateJumpStart] = useState<number | null>(null)
@@ -482,8 +489,6 @@ export function RoomPage() {
 
   const highlighted = typeof query.event === 'string' ? query.event : null
   const openThread = typeof query.thread === 'string' ? query.thread : null
-  /** Account and room: the page does not remount across either (ADR 0085). */
-  const viewScope = `${accountId}\0${roomId}`
   /**
    * An `?event=` naming a reply in the thread that is open beside this stream —
    * the shape a thread notification tap lands on (`notificationPath`). The room
@@ -662,7 +667,7 @@ export function RoomPage() {
     // search hit — has to be the thing on screen. Opening the panel itself
     // does not change this param, so it stays up over the thread it covered.
     if (openThread !== null && openThread !== previous) {
-      setUserInfoUserId(null)
+      setUserInfo(null)
     }
   }, [openThread])
   /**
@@ -2293,7 +2298,7 @@ export function RoomPage() {
     (rootId: string | null) => {
       if (rootId !== null) {
         setRoomInfoOpen(false)
-        setUserInfoUserId(null)
+        setUserInfo(null)
       }
       const base = location.path
       location.route(
@@ -2305,14 +2310,14 @@ export function RoomPage() {
   )
 
   const openRoomInfo = useCallback(() => {
-    setUserInfoUserId(null)
+    setUserInfo(null)
     setThreadParam(null)
     setRoomInfoOpen(true)
   }, [setThreadParam])
 
   const closeUserInfo = useCallback(
     (restore: 'opener' | 'composer') => {
-      setUserInfoUserId(null)
+      setUserInfo(null)
       const opener = userInfoOpener.current
       userInfoOpener.current = null
       if (restore === 'composer') {
@@ -2338,11 +2343,16 @@ export function RoomPage() {
     [composerFocus],
   )
 
-  const openUserInfo = useCallback<OpenUserHandler>(
-    (userId, opener, fromKeyboard = false) => {
+  const openUserInfo = useCallback(
+    (
+      userId: string,
+      opener?: HTMLElement,
+      fromKeyboard = false,
+      selectedMember?: MemberDto,
+    ) => {
       const recorded =
         userInfoOpenerFrom(opener) ?? userInfoOpenerFrom(document.activeElement)
-      const firstOpen = userInfoUserId === null
+      const firstOpen = currentUserInfo === null
       if (firstOpen) {
         userInfoOpener.current = recorded
       } else if (recorded !== null) {
@@ -2350,9 +2360,9 @@ export function RoomPage() {
       }
       setUserInfoFocusClose(firstOpen && fromKeyboard)
       setRoomInfoOpen(false)
-      setUserInfoUserId(userId)
+      setUserInfo({ scope: viewScope, userId, selectedMember })
     },
-    [userInfoUserId],
+    [currentUserInfo, viewScope],
   )
 
   useLayoutEffect(() => {
@@ -2363,7 +2373,7 @@ export function RoomPage() {
   const navigateBackOneMobilePane = () => {
     perfMark('room-page:mobile-back', {
       target:
-        userInfoUserId !== null
+        currentUserInfo !== null
           ? 'user-info-close'
           : openThread !== null
             ? 'thread-close'
@@ -2372,9 +2382,9 @@ export function RoomPage() {
     // User information keeps `?thread=` so closing it restores the thread.
     // A back swipe dismisses the panel first. With a thread open, the
     // preview destination is that thread; otherwise it is the timeline.
-    if (userInfoUserId !== null) {
+    if (currentUserInfo !== null) {
       userInfoOpener.current = null
-      setUserInfoUserId(null)
+      setUserInfo(null)
     } else if (openThread !== null) {
       setThreadParam(null)
     } else {
@@ -2385,7 +2395,7 @@ export function RoomPage() {
 
   const mobileSwipeBack = useMobileSwipeBack<HTMLDivElement>({
     getPresentation: (surface) => {
-      if (userInfoUserId !== null) {
+      if (currentUserInfo !== null) {
         const foreground =
           surface.querySelector<HTMLElement>('#user-info-panel')
         const destination =
@@ -2462,7 +2472,7 @@ export function RoomPage() {
         if (action !== null) {
           setAction(null)
           composerFocus.value += 1
-        } else if (userInfoUserId !== null) {
+        } else if (currentUserInfo !== null) {
           closeUserInfo('composer')
         } else if (roomInfoOpen) {
           setRoomInfoOpen(false)
@@ -2740,7 +2750,7 @@ export function RoomPage() {
 
         {openThread !== null && !roomInfoOpen && (
           <ThreadPanel
-            covered={userInfoUserId !== null}
+            covered={currentUserInfo !== null}
             key={`${accountId}:${roomId}:${openThread}`}
             accountId={accountId}
             roomId={roomId}
@@ -2765,13 +2775,14 @@ export function RoomPage() {
             identityWarning={composerIdentityWarning}
           />
         )}
-        {userInfoUserId !== null && (
+        {currentUserInfo !== null && (
           <UserInfoPanel
-            key={userInfoUserId}
+            key={currentUserInfo.userId}
             accountId={accountId}
-            userId={userInfoUserId}
+            userId={currentUserInfo.userId}
             ownUserId={ownUserId}
             members={members}
+            selectedMember={currentUserInfo.selectedMember}
             focusClose={userInfoFocusClose}
             onClose={() => closeUserInfo('opener')}
           />
@@ -2785,6 +2796,9 @@ export function RoomPage() {
             members={members}
             pinnedMessages={pinnedMessages}
             onClose={() => setRoomInfoOpen(false)}
+            onOpenMember={(member, fromKeyboard) =>
+              openUserInfo(member.user_id, undefined, fromKeyboard, member)
+            }
           />
         )}
       </div>
