@@ -1,9 +1,9 @@
 //! Exercise the boundary between the signed SQLite fixture and PostgreSQL.
 //! No production receive path calls this.
 
-use axon_core::LiveFrame;
-use axon_store::megolm_replay::{Admission, BridgeMessage, Destination};
-use axon_store::{NewEvent, Store, StoreError};
+use axon_core::{LiveFrame, UtdReason, UtdReasonKind};
+use axon_store::megolm_replay::Admission;
+use axon_store::{NewEvent, PendingUtd, Store};
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::UserId;
 use matrix_sdk::Room;
@@ -13,11 +13,15 @@ use sqlx_core::{query::query, query_scalar::query_scalar};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
-use super::{decrypt_bridge_message, encrypted_event, MISMATCHED_SENDER};
+use super::{encrypted_event, MISMATCHED_SENDER};
 use crate::client::AccountClient;
-use crate::redecrypt::{extract_decrypted, publish_decrypted};
+use crate::redecrypt::{
+    bridge, extract_decrypted, redecrypt_rows, redecrypt_session, RedecryptContext,
+    RedecryptSummary,
+};
 
 struct Receiver<'a> {
+    client: &'a AccountClient,
     room: &'a AccountClient<Room>,
     account: Uuid,
     store: Store,
@@ -25,75 +29,58 @@ struct Receiver<'a> {
 }
 
 impl Receiver<'_> {
-    async fn deliver(
+    fn context(&self) -> RedecryptContext<'_> {
+        RedecryptContext {
+            store: &self.store,
+            account_id: self.account,
+            index: None,
+            live_tx: &self.live,
+        }
+    }
+
+    async fn recover(&self, row: PendingUtd) -> RedecryptSummary {
+        Box::pin(redecrypt_rows(
+            self.client,
+            &self.context(),
+            vec![row],
+            None,
+            None,
+        ))
+        .await
+    }
+
+    async fn pending(&self, id: &str) -> PendingUtd {
+        self.store
+            .pending_utds_for_account(self.account)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|r| r.event_id == id)
+            .unwrap()
+    }
+
+    async fn linked(
         &self,
         envelope: &Value,
-        requested: Option<&str>,
-    ) -> Result<(Admission, Option<TimelineEvent>), StoreError> {
-        let denied = (Admission::Ineligible, None);
-        let room_id = self.room.room_id().as_str();
-        let Some(bot) = self.store.room_bridge(self.account, room_id).await? else {
-            return Ok(denied);
-        };
-        let Ok(bridge) = UserId::parse(bot) else {
-            return Ok(denied);
-        };
-        let Ok(raw) = serde_json::from_value(envelope.clone()) else {
-            return Ok(denied);
-        };
-        let Ok(refused) = self.room.decrypt_event(&raw, None).await else {
-            return Ok(denied);
-        };
-        let Some(candidate) = decrypt_bridge_message(self.room, &bridge, &refused).await else {
-            return Ok(denied);
-        };
-        let timeline = &candidate.timeline;
-        let event_id = timeline.event_id().unwrap().as_str();
-        if requested.is_some_and(|id| id != event_id) {
-            return Ok(denied);
-        }
-        let info = timeline.encryption_info().unwrap();
-        let meta = crate::meta::crypto_meta(info);
-        let client = self.room.client();
-        let message = BridgeMessage {
-            crypto: meta.as_event_crypto(self.account, event_id),
-            recipient: client.user_id().unwrap().as_str(),
-            recipient_device: client.device_id().unwrap().as_str(),
-            room_id,
-            bridge: bridge.as_str(),
-            sender: info.sender.as_str(),
-            origin_ts: candidate.envelope["origin_server_ts"].as_i64().unwrap(),
-            message_index: candidate.index,
-            message: &candidate.message,
-        };
-        let (content, _) = extract_decrypted(timeline).unwrap();
-        let destination = if requested.is_some() {
-            Destination::Linked
-        } else {
-            Destination::Pending {
-                envelope: &candidate.envelope,
-                content: &content,
-            }
-        };
-        let result = self
-            .store
-            .admit_bridge_message(&message, destination)
-            .await?;
-        match result {
-            Admission::Linked => return Ok((result, Some(candidate.timeline))),
-            Admission::Recovered(order) => {
-                publish_decrypted(&self.live, self.account, room_id, event_id, order)
-            }
-            _ => {}
-        }
-        Ok((result, None))
+        requested: &str,
+    ) -> (Admission, Option<TimelineEvent>) {
+        let raw = serde_json::from_value(envelope.clone()).unwrap();
+        let refused = self.room.decrypt_event(&raw, None).await.unwrap();
+        bridge::admit(
+            self.room,
+            &self.store,
+            self.account,
+            &refused,
+            bridge::Target::Linked(requested),
+        )
+        .await
+        .unwrap()
     }
 
     async fn card(&self, envelope: &Value) -> Admission {
         let (decision, card) = self
-            .deliver(envelope, envelope["event_id"].as_str())
-            .await
-            .unwrap();
+            .linked(envelope, envelope["event_id"].as_str().unwrap())
+            .await;
         assert_eq!(card.is_some(), decision == Admission::Linked);
         if let Some(card) = card {
             let display: Value = serde_json::from_str(card.raw().json().get()).unwrap();
@@ -144,9 +131,16 @@ pub(super) async fn recipient(
     app: &axum::Router,
     config: &matrix_sdk::SqliteStoreConfig,
 ) -> (AccountClient, Store, Uuid) {
-    let store = Store::connect(&std::env::var("DATABASE_URL").unwrap(), 3)
-        .await
-        .unwrap();
+    let store = Store::connect_with_config(&axon_core::DatabaseConfig {
+        url: std::env::var("DATABASE_URL").unwrap(),
+        max_connections: 3,
+        timeouts: axon_core::DatabaseTimeouts {
+            lock_secs: 1,
+            ..Default::default()
+        },
+    })
+    .await
+    .unwrap();
     let account = store
         .upsert_account(
             "@backup:localhost",
@@ -173,7 +167,142 @@ pub(super) async fn recipient(
     (client, store, account)
 }
 
+/// Exercise the same session drain the SDK key-arrival stream invokes.
+pub(super) async fn late_key(
+    client: &AccountClient,
+    room: &AccountClient<Room>,
+    bridge: &matrix_sdk_base::crypto::OlmMachine,
+    raw: &Value,
+    session: matrix_sdk_base::crypto::olm::InboundGroupSession,
+    store: Store,
+    account: Uuid,
+) {
+    use crate::homeserver_gate::{Caller, HomeserverGate};
+    use crate::redecrypt::{sweep_pending_utds, BackupSource, SweepScope};
+    use matrix_sdk::encryption::LocalTrust;
+    use matrix_sdk_base::crypto::store::{types::Changes, CryptoStore};
+    use tokio_util::sync::CancellationToken;
+
+    let (live, mut frames) = broadcast::channel(8);
+    let receiver = Receiver {
+        client,
+        room,
+        account,
+        store,
+        live,
+    };
+    let order = receiver.persist(raw).await;
+    let ctx = receiver.context();
+    let room_id = room.room_id().as_str();
+    let session_id = session.session_id().to_owned();
+    let bot = bridge.user_id();
+    let select = || ctx.store.set_room_bridge(account, room_id, bot.as_str());
+    assert!(select().await.unwrap());
+    let drain = || redecrypt_session(client, &ctx, room_id, &session_id);
+    let read = async || {
+        ctx.store
+            .get_event(account, "$bridge")
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    drain().await;
+    assert_eq!(
+        read().await.utd_reason,
+        Some(UtdReason::new(UtdReasonKind::MissingKey))
+    );
+
+    client
+        .crypto_store_for_test()
+        .save_changes(Changes {
+            inbound_group_sessions: vec![session],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(ctx.store.clear_room_bridge(account, room_id).await.unwrap());
+    drain().await;
+    let mismatch = Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER));
+    assert_eq!(read().await.utd_reason, mismatch);
+    assert!(select().await.unwrap());
+
+    // A fresh SDK decision and fresh ownership evidence are mandatory even
+    // when a stored reason already names the mismatch.
+    let device = client
+        .encryption()
+        .get_device(bot, bridge.device_id())
+        .await
+        .unwrap()
+        .unwrap();
+    device
+        .set_local_trust(LocalTrust::BlackListed)
+        .await
+        .unwrap();
+    drain().await;
+    let blocked_device = read().await;
+    assert!(blocked_device.content.is_none());
+    assert_eq!(blocked_device.utd_reason, mismatch);
+    device.set_local_trust(LocalTrust::Unset).await.unwrap();
+
+    // An SDK-only handle cannot borrow another installation's crypto store.
+    let unpaired = AccountClient::sdk_only(room.client());
+    redecrypt_session(&unpaired, &ctx, room_id, &session_id).await;
+    assert_eq!(read().await.utd_reason, mismatch);
+    let before = receiver.counts().await;
+    assert_eq!(before.0, 0);
+    // A transient failure must not consume the one default startup attempt.
+    let gate = HomeserverGate::for_test();
+    let cancel = CancellationToken::new();
+    let sweep = sweep_pending_utds(
+        client,
+        &ctx,
+        SweepScope::Startup {
+            include_attempted: false,
+            strict_policy: true,
+        },
+        &cancel,
+        BackupSource {
+            gate: &gate,
+            caller: Caller::Background,
+        },
+    );
+    let blocked =
+        crate::megolm_replay::with_stalled_ledger(ctx.store, account, Box::pin(sweep)).await;
+    assert_eq!(blocked.attempted, 1);
+    assert_eq!(blocked.startup_marked, 0);
+    assert!(blocked.attempted_row_ids.is_empty());
+    let retry = ctx
+        .store
+        .pending_utds_for_startup_attempt(account, false, true)
+        .await
+        .unwrap();
+    assert_eq!(retry.len(), 1);
+    assert_eq!(retry[0].id, order);
+    assert_eq!(receiver.counts().await, before);
+    assert_eq!(read().await.utd_reason, mismatch);
+    assert!(frames.try_recv().is_err());
+
+    drain().await;
+    // A repeated key notification must neither recover nor publish twice.
+    drain().await;
+    let recovered = read().await;
+    assert!(recovered.utd_reason.is_none());
+    assert_eq!(recovered.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+    assert_eq!(
+        recovered.decrypted_body_text.as_deref(),
+        Some("encrypted fixture")
+    );
+    assert_eq!(receiver.counts().await, (1, before.1 + 1));
+    assert!(
+        matches!(frames.try_recv(), Ok(LiveFrame::EventDecrypted(frame))
+        if frame.arrival_order == order && frame.event_id == "$bridge" && frame.account_id == account)
+    );
+    assert!(frames.try_recv().is_err());
+    ctx.store.delete_account_row(account).await.unwrap();
+}
+
 pub(super) async fn exercise(
+    client: &AccountClient,
     room: &AccountClient<Room>,
     bridge: &UserId,
     raw: &Value,
@@ -184,6 +313,7 @@ pub(super) async fn exercise(
     let url = std::env::var("DATABASE_URL").unwrap();
     let (live, mut frames) = broadcast::channel(8);
     let mut receiver = Receiver {
+        client,
         room,
         account,
         store,
@@ -250,7 +380,7 @@ pub(super) async fn exercise(
     injected["content"]["m.relates_to"] = json!({"m.in_reply_to":{"event_id":"$victim"}});
     assert_eq!(receiver.card(&injected).await, Admission::Ineligible);
     assert_eq!(
-        receiver.deliver(raw, Some("$wrong")).await.unwrap().0,
+        receiver.linked(raw, "$wrong").await.0,
         Admission::Ineligible
     );
     assert_eq!(receiver.counts().await.0, 0);
@@ -312,30 +442,31 @@ pub(super) async fn exercise(
     assert_eq!(receiver.counts().await.0, 1);
 
     receiver.persist(&replay).await;
-    assert_eq!(
-        receiver.deliver(&replay, None).await.unwrap().0,
-        Admission::Conflict
-    );
-    assert!(receiver
+    let conflict = receiver.recover(receiver.pending("$replay").await).await;
+    assert_eq!(conflict.decrypted, 0);
+    assert_eq!(conflict.still_refused, 0);
+    let rejected = receiver
         .store
         .get_event(account, "$replay")
         .await
         .unwrap()
-        .unwrap()
-        .content
-        .is_none());
+        .unwrap();
+    assert!(rejected.content.is_none());
+    assert_eq!(
+        rejected.utd_reason,
+        Some(UtdReason::new(UtdReasonKind::Other))
+    );
     assert!(frames.try_recv().is_err());
 
     // The first history/live writer after a card still owes the transition.
     let order = receiver.persist(raw).await;
     let before = receiver.counts().await;
-    let (a, b) = tokio::join!(
-        receiver.deliver(raw, None),
-        receiver.deliver(&duplicate, None)
-    );
-    let decisions = [a.unwrap().0, b.unwrap().0];
-    assert!(decisions.contains(&Admission::Recovered(order)));
-    assert!(decisions.contains(&Admission::Duplicate));
+    let original = receiver.pending("$bridge").await;
+    let mut repeated = original.clone();
+    repeated.raw_event = duplicate;
+    let (a, b) = tokio::join!(receiver.recover(original), receiver.recover(repeated));
+    assert_eq!(a.decrypted + b.decrypted, 1);
+    assert_eq!([a.attempted_row_ids, b.attempted_row_ids].concat(), [order]);
     assert_eq!(receiver.counts().await, (1, before.1 + 1));
     assert!(
         matches!(frames.try_recv(), Ok(LiveFrame::EventDecrypted(frame)) if frame.arrival_order == order)
@@ -369,10 +500,8 @@ pub(super) async fn exercise(
            VALUES ($1,'$pending','verified','verified')")
         .bind(account).execute(receiver.store.pool()).await.unwrap();
     let before = receiver.counts().await;
-    assert_eq!(
-        receiver.deliver(&pending, None).await.unwrap().0,
-        Admission::Ineligible
-    );
+    let pending = receiver.pending("$pending").await;
+    assert_eq!(receiver.recover(pending.clone()).await.still_refused, 1);
     assert_eq!(receiver.counts().await, before);
     assert!(receiver
         .store
@@ -406,9 +535,10 @@ pub(super) async fn exercise(
         .execute(receiver.store.pool())
         .await
         .unwrap();
+    assert_eq!(receiver.recover(pending).await.decrypted, 1);
     assert!(matches!(
-        receiver.deliver(&pending, None).await.unwrap().0,
-        Admission::Recovered(_)
+        frames.try_recv(),
+        Ok(LiveFrame::EventDecrypted(_))
     ));
 
     // A later authorized redaction masks an already accepted message
@@ -427,10 +557,7 @@ pub(super) async fn exercise(
         .unwrap()
         .content
         .is_none());
-    assert_eq!(
-        receiver.deliver(raw, None).await.unwrap().0,
-        Admission::Ineligible
-    );
+    assert_eq!(receiver.card(raw).await, Admission::Ineligible);
     assert_eq!(receiver.card(&replay).await, Admission::Conflict);
     let redacted = next("$gone");
     receiver
@@ -481,10 +608,14 @@ pub(super) async fn exercise(
     let count = receiver.counts().await.0;
     assert_eq!(receiver.card(&redacted).await, Admission::Ineligible);
     receiver.persist(&redacted).await;
-    assert_eq!(
-        receiver.deliver(&redacted, None).await.unwrap().0,
-        Admission::Ineligible
-    );
+    let gone = receiver.pending("$gone").await;
+    // A separate redaction leaves the pending row in place. Classify its
+    // SDK refusal once so the default startup sweep can skip it next time.
+    let result = receiver.recover(gone.clone()).await;
+    assert_eq!(result.decrypted, 0);
+    assert_eq!(result.still_refused, 1);
+    assert_eq!(result.attempted_row_ids, [gone.id]);
+    assert!(receiver.pending("$gone").await.trust_refused);
     assert_eq!(receiver.counts().await.0, count);
 
     receiver
@@ -499,6 +630,15 @@ pub(super) async fn exercise(
         .set_room_bridge(account, room_id.as_str(), bridge.as_str())
         .await
         .unwrap());
+    // Even identical ciphertext and a restored selection cannot authorize
+    // an old attempt against a new row after a purge.
+    let replacement = receiver.pending("$gone").await;
+    assert_ne!(gone.id, replacement.id);
+    let stale = receiver.recover(gone).await;
+    assert!(stale.attempted_row_ids.is_empty());
+    assert_eq!(receiver.counts().await.0, count);
+    assert!(frames.try_recv().is_err());
+    assert_eq!(receiver.recover(replacement).await.decrypted, 1);
     assert_eq!(receiver.card(&replay).await, Admission::Conflict);
     assert!(extract_decrypted(&decrypt(bot.clone()).await).is_some());
     assert_eq!(receiver.card(&puppet).await, Admission::Conflict);
