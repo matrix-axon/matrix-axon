@@ -651,21 +651,38 @@ for (const width of [390, 1440]) {
 
     await page.goto(ROOM_URL)
     await expect(page.locator('.timeline')).toBeVisible()
-    await page.getByRole('button', { name: 'Open room information' }).click()
+    const roomTitle = page.getByRole('button', {
+      name: 'Open room information',
+    })
+    await roomTitle.click()
     const panel = page.getByRole('complementary', { name: 'Room information' })
     await expect(panel).toBeVisible()
 
     const alice = panel.getByRole('button', {
       name: 'View information for Alice (@alice:hs)',
     })
+    const userInfo = page.getByRole('complementary', {
+      name: 'User information',
+    })
+    const close = userInfo.getByRole('button', { name: 'Close' })
+
+    await alice.press('Enter')
+    await expect(close).toBeFocused()
+    await close.press('Enter')
+    await expect(roomTitle).toBeFocused()
+
+    await roomTitle.press('Enter')
+    await alice.press('Enter')
+    await expect(close).toBeFocused()
+    await close.press('Escape')
+    await expect(roomTitle).toBeFocused()
+
+    await roomTitle.press('Enter')
     if (width === 390 && testInfo.project.use.hasTouch) {
       await alice.tap()
     } else {
       await alice.click()
     }
-    const userInfo = page.getByRole('complementary', {
-      name: 'User information',
-    })
     await expect(userInfo.getByText('@alice:hs', { exact: true })).toBeVisible()
     await expect(panel).toHaveCount(0)
     await expect(page).toHaveURL(ROOM_URL)

@@ -347,6 +347,7 @@ export function RoomPage() {
     selectedMember?: MemberDto
   } | null>(null)
   const currentUserInfo = userInfo?.scope === viewScope ? userInfo : null
+  const userInfoFromRoster = currentUserInfo?.selectedMember !== undefined
   /** The control that opened User information, restored on close if mounted. */
   const userInfoOpener = useRef<HTMLElement | null>(null)
   /** True only for the keyboard activation that opened a closed panel. */
@@ -2316,31 +2317,45 @@ export function RoomPage() {
   }, [setThreadParam])
 
   const closeUserInfo = useCallback(
-    (restore: 'opener' | 'composer') => {
+    (reason: 'dismiss' | 'escape' | 'dm') => {
       setUserInfo(null)
       const opener = userInfoOpener.current
       userInfoOpener.current = null
-      if (restore === 'composer') {
+      if (
+        (reason === 'escape' && !userInfoFromRoster) ||
+        (reason === 'dm' && userInfoFromRoster)
+      ) {
         composerFocus.value += 1
         return
       }
+      const url = window.location.href
       // After paint, so a thread that was inert while covered can take focus.
       requestAnimationFrame(() => {
+        if (window.location.href !== url) return
+        // The roster row is gone. Find the room title for the current layout,
+        // which may have changed while User Information was open.
+        const target = userInfoFromRoster
+          ? Array.from(
+              document.querySelectorAll<HTMLButtonElement>(
+                'button[aria-controls="room-info-panel"]',
+              ),
+            ).find((button) => button.getClientRects().length > 0)
+          : opener
         if (
-          opener !== null &&
-          opener.isConnected &&
-          !opener.inert &&
-          opener.getAttribute('aria-hidden') !== 'true'
+          target != null &&
+          target.isConnected &&
+          !target.inert &&
+          target.getAttribute('aria-hidden') !== 'true'
         ) {
-          opener.focus()
-          if (document.activeElement === opener) {
+          target.focus()
+          if (document.activeElement === target) {
             return
           }
         }
         composerFocus.value += 1
       })
     },
-    [composerFocus],
+    [composerFocus, userInfoFromRoster],
   )
 
   const openUserInfo = useCallback(
@@ -2351,7 +2366,10 @@ export function RoomPage() {
       selectedMember?: MemberDto,
     ) => {
       const recorded =
-        userInfoOpenerFrom(opener) ?? userInfoOpenerFrom(document.activeElement)
+        selectedMember === undefined
+          ? (userInfoOpenerFrom(opener) ??
+            userInfoOpenerFrom(document.activeElement))
+          : null
       const firstOpen = currentUserInfo === null
       if (firstOpen) {
         userInfoOpener.current = recorded
@@ -2458,8 +2476,9 @@ export function RoomPage() {
    * The staged Escape (ADR 0078). The edit-history modal claims it first in the
    * capture phase, and the focused composer claims it to cancel its own banner.
    * What is left lands here: cancel a reply/edit, else close user information,
-   * else room information, else the thread panel, and either way hand the
-   * keyboard back to the composer.
+   * else room information, else the thread panel. Focus returns to the room
+   * title for a member profile opened from the roster and to the composer
+   * for the other panes.
    *
    * The banner is cancelled here as well as in the composer because focus is
    * briefly on `<body>` while the composer remounts into edit mode — an Escape
@@ -2473,7 +2492,7 @@ export function RoomPage() {
           setAction(null)
           composerFocus.value += 1
         } else if (currentUserInfo !== null) {
-          closeUserInfo('composer')
+          closeUserInfo('escape')
         } else if (roomInfoOpen) {
           setRoomInfoOpen(false)
           composerFocus.value += 1
@@ -2784,7 +2803,7 @@ export function RoomPage() {
             members={members}
             selectedMember={currentUserInfo.selectedMember}
             focusClose={userInfoFocusClose}
-            onClose={() => closeUserInfo('opener')}
+            onClose={closeUserInfo}
           />
         )}
         {roomInfoOpen && pinnedMessages !== null && (

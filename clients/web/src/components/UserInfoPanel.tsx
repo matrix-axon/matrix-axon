@@ -160,7 +160,7 @@ export function UserInfoPanel({
   ownUserId: string | null
   members: MembersStore
   selectedMember?: MemberDto
-  onClose: () => void
+  onClose: (reason: 'dismiss' | 'dm') => void
   /**
    * Move focus to Close. Set only for the keyboard activation that opened a
    * closed panel. A pointer open, and a switch to another person, leave focus
@@ -197,7 +197,7 @@ export function UserInfoPanel({
     invalidate,
   } = useStartDm(accountId, (roomId) => {
     location.route(localRoomPath(accountId, roomId, null))
-    onClose()
+    onClose('dm')
   })
 
   // Keyboard opens land on Close. The name button's accessible name is the
@@ -321,7 +321,12 @@ export function UserInfoPanel({
     >
       <div class="overlay-head">
         <h2>User information</h2>
-        <button ref={closeButton} type="button" class="ghost" onClick={onClose}>
+        <button
+          ref={closeButton}
+          type="button"
+          class="ghost"
+          onClick={() => onClose('dismiss')}
+        >
           Close
         </button>
       </div>
