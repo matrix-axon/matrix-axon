@@ -1,0 +1,1040 @@
+//! Durable records of asynchronous media sends (ADR 0143 sections 1, 2 and 5;
+//! issue 1463).
+//!
+//! One row per client transaction `(account_id, room_id, txn_id)`. The row
+//! moves through these states, each change a client can see increasing its
+//! `revision`:
+//!
+//! ```text
+//! admitting ─accept─▶ queued ─start─▶ uploading ─uploaded─▶ sending ─settle─▶ sent
+//!     │                 │                 │                    │             failed
+//!     └─abandon─▶ gone  └─expire─▶ failed  └──── settle ───────┴──────────▶ outcome_unknown
+//! ```
+//!
+//! A `failed` send that allows a retry can be admitted again under a new
+//! attempt number. While that admission runs the row keeps its `failed` state
+//! and carries the `provisional_attempt`; accepting it moves the row back to
+//! `queued`.
+//!
+//! The uploads an attempt claimed carry its `send_id` and `send_attempt` and
+//! stay `sending` until the send settles: the legacy boot reset, the expiry
+//! sweeper and explicit deletion leave them alone. Settling the job and its
+//! uploads happens in one transaction. The store returns the upload rows it
+//! consumed or released, and the staging service removes the files.
+//!
+//! The dispatch marker (`dispatched_attempt`) is committed immediately before
+//! the room-event request can reach the homeserver. An attempt with a marker
+//! is never dispatched again: a restart turns it into `outcome_unknown`.
+
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use sqlx_core::row::Row;
+use sqlx_postgres::{PgConnection, PgRow, Postgres};
+use uuid::Uuid;
+
+use axon_core::media_attempt::failure_codes::QUEUE_TIMEOUT;
+
+use crate::media_uploads::MEDIA_UPLOAD_COLUMNS;
+use crate::{MediaUpload, Store, StoreError};
+
+/// Where an asynchronous media send is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSendState {
+    /// The initial request is being admitted. Not visible to clients.
+    Admitting,
+    Queued,
+    Uploading,
+    Sending,
+    Sent,
+    Failed,
+    OutcomeUnknown,
+}
+
+impl MediaSendState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitting => "admitting",
+            Self::Queued => "queued",
+            Self::Uploading => "uploading",
+            Self::Sending => "sending",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+            Self::OutcomeUnknown => "outcome_unknown",
+        }
+    }
+
+    /// Whether the send has finished, one way or another.
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Sent | Self::Failed | Self::OutcomeUnknown)
+    }
+
+    fn from_db(s: &str) -> Result<Self, sqlx_core::Error> {
+        Ok(match s {
+            "admitting" => Self::Admitting,
+            "queued" => Self::Queued,
+            "uploading" => Self::Uploading,
+            "sending" => Self::Sending,
+            "sent" => Self::Sent,
+            "failed" => Self::Failed,
+            "outcome_unknown" => Self::OutcomeUnknown,
+            other => {
+                return Err(sqlx_core::Error::ColumnDecode {
+                    index: "state".to_owned(),
+                    source: format!("unknown media send state {other:?}").into(),
+                })
+            }
+        })
+    }
+}
+
+/// The Matrix identity and device an attempt was accepted under, and that
+/// must run it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSendIdentity {
+    pub matrix_user_id: String,
+    pub homeserver_url: String,
+    pub device_id: String,
+}
+
+/// A client thumbnail as preflight normalised it (ADR 0142 section 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSendThumbnail {
+    pub bytes: Vec<u8>,
+    pub mimetype: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A send's record, without the request it runs.
+#[derive(Debug, Clone)]
+pub struct MediaSendRecord {
+    pub send_id: Uuid,
+    pub account_id: Uuid,
+    pub room_id: String,
+    pub txn_id: String,
+    pub identity: MediaSendIdentity,
+    pub fingerprint: Vec<u8>,
+    /// The latest accepted attempt, from 1.
+    pub attempt: i32,
+    pub revision: i64,
+    pub state: MediaSendState,
+    /// An admission in progress: its attempt and its `retry_of` (0 for the
+    /// initial request).
+    pub provisional: Option<(i32, i32)>,
+    /// Every accepted `retry_of`, with 0 for the initial request.
+    pub accepted_selectors: Vec<i32>,
+    pub queue_deadline: Option<DateTime<Utc>>,
+    pub dispatched_attempt: Option<i32>,
+    pub event_id: Option<String>,
+    pub error_code: Option<String>,
+    pub retry_allowed: bool,
+    pub reconciliation_open: bool,
+    pub settled_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+impl sqlx_core::from_row::FromRow<'_, PgRow> for MediaSendRecord {
+    fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
+        let state: String = row.try_get("state")?;
+        let provisional_attempt: Option<i32> = row.try_get("provisional_attempt")?;
+        let provisional_selector: Option<i32> = row.try_get("provisional_selector")?;
+        Ok(Self {
+            send_id: row.try_get("send_id")?,
+            account_id: row.try_get("account_id")?,
+            room_id: row.try_get("room_id")?,
+            txn_id: row.try_get("txn_id")?,
+            identity: MediaSendIdentity {
+                matrix_user_id: row.try_get("matrix_user_id")?,
+                homeserver_url: row.try_get("homeserver_url")?,
+                device_id: row.try_get("device_id")?,
+            },
+            fingerprint: row.try_get("fingerprint")?,
+            attempt: row.try_get("attempt")?,
+            revision: row.try_get("revision")?,
+            state: MediaSendState::from_db(&state)?,
+            provisional: provisional_attempt.zip(provisional_selector),
+            accepted_selectors: row.try_get("accepted_selectors")?,
+            queue_deadline: row.try_get("queue_deadline")?,
+            dispatched_attempt: row.try_get("dispatched_attempt")?,
+            event_id: row.try_get("event_id")?,
+            error_code: row.try_get("error_code")?,
+            retry_allowed: row.try_get("retry_allowed")?,
+            reconciliation_open: row.try_get("reconciliation_open")?,
+            settled_at: row.try_get("settled_at")?,
+            created_at: row.try_get("created_at")?,
+            updated_at: row.try_get("updated_at")?,
+        })
+    }
+}
+
+const RECORD_COLUMNS: &str = "send_id, account_id, room_id, txn_id, matrix_user_id, \
+    homeserver_url, device_id, fingerprint, attempt, revision, state, provisional_attempt, \
+    provisional_selector, accepted_selectors, queue_deadline, dispatched_attempt, event_id, \
+    error_code, retry_allowed, reconciliation_open, settled_at, created_at, updated_at";
+
+/// Everything a worker needs to run one attempt.
+#[derive(Debug, Clone)]
+pub struct MediaSendJob {
+    pub record: MediaSendRecord,
+    /// The validated request, as the admission stored it.
+    pub request: serde_json::Value,
+    pub thumbnail: Option<MediaSendThumbnail>,
+    /// The uploads this attempt claimed.
+    pub uploads: Vec<MediaUpload>,
+}
+
+/// One request to admit a send, or to look one up.
+#[derive(Debug, Clone, Copy)]
+pub struct MediaSendAdmissionRequest<'a> {
+    pub account_id: Uuid,
+    pub room_id: &'a str,
+    pub txn_id: &'a str,
+    pub identity: &'a MediaSendIdentity,
+    pub fingerprint: &'a [u8; 32],
+    /// The failed attempt this request retries; `None` for the initial
+    /// request.
+    pub retry_of: Option<i32>,
+    /// Every upload the request names. All are claimed, or none.
+    pub upload_ids: &'a [Uuid],
+}
+
+/// Why a request cannot be admitted under its transaction (ADR 0143 section
+/// 2). Each is a `409`, and the request's uploads stay as they were.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSendConflict {
+    /// The transaction was used for a different send.
+    Fingerprint,
+    /// `retry_of` names an attempt, but no attempt was ever accepted.
+    NoAcceptedAttempt,
+    /// `retry_of` is not the current failed attempt.
+    StaleRetry,
+}
+
+/// What [`Store::begin_media_send_admission`] found.
+#[derive(Debug, Clone)]
+pub enum MediaSendAdmission {
+    /// A provisional attempt is reserved and every upload is claimed under
+    /// it, in the order the request named them. The caller validates them
+    /// and then [accepts](Store::accept_media_send) or
+    /// [abandons](Store::abandon_media_send_admission) the attempt.
+    Reserved {
+        send_id: Uuid,
+        attempt: i32,
+        uploads: Vec<MediaUpload>,
+    },
+    /// Answer with this send's current status: the selector was accepted
+    /// already, or the send cannot take another attempt.
+    Existing(Box<MediaSendRecord>),
+    /// An admission for the same selector is running.
+    InProgress {
+        send_id: Uuid,
+    },
+    Conflict(MediaSendConflict),
+    /// This upload is missing, expired, or claimed by something else.
+    UploadUnavailable(Uuid),
+}
+
+/// What [`Store::accept_media_send`] commits.
+#[derive(Debug, Clone, Copy)]
+pub struct MediaSendAcceptance<'a> {
+    pub send_id: Uuid,
+    pub attempt: i32,
+    pub identity: &'a MediaSendIdentity,
+    pub request: &'a serde_json::Value,
+    pub thumbnail: Option<&'a MediaSendThumbnail>,
+    /// How long the attempt may wait for a worker.
+    pub queue_window: Duration,
+}
+
+/// How an attempt ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSendSettlement<'a> {
+    Sent {
+        event_id: &'a str,
+    },
+    /// A failure known to precede the event request, or an explicit
+    /// rejection of it.
+    Failed {
+        error_code: &'a str,
+        retry_allowed: bool,
+    },
+    /// The event may have been stored. Never dispatched again.
+    OutcomeUnknown,
+}
+
+/// A settled send and what happened to its uploads.
+#[derive(Debug, Clone)]
+pub struct SettledMediaSend {
+    pub record: MediaSendRecord,
+    /// Rows deleted: the staging service removes their files.
+    pub consumed: Vec<MediaUpload>,
+    /// Rows back to `staged` for a retry, expiring within the retention.
+    pub released: Vec<MediaUpload>,
+}
+
+/// What [`Store::recover_media_sends`] did at boot.
+#[derive(Debug, Clone, Default)]
+pub struct MediaSendRecovery {
+    /// Abandoned admissions released.
+    pub abandoned: u64,
+    /// Attempts interrupted before dispatch, queued again.
+    pub requeued: Vec<MediaSendRecord>,
+    /// Attempts interrupted after their dispatch marker.
+    pub unknown: Vec<SettledMediaSend>,
+}
+
+/// A queued attempt, as the worker's scheduler sees it.
+#[derive(Debug, Clone)]
+pub struct QueuedMediaSend {
+    pub send_id: Uuid,
+    pub account_id: Uuid,
+    pub attempt: i32,
+    pub queue_deadline: DateTime<Utc>,
+}
+
+/// States in which an attempt is still active.
+const ACTIVE: &[&str] = &["queued", "uploading", "sending"];
+
+impl Store {
+    /// Reserve an attempt for a request under its transaction, or find what
+    /// the transaction already holds (ADR 0143 section 2). Serialised by the
+    /// transaction's row lock: the transaction is looked up, and the request
+    /// checked against it, before any upload row is touched.
+    ///
+    /// - A new transaction is reserved for its initial request. `retry_of`
+    ///   on a new transaction is a conflict.
+    /// - A different fingerprint is a conflict.
+    /// - A selector already accepted, or any request without `retry_of`
+    ///   after acceptance, gets the current status.
+    /// - A retry of the current attempt of a `failed` send that allows one
+    ///   reserves the next attempt. Any other retry of such a send is a
+    ///   conflict, and a retry of any other send gets the current status.
+    ///
+    /// Reserving claims every upload in the same transaction: all of them,
+    /// or none and [`MediaSendAdmission::UploadUnavailable`].
+    pub async fn begin_media_send_admission(
+        &self,
+        request: &MediaSendAdmissionRequest<'_>,
+    ) -> Result<MediaSendAdmission, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let mut row = lock_send(&mut tx, request).await?;
+        if row.is_none() {
+            if request.retry_of.is_some() {
+                tx.rollback().await?;
+                return Ok(MediaSendAdmission::Conflict(
+                    MediaSendConflict::NoAcceptedAttempt,
+                ));
+            }
+            let send_id = Uuid::new_v4();
+            let inserted = sqlx_core::query::query(
+                "INSERT INTO media_sends \
+                   (send_id, account_id, room_id, txn_id, matrix_user_id, homeserver_url, \
+                    device_id, fingerprint, state, provisional_attempt, provisional_selector) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'admitting', 1, 0) \
+                 ON CONFLICT (account_id, room_id, txn_id) DO NOTHING",
+            )
+            .bind(send_id)
+            .bind(request.account_id)
+            .bind(request.room_id)
+            .bind(request.txn_id)
+            .bind(&request.identity.matrix_user_id)
+            .bind(&request.identity.homeserver_url)
+            .bind(&request.identity.device_id)
+            .bind(&request.fingerprint[..])
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if inserted == 1 {
+                return reserve(tx, request, send_id, 1).await;
+            }
+            // Another admission inserted it first; wait for its commit.
+            row = lock_send(&mut tx, request).await?;
+        }
+        let Some(row) = row else {
+            // Inserted and then removed again before this lock was granted:
+            // an abandoned admission. The caller may simply try again.
+            tx.rollback().await?;
+            return Ok(MediaSendAdmission::Conflict(
+                MediaSendConflict::NoAcceptedAttempt,
+            ));
+        };
+        let outcome = admission_for(&row, request);
+        match outcome {
+            Admit::Reserve { attempt } => {
+                let selector = request.retry_of.unwrap_or(0);
+                sqlx_core::query::query(
+                    "UPDATE media_sends \
+                     SET provisional_attempt = $2, provisional_selector = $3 \
+                     WHERE send_id = $1",
+                )
+                .bind(row.send_id)
+                .bind(attempt)
+                .bind(selector)
+                .execute(&mut *tx)
+                .await?;
+                reserve(tx, request, row.send_id, attempt).await
+            }
+            Admit::Answer(answer) => {
+                tx.rollback().await?;
+                Ok(answer)
+            }
+        }
+    }
+
+    /// Commit an admission: the attempt becomes the send's current one and
+    /// enters the queue, with its validated request and normalised client
+    /// thumbnail. `None` if the attempt is no longer provisional.
+    pub async fn accept_media_send(
+        &self,
+        acceptance: &MediaSendAcceptance<'_>,
+    ) -> Result<Option<MediaSendRecord>, StoreError> {
+        let thumbnail = acceptance.thumbnail;
+        let sql = format!(
+            "UPDATE media_sends SET \
+               attempt = $2, state = 'queued', \
+               accepted_selectors = array_append(accepted_selectors, provisional_selector), \
+               provisional_attempt = NULL, provisional_selector = NULL, \
+               matrix_user_id = $3, homeserver_url = $4, device_id = $5, \
+               request = $6, thumbnail = $7, thumbnail_mimetype = $8, \
+               thumbnail_width = $9, thumbnail_height = $10, \
+               queue_deadline = now() + make_interval(secs => $11), \
+               dispatched_attempt = NULL, event_id = NULL, error_code = NULL, \
+               retry_allowed = false, reconciliation_open = false, settled_at = NULL, \
+               revision = revision + 1 \
+             WHERE send_id = $1 AND provisional_attempt = $2 \
+             RETURNING {RECORD_COLUMNS}"
+        );
+        let row = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(acceptance.send_id)
+            .bind(acceptance.attempt)
+            .bind(&acceptance.identity.matrix_user_id)
+            .bind(&acceptance.identity.homeserver_url)
+            .bind(&acceptance.identity.device_id)
+            .bind(acceptance.request)
+            .bind(thumbnail.map(|t| t.bytes.as_slice()))
+            .bind(thumbnail.map(|t| t.mimetype.as_str()))
+            .bind(thumbnail.map(|t| dimension(t.width)))
+            .bind(thumbnail.map(|t| dimension(t.height)))
+            .bind(acceptance.queue_window.as_secs_f64())
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row)
+    }
+
+    /// Give up a provisional attempt: release its uploads and remove the
+    /// reservation, deleting the transaction's row if no attempt was ever
+    /// accepted. Returns whether there was such an attempt.
+    pub async fn abandon_media_send_admission(
+        &self,
+        send_id: Uuid,
+        attempt: i32,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let held: Option<(i32,)> = sqlx_core::query_as::query_as(
+            "SELECT attempt FROM media_sends \
+             WHERE send_id = $1 AND provisional_attempt = $2 FOR UPDATE",
+        )
+        .bind(send_id)
+        .bind(attempt)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((accepted,)) = held else {
+            tx.rollback().await?;
+            return Ok(false);
+        };
+        release_claims(&mut tx, send_id, attempt, None).await?;
+        let sql = if accepted == 0 {
+            "DELETE FROM media_sends WHERE send_id = $1"
+        } else {
+            "UPDATE media_sends \
+             SET provisional_attempt = NULL, provisional_selector = NULL \
+             WHERE send_id = $1"
+        };
+        sqlx_core::query::query(sql)
+            .bind(send_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    /// Boot recovery, before admission or workers start (ADR 0143 section 2).
+    ///
+    /// In one transaction, every abandoned admission's uploads are released
+    /// and its reservation removed, deleting rows whose initial request was
+    /// never accepted. Then each attempt a restart interrupted is queued
+    /// again with a new queue deadline if it had not reached its dispatch
+    /// marker, and settled as `outcome_unknown` if it had.
+    pub async fn recover_media_sends(
+        &self,
+        queue_window: Duration,
+    ) -> Result<MediaSendRecovery, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx_core::query::query(
+            "UPDATE media_uploads u \
+             SET state = 'staged', send_id = NULL, send_attempt = NULL \
+             FROM media_sends s \
+             WHERE u.send_id = s.send_id AND u.send_attempt = s.provisional_attempt",
+        )
+        .execute(&mut *tx)
+        .await?;
+        let deleted = sqlx_core::query::query("DELETE FROM media_sends WHERE state = 'admitting'")
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        let cleared = sqlx_core::query::query(
+            "UPDATE media_sends SET provisional_attempt = NULL, provisional_selector = NULL \
+             WHERE provisional_attempt IS NOT NULL",
+        )
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+
+        let sql = format!(
+            "UPDATE media_sends SET state = 'queued', \
+               queue_deadline = now() + make_interval(secs => $1), revision = revision + 1 \
+             WHERE state IN ('uploading', 'sending') \
+               AND dispatched_attempt IS DISTINCT FROM attempt \
+             RETURNING {RECORD_COLUMNS}"
+        );
+        let requeued = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(queue_window.as_secs_f64())
+            .fetch_all(&self.pool)
+            .await?;
+        let dispatched: Vec<(Uuid, i32)> = sqlx_core::query_as::query_as(
+            "SELECT send_id, attempt FROM media_sends \
+             WHERE state = 'sending' AND dispatched_attempt = attempt",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut unknown = Vec::with_capacity(dispatched.len());
+        for (send_id, attempt) in dispatched {
+            if let Some(settled) = self
+                .settle_from(
+                    send_id,
+                    attempt,
+                    &["sending"],
+                    MediaSendSettlement::OutcomeUnknown,
+                    Duration::ZERO,
+                )
+                .await?
+            {
+                unknown.push(settled);
+            }
+        }
+        Ok(MediaSendRecovery {
+            abandoned: deleted + cleared,
+            requeued,
+            unknown,
+        })
+    }
+
+    /// How many sends are queued or running: what counts against the
+    /// admission limit at boot, after [`recover_media_sends`](Self::recover_media_sends).
+    pub async fn count_active_media_sends(&self) -> Result<i64, StoreError> {
+        let (count,): (i64,) =
+            sqlx_core::query_as::query_as("SELECT count(*) FROM media_sends WHERE state = ANY($1)")
+                .bind(ACTIVE)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count)
+    }
+
+    /// Every queued attempt, oldest first.
+    pub async fn list_queued_media_sends(&self) -> Result<Vec<QueuedMediaSend>, StoreError> {
+        let rows = sqlx_core::query::query(
+            "SELECT send_id, account_id, attempt, queue_deadline FROM media_sends \
+             WHERE state = 'queued' ORDER BY queue_deadline, send_id",
+        )
+        .try_map(|row: PgRow| {
+            Ok(QueuedMediaSend {
+                send_id: row.try_get("send_id")?,
+                account_id: row.try_get("account_id")?,
+                attempt: row.try_get("attempt")?,
+                queue_deadline: row.try_get("queue_deadline")?,
+            })
+        })
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    /// Claim a queued attempt for a worker: it becomes `uploading`. `None`
+    /// if another worker took it, it was settled, or its queue deadline has
+    /// passed, so each job is claimed once.
+    pub async fn start_media_send(
+        &self,
+        send_id: Uuid,
+        attempt: i32,
+    ) -> Result<Option<MediaSendJob>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let sql = format!(
+            "UPDATE media_sends SET state = 'uploading', revision = revision + 1 \
+             WHERE send_id = $1 AND attempt = $2 AND state = 'queued' \
+               AND queue_deadline > now() \
+             RETURNING {RECORD_COLUMNS}, request, thumbnail, thumbnail_mimetype, \
+               thumbnail_width, thumbnail_height"
+        );
+        let row = sqlx_core::query::query(&sql)
+            .bind(send_id)
+            .bind(attempt)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(row) = row else {
+            tx.rollback().await?;
+            return Ok(None);
+        };
+        let record = <MediaSendRecord as sqlx_core::from_row::FromRow<PgRow>>::from_row(&row)?;
+        let request: Option<serde_json::Value> = row.try_get("request")?;
+        let thumbnail = thumbnail_from_row(&row)?;
+        let sql = format!(
+            "SELECT {MEDIA_UPLOAD_COLUMNS} FROM media_uploads \
+             WHERE send_id = $1 AND send_attempt = $2"
+        );
+        let uploads = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
+            .bind(send_id)
+            .bind(attempt)
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(MediaSendJob {
+            record,
+            request: request.unwrap_or(serde_json::Value::Null),
+            thumbnail,
+            uploads,
+        }))
+    }
+
+    /// The attempt's media are uploaded: it becomes `sending`. `None` if the
+    /// attempt is not `uploading`.
+    pub async fn media_send_uploaded(
+        &self,
+        send_id: Uuid,
+        attempt: i32,
+    ) -> Result<Option<MediaSendRecord>, StoreError> {
+        let sql = format!(
+            "UPDATE media_sends SET state = 'sending', revision = revision + 1 \
+             WHERE send_id = $1 AND attempt = $2 AND state = 'uploading' \
+             RETURNING {RECORD_COLUMNS}"
+        );
+        let row = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(send_id)
+            .bind(attempt)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row)
+    }
+
+    /// Commit the dispatch marker for an attempt that is `sending` and has
+    /// none. `false` means the marker was not written, and the room-event
+    /// request must not be transmitted.
+    pub async fn mark_media_send_dispatched(
+        &self,
+        send_id: Uuid,
+        attempt: i32,
+    ) -> Result<bool, StoreError> {
+        let marked = sqlx_core::query::query(
+            "UPDATE media_sends SET dispatched_attempt = $2 \
+             WHERE send_id = $1 AND attempt = $2 AND state = 'sending' \
+               AND dispatched_attempt IS NULL",
+        )
+        .bind(send_id)
+        .bind(attempt)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(marked == 1)
+    }
+
+    /// Settle an active attempt and its uploads in one transaction (ADR 0143
+    /// section 2). `sent` and `outcome_unknown` consume the uploads; `failed`
+    /// releases them for a retry, expiring no later than `retry_retention`
+    /// from now (section 6). `None` if the attempt is not active, as when
+    /// it was settled already.
+    ///
+    /// `failed` is the caller's claim that the event was never stored: a
+    /// failure before the event request, or an explicit rejection of it.
+    pub async fn settle_media_send(
+        &self,
+        send_id: Uuid,
+        attempt: i32,
+        settlement: MediaSendSettlement<'_>,
+        retry_retention: Duration,
+    ) -> Result<Option<SettledMediaSend>, StoreError> {
+        self.settle_from(send_id, attempt, ACTIVE, settlement, retry_retention)
+            .await
+    }
+
+    /// Fail every queued attempt whose queue deadline has passed, as a
+    /// retryable `queue_timeout` (ADR 0143 section 5).
+    pub async fn expire_queued_media_sends(
+        &self,
+        retry_retention: Duration,
+    ) -> Result<Vec<SettledMediaSend>, StoreError> {
+        let expired: Vec<(Uuid, i32)> = sqlx_core::query_as::query_as(
+            "SELECT send_id, attempt FROM media_sends \
+             WHERE state = 'queued' AND queue_deadline <= now()",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut settled = Vec::with_capacity(expired.len());
+        for (send_id, attempt) in expired {
+            if let Some(send) = self
+                .settle_from(
+                    send_id,
+                    attempt,
+                    &["queued"],
+                    MediaSendSettlement::Failed {
+                        error_code: QUEUE_TIMEOUT,
+                        retry_allowed: true,
+                    },
+                    retry_retention,
+                )
+                .await?
+            {
+                settled.push(send);
+            }
+        }
+        Ok(settled)
+    }
+
+    /// A send's status, for its account and room. A send still being
+    /// admitted for the first time is not visible.
+    pub async fn get_media_send(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        send_id: Uuid,
+    ) -> Result<Option<MediaSendRecord>, StoreError> {
+        let sql = format!(
+            "SELECT {RECORD_COLUMNS} FROM media_sends \
+             WHERE send_id = $1 AND account_id = $2 AND room_id = $3 AND attempt > 0"
+        );
+        let row = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(send_id)
+            .bind(account_id)
+            .bind(room_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row)
+    }
+
+    async fn settle_from(
+        &self,
+        send_id: Uuid,
+        attempt: i32,
+        from: &[&str],
+        settlement: MediaSendSettlement<'_>,
+        retry_retention: Duration,
+    ) -> Result<Option<SettledMediaSend>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let held: Option<(Uuid,)> = sqlx_core::query_as::query_as(
+            "SELECT send_id FROM media_sends \
+             WHERE send_id = $1 AND attempt = $2 AND state = ANY($3) FOR UPDATE",
+        )
+        .bind(send_id)
+        .bind(attempt)
+        .bind(from)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if held.is_none() {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        let (state, event_id, error_code, retry_allowed) = match settlement {
+            MediaSendSettlement::Sent { event_id } => ("sent", Some(event_id), None, false),
+            MediaSendSettlement::Failed {
+                error_code,
+                retry_allowed,
+            } => ("failed", None, Some(error_code), retry_allowed),
+            MediaSendSettlement::OutcomeUnknown => ("outcome_unknown", None, None, false),
+        };
+        let sql = format!(
+            "UPDATE media_sends SET \
+               state = $2, event_id = $3, error_code = $4, retry_allowed = $5, \
+               reconciliation_open = ($2 = 'outcome_unknown'), \
+               request = NULL, thumbnail = NULL, thumbnail_mimetype = NULL, \
+               thumbnail_width = NULL, thumbnail_height = NULL, queue_deadline = NULL, \
+               settled_at = now(), revision = revision + 1 \
+             WHERE send_id = $1 \
+             RETURNING {RECORD_COLUMNS}"
+        );
+        let record = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(send_id)
+            .bind(state)
+            .bind(event_id)
+            .bind(error_code)
+            .bind(retry_allowed)
+            .fetch_one(&mut *tx)
+            .await?;
+        let (consumed, released) = match settlement {
+            MediaSendSettlement::Failed { .. } => (
+                Vec::new(),
+                release_claims(&mut tx, send_id, attempt, Some(retry_retention)).await?,
+            ),
+            _ => {
+                let sql = format!(
+                    "DELETE FROM media_uploads WHERE send_id = $1 AND send_attempt = $2 \
+                     RETURNING {MEDIA_UPLOAD_COLUMNS}"
+                );
+                let consumed = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
+                    .bind(send_id)
+                    .bind(attempt)
+                    .fetch_all(&mut *tx)
+                    .await?;
+                (consumed, Vec::new())
+            }
+        };
+        tx.commit().await?;
+        Ok(Some(SettledMediaSend {
+            record,
+            consumed,
+            released,
+        }))
+    }
+}
+
+enum Admit {
+    Reserve { attempt: i32 },
+    Answer(MediaSendAdmission),
+}
+
+/// ADR 0143 section 2's rules for a request against its transaction's row.
+fn admission_for(row: &MediaSendRecord, request: &MediaSendAdmissionRequest<'_>) -> Admit {
+    use MediaSendAdmission::{Conflict, Existing, InProgress};
+    if row.fingerprint != request.fingerprint[..] {
+        return Admit::Answer(Conflict(MediaSendConflict::Fingerprint));
+    }
+    let selector = request.retry_of.unwrap_or(0);
+    if row.state == MediaSendState::Admitting {
+        return Admit::Answer(match request.retry_of {
+            None => InProgress {
+                send_id: row.send_id,
+            },
+            Some(_) => Conflict(MediaSendConflict::NoAcceptedAttempt),
+        });
+    }
+    if selector == 0 || row.accepted_selectors.contains(&selector) {
+        return Admit::Answer(Existing(Box::new(row.clone())));
+    }
+    if row
+        .provisional
+        .is_some_and(|(_, running)| running == selector)
+    {
+        return Admit::Answer(InProgress {
+            send_id: row.send_id,
+        });
+    }
+    if row.state != MediaSendState::Failed || !row.retry_allowed {
+        return Admit::Answer(Existing(Box::new(row.clone())));
+    }
+    if selector != row.attempt || row.provisional.is_some() {
+        return Admit::Answer(Conflict(MediaSendConflict::StaleRetry));
+    }
+    Admit::Reserve {
+        attempt: row.attempt + 1,
+    }
+}
+
+/// The transaction's row, locked for the rest of `tx`.
+async fn lock_send(
+    tx: &mut PgConnection,
+    request: &MediaSendAdmissionRequest<'_>,
+) -> Result<Option<MediaSendRecord>, StoreError> {
+    let sql = format!(
+        "SELECT {RECORD_COLUMNS} FROM media_sends \
+         WHERE account_id = $1 AND room_id = $2 AND txn_id = $3 FOR UPDATE"
+    );
+    let row = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+        .bind(request.account_id)
+        .bind(request.room_id)
+        .bind(request.txn_id)
+        .fetch_optional(tx)
+        .await?;
+    Ok(row)
+}
+
+/// Claim every upload for `(send_id, attempt)` and commit, or roll back and
+/// name one that could not be claimed.
+async fn reserve(
+    mut tx: sqlx_core::transaction::Transaction<'_, Postgres>,
+    request: &MediaSendAdmissionRequest<'_>,
+    send_id: Uuid,
+    attempt: i32,
+) -> Result<MediaSendAdmission, StoreError> {
+    let sql = format!(
+        "UPDATE media_uploads SET state = 'sending', send_id = $3, send_attempt = $4 \
+         WHERE account_id = $1 AND upload_id = ANY($2) AND state = 'staged' \
+           AND expires_at > now() \
+         RETURNING {MEDIA_UPLOAD_COLUMNS}"
+    );
+    let claimed = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
+        .bind(request.account_id)
+        .bind(request.upload_ids)
+        .bind(send_id)
+        .bind(attempt)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut uploads = Vec::with_capacity(request.upload_ids.len());
+    for id in request.upload_ids {
+        match claimed.iter().find(|row| row.upload_id == *id) {
+            Some(row) => uploads.push(row.clone()),
+            None => {
+                tx.rollback().await?;
+                return Ok(MediaSendAdmission::UploadUnavailable(*id));
+            }
+        }
+    }
+    tx.commit().await?;
+    Ok(MediaSendAdmission::Reserved {
+        send_id,
+        attempt,
+        uploads,
+    })
+}
+
+/// Release an attempt's claimed uploads back to `staged`, capping their
+/// expiry at `retention` from now when given.
+async fn release_claims(
+    tx: &mut PgConnection,
+    send_id: Uuid,
+    attempt: i32,
+    retention: Option<Duration>,
+) -> Result<Vec<MediaUpload>, StoreError> {
+    let sql = format!(
+        "UPDATE media_uploads SET state = 'staged', send_id = NULL, send_attempt = NULL, \
+           expires_at = CASE WHEN $3::float8 IS NULL THEN expires_at \
+             ELSE LEAST(expires_at, now() + make_interval(secs => $3::float8)) END \
+         WHERE send_id = $1 AND send_attempt = $2 \
+         RETURNING {MEDIA_UPLOAD_COLUMNS}"
+    );
+    let rows = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
+        .bind(send_id)
+        .bind(attempt)
+        .bind(retention.map(|r| r.as_secs_f64()))
+        .fetch_all(tx)
+        .await?;
+    Ok(rows)
+}
+
+fn thumbnail_from_row(row: &PgRow) -> Result<Option<MediaSendThumbnail>, sqlx_core::Error> {
+    let bytes: Option<Vec<u8>> = row.try_get("thumbnail")?;
+    let Some(bytes) = bytes else {
+        return Ok(None);
+    };
+    let width: i32 = row.try_get("thumbnail_width")?;
+    let height: i32 = row.try_get("thumbnail_height")?;
+    Ok(Some(MediaSendThumbnail {
+        bytes,
+        mimetype: row.try_get("thumbnail_mimetype")?,
+        width: u32::try_from(width).unwrap_or(0),
+        height: u32::try_from(height).unwrap_or(0),
+    }))
+}
+
+/// A thumbnail dimension as a column value. ADR 0142 section 2 bounds them
+/// far below `i32::MAX`.
+fn dimension(value: u32) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(state: MediaSendState, attempt: i32) -> MediaSendRecord {
+        MediaSendRecord {
+            send_id: Uuid::nil(),
+            account_id: Uuid::nil(),
+            room_id: "!r:x".into(),
+            txn_id: "t".into(),
+            identity: MediaSendIdentity {
+                matrix_user_id: "@a:x".into(),
+                homeserver_url: "https://x".into(),
+                device_id: "D".into(),
+            },
+            fingerprint: vec![7; 32],
+            attempt,
+            revision: 1,
+            state,
+            provisional: None,
+            accepted_selectors: (0..attempt).collect(),
+            queue_deadline: None,
+            dispatched_attempt: None,
+            event_id: None,
+            error_code: None,
+            retry_allowed: false,
+            reconciliation_open: false,
+            settled_at: None,
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        }
+    }
+
+    fn answer(row: &MediaSendRecord, retry_of: Option<i32>, fingerprint: u8) -> &'static str {
+        let identity = row.identity.clone();
+        let request = MediaSendAdmissionRequest {
+            account_id: Uuid::nil(),
+            room_id: "!r:x",
+            txn_id: "t",
+            identity: &identity,
+            fingerprint: &[fingerprint; 32],
+            retry_of,
+            upload_ids: &[],
+        };
+        match admission_for(row, &request) {
+            Admit::Reserve { .. } => "reserve",
+            Admit::Answer(MediaSendAdmission::Existing(_)) => "existing",
+            Admit::Answer(MediaSendAdmission::InProgress { .. }) => "in_progress",
+            Admit::Answer(MediaSendAdmission::Conflict(MediaSendConflict::Fingerprint)) => {
+                "fingerprint"
+            }
+            Admit::Answer(MediaSendAdmission::Conflict(MediaSendConflict::NoAcceptedAttempt)) => {
+                "no_accepted_attempt"
+            }
+            Admit::Answer(MediaSendAdmission::Conflict(MediaSendConflict::StaleRetry)) => "stale",
+            Admit::Answer(_) => "other",
+        }
+    }
+
+    /// ADR 0143 section 2's table, case by case.
+    #[test]
+    fn admission_follows_the_retry_rules() {
+        use MediaSendState::*;
+        // A different message under the same transaction.
+        assert_eq!(answer(&record(Queued, 1), None, 8), "fingerprint");
+        // The initial request still being admitted: a replay joins it, a
+        // retry has nothing to retry.
+        let mut admitting = record(Admitting, 0);
+        admitting.provisional = Some((1, 0));
+        assert_eq!(answer(&admitting, None, 7), "in_progress");
+        assert_eq!(answer(&admitting, Some(1), 7), "no_accepted_attempt");
+        // Without `retry_of`, always a lookup once accepted.
+        for state in [Queued, Uploading, Sending, Sent, Failed, OutcomeUnknown] {
+            assert_eq!(answer(&record(state, 1), None, 7), "existing", "{state:?}");
+        }
+        // A new selector on anything but a retryable failure is a lookup that
+        // allocates nothing, including an unknown outcome naming its attempt.
+        for state in [Queued, Uploading, Sending, Sent, Failed, OutcomeUnknown] {
+            assert_eq!(
+                answer(&record(state, 1), Some(1), 7),
+                "existing",
+                "{state:?}"
+            );
+        }
+        let mut failed = record(Failed, 2);
+        failed.retry_allowed = true;
+        assert_eq!(answer(&failed, Some(2), 7), "reserve");
+        assert_eq!(answer(&failed, Some(3), 7), "stale");
+        // An accepted selector is replayed even after later attempts.
+        assert_eq!(answer(&failed, Some(1), 7), "existing");
+        // A retry already being admitted is joined; another is stale.
+        failed.provisional = Some((3, 2));
+        assert_eq!(answer(&failed, Some(2), 7), "in_progress");
+        failed.accepted_selectors = vec![0];
+        assert_eq!(answer(&failed, Some(1), 7), "stale");
+    }
+}

@@ -318,6 +318,21 @@ impl MessageSender for GatewayAdapter {
         .await
     }
 
+    /// No outer timeout and no interactive-call report: the attempt runs in
+    /// the background with nobody waiting, and the gateway bounds each of
+    /// its steps itself (ADR 0143 section 5).
+    async fn send_media_attempt(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        attempt: axon_core::media_attempt::MediaAttempt<'_>,
+        ledger: std::sync::Arc<dyn axon_core::media_attempt::MediaSendLedger>,
+    ) -> axon_core::media_attempt::MediaAttemptOutcome {
+        self.gateway
+            .send_media_attempt(account_id, room_id, attempt, ledger, self.media_bounds())
+            .await
+    }
+
     async fn edit(
         &self,
         account_id: Uuid,

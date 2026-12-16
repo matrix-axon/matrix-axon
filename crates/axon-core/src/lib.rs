@@ -16,6 +16,7 @@ pub mod link_preview;
 pub mod live;
 pub mod matrix_link;
 pub mod media;
+pub mod media_attempt;
 pub mod member_search;
 pub mod message;
 pub mod notification_settings;

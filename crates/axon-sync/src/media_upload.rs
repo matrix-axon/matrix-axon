@@ -101,7 +101,7 @@ impl OriginalUploads {
         )
     }
 
-    fn with_limits(
+    pub(crate) fn with_limits(
         max_concurrent: usize,
         stall: Duration,
         response: Duration,

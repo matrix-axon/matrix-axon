@@ -132,6 +132,23 @@ pub trait MessageSender: Send + Sync {
     /// section 8); new entries' images are already claimed.
     ///
     /// [`send_message`]: MessageSender::send_message
+    /// Run one attempt of an asynchronous media send (ADR 0143 sections 2
+    /// and 4): upload its media, prepare the event, and send it behind the
+    /// dispatch marker `ledger` commits. Every way the attempt can end is an
+    /// outcome, and [`Failed`](axon_core::media_attempt::MediaAttemptOutcome::Failed)
+    /// only when nothing was stored. A sender without the capability fails
+    /// every attempt before anything is uploaded.
+    async fn send_media_attempt(
+        &self,
+        _account_id: Uuid,
+        _room_id: &str,
+        _attempt: axon_core::media_attempt::MediaAttempt<'_>,
+        _ledger: std::sync::Arc<dyn axon_core::media_attempt::MediaSendLedger>,
+    ) -> axon_core::media_attempt::MediaAttemptOutcome {
+        use axon_core::media_attempt::{failure_codes, MediaAttemptFailure, MediaAttemptOutcome};
+        MediaAttemptOutcome::Failed(MediaAttemptFailure::retryable(failure_codes::NOT_CONNECTED))
+    }
+
     async fn edit(
         &self,
         account_id: Uuid,
