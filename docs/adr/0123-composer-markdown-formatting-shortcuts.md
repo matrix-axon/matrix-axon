@@ -68,9 +68,10 @@ composer. The help popup lists both; the toggle's tooltip keeps `Ctrl-B`.
   the URL can be typed straight over it. With no selection it inserts
   `[link](url)`. Pasting a URL over a selection already makes a link; the chord
   is for typing the URL by hand.
-- Block quote prefixes each line touched by the selection with `> ` and selects the resulting block.
-  With the selection collapsed it quotes the current line and keeps the caret next to the same text.
-  It inserts a blank line when needed to keep following prose outside the quote.
+- Block quote prefixes the selected lines with `> ` and selects the block.
+  With no selection, it quotes the current line and keeps the caret in place.
+  It joins an immediately following quote line into the same block.
+  A blank line keeps following prose outside the quote.
 
 **Undo.** The edit is a single minimal replacement applied with
 `document.execCommand('insertText')`, which the browser records as typing, so

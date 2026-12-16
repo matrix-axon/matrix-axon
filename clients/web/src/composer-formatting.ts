@@ -269,10 +269,12 @@ function quoteEdit(text: string, start: number, end: number): FormatEdit {
   const to = newline === -1 ? text.length : newline
   const prefix = '> '
   const quoted = prefix + text.slice(from, to).replaceAll('\n', '\n' + prefix)
-  // A blank line prevents Markdown from treating the next paragraph as a
-  // lazy continuation of the quote.
-  const separator =
-    to < text.length && !/^\n[ \t]*(?:\n|$)/.test(text.slice(to)) ? '\n' : ''
+  // Keep an adjacent quote line in the same block (Markdown allows up to
+  // three spaces before its marker). Separate following prose, which would
+  // otherwise be parsed as a lazy continuation of the quote.
+  const needsSeparator =
+    to < text.length && !/^\n(?:[ \t]*(?:\n|$)| {0,3}>)/.test(text.slice(to))
+  const separator = needsSeparator ? '\n' : ''
   const hasSelection = start !== end
   const caret = start + prefix.length
   return {

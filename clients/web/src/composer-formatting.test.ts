@@ -218,6 +218,22 @@ describe('formatEdit', () => {
     })
   })
 
+  it.each(['> Next', '   >Next'])(
+    'joins an adjacent quote line (%s)',
+    (line) => {
+      expect(run('quote', `First\n${line}`, 0, 6)).toMatchObject({
+        next: `> First\n${line}`,
+        selected: '> First',
+      })
+    },
+  )
+
+  it('keeps a code-indented quote marker outside the quote', () => {
+    expect(run('quote', 'First\n    > code', 0, 5).next).toBe(
+      '> First\n\n    > code',
+    )
+  })
+
   it('quotes the current line and keeps the caret at the same character', () => {
     expect(run('quote', 'pre\n  word\n\npost', 8)).toEqual({
       next: 'pre\n>   word\n\npost',
