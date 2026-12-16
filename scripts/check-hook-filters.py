@@ -76,10 +76,30 @@ CASES: list[tuple[str, set[str]]] = [
             "web-install",
             "web-peers",
             "web-api-schema",
+            "tauri-versions",
             "web-lint",
             "web-test",
             "web-build",
         },
+    ),
+    # Either lockfile can move a Tauri crate or its JS package on its own, so
+    # both reach the crate/JS major.minor check (#1506). The shell's
+    # Cargo.lock reaches the shell's cargo hooks too.
+    (
+        "clients/web/pnpm-lock.yaml",
+        {
+            "web-install",
+            "web-peers",
+            "web-api-schema",
+            "tauri-versions",
+            "web-lint",
+            "web-test",
+            "web-build",
+        },
+    ),
+    (
+        "clients/web/src-tauri/Cargo.lock",
+        {"shell-fmt", "shell-clippy", "shell-test", "tauri-versions"},
     ),
     (
         "clients/web/pnpm-workspace.yaml",
@@ -106,6 +126,15 @@ CASES: list[tuple[str, set[str]]] = [
     (
         "clients/web/scripts/share-contract.mjs",
         {"prettier", "share-contract", "web-lint", "web-test", "web-build"},
+    ),
+    (
+        "clients/web/scripts/check-tauri-versions.mjs",
+        {"prettier", "tauri-versions", "web-lint", "web-test", "web-build"},
+    ),
+    # The check imports it, so a change to it re-runs the check.
+    (
+        "clients/web/scripts/is-entry-point.mjs",
+        {"prettier", "tauri-versions", "web-lint", "web-test", "web-build"},
     ),
     # Rust sources reach every rust hook...
     ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "cargo-test"}),

@@ -57,6 +57,26 @@ cargo treats it as deliberate rather than an unlisted member.
 The pre-push gate covers it separately, as `shell-fmt`, `shell-clippy` and
 `shell-test`, filtered to this directory.
 
+## Crates and JS packages move together
+
+The Tauri CLI refuses to build when `tauri` and `@tauri-apps/api`, or a
+`tauri-plugin-<name>` crate and its `@tauri-apps/plugin-<name>` package,
+resolve to different major.minor versions. Cargo can move a plugin crate on
+its own to satisfy a shared dependency, and neither the compiler nor the tests
+object. The Tauri 2.13 update moved `tauri-plugin-fs` and
+`tauri-plugin-dialog` that way to reach gtk 0.19 (#1506).
+
+The pre-push `tauri-versions` hook compares `Cargo.lock` with
+`../pnpm-lock.yaml` and fails on a mismatch. CI runs the same hook in
+`lint-and-clippy.yml`. To run it by hand:
+
+```sh
+node clients/web/scripts/check-tauri-versions.mjs
+```
+
+When it fails, move the JS package in `clients/web/package.json` to the
+crate's major.minor and run `pnpm install`, or pin the crate back.
+
 ## Linux build dependencies
 
 ```sh

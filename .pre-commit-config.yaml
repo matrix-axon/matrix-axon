@@ -212,6 +212,19 @@ repos:
         files: '^(crates/axon-core/src/link_preview\.rs|openapi/openapi\.json|clients/web/scripts/share-contract\.mjs|clients/web/src-tauri/incoming-share/Sources/AxonIncomingShare/WireSchemas\.swift)$'
         pass_filenames: false
         stages: [pre-push]
+      # The Tauri CLI refuses to build when a Tauri crate and its JS package
+      # (`tauri` and `@tauri-apps/api`, `tauri-plugin-<name>` and
+      # `@tauri-apps/plugin-<name>`) disagree on major.minor, and nothing else
+      # here runs the CLI. Reads the two lockfiles with node alone, because a
+      # push that changes only src-tauri/Cargo.lock never installs
+      # node_modules. Runs its own unit tests first. (#1506)
+      - id: tauri-versions
+        name: tauri crates and JS packages agree on major.minor
+        language: system
+        entry: node clients/web/scripts/check-tauri-versions.mjs
+        files: '^clients/web/(package\.json|pnpm-lock\.yaml|src-tauri/Cargo\.lock|scripts/(check-tauri-versions|test-check-tauri-versions|is-entry-point)\.mjs)$'
+        pass_filenames: false
+        stages: [pre-push]
       - id: openapi-compat
         name: openapi spec has no unacknowledged breaking change
         language: system

@@ -198,6 +198,12 @@ jobs:
         shell: bash
         run: pre-commit run bundle-version --all-files --hook-stage pre-push
 
+      # Tauri crates and their JS packages agree on major.minor. Node only, no
+      # install, so it stays unconditional like the checks above (#1506).
+      - name: check-tauri-versions
+        shell: bash
+        run: pre-commit run tauri-versions --all-files --hook-stage pre-push
+
       # The rustfmt, rust-clippy, and cargo-test hook entries. The runner
       # reads them from .pre-commit-config.yaml, including clippy's env prefix.
       - name: Check formatting
