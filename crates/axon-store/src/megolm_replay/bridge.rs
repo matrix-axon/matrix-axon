@@ -291,20 +291,23 @@ mod tests {
         assert_eq!(updated.rows_affected(), 1);
 
         // Observe both actual waiters, so scheduler delays cannot pass the test.
+        // The bound stays under the 3 s `lock_timeout` the pool sets: a waiter
+        // that really is slow is then reported as "did not observe both
+        // waiters", not as a 55P03 from its own timeout.
         let clear = store.clear_room_bridge(account, room);
         let purge = store.queue_room_purge(account, room);
         tokio::pin!(clear, purge);
         tokio::select! {
             result = &mut clear => panic!("selection changed during admission: {result:?}"),
             result = &mut purge => panic!("purge started during admission: {result:?}"),
-            _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("did not observe both waiters"),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("did not observe both waiters"),
             _ = async {
                 loop {
                     // Read `pg_locks`, not `pg_stat_activity`: inside a
                     // transaction the activity view is a snapshot taken at the
                     // first read, so a waiter that had not registered by then
-                    // would never be counted and the loop would run out the
-                    // 3 s clock.
+                    // would never be counted and the loop would run out its
+                    // clock.
                     let waiting: i64 = query_scalar("SELECT count(DISTINCT pid) FROM pg_locks \
                         WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))")
                         .fetch_one(&mut *tx).await.unwrap();
