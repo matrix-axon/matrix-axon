@@ -61,6 +61,12 @@ overrides:
   # widens that one declared range so `pnpm peers check` passes; it installs
   # nothing different. Drop it once openapi-typescript accepts TypeScript 6.
   'openapi-typescript>typescript:peer': '6.x'
+  # GHSA-rfgr-cjwv-66j6: node-semver has regexp DOS in range parsing. This impacts
+  # semver >=7.0.0 < 7.8.6 and >=6.0.0<6.3.2. The pin below updates both our
+  # semver 6.x and 7.x to 7.8.6, which clears the vulnerabilities. This pin can be
+  # dropped once Babel and other consumers ship updated releases. Tracked in
+  # #1509.
+  'semver': '^7.8.6'
 
 # audit warnings to ignore (at least temporarily)
 audit:
