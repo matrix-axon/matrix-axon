@@ -208,11 +208,8 @@ describing something that has already happened, and closing does not cancel
 them.
 
 **Every exit from the panel goes through the same guard**, not just Close.
-Starting a DM with a member and opening a related room both navigate away and
-_then_ close, so the check has to run before the action rather than at the
-`onClose` it ends with — and confirming resumes the interrupted action rather
-than merely closing. A guarantee that covers only one of three exits is not a
-guarantee.
+Opening a member's User Information or a related room replaces the panel.
+The check runs before either action, and confirming resumes the interrupted action.
 
 **Leaving the room is the deliberate exception.** `leaveRoom` routes straight
 to `location.route('/')` and discards an open edit without asking, and is left

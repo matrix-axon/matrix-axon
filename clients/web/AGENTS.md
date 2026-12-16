@@ -61,6 +61,8 @@ before starting a milestone.
   Long rosters window their rows inside the panel's scrollport.
   The panel replays its loaded pages on a matching `members` frame, on reconnect, and after invite and cancel-invite.
   Closing the panel releases the list and reopening it starts at page one.
+  Selecting a roster identity opens User Information in the same pane, where the user can choose **Direct message**.
+  Close and Escape from a roster profile return focus to the room title, which opens Room Information.
   The `/members` projection supplies display names and mentions.
   Opening a room and manually refreshing its member list both update that projection.
 - **State is @preact/signals** in plain store factories

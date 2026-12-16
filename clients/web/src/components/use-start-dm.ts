@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { useServices } from '../services'
 
 /**
- * Start a direct message, shared by Room information and User information.
+ * Start a direct message from User information.
  *
  * The result is dropped when the caller invalidates (the panel moved to
  * another user or room) or unmounts, so a slow `createDm` cannot route away

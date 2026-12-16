@@ -1472,6 +1472,7 @@ function ShellChrome() {
                 type="button"
                 class="topbar-room-title"
                 aria-label="Open room information"
+                aria-controls="room-info-panel"
                 title={`Room information (${SLASH_COMMAND.whereami})`}
                 onClick={() => roomChrome.action?.()}
               >

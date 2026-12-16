@@ -59,7 +59,7 @@ surface with Join, DM, Create, and Find flows (M19-W3/W4: direct room
 ID/alias/Matrix-link entry, public room-directory search defaulting to the
 account homeserver, DM creation/opening, and room creation), Room Information
 actions for copying a room link, inviting users, canceling pending invites,
-leaving with confirmation, opening member DMs, room-state details (typed
+leaving with confirmation, and opening member profiles, plus room-state details (typed
 metadata per ADR 0133 — encryption, access, history and guest access with
 honest unknown/checking/confirmed-absent states, advertised and
 homeserver-local aliases as separate rows, member counts, and a collapsed
@@ -103,6 +103,9 @@ When a room has pinned messages, use the pushpin beside its room information but
 Room Information also lists the previews.
 Select **Jump to message** on a preview to open the original message in context.
 Both views update when Axon syncs pin changes or decrypts a pinned message.
+
+Select a name in Room Information's member list to view that Matrix account in the side pane.
+Choose **Direct message** there to start or open a conversation.
 
 Attachment cards show captions across their full width, with an icon-only Download control at the top right.
 Click or tap a previewable card, or activate its filename with Enter or Space, to open the shared media viewer; there is no separate Preview button.

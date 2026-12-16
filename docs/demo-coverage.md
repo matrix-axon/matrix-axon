@@ -81,7 +81,7 @@ shows it.
 | Room information panel                                  | **not covered**       | `rooms`                                                                                                                       | `timeline`      |
 | Room information typed details (ADR 0133)               | **not covered**       | `rooms` — opens `trail-work`, which the corpus gives canonical, alternative and unadvertised aliases                          | `timeline`      |
 | Unjoined space children and join preview (ADR 0133)     | **not covered**       | `discovery` — the watershed space's info panel names `salmon-count` from the space directory, and the join dialog previews it | `discovery`     |
-| User information panel                                  | **n/a**               | **not covered** — no demo scene opens a timeline sender                                                                       | **not covered** |
+| User information panel                                  | **n/a**               | **not covered** — no demo scene opens a timeline sender or selects a room member                                              | **not covered** |
 | Unread thread picker (Alt-T)                            | **not covered**       | **not covered**                                                                                                               | **not covered** |
 | Muted-room activity dot (#1310)                         | **n/a**               | **not covered**                                                                                                               | **not covered** |
 | Search result sort / group / edit toggles               | **not covered**       | **not covered**                                                                                                               | **not covered** |
@@ -231,7 +231,7 @@ shows it.
   Homeserver refresh failures retain stale answers, and known-absence confirmations are distinguished from unknown state.
   Restricted join conditions prefer the same account's known canonical aliases over room IDs.
   The list is not a complete roster (#659), and no pilot scene opens the popup, so the row, the filter, and the refresh stay not covered.
-- **User information on the web.** Tapping a timeline sender opens the panel.
+- **User information on the web.** Selecting a timeline sender or a member in Room Information opens the panel.
   No demo scene does that, so both web columns stay not covered.
   The TUI has no such panel.
 - **Spaces in the TUI.** The client now renders a shallow space tree with session collapse/expand, per-group favorites, and instance root ordering (ADR 0103).
