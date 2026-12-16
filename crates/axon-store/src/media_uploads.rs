@@ -136,7 +136,8 @@ pub struct MediaUploadFootprint {
     pub path: String,
 }
 
-const MEDIA_UPLOAD_COLUMNS: &str = "upload_id, account_id, kind, filename, content_type, \
+pub(crate) const MEDIA_UPLOAD_COLUMNS: &str =
+    "upload_id, account_id, kind, filename, content_type, \
     size_bytes, path, state, expires_at, created_at, updated_at";
 
 impl Store {
@@ -250,6 +251,7 @@ impl Store {
         let sql = format!(
             "DELETE FROM media_uploads \
              WHERE account_id = $1 AND upload_id = $2 AND state = 'sending' \
+               AND send_id IS NULL \
              RETURNING {MEDIA_UPLOAD_COLUMNS}"
         );
         let row = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
@@ -271,6 +273,7 @@ impl Store {
             "UPDATE media_uploads \
              SET state = 'staged' \
              WHERE account_id = $1 AND upload_id = $2 AND state = 'sending' \
+               AND send_id IS NULL \
              RETURNING {MEDIA_UPLOAD_COLUMNS}"
         );
         let row = sqlx_core::query_as::query_as::<Postgres, MediaUpload>(&sql)
@@ -290,6 +293,13 @@ impl Store {
     /// at once — a wedged row from a stale process has no per-account caller
     /// left to release it. Returns the number of rows reset.
     ///
+    /// A row claimed by an asynchronous send (`send_id` set) is not touched:
+    /// it belongs to that send until the send settles it, and
+    /// [`recover_media_sends`](Self::recover_media_sends) releases the claims
+    /// of an admission a restart abandoned (ADR 0143 section 2). The same
+    /// holds for [`complete_sending_media_upload`](Self::complete_sending_media_upload)
+    /// and [`release_sending_media_upload`](Self::release_sending_media_upload).
+    ///
     /// Unconditionally global, with no process/instance scoping: this
     /// assumes a single axon process is ever live against a given database
     /// at once (true today). If that ever changes, booting one instance
@@ -299,7 +309,8 @@ impl Store {
     /// multiple instances against one database.
     pub async fn reconcile_sending_media_uploads(&self) -> Result<u64, StoreError> {
         let result = sqlx_core::query::query(
-            "UPDATE media_uploads SET state = 'staged' WHERE state = 'sending'",
+            "UPDATE media_uploads SET state = 'staged' \
+             WHERE state = 'sending' AND send_id IS NULL",
         )
         .execute(&self.pool)
         .await?;

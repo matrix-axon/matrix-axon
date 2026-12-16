@@ -1,0 +1,205 @@
+//! One attempt of an asynchronous media send (ADR 0143 sections 2 and 4).
+//!
+//! The API's worker builds a [`MediaAttempt`] from an accepted job and hands
+//! it, with a [`MediaSendLedger`] over the job's durable record, to the SDK
+//! gateway. The gateway uploads the media, prepares the event, and asks the
+//! ledger to commit the dispatch marker immediately before the room-event
+//! request can reach the homeserver. It answers with a
+//! [`MediaAttemptOutcome`] the worker settles the job with.
+//!
+//! These types live here, in the lowest crate, so `axon-api` (the worker) and
+//! `axon-sync` (the gateway) share them without depending on each other.
+
+use std::future::Future;
+use std::pin::Pin;
+
+use uuid::Uuid;
+
+use crate::link_preview::LinkPreview;
+use crate::message::{Formatted, MediaSend, Relation};
+
+/// Everything one attempt sends.
+pub struct MediaAttempt<'a> {
+    pub send_id: Uuid,
+    /// The attempt number, from 1. With `send_id` it names the Matrix
+    /// transaction ([`matrix_transaction_id`](Self::matrix_transaction_id)).
+    pub attempt: i32,
+    /// The Matrix user and device that accepted the attempt. The gateway
+    /// refuses to run it under any other.
+    pub user_id: &'a str,
+    pub device_id: &'a str,
+    /// The caption; empty for none.
+    pub caption: &'a str,
+    pub formatted: Option<Formatted<'a>>,
+    pub relation: Relation<'a>,
+    /// The request's `url_previews`. `None` when it had none, which is not
+    /// the same as an explicit empty list (MSC4095's "no previews").
+    pub previews: Option<Vec<LinkPreview>>,
+    pub media: MediaSend,
+}
+
+impl MediaAttempt<'_> {
+    /// The Matrix transaction ID of this attempt's room event. A retried
+    /// attempt gets a fresh one; an auth resend within an attempt keeps it.
+    pub fn matrix_transaction_id(&self) -> String {
+        format!("axon-media-async-{}-{}", self.send_id, self.attempt)
+    }
+}
+
+/// A boxed future, as the ledger's methods return.
+pub type LedgerFuture<'a> = Pin<Box<dyn Future<Output = Result<(), LedgerError>> + Send + 'a>>;
+
+/// A ledger write that did not happen. Only its kind is logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LedgerError {
+    pub kind: &'static str,
+}
+
+impl std::fmt::Display for LedgerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "media send ledger write failed: {}", self.kind)
+    }
+}
+
+impl std::error::Error for LedgerError {}
+
+/// The durable record an attempt reports to while it runs.
+pub trait MediaSendLedger: Send + Sync + std::fmt::Debug {
+    /// Every medium the event will refer to is uploaded, its encryption
+    /// checks have passed, and the attempt moves on to sending the event.
+    /// Called once, immediately before [`mark_dispatched`](Self::mark_dispatched)
+    /// can be.
+    fn uploaded(&self) -> LedgerFuture<'_>;
+
+    /// Commit the dispatch marker. Until this succeeds the room-event
+    /// request must not reach the transport, and once it has, the attempt is
+    /// never dispatched again.
+    fn mark_dispatched(&self) -> LedgerFuture<'_>;
+
+    /// Whether new event requests are blocked, as when the account is
+    /// logging out. An auth resend is refused then (ADR 0143 section 2).
+    fn event_requests_blocked(&self) -> bool {
+        false
+    }
+}
+
+/// How an attempt ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaAttemptOutcome {
+    Sent {
+        event_id: String,
+    },
+    /// The event was never stored: a failure before the event request, or
+    /// a Matrix error that proves the homeserver rejected it.
+    Failed(MediaAttemptFailure),
+    /// The event request may have been acted on. The send is never
+    /// dispatched again.
+    OutcomeUnknown,
+}
+
+/// A definite failure, as the send's status reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaAttemptFailure {
+    /// A stable code, one of [`failure_codes`].
+    pub code: &'static str,
+    /// Whether the client may retry the same send with `retry_of`.
+    pub retry_allowed: bool,
+}
+
+impl MediaAttemptFailure {
+    pub const fn retryable(code: &'static str) -> Self {
+        Self {
+            code,
+            retry_allowed: true,
+        }
+    }
+
+    pub const fn permanent(code: &'static str) -> Self {
+        Self {
+            code,
+            retry_allowed: false,
+        }
+    }
+}
+
+/// The stable error codes of a failed asynchronous send.
+pub mod failure_codes {
+    /// The request cannot be sent as it is.
+    pub const INVALID: &str = "invalid";
+    /// The account is gone or not active.
+    pub const ACCOUNT_UNAVAILABLE: &str = "account_unavailable";
+    /// The account's session is no longer the identity or device that
+    /// accepted the send.
+    pub const IDENTITY_CHANGED: &str = "identity_changed";
+    /// The account's client is not connected.
+    pub const NOT_CONNECTED: &str = "not_connected";
+    pub const ROOM_NOT_FOUND: &str = "room_not_found";
+    pub const FORBIDDEN: &str = "forbidden";
+    /// The homeserver refused an upload as too large.
+    pub const UPLOAD_TOO_LARGE: &str = "upload_too_large";
+    /// A step with a deadline of its own ran out of time before the event
+    /// request: resolving the room, a preview image's upload, or preparing
+    /// the event.
+    pub const TIMEOUT: &str = "timeout";
+    /// The homeserver or the network failed before the event request. This
+    /// includes the original's upload stalling, or its answer taking longer
+    /// than `media.upstream_upload_response_timeout_secs`.
+    pub const UPSTREAM_ERROR: &str = "upstream_error";
+    /// The room's encryption state could not be confirmed.
+    pub const ENCRYPTION_CHECK_FAILED: &str = "encryption_check_failed";
+    /// Preparation would send plaintext into a room known to be encrypted.
+    pub const ENCRYPTION_DOWNGRADE: &str = "encryption_downgrade";
+    /// The room's encryption kept changing while the media were uploaded.
+    pub const ENCRYPTION_CHANGED: &str = "encryption_changed";
+    /// The account excludes insecure devices and a trust requirement
+    /// refused the send (ADR 0136).
+    pub const TRUST_REFUSED: &str = "trust_refused";
+    /// The event is over Matrix's size limit.
+    pub const EVENT_TOO_LARGE: &str = "event_too_large";
+    /// The homeserver refused the event with a Matrix error.
+    pub const EVENT_REJECTED: &str = "event_rejected";
+    /// The homeserver rate-limited the event request.
+    pub const RATE_LIMITED: &str = "rate_limited";
+    /// The homeserver rejected the session's access token, and it could not
+    /// be renewed for this attempt.
+    pub const UNAUTHORIZED: &str = "unauthorized";
+    /// Axon could not record its own progress, so it stopped before the
+    /// event request.
+    pub const INTERNAL: &str = "internal";
+    /// The attempt waited too long for a worker (ADR 0143 section 5).
+    pub const QUEUE_TIMEOUT: &str = "queue_timeout";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_matrix_transaction_id_names_the_send_and_attempt() {
+        let attempt = MediaAttempt {
+            send_id: Uuid::parse_str("6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60").unwrap(),
+            attempt: 2,
+            user_id: "@a:x",
+            device_id: "D",
+            caption: "",
+            formatted: None,
+            relation: Relation::default(),
+            previews: None,
+            media: MediaSend::from(crate::message::MediaAttachment {
+                kind: crate::message::MediaSendKind::File,
+                filename: "f".into(),
+                content_type: None,
+                size_bytes: 0,
+                body: crate::message::AttachmentBody::Bytes(Vec::new()),
+                width: None,
+                height: None,
+                duration_ms: None,
+                thumbnail: None,
+            }),
+        };
+        assert_eq!(
+            attempt.matrix_transaction_id(),
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-2"
+        );
+    }
+}

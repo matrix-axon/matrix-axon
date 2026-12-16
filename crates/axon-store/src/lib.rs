@@ -21,6 +21,7 @@ mod inline_media;
 mod instance_preferences;
 mod invites;
 mod matrix_oauth_acquire;
+mod media_sends;
 mod media_uploads;
 pub mod megolm_replay;
 mod member_counts;
@@ -71,6 +72,11 @@ pub use invites::{RoomInvite, RoomInviteSnapshot};
 pub use matrix_oauth_acquire::{
     CommitMatrixOAuthAcquire, FinalizeMatrixOAuthAcquire, MatrixOAuthAcquireBreadcrumb,
     MatrixOAuthAcquireFinalization,
+};
+pub use media_sends::{
+    MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendConflict,
+    MediaSendIdentity, MediaSendJob, MediaSendRecord, MediaSendRecovery, MediaSendSettlement,
+    MediaSendState, MediaSendThumbnail, QueuedMediaSend, SettledMediaSend,
 };
 pub use media_uploads::{
     MediaUpload, MediaUploadFootprint, MediaUploadKind, MediaUploadState, NewMediaUpload,
