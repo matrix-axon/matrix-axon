@@ -1170,6 +1170,13 @@ async fn a_concurrent_login_wins_over_a_browser_sign_in() {
 /// task that keeps the staging client and its store open. Finalization moves
 /// that store and opens a second client on it, so the task must be over
 /// before the session is even validated.
+///
+/// The SDK also runs a second, detached task (the recovery-state update that
+/// follows a backup-state change) which sends the same request concurrently.
+/// Nothing can await that task, so "no request in flight" would be a race
+/// with it. What the wait guarantees is that a setup request has completed by
+/// the time validation begins; without the wait, `whoami` arrives within
+/// milliseconds of the restore, long before the first 300 ms request ends.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn finalization_waits_for_the_sdks_background_encryption_setup() {
@@ -1190,9 +1197,10 @@ async fn finalization_waits_for_the_sdks_background_encryption_setup() {
         .unwrap()
         .expect("the session was validated");
     assert!(started > 0, "the SDK sent its setup requests first");
-    assert_eq!(
-        started, finished,
-        "no setup request was still in flight when validation began"
+    assert!(
+        finished > 0,
+        "validation began while every setup request was still in flight \
+         ({started} started, {finished} finished)"
     );
     harness.finish().await;
 }
