@@ -556,6 +556,26 @@ describe('createFavouriteStore', () => {
     ])
   })
 
+  it('takes low priority off a local pin it uploads as a favourite', async () => {
+    const entry = room({
+      room_id: '!a:hs',
+      tags: [{ name: LOW_PRIORITY_TAG }],
+    })
+    const env = harness([entry], [keyOf(entry)])
+    ready(env)
+
+    env.store.start()
+
+    await vi.waitFor(() => expect(env.pinnedRooms.value).toEqual([]))
+    expect(env.rooms.value[0]?.tags?.map((tag) => tag.name)).toEqual([
+      FAVOURITE_TAG,
+    ])
+    expect(recorded.map(({ method, tag }) => [method, tag])).toEqual([
+      ['PUT', FAVOURITE_TAG],
+      ['DELETE', LOW_PRIORITY_TAG],
+    ])
+  })
+
   it('discards local pins when the homeserver already has a favourite', async () => {
     const fav = room({
       room_id: '!fav:hs',
@@ -799,7 +819,7 @@ describe('low priority', () => {
     })
   })
 
-  it('unpins a favourite it marks low priority, removing first', async () => {
+  it('unpins a favourite it marks low priority, adding before removing', async () => {
     const entry = room({
       room_id: '!a:hs',
       tags: [{ name: FAVOURITE_TAG, order: 0.5 }, { name: 'u.work' }],
@@ -812,8 +832,58 @@ describe('low priority', () => {
     expect(names(env, keyOf(entry))).toEqual([LOW_PRIORITY_TAG, 'u.work'])
     await vi.waitFor(() => expect(recorded).toHaveLength(2))
     expect(recorded.map(({ method, tag }) => [method, tag])).toEqual([
-      ['DELETE', FAVOURITE_TAG],
       ['PUT', LOW_PRIORITY_TAG],
+      ['DELETE', FAVOURITE_TAG],
+    ])
+  })
+
+  it('never leaves a room with neither tag when the second request of a move fails', async () => {
+    // The removal fails after the addition landed: the homeserver holds both
+    // tags, which reads as a favourite, the room's place before the move.
+    server.use(
+      http.delete(TAG_URL, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'no' } },
+          { status: 500 },
+        ),
+      ),
+    )
+    const entry = room({
+      room_id: '!a:hs',
+      tags: [{ name: FAVOURITE_TAG, order: 0.5 }],
+    })
+    const env = harness([entry])
+    ready(env)
+
+    env.store.setLowPriority(keyOf(entry), true)
+
+    await vi.waitFor(() => expect(env.refreshes()).toBe(1))
+    expect(recorded.map(({ method, tag }) => [method, tag])).toEqual([
+      ['PUT', LOW_PRIORITY_TAG],
+    ])
+    expect(env.store.error.value).toBe('Could not update favorites')
+    expect(names(env, keyOf(entry))).toEqual([FAVOURITE_TAG])
+  })
+
+  it('unpins a room tagged both ways to neither, as the panel shows it', async () => {
+    const entry = room({
+      room_id: '!a:hs',
+      tags: [
+        { name: FAVOURITE_TAG, order: 0.5 },
+        { name: LOW_PRIORITY_TAG },
+        { name: 'u.work' },
+      ],
+    })
+    const env = harness([entry])
+    ready(env)
+
+    env.store.unpin(keyOf(entry))
+
+    expect(names(env, keyOf(entry))).toEqual(['u.work'])
+    await vi.waitFor(() => expect(recorded).toHaveLength(2))
+    expect(recorded.map(({ method, tag }) => [method, tag])).toEqual([
+      ['DELETE', FAVOURITE_TAG],
+      ['DELETE', LOW_PRIORITY_TAG],
     ])
   })
 
@@ -881,8 +951,34 @@ describe('low priority', () => {
 
     env.store.setLowPriority(key, true)
 
-    await vi.waitFor(() => expect(env.pinnedRooms.value).toEqual([]))
+    // At once, so the room leaves the favourites and the checkbox moves.
+    expect(env.pinnedRooms.value).toEqual([])
     expect(names(env, key)).toEqual([LOW_PRIORITY_TAG])
+    await vi.waitFor(() => expect(recorded).toHaveLength(1))
+    expect(env.pinnedRooms.value).toEqual([])
+  })
+
+  it('puts a dropped local pin back in its place when the write fails', async () => {
+    server.use(
+      http.put(TAG_URL, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'no' } },
+          { status: 500 },
+        ),
+      ),
+    )
+    const first = room({ room_id: '!a:hs' })
+    const second = room({ room_id: '!b:hs' })
+    const env = harness([first, second], [keyOf(first), keyOf(second)])
+    ready(env)
+
+    env.store.setLowPriority(keyOf(first), true)
+    expect(env.pinnedRooms.value).toEqual([keyOf(second)])
+
+    await vi.waitFor(() =>
+      expect(env.pinnedRooms.value).toEqual([keyOf(first), keyOf(second)]),
+    )
+    expect(env.rooms.value[0]?.tags).toEqual([])
   })
 
   it('restores the tags and names low priority when the write fails', async () => {

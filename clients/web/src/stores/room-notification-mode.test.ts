@@ -44,7 +44,7 @@ function harness() {
   const calls: Array<{ method: 'GET' | 'PUT'; roomId: string }> = []
   const held: Array<() => void> = []
   let holding = false
-  let failWrite: { status: number; code: string } | null = null
+  let failWrite: { status: number; code: string; landed: boolean } | null = null
   const answer = (roomId: string) =>
     HttpResponse.json({ data: modeFor(modes.get(roomId) ?? 'default') })
   const later = (body: () => Response): Response | Promise<Response> =>
@@ -66,10 +66,14 @@ function harness() {
       }
       calls.push({ method: 'PUT', roomId })
       if (failWrite !== null) {
-        const { status, code } = failWrite
-        return HttpResponse.json(
-          { error: { code, message: `${code} happened` } },
-          { status },
+        const { status, code, landed } = failWrite
+        // A `502` or `504` can come back for a write the homeserver kept.
+        if (landed) modes.set(roomId, mode)
+        return later(() =>
+          HttpResponse.json(
+            { error: { code, message: `${code} happened` } },
+            { status },
+          ),
         )
       }
       modes.set(roomId, mode)
@@ -125,8 +129,8 @@ function harness() {
       resolve()
     },
     heldCount: () => held.length,
-    failWrites: (status: number, code: string) => {
-      failWrite = { status, code }
+    failWrites: (status: number, code: string, landed = false) => {
+      failWrite = { status, code, landed }
     },
   }
 }
@@ -255,6 +259,71 @@ it('reports a 409 as possibly landed and reads the mode again', async () => {
   await vi.waitFor(() => expect(h.reads()).toBe(2))
 })
 
+it("clears a failed write's error when the read back finds it landed", async () => {
+  const h = harness()
+  h.store.show({ accountId: ACCOUNT, roomId: ROOM })
+  await vi.waitFor(() => expect(h.store.state.value.value).not.toBeNull())
+  h.failWrites(502, 'upstream', true)
+  expect((await h.store.set(ACCOUNT, ROOM, 'mute')).ok).toBe(false)
+  await vi.waitFor(() =>
+    expect(h.store.state.value.value).toEqual(modeFor('mute')),
+  )
+  expect(h.store.state.value.saveError).toBeNull()
+})
+
+it('keeps the error when the read back finds the old mode', async () => {
+  const h = harness()
+  h.store.show({ accountId: ACCOUNT, roomId: ROOM })
+  await vi.waitFor(() => expect(h.store.state.value.value).not.toBeNull())
+  h.failWrites(502, 'upstream')
+  await h.store.set(ACCOUNT, ROOM, 'mute')
+  await vi.waitFor(() => expect(h.reads()).toBe(2))
+  await vi.waitFor(() =>
+    expect(h.store.state.value.value).toEqual(modeFor('default')),
+  )
+  expect(h.store.state.value.saveError).toBe(
+    'Could not change notifications: upstream happened',
+  )
+})
+
+it('does not show a failed write over a read that started after it', async () => {
+  const h = harness()
+  h.store.show({ accountId: ACCOUNT, roomId: ROOM })
+  await vi.waitFor(() => expect(h.store.state.value.value).not.toBeNull())
+  h.failWrites(502, 'upstream', true)
+  h.hold()
+  const write = h.store.set(ACCOUNT, ROOM, 'mute')
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The write landed and its frame starts a read before the 502 returns.
+  h.frame()
+  await vi.waitFor(() => expect(h.heldCount()).toBe(2))
+  h.releaseOne(1)
+  await vi.waitFor(() =>
+    expect(h.store.state.value.value).toEqual(modeFor('mute')),
+  )
+  h.release()
+  expect((await write).ok).toBe(false)
+  expect(h.store.state.value.saveError).toBeNull()
+  expect(h.reads()).toBe(2)
+})
+
+it("lets a change made elsewhere clear an older write's error", async () => {
+  const h = harness()
+  h.store.show({ accountId: ACCOUNT, roomId: ROOM })
+  await vi.waitFor(() => expect(h.store.state.value.value).not.toBeNull())
+  h.failWrites(502, 'upstream')
+  await h.store.set(ACCOUNT, ROOM, 'mute')
+  await vi.waitFor(() => expect(h.reads()).toBe(2))
+  expect(h.store.state.value.saveError).not.toBeNull()
+
+  h.modes.set(ROOM, 'all')
+  h.frame()
+  await vi.waitFor(() =>
+    expect(h.store.state.value.value).toEqual(modeFor('all')),
+  )
+  expect(h.store.state.value.saveError).toBeNull()
+})
+
 it('names the server message for any other failed write', async () => {
   const h = harness()
   h.failWrites(400, 'not_joined')
@@ -288,6 +357,13 @@ it('reports a server without the route as needing an update, not as a failure', 
     message: NOTIFICATION_MODE_UNSUPPORTED_MESSAGE,
     unsupported: true,
   })
+
+  // A write that works proves the route exists, before any reconnect.
+  server.use(http.put(path, () => HttpResponse.json({ data: modeFor('all') })))
+  expect((await h.store.set(ACCOUNT, ROOM, 'all')).ok).toBe(true)
+  expect(h.store.state.value.unsupported).toBe(false)
+  expect(h.store.state.value.value).toEqual(modeFor('all'))
+  server.use(http.put(path, missing))
 
   // An upgrade shows as a reconnect.
   upgraded = true

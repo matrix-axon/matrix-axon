@@ -156,6 +156,10 @@ shows it.
   The `spaces` scene demonstrates populated spaces but does not exercise empty-root hiding or restoration after a membership update.
 - **Favourite reorder and space order.**
   Durable `m.favourite` reorder and the instance `space_order` rail are not shown in a scene.
+- **Low priority and room notification modes.**
+  No scene marks a room low priority, so the room list's low-priority separator is not recorded.
+  Room Information's **Room list** and **Notifications** sections, and `/lowpriority`, `/notify`, `/mute`, and `/unmute`, are not shown either.
+  A future recording can mute a busy room and move another below the separator.
 - **TUI recovery results.** There is no recovery/backup scene.
   `/recover` reports 4S import, device verification, the backup snapshot/action, and stored-message re-decryption counts with any timeout.
   Focused HTTP, lifecycle, and terminal rendering tests cover these results, including delayed responses, malformed optional observations, multiple completions behind another popup or prompt, and replay of the latest session result per account through `/status`; the recordings do not.

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -2436,6 +2437,41 @@ describe('Notifications (ADR 0145 § 5)', () => {
       (within(group).getByRole('radio', { name: 'Mute' }) as HTMLInputElement)
         .checked,
     ).toBe(true)
+  })
+
+  it('reports a failed re-read beside the mode it still shows, with a Retry', async () => {
+    let fail = false
+    server.use(
+      ...handlers(),
+      http.get(modePath, () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: 'unavailable', message: 'offline' } },
+              { status: 503 },
+            )
+          : HttpResponse.json({
+              data: { mode: 'mute', effective_mode: 'mute' },
+            }),
+      ),
+    )
+    const view = renderPanel(FIRST)
+    const group = await view.findByRole('radiogroup', { name: 'Notifications' })
+    fail = true
+    // What a frame or a reconnect does.
+    act(() => view.services.roomNotificationMode.retry())
+    expect(
+      (await view.findByText(/Could not refresh notifications/)).textContent,
+    ).toBe('Could not refresh notifications: offline')
+    expect(
+      (within(group).getByRole('radio', { name: 'Mute' }) as HTMLInputElement)
+        .checked,
+    ).toBe(true)
+    fail = false
+    const section = view
+      .getByRole('heading', { name: 'Notifications' })
+      .closest('section')!
+    fireEvent.click(within(section).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(within(section).queryByRole('alert')).toBeNull())
   })
 
   it('says the server needs an update when it has no such route', async () => {

@@ -156,6 +156,11 @@ export function createRoomNotificationModeStore(
   const latest = new Map<string, number>()
   /** The write that owns each room's saving marker. */
   const savingWrite = new Map<string, number>()
+  /**
+   * The setting a failed write asked for, per room, while its error shows.
+   * A read that finds that setting proves the write landed after all.
+   */
+  const failedTarget = new Map<string, RoomNotificationSetting>()
   let sequence = 0
 
   function begin(key: string): number {
@@ -218,19 +223,28 @@ export function createRoomNotificationModeStore(
     }
   }
 
-  async function read(
+  /**
+   * `external` marks a read started by a change made elsewhere (a frame or a
+   * reconnect): its answer is newer than any failed write, so it clears that
+   * write's error. Otherwise the error clears only if the write landed.
+   */
+  async function readRoom(
     accountId: string,
     roomId: string,
+    external: boolean,
   ): Promise<RoomNotificationResult> {
     const key = roomNotificationKey(accountId, roomId)
     const ticket = begin(key)
     const result = await request(accountId, roomId, null)
     if (isLatest(key, ticket)) {
       if (result.ok) {
+        const settled = external || failedTarget.get(key) === result.value.mode
+        if (settled) failedTarget.delete(key)
         patchShown(key, {
           value: result.value,
           error: null,
           unsupported: false,
+          ...(settled ? { saveError: null } : {}),
         })
       } else if (result.unsupported === true) {
         patchShown(key, { error: null, unsupported: true })
@@ -241,9 +255,16 @@ export function createRoomNotificationModeStore(
     return result
   }
 
-  function readShown(): void {
+  function read(
+    accountId: string,
+    roomId: string,
+  ): Promise<RoomNotificationResult> {
+    return readRoom(accountId, roomId, false)
+  }
+
+  function readShown(external = false): void {
     if (shown === null) return
-    void read(shown.accountId, shown.roomId)
+    void readRoom(shown.accountId, shown.roomId, external)
   }
 
   function show(target: RoomNotificationTarget | null): void {
@@ -265,6 +286,7 @@ export function createRoomNotificationModeStore(
     const key = roomNotificationKey(accountId, roomId)
     const ticket = begin(key)
     savingWrite.set(key, ticket)
+    failedTarget.delete(key)
     patchShown(key, { saving: setting, saveError: null })
     const result = await request(accountId, roomId, setting)
     // The marker belongs to the newest write for the room. A read started
@@ -274,14 +296,20 @@ export function createRoomNotificationModeStore(
       patchShown(key, { saving: null })
     }
     if (!result.ok) {
+      // A request started after this write answers for the room now, so the
+      // failure is not shown over it.
+      if (!isLatest(key, ticket)) return result
+      failedTarget.set(key, setting)
       patchShown(key, { saveError: result.message })
       // A failed write may still have landed (a `409`, `502` or `504`), so
       // the shown mode is read again rather than trusted.
-      if (isLatest(key, ticket) && key === shownKey()) readShown()
+      if (key === shownKey()) readShown()
       return result
     }
     if (isLatest(key, ticket)) {
-      patchShown(key, { value: result.value, error: null })
+      // A write that worked proves the route exists, even before the
+      // reconnect that usually marks a server upgrade.
+      patchShown(key, { value: result.value, error: null, unsupported: false })
     }
     return result
   }
@@ -289,7 +317,7 @@ export function createRoomNotificationModeStore(
   const unsubscribe = live.subscribe((frame) => {
     if (!notificationSettingsChanged(frame)) return
     if (shown === null || frame.accountId !== shown.accountId) return
-    readShown()
+    readShown(true)
   })
 
   let handledReconnects = live.reconnects.peek()
@@ -297,13 +325,13 @@ export function createRoomNotificationModeStore(
     const reconnects = live.reconnects.value
     if (reconnects === handledReconnects) return
     handledReconnects = reconnects
-    readShown()
+    readShown(true)
   })
 
   return {
     state,
     show,
-    retry: readShown,
+    retry: () => readShown(),
     read,
     set,
     dispose() {

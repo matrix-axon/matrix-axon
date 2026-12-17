@@ -478,6 +478,12 @@ export function createFavouriteStore(deps: {
   const generationByKey = new Map<string, number>()
   const pendingKeys = new Set<string>()
   const localDrop = new Set<string>()
+  /**
+   * Local pins removed at once by `setLowPriority`, with their index, so a
+   * failed write can put them back. A pin held back in `localDrop` instead
+   * would keep the room a favourite on screen until the write lands.
+   */
+  const droppedPins = new Map<string, number>()
 
   function tagsOf(key: string): RoomTag[] | undefined {
     return rooms.peekRooms().find((room) => roomKey(room) === key)?.tags
@@ -602,6 +608,25 @@ export function createFavouriteStore(deps: {
     generationByKey.delete(key)
     baseline.delete(key)
     localDrop.delete(key)
+    restorePin(key)
+  }
+
+  function restorePin(key: string): void {
+    const index = droppedPins.get(key)
+    if (index === undefined) return
+    droppedPins.delete(key)
+    const current = settings.pinnedRooms.peek()
+    if (current.includes(key)) return
+    const next = [...current]
+    next.splice(Math.min(index, next.length), 0, key)
+    settings.pinnedRooms.value = next
+  }
+
+  function dropPinNow(key: string): void {
+    const index = settings.pinnedRooms.peek().indexOf(key)
+    if (index < 0) return
+    if (!droppedPins.has(key)) droppedPins.set(key, index)
+    removePinned([key])
   }
 
   /**
@@ -645,6 +670,7 @@ export function createFavouriteStore(deps: {
       pendingKeys.delete(key)
       generationByKey.delete(key)
       baseline.delete(key)
+      droppedPins.delete(key)
       if (localDrop.delete(key)) {
         removePinned([key])
       }
@@ -721,16 +747,13 @@ export function createFavouriteStore(deps: {
   }
 
   /**
-   * Removals go first, so a room moving between favourite and low priority
-   * is never left holding both if a later request fails.
+   * Additions go first. A room moving between favourite and low priority is
+   * two requests, and a failure leaves what the refresh after it reads back.
+   * Removing first could leave the room with neither tag. Adding first can
+   * only leave both, which counts as a favourite (`roomPlacement`), so the
+   * room shows either where it was or where it was going.
    */
   async function send(batch: DiffBatch): Promise<boolean> {
-    for (const key of batch.deletes) {
-      if (!(await deleteTag(key, FAVOURITE_TAG))) return false
-    }
-    for (const key of batch.lowPriorityDeletes) {
-      if (!(await deleteTag(key, LOW_PRIORITY_TAG))) return false
-    }
     for (const assignment of batch.puts) {
       if (!(await putTag(assignment.key, FAVOURITE_TAG, assignment.order))) {
         return false
@@ -738,6 +761,12 @@ export function createFavouriteStore(deps: {
     }
     for (const key of batch.lowPriorityPuts) {
       if (!(await putTag(key, LOW_PRIORITY_TAG, null))) return false
+    }
+    for (const key of batch.deletes) {
+      if (!(await deleteTag(key, FAVOURITE_TAG))) return false
+    }
+    for (const key of batch.lowPriorityDeletes) {
+      if (!(await deleteTag(key, LOW_PRIORITY_TAG))) return false
     }
     return true
   }
@@ -806,6 +835,7 @@ export function createFavouriteStore(deps: {
         baseline.delete(key)
         pendingKeys.delete(key)
         generationByKey.delete(key)
+        droppedPins.delete(key)
         if (localDrop.delete(key)) {
           removePinned([key])
         }
@@ -891,7 +921,9 @@ export function createFavouriteStore(deps: {
       }
       return
     }
-    if (!writeTags(key, withoutFavourite(tags))) {
+    // A room tagged both ways shows as a favourite only, so unpinning it
+    // must not reveal a low-priority tag the user was shown as off.
+    if (!writeTags(key, withoutLowPriority(withoutFavourite(tags)))) {
       return
     }
     if (settings.pinnedRooms.peek().includes(key)) {
@@ -925,7 +957,9 @@ export function createFavouriteStore(deps: {
       return false
     }
     if (lowPriority && pinnedLocally) {
-      localDrop.add(key)
+      // Drop the pin now, or the room stays a favourite on screen and the
+      // checkbox looks ignored. A failed write puts it back (`restoreKey`).
+      dropPinNow(key)
     }
     schedule(true)
     return true
@@ -1045,12 +1079,9 @@ export function createFavouriteStore(deps: {
     const assignments = migrationAssignments(upload)
     let wrote = false
     for (const assignment of assignments) {
-      if (
-        writeTags(
-          assignment.key,
-          withFavourite(tagsOf(assignment.key), assignment.order),
-        )
-      ) {
+      // As in `pin`, a room that becomes a favourite leaves low priority.
+      const tags = withoutLowPriority(tagsOf(assignment.key))
+      if (writeTags(assignment.key, withFavourite(tags, assignment.order))) {
         wrote = true
         localDrop.add(assignment.key)
       }
@@ -1177,6 +1208,7 @@ export function createFavouriteStore(deps: {
       baseline.clear()
       generationByKey.clear()
       localDrop.clear()
+      droppedPins.clear()
       clientWrittenAccounts.clear()
       serverFavouriteAccounts = null
       captured = false

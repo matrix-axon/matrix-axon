@@ -74,9 +74,14 @@ export function RoomNotificationsSection({
       {state.value === null && state.error === null && !state.unsupported && (
         <p class="muted">Loading…</p>
       )}
-      {state.value === null && state.error !== null && (
+      {state.error !== null && (
         <div class="room-info-details-error" role="alert">
-          <p class="error">Could not load notifications: {state.error}</p>
+          <p class="error">
+            {state.value === null
+              ? 'Could not load notifications'
+              : 'Could not refresh notifications'}
+            : {state.error}
+          </p>
           <button
             type="button"
             class="ghost"
