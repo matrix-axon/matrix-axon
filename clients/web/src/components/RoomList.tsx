@@ -31,6 +31,7 @@ import {
   isFavourite,
   isLikelyDm,
   roomKey,
+  roomPlacement,
   roomListAvatarUrl,
   roomTitle,
   sortRooms,
@@ -301,6 +302,16 @@ export function RoomList() {
           ).length
         : 0,
     [visible, pinnedRooms, favoritesFirst],
+  )
+  // `sortRooms` puts every low-priority room last, so the tail starts where
+  // they do.
+  const lowPriorityStart = useMemo(
+    () =>
+      visible.length -
+      visible.filter(
+        (room) => roomPlacement(room, pinnedRooms) === 'low_priority',
+      ).length,
+    [visible, pinnedRooms],
   )
   useLayoutEffect(() => {
     const key = focusAfterMove.current
@@ -1189,8 +1200,12 @@ export function RoomList() {
                 index={index}
                 // The rule between two rows belongs to the lower one. The first
                 // room has the list's own border above it, and the first
-                // unpinned room has the separator.
-                rule={index > 0 && index !== favouriteCount}
+                // unpinned and first low-priority rooms have separators.
+                rule={
+                  index > 0 &&
+                  index !== favouriteCount &&
+                  index !== lowPriorityStart
+                }
                 visibleKeys={visibleKeys}
                 favouriteCount={favouriteCount}
                 visibleLength={visible.length}
@@ -1242,11 +1257,41 @@ export function RoomList() {
                   )
                 }
               }}
-            />
+            >
+              {/* Every unpinned room is low priority, so the two boundaries
+                  are one line and this one carries the label. */}
+              {lowPriorityStart === favouriteCount && <LowPriorityLabel />}
+            </li>
           )}
+          {/* Not a drop target: dropping there would only unpin, which the
+              favourite separator already offers. */}
+          {lowPriorityStart > 0 &&
+            lowPriorityStart < visible.length &&
+            lowPriorityStart !== favouriteCount && (
+              <li
+                class="room-separator room-separator-low-priority"
+                role="separator"
+                aria-label="low priority rooms"
+                style={{ top: `${lowPriorityStart * pitch}px` }}
+              >
+                <LowPriorityLabel />
+              </li>
+            )}
         </ul>
       )}
     </>
+  )
+}
+
+/**
+ * The line alone looked like any row rule. It is not read: the separator's
+ * own `aria-label` already names the boundary.
+ */
+function LowPriorityLabel() {
+  return (
+    <span class="room-separator-label" aria-hidden="true">
+      Low priority
+    </span>
   )
 }
 

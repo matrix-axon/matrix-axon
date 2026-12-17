@@ -61,6 +61,7 @@ import { createSettingsStore } from '../stores/settings'
 import { createLinkPreviewCache } from '../composer-link-previews'
 import { createLinkedEventCache } from '../linked-events'
 import { createRoomDetailsStore } from '../stores/room-details'
+import { createRoomNotificationModeStore } from '../stores/room-notification-mode'
 import { createRoomMembersStore } from '../stores/room-members'
 import { createSpaceBrowseStore } from '../stores/space-browse'
 import { createSpacesStore } from '../stores/spaces'
@@ -274,6 +275,7 @@ export function testServices(
     settings.expandedSpacePaths,
   )
   const roomDetails = createRoomDetailsStore(api, live)
+  const roomNotificationMode = createRoomNotificationModeStore(api, live)
   const updates = createUpdateChecker({
     currentVersion: options.currentVersion ?? 'test-build',
     fetchManifest: options.versionManifest ?? (() => Promise.resolve(null)),
@@ -351,6 +353,7 @@ export function testServices(
     verification,
     spaces,
     roomDetails,
+    roomNotificationMode,
     roomMembers: createRoomMembersStore(api, live),
     railSpaceBrowse: createSpaceBrowseStore(api, live),
     search,

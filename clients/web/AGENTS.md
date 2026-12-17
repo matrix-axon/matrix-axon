@@ -905,7 +905,8 @@ not set` — it archives for `iphoneos` while you asked for a simulator. The
   Never trust a cached peer avatar for longer: Axon serves an avatar's media only while the room's current state names it, so a superseded one 404s and the row falls back to the letter.
   A roster without exactly one other member is no answer and is not cached.
   `createDm` still checks the roster of an unnamed room that is not marked direct, so an existing DM missing from `m.direct` is reused.
-  Favourites are the Matrix tag `m.favourite` (`stores/favourites.ts`).
+  Favourites and low priority are the Matrix tags `m.favourite` and `m.lowpriority`, both written by `stores/favourites.ts`.
+  Keep them in that one store: a second writer would race its optimistic tag list. A room tagged both ways counts as a favourite (`roomPlacement` in `stores/room-list.ts`).
   Space-rail order is the instance preference `space_order` (`stores/space-order.ts`).
 
 ## Roadmap position (ADR 0046 table)
