@@ -69,7 +69,7 @@ Remove the vendored `matrix-sdk` once a released SDK includes the fix and that t
 Regenerate it by diffing each file it changes against the registry copy, and check the SDK patches together as described in the previous section.
 
 ADR 0143 needs to commit a durable dispatch marker after the SDK has prepared a room event and before the final `PUT` can reach the transport ([issue 1260](https://github.com/matrix-axon/matrix-axon/issues/1260)).
-Released 0.20.1 and upstream `main` (checked 2026-12-06) run preparation and dispatch in one `Room::send_raw` future, the preparation helpers and the Olm machine are private, and no upstream issue or pull request proposes a hook.
+Released 0.20.1 and upstream `main` (`1fc4b7b99`, both checked 2026-12-17) run preparation and dispatch in one `Room::send_raw` future, the preparation helpers and the Olm machine are private, and no upstream issue or pull request proposes a hook.
 Other options were rejected: reqwest has no request middleware, a local proxy cannot see request paths inside an HTTPS tunnel, and reimplementing preparation would need the private encryption steps.
 
 The patch adds two public pieces, shaped so they can be offered upstream:
