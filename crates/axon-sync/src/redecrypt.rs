@@ -60,6 +60,8 @@ use tokio::time::error::Elapsed;
 #[cfg(test)]
 mod bridge;
 #[cfg(test)]
+pub(crate) use bridge::recover_paged_bridge;
+#[cfg(test)]
 mod bridge_spike;
 #[cfg(test)]
 mod sdk_replay;
@@ -971,16 +973,13 @@ pub(crate) fn pending_utd_for_persisted(
 /// events. If another writer wins after persistence, recovery checks the row
 /// ID and stored envelope again before committing content or publishing.
 pub(crate) async fn recheck_persisted_utd(
-    room: &Room,
+    room: &AccountClient<Room>,
     store: &Store,
     account_id: Uuid,
     row: &PendingUtd,
     index: Option<&IndexHandle>,
 ) -> Attempt {
-    // Live and backfill rechecks only have an SDK room. Bridge recovery
-    // needs the matching client and crypto store together (ADR 0147, #1420).
-    let room = AccountClient::sdk_only(room.clone());
-    match redecrypt_one(&room, store, account_id, row, index).await {
+    match redecrypt_one(room, store, account_id, row, index).await {
         Attempt::StillUtd(reason) => {
             if record_utd_reasons(store, account_id, &[(row, reason.clone())]).await {
                 Attempt::StillUtd(reason)
@@ -1104,31 +1103,31 @@ fn sessions_to_recheck<'a>(
 /// `cancel` fires, since a lagged watch can mean many sessions; the next
 /// start's sweep covers the rest. Returns how many sessions were re-checked.
 pub(crate) async fn recheck_backfilled_sessions(
-    room: &Room,
+    client: &AccountClient,
+    room_id: &RoomId,
     ctx: &RedecryptContext<'_>,
     page_sessions: &BTreeSet<String>,
     mut watch: KeyArrivalWatch,
     cancel: &CancellationToken,
 ) -> usize {
     let arrivals = watch.buffered();
-    let sessions = sessions_to_recheck(room.room_id(), page_sessions, &arrivals);
+    let sessions = sessions_to_recheck(room_id, page_sessions, &arrivals);
     if sessions.is_empty() {
         return 0;
     }
     tracing::debug!(
         account_id = %ctx.account_id,
-        room_id = %room.room_id(),
+        room_id = %room_id,
         sessions = sessions.len(),
         lagged = arrivals.iter().any(Option::is_none),
         "re-checking backfilled UTDs whose keys arrived during the page"
     );
-    let client = AccountClient::sdk_only(room.client());
     let mut rechecked = 0;
     for session_id in &sessions {
         if cancel.is_cancelled() {
             break;
         }
-        redecrypt_session(&client, ctx, room.room_id().as_str(), session_id).await;
+        redecrypt_session(client, ctx, room_id.as_str(), session_id).await;
         rechecked += 1;
     }
     rechecked

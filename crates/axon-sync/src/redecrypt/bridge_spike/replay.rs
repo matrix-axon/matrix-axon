@@ -651,3 +651,167 @@ pub(super) async fn exercise(
         .unwrap();
     assert_eq!(remaining, 0);
 }
+
+pub(super) async fn ingest(
+    client: &AccountClient,
+    room: &AccountClient<Room>,
+    bridge: &UserId,
+    outbound: &mut GroupSession,
+    delayed: TimelineEvent,
+    store: Store,
+    account: Uuid,
+) {
+    use crate::redecrypt::sdk_replay::{decrypt_packet, install_ingestion, sync};
+    use matrix_sdk::ruma::event_id;
+    let (ctx, mut frames) = install_ingestion(client, &store, account);
+    let receiver = Receiver {
+        client,
+        room,
+        account,
+        store,
+        live: ctx.live_tx.clone(),
+    };
+    let room_id = room.room_id();
+    receiver
+        .persist(&json!({"type":"m.room.message","event_id":"$seed",
+        "origin_server_ts":0, "sender":bridge, "content":{"msgtype":"m.text","body":"seed"}}))
+        .await;
+    assert!(receiver
+        .store
+        .set_room_bridge(account, room_id.as_str(), bridge.as_str())
+        .await
+        .unwrap());
+
+    sync(client, room_id).await;
+    let read = async |id: &str| {
+        receiver
+            .store
+            .get_event(account, id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let live = read("$bridge").await;
+    assert_eq!(live.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+    assert_eq!(
+        live.decrypted_body_text.as_deref(),
+        Some("encrypted fixture")
+    );
+    assert!(live.utd_reason.is_none());
+    assert!(matches!(frames.try_recv(), Ok(LiveFrame::Timeline(frame))
+        if frame.event_id == "$bridge" && frame.content.is_none() && frame.arrival_order == live.id));
+    assert!(
+        matches!(frames.try_recv(), Ok(LiveFrame::EventDecrypted(frame))
+        if frame.event_id == "$bridge" && frame.arrival_order == live.id)
+    );
+    assert!(frames.try_recv().is_err());
+    let cache = client.event_cache().unwrap();
+    let (events, _handles) = cache.room(room_id).await.unwrap();
+    let cached = events
+        .find_event(event_id!("$bridge"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        super::super::utd_reason(&cached),
+        Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER))
+    );
+    assert_eq!(receiver.counts().await.0, 1);
+
+    // Block only the selection recheck. The pending inserts can commit,
+    // but the pager must hold its cursor until admission can finish.
+    let mut lock = receiver.store.pool().begin().await.unwrap();
+    query("SELECT 1 FROM room_bridges WHERE account_id=$1 AND room_id=$2 FOR UPDATE")
+        .bind(account)
+        .bind(room_id.as_str())
+        .fetch_one(&mut *lock)
+        .await
+        .unwrap();
+    crate::backfill::assert_replay_page(&ctx, room, false).await;
+    lock.rollback().await.unwrap();
+    let pending = read("$history").await;
+    assert!(pending.content.is_none() && pending.utd_reason.is_none());
+    assert_eq!(receiver.counts().await.0, 1);
+    assert!(frames.try_recv().is_err());
+    // A refreshed age is harmless. Substituting a different ciphertext
+    // with the same ID or presenting a redaction marker is not.
+    let original = receiver.pending("$history").await.raw_event;
+    let mut changed = original.clone();
+    changed["content"]["ciphertext"] =
+        receiver.pending("$replay").await.raw_event["content"]["ciphertext"].clone();
+    let mut redacted = original.clone();
+    redacted["unsigned"]["redacted_because"] = json!({"event_id":"$gone"});
+    for altered in [changed, redacted] {
+        let event = decrypt_packet(room, altered).await;
+        let skipped = crate::engine::persist_backfilled_event(&ctx, room, &event)
+            .await
+            .unwrap();
+        assert!(!skipped.created && skipped.utd.is_none());
+        assert_eq!(receiver.pending("$history").await.raw_event, original);
+        assert_eq!(receiver.counts().await.0, 1);
+    }
+    crate::backfill::assert_replay_page(&ctx, room, true).await;
+    let recovered = read("$history").await;
+    assert_eq!(recovered.id, pending.id);
+    assert_eq!(recovered.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+    assert_eq!(
+        recovered.decrypted_body_text.as_deref(),
+        Some("encrypted fixture")
+    );
+    assert!(recovered.utd_reason.is_none());
+    let rejected = read("$replay").await;
+    assert!(rejected.content.is_none());
+    assert_eq!(
+        rejected.utd_reason,
+        Some(UtdReason::new(UtdReasonKind::Other))
+    );
+    assert_eq!(receiver.counts().await.0, 2);
+    assert!(
+        matches!(frames.try_recv(), Ok(LiveFrame::EventDecrypted(frame))
+        if frame.event_id == "$history" && frame.arrival_order == pending.id)
+    );
+    assert!(frames.try_recv().is_err());
+
+    // Fresh history is silent, including on exact repeat. No extra
+    // reservation or search work may appear on the second delivery.
+    let raw: Value = serde_json::from_str(cached.raw().json().get()).unwrap();
+    let packet = encrypted_event(
+        room_id,
+        "$fresh",
+        outbound,
+        raw["content"]["sender_key"].as_str().unwrap(),
+    );
+    let event = decrypt_packet(room, packet).await;
+    let persist = || crate::engine::persist_backfilled_event(&ctx, room, &event);
+    let first = persist().await.unwrap();
+    assert!(first.created && first.utd.is_none());
+    assert_eq!(
+        read("$fresh").await.sender_trust.as_deref(),
+        Some(MISMATCHED_SENDER)
+    );
+    let before = receiver.counts().await;
+    assert_eq!(before.0, 3);
+    let repeat = persist().await.unwrap();
+    assert!(!repeat.created && repeat.utd.is_none());
+    assert_eq!(receiver.counts().await, before);
+    assert!(frames.try_recv().is_err());
+
+    // Feed the page watch the arrival that raced persistence. Its session
+    // drain has to use the same paired client as an immediate admission.
+    let arrival = vec![(room_id.to_owned(), outbound.session_id())];
+    let watch =
+        crate::redecrypt::KeyArrivalWatch::from_stream(Box::pin(futures_util::stream::iter([
+            Some(arrival),
+        ])));
+    crate::backfill::assert_key_arrival_page(&ctx, room, delayed, watch).await;
+    let delayed = read("$delayed").await;
+    assert_eq!(delayed.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+    assert!(delayed.utd_reason.is_none());
+    assert!(
+        matches!(frames.try_recv(), Ok(LiveFrame::EventDecrypted(frame))
+        if frame.event_id == "$delayed" && frame.arrival_order == delayed.id)
+    );
+    assert!(frames.try_recv().is_err());
+    assert_eq!(receiver.counts().await.0, 4);
+    receiver.store.delete_account_row(account).await.unwrap();
+}

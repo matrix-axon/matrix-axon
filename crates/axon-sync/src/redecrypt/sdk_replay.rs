@@ -23,7 +23,7 @@ use super::backup_gate_tests::client_with_homeserver;
 use super::key_arrival_tests::{encrypted_event, inbound_session};
 use crate::linked_event::LinkedEventError;
 
-async fn decrypt_packet(
+pub(super) async fn decrypt_packet(
     room: &matrix_sdk::Room,
     packet: Value,
 ) -> matrix_sdk::deserialized_responses::TimelineEvent {
@@ -53,8 +53,10 @@ impl MegolmReplayGuard for Capture {
     }
 }
 
-fn server(room: &RoomId, timeline: Vec<Value>, history: Vec<Value>) -> Router {
+pub(super) fn server(room: &RoomId, timeline: Vec<Value>, history: Vec<Value>) -> Router {
+    let joined = json!({"room_id":room});
     let page = json!({"start":"start","end":"next","chunk":history});
+    let age = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let response = json!({"pos":"1","lists":{},"rooms":{(room.as_str()):{
         "initial":true,"required_state":[{
             "type":"m.room.member","state_key":"@backup:localhost",
@@ -67,7 +69,14 @@ fn server(room: &RoomId, timeline: Vec<Value>, history: Vec<Value>) -> Router {
         let body = if uri.path().ends_with("/sync") {
             response.clone()
         } else if uri.path().ends_with("/messages") {
-            page.clone()
+            let mut page = page.clone();
+            let age = age.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            for event in page["chunk"].as_array_mut().unwrap() {
+                event["unsigned"]["age"] = json!(age);
+            }
+            page
+        } else if uri.path().ends_with("/join") || uri.path().contains("/join/") {
+            joined.clone()
         } else {
             json!({})
         };
@@ -75,7 +84,7 @@ fn server(room: &RoomId, timeline: Vec<Value>, history: Vec<Value>) -> Router {
     })
 }
 
-async fn sync(client: &Client, room: &RoomId) {
+pub(super) async fn sync(client: &Client, room: &RoomId) {
     let sync = client
         .sliding_sync("replay")
         .unwrap()
@@ -288,10 +297,37 @@ async fn sdk_replay_checks_live_history_bundles_and_cache_recovery() {
         .any(|(id, _, _)| id == "$late"));
 }
 
+pub(super) fn install_ingestion(
+    client: &crate::client::AccountClient,
+    store: &axon_store::Store,
+    account_id: uuid::Uuid,
+) -> (
+    crate::engine::PersistContext,
+    tokio::sync::broadcast::Receiver<axon_core::LiveFrame>,
+) {
+    use crate::engine::{persist_timeline_event, PersistContext};
+    let (live_tx, frames) = tokio::sync::broadcast::channel(8);
+    let ctx = PersistContext {
+        ingestion: client.for_ingestion(account_id),
+        store: store.clone(),
+        account_id,
+        room_details: crate::room_details::RoomDetailsChanges::new(account_id, live_tx.clone()),
+        live_tx,
+        index: None,
+        local_user_id: Arc::from(client.user_id().unwrap().as_str()),
+        purge_on_leave: false,
+        state_redaction_tx: tokio::sync::mpsc::channel(1).0,
+        gaps: None,
+    };
+    client.add_event_handler_context(ctx.clone());
+    client.add_event_handler(persist_timeline_event);
+    (ctx, frames)
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn sdk_replay_live_storage_history_and_recovery() {
-    use crate::engine::{persist_backfilled_event, persist_timeline_event, PersistContext};
+    use crate::engine::persist_backfilled_event;
     use axon_core::LiveFrame;
     use axon_store::Store;
     use sqlx_core::{query::query, query_scalar::query_scalar};
@@ -353,20 +389,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         })
         .await
         .unwrap();
-    let (live_tx, mut frames) = tokio::sync::broadcast::channel(8);
-    let ctx = PersistContext {
-        store: store.clone(),
-        account_id,
-        room_details: crate::room_details::RoomDetailsChanges::new(account_id, live_tx.clone()),
-        live_tx,
-        index: None,
-        local_user_id: Arc::from(user),
-        purge_on_leave: false,
-        state_redaction_tx: tokio::sync::mpsc::channel(1).0,
-        gaps: None,
-    };
-    client.add_event_handler_context(ctx.clone());
-    client.add_event_handler(persist_timeline_event);
+    let (ctx, mut frames) = install_ingestion(&client, &store, account_id);
     sync(&client, room_id).await;
     let room = client.room(room_id).unwrap();
     for (id, visible) in [("$live", true), ("$alias", false), ("$late", false)] {

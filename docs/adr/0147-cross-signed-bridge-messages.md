@@ -162,8 +162,24 @@ The [pending recovery path](../../crates/axon-sync/src/redecrypt.rs) keeps the p
 Only an `axon-sync` unit-test build calls [bridge admission](../../crates/axon-sync/src/redecrypt/bridge.rs).
 The worker decrypts the stored envelope with the SDK on every attempt.
 Only a fresh `MismatchedSender` refusal on a paired room can trigger a selection lookup.
-The immediate live and backfill rechecks still use SDK-only handles.
 Production builds cannot invoke the fallback, even with all Cargo features enabled.
+
+[Live and history ingestion](../../crates/axon-sync/src/engine.rs) share a weak reference to the account client and its crypto store.
+The SDK owns the handler context, so a strong client reference there would prevent retirement.
+Check the receiving account and the SDK installation's dedicated state store before resolving the room on the paired client.
+The same check applies when a key arrives during a history page.
+
+Live sync stores the encrypted row and retries it locally before announcing the event.
+On recovery, the original encrypted frame precedes the refetch signal.
+The SDK cache retains its refusal.
+History uses the SDK refusal from the page without a second decrypt attempt for each missing key.
+The ordinary, gap and verification pagers share this write path.
+A transient admission failure keeps the page cursor in place.
+A retry can match a pending row across changes in unsigned data or sticky markers.
+Check both envelopes for redaction markers and require all remaining fields to match.
+Keep the original stored ciphertext and check the row ID again at admission.
+New history stays silent on the live bus.
+Recovering a previously stored row publishes one refetch signal.
 
 The [bridge transaction](../../crates/axon-store/src/megolm_replay/bridge.rs) takes the existing room redaction lock and rechecks the active account, device, strict setting, purge status and bridge selection.
 Purge intent creation takes that same lock before reading the watermark, since a check for absence cannot lock a missing intent.
@@ -218,7 +234,9 @@ The PostgreSQL bridge fixture exercises the session drain before and after a key
 It races two workers on one pending row and verifies that only the winner publishes a recovery.
 It also purges and reinserts the same ciphertext and checks that the stale attempt cannot reserve the index or update the replacement.
 
-The loopback SDK test exercises sliding sync, encrypted bundles and late-key cache recovery.
+The loopback SDK test exercises Sliding Sync, encrypted bundles and late-key cache recovery.
+The bridge ingestion test blocks the selection lock during a history page, changes the unsigned age on retry and checks that a conflicting event ID cannot reuse the live message's index.
+It also feeds a buffered key arrival to the page writer after an initial missing-key refusal.
 Set `DATABASE_URL` to a disposable PostgreSQL database for the remaining tests.
 They exercise the permanent client, live frame and history writes, linked reads, failed writes, concurrent recovery, both orders of SDK and fallback acceptance, and overlapping claims, summary updates, revocation and purge.
 

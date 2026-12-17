@@ -913,8 +913,13 @@ async fn write_page(
     // have been drained before its rows existed (#947). After the reasons
     // above, so a row that still fails keeps the re-check's newer reason.
     if !utd_sessions.is_empty() {
+        let Some(client) = ctx.ingestion.upgrade(account_id, room) else {
+            tracing::warn!(%account_id, room_id = %room.room_id(), "backfill client unavailable for key recheck");
+            return Written::Abandoned;
+        };
         recheck_backfilled_sessions(
-            room,
+            &client,
+            room.room_id(),
             &RedecryptContext {
                 store: &ctx.store,
                 account_id,
@@ -1064,10 +1069,37 @@ async fn backfill_room_page(
     }
 }
 
-/// Exercise the actual pager against the SDK replay fixture. The page
-/// contains one new message and one definitive replay refusal.
+#[cfg(test)]
+pub(crate) async fn assert_key_arrival_page(
+    ctx: &PersistContext,
+    room: &matrix_sdk::Room,
+    event: TimelineEvent,
+    watch: KeyArrivalWatch,
+) {
+    assert_eq!(
+        write_page(ctx, room, &[event], watch, &CancellationToken::new()).await,
+        Written::Complete { inserted: 1 }
+    );
+}
+
+/// Exercise cursor retention against a blocked ledger and then retry.
 #[cfg(test)]
 pub(crate) async fn assert_replay_backoff(ctx: &PersistContext, room: &matrix_sdk::Room) {
+    crate::megolm_replay::with_stalled_ledger(
+        &ctx.store,
+        ctx.account_id,
+        Box::pin(assert_replay_page(ctx, room, false)),
+    )
+    .await;
+    assert_replay_page(ctx, room, true).await;
+}
+
+#[cfg(test)]
+pub(crate) async fn assert_replay_page(
+    ctx: &PersistContext,
+    room: &matrix_sdk::Room,
+    succeeds: bool,
+) {
     let params = BackfillParams::from_config(&SyncConfig::default());
     let gate = HomeserverGate::for_test();
     let cancel = CancellationToken::new();
@@ -1076,15 +1108,16 @@ pub(crate) async fn assert_replay_backoff(ctx: &PersistContext, room: &matrix_sd
         ctx.store
             .get_room_backfill(ctx.account_id, room.room_id().as_str())
     };
-    let stalled =
-        crate::megolm_replay::with_stalled_ledger(&ctx.store, ctx.account_id, Box::pin(page()))
-            .await;
-    assert!(matches!(
-        stalled,
-        PageOutcome::Failed(PageFailure::StoreWrite)
-    ));
-    assert!(cursor().await.unwrap().is_none());
-    assert!(matches!(page().await, PageOutcome::Paged));
+    let outcome = page().await;
+    if !succeeds {
+        assert!(matches!(
+            outcome,
+            PageOutcome::Failed(PageFailure::StoreWrite)
+        ));
+        assert!(cursor().await.unwrap().is_none());
+        return;
+    }
+    assert!(matches!(outcome, PageOutcome::Paged));
     assert_eq!(
         cursor()
             .await

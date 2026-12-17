@@ -125,6 +125,12 @@ async fn lock_event(
     Ok(())
 }
 
+enum PendingRepeat {
+    Exact,
+    #[cfg(any(test, feature = "bridge-spike"))]
+    Bridge,
+}
+
 impl Store {
     /// Reserve a binding before SDK verification processing, cache insertion
     /// or dispatch. A crash after this commit leaves an admissible exact repeat.
@@ -162,6 +168,16 @@ impl Store {
         ev: &NewEvent<'_>,
         decode: fn(&str) -> Option<Vec<u8>>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
+        self.write_pending_event(ev, decode, PendingRepeat::Exact)
+            .await
+    }
+
+    async fn write_pending_event(
+        &self,
+        ev: &NewEvent<'_>,
+        decode: fn(&str) -> Option<Vec<u8>>,
+        repeat: PendingRepeat,
+    ) -> Result<TimelineWriteOutcome, StoreError> {
         if ev.event_type != "m.room.encrypted" || ev.content.is_some() {
             return Ok(TimelineWriteOutcome::Mismatch);
         }
@@ -195,7 +211,13 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             if !same {
-                return Ok(TimelineWriteOutcome::Mismatch);
+                return match repeat {
+                    PendingRepeat::Exact => Ok(TimelineWriteOutcome::Mismatch),
+                    #[cfg(any(test, feature = "bridge-spike"))]
+                    PendingRepeat::Bridge => {
+                        bridge::pending_repeat(&mut tx, ev, outcome.arrival_order).await
+                    }
+                };
             }
         }
         tx.commit().await?;

@@ -76,7 +76,14 @@ async fn bridge_spike_pending_recovery_rechecks_key_selection_and_device() {
     exercise_bridge(Scenario::Pending).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn bridge_spike_live_and_history_share_admission_and_replay_protection() {
+    exercise_bridge(Scenario::Ingest).await;
+}
+
 enum Scenario {
+    Ingest,
     Policy,
     Replay,
     Pending,
@@ -132,6 +139,23 @@ async fn exercise_bridge(scenario: Scenario) {
         &mut outbound,
         &keys.curve25519.to_base64(),
     );
+    let app = if matches!(scenario, Scenario::Ingest) {
+        let history = encrypted_event(
+            room_id,
+            "$history",
+            &mut outbound,
+            &keys.curve25519.to_base64(),
+        );
+        let mut replay = envelope.clone();
+        replay["event_id"] = json!("$replay");
+        app.fallback_service(super::sdk_replay::server(
+            room_id,
+            vec![envelope.clone()],
+            vec![envelope.clone(), history, replay],
+        ))
+    } else {
+        app
+    };
     let raw = serde_json::from_value(envelope.clone()).unwrap();
     let expected = Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER));
 
@@ -219,6 +243,24 @@ async fn exercise_bridge(scenario: Scenario) {
         return;
     }
 
+    // This page was decrypted just before the key reached the store.
+    let delayed = if matches!(scenario, Scenario::Ingest) {
+        let packet = encrypted_event(
+            room_id,
+            "$delayed",
+            &mut outbound,
+            &keys.curve25519.to_base64(),
+        );
+        let page = super::sdk_replay::decrypt_packet(&room, packet).await;
+        assert_eq!(
+            super::utd_reason(&page),
+            Some(UtdReason::new(UtdReasonKind::MissingKey))
+        );
+        Some(page)
+    } else {
+        None
+    };
+
     // The SDK must see a key received on the very same store instance.
     client
         .crypto_store_for_test()
@@ -258,6 +300,19 @@ async fn exercise_bridge(scenario: Scenario) {
     assert!(info.sender_device.is_none());
 
     if let Some((_, store, account)) = db {
+        if let Some(delayed) = delayed {
+            Box::pin(replay::ingest(
+                &client,
+                &room,
+                bridge.user_id(),
+                &mut outbound,
+                delayed,
+                store,
+                account,
+            ))
+            .await;
+            return;
+        }
         Box::pin(replay::exercise(
             &client,
             &room,
@@ -277,6 +332,20 @@ async fn exercise_bridge(scenario: Scenario) {
         persistent_client(&sqlite_config(other_dir.path(), &passphrase), app.clone()).await;
     other_client.join_room_by_id(room_id).await.unwrap();
     let other_room = other_client.room(room_id).unwrap();
+    // Identical Matrix IDs in two installations must never suffice for
+    // ingestion to borrow a different client's store. Keep this weak handle
+    // through shutdown and reopening below.
+    let account = uuid::Uuid::new_v4();
+    let ingestion = client.for_ingestion(account);
+    assert!(ingestion.upgrade(account, &other_room).is_none());
+    assert!(ingestion.upgrade(uuid::Uuid::new_v4(), &room).is_none());
+    assert!(Arc::ptr_eq(
+        ingestion
+            .upgrade(account, &room)
+            .unwrap()
+            .crypto_store_for_test(),
+        client.crypto_store_for_test()
+    ));
     let other_result = other_room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(
         super::utd_reason(&other_result),
@@ -385,6 +454,7 @@ async fn exercise_bridge(scenario: Scenario) {
     let client = persistent_client(&config, app).await;
     client.join_room_by_id(room_id).await.unwrap();
     let room = client.room(room_id).unwrap();
+    assert!(ingestion.upgrade(account, &room).is_none());
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
     assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
