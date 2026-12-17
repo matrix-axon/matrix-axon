@@ -1341,6 +1341,125 @@ pub struct SendMediaRequest {
     pub txn_id: Option<String>,
 }
 
+/// Request body for an asynchronous media send
+/// (`POST …/rooms/{room_id}/send-media/async`, ADR 0143 section 1): the
+/// `send-media` body, with `txn_id` required, and `retry_of` for a retry.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SendMediaAsyncRequest {
+    #[serde(flatten)]
+    pub send: SendMediaRequest,
+    /// The failed attempt this request retries, from the send's status.
+    /// Omit it for the initial request, and to look a send up after losing
+    /// its `202`. A retry needs the send to be `failed` with `retry_allowed`,
+    /// and this to be its current `attempt`; with fresh staged uploads of the
+    /// same files, and otherwise the same body.
+    #[serde(default)]
+    #[schema(minimum = 1)]
+    pub retry_of: Option<i32>,
+}
+
+/// Where an asynchronous media send is (ADR 0143 section 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSendStateDto {
+    /// Accepted, waiting for a worker.
+    Queued,
+    /// Uploading the media to the homeserver.
+    Uploading,
+    /// Every medium is uploaded; the event is being sent.
+    Sending,
+    /// The event was sent: `event_id` names it.
+    Sent,
+    /// The attempt failed, and nothing was sent: `error` says why, and
+    /// whether the client may retry.
+    Failed,
+    /// The event request may have reached the homeserver, and Axon cannot
+    /// tell whether it stored the event. The send is never sent again.
+    OutcomeUnknown,
+}
+
+impl From<axon_core::media_attempt::MediaSendPhase> for MediaSendStateDto {
+    fn from(phase: axon_core::media_attempt::MediaSendPhase) -> Self {
+        use axon_core::media_attempt::MediaSendPhase as P;
+        match phase {
+            P::Queued => Self::Queued,
+            P::Uploading => Self::Uploading,
+            P::Sending => Self::Sending,
+            P::Sent => Self::Sent,
+            P::Failed => Self::Failed,
+            P::OutcomeUnknown => Self::OutcomeUnknown,
+        }
+    }
+}
+
+/// Why an asynchronous media send failed.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MediaSendErrorDto {
+    /// A stable code: `invalid`, `account_unavailable`, `identity_changed`,
+    /// `not_connected`, `room_not_found`, `forbidden`, `upload_too_large`,
+    /// `timeout`, `upstream_error`, `encryption_check_failed`,
+    /// `encryption_downgrade`, `encryption_changed`, `trust_refused`,
+    /// `event_too_large`, `event_rejected`, `rate_limited`, `unauthorized`,
+    /// `internal` or `queue_timeout`. A client treats an unknown code as a
+    /// failure with no more detail.
+    pub code: String,
+    /// Whether the client may retry this send with `retry_of` set to the
+    /// status's `attempt`. Its staged uploads stay for 15 minutes at most;
+    /// after that it stages the same files again.
+    pub retry_allowed: bool,
+}
+
+/// The status of an asynchronous media send (ADR 0143 section 1), as `GET
+/// …/send-media/async/{send_id}` returns it and `media_send.updated` carries
+/// it on `/v1/ws`.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MediaSendStatusDto {
+    /// Axon's id for the send, from the `Location` of its `202`.
+    pub send_id: Uuid,
+    /// The client's `txn_id`.
+    pub txn_id: String,
+    pub room_id: String,
+    /// The latest accepted attempt, from 1.
+    pub attempt: i32,
+    /// Increases with every change. A client ignores a status whose revision
+    /// is lower than one it has seen, whichever of the response, the socket
+    /// or a `GET` brought it.
+    pub revision: i64,
+    pub state: MediaSendStateDto,
+    /// The sent event. Present when `state` is `sent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    /// Present when `state` is `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<MediaSendErrorDto>,
+    /// Present when `state` is `outcome_unknown`: whether the session that
+    /// sent it can still prove the event was stored, which would move the
+    /// send to `sent`. Once `false`, the outcome stays unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciliation_open: Option<bool>,
+}
+
+impl From<axon_core::media_attempt::MediaSendStatus> for MediaSendStatusDto {
+    fn from(status: axon_core::media_attempt::MediaSendStatus) -> Self {
+        use axon_core::media_attempt::MediaSendPhase as P;
+        Self {
+            send_id: status.send_id,
+            txn_id: status.txn_id,
+            room_id: status.room_id,
+            attempt: status.attempt,
+            revision: status.revision,
+            state: status.state.into(),
+            event_id: status.event_id.filter(|_| status.state == P::Sent),
+            error: (status.state == P::Failed).then(|| MediaSendErrorDto {
+                code: status.error_code.unwrap_or_default(),
+                retry_allowed: status.retry_allowed,
+            }),
+            reconciliation_open: (status.state == P::OutcomeUnknown)
+                .then_some(status.reconciliation_open),
+        }
+    }
+}
+
 /// `info` of a [`SendMediaRequest`] (ADR 0142 section 4). Each field is
 /// optional, and each value must be at least 1 and at most 2^53 − 1.
 /// `width` and `height` come together, and are accepted for `image` and
@@ -1427,6 +1546,12 @@ pub struct CapabilitiesDto {
     /// because a server that predates it answers without it.
     #[schema(required = false)]
     pub send_media_thumbnails: bool,
+    /// `POST …/send-media/async` and its status route are available (ADR
+    /// 0143 section 1). A server without this field has neither, so a client
+    /// sends media with `POST …/send-media` then. The schema marks it
+    /// optional because a server that predates it answers without it.
+    #[schema(required = false)]
+    pub send_media_async: bool,
 }
 
 /// Request body for reacting to an event (`POST …/events/{event_id}/reactions`).
@@ -2161,6 +2286,17 @@ pub enum MediaUploadKindDto {
     File,
     Video,
     Audio,
+}
+
+impl From<axon_store::MediaUploadKind> for MediaUploadKindDto {
+    fn from(kind: axon_store::MediaUploadKind) -> Self {
+        match kind {
+            axon_store::MediaUploadKind::Image => Self::Image,
+            axon_store::MediaUploadKind::File => Self::File,
+            axon_store::MediaUploadKind::Video => Self::Video,
+            axon_store::MediaUploadKind::Audio => Self::Audio,
+        }
+    }
 }
 
 impl MediaUploadKindDto {

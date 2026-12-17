@@ -4,6 +4,10 @@
 //! server that has it. An older server has no such route, and its `404` means
 //! none of them. Authenticated like the rest of `/v1`.
 
+use std::sync::Arc;
+
+use axum::extract::State;
+
 use crate::dto::{CapabilitiesDto, MediaUploadKindDto};
 use crate::response::ApiResponse;
 
@@ -19,10 +23,15 @@ use crate::response::ApiResponse;
     ),
     tag = "status",
 )]
-pub async fn get_capabilities() -> ApiResponse<CapabilitiesDto> {
+pub async fn get_capabilities(
+    State(media_sends): State<Option<Arc<crate::MediaSends>>>,
+) -> ApiResponse<CapabilitiesDto> {
     ApiResponse::new(CapabilitiesDto {
         edit_url_previews: true,
         media_upload_kinds: MediaUploadKindDto::ALL.to_vec(),
         send_media_thumbnails: true,
+        // Only once the binary has started the worker that runs accepted
+        // sends (ADR 0143 section 1: the complete contract or nothing).
+        send_media_async: media_sends.is_some(),
     })
 }

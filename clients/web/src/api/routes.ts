@@ -71,6 +71,8 @@ export const API_ROUTES = [
   '/v1/accounts/{account_id}/rooms/{room_id}/read',
   '/v1/accounts/{account_id}/rooms/{room_id}/send',
   '/v1/accounts/{account_id}/rooms/{room_id}/send-media',
+  '/v1/accounts/{account_id}/rooms/{room_id}/send-media/async',
+  '/v1/accounts/{account_id}/rooms/{room_id}/send-media/async/{send_id}',
   '/v1/accounts/{account_id}/rooms/{room_id}/send-sticker',
   '/v1/accounts/{account_id}/rooms/{room_id}/space/browse',
   '/v1/accounts/{account_id}/rooms/{room_id}/space/children',

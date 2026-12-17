@@ -82,6 +82,9 @@ pub enum LiveFrame {
     /// signal naming the account, never a payload: clients re-read the
     /// notification settings they display.
     NotificationSettingsChanged(NotificationSettingsFrame),
+    /// An asynchronous media send's committed status changed (ADR 0143
+    /// section 3). The payload is the status itself, the same as its `GET`.
+    MediaSendUpdated(crate::media_attempt::MediaSendStatus),
 }
 
 /// Identifies an event whose stored content changed after re-decryption.

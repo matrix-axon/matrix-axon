@@ -262,6 +262,51 @@ pub trait StagedUploadService: Send + Sync {
             .map(ClaimedFile::from)
     }
 
+    /// An asynchronous send's original (ADR 0143 section 2), which the store
+    /// claimed for the send: [`claim_upload_file`](Self::claim_upload_file)'s
+    /// checks, against the account's latest limit, without claiming or
+    /// releasing it. The send settles its own claims.
+    async fn check_claimed_file(
+        &self,
+        _row: &axon_store::MediaUpload,
+    ) -> Result<ClaimedFile, StageUploadError> {
+        Err(StageUploadError::Invalid(
+            "asynchronous sends unavailable".into(),
+        ))
+    }
+
+    /// An asynchronous send's client thumbnail, which the store claimed for
+    /// the send: [`claim_send_thumbnail`](Self::claim_send_thumbnail)'s
+    /// validation and normalisation within `budget`, without claiming or
+    /// releasing it.
+    async fn check_claimed_thumbnail(
+        &self,
+        _row: &axon_store::MediaUpload,
+        _budget: std::time::Duration,
+    ) -> Result<SendThumbnail, StageUploadError> {
+        Err(StageUploadError::Invalid(
+            "asynchronous sends unavailable".into(),
+        ))
+    }
+
+    /// An asynchronous send's preview image, which the store claimed for the
+    /// send: [`claim_preview_upload`](Self::claim_preview_upload)'s
+    /// validation, without claiming or releasing it.
+    async fn check_claimed_preview(
+        &self,
+        _row: &axon_store::MediaUpload,
+    ) -> Result<axon_core::link_preview::PreviewImage, StageUploadError> {
+        Err(StageUploadError::Invalid(
+            "asynchronous sends unavailable".into(),
+        ))
+    }
+
+    /// Remove the files of uploads whose rows a settled asynchronous send
+    /// deleted, as [`complete_upload`](Self::complete_upload) does for one.
+    /// A file that cannot be removed now stays counted against the staging
+    /// budget, and the expiry sweeper's pass over row-less files retries it.
+    async fn remove_consumed_files(&self, _rows: &[axon_store::MediaUpload]) {}
+
     async fn complete_upload(
         &self,
         account_id: Uuid,

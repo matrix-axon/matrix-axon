@@ -53,17 +53,16 @@ impl From<SendMessageRequest> for Request {
     }
 }
 
-impl From<SendMediaRequest> for Request {
-    fn from(r: SendMediaRequest) -> Self {
-        let media = MediaFields::from(&r);
+impl From<&SendMediaRequest> for Request {
+    fn from(r: &SendMediaRequest) -> Self {
         Self {
-            body: r.caption.unwrap_or_default(),
-            format: r.format,
-            formatted_body: r.formatted_body,
-            reply_to: r.reply_to,
-            thread_root: r.thread_root,
-            previews: r.url_previews.unwrap_or_default(),
-            media: Some(media),
+            body: r.caption.clone().unwrap_or_default(),
+            format: r.format.clone(),
+            formatted_body: r.formatted_body.clone(),
+            reply_to: r.reply_to.clone(),
+            thread_root: r.thread_root.clone(),
+            previews: r.url_previews.clone().unwrap_or_default(),
+            media: Some(MediaFields::from(r)),
         }
     }
 }

@@ -514,7 +514,9 @@ async fn previews_changed_is_a_409_that_releases_the_uploads() {
 /// `GET /v1/capabilities` tells a client that edits keep previews (ADR 0132),
 /// which upload kinds staging accepts, and that `send-media` takes `info`,
 /// `thumbnail_upload_id` and `txn_id` (ADR 0142 section 1); an older server's
-/// 404, or a missing field, means it does not.
+/// 404, or a missing field, means it does not. Asynchronous sends are
+/// advertised only when the binary runs them (ADR 0143 section 1), which this
+/// router does not.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn capabilities_report_edit_url_previews_and_media_upload_kinds() {
@@ -527,6 +529,7 @@ async fn capabilities_report_edit_url_previews_and_media_upload_kinds() {
             "edit_url_previews": true,
             "media_upload_kinds": ["image", "file", "video", "audio"],
             "send_media_thumbnails": true,
+            "send_media_async": false,
         }})
     );
 }
@@ -673,6 +676,28 @@ async fn send_media_claims_sends_and_completes_upload() {
             thread_root: Some("$root:localhost".to_owned()),
         }]
     );
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn send_media_refuses_a_malformed_relation_before_claiming() {
+    let sender = Arc::new(StubSender::ok("$media:localhost"));
+    let uploads = Arc::new(StubUploads::ok());
+    let app = app_with_uploads(store().await, sender.clone(), uploads.clone());
+    let uri = format!(
+        "/v1/accounts/{}/rooms/!room:localhost/send-media",
+        Uuid::new_v4()
+    );
+    for request in [
+        json!({ "upload_id": Uuid::new_v4(), "reply_to": "reply" }),
+        json!({ "upload_id": Uuid::new_v4(), "thread_root": "!room:localhost" }),
+        json!({ "upload_id": Uuid::new_v4(), "thread_root": "root", "url_previews": [] }),
+    ] {
+        let (status, body) = send(&app, "POST", &uri, Some(request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(uploads.claims().is_empty());
+    assert!(sender.calls().is_empty());
 }
 
 #[tokio::test]

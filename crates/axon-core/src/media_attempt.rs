@@ -46,6 +46,55 @@ impl MediaAttempt<'_> {
     }
 }
 
+/// What a client sees of an asynchronous media send (ADR 0143 section 1): the
+/// `GET` status and the payload of `media_send.updated` on `/v1/ws`. Each
+/// change it can see increases `revision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSendStatus {
+    pub account_id: Uuid,
+    pub room_id: String,
+    pub send_id: Uuid,
+    pub txn_id: String,
+    /// The latest accepted attempt, from 1.
+    pub attempt: i32,
+    pub revision: i64,
+    pub state: MediaSendPhase,
+    /// `sent` only.
+    pub event_id: Option<String>,
+    /// `failed` only: one of [`failure_codes`].
+    pub error_code: Option<String>,
+    /// `failed` only: whether the client may retry with `retry_of`.
+    pub retry_allowed: bool,
+    /// `outcome_unknown` only: whether the originating session can still
+    /// supply evidence of the event.
+    pub reconciliation_open: bool,
+}
+
+/// The states of a send a client can see. A send still being admitted for
+/// the first time is not visible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSendPhase {
+    Queued,
+    Uploading,
+    Sending,
+    Sent,
+    Failed,
+    OutcomeUnknown,
+}
+
+impl MediaSendPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Uploading => "uploading",
+            Self::Sending => "sending",
+            Self::Sent => "sent",
+            Self::Failed => "failed",
+            Self::OutcomeUnknown => "outcome_unknown",
+        }
+    }
+}
+
 /// A boxed future, as the ledger's methods return.
 pub type LedgerFuture<'a> = Pin<Box<dyn Future<Output = Result<(), LedgerError>> + Send + 'a>>;
 

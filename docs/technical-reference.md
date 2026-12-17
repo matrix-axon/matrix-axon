@@ -393,7 +393,30 @@ Thumbnails and bundled preview images are small and still go through the SDK's b
 | `max_concurrent_upstream_uploads`       | 4       | Originals uploading at once. A send waits for a slot within its deadline, separate from staging's writers. |
 
 `send-media` still answers synchronously, so `upstream_upload_timeout_secs` still bounds the room lookup and the original's upload as a whole, and the 100 MiB upload limit is unchanged.
-The asynchronous send that lifts it is the rest of [issue 1185](https://github.com/matrix-axon/matrix-axon/issues/1185).
+
+### Asynchronous media sends
+
+`POST /v1/accounts/{account_id}/rooms/{room_id}/send-media/async` takes the `send-media` body with a required `txn_id` ([ADR 0143](adr/0143-stream-staged-media-uploads.md) sections 1, 2 and 5).
+`GET /v1/capabilities` advertises it as `send_media_async`.
+It runs `send-media`'s checks, answers `202` with the send's status and a `Location`, and a worker uploads the media and sends the event afterwards.
+The client reads the status from `GET …/send-media/async/{send_id}` or receives it as `media_send.updated` on `/v1/ws`.
+The original's upload has no wall-clock bound, only the stall and response bounds above, so this route is what a client uses for a file that takes longer than `send-media`'s deadline.
+The upload limit is still 100 MiB by default; raising it is [issue 1211](https://github.com/matrix-axon/matrix-axon/issues/1211).
+
+Each send is a row in `media_sends`, keyed by account, room and `txn_id`, and its staged uploads belong to it until it ends.
+A repeat of an accepted request returns the send's status and sends nothing.
+A failed send that allows a retry can be admitted again with `retry_of`; its uploads stay staged for at most 15 minutes after the failure.
+The event request goes out only after a dispatch marker is committed, and an attempt that may have reached the homeserver without an answer ends `outcome_unknown` and is never sent again.
+
+These limits are fixed:
+
+- At most 16 sends are admitted, queued or running at once, across all accounts.
+  Beyond that a new send gets `503` with `Retry-After` before any upload is claimed.
+- Queued sends run in turn across accounts, `media.max_concurrent_upstream_uploads` at once, and only once the account's sync is `ready`.
+- A send that waits 15 minutes for a worker fails with the retryable code `queue_timeout`.
+
+At startup, before any upload is touched, Axon releases admissions a restart interrupted, queues again any attempt that had not reached its dispatch marker, and settles any that had as `outcome_unknown`.
+Logs at `INFO` record each send's acceptance, start and settlement with its account, room, send id, attempt, state, event id or error code, and timing.
 
 ## Base path
 

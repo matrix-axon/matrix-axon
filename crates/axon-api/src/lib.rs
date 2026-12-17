@@ -27,6 +27,7 @@ mod matrix_oauth_acquire;
 mod matrix_oauth_browser;
 mod matrix_oauth_grant;
 mod media;
+mod media_sends;
 mod member_profiles;
 mod oauth;
 mod openapi;
@@ -81,6 +82,10 @@ pub use matrix_oauth_grant::{
     MatrixOAuthQrGrantError, MatrixOAuthQrGrantFlowDto, MatrixOAuthQrGrantService,
 };
 pub use media::{GrowingResource, GrowingSource, MediaBody, MediaError, MediaProxy, MediaResource};
+pub use media_sends::{
+    recover_media_sends, MediaSendPorts, MediaSends, RecoveredMediaSends, MAX_ACTIVE_SENDS,
+    QUEUE_WINDOW, RETRY_RETENTION,
+};
 pub use member_profiles::{
     MemberProfile, MemberProfileError, MemberProfileService, NoopMemberProfileService,
 };
@@ -620,6 +625,14 @@ fn routes(state: AppState) -> Router {
         .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/send-media",
             post(routes::messages::send_media),
+        )
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/send-media/async",
+            post(routes::media_send_async::send_media_async),
+        )
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/send-media/async/{send_id}",
+            get(routes::media_send_async::get_media_send),
         )
         .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}",

@@ -1539,6 +1539,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/rooms/{room_id}/send-media/async": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send media asynchronously
+         * @description Accept a staged media upload for sending, and answer as soon as Axon has
+         *     recorded it, without waiting for the upload to the homeserver or the
+         *     event (ADR 0143). Advertised as `send_media_async` on `GET
+         *     /v1/capabilities`. The body is `send-media`'s, with `txn_id` required, and
+         *     `retry_of` to retry a failed attempt.
+         *
+         *     The request is checked as `send-media` checks it before answering: a
+         *     malformed `info` or relation, an invalid thumbnail, a field or thumbnail the upload's
+         *     kind cannot carry, reused upload ids, or invalid previews are a `400`, and
+         *     leave every upload staged. Accepted, the uploads belong to the send until
+         *     it ends: consumed when it is sent, kept for 15 minutes for a retry when it
+         *     fails.
+         *
+         *     `202` carries the new status and a `Location` to read it from. A repeat
+         *     of an accepted request (the same `txn_id` and body, with or without the
+         *     same uploads, and no `retry_of` or one already accepted) answers `200`
+         *     with the current status and sends nothing, so a client that lost the `202`
+         *     repeats its request to learn the `send_id`. Updates arrive on `/v1/ws` as
+         *     `media_send.updated`.
+         *
+         *     An accepted attempt waits at most 15 minutes for a worker, and then fails
+         *     with `queue_timeout`. At most 16 sends are admitted, queued or running at
+         *     once on the server; beyond that, a request that is not a repeat is a
+         *     `503` with `Retry-After`, and nothing is claimed.
+         */
+        post: operations["send_media_async"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/{account_id}/rooms/{room_id}/send-media/async/{send_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get an asynchronous media send's status
+         * @description The current status of a send `POST …/send-media/async` accepted, for the
+         *     same account and room. Readable after the account signs out, so a client
+         *     can still learn how its sends ended.
+         */
+        get: operations["get_media_send"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/rooms/{room_id}/send-sticker": {
         parameters: {
             query?: never;
@@ -3141,6 +3206,13 @@ export interface components {
                  */
                 media_upload_kinds?: components["schemas"]["MediaUploadKindDto"][];
                 /**
+                 * @description `POST …/send-media/async` and its status route are available (ADR
+                 *     0143 section 1). A server without this field has neither, so a client
+                 *     sends media with `POST …/send-media` then. The schema marks it
+                 *     optional because a server that predates it answers without it.
+                 */
+                send_media_async?: boolean;
+                /**
                  * @description `send-media` accepts and applies `info`, `thumbnail_upload_id` and
                  *     `txn_id` (ADR 0142 section 1). A server without this field ignores all
                  *     three, so a client sends a thumbnail only when this is true, and relies
@@ -3561,6 +3633,46 @@ export interface components {
                 avatar_url?: string | null;
                 display_name?: string | null;
                 user_id: string;
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_MediaSendStatusDto: {
+            /**
+             * @description The status of an asynchronous media send (ADR 0143 section 1), as `GET
+             *     …/send-media/async/{send_id}` returns it and `media_send.updated` carries
+             *     it on `/v1/ws`.
+             */
+            data: {
+                /**
+                 * Format: int32
+                 * @description The latest accepted attempt, from 1.
+                 */
+                attempt: number;
+                error?: null | components["schemas"]["MediaSendErrorDto"];
+                /** @description The sent event. Present when `state` is `sent`. */
+                event_id?: string | null;
+                /**
+                 * @description Present when `state` is `outcome_unknown`: whether the session that
+                 *     sent it can still prove the event was stored, which would move the
+                 *     send to `sent`. Once `false`, the outcome stays unknown.
+                 */
+                reconciliation_open?: boolean | null;
+                /**
+                 * Format: int64
+                 * @description Increases with every change. A client ignores a status whose revision
+                 *     is lower than one it has seen, whichever of the response, the socket
+                 *     or a `GET` brought it.
+                 */
+                revision: number;
+                room_id: string;
+                /**
+                 * Format: uuid
+                 * @description Axon's id for the send, from the `Location` of its `202`.
+                 */
+                send_id: string;
+                state: components["schemas"]["MediaSendStateDto"];
+                /** @description The client's `txn_id`. */
+                txn_id: string;
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -5112,6 +5224,13 @@ export interface components {
              */
             media_upload_kinds?: components["schemas"]["MediaUploadKindDto"][];
             /**
+             * @description `POST …/send-media/async` and its status route are available (ADR
+             *     0143 section 1). A server without this field has neither, so a client
+             *     sends media with `POST …/send-media` then. The schema marks it
+             *     optional because a server that predates it answers without it.
+             */
+            send_media_async?: boolean;
+            /**
              * @description `send-media` accepts and applies `info`, `thumbnail_upload_id` and
              *     `txn_id` (ADR 0142 section 1). A server without this field ignores all
              *     three, so a client sends a thumbnail only when this is true, and relies
@@ -6305,6 +6424,67 @@ export interface components {
             display_name?: string | null;
             user_id: string;
         };
+        /** @description Why an asynchronous media send failed. */
+        MediaSendErrorDto: {
+            /**
+             * @description A stable code: `invalid`, `account_unavailable`, `identity_changed`,
+             *     `not_connected`, `room_not_found`, `forbidden`, `upload_too_large`,
+             *     `timeout`, `upstream_error`, `encryption_check_failed`,
+             *     `encryption_downgrade`, `encryption_changed`, `trust_refused`,
+             *     `event_too_large`, `event_rejected`, `rate_limited`, `unauthorized`,
+             *     `internal` or `queue_timeout`. A client treats an unknown code as a
+             *     failure with no more detail.
+             */
+            code: string;
+            /**
+             * @description Whether the client may retry this send with `retry_of` set to the
+             *     status's `attempt`. Its staged uploads stay for 15 minutes at most;
+             *     after that it stages the same files again.
+             */
+            retry_allowed: boolean;
+        };
+        /**
+         * @description Where an asynchronous media send is (ADR 0143 section 1).
+         * @enum {string}
+         */
+        MediaSendStateDto: "queued" | "uploading" | "sending" | "sent" | "failed" | "outcome_unknown";
+        /**
+         * @description The status of an asynchronous media send (ADR 0143 section 1), as `GET
+         *     …/send-media/async/{send_id}` returns it and `media_send.updated` carries
+         *     it on `/v1/ws`.
+         */
+        MediaSendStatusDto: {
+            /**
+             * Format: int32
+             * @description The latest accepted attempt, from 1.
+             */
+            attempt: number;
+            error?: null | components["schemas"]["MediaSendErrorDto"];
+            /** @description The sent event. Present when `state` is `sent`. */
+            event_id?: string | null;
+            /**
+             * @description Present when `state` is `outcome_unknown`: whether the session that
+             *     sent it can still prove the event was stored, which would move the
+             *     send to `sent`. Once `false`, the outcome stays unknown.
+             */
+            reconciliation_open?: boolean | null;
+            /**
+             * Format: int64
+             * @description Increases with every change. A client ignores a status whose revision
+             *     is lower than one it has seen, whichever of the response, the socket
+             *     or a `GET` brought it.
+             */
+            revision: number;
+            room_id: string;
+            /**
+             * Format: uuid
+             * @description Axon's id for the send, from the `Location` of its `202`.
+             */
+            send_id: string;
+            state: components["schemas"]["MediaSendStateDto"];
+            /** @description The client's `txn_id`. */
+            txn_id: string;
+        };
         /**
          * @description The Matrix message a staged upload becomes (ADR 0059, ADR 0142 section 1).
          *
@@ -7344,6 +7524,22 @@ export interface components {
              *     verified users whose identity changed, sorted.
              */
             user_ids?: string[] | null;
+        };
+        /**
+         * @description Request body for an asynchronous media send
+         *     (`POST …/rooms/{room_id}/send-media/async`, ADR 0143 section 1): the
+         *     `send-media` body, with `txn_id` required, and `retry_of` for a retry.
+         */
+        SendMediaAsyncRequest: components["schemas"]["SendMediaRequest"] & {
+            /**
+             * Format: int32
+             * @description The failed attempt this request retries, from the send's status.
+             *     Omit it for the initial request, and to look a send up after losing
+             *     its `202`. A retry needs the send to be `failed` with `retry_allowed`,
+             *     and this to be its current `attempt`; with fresh staged uploads of the
+             *     same files, and otherwise the same body.
+             */
+            retry_of?: number | null;
         };
         /**
          * @description `info` of a [`SendMediaRequest`] (ADR 0142 section 4). Each field is
@@ -13202,6 +13398,160 @@ export interface operations {
             };
             /** @description Send deadline exceeded: outcome unknown, or a retry waited too long for the earlier send with its txn_id. Resend only with the same txn_id: Axon does not remember a timed-out send, so the retry uploads again, but it reuses the Matrix transaction id, so a homeserver that completed the first send returns that event instead of posting another. */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    send_media_async: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendMediaAsyncRequest"];
+            };
+        };
+        responses: {
+            /** @description A repeat of an accepted request: the send's current status. Nothing more is sent, and the request's own uploads stay staged. */
+            200: {
+                headers: {
+                    /** @description The send's status route */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_MediaSendStatusDto"];
+                };
+            };
+            /** @description Accepted: a new attempt is queued */
+            202: {
+                headers: {
+                    /** @description The send's status route */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_MediaSendStatusDto"];
+                };
+            };
+            /** @description Malformed request: no txn_id, invalid info, txn_id, retry_of, reply_to or thread_root, a NUL character in its text, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account is not active */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account or upload not found, or an upload is expired or in use by another send. Nothing is accepted. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description txn_id was used for a different send in this room, or retry_of is not this send's current failed attempt, or names an attempt of a send with none accepted. Nothing is accepted and the request's uploads stay staged. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description payload_too_large: an upload is now over the account's `media_upload_limit.max_bytes`, which can drop after staging. Or event_too_large / preview_too_large, as on `send-media`. Nothing is accepted. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description With `Retry-After`: too many sends are in progress, the same txn_id is still being admitted, or the uploads could not be checked in time; repeat the request after that many seconds. Without it: the account is not signed in, no image decoder came free for a preview image, or this server does not run asynchronous sends (`send_media_async` is false on `GET /v1/capabilities`), which waiting does not change. Nothing is accepted and every upload stays staged. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_media_send: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+                /** @description The send's id, from its `Location` */
+                send_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The send's current status. Never cached. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_MediaSendStatusDto"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such send in this account and room */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
