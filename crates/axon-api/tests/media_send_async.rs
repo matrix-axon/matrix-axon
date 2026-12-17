@@ -619,6 +619,18 @@ async fn preflight_refuses_before_claiming() {
             "the thumbnail is the original",
             json!({ "upload_id": upload, "txn_id": "t", "thumbnail_upload_id": upload }),
         ),
+        (
+            "a malformed reply_to",
+            json!({ "upload_id": upload, "txn_id": "t", "reply_to": "not-an-event" }),
+        ),
+        (
+            "a malformed thread_root, with previews",
+            json!({ "upload_id": upload, "txn_id": "t", "thread_root": "$a:bad host", "url_previews": [] }),
+        ),
+        (
+            "a caption the job cannot store",
+            json!({ "upload_id": upload, "txn_id": "t", "caption": "a\u{0}b" }),
+        ),
     ] {
         let response = h.post(request).await;
         assert_eq!(
@@ -879,6 +891,106 @@ async fn a_full_admission_refuses_new_sends_but_answers_repeats() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(h.sender.seen().len(), axon_api::MAX_ACTIVE_SENDS + 1);
+    h.cleanup().await;
+}
+
+async fn raw_pool() -> sqlx_postgres::PgPool {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    sqlx_postgres::PgPool::connect(&url).await.expect("connect")
+}
+
+async fn execute(pool: &sqlx_postgres::PgPool, sql: &str) {
+    sqlx_core::raw_sql::raw_sql(sql)
+        .execute(pool)
+        .await
+        .expect(sql);
+}
+
+/// ADR 0143 section 5: a worker that takes an attempt past its queue deadline
+/// settles it there, rather than free its slot while the row is still queued
+/// and leave it to the next maintenance pass (15 s, longer than this waits).
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_attempt_taken_past_its_deadline_is_settled_by_the_worker() {
+    let store = store().await;
+    let account_id = account(&store).await;
+    let h = harness_for(store, account_id, [], false).await;
+    let upload = h.staged(MediaUploadKind::File).await;
+    let accepted = h.post(body(upload, "t-late")).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let send_id = accepted.json["data"]["send_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    execute(
+        &raw_pool().await,
+        &format!(
+            "UPDATE media_sends SET queue_deadline = now() - interval '1 second' \
+             WHERE send_id = '{send_id}'"
+        ),
+    )
+    .await;
+
+    h.ready.0.lock().unwrap().push(h.account_id);
+    let failed = h.until(&send_id, "failed").await;
+    assert_eq!(failed["error"]["code"], failure_codes::QUEUE_TIMEOUT);
+    assert_eq!(failed["error"]["retry_allowed"], true);
+    assert_eq!(h.upload_state(upload).await, Some(MediaUploadState::Staged));
+    assert!(h.sender.seen().is_empty());
+    h.cleanup().await;
+}
+
+/// ADR 0143 section 5: an attempt that could not be started is still queued,
+/// so it keeps its slot and is tried again.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_attempt_that_cannot_start_keeps_its_slot_and_is_tried_again() {
+    let store = store().await;
+    let account_id = account(&store).await;
+    let h = harness_for(store, account_id, [], false).await;
+    let mut send_ids = Vec::new();
+    for i in 0..axon_api::MAX_ACTIVE_SENDS {
+        let upload = h.staged(MediaUploadKind::File).await;
+        let accepted = h.post(body(upload, &format!("t-start-{i}"))).await;
+        assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+        send_ids.push(
+            accepted.json["data"]["send_id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    let pool = raw_pool().await;
+    let drop_trigger = "DROP TRIGGER IF EXISTS test_refuse_start ON media_sends; \
+                        DROP FUNCTION IF EXISTS test_refuse_start()";
+    execute(&pool, drop_trigger).await;
+    execute(
+        &pool,
+        "CREATE FUNCTION test_refuse_start() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+         CREATE TRIGGER test_refuse_start BEFORE UPDATE ON media_sends \
+         FOR EACH ROW WHEN (NEW.state = 'uploading') EXECUTE FUNCTION test_refuse_start()",
+    )
+    .await;
+
+    h.ready.0.lock().unwrap().push(h.account_id);
+    let extra = h.staged(MediaUploadKind::File).await;
+    let mut while_refused = Vec::new();
+    for _ in 0..20 {
+        while_refused.push(h.post(body(extra, "t-start-extra")).await.status);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // Dropped before any assertion, so a failure leaves no trigger behind.
+    execute(&pool, drop_trigger).await;
+    assert!(
+        while_refused
+            .iter()
+            .all(|status| *status == StatusCode::SERVICE_UNAVAILABLE),
+        "every slot is still held: {while_refused:?}"
+    );
+    for send_id in &send_ids {
+        h.until(send_id, "sent").await;
+    }
     h.cleanup().await;
 }
 

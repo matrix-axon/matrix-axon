@@ -27,7 +27,7 @@ use super::messages::check_send_media;
 /// `retry_of` to retry a failed attempt.
 ///
 /// The request is checked as `send-media` checks it before answering: a
-/// malformed `info`, an invalid thumbnail, a field or thumbnail the upload's
+/// malformed `info` or relation, an invalid thumbnail, a field or thumbnail the upload's
 /// kind cannot carry, reused upload ids, or invalid previews are a `400`, and
 /// leave every upload staged. Accepted, the uploads belong to the send until
 /// it ends: consumed when it is sent, kept for 15 minutes for a retry when it
@@ -57,12 +57,12 @@ use super::messages::check_send_media;
             headers(("Location" = String, description = "The send's status route"))),
         (status = 200, description = "A repeat of an accepted request: the send's current status. Nothing more is sent, and the request's own uploads stay staged.", body = ApiResponse<MediaSendStatusDto>,
             headers(("Location" = String, description = "The send's status route"))),
-        (status = 400, description = "Malformed request: no txn_id, invalid info, txn_id or retry_of, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged.", body = crate::response::ErrorResponse),
+        (status = 400, description = "Malformed request: no txn_id, invalid info, txn_id, retry_of, reply_to or thread_root, a NUL character in its text, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged.", body = crate::response::ErrorResponse),
         (status = 403, description = "The account is not active", body = crate::response::ErrorResponse),
         (status = 404, description = "Account or upload not found, or an upload is expired or in use by another send. Nothing is accepted.", body = crate::response::ErrorResponse),
         (status = 409, description = "txn_id was used for a different send in this room, or retry_of is not this send's current failed attempt, or names an attempt of a send with none accepted. Nothing is accepted and the request's uploads stay staged.", body = crate::response::ErrorResponse),
         (status = 413, description = "payload_too_large: an upload is now over the account's `media_upload_limit.max_bytes`, which can drop after staging. Or event_too_large / preview_too_large, as on `send-media`. Nothing is accepted.", body = crate::response::ErrorResponse),
-        (status = 503, description = "Too many sends in progress, the same txn_id is still being admitted, or this server does not run asynchronous sends. Retry after `Retry-After` seconds; nothing was claimed.", body = crate::response::ErrorResponse),
+        (status = 503, description = "With `Retry-After`: too many sends are in progress, the same txn_id is still being admitted, or the uploads could not be checked in time; repeat the request after that many seconds. Without it: the account is not signed in, no image decoder came free for a preview image, or this server does not run asynchronous sends (`send_media_async` is false on `GET /v1/capabilities`), which waiting does not change. Nothing is accepted and every upload stays staged.", body = crate::response::ErrorResponse),
     ),
     tag = "messages",
 )]
@@ -88,13 +88,19 @@ pub async fn send_media_async(
     if retry_of.is_some_and(|attempt| attempt < 1) {
         return Err(ApiError::bad_request("retry_of must be at least 1"));
     }
+    let request = StoredRequest::from(&send);
+    if request.has_nul() {
+        return Err(ApiError::bad_request(
+            "the request's text must not contain NUL characters",
+        ));
+    }
     let admission = Admission {
         account_id,
         room_id,
         txn_id,
         retry_of,
         fingerprint: fingerprint(&send),
-        request: StoredRequest::from(&send),
+        request,
     };
     let (status_code, status) = match sends.admit(admission).await? {
         Admitted::Accepted(status) => (StatusCode::ACCEPTED, status),

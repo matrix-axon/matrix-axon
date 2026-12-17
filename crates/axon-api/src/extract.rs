@@ -43,6 +43,13 @@ pub(crate) fn check_room_id(room_id: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+/// Require a Matrix event ID in the body field `field`, by the rule the SDK
+/// gateway parses it with, so a route can refuse it before claiming anything.
+pub(crate) fn check_event_id(field: &str, event_id: &str) -> Result<(), ApiError> {
+    ruma_identifiers_validation::event_id::validate(event_id)
+        .map_err(|error| ApiError::bad_request(format!("{field}: {error}")))
+}
+
 /// Drop-in replacement for [`axum::extract::Path`] whose rejection is an
 /// [`ApiError`] (`400`) rather than axum's default plain-text body.
 pub struct Path<T>(pub T);

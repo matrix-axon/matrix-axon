@@ -17,7 +17,7 @@ use axon_core::{Formatted, Relation};
 use crate::dto::{
     EditRequest, ReactRequest, RedactQuery, SendMediaRequest, SendMessageRequest, SendResultDto,
 };
-use crate::extract::{Json, Path, Query};
+use crate::extract::{check_event_id, Json, Path, Query};
 use crate::response::{ApiError, ApiResponse};
 use crate::sender::MessageSender;
 use crate::uploads::StagedUploadService;
@@ -136,8 +136,8 @@ pub(super) fn formatted<'a>(
 }
 
 /// Everything both `send-media` routes check before claiming any upload (ADR
-/// 0143 section 1): `info`, `txn_id` and distinct upload ids, then the
-/// preview preflight with `url_previews`, or the caption's formatting
+/// 0143 section 1): `info`, `txn_id` and distinct upload ids, the relation's
+/// event ids, then the preview preflight with `url_previews`, or the caption's formatting
 /// without. Formatting without a caption has nothing to format, so it is
 /// rejected rather than sent as an empty-but-formatted body.
 pub(super) fn check_send_media(
@@ -145,6 +145,14 @@ pub(super) fn check_send_media(
     fields: &MediaFields,
 ) -> Result<(), ApiError> {
     fields.validate()?;
+    for (field, event_id) in [
+        ("reply_to", &req.reply_to),
+        ("thread_root", &req.thread_root),
+    ] {
+        if let Some(event_id) = event_id {
+            check_event_id(field, event_id)?;
+        }
+    }
     if req.url_previews.is_some() {
         return super::bundled_previews::Request::from(req).validate();
     }

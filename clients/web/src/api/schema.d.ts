@@ -1557,7 +1557,7 @@ export interface paths {
          *     `retry_of` to retry a failed attempt.
          *
          *     The request is checked as `send-media` checks it before answering: a
-         *     malformed `info`, an invalid thumbnail, a field or thumbnail the upload's
+         *     malformed `info` or relation, an invalid thumbnail, a field or thumbnail the upload's
          *     kind cannot carry, reused upload ids, or invalid previews are a `400`, and
          *     leave every upload staged. Accepted, the uploads belong to the send until
          *     it ends: consumed when it is sent, kept for 15 minutes for a retry when it
@@ -13447,7 +13447,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiResponse_MediaSendStatusDto"];
                 };
             };
-            /** @description Malformed request: no txn_id, invalid info, txn_id or retry_of, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged. */
+            /** @description Malformed request: no txn_id, invalid info, txn_id, retry_of, reply_to or thread_root, a NUL character in its text, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged. */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -13503,7 +13503,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Too many sends in progress, the same txn_id is still being admitted, or this server does not run asynchronous sends. Retry after `Retry-After` seconds; nothing was claimed. */
+            /** @description With `Retry-After`: too many sends are in progress, the same txn_id is still being admitted, or the uploads could not be checked in time; repeat the request after that many seconds. Without it: the account is not signed in, no image decoder came free for a preview image, or this server does not run asynchronous sends (`send_media_async` is false on `GET /v1/capabilities`), which waiting does not change. Nothing is accepted and every upload stays staged. */
             503: {
                 headers: {
                     [name: string]: unknown;

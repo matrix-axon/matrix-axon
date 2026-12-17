@@ -13,7 +13,7 @@
 //!   them out in turn across accounts whose sync is ready. The store's
 //!   `queued` rows are its truth: a periodic pass adopts any it lacks, drops
 //!   any the store no longer queues, and fails attempts whose queue deadline
-//!   passed.
+//!   passed. An attempt keeps its slot for as long as its row is queued.
 //! - **A worker** claims an attempt once (`queued` → `uploading`), rebuilds the
 //!   send from the stored request, and hands it to the SDK gateway with a
 //!   ledger over the store, which commits the dispatch marker before the
@@ -83,6 +83,8 @@ const MAINTENANCE_EVERY: Duration = Duration::from_secs(15);
 /// How often the dispatcher looks again at queued work whose account was not
 /// ready.
 const NOT_READY_POLL: Duration = Duration::from_secs(1);
+/// How long a worker waits before giving back an attempt it could not start.
+const START_BACKOFF: Duration = Duration::from_secs(1);
 /// How many times settling is tried before the attempt is left for the next
 /// boot's recovery, which requeues it or settles it as `outcome_unknown`.
 const SETTLE_TRIES: u32 = 5;
@@ -140,6 +142,19 @@ impl From<&SendMediaRequest> for StoredRequest {
 }
 
 impl StoredRequest {
+    /// Whether any text holds a NUL, which PostgreSQL's `jsonb` cannot store.
+    pub fn has_nul(&self) -> bool {
+        fn any(value: &serde_json::Value) -> bool {
+            match value {
+                serde_json::Value::String(text) => text.contains('\0'),
+                serde_json::Value::Array(items) => items.iter().any(any),
+                serde_json::Value::Object(fields) => fields.values().any(any),
+                _ => false,
+            }
+        }
+        serde_json::to_value(self).is_ok_and(|value| any(&value))
+    }
+
     /// Every upload the request names, in the order the store claims them:
     /// the original, the client thumbnail, then each preview's image.
     pub fn upload_ids(&self) -> Vec<Uuid> {
@@ -690,42 +705,53 @@ impl MediaSends {
                     let sends = sends.clone();
                     async move { sends.run(account_id, entry).await }
                 });
-                if run.await.is_err() {
-                    // A panic outside the attempt's own task, as while
-                    // rebuilding it: settle it here rather than leave it
-                    // running until the next boot.
-                    if let Ok(Some(settled)) = sends.settle_panicked(send_id, attempt).await {
-                        sends.uploads.remove_consumed_files(&settled.consumed).await;
-                        sends.publish(&settled.record);
+                let still_queued = match run.await {
+                    Ok(entry) => entry,
+                    Err(_) => {
+                        // A panic outside the attempt's own task, as while
+                        // rebuilding it: settle it here rather than leave it
+                        // running until the next boot.
+                        if let Ok(Some(settled)) = sends.settle_panicked(send_id, attempt).await {
+                            sends.uploads.remove_consumed_files(&settled.consumed).await;
+                            sends.publish(&settled.record);
+                        }
+                        None
+                    }
+                };
+                {
+                    let mut queue = sends.queue();
+                    queue.running.remove(&send_id);
+                    if let Some(entry) = still_queued {
+                        queue.push(account_id, entry);
                     }
                 }
-                sends.queue().running.remove(&send_id);
                 drop(permit);
                 sends.wake.notify_one();
             });
         }
     }
 
-    /// Run one queued attempt to settlement.
-    async fn run(self: &Arc<Self>, account_id: Uuid, entry: Entry) {
-        let Entry {
-            send_id,
-            attempt,
-            slot,
-            ..
-        } = entry;
-        let job = match self.store.start_media_send(send_id, attempt).await {
+    /// Run one queued attempt to settlement. Returns the entry, with its slot,
+    /// if the attempt could not be started and may still be queued.
+    async fn run(self: &Arc<Self>, account_id: Uuid, entry: Entry) -> Option<Entry> {
+        let (send_id, attempt) = (entry.send_id, entry.attempt);
+        let started = match self.store.start_media_send(send_id, attempt).await {
+            // Already settled, or past its queue deadline. Then the row is
+            // still queued and counts toward the cap, so settle it before
+            // its slot is released.
+            Ok(None) => self.expire().await.map(|()| None),
+            started => started,
+        };
+        let job = match started {
             Ok(Some(job)) => job,
-            // Settled, expired, or taken by another worker.
-            Ok(None) => return,
+            Ok(None) => return None,
             Err(error) => {
-                tracing::warn!(%account_id, %send_id, attempt, error = %error, "async media send: could not start; trying again later");
-                // Still queued in the store: the maintenance pass adopts it
-                // again, with a slot of its own.
-                drop(slot);
-                return;
+                tracing::warn!(%account_id, %send_id, attempt, error = %error, "async media send: could not start; trying again shortly");
+                tokio::time::sleep(START_BACKOFF).await;
+                return Some(entry);
             }
         };
+        let slot = entry.slot;
         let room_id = job.record.room_id.clone();
         self.publish(&job.record);
         tracing::info!(%account_id, %room_id, %send_id, attempt, "async media send started");
@@ -771,7 +797,7 @@ impl MediaSends {
         let settled = self.settle(send_id, attempt, outcome.as_ref()).await;
         let Some(settled) = settled else {
             tracing::error!(%account_id, %room_id, %send_id, attempt, "async media send: could not settle; boot recovery will");
-            return;
+            return None;
         };
         self.uploads.remove_consumed_files(&settled.consumed).await;
         self.publish(&settled.record);
@@ -791,6 +817,7 @@ impl MediaSends {
             "async media send settled"
         );
         drop(slot);
+        None
     }
 
     /// Rebuild an attempt's request, original, thumbnail and previews from
@@ -959,7 +986,9 @@ impl MediaSends {
         tick.tick().await;
         loop {
             tick.tick().await;
-            self.expire().await;
+            if let Err(error) = self.expire().await {
+                tracing::warn!(error = %error, "async media send: expiring queued sends failed");
+            }
             if let Err(error) = self.reconcile_queue().await {
                 tracing::warn!(error = %error, "async media send: reconciling the queue failed");
             }
@@ -968,24 +997,22 @@ impl MediaSends {
 
     /// Fail every queued attempt past its queue deadline (ADR 0143 section
     /// 5), releasing its uploads for a retry.
-    async fn expire(&self) {
-        let expired = match self.store.expire_queued_media_sends(RETRY_RETENTION).await {
-            Ok(expired) => expired,
-            Err(error) => {
-                tracing::warn!(error = %error, "async media send: expiring queued sends failed");
-                return;
-            }
-        };
-        for settled in expired {
+    async fn expire(&self) -> Result<(), StoreError> {
+        for settled in self
+            .store
+            .expire_queued_media_sends(RETRY_RETENTION)
+            .await?
+        {
             let record = &settled.record;
             self.queue().remove(record.send_id);
             self.publish(record);
             tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, released = settled.released.len(), "async media send failed: no worker within the queue window");
         }
+        Ok(())
     }
 
     /// Make the in-memory queue match the store's `queued` rows: adopt any it
-    /// lacks, as after boot or a failed start, and drop any the store no
+    /// lacks, as after boot, and drop any the store no
     /// longer queues, as when an account is deleted.
     async fn reconcile_queue(&self) -> Result<(), StoreError> {
         let listed_at = Instant::now();

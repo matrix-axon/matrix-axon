@@ -680,6 +680,28 @@ async fn send_media_claims_sends_and_completes_upload() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn send_media_refuses_a_malformed_relation_before_claiming() {
+    let sender = Arc::new(StubSender::ok("$media:localhost"));
+    let uploads = Arc::new(StubUploads::ok());
+    let app = app_with_uploads(store().await, sender.clone(), uploads.clone());
+    let uri = format!(
+        "/v1/accounts/{}/rooms/!room:localhost/send-media",
+        Uuid::new_v4()
+    );
+    for request in [
+        json!({ "upload_id": Uuid::new_v4(), "reply_to": "reply" }),
+        json!({ "upload_id": Uuid::new_v4(), "thread_root": "!room:localhost" }),
+        json!({ "upload_id": Uuid::new_v4(), "thread_root": "root", "url_previews": [] }),
+    ] {
+        let (status, body) = send(&app, "POST", &uri, Some(request)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(uploads.claims().is_empty());
+    assert!(sender.calls().is_empty());
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn custom_reaction_name_is_validated_and_forwarded() {
     let sender = Arc::new(StubSender::ok("$named:localhost"));
     let app = app(store().await, sender.clone());

@@ -7223,7 +7223,7 @@
           "messages"
         ],
         "summary": "Send media asynchronously",
-        "description": "Accept a staged media upload for sending, and answer as soon as Axon has\nrecorded it, without waiting for the upload to the homeserver or the\nevent (ADR 0143). Advertised as `send_media_async` on `GET\n/v1/capabilities`. The body is `send-media`'s, with `txn_id` required, and\n`retry_of` to retry a failed attempt.\n\nThe request is checked as `send-media` checks it before answering: a\nmalformed `info`, an invalid thumbnail, a field or thumbnail the upload's\nkind cannot carry, reused upload ids, or invalid previews are a `400`, and\nleave every upload staged. Accepted, the uploads belong to the send until\nit ends: consumed when it is sent, kept for 15 minutes for a retry when it\nfails.\n\n`202` carries the new status and a `Location` to read it from. A repeat\nof an accepted request (the same `txn_id` and body, with or without the\nsame uploads, and no `retry_of` or one already accepted) answers `200`\nwith the current status and sends nothing, so a client that lost the `202`\nrepeats its request to learn the `send_id`. Updates arrive on `/v1/ws` as\n`media_send.updated`.\n\nAn accepted attempt waits at most 15 minutes for a worker, and then fails\nwith `queue_timeout`. At most 16 sends are admitted, queued or running at\nonce on the server; beyond that, a request that is not a repeat is a\n`503` with `Retry-After`, and nothing is claimed.",
+        "description": "Accept a staged media upload for sending, and answer as soon as Axon has\nrecorded it, without waiting for the upload to the homeserver or the\nevent (ADR 0143). Advertised as `send_media_async` on `GET\n/v1/capabilities`. The body is `send-media`'s, with `txn_id` required, and\n`retry_of` to retry a failed attempt.\n\nThe request is checked as `send-media` checks it before answering: a\nmalformed `info` or relation, an invalid thumbnail, a field or thumbnail the upload's\nkind cannot carry, reused upload ids, or invalid previews are a `400`, and\nleave every upload staged. Accepted, the uploads belong to the send until\nit ends: consumed when it is sent, kept for 15 minutes for a retry when it\nfails.\n\n`202` carries the new status and a `Location` to read it from. A repeat\nof an accepted request (the same `txn_id` and body, with or without the\nsame uploads, and no `retry_of` or one already accepted) answers `200`\nwith the current status and sends nothing, so a client that lost the `202`\nrepeats its request to learn the `send_id`. Updates arrive on `/v1/ws` as\n`media_send.updated`.\n\nAn accepted attempt waits at most 15 minutes for a worker, and then fails\nwith `queue_timeout`. At most 16 sends are admitted, queued or running at\nonce on the server; beyond that, a request that is not a repeat is a\n`503` with `Retry-After`, and nothing is claimed.",
         "operationId": "send_media_async",
         "parameters": [
           {
@@ -7294,7 +7294,7 @@
             }
           },
           "400": {
-            "description": "Malformed request: no txn_id, invalid info, txn_id or retry_of, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged.",
+            "description": "Malformed request: no txn_id, invalid info, txn_id, retry_of, reply_to or thread_root, a NUL character in its text, a field or thumbnail the upload's kind cannot carry, an invalid thumbnail or preview image, reused upload ids, or invalid preview metadata. Nothing is accepted and every upload stays staged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7362,7 +7362,7 @@
             }
           },
           "503": {
-            "description": "Too many sends in progress, the same txn_id is still being admitted, or this server does not run asynchronous sends. Retry after `Retry-After` seconds; nothing was claimed.",
+            "description": "With `Retry-After`: too many sends are in progress, the same txn_id is still being admitted, or the uploads could not be checked in time; repeat the request after that many seconds. Without it: the account is not signed in, no image decoder came free for a preview image, or this server does not run asynchronous sends (`send_media_async` is false on `GET /v1/capabilities`), which waiting does not change. Nothing is accepted and every upload stays staged.",
             "content": {
               "application/json": {
                 "schema": {
