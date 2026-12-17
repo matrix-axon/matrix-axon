@@ -1257,7 +1257,11 @@ export function RoomList() {
                   )
                 }
               }}
-            />
+            >
+              {/* Every unpinned room is low priority, so the two boundaries
+                  are one line and this one carries the label. */}
+              {lowPriorityStart === favouriteCount && <LowPriorityLabel />}
+            </li>
           )}
           {/* Not a drop target: dropping there would only unpin, which the
               favourite separator already offers. */}
@@ -1269,11 +1273,25 @@ export function RoomList() {
                 role="separator"
                 aria-label="low priority rooms"
                 style={{ top: `${lowPriorityStart * pitch}px` }}
-              />
+              >
+                <LowPriorityLabel />
+              </li>
             )}
         </ul>
       )}
     </>
+  )
+}
+
+/**
+ * The line alone looked like any row rule. It is not read: the separator's
+ * own `aria-label` already names the boundary.
+ */
+function LowPriorityLabel() {
+  return (
+    <span class="room-separator-label" aria-hidden="true">
+      Low priority
+    </span>
   )
 }
 

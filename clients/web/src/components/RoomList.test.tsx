@@ -1161,6 +1161,28 @@ describe('RoomList', () => {
     expect(
       Number.parseFloat((separators[0] as HTMLElement).style.top),
     ).toBeGreaterThan(0)
+    const label = separators[0]!.querySelector('.room-separator-label')
+    expect(label?.textContent).toBe('Low priority')
+    expect(label?.getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('labels the favourites line when every other room is low priority', async () => {
+    const low = [{ name: 'm.lowpriority' }]
+    const { findByText, container } = renderPage([
+      { ...OPS, tags: low },
+      { ...LOUNGE, tags: [{ name: 'm.favourite', order: 0.5 }] },
+      { ...DM, tags: low },
+    ])
+    await findByText('Ops')
+
+    await waitFor(() =>
+      expect(container.querySelectorAll('.room-separator')).toHaveLength(1),
+    )
+    const separator = container.querySelector('.room-separator')!
+    expect(separator.getAttribute('aria-label')).toBe('unpinned rooms')
+    expect(separator.querySelector('.room-separator-label')?.textContent).toBe(
+      'Low priority',
+    )
   })
 
   it('pinning floats a room to the top with a separator, persisted', async () => {
