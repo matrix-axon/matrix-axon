@@ -41,6 +41,7 @@ use crate::backup::{
     log_post_create_version, plan_backup, BackupAction, BackupPlan, BackupProbe, BackupVerb,
     ENABLE_EXPORT_TIMEOUT, UPLOAD_WAIT_TIMEOUT,
 };
+use crate::client::AccountClient;
 use crate::engine::{spawn_supervised, TaskRegistry};
 use crate::error::{GatewayError, SyncError};
 use crate::homeserver_gate::Caller;
@@ -484,7 +485,7 @@ impl AccountLifecycle {
     /// passes `None` (own token, still under the identity lock).
     async fn sweep_pending_bounded(
         &self,
-        client: &Client,
+        client: &AccountClient,
         account_id: Uuid,
         timeout: Duration,
         parent: Option<&CancellationToken>,
@@ -1688,7 +1689,12 @@ impl AccountLifecycle {
         // on the 30s cap we cancel the token and await the partial summary so
         // recover's envelope does not report selected=0 (ADR 0098).
         let summary = self
-            .sweep_pending_bounded(&client, account_id, RECOVER_SWEEP_TIMEOUT, None)
+            .sweep_pending_bounded(
+                client.account_client(),
+                account_id,
+                RECOVER_SWEEP_TIMEOUT,
+                None,
+            )
             .await;
 
         tracing::info!(
@@ -1791,7 +1797,7 @@ impl AccountLifecycle {
 
         let summary = self
             .sweep_pending_bounded(
-                &client,
+                client.account_client(),
                 account_id,
                 MANUAL_REDECRYPT_TIMEOUT,
                 parent_cancel.as_ref(),
@@ -3425,7 +3431,7 @@ pub(crate) mod tests {
         let client = offline_client().await;
         let summary = lc
             .sweep_pending_bounded(
-                &client,
+                &AccountClient::sdk_only(client),
                 acct.account_id,
                 MANUAL_REDECRYPT_TIMEOUT,
                 Some(&parent),

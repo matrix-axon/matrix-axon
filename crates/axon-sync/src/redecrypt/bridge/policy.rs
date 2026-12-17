@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 
 use crate::client::AccountClient;
 
-pub(super) struct Candidate {
+pub(in crate::redecrypt) struct Candidate {
     pub timeline: TimelineEvent,
     pub envelope: Value,
     pub index: u32,
@@ -70,40 +70,59 @@ fn message_content(plaintext: &Value, outer: Option<&Value>) -> Option<Value> {
     serde_json::to_value(message).ok()
 }
 
+/// An SDK store error must leave the row eligible for another sweep.
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::redecrypt) enum Refusal {
+    Ineligible,
+    Unavailable,
+}
+use Refusal::{Ineligible, Unavailable};
+
 async fn bridge_owns_session(
     room: &AccountClient<Room>,
     bridge: &UserId,
     session: &InboundGroupSession,
-) -> Option<()> {
+) -> Result<(), Refusal> {
     if session.has_been_imported()
         || session.forwarder_data.is_some()
         || session.room_id() != room.room_id()
         || session.algorithm() != &EventEncryptionAlgorithm::MegolmV1AesSha2
     {
-        return None;
+        return Err(Ineligible);
     }
     let (owner, device_id) = match &session.sender_data {
-        SenderData::UnknownDevice { .. } => return None,
+        SenderData::UnknownDevice { .. } => return Err(Ineligible),
         SenderData::DeviceInfo { device_keys, .. } => {
             (&device_keys.user_id, &device_keys.device_id)
         }
         SenderData::SenderVerified(data)
         | SenderData::SenderUnverified(data)
-        | SenderData::VerificationViolation(data) => (&data.user_id, data.device_id.as_ref()?),
+        | SenderData::VerificationViolation(data) => {
+            (&data.user_id, data.device_id.as_ref().ok_or(Ineligible)?)
+        }
     };
     if owner != bridge {
-        return None;
+        return Err(Ineligible);
     }
     let encryption = room.client().encryption();
-    let identity = encryption.get_user_identity(bridge).await.ok()??;
+    let identity = encryption
+        .get_user_identity(bridge)
+        .await
+        .map_err(|_| Unavailable)?
+        .ok_or(Ineligible)?;
     if identity.has_verification_violation() {
-        return None;
+        return Err(Ineligible);
     }
     let signing_key = session
         .signing_keys()
         .get(&DeviceKeyAlgorithm::Ed25519)
-        .and_then(SigningKey::ed25519)?;
-    let device = encryption.get_device(bridge, device_id).await.ok()??;
+        .and_then(SigningKey::ed25519)
+        .ok_or(Ineligible)?;
+    let device = encryption
+        .get_device(bridge, device_id)
+        .await
+        .map_err(|_| Unavailable)?
+        .ok_or(Ineligible)?;
     (device.user_id() == bridge
         && device.device_id() == device_id
         && !device.is_deleted()
@@ -112,28 +131,29 @@ async fn bridge_owns_session(
         && device.curve25519_key() == Some(session.sender_key())
         && device.ed25519_key() == Some(signing_key))
     .then_some(())
+    .ok_or(Ineligible)
 }
 
-pub(super) async fn decrypt_bridge_message(
+pub(super) fn sender_mismatch(refused: &TimelineEvent) -> bool {
+    matches!(&refused.kind, TimelineEventKind::UnableToDecrypt { utd_info, .. }
+        if matches!(utd_info.reason,
+            UnableToDecryptReason::SenderIdentityNotTrusted(VerificationLevel::MismatchedSender)))
+}
+
+pub(in crate::redecrypt) async fn decrypt_bridge_message(
     room: &AccountClient<Room>,
     bridge: &UserId,
     refused: &TimelineEvent,
-) -> Option<Candidate> {
-    let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &refused.kind else {
-        return None;
-    };
-    if !matches!(
-        utd_info.reason,
-        UnableToDecryptReason::SenderIdentityNotTrusted(VerificationLevel::MismatchedSender)
-    ) {
-        return None;
+) -> Result<Candidate, Refusal> {
+    if !sender_mismatch(refused) {
+        return Err(Ineligible);
     }
     // Bound the entire event including any server-side bundles before copying.
     let raw = refused.raw().json().get();
     if raw.len() > 256 * 1024 {
-        return None;
+        return Err(Ineligible);
     }
-    let envelope: Value = serde_json::from_str(raw).ok()?;
+    let envelope: Value = serde_json::from_str(raw).map_err(|_| Ineligible)?;
     if envelope["type"] != "m.room.encrypted"
         || envelope
             .get("room_id")
@@ -144,44 +164,55 @@ pub(super) async fn decrypt_bridge_message(
         || envelope["content"].get("m.new_content").is_some()
         || envelope["unsigned"].get("redacted_because").is_some()
     {
-        return None;
+        return Err(Ineligible);
     }
-    let mut event: EncryptedEvent = refused.raw().deserialize_as_unchecked().ok()?;
+    let mut event: EncryptedEvent = refused
+        .raw()
+        .deserialize_as_unchecked()
+        .map_err(|_| Ineligible)?;
     let RoomEventEncryptionScheme::MegolmV1AesSha2(content) = &event.content.scheme else {
-        return None;
+        return Err(Ineligible);
     };
-    let store = room.crypto_store_for_test();
+    let store = room.recovery_store().ok_or(Ineligible)?;
     let session = store
         .get_inbound_group_session(room.room_id(), &content.session_id)
         .await
-        .ok()??;
+        .map_err(|_| Unavailable)?
+        .ok_or(Ineligible)?;
     if session.session_id() != content.session_id || event.sender == bridge {
-        return None;
+        return Err(Ineligible);
     }
     bridge_owns_session(room, bridge, &session).await?;
     // InboundGroupSession copies an outer relation when the inner one is
     // missing. Suppress that behavior before inspecting the authenticated body.
     event.content.relates_to = None;
     event.unsigned.clear();
-    let (plaintext, index) = session.decrypt(&event).await.ok()?;
-    let body = message_content(&plaintext.into(), envelope["content"].get("m.relates_to"))?;
+    let (plaintext, index) = session.decrypt(&event).await.map_err(|_| Ineligible)?;
+    let body = message_content(&plaintext.into(), envelope["content"].get("m.relates_to"))
+        .ok_or(Ineligible)?;
+    // The SDK represents an unknown device in the verification state.
+    // Room::get_encryption_info returns None for a missing Olm machine or
+    // any lookup error, including store failures. We just loaded the session,
+    // so keep the row retryable if the SDK cannot refresh its metadata.
     let encryption_info = room
         .get_encryption_info(session.session_id(), &event.sender)
-        .await?;
+        .await
+        .ok_or(Unavailable)?;
     let AlgorithmInfo::MegolmV1AesSha2 {
         session_id,
         curve25519_key,
         sender_claimed_keys,
     } = &encryption_info.algorithm_info
     else {
-        return None;
+        return Err(Ineligible);
     };
     // The metadata lookup reloads the session. Refuse a concurrent change
     // of creator, direct provenance or device eligibility.
     let current = store
         .get_inbound_group_session(room.room_id(), session.session_id())
         .await
-        .ok()??;
+        .map_err(|_| Unavailable)?
+        .ok_or(Ineligible)?;
     if encryption_info.verification_state
         != VerificationState::Unverified(VerificationLevel::MismatchedSender)
         || encryption_info.sender != event.sender
@@ -189,16 +220,19 @@ pub(super) async fn decrypt_bridge_message(
         || encryption_info.forwarder.is_some()
         || session_id.as_deref() != Some(session.session_id())
         || *curve25519_key != session.sender_key().to_base64()
-        || sender_claimed_keys.get(&DeviceKeyAlgorithm::Ed25519)?
+        || sender_claimed_keys
+            .get(&DeviceKeyAlgorithm::Ed25519)
+            .ok_or(Ineligible)?
             != &session
                 .signing_keys()
-                .get(&DeviceKeyAlgorithm::Ed25519)?
+                .get(&DeviceKeyAlgorithm::Ed25519)
+                .ok_or(Ineligible)?
                 .to_base64()
         || current.session_id() != session.session_id()
         || current.sender_key() != session.sender_key()
         || current.signing_keys() != session.signing_keys()
     {
-        return None;
+        return Err(Ineligible);
     }
     bridge_owns_session(room, bridge, &current).await?;
     let display = json!({
@@ -207,13 +241,13 @@ pub(super) async fn decrypt_bridge_message(
     });
     let timeline = TimelineEvent::from_decrypted(
         DecryptedRoomEvent {
-            event: serde_json::from_value(display).ok()?,
+            event: serde_json::from_value(display).map_err(|_| Ineligible)?,
             encryption_info,
             unsigned_encryption_info: None,
         },
         None,
     );
-    Some(Candidate {
+    Ok(Candidate {
         timeline,
         envelope,
         index,

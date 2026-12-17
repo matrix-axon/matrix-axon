@@ -24,15 +24,13 @@ use serde_json::{json, Value};
 
 use super::{
     backup_gate_tests::{client_with_homeserver, homeserver_builder, restore_test_session},
+    bridge::policy::{decrypt_bridge_message, Refusal},
     key_arrival_tests::encrypted_event,
 };
 use crate::client::{build_account_client, sqlite_config, AccountClient};
 use crate::meta::{sender_trust, MISMATCHED_SENDER};
 
-mod policy;
 mod replay;
-
-use policy::decrypt_bridge_message;
 
 fn strict_builder() -> ClientBuilder {
     Client::builder().with_decryption_settings(DecryptionSettings {
@@ -63,16 +61,28 @@ async fn wait_for_store_shutdown(client: WeakClient, store: Option<Weak<SqliteCr
 
 #[tokio::test]
 async fn bridge_spike_keeps_strict_decryption_and_recovers_the_selected_bridge_message() {
-    exercise_bridge(false).await;
+    exercise_bridge(Scenario::Policy).await;
 }
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn bridge_spike_replay_across_linked_reads_history_and_live_retries() {
-    exercise_bridge(true).await;
+    exercise_bridge(Scenario::Replay).await;
 }
 
-async fn exercise_bridge(with_postgres: bool) {
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn bridge_spike_pending_recovery_rechecks_key_selection_and_device() {
+    exercise_bridge(Scenario::Pending).await;
+}
+
+enum Scenario {
+    Policy,
+    Replay,
+    Pending,
+}
+
+async fn exercise_bridge(scenario: Scenario) {
     let bridge = OlmMachine::new(user_id!("@bridge:localhost"), device_id!("BRIDGE")).await;
     let room_id = room_id!("!bridged:localhost");
     let dir = tempfile::tempdir().unwrap();
@@ -116,13 +126,13 @@ async fn exercise_bridge(with_postgres: bool) {
         false,
     )
     .unwrap();
-    let raw = encrypted_event(
+    let envelope = encrypted_event(
         room_id,
         "$bridge",
         &mut outbound,
         &keys.curve25519.to_base64(),
     );
-    let raw = serde_json::from_value(raw).unwrap();
+    let raw = serde_json::from_value(envelope.clone()).unwrap();
     let expected = Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER));
 
     // Seed the account using the SDK builder that released versions used.
@@ -149,7 +159,7 @@ async fn exercise_bridge(with_postgres: bool) {
     drop(old_client);
     wait_for_store_shutdown(old_client_ref, None).await;
 
-    let db = if with_postgres {
+    let db = if !matches!(scenario, Scenario::Policy) {
         Some(replay::recipient(&app, &config).await)
     } else {
         None
@@ -184,11 +194,30 @@ async fn exercise_bridge(with_postgres: bool) {
         super::utd_reason(&missing_key),
         Some(UtdReason::new(UtdReasonKind::MissingKey))
     );
-    assert!(
-        decrypt_bridge_message(&room, bridge.user_id(), &missing_key)
+    assert!(matches!(
+        decrypt_bridge_message(&room, bridge.user_id(), &missing_key).await,
+        Err(Refusal::Ineligible)
+    ));
+
+    let sign_device = async || {
+        let initial_keys = bridge_key_query(&bridge, false).await;
+        *keys_response.lock().unwrap() = initial_keys;
+        client
+            .encryption()
+            .request_user_identity(bridge.user_id())
             .await
-            .is_none()
-    );
+            .unwrap()
+            .unwrap()
+    };
+    if matches!(scenario, Scenario::Pending) {
+        let (_, store, account) = db.unwrap();
+        sign_device().await;
+        Box::pin(replay::late_key(
+            &client, &room, &bridge, &envelope, session, store, account,
+        ))
+        .await;
+        return;
+    }
 
     // The SDK must see a key received on the very same store instance.
     client
@@ -206,26 +235,19 @@ async fn exercise_bridge(with_postgres: bool) {
 
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
-    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
-        .await
-        .is_none());
+    assert!(matches!(
+        decrypt_bridge_message(&room, bridge.user_id(), &refused).await,
+        Err(Refusal::Ineligible)
+    ));
 
-    let initial_keys = bridge_key_query(&bridge, false).await;
-    *keys_response.lock().unwrap() = initial_keys;
-    let identity = client
-        .encryption()
-        .request_user_identity(bridge.user_id())
-        .await
-        .unwrap()
-        .unwrap();
+    let identity = sign_device().await;
 
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
-    assert!(
-        decrypt_bridge_message(&room, user_id!("@other:localhost"), &refused)
-            .await
-            .is_none()
-    );
+    assert!(matches!(
+        decrypt_bridge_message(&room, user_id!("@other:localhost"), &refused).await,
+        Err(Refusal::Ineligible)
+    ));
     let decrypted = decrypt_bridge_message(&room, bridge.user_id(), &refused)
         .await
         .expect("the selected bridge now owns a cross-signed device");
@@ -236,14 +258,15 @@ async fn exercise_bridge(with_postgres: bool) {
     assert!(info.sender_device.is_none());
 
     if let Some((_, store, account)) = db {
-        replay::exercise(
+        Box::pin(replay::exercise(
+            &client,
             &room,
             bridge.user_id(),
             &decrypted.envelope,
             &mut outbound,
             store,
             account,
-        )
+        ))
         .await;
         return;
     }
@@ -265,11 +288,10 @@ async fn exercise_bridge(with_postgres: bool) {
         .await
         .unwrap()
         .is_none());
-    assert!(
-        decrypt_bridge_message(&other_room, bridge.user_id(), &refused)
-            .await
-            .is_none()
-    );
+    assert!(matches!(
+        decrypt_bridge_message(&other_room, bridge.user_id(), &refused).await,
+        Err(Refusal::Ineligible)
+    ));
     drop((other_room, other_client));
 
     let imported = InboundGroupSession::from_export(&session.export().await).unwrap();
@@ -299,7 +321,7 @@ async fn exercise_bridge(with_postgres: bool) {
         assert_eq!(
             decrypt_bridge_message(&room, bridge.user_id(), &refused)
                 .await
-                .is_some(),
+                .is_ok(),
             allowed,
             "unexpected recovery decision for {provenance} session"
         );
@@ -341,13 +363,14 @@ async fn exercise_bridge(with_postgres: bool) {
         .unwrap()
         .unwrap()
         .is_cross_signed_by_owner());
-    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
-        .await
-        .is_none());
+    assert!(matches!(
+        decrypt_bridge_message(&room, bridge.user_id(), &refused).await,
+        Err(Refusal::Ineligible)
+    ));
     rotated.withdraw_verification().await.unwrap();
     assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
         .await
-        .is_some());
+        .is_ok());
 
     // Rebuild the client from its encrypted stores without seeding the keys
     // again. Both the SDK and the bridge proof must see the persisted evidence.
@@ -366,7 +389,7 @@ async fn exercise_bridge(with_postgres: bool) {
     assert_eq!(super::utd_reason(&refused), expected);
     assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
         .await
-        .is_some());
+        .is_ok());
 
     keys_response.lock().unwrap()["device_keys"][bridge.user_id().as_str()] = json!({});
     client
@@ -375,9 +398,10 @@ async fn exercise_bridge(with_postgres: bool) {
         .await
         .unwrap()
         .unwrap();
-    assert!(decrypt_bridge_message(&room, bridge.user_id(), &refused)
-        .await
-        .is_none());
+    assert!(matches!(
+        decrypt_bridge_message(&room, bridge.user_id(), &refused).await,
+        Err(Refusal::Ineligible)
+    ));
 }
 
 async fn bridge_key_query(bridge: &OlmMachine, reset: bool) -> Value {

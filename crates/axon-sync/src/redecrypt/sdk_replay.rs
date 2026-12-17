@@ -368,7 +368,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     client.add_event_handler_context(ctx.clone());
     client.add_event_handler(persist_timeline_event);
     sync(&client, room_id).await;
-    let room = client.get_room(room_id).unwrap();
+    let room = client.room(room_id).unwrap();
     for (id, visible) in [("$live", true), ("$alias", false), ("$late", false)] {
         let LiveFrame::Timeline(frame) = frames.try_recv().unwrap() else {
             panic!("missing timeline frame")
@@ -673,7 +673,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
 /// Simulate a purge and re-insertion after the startup sweep loads its batch.
 /// Even an equivalent ciphertext has a new row identity.
 async fn replace_pending_during_sweep(
-    client: &Client,
+    client: &crate::client::AccountClient,
     ctx: &crate::engine::PersistContext,
     mut pending: axon_store::NewEvent<'_>,
 ) -> i64 {

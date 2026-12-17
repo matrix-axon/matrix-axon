@@ -26,6 +26,7 @@ pub enum Destination<'a> {
     Linked,
     /// Recover only the same ciphertext row we checked.
     Pending {
+        row_id: i64,
         envelope: &'a Value,
         content: &'a Value,
     },
@@ -36,6 +37,8 @@ pub enum Admission {
     Linked,
     Recovered(i64),
     Duplicate,
+    /// The selected row disappeared or was replaced before admission.
+    Stale,
     Conflict,
     Ineligible,
 }
@@ -169,17 +172,25 @@ impl Store {
                 }
                 Admission::Linked
             }
-            Destination::Pending { envelope, content } => {
+            Destination::Pending {
+                row_id,
+                envelope,
+                content,
+            } => {
                 let redacted = event_visibility::event_is_redacted("e");
+                // A redaction blocks admission but leaves the same row to
+                // classify. Only loss of row identity makes an attempt stale.
                 let sql = format!(
-                    "SELECT content IS NULL AND event_type='m.room.encrypted' FROM events e \
-                     WHERE account_id=$1 AND room_id=$2 AND event_id=$3 AND sender=$4 AND origin_ts=$5 \
-                     AND megolm_session_id=$6 AND NOT {redacted} \
-                     AND raw_event#>'{{unsigned,redacted_because}}' IS NULL \
-                     AND raw_event - ARRAY['unsigned','sticky','msc4354_sticky'] \
-                       = $7::jsonb - ARRAY['unsigned','sticky','msc4354_sticky'] FOR UPDATE"
+                    "SELECT content IS NULL AND event_type='m.room.encrypted', \
+                            (sender=$4 AND origin_ts=$5 AND megolm_session_id=$6 \
+                             AND NOT {redacted} \
+                             AND raw_event#>'{{unsigned,redacted_because}}' IS NULL \
+                             AND raw_event - ARRAY['unsigned','sticky','msc4354_sticky'] \
+                               = $7::jsonb - ARRAY['unsigned','sticky','msc4354_sticky']) IS TRUE \
+                     FROM events e \
+                     WHERE account_id=$1 AND room_id=$2 AND event_id=$3 AND e.id=$8 FOR UPDATE"
                 );
-                let pending: Option<bool> = query_scalar(&sql)
+                let target: Option<(bool, bool)> = sqlx_core::query_as::query_as(&sql)
                     .bind(account)
                     .bind(room)
                     .bind(crypto.event_id)
@@ -187,12 +198,21 @@ impl Store {
                     .bind(message.origin_ts)
                     .bind(session_id)
                     .bind(envelope)
+                    .bind(row_id)
                     .fetch_optional(&mut *tx)
                     .await?;
-                match (pending, claim) {
-                    (Some(false), Claim::Repeat) => return Ok(Admission::Duplicate),
-                    (Some(true), _) => {}
-                    _ => return Ok(message.ineligible("pending_target_changed_or_redacted")),
+                let Some((pending, eligible)) = target else {
+                    return Ok(Admission::Stale);
+                };
+                if !eligible {
+                    return Ok(message.ineligible("pending_target_changed_or_redacted"));
+                }
+                if !pending {
+                    return Ok(if matches!(claim, Claim::Repeat) {
+                        Admission::Duplicate
+                    } else {
+                        message.ineligible("target_not_pending")
+                    });
                 }
                 let decryption = Decryption {
                     content,

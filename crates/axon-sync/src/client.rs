@@ -215,7 +215,7 @@ pub(crate) fn sqlite_config(data_dir: &Path, store_key: &str) -> SqliteStoreConf
 #[derive(Clone)]
 pub(crate) struct AccountClient<T = Client> {
     // Release the extra store handle before releasing the SDK handle and its
-    // retirement signal. Production constructors always install a store.
+    // retirement signal. Every installed production client has a store.
     crypto_store: Option<Arc<SqliteCryptoStore>>,
     sdk: T,
 }
@@ -240,18 +240,23 @@ impl AccountClient {
     pub(crate) fn into_sdk(self) -> Client {
         self.sdk
     }
+}
 
-    /// In-memory SDK clients injected by lifecycle and gateway tests.
-    #[cfg(test)]
-    pub(crate) fn from_test_client(sdk: Client) -> Self {
+impl<T> AccountClient<T> {
+    /// Live and paged ingestion currently expose only SDK handles. Never
+    /// attach a store from a separate lookup to one of those handles.
+    pub(crate) fn sdk_only(sdk: T) -> Self {
         Self {
             crypto_store: None,
             sdk,
         }
     }
-}
 
-impl<T> AccountClient<T> {
+    #[cfg(test)]
+    pub(crate) fn recovery_store(&self) -> Option<&SqliteCryptoStore> {
+        self.crypto_store.as_deref()
+    }
+
     #[cfg(test)]
     pub(crate) fn crypto_store_for_test(&self) -> &Arc<SqliteCryptoStore> {
         self.crypto_store

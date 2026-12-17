@@ -97,6 +97,11 @@ impl<T> Deref for ClientRequest<T> {
 }
 
 impl ClientRequest<Client> {
+    /// Keep the request lease throughout a recovery or manual sweep.
+    pub(crate) fn account_client(&self) -> &AccountClient {
+        &self.inner
+    }
+
     pub(crate) fn room(self, room_id: &RoomId) -> Option<ClientRequest<Room>> {
         Some(ClientRequest {
             inner: self.inner.room(room_id)?,
@@ -610,7 +615,7 @@ impl ClientManager {
         slot.client
             .lock()
             .await
-            .put(AccountClient::from_test_client(client));
+            .put(AccountClient::sdk_only(client));
     }
 
     /// Drop the cached client for `account_id` so the next
@@ -692,7 +697,7 @@ mod tests {
     async fn a_retired_slot_refuses_reconnect_until_raw_sdk_clones_are_gone() {
         let mut state = ClientState::default();
         let clone = offline_client().await;
-        state.put(AccountClient::from_test_client(clone.clone()));
+        state.put(AccountClient::sdk_only(clone.clone()));
         drop(state.take());
         assert!(state.check_retired().is_err());
         drop(clone);
