@@ -3,6 +3,20 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.10 - 2026-12-17
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* fix(deps): update matrix-sdk to 0.20.1 with its security fixes by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1516
+#### Features
+* feat(web): room notification modes and low-priority rooms by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1519
+* feat(server): asynchronous send-media admission, worker and routes by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1517
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.9...v0.3.10
+
 ## v0.3.9 - 2026-12-17
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
