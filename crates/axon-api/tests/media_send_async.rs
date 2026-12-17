@@ -111,6 +111,8 @@ enum Script {
     Hold(Arc<tokio::sync::Notify>),
     /// Upload and mark, then wait for `release` and lose the response.
     UnknownAfter(Arc<tokio::sync::Notify>),
+    /// Upload and mark, then report a rejection of the event request.
+    RejectedAfterMarker(MediaAttemptFailure),
 }
 
 /// One attempt as the sender saw it.
@@ -191,6 +193,11 @@ impl MessageSender for AttemptSender {
         let event_id = format!("$sent-{}-{}", attempt.send_id, attempt.attempt);
         match script {
             Script::Fail(failure) => MediaAttemptOutcome::Failed(failure),
+            Script::RejectedAfterMarker(failure) => {
+                ledger.uploaded().await.expect("uploaded");
+                ledger.mark_dispatched().await.expect("marked");
+                MediaAttemptOutcome::Failed(failure)
+            }
             Script::Panic => panic!("a scripted panic"),
             Script::Sent | Script::Unknown | Script::Hold(_) | Script::UnknownAfter(_) => {
                 ledger.uploaded().await.expect("uploaded");
@@ -1292,5 +1299,50 @@ async fn the_maintenance_pass_reconciles_an_unknown_send_from_its_stored_event()
     );
     let states = h.states(&send_id);
     assert_eq!(states.last(), Some(&(revision + 1, "sent".to_owned())));
+    h.cleanup().await;
+}
+
+/// ADR 0143 section 2: the homeserver rejected the event request after the
+/// marker, but the event is in the room after all, stored by sync without
+/// the reconciliation being recorded. A retry finds the event: it answers
+/// `200` with the send `sent`, publishes that, and sends nothing again.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_retry_of_a_rejected_attempt_whose_event_is_stored_is_answered_sent() {
+    let mut h = harness([Script::RejectedAfterMarker(MediaAttemptFailure::retryable(
+        failure_codes::RATE_LIMITED,
+    ))])
+    .await;
+    let first = h.staged(MediaUploadKind::Image).await;
+    let accepted = h.post(body(first, "t-rejected-seen")).await;
+    let send_id = accepted.json["data"]["send_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failed = h.until(&send_id, "failed").await;
+    assert_eq!(
+        failed["error"],
+        json!({"code": "rate_limited", "retry_allowed": true})
+    );
+    let event_id = store_own_event(&h, &send_id).await;
+
+    let replacement = h.staged(MediaUploadKind::Image).await;
+    let mut retry = body(replacement, "t-rejected-seen");
+    retry["retry_of"] = json!(1);
+    let answered = h.post(retry).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.json);
+    assert_eq!(answered.json["data"]["state"], "sent");
+    assert_eq!(answered.json["data"]["attempt"], 1);
+    assert_eq!(answered.json["data"]["event_id"], event_id.as_str());
+    assert!(answered.json["data"].get("error").is_none());
+    assert_eq!(
+        h.upload_state(replacement).await,
+        Some(MediaUploadState::Staged),
+        "the retry claimed nothing"
+    );
+    let states = h.states(&send_id);
+    assert_eq!(states.last().map(|(_, s)| s.as_str()), Some("sent"));
+    let attempts: Vec<_> = h.sender.seen().iter().map(|s| s.attempt).collect();
+    assert_eq!(attempts, [1]);
     h.cleanup().await;
 }

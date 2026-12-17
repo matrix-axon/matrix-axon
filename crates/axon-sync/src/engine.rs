@@ -885,6 +885,7 @@ pub(crate) async fn persist_timeline_event(
     // retain its departure/trailing events after the state handler captures a purge
     // watermark, even if the worker has already finished deleting room state.
     if skip_departed_room_ingestion(&ctx, &room) {
+        crate::media_reconcile::reconcile_unstored(&ctx, room.room_id().as_str(), raw.get()).await;
         return;
     }
     let Some(raw_val) = parse_raw_json(raw.get(), ctx.account_id, "timeline event") else {
@@ -914,8 +915,10 @@ pub(crate) async fn persist_timeline_event(
         &recheck,
     )
     .await;
-    // After the event is stored: the stored row is the evidence a later
-    // settlement or sweep finds if this record fails (ADR 0143 section 2).
+    // After trying to store the event, and whether or not that worked: a send
+    // still `sending` records the event ID here, and if this record fails the
+    // stored row is what a later settlement or sweep finds (ADR 0143 section
+    // 2).
     if let Some(observed) = observed_send {
         crate::media_reconcile::reconcile(
             &ctx,
@@ -960,6 +963,12 @@ pub(crate) async fn persist_backfilled_event(
     tev: &matrix_sdk::deserialized_responses::TimelineEvent,
 ) -> Result<Persisted, EventWriteFailed> {
     if skip_departed_room_ingestion(ctx, room) {
+        crate::media_reconcile::reconcile_unstored(
+            ctx,
+            room.room_id().as_str(),
+            tev.raw().json().get(),
+        )
+        .await;
         return Ok(Persisted::default());
     }
     let raw = tev.raw();

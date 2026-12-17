@@ -8,18 +8,24 @@
 //! ID the event was sent with, `axon-media-async-<send_id>-<attempt>`.
 //!
 //! The ingest paths call [`reconcile`] for each event from the account's own
-//! user that carries such an ID, after storing the event. The stored row is
-//! the durable evidence: the SDK saves its sync position only after the
-//! handler returns, settling a dispatched attempt looks for the stored event
-//! first, and the API's maintenance pass sweeps up a stored event whose
-//! reconciliation was not recorded here. So a failure here is logged and
-//! never stops sync.
+//! user that carries such an ID, after trying to store the event, and
+//! whether or not it was stored. The SDK saves its sync position only after
+//! the handler returns, so what this records is durable first. It settles an
+//! open send (`outcome_unknown`, or `failed` after its dispatch marker) as
+//! `sent`, or notes the event on an attempt still `sending`, whose
+//! settlement then reads it. If this fails, the stored row is the evidence:
+//! settling looks for it, and the API's maintenance pass sweeps it up. So a
+//! failure here is logged and never stops sync.
+//!
+//! A room purged after the account left it stores none of its events
+//! (`sync.purge_on_leave`), but [`reconcile_unstored`] still records its own
+//! sends' echoes.
 //!
 //! A decrypted event keeps its envelope's `unsigned` (matrix-sdk-crypto copies
 //! it into the plaintext event), and a UTD's stored row is the envelope
 //! itself, so encrypted rooms reconcile the same way.
 
-use axon_core::media_attempt::parse_matrix_transaction_id;
+use axon_core::media_attempt::{parse_matrix_transaction_id, MATRIX_TRANSACTION_PREFIX};
 use axon_core::LiveFrame;
 use axon_store::{MediaSendEvidence, MediaSendReconciliation, MediaSendState};
 use uuid::Uuid;
@@ -48,6 +54,25 @@ pub(crate) fn observed_send(
     Some(ObservedSend { send_id, attempt })
 }
 
+/// Record an event of the account's own sends that ingest does not store:
+/// one in a room purged after the account left it. `raw_json` is the event
+/// as the homeserver sent it.
+pub(crate) async fn reconcile_unstored(ctx: &PersistContext, room_id: &str, raw_json: &str) {
+    if !raw_json.contains(MATRIX_TRANSACTION_PREFIX) {
+        return;
+    }
+    let Ok(raw) = serde_json::from_str::<serde_json::Value>(raw_json) else {
+        return;
+    };
+    let field = |name: &str| raw.get(name).and_then(serde_json::Value::as_str);
+    let (Some(sender), Some(event_id)) = (field("sender"), field("event_id")) else {
+        return;
+    };
+    if let Some(observed) = observed_send(&raw, sender, &ctx.local_user_id) {
+        reconcile(ctx, room_id, event_id, observed).await;
+    }
+}
+
 /// Record that sync brought back `event_id`, the event of `observed`, in
 /// `room_id`. Publishes `media_send.updated` if the send became `sent`.
 pub(crate) async fn reconcile(
@@ -68,18 +93,20 @@ pub(crate) async fn reconcile(
     };
     match ctx.store.reconcile_media_send(&evidence).await {
         Ok(MediaSendReconciliation::Reconciled(record)) => {
-            tracing::info!(%account_id, room_id, event_id, %send_id, attempt, revision = record.revision, "async media send: unknown outcome reconciled from sync");
+            tracing::info!(%account_id, room_id, event_id, %send_id, attempt, revision = record.revision, "async media send: reconciled from sync");
             if let Some(status) = record.status() {
                 // No subscriber is not an error: clients read the status back.
                 let _ = ctx.live_tx.send(LiveFrame::MediaSendUpdated(status));
             }
         }
+        Ok(MediaSendReconciliation::Observed(_)) => {
+            tracing::debug!(%account_id, room_id, event_id, %send_id, attempt, "async media send: event seen while its attempt is sending; its settlement will be sent");
+        }
         Ok(MediaSendReconciliation::Unchanged(Some(record))) => match record.state {
             MediaSendState::Failed if record.attempt == attempt => {
-                // Settling looks for the stored event first, so this event
-                // arrived after a rejection was recorded. The event is in the
-                // room anyway; a retry would send it again.
-                tracing::warn!(%account_id, room_id, event_id, %send_id, attempt, error_code = record.error_code.as_deref(), "async media send: event seen for an attempt settled as failed");
+                // An open rejection would have been reconciled: this one was
+                // closed, or recorded before the dispatch marker.
+                tracing::warn!(%account_id, room_id, event_id, %send_id, attempt, error_code = record.error_code.as_deref(), reconciliation_open = record.reconciliation_open, "async media send: event seen for a failed attempt that cannot be reconciled");
             }
             MediaSendState::Sent if record.event_id.as_deref() != Some(event_id) => {
                 tracing::warn!(%account_id, room_id, event_id, %send_id, attempt, recorded = record.event_id.as_deref(), "async media send: event seen for a send recorded with another event");
@@ -92,7 +119,7 @@ pub(crate) async fn reconcile(
             tracing::debug!(%account_id, room_id, event_id, %send_id, attempt, "async media send: event seen for a send this account does not have in the room");
         }
         Err(error) => {
-            tracing::warn!(%account_id, room_id, event_id, %send_id, attempt, reason = error.diagnostic_reason(), "async media send: could not record the event of an unknown send; the maintenance sweep finds it if it was stored");
+            tracing::warn!(%account_id, room_id, event_id, %send_id, attempt, reason = error.diagnostic_reason(), "async media send: could not record the event of a send; settling and the maintenance sweep find it if it was stored");
         }
     }
 }
@@ -273,11 +300,12 @@ mod sync_tests {
             .state
     }
 
-    /// An own event carrying an unknown send's transaction ID settles it
-    /// `sent` and publishes `media_send.updated`, plaintext or still
-    /// encrypted, live or paged by backfill. Another sender's event does
-    /// not, and an attempt still in flight settles `sent` from the stored
-    /// event when its worker reports an unknown outcome.
+    /// An own event carrying the transaction ID of an unknown send, or of
+    /// one rejected after its dispatch marker, settles it `sent` and
+    /// publishes `media_send.updated`, plaintext or still encrypted, live or
+    /// paged by backfill. Another sender's event does not. An attempt still
+    /// in flight settles `sent` when its worker reports an unknown outcome,
+    /// and so does one whose event ingest saw but did not store.
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn sync_reconciles_unknown_sends_from_own_events() {
@@ -307,6 +335,22 @@ mod sync_tests {
         let (in_flight, in_flight_attempt) = dispatched(&store, account_id, &user, room).await;
         let (paged, paged_attempt) = dispatched(&store, account_id, &user, room).await;
         settle_unknown(&store, paged, paged_attempt).await;
+        let (rejected, rejected_attempt) = dispatched(&store, account_id, &user, room).await;
+        let settled = store
+            .settle_media_send(
+                rejected,
+                rejected_attempt,
+                MediaSendSettlement::Failed {
+                    error_code: "rate_limited",
+                    retry_allowed: true,
+                },
+                Duration::ZERO,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(settled.record.state, MediaSendState::Failed);
+        let (unstored, unstored_attempt) = dispatched(&store, account_id, &user, room).await;
 
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
         let message = |id: &str, sender: &str, send_id: Uuid, attempt: i32| {
@@ -345,6 +389,7 @@ mod sync_tests {
                 encrypted,
                 message("$foreign", "@someone:localhost", foreign, foreign_attempt),
                 message("$in-flight", &user, in_flight, in_flight_attempt),
+                message("$rejected", &user, rejected, rejected_attempt),
             ],
         }}});
         let app = Router::new().fallback(move |request: Request| {
@@ -430,11 +475,16 @@ mod sync_tests {
         };
         let sealed_row = store.get_event(account_id, "$sealed").await.unwrap();
         assert!(sealed_row.is_some(), "the UTD was stored");
-        for (send_id, event_id) in [(plain, "$plain"), (sealed, "$sealed")] {
+        for (send_id, event_id) in [
+            (plain, "$plain"),
+            (sealed, "$sealed"),
+            (rejected, "$rejected"),
+        ] {
             let record = get(send_id).await;
             assert_eq!(record.state, MediaSendState::Sent, "{event_id}");
             assert_eq!(record.event_id.as_deref(), Some(event_id));
             assert!(!record.reconciliation_open);
+            assert!(!record.retry_allowed);
         }
         let record = get(foreign).await;
         assert_eq!(
@@ -455,6 +505,7 @@ mod sync_tests {
             [
                 (plain, "sent", Some("$plain".to_owned())),
                 (sealed, "sent", Some("$sealed".to_owned())),
+                (rejected, "sent", Some("$rejected".to_owned())),
             ]
         );
 
@@ -486,6 +537,27 @@ mod sync_tests {
             MediaSendState::Sent
         );
         assert_eq!(get(in_flight).await.event_id.as_deref(), Some("$in-flight"));
+
+        // An event ingest does not store, as in a room purged after the
+        // account left it: the attempt still sending notes it, and settles
+        // `sent` with no event row to find.
+        let unstored_event = message("$unstored", &user, unstored, unstored_attempt);
+        super::reconcile_unstored(&ctx, room, &unstored_event.to_string()).await;
+        assert!(store
+            .get_event(account_id, "$unstored")
+            .await
+            .unwrap()
+            .is_none());
+        let record = get(unstored).await;
+        assert_eq!(
+            (record.state, record.event_id),
+            (MediaSendState::Sending, None)
+        );
+        assert_eq!(
+            settle_unknown(&store, unstored, unstored_attempt).await,
+            MediaSendState::Sent
+        );
+        assert_eq!(get(unstored).await.event_id.as_deref(), Some("$unstored"));
 
         store.delete_account_row(account_id).await.unwrap();
         server.abort();

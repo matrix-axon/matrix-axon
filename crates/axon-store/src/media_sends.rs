@@ -26,22 +26,29 @@
 //! the room-event request can reach the homeserver. An attempt with a marker
 //! is never dispatched again: a restart turns it into `outcome_unknown`.
 //!
-//! Reconciliation (ADR 0143 section 2, issue 1464) turns an unknown outcome
-//! into `sent` on positive evidence: an event in the send's room, from its
-//! Matrix identity, whose `unsigned.transaction_id` names the dispatched
-//! attempt. The homeserver includes that field only for the device that sent
-//! the event. The evidence is the stored event row itself, so:
+//! Reconciliation (ADR 0143 section 2, issue 1464) settles a dispatched
+//! attempt `sent` on positive evidence: an event in the send's room, from its
+//! Matrix identity, whose `unsigned.transaction_id` names the attempt. The
+//! homeserver includes that field only for the device that sent the event.
+//! The evidence wins over an unknown outcome and over a rejection reported
+//! after the dispatch marker: the event is in the room, and a retry would
+//! post it again. `reconciliation_open` marks the sends it can still settle:
+//! `outcome_unknown`, and `failed` after the marker.
+//!
+//! The evidence is the stored event row, or the event ID sync ingest saw
+//! while the attempt was still `sending` (`observed_event_id`, kept for when
+//! the event row could not be written). So:
 //!
 //! - settling a dispatched attempt looks for its event first, and settles it
-//!   `sent` if the event is stored, whatever outcome the worker reports;
-//! - sync ingest settles an open `outcome_unknown` send when it sees the
-//!   event ([`Store::reconcile_media_send`]);
+//!   `sent` if it was seen, whatever outcome the worker reports;
+//! - sync ingest records what it sees ([`Store::reconcile_media_send`]): it
+//!   settles an open send, or notes the event on a `sending` one;
 //! - a sweep ([`Store::reconcile_media_sends_from_events`]) settles any open
-//!   `outcome_unknown` send whose event was stored but whose reconciliation
-//!   was not recorded.
+//!   send whose event was stored but whose reconciliation was not recorded;
+//! - admitting a retry of an open `failed` send looks for its event first.
 //!
-//! A missing transaction ID, or an event never stored, leaves the outcome
-//! unknown.
+//! A missing transaction ID, or an event never seen, leaves the outcome as
+//! it was.
 
 use std::time::Duration;
 
@@ -274,6 +281,10 @@ pub enum MediaSendAdmission {
     /// Answer with this send's current status: the selector was accepted
     /// already, or the send cannot take another attempt.
     Existing(Box<MediaSendRecord>),
+    /// The retry's attempt was rejected after its dispatch marker, but its
+    /// event is stored: the send is now `sent` and takes no retry (ADR 0143
+    /// section 2). Answer with its status, and tell its other clients.
+    Reconciled(Box<MediaSendRecord>),
     /// An admission for the same selector is running.
     InProgress {
         send_id: Uuid,
@@ -342,7 +353,8 @@ pub struct MediaSendRecovery {
     /// Attempts interrupted after their dispatch marker: `sent` if their
     /// event is stored, `outcome_unknown` otherwise.
     pub dispatched: Vec<SettledMediaSend>,
-    /// Sends already `outcome_unknown` whose event is stored, now `sent`.
+    /// Open sends (`outcome_unknown`, or `failed` after the marker) whose
+    /// event is stored, now `sent`.
     pub reconciled: Vec<MediaSendRecord>,
 }
 
@@ -364,13 +376,16 @@ pub struct MediaSendEvidence<'a> {
 /// What [`Store::reconcile_media_send`] did.
 #[derive(Debug, Clone)]
 pub enum MediaSendReconciliation {
-    /// The send was `outcome_unknown` with reconciliation open, and is now
-    /// `sent` with the event's ID.
+    /// The send was `outcome_unknown` or `failed` with reconciliation open,
+    /// and is now `sent` with the event's ID. A retry being admitted was
+    /// called off and its uploads released.
     Reconciled(Box<MediaSendRecord>),
+    /// The attempt is still `sending`. The event's ID is recorded, and its
+    /// settlement will be `sent` whatever the worker reports.
+    Observed(Box<MediaSendRecord>),
     /// Nothing changed. The send the evidence names, as it stands, if the
-    /// account has it in that room: still running (its settlement finds the
-    /// stored event), already settled, closed, or under another identity or
-    /// attempt.
+    /// account has it in that room: already settled, closed, or under
+    /// another identity or attempt.
     Unchanged(Option<Box<MediaSendRecord>>),
 }
 
@@ -487,6 +502,15 @@ impl Store {
             // the lock finds nothing and this pass inserts again.
         };
         let outcome = admission_for(&row, request);
+        // A retry of an attempt rejected after its marker: if its event was
+        // stored after all, the send is `sent` and takes no retry.
+        if matches!(outcome, Admit::Reserve { .. }) && row.reconciliation_open {
+            if let Some(event_id) = seen_event(&mut tx, row.send_id).await? {
+                let record = settle_reconciled(&mut tx, &row, &event_id).await?;
+                tx.commit().await?;
+                return Ok(MediaSendAdmission::Reconciled(Box::new(record)));
+            }
+        }
         match outcome {
             Admit::Reserve { attempt } => {
                 let selector = request.retry_of.unwrap_or(0);
@@ -561,8 +585,8 @@ impl Store {
                thumbnail_width = $9, thumbnail_height = $10, \
                queue_deadline = now() + make_interval(secs => $11), \
                dispatched_attempt = NULL, event_id = NULL, error_code = NULL, \
-               retry_allowed = false, reconciliation_open = false, settled_at = NULL, \
-               revision = revision + 1 \
+               retry_allowed = false, reconciliation_open = false, \
+               observed_event_id = NULL, settled_at = NULL, revision = revision + 1 \
              WHERE send_id = $1 AND provisional_attempt = $2 \
              RETURNING {RECORD_COLUMNS}"
         );
@@ -876,18 +900,22 @@ impl Store {
         Ok(settled)
     }
 
-    /// Record what sync ingest saw (ADR 0143 section 2): if the evidence
-    /// names the dispatched attempt of an `outcome_unknown` send whose
-    /// reconciliation is open, in the same account and room and sent by the
-    /// send's Matrix user, the send becomes `sent` with that event. Its
-    /// uploads were consumed when it settled `outcome_unknown`, so nothing
-    /// else changes.
+    /// Record what sync ingest saw (ADR 0143 section 2). The evidence counts
+    /// for the send it names only if it is in the same account and room,
+    /// sent by the send's Matrix user, and names the current attempt, which
+    /// reached its dispatch marker:
     ///
-    /// A send still `sending` is left to its worker, whose settlement finds
-    /// the event once ingest has stored it. The row is locked before its
-    /// state is read, so this waits for a settlement in progress: one that
-    /// looked for the event before ingest stored it settles
-    /// `outcome_unknown`, and this then sees that and reconciles it.
+    /// - an open `outcome_unknown` or `failed` send becomes `sent` with that
+    ///   event. An `outcome_unknown` send consumed its uploads when it
+    ///   settled. A `failed` one released them for a retry, and they expire;
+    ///   a retry being admitted is called off and its claims released.
+    /// - a `sending` attempt records the event's ID, so its settlement is
+    ///   `sent` even if the event row could not be written.
+    ///
+    /// The row is locked before its state is read, so this waits for a
+    /// settlement in progress: one that looked for the event before ingest
+    /// recorded it settles `outcome_unknown` or `failed`, and this then
+    /// reconciles that.
     pub async fn reconcile_media_send(
         &self,
         evidence: &MediaSendEvidence<'_>,
@@ -908,58 +936,77 @@ impl Store {
             tx.rollback().await?;
             return Ok(MediaSendReconciliation::Unchanged(None));
         };
-        let proves = current.state == MediaSendState::OutcomeUnknown
-            && current.reconciliation_open
-            && current.identity.matrix_user_id == evidence.sender
+        let names_attempt = current.identity.matrix_user_id == evidence.sender
             && current.attempt == evidence.attempt
             && current.dispatched_attempt == Some(evidence.attempt);
-        if !proves {
-            tx.rollback().await?;
-            return Ok(MediaSendReconciliation::Unchanged(Some(Box::new(current))));
-        }
-        let sql = format!(
-            "UPDATE media_sends SET state = 'sent', event_id = $2, \
-               reconciliation_open = false, revision = revision + 1 \
-             WHERE send_id = $1 \
-             RETURNING {RECORD_COLUMNS}"
-        );
-        let record = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
-            .bind(evidence.send_id)
-            .bind(evidence.event_id)
-            .fetch_one(&mut *tx)
-            .await?;
+        let outcome = match current.state {
+            MediaSendState::OutcomeUnknown | MediaSendState::Failed
+                if names_attempt && current.reconciliation_open =>
+            {
+                let record = settle_reconciled(&mut tx, &current, evidence.event_id).await?;
+                MediaSendReconciliation::Reconciled(Box::new(record))
+            }
+            MediaSendState::Sending if names_attempt => {
+                let sql = format!(
+                    "UPDATE media_sends SET observed_event_id = $2 WHERE send_id = $1 \
+                     RETURNING {RECORD_COLUMNS}"
+                );
+                let record = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+                    .bind(evidence.send_id)
+                    .bind(evidence.event_id)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                MediaSendReconciliation::Observed(Box::new(record))
+            }
+            _ => {
+                tx.rollback().await?;
+                return Ok(MediaSendReconciliation::Unchanged(Some(Box::new(current))));
+            }
+        };
         tx.commit().await?;
-        Ok(MediaSendReconciliation::Reconciled(Box::new(record)))
+        Ok(outcome)
     }
 
-    /// Settle as `sent` every open `outcome_unknown` send whose event the
-    /// store holds, for one account or for all: evidence that ingest stored
-    /// but did not record, as when [`reconcile_media_send`](Self::reconcile_media_send)
-    /// failed.
+    /// Settle as `sent` every open send whose event the store holds, for one
+    /// account or for all: evidence that ingest stored but did not record,
+    /// as when [`reconcile_media_send`](Self::reconcile_media_send) failed.
+    /// Each send found is reconciled as ingest would, under its row lock.
     pub async fn reconcile_media_sends_from_events(
         &self,
         account_id: Option<Uuid>,
     ) -> Result<Vec<MediaSendRecord>, StoreError> {
         let evidence = evidence_sql("$2", "$3", "s.settled_at");
         let sql = format!(
-            "UPDATE media_sends SET state = 'sent', event_id = found.found_event_id, \
-               reconciliation_open = false, revision = revision + 1 \
-             FROM (SELECT s.send_id AS found_send_id, {evidence} AS found_event_id \
-                   FROM media_sends s \
-                   WHERE s.state = 'outcome_unknown' AND s.reconciliation_open \
-                     AND ($1::uuid IS NULL OR s.account_id = $1)) found \
-             WHERE media_sends.send_id = found.found_send_id \
-               AND found.found_event_id IS NOT NULL \
-               AND media_sends.state = 'outcome_unknown' AND media_sends.reconciliation_open \
-             RETURNING {RECORD_COLUMNS}"
+            "SELECT * FROM (SELECT s.send_id, s.account_id, s.room_id, s.matrix_user_id, \
+                   s.attempt, {evidence} AS found_event_id \
+                 FROM media_sends s \
+                 WHERE s.reconciliation_open AND ($1::uuid IS NULL OR s.account_id = $1)) found \
+             WHERE found_event_id IS NOT NULL"
         );
-        let rows = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
-            .bind(account_id)
-            .bind(MATRIX_TRANSACTION_PREFIX)
-            .bind(EVIDENCE_CLOCK_SKEW_MS)
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows)
+        let found: Vec<(Uuid, Uuid, String, String, i32, String)> =
+            sqlx_core::query_as::query_as(&sql)
+                .bind(account_id)
+                .bind(MATRIX_TRANSACTION_PREFIX)
+                .bind(EVIDENCE_CLOCK_SKEW_MS)
+                .fetch_all(&self.pool)
+                .await?;
+        let mut reconciled = Vec::with_capacity(found.len());
+        for (send_id, account_id, room_id, sender, attempt, event_id) in found {
+            let evidence = MediaSendEvidence {
+                account_id,
+                room_id: &room_id,
+                sender: &sender,
+                send_id,
+                attempt,
+                event_id: &event_id,
+            };
+            if let MediaSendReconciliation::Reconciled(record) =
+                self.reconcile_media_send(&evidence).await?
+            {
+                reconciled.push(*record);
+            }
+        }
+        Ok(reconciled)
     }
 
     /// A send's status, for its account and room. A send still being
@@ -1011,24 +1058,14 @@ impl Store {
             tx.rollback().await?;
             return Ok(None);
         };
-        // A stored event proves the dispatched attempt reached the room.
-        // Ingest commits the event before it locks this row to reconcile it.
-        // If it locked the row first, the event was committed before this
-        // lock and is found here; if not, it waits for this settlement and
-        // reconciles the `outcome_unknown` it leaves.
+        // A seen event proves the dispatched attempt reached the room.
+        // Ingest commits the event, then locks this row to record it. If it
+        // locked the row first, what it recorded is found here; if not, it
+        // waits for this settlement and reconciles the `outcome_unknown` or
+        // `failed` it leaves open.
         let observed: Option<String> =
             if marker == Some(attempt) && !matches!(settlement, MediaSendSettlement::Sent { .. }) {
-                let sql = format!(
-                    "SELECT {} FROM media_sends s WHERE s.send_id = $1",
-                    evidence_sql("$2", "$3", "now()")
-                );
-                let (event_id,): (Option<String>,) = sqlx_core::query_as::query_as(&sql)
-                    .bind(send_id)
-                    .bind(MATRIX_TRANSACTION_PREFIX)
-                    .bind(EVIDENCE_CLOCK_SKEW_MS)
-                    .fetch_one(&mut *tx)
-                    .await?;
-                event_id
+                seen_event(&mut tx, send_id).await?
             } else {
                 None
             };
@@ -1047,8 +1084,9 @@ impl Store {
         let sql = format!(
             "UPDATE media_sends SET \
                state = $2, event_id = $3, error_code = $4, retry_allowed = $5, \
-               reconciliation_open = ($2 = 'outcome_unknown'), \
-               request = NULL, thumbnail = NULL, thumbnail_mimetype = NULL, \
+               reconciliation_open = ($2 = 'outcome_unknown' \
+                 OR ($2 = 'failed' AND dispatched_attempt IS NOT DISTINCT FROM attempt)), \
+               observed_event_id = NULL, request = NULL, thumbnail = NULL, thumbnail_mimetype = NULL, \
                thumbnail_width = NULL, thumbnail_height = NULL, queue_deadline = NULL, \
                settled_at = now(), revision = revision + 1 \
              WHERE send_id = $1 \
@@ -1186,6 +1224,50 @@ async fn reserve(
         attempt,
         uploads,
     })
+}
+
+/// The event that proves the dispatched attempt of `send_id` reached its
+/// room, if one was seen: the ID ingest recorded while the attempt was
+/// `sending`, or a stored event.
+async fn seen_event(tx: &mut PgConnection, send_id: Uuid) -> Result<Option<String>, StoreError> {
+    let sql = format!(
+        "SELECT COALESCE(s.observed_event_id, {}) FROM media_sends s WHERE s.send_id = $1",
+        evidence_sql("$2", "$3", "now()")
+    );
+    let (event_id,): (Option<String>,) = sqlx_core::query_as::query_as(&sql)
+        .bind(send_id)
+        .bind(MATRIX_TRANSACTION_PREFIX)
+        .bind(EVIDENCE_CLOCK_SKEW_MS)
+        .fetch_one(tx)
+        .await?;
+    Ok(event_id)
+}
+
+/// Settle an open `outcome_unknown` or `failed` send, locked in `tx`, as
+/// `sent` with `event_id`. A retry being admitted is called off: its claims
+/// are released and its reservation removed, so accepting it finds nothing.
+async fn settle_reconciled(
+    tx: &mut PgConnection,
+    current: &MediaSendRecord,
+    event_id: &str,
+) -> Result<MediaSendRecord, StoreError> {
+    if let Some((provisional, _)) = current.provisional {
+        release_claims(&mut *tx, current.send_id, provisional, None).await?;
+    }
+    let sql = format!(
+        "UPDATE media_sends SET state = 'sent', event_id = $2, error_code = NULL, \
+           retry_allowed = false, reconciliation_open = false, \
+           provisional_attempt = NULL, provisional_selector = NULL, \
+           revision = revision + 1 \
+         WHERE send_id = $1 \
+         RETURNING {RECORD_COLUMNS}"
+    );
+    let record = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+        .bind(current.send_id)
+        .bind(event_id)
+        .fetch_one(tx)
+        .await?;
+    Ok(record)
 }
 
 /// Release an attempt's claimed uploads back to `staged`, capping their

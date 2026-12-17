@@ -497,6 +497,12 @@ impl MediaSends {
                     tracing::debug!(%account_id, room_id, send_id = %status.send_id, state = status.state.as_str(), "async media send: replay answered with its status");
                     return Ok(Admitted::Existing(status));
                 }
+                MediaSendAdmission::Reconciled(record) => {
+                    log_reconciled(&record);
+                    self.publish(&record);
+                    let status = record.status().ok_or_else(ApiError::internal)?;
+                    return Ok(Admitted::Existing(status));
+                }
                 MediaSendAdmission::InProgress { send_id } => {
                     drop(slot);
                     self.wait_for_admission(send_id, deadline).await?;
@@ -617,10 +623,23 @@ impl MediaSends {
         let record = match accepted {
             Ok(Some(record)) => record,
             Ok(None) => {
-                // Only boot recovery releases a provisional attempt, and it
+                // Reconciliation calls off a retry whose rejected attempt
+                // turns out to be in the room, releasing its claims (ADR 0143
+                // section 2). Boot recovery is the only other release, and it
                 // runs before admission opens.
-                tracing::error!(%account_id, room_id, %send_id, attempt, "async media send: the reservation vanished before acceptance");
                 reservation.disarm();
+                let current = self
+                    .store
+                    .get_media_send(account_id, room_id, send_id)
+                    .await?;
+                if let Some(status) = current
+                    .filter(|record| record.state == MediaSendState::Sent)
+                    .and_then(|record| record.status())
+                {
+                    tracing::info!(%account_id, room_id, %send_id, attempt, event_id = status.event_id.as_deref(), "async media send: retry called off; the attempt it retried was sent");
+                    return Ok(Admitted::Existing(status));
+                }
+                tracing::error!(%account_id, room_id, %send_id, attempt, "async media send: the reservation vanished before acceptance");
                 return Err(ApiError::internal());
             }
             Err(error) => {
@@ -1040,14 +1059,14 @@ impl MediaSends {
                 tracing::warn!(error = %error, "async media send: reconciling the queue failed");
             }
             if let Err(error) = self.reconcile_from_events().await {
-                tracing::warn!(error = %error, "async media send: looking for the events of unknown sends failed");
+                tracing::warn!(error = %error, "async media send: looking for the events of open sends failed");
             }
         }
     }
 
-    /// Settle as `sent` each open `outcome_unknown` send whose event is
-    /// stored: the backstop for evidence that sync ingest stored but could
-    /// not record.
+    /// Settle as `sent` each open send (`outcome_unknown`, or `failed` after
+    /// its marker) whose event is stored: the backstop for evidence that
+    /// sync ingest stored but could not record.
     async fn reconcile_from_events(&self) -> Result<(), StoreError> {
         for record in self.store.reconcile_media_sends_from_events(None).await? {
             log_reconciled(&record);
@@ -1109,7 +1128,7 @@ impl MediaSends {
 }
 
 fn log_reconciled(record: &MediaSendRecord) {
-    tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, event_id = record.event_id.as_deref(), "async media send: unknown outcome reconciled from its stored event");
+    tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, event_id = record.event_id.as_deref(), "async media send: reconciled from its stored event");
 }
 
 /// Run a long-lived task, starting it again if it panics.
