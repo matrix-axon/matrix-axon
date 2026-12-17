@@ -27,13 +27,13 @@ USED BY:
       - dunce 1.0.5
       - matrix-pickle 0.2.3
       - matrix-pickle-derive 0.2.3
-      - matrix-sdk 0.20.0
-      - matrix-sdk-base 0.20.0
-      - matrix-sdk-common 0.20.0
-      - matrix-sdk-crypto 0.20.0
-      - matrix-sdk-sqlite 0.20.0
-      - matrix-sdk-store-encryption 0.20.0
-      - matrix-sdk-ui 0.20.0
+      - matrix-sdk 0.20.1
+      - matrix-sdk-base 0.20.1
+      - matrix-sdk-common 0.20.1
+      - matrix-sdk-crypto 0.20.1
+      - matrix-sdk-sqlite 0.20.1
+      - matrix-sdk-store-encryption 0.20.1
+      - matrix-sdk-ui 0.20.1
       - prost 0.14.4
       - prost-derive 0.14.4
       - ryu 1.0.23
