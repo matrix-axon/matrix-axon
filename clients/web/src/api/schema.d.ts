@@ -3520,6 +3520,12 @@ export interface components {
                 /** @description Matrix user ID of the sender. */
                 sender: string;
                 /**
+                 * @description True when the original or its applied edit has a mismatched sender.
+                 *     Independent of the displayed edit's `sender_trust`. False for masked
+                 *     content. Older servers omit this field.
+                 */
+                sender_mismatch?: boolean;
+                /**
                  * @description The sender-trust verdict, with the values and meaning it has on
                  *     [`EventDto`], and the applied edit's when `edited`. `null` for an
                  *     unencrypted event, one that could not be decrypted, and a redacted one.
@@ -6202,6 +6208,12 @@ export interface components {
             room_id: string;
             /** @description Matrix user ID of the sender. */
             sender: string;
+            /**
+             * @description True when the original or its applied edit has a mismatched sender.
+             *     Independent of the displayed edit's `sender_trust`. False for masked
+             *     content. Older servers omit this field.
+             */
+            sender_mismatch?: boolean;
             /**
              * @description The sender-trust verdict, with the values and meaning it has on
              *     [`EventDto`], and the applied edit's when `edited`. `null` for an

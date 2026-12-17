@@ -425,6 +425,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
             &room,
             id,
             serde_json::from_value(packet).unwrap(),
+            None,
         ))
     };
     let mut linked = encrypted_event(room_id, "$card", &mut outbound, &sender_key);

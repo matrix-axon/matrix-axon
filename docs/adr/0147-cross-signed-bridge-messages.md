@@ -182,6 +182,20 @@ Keep the original stored ciphertext and check the row ID again at admission.
 New history stays silent on the live bus.
 Recovering a previously stored row publishes one refetch signal.
 
+The [linked-event reader](../../crates/axon-sync/src/linked_event.rs) resolves the room through the cached account client and holds its request lease through decryption.
+Only the linked-read fixture enables fallback on the requested original.
+A definitive refusal or replay conflict leaves the card undecryptable.
+An evidence or admission failure returns the same retryable error as an unavailable replay check.
+A bundled replacement never enters bridge admission.
+For a fallback original, only an independently decrypted, SDK-accepted edit can replace the body.
+A plaintext replacement in the unsigned bundle cannot supply that edit.
+
+Both stored and remote cards expose `sender_mismatch` separately from `sender_trust`.
+A mismatch on either the original or the applied edit sets the warning, while the displayed edit keeps its own verdict.
+Stored cards read the content and both verdicts in one PostgreSQL snapshot so a concurrent redaction cannot separate an edit from its warning.
+This additive field also covers ordinary SDK decryptions.
+Clients still need to consume it before production bridge activation.
+
 The [bridge transaction](../../crates/axon-store/src/megolm_replay/bridge.rs) takes the existing room redaction lock and rechecks the active account, device, strict setting, purge status and bridge selection.
 Purge intent creation takes that same lock before reading the watermark, since a check for absence cannot lock a missing intent.
 Linked reads take `FOR KEY SHARE` on the summary to allow activity updates and `FOR SHARE` on the selection to fence revocation.
@@ -238,6 +252,8 @@ It also purges and reinserts the same ciphertext and checks that the stale attem
 The loopback SDK test exercises Sliding Sync, encrypted bundles and late-key cache recovery.
 The bridge ingestion test blocks the selection lock during a history page, changes the unsigned age on retry and checks that a conflicting event ID cannot reuse the live message's index.
 It also feeds a buffered key arrival to the page writer after an initial missing-key refusal.
+The linked-read fixture serves the encrypted event over loopback, blocks admission and retries, then compares the normal reader with the test-only fallback.
+It exercises an edit encrypted by the claimed sender's own cross-signed device, replay under a different event ID, selection withdrawal and subsequent history ingestion.
 Set `DATABASE_URL` to a disposable PostgreSQL database for the remaining tests.
 They exercise the permanent client, live frame and history writes, linked reads, failed writes, concurrent recovery, both orders of SDK and fallback acceptance, and overlapping claims, summary updates, revocation and purge.
 
@@ -271,7 +287,7 @@ Production integration and activation requirements are tracked in [issue #1420](
   Track replay table and index growth against the account-lifetime budget.
   Preserve both uniqueness checks and test key recovery and room purge before considering any compaction.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
-  Web Matrix-link cards already display the verdict.
+  Web Matrix-link cards already display the verdict and still need to honor the independent `sender_mismatch` flag.
   Verify the timelines and other message displays in client changes.
 - Handle stored trust refusals when the bot becomes cross-signed or the room's bridge policy changes.
   The current sender-scoped retry selects by the event's claimed sender, which is often a ghost account.

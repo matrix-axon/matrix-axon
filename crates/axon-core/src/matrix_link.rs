@@ -11,6 +11,12 @@ pub fn is_matrix_link(url: &str) -> bool {
     })
 }
 
+/// A valid edit takes over the displayed verdict, but either contribution
+/// can require a sender-mismatch warning (ADR 0147).
+pub fn sender_mismatch(original: Option<&str>, edit: Option<&str>) -> bool {
+    original == Some("mismatched_sender") || edit == Some("mismatched_sender")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

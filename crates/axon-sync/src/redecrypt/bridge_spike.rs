@@ -82,11 +82,60 @@ async fn bridge_spike_live_and_history_share_admission_and_replay_protection() {
     exercise_bridge(Scenario::Ingest).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn bridge_spike_linked_reader_requires_explicit_admission_before_history() {
+    exercise_bridge(Scenario::Linked).await;
+}
+
 enum Scenario {
+    Linked,
     Ingest,
     Policy,
     Replay,
     Pending,
+}
+
+async fn direct_session(
+    owner: &OlmMachine,
+    room_id: &matrix_sdk::ruma::RoomId,
+) -> (GroupSession, InboundGroupSession, DeviceKeys) {
+    let outbound = GroupSession::new(SessionConfig::version_1());
+    let keys = owner.identity_keys();
+    let (_, upload) = owner.upload_device_keys().await.unwrap().unwrap();
+    let unsigned_keys: DeviceKeys = upload.device_keys.unwrap().deserialize_as().unwrap();
+    let session = InboundGroupSession::new(
+        keys.curve25519,
+        keys.ed25519,
+        room_id,
+        &outbound.session_key(),
+        SenderData::device_info(unsigned_keys.clone()),
+        None,
+        EventEncryptionAlgorithm::MegolmV1AesSha2,
+        None,
+        false,
+    )
+    .unwrap();
+    (outbound, session, unsigned_keys)
+}
+
+async fn install_session(
+    client: &AccountClient,
+    session: InboundGroupSession,
+    unsigned_keys: &DeviceKeys,
+) {
+    client
+        .crypto_store_for_test()
+        .save_changes(Changes {
+            inbound_group_sessions: vec![session],
+            devices: DeviceChanges {
+                new: vec![DeviceData::try_from(unsigned_keys).unwrap()],
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
 }
 
 async fn exercise_bridge(scenario: Scenario) {
@@ -117,35 +166,18 @@ async fn exercise_bridge(scenario: Scenario) {
         )
         .fallback(move || async move { Json(json!({ "room_id": room_id })) })
         .with_state(Arc::clone(&keys_response));
-    let mut outbound = GroupSession::new(SessionConfig::version_1());
-    let keys = bridge.identity_keys();
-    let (_, upload) = bridge.upload_device_keys().await.unwrap().unwrap();
-    let unsigned_keys: DeviceKeys = upload.device_keys.unwrap().deserialize_as().unwrap();
-    let session = InboundGroupSession::new(
-        keys.curve25519,
-        keys.ed25519,
-        room_id,
-        &outbound.session_key(),
-        SenderData::device_info(unsigned_keys.clone()),
-        None,
-        EventEncryptionAlgorithm::MegolmV1AesSha2,
-        None,
-        false,
-    )
-    .unwrap();
-    let envelope = encrypted_event(
-        room_id,
-        "$bridge",
-        &mut outbound,
-        &keys.curve25519.to_base64(),
-    );
-    let app = if matches!(scenario, Scenario::Ingest) {
-        let history = encrypted_event(
-            room_id,
-            "$history",
-            &mut outbound,
-            &keys.curve25519.to_base64(),
-        );
+    let (mut outbound, session, unsigned_keys) = direct_session(&bridge, room_id).await;
+    let sender_key = session.sender_key().to_base64();
+    let envelope = encrypted_event(room_id, "$bridge", &mut outbound, &sender_key);
+    let served = Arc::new(Mutex::new(envelope.clone()));
+    let app = if matches!(scenario, Scenario::Linked) {
+        let answer = Arc::clone(&served);
+        app.route(
+            "/_matrix/client/v3/rooms/{room_id}/event/{event_id}",
+            axum::routing::get(move || async move { Json(answer.lock().unwrap().clone()) }),
+        )
+    } else if matches!(scenario, Scenario::Ingest) {
+        let history = encrypted_event(room_id, "$history", &mut outbound, &sender_key);
         let mut replay = envelope.clone();
         replay["event_id"] = json!("$replay");
         app.fallback_service(super::sdk_replay::server(
@@ -245,12 +277,7 @@ async fn exercise_bridge(scenario: Scenario) {
 
     // This page was decrypted just before the key reached the store.
     let delayed = if matches!(scenario, Scenario::Ingest) {
-        let packet = encrypted_event(
-            room_id,
-            "$delayed",
-            &mut outbound,
-            &keys.curve25519.to_base64(),
-        );
+        let packet = encrypted_event(room_id, "$delayed", &mut outbound, &sender_key);
         let page = super::sdk_replay::decrypt_packet(&room, packet).await;
         assert_eq!(
             super::utd_reason(&page),
@@ -262,18 +289,7 @@ async fn exercise_bridge(scenario: Scenario) {
     };
 
     // The SDK must see a key received on the very same store instance.
-    client
-        .crypto_store_for_test()
-        .save_changes(Changes {
-            inbound_group_sessions: vec![session.clone()],
-            devices: DeviceChanges {
-                new: vec![DeviceData::try_from(&unsigned_keys).unwrap()],
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .await
-        .unwrap();
+    install_session(&client, session.clone(), &unsigned_keys).await;
 
     let refused = room.decrypt_event(&raw, None).await.unwrap();
     assert_eq!(super::utd_reason(&refused), expected);
@@ -300,6 +316,32 @@ async fn exercise_bridge(scenario: Scenario) {
     assert!(info.sender_device.is_none());
 
     if let Some((_, store, account)) = db {
+        if matches!(scenario, Scenario::Linked) {
+            // A second, ordinary SDK session belongs to the claimed sender.
+            let native =
+                OlmMachine::new(user_id!("@unknown:localhost"), device_id!("NATIVE")).await;
+            let (native_outbound, native_session, device) = direct_session(&native, room_id).await;
+            install_session(&client, native_session, &device).await;
+            let response = bridge_key_query(&native, false).await;
+            *keys_response.lock().unwrap() = response;
+            client
+                .encryption()
+                .request_user_identity(native.user_id())
+                .await
+                .unwrap()
+                .unwrap();
+            Box::pin(replay::linked(
+                &client,
+                &room,
+                bridge.user_id(),
+                &served,
+                (&mut outbound, native_outbound),
+                store,
+                account,
+            ))
+            .await;
+            return;
+        }
         if let Some(delayed) = delayed {
             Box::pin(replay::ingest(
                 &client,

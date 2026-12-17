@@ -634,14 +634,26 @@ pub struct LinkedEventDto {
     /// [`EventDto`], and the applied edit's when `edited`. `null` for an
     /// unencrypted event, one that could not be decrypted, and a redacted one.
     pub sender_trust: Option<String>,
+    /// True when the original or its applied edit has a mismatched sender.
+    /// Independent of the displayed edit's `sender_trust`. False for masked
+    /// content. Older servers omit this field.
+    #[schema(required = false)]
+    pub sender_mismatch: bool,
     /// Where the event was read from.
     pub source: LinkedEventSourceDto,
 }
 
 impl LinkedEventDto {
     /// A stored event, as the timeline shows it.
-    pub fn from_row(row: TimelineRow) -> Self {
+    pub fn from_row(linked: axon_store::LinkedEventRow) -> Self {
+        let row = linked.timeline;
         let redacted = row.redaction_event_id.is_some();
+        let sender_mismatch = !redacted
+            && row.content.is_some()
+            && axon_core::matrix_link::sender_mismatch(
+                row.sender_trust.as_deref(),
+                linked.edit_sender_trust.as_deref(),
+            );
         LinkedEventDto {
             event_id: row.event_id,
             room_id: row.room_id,
@@ -653,7 +665,14 @@ impl LinkedEventDto {
             relates_to: row.relates_to,
             redacted,
             edited: row.edited,
-            sender_trust: if redacted { None } else { row.sender_trust },
+            sender_trust: if redacted {
+                None
+            } else if row.edited {
+                linked.edit_sender_trust
+            } else {
+                row.sender_trust
+            },
+            sender_mismatch,
             source: LinkedEventSourceDto::Store,
         }
     }
@@ -672,6 +691,7 @@ impl LinkedEventDto {
             redacted: event.redacted,
             edited: event.edited,
             sender_trust: event.sender_trust,
+            sender_mismatch: event.sender_mismatch,
             source: LinkedEventSourceDto::Homeserver,
         }
     }

@@ -81,26 +81,13 @@ pub async fn get_linked_event(
     State(kept): State<Arc<KeptMedia>>,
     Path((account_id, room_id, event_id)): Path<(Uuid, String, String)>,
 ) -> Result<ApiResponse<LinkedEventDto>, ApiError> {
-    if let Some(row) = store.get_event(account_id, &event_id).await? {
-        if row.room_id != room_id {
+    if let Some(row) = store.linked_event(account_id, &event_id).await? {
+        if row.timeline.room_id != room_id {
             return Err(ApiError::not_found(format!(
                 "event {event_id} not found in room {room_id}"
             )));
         }
-        let mut dto = LinkedEventDto::from_row(row);
-        if dto.edited {
-            // The card shows the edit's text, so it carries the edit's own
-            // verdict, not the original's (which is what the timeline row has).
-            // An edit that vanished between the two reads leaves no verdict.
-            let edit = store.applied_edit(account_id, &event_id).await?;
-            dto.sender_trust = None;
-            if let Some(edit) = edit {
-                dto.content = Some(edit.content);
-                dto.body = edit.body;
-                dto.sender_trust = edit.sender_trust;
-            }
-        }
-        return Ok(ApiResponse::new(dto));
+        return Ok(ApiResponse::new(LinkedEventDto::from_row(row)));
     }
     // Taken before the read, so a slower, older read can never overwrite what a
     // newer one decided.

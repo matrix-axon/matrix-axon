@@ -280,24 +280,24 @@ pub struct TimelineRow {
     pub reactions: Option<Value>,
 }
 
-/// The edit a timeline read applies to an event: see
-/// [`Store::applied_edit`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct AppliedEdit {
-    /// The edit's `m.new_content`.
-    pub content: Value,
-    /// `m.new_content.body`, if a string.
-    pub body: Option<String>,
-    /// The edit's own sender-trust verdict, if one was recorded.
-    pub sender_trust: Option<String>,
+/// Both verdicts come from the same snapshot as the displayed content.
+#[derive(Debug)]
+pub struct LinkedEventRow {
+    pub timeline: TimelineRow,
+    pub edit_sender_trust: Option<String>,
 }
 
-impl sqlx_core::from_row::FromRow<'_, PgRow> for AppliedEdit {
+impl sqlx_core::from_row::FromRow<'_, PgRow> for LinkedEventRow {
     fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
-        Ok(AppliedEdit {
-            content: row.try_get("content")?,
-            body: row.try_get("body")?,
-            sender_trust: row.try_get("sender_trust")?,
+        let mut timeline = TimelineRow::from_row(row)?;
+        // A card must never fall back to the original body under the
+        // applied edit's verdict, even if that edit has no body.
+        if timeline.edited {
+            timeline.decrypted_body_text = row.try_get("edit_body")?;
+        }
+        Ok(Self {
+            timeline,
+            edit_sender_trust: row.try_get("edit_sender_trust")?,
         })
     }
 }
@@ -447,7 +447,9 @@ pub(crate) fn latest_edit_lateral() -> String {
 /// Callers append their own `WHERE` (binding `account_id` as `$1`) plus ordering
 /// / pagination. Selects exactly the columns [`TimelineRow`] reads. Built once via
 /// [`LazyLock`] so the scan cap is interpolated from a single constant.
-pub(crate) static TIMELINE_SELECT: LazyLock<String> = LazyLock::new(|| {
+pub(crate) static TIMELINE_SELECT: LazyLock<String> = LazyLock::new(|| timeline_select(""));
+
+fn timeline_select(extra_columns: &str) -> String {
     let reaction_shortcode = reaction_shortcode_sql();
     let root_redaction = crate::event_visibility::redaction_matches("rr", "e");
     let latest_edit = latest_edit_lateral();
@@ -464,7 +466,7 @@ pub(crate) static TIMELINE_SELECT: LazyLock<String> = LazyLock::new(|| {
                  ELSE e.decrypted_body_text END AS decrypted_body_text, \
             e.relates_to, e.redacts, r.event_id AS redaction_event_id, \
             r.id AS redaction_arrival_order, \
-            sd.sender_trust, \
+            sd.sender_trust, {extra_columns} \
             withheld.device_count AS withheld_device_count, \
             withheld.user_count AS withheld_user_count, \
             CASE WHEN r.event_id IS NULL AND e.content IS NULL THEN e.utd_reason END \
@@ -531,7 +533,7 @@ pub(crate) static TIMELINE_SELECT: LazyLock<String> = LazyLock::new(|| {
      LEFT JOIN event_sender_device_keys sd \
          ON sd.account_id = e.account_id AND sd.event_id = e.event_id"
     )
-});
+}
 
 /// Hard cap on the number of rows any single non-paginated relation aggregation
 /// read (`event_edits`, `event_reactions`, `event_replies`, `room_threads`,
@@ -1498,34 +1500,27 @@ impl Store {
         Ok(row)
     }
 
-    /// The edit a timeline read applies to `event_id`, the latest valid one by
-    /// the M8 rules, with the sender-trust verdict recorded for the edit
-    /// itself rather than for the original (ADR 0138 section 3). `None` when no
-    /// valid edit applies or the event is redacted. Its `sender_trust` is
-    /// `None` when the edit carries no verdict, an unencrypted edit say.
-    pub async fn applied_edit(
+    /// A second lookup could lose a mismatch warning if an edit disappears
+    /// between reads. Only linked reads pay for the extra sender lookup.
+    pub async fn linked_event(
         &self,
         account_id: Uuid,
         event_id: &str,
-    ) -> Result<Option<AppliedEdit>, StoreError> {
-        let latest_edit = latest_edit_lateral();
-        let root_redaction = crate::event_visibility::redaction_matches("rr", "e");
-        let sql = format!(
-            "SELECT edit.new_content AS content, edit.new_body AS body, sd.sender_trust \
-             FROM events e \
-             {latest_edit} \
-             LEFT JOIN event_sender_device_keys sd \
-                 ON sd.account_id = e.account_id AND sd.event_id = edit.edit_event_id \
-             WHERE e.account_id = $1 AND e.event_id = $2 \
-               AND edit.edit_event_id IS NOT NULL \
-               AND NOT EXISTS (SELECT 1 FROM events rr WHERE {root_redaction})"
-        );
-        let row = sqlx_core::query_as::query_as::<Postgres, AppliedEdit>(&sql)
+    ) -> Result<Option<LinkedEventRow>, StoreError> {
+        static SQL: LazyLock<String> = LazyLock::new(|| {
+            let select = timeline_select(
+                "edit.new_body AS edit_body, CASE WHEN r.event_id IS NULL THEN (\
+                    SELECT ed.sender_trust FROM event_sender_device_keys ed \
+                    WHERE ed.account_id = e.account_id AND ed.event_id = edit.edit_event_id\
+                ) END AS edit_sender_trust,",
+            );
+            format!("{select} WHERE e.account_id = $1 AND e.event_id = $2")
+        });
+        Ok(sqlx_core::query_as::query_as(SQL.as_str())
             .bind(account_id)
             .bind(event_id)
             .fetch_optional(&self.read_pool)
-            .await?;
-        Ok(row)
+            .await?)
     }
 
     /// The forensic edit history of an event (M8): every `m.replace` targeting

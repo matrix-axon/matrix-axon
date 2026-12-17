@@ -13510,6 +13510,10 @@
                 "type": "string",
                 "description": "Matrix user ID of the sender."
               },
+              "sender_mismatch": {
+                "type": "boolean",
+                "description": "True when the original or its applied edit has a mismatched sender.\nIndependent of the displayed edit's `sender_trust`. False for masked\ncontent. Older servers omit this field."
+              },
               "sender_trust": {
                 "type": [
                   "string",
@@ -18854,6 +18858,10 @@
           "sender": {
             "type": "string",
             "description": "Matrix user ID of the sender."
+          },
+          "sender_mismatch": {
+            "type": "boolean",
+            "description": "True when the original or its applied edit has a mismatched sender.\nIndependent of the displayed edit's `sender_trust`. False for masked\ncontent. Older servers omit this field."
           },
           "sender_trust": {
             "type": [

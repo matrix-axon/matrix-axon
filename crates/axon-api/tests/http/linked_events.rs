@@ -56,7 +56,8 @@ fn fetched(room_id: &str, event_id: &str, content: Value) -> FetchedEvent {
         relates_to: None,
         redacted: false,
         edited: true,
-        sender_trust: Some("mismatched_sender".to_owned()),
+        sender_trust: Some("verified".to_owned()),
+        sender_mismatch: true,
     }
 }
 
@@ -147,12 +148,14 @@ async fn a_stored_redacted_event_is_masked() {
     let account_id = account(&store).await;
     let room = format!("!cards-{}:localhost", Uuid::new_v4());
     let event_id = insert_message(&store, account_id, &room, 1_000, "secret").await;
+    record_trust(&store, account_id, &event_id, "mismatched_sender").await;
     insert_redaction(&store, account_id, &room, 2_000, &event_id).await;
     let app = app(store, never(), Arc::new(StubMediaProxy));
 
     let (status, body) = get(&app, &uri(account_id, &room, &event_id)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["redacted"], true);
+    assert_eq!(body["data"]["sender_mismatch"], false);
     assert_eq!(body["data"]["content"], Value::Null);
     assert_eq!(body["data"]["body"], Value::Null);
 }
@@ -194,7 +197,8 @@ async fn an_unstored_event_is_read_from_the_homeserver() {
     assert_eq!(data["source"], "homeserver");
     assert_eq!(data["body"], "from the homeserver");
     assert_eq!(data["edited"], true);
-    assert_eq!(data["sender_trust"], "mismatched_sender");
+    assert_eq!(data["sender_trust"], "verified");
+    assert_eq!(data["sender_mismatch"], true);
     assert_eq!(data["type"], "m.room.message");
     assert_eq!(
         source.reads(),
@@ -422,7 +426,7 @@ async fn record_trust(store: &Store, account_id: Uuid, event_id: &str, verdict: 
             forwarded: false,
             forwarder_user_id: None,
             forwarder_device_id: None,
-            device_id: Some("DEVICE"),
+            device_id: (verdict != "mismatched_sender").then_some("DEVICE"),
             verification_state: "unverified",
             sender_trust: Some(verdict),
         })
@@ -517,7 +521,7 @@ async fn a_stored_edits_own_trust_verdict_is_returned() {
     let account_id = account(&store).await;
     let room = format!("!cards-{}:localhost", Uuid::new_v4());
     let original = insert_message(&store, account_id, &room, 1_000, "first").await;
-    record_trust(&store, account_id, &original, "verified").await;
+    record_trust(&store, account_id, &original, "mismatched_sender").await;
     let first_edit = edit(&store, account_id, &room, &original, 2_000, "second").await;
     record_trust(&store, account_id, &first_edit, "verification_violation").await;
     let app = app(store.clone(), never(), Arc::new(StubMediaProxy));
@@ -527,6 +531,7 @@ async fn a_stored_edits_own_trust_verdict_is_returned() {
     assert_eq!(body["data"]["body"], "second");
     assert_eq!(body["data"]["edited"], true);
     assert_eq!(body["data"]["sender_trust"], "verification_violation");
+    assert_eq!(body["data"]["sender_mismatch"], true);
 
     // A later edit with no recorded verdict (sent unencrypted, say) has none.
     edit(&store, account_id, &room, &original, 3_000, "third").await;
@@ -534,12 +539,38 @@ async fn a_stored_edits_own_trust_verdict_is_returned() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["body"], "third");
     assert_eq!(body["data"]["sender_trust"], Value::Null);
+    assert_eq!(body["data"]["sender_mismatch"], true);
 
     // An unedited event keeps its own verdict.
     let plain = insert_message(&store, account_id, &room, 4_000, "plain").await;
     record_trust(&store, account_id, &plain, "verified").await;
     let (_, body) = get(&app, &uri(account_id, &room, &plain)).await;
     assert_eq!(body["data"]["sender_trust"], "verified");
+    assert_eq!(body["data"]["sender_mismatch"], false);
+
+    // Even a replacement without a body has its own verdict. It must
+    // never display the original text under the replacement's verdict.
+    let changed = insert_relation(
+        &store,
+        account_id,
+        &room,
+        "@alice:localhost",
+        5_000,
+        "m.room.message",
+        json!({"msgtype":"m.text", "body":"* fallback", "m.new_content":{"msgtype":"m.text"}}),
+        json!({"rel_type":"m.replace", "event_id":plain}),
+    )
+    .await;
+    record_trust(&store, account_id, &changed, "mismatched_sender").await;
+    let (_, body) = get(&app, &uri(account_id, &room, &plain)).await;
+    assert_eq!(body["data"]["body"], Value::Null);
+    assert_eq!(body["data"]["sender_trust"], "mismatched_sender");
+    assert_eq!(body["data"]["sender_mismatch"], true);
+
+    insert_redaction(&store, account_id, &room, 6_000, &changed).await;
+    let (_, body) = get(&app, &uri(account_id, &room, &plain)).await;
+    assert_eq!(body["data"]["body"], "plain");
+    assert_eq!(body["data"]["sender_mismatch"], false);
 }
 
 /// A fresh read that finds the event gone withdraws its kept media; a
