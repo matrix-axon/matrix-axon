@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.96"
 name = "matrix-sdk-base"
-version = "0.20.0"
+version = "0.20.1"
 authors = ["Damir Jelić <poljar@termina.org.uk>"]
 build = false
 autolib = false
@@ -145,17 +145,17 @@ optional = true
 default-features = false
 
 [dependencies.matrix-sdk-common]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.matrix-sdk-crypto]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.matrix-sdk-store-encryption]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.matrix-sdk-test]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.regex]
@@ -272,10 +272,10 @@ version = "1.5.0"
 default-features = false
 
 [dev-dependencies.matrix-sdk-test]
-version = "0.20.0"
+version = "0.20.1"
 
 [dev-dependencies.matrix-sdk-test-utils]
-version = "0.20.0"
+version = "0.20.1"
 
 [dev-dependencies.proptest]
 version = "1.12.0"

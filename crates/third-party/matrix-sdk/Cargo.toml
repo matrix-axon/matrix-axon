@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.96"
 name = "matrix-sdk"
-version = "0.20.0"
+version = "0.20.1"
 authors = ["Damir Jelić <poljar@termina.org.uk>"]
 build = "build.rs"
 include = [
@@ -253,31 +253,31 @@ version = "0.2.2"
 version = "0.3.2"
 
 [dependencies.matrix-sdk-base]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.matrix-sdk-common]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.matrix-sdk-ffi-macros]
 version = "0.7.0"
 optional = true
 
 [dependencies.matrix-sdk-indexeddb]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 default-features = false
 
 [dependencies.matrix-sdk-search]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.matrix-sdk-sqlite]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 default-features = false
 
 [dependencies.matrix-sdk-test]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.mime]
@@ -469,14 +469,14 @@ features = [
 ]
 
 [dev-dependencies.matrix-sdk-base]
-version = "0.20.0"
+version = "0.20.1"
 features = ["testing"]
 
 [dev-dependencies.matrix-sdk-test]
-version = "0.20.0"
+version = "0.20.1"
 
 [dev-dependencies.matrix-sdk-test-utils]
-version = "0.20.0"
+version = "0.20.1"
 
 [dev-dependencies.rand]
 version = "0.10.4"

@@ -88,9 +88,9 @@ fs4 = { version = "0.13" }
 # Matrix. Keep the SDK's default features (they carry its intended TLS/HTTP
 # stack — 0.20 exposes no standalone tls feature). Extra features are added at
 # the crate level.
-matrix-sdk    = { version = "=0.20.0" }
-matrix-sdk-ui = { version = "=0.20.0" }
-matrix-sdk-base = { version = "=0.20.0" }
+matrix-sdk    = { version = "=0.20.1" }
+matrix-sdk-ui = { version = "=0.20.1" }
+matrix-sdk-base = { version = "=0.20.1" }
 ruma-html = { version = "0.10" }
 # Match the matrix-sdk dependency's validator so browse hints and join routing
 # accept the same server names. Check with cargo tree -i ruma-identifiers-validation

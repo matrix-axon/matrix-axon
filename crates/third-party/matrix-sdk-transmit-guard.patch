@@ -73,7 +73,7 @@
  };
  #[cfg(feature = "e2e-encryption")]
  use crate::{
-@@ -2381,6 +2382,7 @@
+@@ -2415,6 +2416,7 @@
              request,
              config: None,
              send_progress: Default::default(),
@@ -81,7 +81,7 @@
          }
      }
  
-@@ -2397,6 +2399,25 @@
+@@ -2431,6 +2433,25 @@
          for<'a> <Request::PathBuilder as PathBuilder>::Input<'a>: SendOutsideWasm + SyncOutsideWasm,
          HttpError: From<FromHttpResponseError<Request::EndpointError>>,
      {
@@ -107,7 +107,7 @@
          let homeserver = self.homeserver().to_string();
          let access_token = self.access_token();
          let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
-@@ -2407,13 +2428,14 @@
+@@ -2441,13 +2462,14 @@
          let result = self
              .inner
              .http_client
@@ -123,7 +123,7 @@
              )
              .await;
  
-@@ -6157,6 +6179,7 @@
+@@ -6191,6 +6213,7 @@
              request: upload_request,
              config: None,
              send_progress: SharedObservable::new(TransmissionProgress::default()),

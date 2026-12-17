@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.96"
 name = "matrix-sdk-crypto"
-version = "0.20.0"
+version = "0.20.1"
 authors = ["Damir Jelić <poljar@termina.org.uk>"]
 build = false
 include = [
@@ -150,14 +150,14 @@ version = "0.2.0"
 default-features = false
 
 [dependencies.matrix-sdk-common]
-version = "0.20.0"
+version = "0.20.1"
 
 [dependencies.matrix-sdk-qrcode]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.matrix-sdk-test]
-version = "0.20.0"
+version = "0.20.1"
 optional = true
 
 [dependencies.pbkdf2]
@@ -349,10 +349,10 @@ features = [
 ]
 
 [dev-dependencies.matrix-sdk-test]
-version = "0.20.0"
+version = "0.20.1"
 
 [dev-dependencies.matrix-sdk-test-utils]
-version = "0.20.0"
+version = "0.20.1"
 
 [dev-dependencies.proptest]
 version = "1.12.0"
