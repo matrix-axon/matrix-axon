@@ -479,8 +479,8 @@ export function createFavouriteStore(deps: {
   const pendingKeys = new Set<string>()
   const localDrop = new Set<string>()
   /**
-   * Local pins removed at once by `setLowPriority`, with their index, so a
-   * failed write can put them back. A pin held back in `localDrop` instead
+   * Local pins removed at once by `setLowPriority` or `unpin`, with their
+   * index, so a failed write can put them back. A pin held back in `localDrop` instead
    * would keep the room a favourite on screen until the write lands.
    */
   const droppedPins = new Map<string, number>()
@@ -803,10 +803,14 @@ export function createFavouriteStore(deps: {
       }
       if (!ok) {
         skipPasses = 1
-        error.value =
-          batch.puts.length + batch.deletes.length === 0
-            ? 'Could not update low priority'
-            : 'Could not update favorites'
+        // Clearing low priority from a dropped local pin is an unpin, so it
+        // is named for the favorite the user changed.
+        const favouriteEdit =
+          batch.puts.length + batch.deletes.length > 0 ||
+          batch.lowPriorityDeletes.some((key) => droppedPins.has(key))
+        error.value = favouriteEdit
+          ? 'Could not update favorites'
+          : 'Could not update low priority'
         for (const [key, tagGeneration] of gens) {
           restoreKey(key, tagGeneration)
         }
@@ -915,14 +919,24 @@ export function createFavouriteStore(deps: {
   function unpin(key: string): void {
     captureIfReady()
     const tags = tagsOf(key)
+    // A room tagged both ways, or a local pin tagged low priority, shows as
+    // a favourite only, so unpinning it must not reveal a low-priority tag
+    // the user was shown as off.
     if (!isFavourite({ tags: tags ?? [] })) {
-      if (settings.pinnedRooms.peek().includes(key)) {
+      if (!settings.pinnedRooms.peek().includes(key)) return
+      if (
+        isLowPriority({ tags: tags ?? [] }) &&
+        writeTags(key, withoutLowPriority(tags))
+      ) {
+        // A failed write puts the pin back (`restoreKey`), or the restored
+        // tag would sink the room.
+        dropPinNow(key)
+        schedule(true)
+      } else {
         removePinned([key])
       }
       return
     }
-    // A room tagged both ways shows as a favourite only, so unpinning it
-    // must not reveal a low-priority tag the user was shown as off.
     if (!writeTags(key, withoutLowPriority(withoutFavourite(tags)))) {
       return
     }
@@ -981,11 +995,7 @@ export function createFavouriteStore(deps: {
     if (plan.kind === 'noop') {
       return
     }
-    if (plan.kind === 'drop-local') {
-      removePinned([plan.key])
-      return
-    }
-    if (plan.kind === 'unpin') {
+    if (plan.kind === 'drop-local' || plan.kind === 'unpin') {
       unpin(plan.key)
       return
     }
