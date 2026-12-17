@@ -72,6 +72,9 @@ Older clients ignore unknown fields.
 After a successful `set_tag` / `remove_tag`, upsert the room's `m.tag` row so
 the next `GET /v1/rooms` is correct without waiting for the sync echo.
 
+`PUT` / `DELETE …/rooms/{room_id}/direct` (added later) does the same for `m.direct`.
+It edits the map it has just read from the homeserver, one edit at a time per account, because the whole map is one value and a stale copy would undo another client's change.
+
 On a successful `persist_account_data` for `m.tag` or `m.direct` (sync ingest
 **and** the write-path upsert), publish:
 

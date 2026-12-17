@@ -191,6 +191,10 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
 - `PUT` on the same path takes `{ mode }` and returns the same shape.
 - `RoomDto` gains `notification_mode` and `effective_notification_mode`, both additive.
   The room list can then show a muted or mentions-only indicator without a request per room.
+  The sync engine stores them per room in `room_notification_modes`, so a room-list delta ([ADR 0134](0134-incremental-room-list-reads.md)) carries a change.
+  Both are `null` until the engine has captured the room.
+  `effective_notification_mode` is also `null` for a room on `default` while Axon does not know whether the room is encrypted and the account's defaults differ on that.
+  The list never asks the homeserver, which could cost one request per room; the route above does.
 - `GET` / `PUT /v1/accounts/{account_id}/notification-settings` read and set the account defaults:
 
   ```json
@@ -208,6 +212,8 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
   A change made in Element then reaches open clients.
   Raw `m.push_rules` stays off the live bus.
   The frame is a derived signal, and clients refetch what they display.
+  It is sent after the room list's modes are stored.
+  It is also sent when those modes change without a push rule changing, as when a third member joins a one-to-one room on `default`.
 
 Nothing in the counting, toast or push paths changes.
 They already follow the rules.
