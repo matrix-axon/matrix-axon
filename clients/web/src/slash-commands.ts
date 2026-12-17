@@ -13,6 +13,8 @@ export const SLASH_COMMAND = {
   knock: '/knock',
   leave: '/leave',
   literal: '/literal',
+  mute: '/mute',
+  notify: '/notify',
   pin: '/pin',
   rainbow: '/rainbow',
   react: '/react',
@@ -26,6 +28,7 @@ export const SLASH_COMMAND = {
   spoiler: '/spoiler',
   thread: '/thread',
   unreadthreads: '/unreadthreads',
+  unmute: '/unmute',
   unpin: '/unpin',
   forget: '/forget',
   whereami: '/whereami',
@@ -152,6 +155,21 @@ export const SLASH_COMMANDS: SlashCommandSpec[] = [
     name: SLASH_COMMAND.unpin,
     usage: '/unpin [room]',
     description: 'Unpin a room',
+  },
+  {
+    name: SLASH_COMMAND.notify,
+    usage: '/notify <all|mentions|mute|default>',
+    description: "Set this room's notifications",
+  },
+  {
+    name: SLASH_COMMAND.mute,
+    usage: '/mute',
+    description: 'Mute this room',
+  },
+  {
+    name: SLASH_COMMAND.unmute,
+    usage: '/unmute',
+    description: 'Unmute this room, back to your default',
   },
   {
     name: SLASH_COMMAND.sort,

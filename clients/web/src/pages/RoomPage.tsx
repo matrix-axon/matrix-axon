@@ -39,6 +39,10 @@ import {
   RoomIdentityWarning,
 } from '../components/RoomIdentityWarning'
 import { roomDetailsKey } from '../stores/room-details'
+import {
+  notificationModeLabel,
+  type RoomNotificationSetting,
+} from '../stores/room-notification-mode'
 import { usePinnedMessages } from '../stores/use-pinned-messages'
 import {
   PinnedMessagesToggle,
@@ -256,6 +260,7 @@ export function RoomPage() {
     accounts,
     rooms,
     roomDetails,
+    roomNotificationMode,
     activeRoom,
     activeThread,
     live,
@@ -1925,6 +1930,9 @@ export function RoomPage() {
     if (command.kind === 'knock') {
       return handleRoomEntryCommand(command)
     }
+    if (command.kind === 'notify' || command.kind === 'unmute') {
+      return handleNotificationCommand(command)
+    }
     if (command.kind === 'pin' || command.kind === 'unpin') {
       if (command.target === null) {
         const key = roomKey({ account_id: accountId, room_id: roomId })
@@ -2186,6 +2194,62 @@ export function RoomPage() {
       return false
     }
     location.route(localRoomPath(accountId, result.roomId, null))
+    return true
+  }
+
+  /**
+   * `/notify`, `/mute` and `/unmute` (ADR 0145 § 5). `/unmute` returns a muted
+   * room to the account default, and leaves any other mode alone, so it never
+   * undoes a mentions-only setting.
+   */
+  const handleNotificationCommand = async (
+    command:
+      { kind: 'notify'; setting: RoomNotificationSetting } | { kind: 'unmute' },
+  ): Promise<boolean> => {
+    timeline.error.value = null
+    if (room === undefined) {
+      timeline.error.value = 'Join this room to change its notifications.'
+      return false
+    }
+    let setting: RoomNotificationSetting
+    if (command.kind === 'unmute') {
+      setRoomEntryStatus('Checking notifications…')
+      let current: Awaited<ReturnType<typeof roomNotificationMode.read>>
+      try {
+        current = await roomNotificationMode.read(accountId, roomId)
+      } finally {
+        setRoomEntryStatus(null)
+      }
+      if (!current.ok) {
+        timeline.error.value =
+          current.unsupported === true
+            ? current.message
+            : `Could not read notifications: ${current.message}`
+        return false
+      }
+      if (current.value.mode !== 'mute') {
+        timeline.error.value = 'This room is not muted.'
+        return true
+      }
+      setting = 'default'
+    } else {
+      setting = command.setting
+    }
+    setRoomEntryStatus(
+      command.kind === 'unmute'
+        ? 'Unmuting this room…'
+        : notifyPendingMessage(setting),
+    )
+    let result: Awaited<ReturnType<typeof roomNotificationMode.set>>
+    try {
+      result = await roomNotificationMode.set(accountId, roomId, setting)
+    } finally {
+      setRoomEntryStatus(null)
+    }
+    if (!result.ok) {
+      timeline.error.value = result.message
+      return false
+    }
     return true
   }
 
@@ -2681,7 +2745,8 @@ export function RoomPage() {
                 : `Message ${composerLabelTitle}`
             }
             // `roomEntryStatus` is set only while a later /join, /knock, /dm,
-            // /invite or invite cancel is in flight, and cleared when it ends.
+            // /invite, invite cancel or notification command is in flight,
+            // and cleared when it ends.
             // It goes first because it describes the command just typed; a
             // pending leave or forget is store state and shows again after.
             status={roomEntryStatus ?? membershipStatus ?? undefined}
@@ -4172,6 +4237,7 @@ type ComposerCommand =
   | { kind: 'jump'; date: string | null }
   | { kind: 'knock'; target: string; reason: string | null }
   | { kind: 'leave' }
+  | { kind: 'notify'; setting: RoomNotificationSetting }
   | { kind: 'pin'; target: string | null }
   | { kind: 'react'; reaction: string | null }
   | { kind: 'refresh' }
@@ -4181,6 +4247,7 @@ type ComposerCommand =
   | { kind: 'shortcuts' }
   | { kind: 'sort'; value: RoomSort | null }
   | { kind: 'thread' }
+  | { kind: 'unmute' }
   | { kind: 'unpin'; target: string | null }
   | { kind: 'unreadthreads' }
   | { kind: 'usage'; name: SlashCommandName }
@@ -4294,6 +4361,22 @@ function parseComposerCommand(body: string): ComposerCommand | null {
       ? { kind: 'forget' }
       : { kind: 'usage', name: commandName }
   }
+  if (commandName === SLASH_COMMAND.notify) {
+    const setting = NOTIFY_ARGUMENTS.get(args.toLowerCase())
+    return setting === undefined
+      ? { kind: 'usage', name: commandName }
+      : { kind: 'notify', setting }
+  }
+  if (commandName === SLASH_COMMAND.mute) {
+    return args === ''
+      ? { kind: 'notify', setting: 'mute' }
+      : { kind: 'usage', name: commandName }
+  }
+  if (commandName === SLASH_COMMAND.unmute) {
+    return args === ''
+      ? { kind: 'unmute' }
+      : { kind: 'usage', name: commandName }
+  }
   if (commandName === SLASH_COMMAND.pin) {
     return { kind: 'pin', target: args === '' ? null : args }
   }
@@ -4325,6 +4408,29 @@ function parseComposerCommand(body: string): ComposerCommand | null {
     return { kind: 'whereami' }
   }
   return null
+}
+
+/** `/notify` arguments; `mentions` is the short spelling the usage line shows. */
+const NOTIFY_ARGUMENTS: ReadonlyMap<string, RoomNotificationSetting> = new Map<
+  string,
+  RoomNotificationSetting
+>([
+  ['all', 'all'],
+  ['mentions', 'mentions_and_keywords'],
+  ['mentions_and_keywords', 'mentions_and_keywords'],
+  ['mute', 'mute'],
+  ['default', 'default'],
+])
+
+function notifyPendingMessage(setting: RoomNotificationSetting): string {
+  switch (setting) {
+    case 'mute':
+      return 'Muting this room…'
+    case 'default':
+      return 'Setting notifications to your default…'
+    default:
+      return `Setting notifications to ${notificationModeLabel(setting).toLowerCase()}…`
+  }
 }
 
 function parseSpoilerArg(arg: string): [string | null, string] {
