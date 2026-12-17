@@ -901,3 +901,81 @@ async fn a_queued_attempt_expires() {
 
     common::cleanup_account(&pool, account_id).await;
 }
+
+/// ADR 0143 section 5: when admission is full, a request that only looks a
+/// send up is still answered, without a lock or a claim; one that would
+/// reserve an attempt is `None`.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_lookup_answers_without_reserving_or_claiming() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-send-lookup").await;
+    let txn = Txn::new(account_id);
+    let first = staged(&store, account_id).await;
+    let lookup = |retry_of, ids: &'static [Uuid]| {
+        let request = txn.request(retry_of, ids);
+        let store = store.clone();
+        async move { store.lookup_media_send_admission(&request).await.unwrap() }
+    };
+    // A new transaction would reserve; a retry of one is a conflict.
+    assert!(lookup(None, &[]).await.is_none());
+    assert!(matches!(
+        lookup(Some(1), &[]).await,
+        Some(MediaSendAdmission::Conflict(
+            MediaSendConflict::NoAcceptedAttempt
+        ))
+    ));
+
+    let (send_id, attempt) = txn.admit(&store, None, &[first]).await;
+    let other = staged(&store, account_id).await;
+    let request = txn.request(None, std::slice::from_ref(&other));
+    let Some(MediaSendAdmission::Existing(record)) =
+        store.lookup_media_send_admission(&request).await.unwrap()
+    else {
+        panic!("a replay is a lookup");
+    };
+    assert_eq!(record.send_id, send_id);
+    assert_eq!(
+        upload_row(&pool, other).await,
+        Some(("staged".into(), None)),
+        "nothing is claimed"
+    );
+    let mut conflicting = Txn::new(account_id);
+    conflicting.txn_id.clone_from(&txn.txn_id);
+    conflicting.fingerprint = [8; 32];
+    assert!(matches!(
+        store
+            .lookup_media_send_admission(&conflicting.request(None, &[]))
+            .await
+            .unwrap(),
+        Some(MediaSendAdmission::Conflict(MediaSendConflict::Fingerprint))
+    ));
+
+    // A retry the failed send can take would reserve.
+    store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::Failed {
+                error_code: "upstream_error",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .expect("settled");
+    assert!(store
+        .lookup_media_send_admission(&txn.request(Some(1), &[]))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        store
+            .lookup_media_send_admission(&txn.request(Some(2), &[]))
+            .await
+            .unwrap(),
+        Some(MediaSendAdmission::Conflict(MediaSendConflict::StaleRetry))
+    ));
+}

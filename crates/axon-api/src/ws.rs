@@ -22,6 +22,8 @@
 //! `account.own_identity_changed` reports the account's master-key replacement
 //! and whether its device still needs to be cross-signed (ADR 0136).
 //! `invite.added` / `invite.removed` carry the pending-invite inbox (ADR 0091).
+//! `media_send.updated` carries an asynchronous media send's committed
+//! status (ADR 0143 section 3).
 //! `account_data.changed` carries persisted Matrix account data (`m.tag`,
 //! `m.direct`, …; ADR 0103). `preferences.changed` carries instance-wide
 //! preference writes (`space_order`, `message_gestures`).
@@ -370,6 +372,10 @@ const NOTIFICATION_SETTINGS_CHANGED: &str = "notification_settings.changed";
 #[derive(Debug, Serialize)]
 struct NotificationSettingsFramePayload {}
 
+/// The `type` tag for an asynchronous media send's new committed status (ADR
+/// 0143 section 3). The payload is the status, as its `GET` returns it.
+const MEDIA_SEND_UPDATED: &str = "media_send.updated";
+
 /// The `type` tag for a newly persisted (or refreshed) pending invite
 /// (ADR 0091).
 const INVITE_ADDED: &str = "invite.added";
@@ -641,6 +647,11 @@ fn encode_frame(frame: LiveFrame) -> Result<String, serde_json::Error> {
             kind: NOTIFICATION_SETTINGS_CHANGED,
             account_id: frame.account_id,
             payload: NotificationSettingsFramePayload {},
+        }),
+        LiveFrame::MediaSendUpdated(status) => serde_json::to_string(&WsEnvelope {
+            kind: MEDIA_SEND_UPDATED,
+            account_id: status.account_id,
+            payload: crate::dto::MediaSendStatusDto::from(status),
         }),
         LiveFrame::PreferencesChanged(frame) => serde_json::to_string(&WsEnvelope {
             kind: PREFERENCES_CHANGED,
@@ -1187,6 +1198,83 @@ mod tests {
         assert_eq!(v["payload"]["is_direct"], true);
         assert_eq!(v["payload"]["encrypted"], false);
         assert_eq!(v["payload"]["invited_at"], "2026-08-14T12:00:00+00:00");
+    }
+
+    /// ADR 0143 section 3: the payload is the send's status, with only the
+    /// fields its state carries.
+    #[test]
+    fn media_send_updated_frame_wire_shape() {
+        use axon_core::media_attempt::{MediaSendPhase, MediaSendStatus};
+        let account_id = Uuid::new_v4();
+        let send_id = Uuid::new_v4();
+        let status = |state, event_id: Option<&str>, error_code: Option<&str>| MediaSendStatus {
+            account_id,
+            room_id: "!r:localhost".to_owned(),
+            send_id,
+            txn_id: "t1".to_owned(),
+            attempt: 2,
+            revision: 7,
+            state,
+            event_id: event_id.map(str::to_owned),
+            error_code: error_code.map(str::to_owned),
+            retry_allowed: true,
+            reconciliation_open: true,
+        };
+        let v = decode(LiveFrame::MediaSendUpdated(status(
+            MediaSendPhase::Sent,
+            Some("$e"),
+            None,
+        )));
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "type": "media_send.updated",
+                "account_id": account_id,
+                "payload": {
+                    "send_id": send_id,
+                    "txn_id": "t1",
+                    "room_id": "!r:localhost",
+                    "attempt": 2,
+                    "revision": 7,
+                    "state": "sent",
+                    "event_id": "$e",
+                },
+            })
+        );
+        let failed = decode(LiveFrame::MediaSendUpdated(status(
+            MediaSendPhase::Failed,
+            None,
+            Some("upstream_error"),
+        )));
+        assert_eq!(
+            failed["payload"]["error"],
+            serde_json::json!({"code": "upstream_error", "retry_allowed": true})
+        );
+        assert!(failed["payload"].get("reconciliation_open").is_none());
+        let unknown = decode(LiveFrame::MediaSendUpdated(status(
+            MediaSendPhase::OutcomeUnknown,
+            None,
+            None,
+        )));
+        assert_eq!(unknown["payload"]["state"], "outcome_unknown");
+        assert_eq!(unknown["payload"]["reconciliation_open"], true);
+        assert!(unknown["payload"].get("error").is_none());
+        let queued = decode(LiveFrame::MediaSendUpdated(status(
+            MediaSendPhase::Queued,
+            None,
+            None,
+        )));
+        let mut keys: Vec<_> = queued["payload"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["attempt", "revision", "room_id", "send_id", "state", "txn_id"]
+        );
     }
 
     #[test]

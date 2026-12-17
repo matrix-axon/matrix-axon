@@ -135,6 +135,28 @@ pub(super) fn formatted<'a>(
     }
 }
 
+/// Everything both `send-media` routes check before claiming any upload (ADR
+/// 0143 section 1): `info`, `txn_id` and distinct upload ids, then the
+/// preview preflight with `url_previews`, or the caption's formatting
+/// without. Formatting without a caption has nothing to format, so it is
+/// rejected rather than sent as an empty-but-formatted body.
+pub(super) fn check_send_media(
+    req: &SendMediaRequest,
+    fields: &MediaFields,
+) -> Result<(), ApiError> {
+    fields.validate()?;
+    if req.url_previews.is_some() {
+        return super::bundled_previews::Request::from(req).validate();
+    }
+    formatted(&req.format, &req.formatted_body)?;
+    if req.formatted_body.is_some() && req.caption.as_deref().is_none_or(str::is_empty) {
+        return Err(ApiError::bad_request(
+            "format and formatted_body require a caption",
+        ));
+    }
+    Ok(())
+}
+
 /// Send a message
 ///
 /// Send a plain-text message to a room.
@@ -251,10 +273,9 @@ pub async fn send_media(
 ) -> Result<ApiResponse<SendResultDto>, ApiError> {
     // Validate before claiming: a malformed request must not consume an upload.
     let fields = MediaFields::from(&req);
-    fields.validate()?;
+    check_send_media(&req, &fields)?;
     if req.url_previews.is_some() {
-        let request = super::bundled_previews::Request::from(req);
-        request.validate()?;
+        let request = super::bundled_previews::Request::from(&req);
         let task_uploads = uploads.clone();
         let response = deduplicated(&*uploads, account_id, &room_id, &fields, |txn| {
             super::bundled_previews::send(
@@ -270,17 +291,9 @@ pub async fn send_media(
         .await?;
         return Ok(include_room_key_withheld(response, &store, account_id, &room_id).await);
     }
-    formatted(&req.format, &req.formatted_body)?;
     // An empty caption is no caption, as on the edit path (`set_media_caption`
-    // in `axon-sync`): the filename stays the event body. Formatting without a
-    // caption has nothing to format, so it is rejected rather than sent as an
-    // empty-but-formatted body.
+    // in `axon-sync`): the filename stays the event body.
     let caption = req.caption.filter(|caption| !caption.is_empty());
-    if req.formatted_body.is_some() && caption.is_none() {
-        return Err(ApiError::bad_request(
-            "format and formatted_body require a caption",
-        ));
-    }
     let formatted_body = req.formatted_body;
     let (reply_to, thread_root) = (req.reply_to, req.thread_root);
     let task_uploads = uploads.clone();

@@ -56,6 +56,21 @@ pub(crate) struct DecodedPreview {
 /// Sniff, check and decode a staged preview image: PNG, JPEG or WebP, a type
 /// that matches its bytes, at most 2 MiB and 4,000,000 pixels, decoded under
 /// a 32 MiB allocation cap.
+/// Validate a read preview image on the blocking pool, holding `permit`
+/// until the decode ends.
+async fn validate_preview_with(
+    permit: tokio::sync::OwnedSemaphorePermit,
+    upload: ClaimedUpload,
+) -> Result<axon_core::link_preview::PreviewImage, StageUploadError> {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        validate_preview_image(upload)
+    })
+    .await
+    .map_err(|_| StageUploadError::Internal("preview decoder task failed".into()))
+    .and_then(|value| value)
+}
+
 pub(crate) fn decode_preview_image(
     upload: ClaimedUpload,
 ) -> Result<DecodedPreview, StageUploadError> {
@@ -159,6 +174,61 @@ impl FilesystemStagedUploads {
             .is_err()
         {
             tracing::warn!(%account_id, %upload_id, "failed to release a send thumbnail; boot reconciliation will");
+        }
+    }
+
+    /// A staging slot for decoding a preview image, within
+    /// `media.upload_request_timeout_secs`.
+    async fn preview_decoder_permit(
+        &self,
+    ) -> Result<tokio::sync::OwnedSemaphorePermit, StageUploadError> {
+        tokio::time::timeout(
+            self.upload_timeout,
+            self.concurrent_uploads.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| StageUploadError::Timeout("preview decoder capacity timed out".into()))?
+        .map_err(|_| StageUploadError::Internal("preview decoder capacity closed".into()))
+    }
+
+    /// Validate a client thumbnail that is read and claimed, and normalise it
+    /// to ADR 0142 section 2, within `budget` for the decoder permit wait,
+    /// the decode, the normalisation and the encode. Neither claims nor
+    /// releases anything.
+    async fn normalise_send_thumbnail(
+        &self,
+        upload: ClaimedUpload,
+        budget: Duration,
+    ) -> Result<SendThumbnail, StageUploadError> {
+        let deadline = tokio::time::Instant::now() + budget;
+        let Ok(permit) =
+            tokio::time::timeout_at(deadline, self.concurrent_uploads.clone().acquire_owned())
+                .await
+        else {
+            return Ok(SendThumbnail::Skipped("decoder_busy"));
+        };
+        let Ok(permit) = permit else {
+            // Closed only at shutdown.
+            return Err(StageUploadError::Internal(
+                "thumbnail decoder capacity closed".into(),
+            ));
+        };
+        // The work keeps its permit until it finishes, even once the budget
+        // has run out and nobody waits for it: a timed-out thumbnail still
+        // occupies one staging slot (of `media.max_concurrent_uploads`) until
+        // its decode ends, which bounds how many decodes run at once.
+        let work = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let decoded = decode_preview_image(upload)?;
+            crate::send_thumbnail::normalise(&decoded.image, decoded.orientation)
+                .map_err(|_| StageUploadError::Invalid("thumbnail could not be re-encoded".into()))
+        });
+        match tokio::time::timeout_at(deadline, work).await {
+            Err(_) => Ok(SendThumbnail::Skipped("budget_expired")),
+            Ok(Err(_)) => Err(StageUploadError::Internal(
+                "thumbnail decoder task failed".into(),
+            )),
+            Ok(Ok(result)) => result.map(SendThumbnail::Ready),
         }
     }
 
@@ -453,12 +523,7 @@ impl FilesystemStagedUploads {
     }
 
     fn to_api_kind(kind: MediaUploadKind) -> axon_api::MediaUploadKindDto {
-        match kind {
-            MediaUploadKind::Image => axon_api::MediaUploadKindDto::Image,
-            MediaUploadKind::File => axon_api::MediaUploadKindDto::File,
-            MediaUploadKind::Video => axon_api::MediaUploadKindDto::Video,
-            MediaUploadKind::Audio => axon_api::MediaUploadKindDto::Audio,
-        }
+        kind.into()
     }
 
     /// Boot-time reconcile for the M15c staged-upload leaks (ADR 0059, GH
@@ -732,13 +797,7 @@ impl StagedUploadService for FilesystemStagedUploads {
         account_id: Uuid,
         upload_id: Uuid,
     ) -> Result<axon_core::link_preview::PreviewImage, StageUploadError> {
-        let permit = tokio::time::timeout(
-            self.upload_timeout,
-            self.concurrent_uploads.clone().acquire_owned(),
-        )
-        .await
-        .map_err(|_| StageUploadError::Timeout("preview decoder capacity timed out".into()))?
-        .map_err(|_| StageUploadError::Internal("preview decoder capacity closed".into()))?;
+        let permit = self.preview_decoder_permit().await?;
         let upload = self
             .claim_bounded(
                 account_id,
@@ -746,13 +805,7 @@ impl StagedUploadService for FilesystemStagedUploads {
                 axon_core::link_preview::MAX_IMAGE_BYTES,
             )
             .await?;
-        let result = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            validate_preview_image(upload)
-        })
-        .await
-        .map_err(|_| StageUploadError::Internal("preview decoder task failed".into()))
-        .and_then(|value| value);
+        let result = validate_preview_with(permit, upload).await;
         if result.is_err()
             && self
                 .store
@@ -779,46 +832,12 @@ impl StagedUploadService for FilesystemStagedUploads {
                 axon_core::link_preview::MAX_IMAGE_BYTES,
             )
             .await?;
-        // One budget for the permit wait, the decode, the normalisation and
-        // the encode.
-        let deadline = tokio::time::Instant::now() + budget;
-        let Ok(permit) =
-            tokio::time::timeout_at(deadline, self.concurrent_uploads.clone().acquire_owned())
-                .await
-        else {
-            return Ok(SendThumbnail::Skipped("decoder_busy"));
-        };
-        let Ok(permit) = permit else {
-            // Closed only at shutdown. `Err` promises nothing is left claimed.
+        let result = self.normalise_send_thumbnail(upload, budget).await;
+        if result.is_err() {
+            // `Err` promises nothing is left claimed.
             self.release_claimed_thumbnail(account_id, upload_id).await;
-            return Err(StageUploadError::Internal(
-                "thumbnail decoder capacity closed".into(),
-            ));
-        };
-        // The work keeps its permit until it finishes, even once the budget
-        // has run out and nobody waits for it: a timed-out thumbnail still
-        // occupies one staging slot (of `media.max_concurrent_uploads`) until
-        // its decode ends, which bounds how many decodes run at once.
-        let work = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let decoded = decode_preview_image(upload)?;
-            crate::send_thumbnail::normalise(&decoded.image, decoded.orientation)
-                .map_err(|_| StageUploadError::Invalid("thumbnail could not be re-encoded".into()))
-        });
-        let result = match tokio::time::timeout_at(deadline, work).await {
-            Err(_) => return Ok(SendThumbnail::Skipped("budget_expired")),
-            Ok(Err(_)) => Err(StageUploadError::Internal(
-                "thumbnail decoder task failed".into(),
-            )),
-            Ok(Ok(result)) => result,
-        };
-        match result {
-            Ok(thumbnail) => Ok(SendThumbnail::Ready(thumbnail)),
-            Err(error) => {
-                self.release_claimed_thumbnail(account_id, upload_id).await;
-                Err(error)
-            }
         }
+        result
     }
 
     async fn stage_upload(
@@ -915,6 +934,39 @@ impl StagedUploadService for FilesystemStagedUploads {
             tracing::warn!(%account_id, %upload_id, "failed to release missing or over-limit staged upload");
         }
         result
+    }
+
+    async fn check_claimed_file(
+        &self,
+        row: &axon_store::MediaUpload,
+    ) -> Result<axon_api::ClaimedFile, StageUploadError> {
+        Self::checked_file(row.clone(), self.upload_cap(row.account_id)).await
+    }
+
+    async fn check_claimed_thumbnail(
+        &self,
+        row: &axon_store::MediaUpload,
+        budget: Duration,
+    ) -> Result<SendThumbnail, StageUploadError> {
+        let upload =
+            Self::read_bounded(row.clone(), axon_core::link_preview::MAX_IMAGE_BYTES).await?;
+        self.normalise_send_thumbnail(upload, budget).await
+    }
+
+    async fn check_claimed_preview(
+        &self,
+        row: &axon_store::MediaUpload,
+    ) -> Result<axon_core::link_preview::PreviewImage, StageUploadError> {
+        let permit = self.preview_decoder_permit().await?;
+        let upload =
+            Self::read_bounded(row.clone(), axon_core::link_preview::MAX_IMAGE_BYTES).await?;
+        validate_preview_with(permit, upload).await
+    }
+
+    async fn remove_consumed_files(&self, rows: &[axon_store::MediaUpload]) {
+        for row in rows {
+            self.remove_staged_file(row).await;
+        }
     }
 
     async fn complete_upload(

@@ -34,6 +34,7 @@ use sqlx_postgres::{PgConnection, PgRow, Postgres};
 use uuid::Uuid;
 
 use axon_core::media_attempt::failure_codes::QUEUE_TIMEOUT;
+use axon_core::media_attempt::{MediaSendPhase, MediaSendStatus};
 
 use crate::media_uploads::MEDIA_UPLOAD_COLUMNS;
 use crate::{MediaUpload, Store, StoreError};
@@ -165,6 +166,35 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for MediaSendRecord {
             settled_at: row.try_get("settled_at")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
+        })
+    }
+}
+
+impl MediaSendRecord {
+    /// What a client sees of the send. `None` while its initial request is
+    /// still being admitted, when it is not visible.
+    pub fn status(&self) -> Option<MediaSendStatus> {
+        let state = match self.state {
+            MediaSendState::Admitting => return None,
+            MediaSendState::Queued => MediaSendPhase::Queued,
+            MediaSendState::Uploading => MediaSendPhase::Uploading,
+            MediaSendState::Sending => MediaSendPhase::Sending,
+            MediaSendState::Sent => MediaSendPhase::Sent,
+            MediaSendState::Failed => MediaSendPhase::Failed,
+            MediaSendState::OutcomeUnknown => MediaSendPhase::OutcomeUnknown,
+        };
+        Some(MediaSendStatus {
+            account_id: self.account_id,
+            room_id: self.room_id.clone(),
+            send_id: self.send_id,
+            txn_id: self.txn_id.clone(),
+            attempt: self.attempt,
+            revision: self.revision,
+            state,
+            event_id: self.event_id.clone(),
+            error_code: self.error_code.clone(),
+            retry_allowed: self.retry_allowed,
+            reconciliation_open: self.reconciliation_open,
         })
     }
 }
@@ -405,6 +435,40 @@ impl Store {
                 Ok(answer)
             }
         }
+    }
+
+    /// What [`begin_media_send_admission`](Self::begin_media_send_admission)
+    /// would answer without reserving anything, for when admission is full
+    /// (ADR 0143 section 5: a retry that looks up an accepted send needs no
+    /// slot). `None` when the request would reserve an attempt: a new
+    /// transaction, or a retry the send can take. Reads without locking and
+    /// claims nothing, so the answer can be stale by the time it is used.
+    pub async fn lookup_media_send_admission(
+        &self,
+        request: &MediaSendAdmissionRequest<'_>,
+    ) -> Result<Option<MediaSendAdmission>, StoreError> {
+        let sql = format!(
+            "SELECT {RECORD_COLUMNS} FROM media_sends \
+             WHERE account_id = $1 AND room_id = $2 AND txn_id = $3"
+        );
+        let row = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(request.account_id)
+            .bind(request.room_id)
+            .bind(request.txn_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(request
+                .retry_of
+                .is_some()
+                .then_some(MediaSendAdmission::Conflict(
+                    MediaSendConflict::NoAcceptedAttempt,
+                )));
+        };
+        Ok(match admission_for(&row, request) {
+            Admit::Reserve { .. } => None,
+            Admit::Answer(answer) => Some(answer),
+        })
     }
 
     /// Commit an admission: the attempt becomes the send's current one and

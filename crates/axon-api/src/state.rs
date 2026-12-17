@@ -187,6 +187,10 @@ pub struct AppState {
     pub uploads: Arc<dyn StagedUploadService>,
     /// Image inspection for outbound staged media.
     send_thumbnailer: Option<Arc<dyn crate::SendThumbnailer>>,
+    /// Asynchronous media sends (ADR 0143). `None` until the binary starts
+    /// them with [`with_media_sends`](Self::with_media_sends): the routes then
+    /// answer `503`, and `GET /v1/capabilities` does not advertise them.
+    media_sends: Option<Arc<crate::MediaSends>>,
     /// Full-text-search port for `GET /v1/search` (M9b). `None` when search is
     /// disabled (`search.enabled = false`), in which case the handler returns
     /// `503`. The concrete implementation is an adapter over the `axon-search`
@@ -496,6 +500,7 @@ impl AppState {
             member_profiles: Arc::new(NoopMemberProfileService),
             uploads: Arc::new(DisabledStagedUploads),
             send_thumbnailer: None,
+            media_sends: None,
             preview_generator: Arc::new(crate::preview_generation::DisabledPreviewGenerator),
             search,
             backfill_status: Arc::new(NoBackfillStatus),
@@ -635,6 +640,13 @@ impl AppState {
     /// don't touch the route keep the default disabled stub.
     pub fn with_staged_uploads(mut self, uploads: Arc<dyn StagedUploadService>) -> Self {
         self.uploads = uploads;
+        self
+    }
+
+    /// Serve asynchronous media sends through `sends`, which the binary
+    /// started after boot recovery.
+    pub fn with_media_sends(mut self, sends: Arc<crate::MediaSends>) -> Self {
+        self.media_sends = Some(sends);
         self
     }
 
@@ -1293,6 +1305,12 @@ impl FromRef<AppState> for broadcast::Sender<LiveFrame> {
 impl FromRef<AppState> for Arc<dyn MessageSender> {
     fn from_ref(state: &AppState) -> Arc<dyn MessageSender> {
         state.sender.clone()
+    }
+}
+
+impl FromRef<AppState> for Option<Arc<crate::MediaSends>> {
+    fn from_ref(state: &AppState) -> Self {
+        state.media_sends.clone()
     }
 }
 

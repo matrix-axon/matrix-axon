@@ -368,6 +368,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             .context("configuring staged media uploads")?
             .with_upload_limits(upload_limits.clone()),
     );
+    // Asynchronous media sends first (ADR 0143 section 2): release abandoned
+    // admissions and requeue or settle interrupted attempts before anything
+    // else at boot reads the staged uploads their claims hold.
+    let recovered_media_sends = axon_api::recover_media_sends(&store, &*uploads)
+        .await
+        .context("recovering asynchronous media sends")?;
     // M15c reconcile (ADR 0059, GH #286): resets crash-wedged `sending` rows,
     // prunes row-less staged-upload files, and sweeps already-expired staged
     // rows, all before any client traffic can race it. `spawn_expiry_sweeper`
@@ -405,6 +411,23 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         store.clone(),
         config.media.send_thumbnails,
     ));
+    // Admission and the worker (ADR 0143): the worker runs an accepted send
+    // only once its account's sync is ready, and as many at once as the
+    // upstream upload pool allows.
+    let media_sends = axon_api::MediaSends::start(
+        recovered_media_sends,
+        axon_api::MediaSendPorts {
+            store: store.clone(),
+            sender: sender.clone(),
+            uploads: uploads.clone(),
+            thumbnailer: Some(send_thumbnailer.clone()),
+            live: sync_engine.live_events(),
+            sync_state: sync_state.clone(),
+        },
+        config.media.max_concurrent_upstream_uploads,
+    )
+    .await
+    .context("starting asynchronous media sends")?;
     let mut state = axon_api::AppState::new(
         store,
         sync_engine.live_events(),
@@ -449,6 +472,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     )))
     .with_staged_uploads(uploads)
     .with_send_thumbnailer(send_thumbnailer)
+    .with_media_sends(media_sends)
     .with_ephemeral(ephemeral)
     .with_membership(membership)
     .with_room_entry(room_entry)

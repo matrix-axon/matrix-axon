@@ -20,7 +20,7 @@ use crate::uploads::{ClaimedBody, SendThumbnail, StagedUploadService};
 const MAX_MATRIX_INT: u64 = (1 << 53) - 1;
 /// Everything a client thumbnail costs before the send: the decoder permit
 /// wait, the decode, the normalisation and the encode (ADR 0142 section 4).
-const CLIENT_THUMBNAIL_BUDGET: Duration = Duration::from_secs(5);
+pub(crate) const CLIENT_THUMBNAIL_BUDGET: Duration = Duration::from_secs(5);
 /// How long a successful send answers a retry of its `txn_id`.
 const TXN_REMEMBERED_FOR: Duration = Duration::from_secs(10 * 60);
 /// The most `txn_id`s remembered per account.
@@ -35,7 +35,7 @@ const JOIN_WAIT: Duration = Duration::from_secs(120);
 
 /// The fields ADR 0142 adds to `send-media`, shared by both send paths.
 #[derive(Debug, Clone, Default)]
-pub(super) struct MediaFields {
+pub(crate) struct MediaFields {
     pub upload_id: Uuid,
     pub info: Option<SendMediaInfo>,
     pub thumbnail_upload_id: Option<Uuid>,
@@ -130,7 +130,7 @@ impl MediaFields {
 }
 
 /// Refuse `info` fields and a thumbnail the original's kind cannot carry.
-fn check_kind(kind: MediaSendKind, fields: &MediaFields) -> Result<(), ApiError> {
+pub(crate) fn check_kind(kind: MediaSendKind, fields: &MediaFields) -> Result<(), ApiError> {
     let info = fields.info.clone().unwrap_or_default();
     let (sized, timed, thumbnailed) = match kind {
         MediaSendKind::Image => (true, false, true),
@@ -181,32 +181,7 @@ pub(super) async fn claim_attachment(
         .claim_upload_file(account_id, fields.upload_id)
         .await?;
     claims.ids.push(fields.upload_id);
-    let body = match upload.body {
-        ClaimedBody::File(path) => AttachmentBody::Staged(claims.lease(path)),
-        ClaimedBody::Bytes(bytes) => AttachmentBody::Bytes(bytes),
-    };
-    let mut attachment = MediaAttachment {
-        kind: match upload.kind {
-            MediaUploadKindDto::Image => MediaSendKind::Image,
-            MediaUploadKindDto::File => MediaSendKind::File,
-            MediaUploadKindDto::Video => MediaSendKind::Video,
-            MediaUploadKindDto::Audio => MediaSendKind::Audio,
-        },
-        filename: upload.filename,
-        content_type: upload.content_type,
-        size_bytes: upload.size_bytes,
-        body,
-        width: None,
-        height: None,
-        duration_ms: None,
-        thumbnail: None,
-    };
-    check_kind(attachment.kind, fields)?;
-    if let Some(info) = &fields.info {
-        attachment.width = info.width;
-        attachment.height = info.height;
-        attachment.duration_ms = info.duration_ms;
-    }
+    let mut attachment = claimed_attachment(upload, &mut claims.lease, fields)?;
     if let Some(id) = fields.thumbnail_upload_id {
         let thumbnail = uploads
             .claim_send_thumbnail(account_id, id, CLIENT_THUMBNAIL_BUDGET)
@@ -222,9 +197,48 @@ pub(super) async fn claim_attachment(
     Ok(attachment)
 }
 
+/// The kind of media a staged upload's kind sends.
+pub(crate) fn send_kind(kind: MediaUploadKindDto) -> MediaSendKind {
+    match kind {
+        MediaUploadKindDto::Image => MediaSendKind::Image,
+        MediaUploadKindDto::File => MediaSendKind::File,
+        MediaUploadKindDto::Video => MediaSendKind::Video,
+        MediaUploadKindDto::Audio => MediaSendKind::Audio,
+    }
+}
+
+/// A claimed original as the attachment `fields` send, with the `info` they
+/// declare, leasing its staging file through `lease`. A field or thumbnail
+/// the upload's kind cannot carry is a `400`. Both send routes build their
+/// attachment here (ADR 0143 section 1).
+pub(crate) fn claimed_attachment(
+    upload: crate::uploads::ClaimedFile,
+    lease: &mut FileLease,
+    fields: &MediaFields,
+) -> Result<MediaAttachment, ApiError> {
+    let kind = send_kind(upload.kind);
+    check_kind(kind, fields)?;
+    let body = match upload.body {
+        ClaimedBody::File(path) => AttachmentBody::Staged(lease.lease(path)),
+        ClaimedBody::Bytes(bytes) => AttachmentBody::Bytes(bytes),
+    };
+    let info = fields.info.clone().unwrap_or_default();
+    Ok(MediaAttachment {
+        kind,
+        filename: upload.filename,
+        content_type: upload.content_type,
+        size_bytes: upload.size_bytes,
+        body,
+        width: info.width,
+        height: info.height,
+        duration_ms: info.duration_ms,
+        thumbnail: None,
+    })
+}
+
 /// Inspect only image sends. A supplied thumbnail takes priority, including
 /// when the client-thumbnail validation ran out of time.
-pub(super) fn inspect_image(
+pub(crate) fn inspect_image(
     attachment: MediaAttachment,
     thumbnailer: Option<std::sync::Arc<dyn crate::SendThumbnailer>>,
     account_id: Uuid,
@@ -258,10 +272,40 @@ pub(super) struct Claims {
     room_id: String,
     /// Pushed to as each claim succeeds.
     pub ids: Vec<Uuid>,
+    /// The claimed original's readers. Settling waits for them, so a file is
+    /// never released or removed under a reader that is still running.
+    pub lease: FileLease,
+}
+
+/// The readers of one claimed staging file (ADR 0143 section 4). Whoever
+/// settles the file's claim waits for [`released`](Self::released) first, so
+/// the file is never released or removed under a reader still running, such
+/// as a cancelled send's producer.
+#[derive(Default)]
+pub(crate) struct FileLease {
     /// Closed once every lease handed out by [`lease`](Self::lease) has
-    /// dropped. Settling waits for that, so a file is never released or
-    /// removed under a reader that is still running.
+    /// dropped.
     readers: Option<tokio::sync::mpsc::Receiver<()>>,
+}
+
+impl FileLease {
+    /// A claimed staging file, with a lease its readers hold.
+    pub fn lease(&mut self, path: std::path::PathBuf) -> StagedFile {
+        let (lease, readers) = tokio::sync::mpsc::channel::<()>(1);
+        // One send claims one original, so one receiver is enough; a second
+        // file would replace it, and its readers would go unwaited.
+        debug_assert!(self.readers.is_none(), "one staged file per send");
+        self.readers = Some(readers);
+        StagedFile {
+            path,
+            lease: std::sync::Arc::new(lease),
+        }
+    }
+
+    /// Wait, within [`READERS_WAIT`], until every reader has let go.
+    pub async fn released(mut self, account_id: Uuid) {
+        wait_for_readers(self.readers.take(), account_id).await;
+    }
 }
 
 /// How long settling waits for a staging file's readers to stop. A reader
@@ -281,26 +325,15 @@ impl Claims {
             account_id,
             room_id: room_id.to_owned(),
             ids: Vec::new(),
-            readers: None,
-        }
-    }
-
-    /// A claimed staging file, with a lease its readers hold.
-    pub fn lease(&mut self, path: std::path::PathBuf) -> StagedFile {
-        let (lease, readers) = tokio::sync::mpsc::channel::<()>(1);
-        // One send claims one original, so one receiver is enough; a second
-        // file would replace it, and its readers would go unwaited.
-        debug_assert!(self.readers.is_none(), "one staged file per send");
-        self.readers = Some(readers);
-        StagedFile {
-            path,
-            lease: std::sync::Arc::new(lease),
+            lease: FileLease::default(),
         }
     }
 
     pub async fn settle(mut self, sent: bool) {
         let ids = std::mem::take(&mut self.ids);
-        wait_for_readers(self.readers.take(), self.account_id).await;
+        std::mem::take(&mut self.lease)
+            .released(self.account_id)
+            .await;
         settle_claims(&*self.uploads, self.account_id, &self.room_id, ids, sent).await;
     }
 }
@@ -332,7 +365,7 @@ impl Drop for Claims {
         let (account_id, room_id) = (self.account_id, std::mem::take(&mut self.room_id));
         tracing::warn!(%account_id, %room_id, count = ids.len(), "send ended without settling its uploads; releasing them");
         let uploads = self.uploads.clone();
-        let readers = self.readers.take();
+        let readers = self.lease.readers.take();
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) => {
                 runtime.spawn(async move {
@@ -697,7 +730,7 @@ mod tests {
             let uploads = std::sync::Arc::new(Settled::default());
             let mut claims = Claims::new(uploads.clone(), Uuid::new_v4(), "!room:example.org");
             claims.ids.push(Uuid::new_v4());
-            let file = claims.lease("/staged/original".into());
+            let file = claims.lease.lease("/staged/original".into());
             let reader = file.lease.clone();
             drop(file);
 
