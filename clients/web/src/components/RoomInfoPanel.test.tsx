@@ -2477,3 +2477,60 @@ describe('Notifications (ADR 0145 § 5)', () => {
     expect(reads).toBe(0)
   })
 })
+
+describe('Room list placement', () => {
+  it('shows favorite and low priority and writes through the favorites store', async () => {
+    server.use(...handlers())
+    const services = testServices()
+    const setLowPriority = vi
+      .spyOn(services.favourites, 'setLowPriority')
+      .mockReturnValue(true)
+    const pin = vi.spyOn(services.favourites, 'pin').mockReturnValue(true)
+    const view = renderPanel(
+      FIRST,
+      { tags: [{ name: 'm.lowpriority' }] },
+      new Map(),
+      services,
+    )
+    const section = (
+      await view.findByRole('heading', { name: 'Room list' })
+    ).closest('section')!
+    const favorite = within(section).getByRole('checkbox', {
+      name: 'Favorite',
+    }) as HTMLInputElement
+    const low = within(section).getByRole('checkbox', {
+      name: 'Low priority',
+    }) as HTMLInputElement
+    expect(favorite.checked).toBe(false)
+    expect(low.checked).toBe(true)
+
+    fireEvent.click(low)
+    expect(setLowPriority).toHaveBeenCalledWith(`${ACCOUNT}/${FIRST}`, false)
+    fireEvent.click(favorite)
+    expect(pin).toHaveBeenCalledWith(`${ACCOUNT}/${FIRST}`)
+  })
+
+  it('shows a room tagged both ways as a favorite only', async () => {
+    server.use(...handlers())
+    const view = renderPanel(FIRST, {
+      tags: [{ name: 'm.favourite', order: 0.5 }, { name: 'm.lowpriority' }],
+    })
+    const section = (
+      await view.findByRole('heading', { name: 'Room list' })
+    ).closest('section')!
+    expect(
+      (
+        within(section).getByRole('checkbox', {
+          name: 'Favorite',
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true)
+    expect(
+      (
+        within(section).getByRole('checkbox', {
+          name: 'Low priority',
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false)
+  })
+})

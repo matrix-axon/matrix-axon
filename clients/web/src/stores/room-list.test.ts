@@ -12,6 +12,8 @@ import {
   wantsDmPeerAvatar,
   roomTitle,
   sortRooms,
+  roomPlacement,
+  isLowPriority,
   type MemberDto,
   type RoomDto,
 } from './room-list'
@@ -256,6 +258,83 @@ describe('sortRooms (ADRs 0038/0042)', () => {
       expect(sorted.slice(0, 2).map(title)).toEqual(['gamma', 'alpha'])
       expect(sorted[2]).toBe(beta)
     }
+  })
+
+  it('sinks low-priority rooms below the rest under every sort mode', () => {
+    const low = room({
+      room_id: '!low:hs',
+      name: 'Low',
+      last_activity_ts: 999,
+      tags: [{ name: 'm.lowpriority' }],
+    })
+    const quiet = room({
+      room_id: '!quiet:hs',
+      name: 'Aardvark',
+      last_activity_ts: 0,
+      tags: [{ name: 'm.lowpriority' }],
+    })
+    for (const sort of ['recent', 'oldest', 'az', 'za'] as const) {
+      const sorted = sortRooms(
+        [low, alpha, quiet, beta, gamma],
+        [],
+        sort,
+        title,
+      )
+      expect(sorted.slice(0, 3)).toEqual(
+        sortRooms([alpha, beta, gamma], [], sort, title),
+      )
+      // The tail keeps the active sort among itself.
+      expect(sorted.slice(3)).toEqual(sortRooms([low, quiet], [], sort, title))
+    }
+    // Low priority applies even with favourites not kept at the top.
+    expect(
+      sortRooms([low, alpha], [], 'recent', title, false).map(title),
+    ).toEqual(['alpha', 'Low'])
+  })
+
+  it('never sinks a room that is also a favourite or a local pin', () => {
+    // Tagged both ways by another client; the oldest room in the list.
+    const both = room({
+      room_id: '!both:hs',
+      name: 'Both',
+      last_activity_ts: 0,
+      tags: [{ name: 'm.favourite', order: 0.5 }, { name: 'm.lowpriority' }],
+    })
+    // A not-yet-migrated local pin that another client marked low priority.
+    const pinnedLow = room({
+      room_id: '!pinned-low:hs',
+      name: 'PinnedLow',
+      last_activity_ts: 5,
+      tags: [{ name: 'm.lowpriority' }],
+    })
+    const low = room({
+      room_id: '!low:hs',
+      name: 'Low',
+      last_activity_ts: 999,
+      tags: [{ name: 'm.lowpriority' }],
+    })
+    const pins = [roomKey(pinnedLow)]
+    const rooms = [low, alpha, both, pinnedLow]
+    // Favourites lead: both lead, and only the plain low-priority room sinks.
+    expect(sortRooms(rooms, pins, 'recent', title).map(title)).toEqual([
+      'PinnedLow',
+      'Both',
+      'alpha',
+      'Low',
+    ])
+    // Favourites not kept at the top: the active sort, and still only the
+    // plain low-priority room sinks.
+    expect(sortRooms(rooms, pins, 'recent', title, false).map(title)).toEqual([
+      'alpha',
+      'PinnedLow',
+      'Both',
+      'Low',
+    ])
+    expect(roomPlacement(both, [])).toBe('favourite')
+    expect(roomPlacement(pinnedLow, pins)).toBe('favourite')
+    expect(roomPlacement(low, [])).toBe('low_priority')
+    expect(roomPlacement(alpha, [])).toBe('normal')
+    expect(isLowPriority(both)).toBe(true)
   })
 
   it('orders favourites by tag order and keeps a local pin in the prefix', () => {

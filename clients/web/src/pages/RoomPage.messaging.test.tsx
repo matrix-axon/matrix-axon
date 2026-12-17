@@ -3284,6 +3284,43 @@ describe('room command', () => {
     )
   })
 
+  it('/lowpriority toggles, and on/off set, the current room', async () => {
+    const { services, findByLabelText, findByText } = renderRoom([
+      event('$root', 100),
+    ])
+    const textarea = (await findByLabelText(
+      'Message Ops',
+    )) as HTMLTextAreaElement
+    const key = `${ACCOUNT}/${ROOM}`
+    const lowPriority = () =>
+      services.rooms.rooms.value
+        .find((room) => roomKey(room) === key)
+        ?.tags?.some((tag) => tag.name === 'm.lowpriority') ?? false
+    await waitFor(() =>
+      expect(
+        services.rooms.rooms.value.some((room) => roomKey(room) === key),
+      ).toBe(true),
+    )
+    const send = (body: string) => {
+      fireEvent.input(textarea, { target: { value: body } })
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+    }
+
+    send('/lowpriority')
+    await waitFor(() => expect(lowPriority()).toBe(true))
+    send('/lowpriority on')
+    await waitFor(() => expect(textarea.value).toBe(''))
+    expect(lowPriority()).toBe(true)
+    send('/lowpriority')
+    await waitFor(() => expect(lowPriority()).toBe(false))
+    send('/lowpriority off')
+    await waitFor(() => expect(textarea.value).toBe(''))
+    expect(lowPriority()).toBe(false)
+
+    send('/lowpriority maybe')
+    expect(await findByText('usage: /lowpriority [on|off]')).toBeTruthy()
+  })
+
   describe('notification commands (ADR 0145 § 5)', () => {
     const modePath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}/notification-mode`
 

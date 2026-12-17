@@ -66,6 +66,7 @@ import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
 import { PinnedMessageList } from './PinnedMessages'
 import { useLinkedRoomEntry } from './linked-room-entry'
 import { RoomMemberList } from './RoomMemberList'
+import { RoomListTagsSection } from './RoomListTagsSection'
 import { RoomNotificationsSection } from './RoomNotificationsSection'
 import { RoomSettingsForm } from './RoomSettingsForm'
 import { SpaceBrowsePanel } from './SpaceBrowsePanel'
@@ -906,6 +907,7 @@ export function RoomInfoPanel({
       {joined && !space && (
         <RoomNotificationsSection accountId={accountId} roomId={roomId} />
       )}
+      {room !== undefined && !space && <RoomListTagsSection room={room} />}
 
       <section class="room-info-section" aria-labelledby="room-info-pinned">
         <h3 id="room-info-pinned">Pinned messages</h3>

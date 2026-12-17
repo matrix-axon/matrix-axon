@@ -12,11 +12,19 @@ import {
   FAVOURITE_TAG,
   favouriteOrder,
   isFavourite,
+  isLowPriority,
+  LOW_PRIORITY_TAG,
   roomKey,
   type RoomDto,
 } from './room-list'
 
-export { FAVOURITE_TAG, favouriteOrder, isFavourite }
+export {
+  FAVOURITE_TAG,
+  favouriteOrder,
+  isFavourite,
+  isLowPriority,
+  LOW_PRIORITY_TAG,
+}
 
 /**
  * Below this gap a new order cannot be inserted and the visible favourites
@@ -77,6 +85,12 @@ export interface FavouriteStore {
    */
   pin(key: string): boolean
   unpin(key: string): void
+  /**
+   * Add or remove `m.lowpriority`. Marking a room low priority unpins it, as
+   * pinning a room clears low priority: Axon never leaves both on one room.
+   * False when `key` is not in the room list, so nothing was written.
+   */
+  setLowPriority(key: string, lowPriority: boolean): boolean
   /**
    * `toIndex` is an index into `visibleKeys`, using the same splice as
    * `settings.moveSpace`. Landing inside the favourite prefix writes a
@@ -175,6 +189,23 @@ export function withoutFavourite(
   tags: readonly RoomTag[] | undefined,
 ): RoomTag[] {
   return (tags ?? []).filter((tag) => tag.name !== FAVOURITE_TAG)
+}
+
+/** `tags` with `m.lowpriority` and without `m.favourite`. */
+export function withLowPriority(
+  tags: readonly RoomTag[] | undefined,
+): RoomTag[] {
+  const next = (tags ?? []).filter(
+    (tag) => tag.name !== FAVOURITE_TAG && tag.name !== LOW_PRIORITY_TAG,
+  )
+  next.push({ name: LOW_PRIORITY_TAG })
+  return next
+}
+
+export function withoutLowPriority(
+  tags: readonly RoomTag[] | undefined,
+): RoomTag[] {
+  return (tags ?? []).filter((tag) => tag.name !== LOW_PRIORITY_TAG)
 }
 
 /**
@@ -388,11 +419,18 @@ function cloneTags(
 interface DiffBatch {
   puts: FavouriteAssignment[]
   deletes: string[]
+  /** Rooms gaining `m.lowpriority`. */
+  lowPriorityPuts: string[]
+  /** Rooms losing `m.lowpriority`. */
+  lowPriorityDeletes: string[]
   keys: string[]
 }
 
 /**
- * Favourite writes and the one-shot `pinnedRooms` migration (ADR 0103).
+ * Favourite and low-priority writes, and the one-shot `pinnedRooms`
+ * migration (ADR 0103). Both tags go through this one store because a room
+ * that gains one loses the other, and two stores replacing the same room's
+ * tag list would undo each other's optimistic edits.
  *
  * Optimistic tags land immediately. PUTs are serial and last-write-wins per
  * room: a failure restores the pre-burst tags only when no newer local edit
@@ -520,6 +558,8 @@ export function createFavouriteStore(deps: {
   function collectDiff(): DiffBatch {
     const puts: FavouriteAssignment[] = []
     const deletes: string[] = []
+    const lowPriorityPuts: string[] = []
+    const lowPriorityDeletes: string[] = []
     const keys: string[] = []
     for (const key of pendingKeys) {
       const base = baseline.get(key) ?? []
@@ -528,15 +568,26 @@ export function createFavouriteStore(deps: {
       const nowHas = isFavourite({ tags: now })
       const baseOrder = favouriteOrder({ tags: base })
       const nowOrder = favouriteOrder({ tags: now })
+      let changed = false
       if (nowHas && nowOrder !== null && (!baseHas || baseOrder !== nowOrder)) {
         puts.push({ key, order: nowOrder })
-        keys.push(key)
+        changed = true
       } else if (baseHas && !nowHas) {
         deletes.push(key)
-        keys.push(key)
+        changed = true
       }
+      const baseLow = isLowPriority({ tags: base })
+      const nowLow = isLowPriority({ tags: now })
+      if (nowLow && !baseLow) {
+        lowPriorityPuts.push(key)
+        changed = true
+      } else if (baseLow && !nowLow) {
+        lowPriorityDeletes.push(key)
+        changed = true
+      }
+      if (changed) keys.push(key)
     }
-    return { puts, deletes, keys }
+    return { puts, deletes, lowPriorityPuts, lowPriorityDeletes, keys }
   }
 
   function restoreKey(key: string, generation: number): void {
@@ -553,13 +604,21 @@ export function createFavouriteStore(deps: {
     localDrop.delete(key)
   }
 
-  /** Favourite presence and order, which is all a tag PUT or DELETE changes. */
+  /**
+   * Favourite presence and order, and low-priority presence: all that the
+   * tag PUTs and DELETEs this store sends change.
+   */
   function sameFavourite(
     left: RoomTag[] | undefined,
     right: RoomTag[] | undefined,
   ): boolean {
     const leftTags = left ?? []
     const rightTags = right ?? []
+    if (
+      isLowPriority({ tags: leftTags }) !== isLowPriority({ tags: rightTags })
+    ) {
+      return false
+    }
     const leftHas = isFavourite({ tags: leftTags })
     const rightHas = isFavourite({ tags: rightTags })
     if (leftHas !== rightHas) {
@@ -616,49 +675,69 @@ export function createFavouriteStore(deps: {
     }, delay)
   }
 
-  async function send(batch: DiffBatch): Promise<boolean> {
-    for (const key of batch.deletes) {
-      const parts = splitRoomKey(key)
-      if (parts === null) {
-        return false
-      }
-      const result = await api.DELETE(
-        '/v1/accounts/{account_id}/rooms/{room_id}/tags/{tag}',
-        {
-          params: {
-            path: {
-              account_id: parts.accountId,
-              room_id: parts.roomId,
-              tag: FAVOURITE_TAG,
-            },
+  async function deleteTag(key: string, tag: string): Promise<boolean> {
+    const parts = splitRoomKey(key)
+    if (parts === null) {
+      return false
+    }
+    const result = await api.DELETE(
+      '/v1/accounts/{account_id}/rooms/{room_id}/tags/{tag}',
+      {
+        params: {
+          path: {
+            account_id: parts.accountId,
+            room_id: parts.roomId,
+            tag,
           },
         },
-      )
-      if (result.error !== undefined || !result.response.ok) {
+      },
+    )
+    return result.error === undefined && result.response.ok
+  }
+
+  async function putTag(
+    key: string,
+    tag: string,
+    order: number | null,
+  ): Promise<boolean> {
+    const parts = splitRoomKey(key)
+    if (parts === null) {
+      return false
+    }
+    const result = await api.PUT(
+      '/v1/accounts/{account_id}/rooms/{room_id}/tags/{tag}',
+      {
+        params: {
+          path: {
+            account_id: parts.accountId,
+            room_id: parts.roomId,
+            tag,
+          },
+        },
+        body: order === null ? {} : { order },
+      },
+    )
+    return result.error === undefined && result.response.ok
+  }
+
+  /**
+   * Removals go first, so a room moving between favourite and low priority
+   * is never left holding both if a later request fails.
+   */
+  async function send(batch: DiffBatch): Promise<boolean> {
+    for (const key of batch.deletes) {
+      if (!(await deleteTag(key, FAVOURITE_TAG))) return false
+    }
+    for (const key of batch.lowPriorityDeletes) {
+      if (!(await deleteTag(key, LOW_PRIORITY_TAG))) return false
+    }
+    for (const assignment of batch.puts) {
+      if (!(await putTag(assignment.key, FAVOURITE_TAG, assignment.order))) {
         return false
       }
     }
-    for (const assignment of batch.puts) {
-      const parts = splitRoomKey(assignment.key)
-      if (parts === null) {
-        return false
-      }
-      const result = await api.PUT(
-        '/v1/accounts/{account_id}/rooms/{room_id}/tags/{tag}',
-        {
-          params: {
-            path: {
-              account_id: parts.accountId,
-              room_id: parts.roomId,
-              tag: FAVOURITE_TAG,
-            },
-          },
-          body: { order: assignment.order },
-        },
-      )
-      if (result.error !== undefined || !result.response.ok) {
-        return false
-      }
+    for (const key of batch.lowPriorityPuts) {
+      if (!(await putTag(key, LOW_PRIORITY_TAG, null))) return false
     }
     return true
   }
@@ -695,7 +774,10 @@ export function createFavouriteStore(deps: {
       }
       if (!ok) {
         skipPasses = 1
-        error.value = 'Could not update favorites'
+        error.value =
+          batch.puts.length + batch.deletes.length === 0
+            ? 'Could not update low priority'
+            : 'Could not update favorites'
         for (const [key, tagGeneration] of gens) {
           restoreKey(key, tagGeneration)
         }
@@ -774,12 +856,13 @@ export function createFavouriteStore(deps: {
     let wrote = false
     let wroteTarget = false
     for (const assignment of assignments) {
-      if (
-        writeTags(
-          assignment.key,
-          withFavourite(tagsOf(assignment.key), assignment.order),
-        )
-      ) {
+      // Only the room being pinned loses low priority; a neighbour that is
+      // re-ordered keeps whatever another client gave it.
+      const tags =
+        assignment.key === key
+          ? withoutLowPriority(tagsOf(assignment.key))
+          : tagsOf(assignment.key)
+      if (writeTags(assignment.key, withFavourite(tags, assignment.order))) {
         wrote = true
         if (assignment.key === key) {
           wroteTarget = true
@@ -817,6 +900,37 @@ export function createFavouriteStore(deps: {
     schedule(true)
   }
 
+  function setLowPriority(key: string, lowPriority: boolean): boolean {
+    captureIfReady()
+    if (!rooms.peekRooms().some((room) => roomKey(room) === key)) {
+      return false
+    }
+    // An empty tag list is omitted on the wire, so a listed room may have none.
+    const tags = tagsOf(key) ?? []
+    const pinnedLocally = settings.pinnedRooms.peek().includes(key)
+    const unchanged =
+      isLowPriority({ tags }) === lowPriority &&
+      !(lowPriority && isFavourite({ tags }))
+    if (unchanged) {
+      // Nothing to write, but a local pin still yields to low priority.
+      if (lowPriority && pinnedLocally) removePinned([key])
+      return true
+    }
+    if (
+      !writeTags(
+        key,
+        lowPriority ? withLowPriority(tags) : withoutLowPriority(tags),
+      )
+    ) {
+      return false
+    }
+    if (lowPriority && pinnedLocally) {
+      localDrop.add(key)
+    }
+    schedule(true)
+    return true
+  }
+
   function move(
     key: string,
     toIndex: number,
@@ -843,12 +957,12 @@ export function createFavouriteStore(deps: {
     }
     let wrote = false
     for (const assignment of plan.assignments) {
-      if (
-        writeTags(
-          assignment.key,
-          withFavourite(tagsOf(assignment.key), assignment.order),
-        )
-      ) {
+      // As in `pin`: the room dragged into the favourites loses low priority.
+      const tags =
+        assignment.key === key
+          ? withoutLowPriority(tagsOf(assignment.key))
+          : tagsOf(assignment.key)
+      if (writeTags(assignment.key, withFavourite(tags, assignment.order))) {
         wrote = true
       }
     }
@@ -1044,6 +1158,7 @@ export function createFavouriteStore(deps: {
     error,
     pin,
     unpin,
+    setLowPriority,
     move,
     start() {
       if (armed.peek()) {

@@ -108,7 +108,12 @@ import {
   type SlashCommandName,
 } from '../slash-commands'
 import type { MembersStore } from '../stores/members'
-import { roomKey, roomTitle, type MemberDto } from '../stores/room-list'
+import {
+  roomKey,
+  roomPlacement,
+  roomTitle,
+  type MemberDto,
+} from '../stores/room-list'
 import { FORGET_PENDING_MESSAGE, LEAVE_PENDING_MESSAGE } from '../stores/rooms'
 import {
   resolveRoomTarget,
@@ -1932,6 +1937,21 @@ export function RoomPage() {
     }
     if (command.kind === 'notify' || command.kind === 'unmute') {
       return handleNotificationCommand(command)
+    }
+    if (command.kind === 'lowpriority') {
+      if (room === undefined) {
+        commandTimeline.error.value = 'room is not in the room list'
+        return false
+      }
+      const current =
+        roomPlacement(room, settings.pinnedRooms.peek()) === 'low_priority'
+      if (
+        !favourites.setLowPriority(roomKey(room), command.value ?? !current)
+      ) {
+        commandTimeline.error.value = 'room is not in the room list'
+        return false
+      }
+      return true
     }
     if (command.kind === 'pin' || command.kind === 'unpin') {
       if (command.target === null) {
@@ -4237,6 +4257,7 @@ type ComposerCommand =
   | { kind: 'jump'; date: string | null }
   | { kind: 'knock'; target: string; reason: string | null }
   | { kind: 'leave' }
+  | { kind: 'lowpriority'; value: boolean | null }
   | { kind: 'notify'; setting: RoomNotificationSetting }
   | { kind: 'pin'; target: string | null }
   | { kind: 'react'; reaction: string | null }
@@ -4361,6 +4382,12 @@ function parseComposerCommand(body: string): ComposerCommand | null {
       ? { kind: 'forget' }
       : { kind: 'usage', name: commandName }
   }
+  if (commandName === SLASH_COMMAND.lowpriority) {
+    const value = ON_OFF_ARGUMENTS.get(args.toLowerCase())
+    return value === undefined
+      ? { kind: 'usage', name: commandName }
+      : { kind: 'lowpriority', value }
+  }
   if (commandName === SLASH_COMMAND.notify) {
     const setting = NOTIFY_ARGUMENTS.get(args.toLowerCase())
     return setting === undefined
@@ -4409,6 +4436,13 @@ function parseComposerCommand(body: string): ComposerCommand | null {
   }
   return null
 }
+
+/** `[on|off]` for a toggle command; nothing toggles. */
+const ON_OFF_ARGUMENTS: ReadonlyMap<string, boolean | null> = new Map([
+  ['', null],
+  ['on', true],
+  ['off', false],
+])
 
 /** `/notify` arguments; `mentions` is the short spelling the usage line shows. */
 const NOTIFY_ARGUMENTS: ReadonlyMap<string, RoomNotificationSetting> = new Map<

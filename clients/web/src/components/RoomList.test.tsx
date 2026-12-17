@@ -1143,6 +1143,26 @@ describe('RoomList', () => {
     expect(queryByText('Bob')).toBeNull()
   })
 
+  it('sinks a low-priority room below a separator of its own', async () => {
+    const lowOps = { ...OPS, tags: [{ name: 'm.lowpriority' }] }
+    const { findByText, container } = renderPage([lowOps, LOUNGE, DM, OTHER])
+    await findByText('Ops')
+
+    const titles = () =>
+      [...container.querySelectorAll('.room-title')].map(
+        (el) => el.childNodes[0]?.textContent,
+      )
+    // Ops is the second most recent, but low priority puts it last.
+    await waitFor(() => expect(titles().at(-1)).toBe('Ops'))
+    const separators = container.querySelectorAll('.room-separator')
+    expect(separators).toHaveLength(1)
+    expect(separators[0]!.getAttribute('aria-label')).toBe('low priority rooms')
+    // Above the last row, not at the top of the list.
+    expect(
+      Number.parseFloat((separators[0] as HTMLElement).style.top),
+    ).toBeGreaterThan(0)
+  })
+
   it('pinning floats a room to the top with a separator, persisted', async () => {
     const { services, findByText, container } = renderPage()
     await findByText('Ops')

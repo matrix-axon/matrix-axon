@@ -2465,8 +2465,10 @@ button.ghost.room-move:hover {
 
 /* The separator is a zero-height marker until a drag needs a drop target.
    The hit slop exists only while `.room-list-dragging` is set, so a resting
-   list keeps every row on the same pitch. */
-.room-list.room-list-dragging .room-separator {
+   list keeps every row on the same pitch. The low-priority separator is never
+   a drop target, so it stays a plain marker. */
+.room-list.room-list-dragging
+  .room-separator:not(.room-separator-low-priority) {
   z-index: 1;
   height: 12px;
   pointer-events: auto;

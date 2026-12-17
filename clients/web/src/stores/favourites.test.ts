@@ -20,6 +20,7 @@ import {
 import type { LiveConnection } from './live-connection'
 import {
   FAVOURITE_TAG,
+  LOW_PRIORITY_TAG,
   createFavouriteStore,
   migrationAssignments,
   ordersForInsertion,
@@ -770,5 +771,144 @@ describe('createFavouriteStore', () => {
     release()
 
     await vi.waitFor(() => expect(env.refreshes()).toBe(1))
+  })
+})
+
+describe('low priority', () => {
+  const names = (env: Harness, key: string) =>
+    env.rooms.value
+      .find((entry) => keyOf(entry) === key)
+      ?.tags?.map((tag) => tag.name)
+      .sort()
+
+  it('puts m.lowpriority with no order', async () => {
+    const entry = room({ room_id: '!a:hs' })
+    const env = harness([entry])
+    ready(env)
+
+    expect(env.store.setLowPriority(keyOf(entry), true)).toBe(true)
+
+    expect(names(env, keyOf(entry))).toEqual([LOW_PRIORITY_TAG])
+    await vi.waitFor(() => expect(recorded).toHaveLength(1))
+    expect(recorded[0]).toEqual({
+      method: 'PUT',
+      accountId: ACCOUNT,
+      roomId: '!a:hs',
+      tag: LOW_PRIORITY_TAG,
+      order: undefined,
+    })
+  })
+
+  it('unpins a favourite it marks low priority, removing first', async () => {
+    const entry = room({
+      room_id: '!a:hs',
+      tags: [{ name: FAVOURITE_TAG, order: 0.5 }, { name: 'u.work' }],
+    })
+    const env = harness([entry])
+    ready(env)
+
+    env.store.setLowPriority(keyOf(entry), true)
+
+    expect(names(env, keyOf(entry))).toEqual([LOW_PRIORITY_TAG, 'u.work'])
+    await vi.waitFor(() => expect(recorded).toHaveLength(2))
+    expect(recorded.map(({ method, tag }) => [method, tag])).toEqual([
+      ['DELETE', FAVOURITE_TAG],
+      ['PUT', LOW_PRIORITY_TAG],
+    ])
+  })
+
+  it('clears low priority from a room it pins, but not from a neighbour', async () => {
+    const target = room({
+      room_id: '!a:hs',
+      tags: [{ name: LOW_PRIORITY_TAG }],
+    })
+    // Tagged both ways by another client; a rebalance must not touch its
+    // low priority.
+    const neighbour = room({
+      room_id: '!b:hs',
+      tags: [{ name: FAVOURITE_TAG, order: 1e-11 }, { name: LOW_PRIORITY_TAG }],
+    })
+    const env = harness([target, neighbour])
+    ready(env)
+
+    env.store.pin(keyOf(target))
+
+    expect(names(env, keyOf(target))).toEqual([FAVOURITE_TAG])
+    expect(names(env, keyOf(neighbour))).toEqual([
+      FAVOURITE_TAG,
+      LOW_PRIORITY_TAG,
+    ])
+    await vi.waitFor(() =>
+      expect(
+        recorded.some(
+          ({ method, tag, roomId }) =>
+            method === 'DELETE' &&
+            tag === LOW_PRIORITY_TAG &&
+            roomId === '!a:hs',
+        ),
+      ).toBe(true),
+    )
+    expect(recorded.filter(({ tag }) => tag === LOW_PRIORITY_TAG)).toHaveLength(
+      1,
+    )
+  })
+
+  it('deletes m.lowpriority to turn it off, and writes nothing when already off', async () => {
+    const entry = room({
+      room_id: '!a:hs',
+      tags: [{ name: LOW_PRIORITY_TAG }],
+    })
+    const env = harness([entry])
+    ready(env)
+
+    expect(env.store.setLowPriority(keyOf(entry), false)).toBe(true)
+    await vi.waitFor(() => expect(recorded).toHaveLength(1))
+    expect(recorded[0]).toMatchObject({
+      method: 'DELETE',
+      tag: LOW_PRIORITY_TAG,
+    })
+
+    expect(env.store.setLowPriority(keyOf(entry), false)).toBe(true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(recorded).toHaveLength(1)
+  })
+
+  it('drops a local pin once the room is marked low priority', async () => {
+    const entry = room({ room_id: '!a:hs' })
+    const key = keyOf(entry)
+    const env = harness([entry], [key])
+    ready(env)
+
+    env.store.setLowPriority(key, true)
+
+    await vi.waitFor(() => expect(env.pinnedRooms.value).toEqual([]))
+    expect(names(env, key)).toEqual([LOW_PRIORITY_TAG])
+  })
+
+  it('restores the tags and names low priority when the write fails', async () => {
+    server.use(
+      http.put(TAG_URL, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'no' } },
+          { status: 500 },
+        ),
+      ),
+    )
+    const entry = room({ room_id: '!a:hs', tags: [] })
+    const env = harness([entry])
+    ready(env)
+
+    env.store.setLowPriority(keyOf(entry), true)
+
+    await vi.waitFor(() =>
+      expect(env.store.error.value).toBe('Could not update low priority'),
+    )
+    expect(env.rooms.value[0]?.tags).toEqual([])
+  })
+
+  it('reports that nothing was written for a room not in the list', () => {
+    const env = harness([])
+    ready(env)
+    expect(env.store.setLowPriority(`${ACCOUNT}/!missing:hs`, true)).toBe(false)
   })
 })

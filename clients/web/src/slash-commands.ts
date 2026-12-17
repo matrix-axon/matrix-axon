@@ -13,6 +13,7 @@ export const SLASH_COMMAND = {
   knock: '/knock',
   leave: '/leave',
   literal: '/literal',
+  lowpriority: '/lowpriority',
   mute: '/mute',
   notify: '/notify',
   pin: '/pin',
@@ -170,6 +171,11 @@ export const SLASH_COMMANDS: SlashCommandSpec[] = [
     name: SLASH_COMMAND.unmute,
     usage: '/unmute',
     description: 'Unmute this room, back to your default',
+  },
+  {
+    name: SLASH_COMMAND.lowpriority,
+    usage: '/lowpriority [on|off]',
+    description: 'Move this room below the rest of the list, or back',
   },
   {
     name: SLASH_COMMAND.sort,
