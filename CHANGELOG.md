@@ -3,6 +3,27 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.9 - 2026-12-17
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* pin semver to ^7.8.6 to clear GHSA-rfgr-cjwv-66j6 regexp DOS vulnerability and vite bump to avoid CVE by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1499
+#### Features
+* feat(server): durable records and a dispatch boundary for asynchronous media sends by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1501
+* feat(web): quote selected composer lines with a shortcut by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1504
+#### Bug Fixes
+* fix(web): open room member information before starting a DM by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1502
+#### Build and CI
+* ci: check that Tauri crates and their JS packages agree on major.minor by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1508
+#### Other Changes
+* fix(store): count lock waiters from pg_locks in the bridge fence test by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1500
+* test(sync): assert a setup request finished, not that none is in flight by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1503
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.8...v0.3.9
+
 ## v0.3.8 - 2026-12-15
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
