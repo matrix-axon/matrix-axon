@@ -2640,15 +2640,29 @@ async fn run_account(
     // The account's push rules (ADR 0145): the view is this client's shared
     // one, so the gateway's writes and this watcher see the same rules.
     // Subscribed before `start` for the same reason as the room updates below.
-    let notification_changes = notifications.get(&client).await.subscribe_to_changes();
+    let notification_view = notifications.get(&client).await;
+    let notification_signals = crate::room_modes::Signals {
+        rules: notification_view.subscribe_to_changes(),
+        written: notifications.written(),
+        rooms: client.room_info_notable_update_receiver(),
+    };
     let notification_settings_cancel = cancel.child_token();
     let _notification_settings_guard = notification_settings_cancel.clone().drop_guard();
-    let notification_settings_handle = tokio::spawn(crate::notification_settings::watch(
-        notification_changes,
-        account.account_id,
-        live_tx.clone(),
-        notification_settings_cancel.clone(),
-    ));
+    let notification_settings_handle = tokio::spawn({
+        let client = client.clone();
+        let store = store.clone();
+        let account_id = account.account_id;
+        let live_tx = live_tx.clone();
+        let cancel = notification_settings_cancel.clone();
+        async move {
+            // Reads the store, so it is in the task and sync does not wait.
+            let modes =
+                crate::room_modes::SdkRoomModes::new(client, notification_view, store, account_id)
+                    .await;
+            crate::room_modes::watch(notification_signals, modes, account_id, live_tx, cancel)
+                .await;
+        }
+    });
 
     let room_updates = client.subscribe_to_all_room_updates();
     let room_updates_cancel = cancel.child_token();

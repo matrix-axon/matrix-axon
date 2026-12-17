@@ -49,8 +49,8 @@ pub use message::{
 };
 pub use notification_settings::{
     AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,
-    NotificationDefaults, NotificationDefaultsChange, RoomKind, RoomNotificationMode,
-    RoomNotificationSetting, RoomNotificationState,
+    NotificationDefaults, NotificationDefaultsChange, RoomKind, RoomListNotification,
+    RoomNotificationMode, RoomNotificationSetting, RoomNotificationState,
 };
 pub use power_levels::{PowerLevelChanges, ResolvedPowerLevels, ResolvedUserLevel};
 pub use push::{

@@ -7071,4 +7071,100 @@ mod notification_settings_tests {
         );
         assert!(*lookups.lock().unwrap() > 0);
     }
+
+    /// The room list's copy of a mode follows Axon's own write without
+    /// waiting for sync, which is the only thing matrix-sdk signals, and is
+    /// stored before the frame that tells clients to read it.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_mode_write_reaches_the_room_list_before_its_frame() {
+        use axon_core::RoomListNotification;
+        use tokio_util::sync::CancellationToken;
+
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
+        let store = Store::connect(&url, 5).await.expect("connect + migrate");
+        let account_id = store
+            .upsert_account(
+                &format!("@modes-{}:localhost", Uuid::new_v4()),
+                "https://hs.example.org",
+            )
+            .await
+            .expect("account")
+            .account_id;
+        let addr = serve(homeserver(
+            Writes::default(),
+            Behavior::default(),
+            Arc::default(),
+        ))
+        .await;
+        let (gateway, manager) = gateway_for(addr, account_id).await;
+        let client = manager.cached(account_id).expect("injected client");
+        client
+            .join_room_by_id(&RoomId::parse(ROOM).unwrap())
+            .await
+            .expect("join");
+
+        let view = client.notifications().get(&client).await;
+        let signals = crate::room_modes::Signals {
+            rules: view.subscribe_to_changes(),
+            written: client.notifications().written(),
+            rooms: client.room_info_notable_update_receiver(),
+        };
+        let modes = crate::room_modes::SdkRoomModes::new(
+            (*client).clone(),
+            view,
+            store.clone(),
+            account_id,
+        )
+        .await;
+        let (live_tx, mut live_rx) = broadcast::channel(16);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(crate::room_modes::watch(
+            signals,
+            modes,
+            account_id,
+            live_tx,
+            cancel.clone(),
+        ));
+        let mut stored_at_next_frame = async || {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), live_rx.recv())
+                .await
+                .expect("a frame")
+                .expect("open bus");
+            assert!(matches!(frame, LiveFrame::NotificationSettingsChanged(_)));
+            store
+                .room_notification_modes(account_id)
+                .await
+                .expect("stored modes")
+                .get(ROOM)
+                .copied()
+        };
+
+        assert_eq!(
+            stored_at_next_frame().await,
+            Some(RoomListNotification {
+                setting: RoomNotificationSetting::Default,
+                // Encryption is not known locally, but the server defaults
+                // agree, so the list needs no lookup.
+                effective: Some(RoomNotificationMode::AllMessages),
+            }),
+            "the run's first capture"
+        );
+        let mute = RoomNotificationSetting::Mode(RoomNotificationMode::Mute);
+        gateway
+            .set_room_notification_mode(account_id, ROOM, mute)
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_at_next_frame().await,
+            Some(RoomListNotification {
+                setting: mute,
+                effective: Some(RoomNotificationMode::Mute),
+            })
+        );
+
+        cancel.cancel();
+        task.await.unwrap();
+        store.delete_account_row(account_id).await.unwrap();
+    }
 }

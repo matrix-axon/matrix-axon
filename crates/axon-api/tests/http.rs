@@ -1643,6 +1643,19 @@ async fn read_api_end_to_end() {
         })
         .await
         .expect("seed m.direct");
+    store
+        .upsert_room_notification_modes(
+            account_id,
+            &[(
+                room_id.clone(),
+                axon_core::RoomListNotification {
+                    setting: axon_core::RoomNotificationSetting::Default,
+                    effective: Some(axon_core::RoomNotificationMode::MentionsAndKeywordsOnly),
+                },
+            )],
+        )
+        .await
+        .expect("seed notification modes");
 
     // The read endpoints don't touch the live-event bus or the message sender;
     // throwaway instances satisfy `AppState`.
@@ -1685,6 +1698,8 @@ async fn read_api_end_to_end() {
     assert_eq!(room["highlight_count"], 1);
     assert_eq!(room["unread_message_count"], 8);
     assert_eq!(room["is_direct"], true);
+    assert_eq!(room["notification_mode"], "default");
+    assert_eq!(room["effective_notification_mode"], "mentions_and_keywords");
     assert_eq!(
         room["tags"],
         json!([{ "name": "m.favourite", "order": 0.25 }])

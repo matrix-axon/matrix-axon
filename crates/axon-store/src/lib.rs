@@ -28,6 +28,7 @@ mod member_counts;
 mod member_snapshots;
 pub use member_snapshots::{MemberListing, SnapshotMember};
 mod migrations;
+mod notification_modes;
 mod oauth_authorization_requests;
 mod oauth_bind_requests;
 mod oauth_identities;

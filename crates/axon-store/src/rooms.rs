@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use axon_core::RoomListNotification;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use sqlx_core::from_row::FromRow;
@@ -189,6 +190,10 @@ pub struct RoomSummary {
     /// Whether this room appears in the account's global `m.direct` map
     /// (ADR 0103 / ADR 0055 Tier 1).
     pub is_direct: bool,
+    /// The room's notification modes (ADR 0145 § 1), from
+    /// `room_notification_modes`. `None` until the sync engine has captured
+    /// the room.
+    pub notification: Option<RoomListNotification>,
 }
 
 impl FromRow<'_, PgRow> for RoomSummary {
@@ -211,6 +216,10 @@ impl FromRow<'_, PgRow> for RoomSummary {
             tags: parse_room_tags(row.try_get("tag_content")?),
             // Filled in after the query from global `m.direct` (ADR 0103).
             is_direct: false,
+            notification: crate::notification_modes::parse_row(
+                row.try_get("notification_mode")?,
+                row.try_get("effective_notification_mode")?,
+            ),
         })
     }
 }
@@ -330,7 +339,8 @@ impl Store {
     /// on `(account_id, room_id, 'm.tag')` supplies tags (ADR 0103); `is_direct`
     /// is applied in Rust from each account's global `m.direct` row after the
     /// SQL, so a large `m.direct` blob is not repeated on every room of that
-    /// account.
+    /// account. A `LEFT JOIN` to `room_notification_modes` supplies the
+    /// notification modes (ADR 0145 § 1), absent until the first capture.
     ///
     /// The activity timestamp and latest event id each prefer content-bearing
     /// events — `decrypted_body_text IS NOT NULL`, the same "does this event
@@ -375,8 +385,12 @@ impl Store {
                     COALESCE(ruc.notification_count, 0) AS notification_count, \
                     COALESCE(ruc.highlight_count, 0) AS highlight_count, \
                     COALESCE(ruc.unread_message_count, 0) AS unread_message_count, \
-                    ad_tag.content AS tag_content \
+                    ad_tag.content AS tag_content, \
+                    rnm.mode AS notification_mode, \
+                    rnm.effective_mode AS effective_notification_mode \
              {LISTED_ROOMS_FROM} \
+             LEFT JOIN room_notification_modes rnm \
+               ON rnm.account_id = a.account_id AND rnm.room_id = a.room_id \
              LEFT JOIN account_data ad_tag \
                ON ad_tag.account_id = a.account_id \
               AND ad_tag.room_id = a.room_id \
@@ -465,8 +479,12 @@ impl Store {
                         COALESCE(ruc.highlight_count, 0) AS highlight_count, \
                         COALESCE(ruc.unread_message_count, 0) AS unread_message_count, \
                         ad_tag.content AS tag_content, \
+                        rnm.mode AS notification_mode, \
+                        rnm.effective_mode AS effective_notification_mode, \
                         ({listed}) AS listed \
                  {LISTED_ROOMS_FROM} \
+                 LEFT JOIN room_notification_modes rnm \
+                   ON rnm.account_id = a.account_id AND rnm.room_id = a.room_id \
                  LEFT JOIN account_data ad_tag \
                    ON ad_tag.account_id = a.account_id \
                   AND ad_tag.room_id = a.room_id \
@@ -474,7 +492,8 @@ impl Store {
                  WHERE ($1::uuid IS NULL OR a.account_id = $1) \
                    AND CASE WHEN {listed} \
                        THEN GREATEST(a.list_changed_at, ac.list_changed_at, \
-                                     ruc.updated_at, ad_tag.updated_at) \
+                                     ruc.updated_at, ad_tag.updated_at, \
+                                     rnm.updated_at) \
                        ELSE GREATEST(a.list_changed_at, ac.list_changed_at) END > $2 \
              ) c ON true \
              ORDER BY c.last_activity_ts DESC, c.room_id",

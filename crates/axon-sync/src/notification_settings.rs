@@ -40,24 +40,26 @@
 //! replaced rules, up to [`WRITE_ATTEMPTS`] times, and then refused as
 //! [`GatewayError::PushRulesChanged`] rather than answered with a mode the
 //! homeserver may not have.
+//!
+//! matrix-sdk signals a change to the rules only when sync delivers them, so
+//! each write also signals [`SharedNotificationSettings::written`] when it
+//! ends. The room list's copy of the modes
+//! ([`room_modes`](crate::room_modes)) then follows at once instead of
+//! waiting for the echo.
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Instant;
 
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,
-    LiveFrame, NotificationDefaults, NotificationSettingsFrame, RoomKind, RoomNotificationMode,
-    RoomNotificationSetting, RoomNotificationState,
+    NotificationDefaults, RoomKind, RoomNotificationMode, RoomNotificationSetting,
+    RoomNotificationState,
 };
 use matrix_sdk::notification_settings::{
     IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode as SdkMode,
 };
 use matrix_sdk::{Client, NotificationSettingsError, Room, RoomState};
-use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
-use tokio::sync::{Mutex as AsyncMutex, OnceCell};
-use tokio_util::sync::CancellationToken;
-use uuid::Uuid;
+use tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell};
 
 use crate::error::GatewayError;
 
@@ -75,6 +77,7 @@ struct Shared {
     view: OnceCell<NotificationSettings>,
     /// Held across each write and its read-back. See the module docs.
     writes: AsyncMutex<()>,
+    written: Arc<Notify>,
 }
 
 impl SharedNotificationSettings {
@@ -86,6 +89,13 @@ impl SharedNotificationSettings {
             .get_or_init(|| client.notification_settings())
             .await
             .clone()
+    }
+
+    /// Signaled when a write through this view ends, whether or not it
+    /// succeeded: an error can follow a write that changed the rules. One
+    /// signal is kept for a listener that is not waiting yet.
+    pub(crate) fn written(&self) -> Arc<Notify> {
+        self.0.written.clone()
     }
 }
 
@@ -192,9 +202,13 @@ pub(crate) fn ensure_joined(room: &Room) -> Result<(), GatewayError> {
     }
 }
 
-/// Which account default applies to `room`, classified as matrix-sdk's
-/// `Room::notification_mode` does: one-to-one means exactly two active
-/// members. An encryption state not yet known is asked of the homeserver.
+/// Whether `room` takes the one-to-one defaults, as matrix-sdk's
+/// `Room::notification_mode` decides it: exactly two active members.
+pub(crate) fn is_one_to_one(room: &Room) -> bool {
+    room.active_members_count() == 2
+}
+
+/// Which account default applies to `room`. An encryption state not yet known is asked of the homeserver.
 async fn room_kind(room: &Room) -> Result<RoomKind, GatewayError> {
     let state = room.encryption_state();
     let encrypted = if state.is_unknown() {
@@ -206,7 +220,7 @@ async fn room_kind(room: &Room) -> Result<RoomKind, GatewayError> {
         state.is_encrypted()
     };
     Ok(RoomKind {
-        one_to_one: room.active_members_count() == 2,
+        one_to_one: is_one_to_one(room),
         encrypted,
     })
 }
@@ -223,7 +237,10 @@ async fn default_for(settings: &NotificationSettings, kind: RoomKind) -> Default
 }
 
 /// `room`'s own setting, as the view's rules show it.
-async fn room_setting(settings: &NotificationSettings, room: &Room) -> RoomNotificationSetting {
+pub(crate) async fn room_setting(
+    settings: &NotificationSettings,
+    room: &Room,
+) -> RoomNotificationSetting {
     match settings
         .get_user_defined_room_notification_mode(room.room_id())
         .await
@@ -274,7 +291,7 @@ pub(crate) async fn set_room(
 ) -> Result<RoomNotificationState, GatewayError> {
     let settings = shared.get(&room.client()).await;
     let _writes = shared.0.writes.lock().await;
-    write_until_landed(
+    let written = write_until_landed(
         "room notification mode",
         || {
             let settings = settings.clone();
@@ -299,7 +316,9 @@ pub(crate) async fn set_room(
             async move { room_setting(&settings, &room).await == setting }
         },
     )
-    .await?;
+    .await;
+    shared.0.written.notify_one();
+    written?;
     state_for(&settings, room, setting)
         .await
         .inspect_err(|err| {
@@ -321,7 +340,7 @@ pub(crate) async fn account_settings(
 }
 
 /// The account's notification settings.
-async fn account(settings: &NotificationSettings) -> AccountNotificationSettings {
+pub(crate) async fn account(settings: &NotificationSettings) -> AccountNotificationSettings {
     let mut defaults = NotificationDefaults::uniform(DefaultNotificationMode::AllMessages);
     for kind in RoomKind::ALL {
         defaults.set(kind, default_for(settings, kind).await);
@@ -342,7 +361,7 @@ pub(crate) async fn set_account(
 ) -> Result<AccountNotificationSettings, GatewayError> {
     let settings = shared.get(client).await;
     let _writes = shared.0.writes.lock().await;
-    write_until_landed(
+    let written = write_until_landed(
         "account notification defaults",
         || {
             let settings = settings.clone();
@@ -353,7 +372,9 @@ pub(crate) async fn set_account(
             async move { defaults_show(&account(&settings).await.defaults, change) }
         },
     )
-    .await?;
+    .await;
+    shared.0.written.notify_one();
+    written?;
     Ok(account(&settings).await)
 }
 
@@ -392,50 +413,6 @@ async fn write_defaults(
             .map_err(map_settings_err)?;
     }
     Ok(())
-}
-
-/// Fan out `notification_settings.changed` for each change to the account's
-/// push rules until `cancel` fires. The SDK signals a change whenever sync
-/// delivers `m.push_rules`, so a write from Element, or the echo of Axon's
-/// own, reaches every open client. A burst of signals becomes one frame.
-///
-/// `changes` is subscribed by the caller before sync starts, so the first
-/// response's rules are not missed.
-pub(crate) async fn watch(
-    mut changes: broadcast::Receiver<()>,
-    account_id: Uuid,
-    live_tx: broadcast::Sender<LiveFrame>,
-    cancel: CancellationToken,
-) {
-    loop {
-        let received = tokio::select! {
-            () = cancel.cancelled() => return,
-            received = changes.recv() => received,
-        };
-        match received {
-            Ok(()) | Err(RecvError::Lagged(_)) => {}
-            Err(RecvError::Closed) => return,
-        }
-        let started_at = Instant::now();
-        let mut coalesced = 0_u32;
-        loop {
-            match changes.try_recv() {
-                Ok(()) | Err(TryRecvError::Lagged(_)) => coalesced += 1,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Closed) => break,
-            }
-        }
-        tracing::debug!(
-            target: "axon_sync::notification_settings",
-            account_id = %account_id,
-            coalesced,
-            elapsed_us = started_at.elapsed().as_micros(),
-            "push rules changed; fanning out notification_settings.changed"
-        );
-        let _ = live_tx.send(LiveFrame::NotificationSettingsChanged(
-            NotificationSettingsFrame { account_id },
-        ));
-    }
 }
 
 #[cfg(test)]
@@ -549,60 +526,5 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(writes, 1);
-    }
-
-    #[tokio::test]
-    async fn a_burst_of_changes_is_one_frame() {
-        let (changes_tx, changes_rx) = broadcast::channel(16);
-        let (live_tx, mut live_rx) = broadcast::channel(16);
-        let cancel = CancellationToken::new();
-        let account_id = Uuid::new_v4();
-        for _ in 0..3 {
-            changes_tx.send(()).unwrap();
-        }
-        let task = tokio::spawn(watch(changes_rx, account_id, live_tx, cancel.clone()));
-
-        let frame = tokio::time::timeout(std::time::Duration::from_secs(5), live_rx.recv())
-            .await
-            .expect("a frame")
-            .expect("open bus");
-        let LiveFrame::NotificationSettingsChanged(frame) = frame else {
-            panic!("unexpected frame {frame:?}");
-        };
-        assert_eq!(frame.account_id, account_id);
-
-        changes_tx.send(()).unwrap();
-        let LiveFrame::NotificationSettingsChanged(_) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), live_rx.recv())
-                .await
-                .expect("a second frame for a later change")
-                .expect("open bus")
-        else {
-            panic!("unexpected frame");
-        };
-        assert!(
-            live_rx.try_recv().is_err(),
-            "three queued signals and one later one make two frames"
-        );
-
-        cancel.cancel();
-        task.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn the_watcher_stops_when_the_sdk_drops_its_sender() {
-        let (changes_tx, changes_rx) = broadcast::channel::<()>(16);
-        let (live_tx, _live_rx) = broadcast::channel(16);
-        let task = tokio::spawn(watch(
-            changes_rx,
-            Uuid::new_v4(),
-            live_tx,
-            CancellationToken::new(),
-        ));
-        drop(changes_tx);
-        tokio::time::timeout(std::time::Duration::from_secs(5), task)
-            .await
-            .expect("the watcher returns")
-            .unwrap();
     }
 }
