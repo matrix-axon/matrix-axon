@@ -75,8 +75,9 @@ pub use matrix_oauth_acquire::{
 };
 pub use media_sends::{
     MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendConflict,
-    MediaSendIdentity, MediaSendJob, MediaSendRecord, MediaSendRecovery, MediaSendSettlement,
-    MediaSendState, MediaSendThumbnail, QueuedMediaSend, SettledMediaSend,
+    MediaSendEvidence, MediaSendIdentity, MediaSendJob, MediaSendReconciliation, MediaSendRecord,
+    MediaSendRecovery, MediaSendSettlement, MediaSendState, MediaSendThumbnail, QueuedMediaSend,
+    SettledMediaSend,
 };
 pub use media_uploads::{
     MediaUpload, MediaUploadFootprint, MediaUploadKind, MediaUploadState, NewMediaUpload,

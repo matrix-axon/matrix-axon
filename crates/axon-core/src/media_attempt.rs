@@ -42,8 +42,31 @@ impl MediaAttempt<'_> {
     /// The Matrix transaction ID of this attempt's room event. A retried
     /// attempt gets a fresh one; an auth resend within an attempt keeps it.
     pub fn matrix_transaction_id(&self) -> String {
-        format!("axon-media-async-{}-{}", self.send_id, self.attempt)
+        matrix_transaction_id(self.send_id, self.attempt)
     }
+}
+
+/// What the Matrix transaction ID of every asynchronous media send starts
+/// with. The store builds the same ID in SQL to find a send's stored event,
+/// so it binds this rather than spelling it again.
+pub const MATRIX_TRANSACTION_PREFIX: &str = "axon-media-async-";
+
+/// The Matrix transaction ID of one attempt of a send:
+/// `axon-media-async-<send_id>-<attempt>` (ADR 0143 section 2).
+pub fn matrix_transaction_id(send_id: Uuid, attempt: i32) -> String {
+    format!("{MATRIX_TRANSACTION_PREFIX}{send_id}-{attempt}")
+}
+
+/// The send and attempt a Matrix transaction ID names, or `None` if it is not
+/// one [`matrix_transaction_id`] makes. Only that exact spelling matches, so
+/// a client's own transaction ID cannot be taken for one of ours.
+pub fn parse_matrix_transaction_id(txn_id: &str) -> Option<(Uuid, i32)> {
+    let rest = txn_id.strip_prefix(MATRIX_TRANSACTION_PREFIX)?;
+    let (send_id, attempt) = rest.rsplit_once('-')?;
+    let send_id = Uuid::parse_str(send_id).ok()?;
+    let attempt: i32 = attempt.parse().ok()?;
+    (attempt >= 1 && matrix_transaction_id(send_id, attempt) == txn_id)
+        .then_some((send_id, attempt))
 }
 
 /// What a client sees of an asynchronous media send (ADR 0143 section 1): the
@@ -250,5 +273,38 @@ mod tests {
             attempt.matrix_transaction_id(),
             "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-2"
         );
+    }
+
+    #[test]
+    fn a_transaction_id_parses_back_to_its_send_and_attempt() {
+        let send_id = Uuid::parse_str("6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60").unwrap();
+        for attempt in [1, 2, 17, i32::MAX] {
+            assert_eq!(
+                parse_matrix_transaction_id(&matrix_transaction_id(send_id, attempt)),
+                Some((send_id, attempt))
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_exact_spelling_parses() {
+        for other in [
+            "",
+            "m1234.5",
+            "axon-media-async-",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-0",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60--1",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-+2",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-02",
+            "axon-media-async-6F0C5D8E-3B8A-4F3E-9A51-0D7C1B2E4F60-2",
+            "axon-media-async-6f0c5d8e3b8a4f3e9a510d7c1b2e4f60-2",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-2 ",
+            "x-axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-2",
+            "axon-media-async-6f0c5d8e-3b8a-4f3e-9a51-0d7c1b2e4f60-99999999999",
+        ] {
+            assert_eq!(parse_matrix_transaction_id(other), None, "{other:?}");
+        }
     }
 }

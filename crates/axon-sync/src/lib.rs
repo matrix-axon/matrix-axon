@@ -45,6 +45,7 @@ mod matrix_oauth_flow;
 mod matrix_oauth_grant;
 mod media;
 mod media_attempt;
+mod media_reconcile;
 mod media_stream;
 mod media_upload;
 pub use media_upload::OriginalUploads;

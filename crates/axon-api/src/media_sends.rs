@@ -22,6 +22,12 @@
 //!
 //! Every change a client can see goes out as `media_send.updated`.
 //!
+//! An `outcome_unknown` send becomes `sent` when its event turns up with its
+//! Matrix transaction ID (ADR 0143 section 2): sync ingest records that as
+//! it stores the event, settling an attempt finds an event stored already,
+//! and the maintenance pass sweeps up any stored event whose reconciliation
+//! was not recorded.
+//!
 //! The slots count admissions in progress, queued attempts and running ones.
 //! Shared state and its owners: `slots` (a counter behind a mutex, released by
 //! [`Slot`]'s `Drop`), `queue` (the dispatcher pops, admission and the
@@ -41,7 +47,7 @@ use axon_core::{Formatted, LiveFrame, MediaThumbnail, Relation};
 use axon_store::{
     AccountState, MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest,
     MediaSendConflict, MediaSendIdentity, MediaSendJob, MediaSendRecord, MediaSendSettlement,
-    MediaSendThumbnail, MediaUpload, SettledMediaSend, Store, StoreError,
+    MediaSendState, MediaSendThumbnail, MediaUpload, SettledMediaSend, Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -307,10 +313,17 @@ pub async fn recover_media_sends(
     uploads: &dyn StagedUploadService,
 ) -> Result<RecoveredMediaSends, StoreError> {
     let recovery = store.recover_media_sends(QUEUE_WINDOW).await?;
-    for settled in &recovery.unknown {
+    for settled in &recovery.dispatched {
         uploads.remove_consumed_files(&settled.consumed).await;
         let record = &settled.record;
-        tracing::warn!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, "async media send: interrupted after its dispatch marker; outcome unknown");
+        if record.state == MediaSendState::Sent {
+            tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, event_id = record.event_id.as_deref(), "async media send: interrupted after its dispatch marker; sent, by its stored event");
+        } else {
+            tracing::warn!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, "async media send: interrupted after its dispatch marker; outcome unknown");
+        }
+    }
+    for record in &recovery.reconciled {
+        log_reconciled(record);
     }
     for record in &recovery.requeued {
         tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, "async media send: interrupted before dispatch; queued again");
@@ -820,6 +833,11 @@ impl MediaSends {
         self.uploads.remove_consumed_files(&settled.consumed).await;
         self.publish(&settled.record);
         let record = &settled.record;
+        if record.state == MediaSendState::Sent
+            && !matches!(outcome, Some(MediaAttemptOutcome::Sent { .. }))
+        {
+            tracing::info!(%account_id, %room_id, %send_id, attempt, event_id = record.event_id.as_deref(), "async media send: the attempt's own outcome was not sent, but its event is stored");
+        }
         tracing::info!(
             %account_id,
             %room_id,
@@ -1021,7 +1039,21 @@ impl MediaSends {
             if let Err(error) = self.reconcile_queue().await {
                 tracing::warn!(error = %error, "async media send: reconciling the queue failed");
             }
+            if let Err(error) = self.reconcile_from_events().await {
+                tracing::warn!(error = %error, "async media send: looking for the events of unknown sends failed");
+            }
         }
+    }
+
+    /// Settle as `sent` each open `outcome_unknown` send whose event is
+    /// stored: the backstop for evidence that sync ingest stored but could
+    /// not record.
+    async fn reconcile_from_events(&self) -> Result<(), StoreError> {
+        for record in self.store.reconcile_media_sends_from_events(None).await? {
+            log_reconciled(&record);
+            self.publish(&record);
+        }
+        Ok(())
     }
 
     /// Fail every queued attempt past its queue deadline (ADR 0143 section
@@ -1074,6 +1106,10 @@ impl MediaSends {
         }
         Ok(())
     }
+}
+
+fn log_reconciled(record: &MediaSendRecord) {
+    tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, event_id = record.event_id.as_deref(), "async media send: unknown outcome reconciled from its stored event");
 }
 
 /// Run a long-lived task, starting it again if it panics.

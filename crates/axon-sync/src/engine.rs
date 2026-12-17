@@ -894,6 +894,8 @@ pub(crate) async fn persist_timeline_event(
         == Some("m.room.redaction"))
     .then(|| crate::meta::redacts(&raw_val).map(str::to_owned))
     .flatten();
+    let observed_send =
+        crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The live sync path: persist and emit the fresh event to `/v1/ws`. A UTD
     // gets one local decryption retry first (see [`persist_live_event`]), which
     // records its reason, so nothing comes back. This handler passes
@@ -912,6 +914,17 @@ pub(crate) async fn persist_timeline_event(
         &recheck,
     )
     .await;
+    // After the event is stored: the stored row is the evidence a later
+    // settlement or sweep finds if this record fails (ADR 0143 section 2).
+    if let Some(observed) = observed_send {
+        crate::media_reconcile::reconcile(
+            &ctx,
+            room.room_id().as_str(),
+            ev.event_id().as_str(),
+            observed,
+        )
+        .await;
+    }
     if let Some(target) = redaction_target {
         crate::state_redaction::queue_redaction_hint(&ctx, room.room_id(), &target).await;
     }
@@ -964,6 +977,10 @@ pub(crate) async fn persist_backfilled_event(
     let Some(raw_val) = parse_raw_json(raw.json().get(), ctx.account_id, "backfilled event") else {
         return Ok(Persisted::default());
     };
+    // A page fetched by this device carries its transaction IDs too, as when
+    // gap fill (ADR 0140) brings back an event a limited sync skipped.
+    let observed_send =
+        crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The paged event already carries the SDK's failure reason.
     let persisted = persist_event_core(
         &ingest_from(ctx),
@@ -974,6 +991,15 @@ pub(crate) async fn persist_backfilled_event(
         UtdCheck::Known(redecrypt::utd_reason(tev), &LocalUtdRecheck { room, ctx }),
     )
     .await?;
+    if let Some(observed) = observed_send {
+        crate::media_reconcile::reconcile(
+            ctx,
+            room.room_id().as_str(),
+            ev.event_id().as_str(),
+            observed,
+        )
+        .await;
+    }
     #[cfg(test)]
     if ctx.ingestion.bridge_spike {
         return redecrypt::recover_paged_bridge(ctx, room, tev, persisted).await;
