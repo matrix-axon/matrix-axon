@@ -292,6 +292,7 @@ export const KEYS = {
   italic: { label: 'Ctrl-I', aria: 'Control+I' },
   strike: { label: 'Ctrl-Shift-X', aria: 'Control+Shift+X' },
   code: { label: 'Ctrl-E', aria: 'Control+E' },
+  quote: { label: 'Ctrl-Shift-Enter', aria: 'Control+Shift+Enter' },
   link: { label: 'Ctrl-Shift-K', aria: 'Control+Shift+K' },
   collapseMedia: {
     label: 'Ctrl-Alt-C',
@@ -557,6 +558,10 @@ export const SHORTCUTS: { group: string; rows: ShortcutHelp[] }[] = [
       { keys: KEYS.italic, description: 'Italicize the selection' },
       { keys: KEYS.strike, description: 'Strike through the selection' },
       { keys: KEYS.code, description: 'Format the selection as code' },
+      {
+        keys: KEYS.quote,
+        description: 'Quote selected lines or the current line',
+      },
       { keys: KEYS.link, description: 'Turn the selection into a link' },
       {
         keys: 'Ctrl-Shift-. / Ctrl-Shift-,',

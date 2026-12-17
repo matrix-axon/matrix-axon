@@ -272,6 +272,13 @@ Received inline images use the authenticated media proxy and stay at text-line s
 Custom images remain accessible through sent messages even after their pack changes when the server supports durable inline-media references.
 On older servers, availability can depend on the current pack or the media being referenced by another supported event.
 
+### Quote text in the composer
+
+Select text and press **Ctrl+Shift+Enter** on Windows or Linux, or **Command+Shift+Enter** on Apple platforms, to add `> ` to the start of each selected line.
+With the caret on a line and no selection, the shortcut quotes that line.
+The text renders as a block quote when you send the message.
+The shortcut is listed under **Messages** in keyboard help, and Undo reverses the formatting in one step.
+
 ### Default Matrix account
 
 When several Matrix accounts are signed in, **Default account** on Settings → Accounts sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.

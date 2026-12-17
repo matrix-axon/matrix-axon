@@ -1,4 +1,5 @@
 import { customReactionMxc, reactionShortcode } from './custom-reactions'
+import type { FormatEdit } from './composer-formatting'
 import { randomId } from './random-id'
 import { markdownToHtmlIfFormatted } from './markdown/markdown'
 
@@ -202,7 +203,7 @@ export function rebaseInlineEmoji(
 export function formatInlineEmoji(
   before: string,
   refs: readonly InlineEmojiReference[],
-  edit: { from: number; to: number; insert: string },
+  edit: Pick<FormatEdit, 'from' | 'to' | 'insert' | 'linePrefixLength'>,
 ): InlineEmojiReference[] {
   const after = before.slice(0, edit.from) + edit.insert + before.slice(edit.to)
   const outside = rebaseInlineEmoji(before, after, refs, {
@@ -213,14 +214,15 @@ export function formatInlineEmoji(
   const wrapped = edit.insert.indexOf(old)
   const unwrapped = old.indexOf(edit.insert)
   const offset = wrapped >= 0 ? wrapped : unwrapped >= 0 ? -unwrapped : null
-  if (offset !== null) {
-    for (const ref of refs) {
-      if (ref.start >= edit.from && ref.end <= edit.to)
-        outside.push({
-          ...ref,
-          start: ref.start + offset,
-          end: ref.end + offset,
-        })
+  for (const ref of refs) {
+    if (ref.start < edit.from || ref.end > edit.to) continue
+    const shift =
+      edit.linePrefixLength === undefined
+        ? offset
+        : edit.linePrefixLength *
+          old.slice(0, ref.start - edit.from).split('\n').length
+    if (shift !== null) {
+      outside.push({ ...ref, start: ref.start + shift, end: ref.end + shift })
     }
   }
   return parseInlineEmoji(after, outside)

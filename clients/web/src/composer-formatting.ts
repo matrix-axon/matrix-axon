@@ -9,7 +9,8 @@ import { isApplePlatform, isPrimaryModifier } from './shortcuts'
  * undoes it.
  */
 
-export type FormatKind = 'bold' | 'italic' | 'strike' | 'code' | 'link'
+export type FormatKind =
+  'bold' | 'italic' | 'strike' | 'code' | 'quote' | 'link'
 
 /**
  * One replacement in the original text: `[from, to)` becomes `insert`, and the
@@ -23,6 +24,8 @@ export interface FormatEdit {
   insert: string
   selectionStart: number
   selectionEnd: number
+  /** Number of characters added before each original line, when line-based. */
+  linePrefixLength?: number
 }
 
 /** The URL placeholder a new link leaves selected, ready to be typed over. */
@@ -36,11 +39,11 @@ const LINK_LABEL_PLACEHOLDER = 'link'
  * modifier (⌘ on Apple, Ctrl elsewhere) is implied.
  *
  * The same chords serve the browser and the native shell. Bold, italic and
- * code take the platform's standard unshifted keys; strike and link use Shift
- * because the unshifted forms (`Ctrl-X` cut, `Ctrl-K` the app's room filter)
- * are taken. Chrome and Firefox let a page override `Ctrl-B`/`I`/`E`/`K`, so
- * no web-only fallback is needed; a chord a browser reserves outright (new
- * window, close tab) is not on this list.
+ * code take the platform's standard unshifted keys. Strike and link use Shift
+ * because the unshifted keys are taken by cut and the room filter. Quote uses
+ * Shift with Enter in the composer. Chrome and Firefox let a page override
+ * `Ctrl-B`/`I`/`E`/`K`, so no web-only fallback is needed; a chord a browser
+ * reserves outright (new window, close tab) is not on this list.
  */
 const FORMAT_KEYS: readonly {
   kind: FormatKind
@@ -50,6 +53,7 @@ const FORMAT_KEYS: readonly {
   { kind: 'bold', key: 'b', shift: false },
   { kind: 'italic', key: 'i', shift: false },
   { kind: 'code', key: 'e', shift: false },
+  { kind: 'quote', key: 'enter', shift: true },
   { kind: 'strike', key: 'x', shift: true },
   { kind: 'link', key: 'k', shift: true },
 ]
@@ -258,6 +262,31 @@ function codeEdit(text: string, start: number, end: number): FormatEdit {
   }
 }
 
+function quoteEdit(text: string, start: number, end: number): FormatEdit {
+  const from = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1
+  // A selection ending at the start of a line leaves that line outside.
+  const newline = text.indexOf('\n', end > start ? end - 1 : end)
+  const to = newline === -1 ? text.length : newline
+  const prefix = '> '
+  const quoted = prefix + text.slice(from, to).replaceAll('\n', '\n' + prefix)
+  // Keep an adjacent quote line in the same block (Markdown allows up to
+  // three spaces before its marker). Separate following prose, which would
+  // otherwise be parsed as a lazy continuation of the quote.
+  const needsSeparator =
+    to < text.length && !/^\n(?:[ \t]*(?:\n|$)| {0,3}>)/.test(text.slice(to))
+  const separator = needsSeparator ? '\n' : ''
+  const hasSelection = start !== end
+  const caret = start + prefix.length
+  return {
+    from,
+    to,
+    insert: quoted + separator,
+    selectionStart: hasSelection ? from : caret,
+    selectionEnd: hasSelection ? from + quoted.length : caret,
+    linePrefixLength: prefix.length,
+  }
+}
+
 function linkEdit(text: string, start: number, end: number): FormatEdit {
   const label = text.slice(start, end) || LINK_LABEL_PLACEHOLDER
   const urlStart = start + label.length + 3
@@ -276,7 +305,8 @@ function linkEdit(text: string, start: number, end: number): FormatEdit {
  * Bold, italic, strike and code toggle: wrap the selection (or, with none,
  * insert an empty pair with the caret between), and unwrap it if it is already
  * wrapped. A link wraps the selection as its label and leaves the URL
- * placeholder selected.
+ * placeholder selected. A quote prefixes each selected line or the current
+ * line at the caret.
  */
 export function formatEdit(
   kind: FormatKind,
@@ -284,6 +314,9 @@ export function formatEdit(
   start: number,
   end: number,
 ): FormatEdit {
+  if (kind === 'quote') {
+    return quoteEdit(text, start, end)
+  }
   // Markers hug the text: a selection that takes in a space at either end
   // would otherwise give `**hello **`, which Markdown does not render as bold.
   // The whitespace stays outside, and a selection of nothing but whitespace is

@@ -25,13 +25,14 @@ elsewhere, and only that modifier counts (`isPrimaryModifier`), so macOS
 `Ctrl-B`/`Ctrl-I` stay Emacs cursor keys and Windows AltGr (Ctrl+Alt) keeps
 typing characters.
 
-| Format        | Chord         | Markdown      |
-| ------------- | ------------- | ------------- |
-| Bold          | `mod-B`       | `**text**`    |
-| Italic        | `mod-I`       | `*text*`      |
-| Strikethrough | `mod-Shift-X` | `~~text~~`    |
-| Inline code   | `mod-E`       | `` `text` ``  |
-| Link          | `mod-Shift-K` | `[text](url)` |
+| Format        | Chord             | Markdown      |
+| ------------- | ----------------- | ------------- |
+| Bold          | `mod-B`           | `**text**`    |
+| Italic        | `mod-I`           | `*text*`      |
+| Strikethrough | `mod-Shift-X`     | `~~text~~`    |
+| Inline code   | `mod-E`           | `` `text` ``  |
+| Block quote   | `mod-Shift-Enter` | `> text`      |
+| Link          | `mod-Shift-K`     | `[text](url)` |
 
 The same chords are used in the browser and in the native shell. Chrome and
 Firefox let a page override these keys (as ADR 0078 already relies on for
@@ -67,6 +68,10 @@ composer. The help popup lists both; the toggle's tooltip keeps `Ctrl-B`.
   the URL can be typed straight over it. With no selection it inserts
   `[link](url)`. Pasting a URL over a selection already makes a link; the chord
   is for typing the URL by hand.
+- Block quote prefixes the selected lines with `> ` and selects the block.
+  With no selection, it quotes the current line and keeps the caret in place.
+  It joins an immediately following quote line into the same block.
+  A blank line keeps following prose outside the quote.
 
 **Undo.** The edit is a single minimal replacement applied with
 `document.execCommand('insertText')`, which the browser records as typing, so

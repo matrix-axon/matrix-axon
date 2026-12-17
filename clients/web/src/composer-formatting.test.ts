@@ -38,7 +38,7 @@ describe('formatKindForEvent (ADR 0123)', () => {
     )
   })
 
-  it('maps every format, with Shift for strike and link only', () => {
+  it('maps unshifted code and shifted strike and link', () => {
     const kind = (k: string, shiftKey = false) =>
       formatKindForEvent(key({ key: k, ctrlKey: true, shiftKey }), false)
     expect(kind('e')).toBe('code')
@@ -47,6 +47,27 @@ describe('formatKindForEvent (ADR 0123)', () => {
     expect(kind('k', true)).toBe('link')
     expect(kind('k')).toBe(null) // plain Ctrl-K is the room filter
     expect(kind('b', true)).toBe(null) // the sidebar toggle's twin
+  })
+
+  it('reserves shifted Enter with the primary modifier for quoting', () => {
+    expect(
+      formatKindForEvent(
+        key({ key: 'Enter', ctrlKey: true, shiftKey: true }),
+        false,
+      ),
+    ).toBe('quote')
+    expect(
+      formatKindForEvent(
+        key({ key: 'Enter', metaKey: true, shiftKey: true }),
+        true,
+      ),
+    ).toBe('quote')
+    expect(
+      formatKindForEvent(key({ key: 'Enter', ctrlKey: true }), false),
+    ).toBe(null)
+    expect(
+      formatKindForEvent(key({ key: 'Enter', shiftKey: true }), false),
+    ).toBe(null)
   })
 
   it('follows the printed key, shifted or not', () => {
@@ -185,6 +206,43 @@ describe('formatEdit', () => {
       next: 'a[link](url)b',
       selected: 'url',
     })
+  })
+
+  it('quotes whole selected lines including blanks and excludes the next line', () => {
+    const draft = 'Intro\nFirst\n\nSecond\nAfter'
+    expect(
+      run('quote', draft, draft.indexOf('irst'), draft.indexOf('After')),
+    ).toMatchObject({
+      next: 'Intro\n> First\n> \n> Second\n\nAfter',
+      selected: '> First\n> \n> Second',
+    })
+  })
+
+  it.each(['> Next', '   >Next'])(
+    'joins an adjacent quote line (%s)',
+    (line) => {
+      expect(run('quote', `First\n${line}`, 0, 6)).toMatchObject({
+        next: `> First\n${line}`,
+        selected: '> First',
+      })
+    },
+  )
+
+  it('keeps a code-indented quote marker outside the quote', () => {
+    expect(run('quote', 'First\n    > code', 0, 5).next).toBe(
+      '> First\n\n    > code',
+    )
+  })
+
+  it('quotes the current line and keeps the caret at the same character', () => {
+    expect(run('quote', 'pre\n  word\n\npost', 8)).toEqual({
+      next: 'pre\n>   word\n\npost',
+      caret: 10,
+      selected: '',
+    })
+    expect(run('quote', '', 0)).toEqual({ next: '> ', caret: 2, selected: '' })
+    expect(run('quote', '\ntext', 0).next).toBe('> \n\ntext')
+    expect(run('quote', 'text\n', 0, 5).next).toBe('> text\n')
   })
 })
 

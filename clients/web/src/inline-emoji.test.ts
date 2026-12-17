@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { formatEdit } from './composer-formatting'
 import {
   parseInlineEmoji,
   rebaseInlineEmoji,
@@ -132,6 +133,20 @@ describe('inline custom emoji', () => {
         insert: '**:smile:**',
       }),
     ).toEqual([{ ...refs[0], start: 2, end: 9 }])
+  })
+  it('preserves custom emoji identities on both lines of a quote', () => {
+    const body = ':smile:\n:smile:\n:smile:'
+    const refs = [
+      { ...ref, start: 0, end: 7 },
+      { ...ref, start: 8, end: 15, mxc: 'mxc://hs/room' },
+      { ...ref, start: 16, end: 23, mxc: 'mxc://hs/another' },
+    ]
+    const edit = formatEdit('quote', body, 0, 16)
+    expect(formatInlineEmoji(body, refs, edit)).toEqual([
+      { ...refs[0], start: 2, end: 9 },
+      { ...refs[1], start: 12, end: 19 },
+      { ...refs[2], start: 21, end: 28 },
+    ])
   })
   it('preserves a selected image and its readable fallback alongside Markdown', () => {
     const formatted = formatMessageBody('hi :smile: **there**', {
