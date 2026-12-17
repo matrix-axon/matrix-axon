@@ -297,18 +297,26 @@ async fn sdk_replay_checks_live_history_bundles_and_cache_recovery() {
         .any(|(id, _, _)| id == "$late"));
 }
 
+pub(super) enum Ingestion {
+    Sdk,
+    BridgeSpike,
+}
+
 pub(super) fn install_ingestion(
     client: &crate::client::AccountClient,
     store: &axon_store::Store,
     account_id: uuid::Uuid,
+    mode: Ingestion,
 ) -> (
     crate::engine::PersistContext,
     tokio::sync::broadcast::Receiver<axon_core::LiveFrame>,
 ) {
     use crate::engine::{persist_timeline_event, PersistContext};
     let (live_tx, frames) = tokio::sync::broadcast::channel(8);
+    let mut ingestion = client.for_ingestion(account_id);
+    ingestion.bridge_spike = matches!(mode, Ingestion::BridgeSpike);
     let ctx = PersistContext {
-        ingestion: client.for_ingestion(account_id),
+        ingestion,
         store: store.clone(),
         account_id,
         room_details: crate::room_details::RoomDetailsChanges::new(account_id, live_tx.clone()),
@@ -389,7 +397,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         })
         .await
         .unwrap();
-    let (ctx, mut frames) = install_ingestion(&client, &store, account_id);
+    let (ctx, mut frames) = install_ingestion(&client, &store, account_id, Ingestion::Sdk);
     sync(&client, room_id).await;
     let room = client.room(room_id).unwrap();
     for (id, visible) in [("$live", true), ("$alias", false), ("$late", false)] {
@@ -451,6 +459,34 @@ async fn sdk_replay_live_storage_history_and_recovery() {
             .created
     );
     assert_eq!(count().await, 2);
+    // An ordinary history page can supply a reason only for an exact
+    // repeat of a pending envelope. The bridge fixture opts into looser
+    // matching for refreshed metadata.
+    let pending = store
+        .pending_utds_for_session(account_id, room_id.as_str(), &late_id)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let repeat = decrypt_packet(&room, pending.raw_event.clone()).await;
+    let exact = persist_backfilled_event(&ctx, &room, &repeat)
+        .await
+        .unwrap();
+    assert!(!exact.created);
+    let (row, reason) = exact.utd.unwrap();
+    assert_eq!(row.id, pending.id);
+    assert_eq!(reason.kind, axon_core::UtdReasonKind::MissingKey);
+    let mut refreshed_page = Vec::new();
+    for (field, value) in [
+        ("unsigned", json!({"age": 101})),
+        ("sticky", json!(true)),
+        ("msc4354_sticky", json!(true)),
+    ] {
+        let mut refreshed = pending.raw_event.clone();
+        refreshed[field] = value;
+        refreshed_page.push((field, decrypt_packet(&room, refreshed).await));
+    }
+
     // No reservation exists for the pending message. A different packet
     // with a known key must not take its ID before the original key arrives.
     let substitute = encrypted_event(room_id, "$late", &mut outbound, &sender_key);
@@ -482,12 +518,23 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         })
         .await
         .unwrap();
-    let pending = store
+    // The page missed the key, but any accidental recheck now succeeds.
+    // Metadata-only changes must neither supply a reason nor recover the row.
+    for (field, repeat) in refreshed_page {
+        let skipped = persist_backfilled_event(&ctx, &room, &repeat)
+            .await
+            .unwrap();
+        assert!(!skipped.created && skipped.utd.is_none(), "{field}");
+    }
+    assert!(frames.try_recv().is_err());
+    let remaining = store
         .pending_utds_for_session(account_id, room_id.as_str(), &late_id)
         .await
-        .unwrap()
-        .pop()
         .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, pending.id);
+    assert_eq!(remaining[0].raw_event, pending.raw_event);
+
     let recover = || super::redecrypt_one(&room, &store, account_id, &pending, None);
     let (left, right) = tokio::join!(recover(), recover());
     assert!(matches!(

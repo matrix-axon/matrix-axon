@@ -661,9 +661,9 @@ pub(super) async fn ingest(
     store: Store,
     account: Uuid,
 ) {
-    use crate::redecrypt::sdk_replay::{decrypt_packet, install_ingestion, sync};
+    use crate::redecrypt::sdk_replay::{decrypt_packet, install_ingestion, sync, Ingestion};
     use matrix_sdk::ruma::event_id;
-    let (ctx, mut frames) = install_ingestion(client, &store, account);
+    let (ctx, mut frames) = install_ingestion(client, &store, account, Ingestion::BridgeSpike);
     let receiver = Receiver {
         client,
         room,

@@ -175,7 +175,8 @@ The SDK cache retains its refusal.
 History uses the SDK refusal from the page without a second decrypt attempt for each missing key.
 The ordinary, gap and verification pagers share this write path.
 A transient admission failure keeps the page cursor in place.
-A retry can match a pending row across changes in unsigned data or sticky markers.
+Only the bridge ingestion fixture opts into matching pending rows across changes in unsigned data or sticky markers.
+Production and ordinary SDK tests require an exact match on the stored JSON for an encrypted repeat.
 Check both envelopes for redaction markers and require all remaining fields to match.
 Keep the original stored ciphertext and check the row ID again at admission.
 New history stays silent on the live bus.

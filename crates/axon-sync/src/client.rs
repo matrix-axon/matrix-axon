@@ -235,6 +235,9 @@ pub(crate) struct IngestionClient {
     account_id: uuid::Uuid,
     sdk: matrix_sdk::WeakClient,
     crypto_store: Option<Weak<SqliteCryptoStore>>,
+    /// Only the bridge fixture opts into matching refreshed pending envelopes.
+    #[cfg(test)]
+    pub(crate) bridge_spike: bool,
 }
 
 impl IngestionClient {
@@ -268,6 +271,8 @@ impl AccountClient {
             account_id,
             sdk: self.sdk.downgrade(),
             crypto_store: self.crypto_store.as_ref().map(Arc::downgrade),
+            #[cfg(test)]
+            bridge_spike: false,
         }
     }
 
