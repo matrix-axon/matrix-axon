@@ -1143,6 +1143,48 @@ describe('RoomList', () => {
     expect(queryByText('Bob')).toBeNull()
   })
 
+  it('sinks a low-priority room below a separator of its own', async () => {
+    const lowOps = { ...OPS, tags: [{ name: 'm.lowpriority' }] }
+    const { findByText, container } = renderPage([lowOps, LOUNGE, DM, OTHER])
+    await findByText('Ops')
+
+    const titles = () =>
+      [...container.querySelectorAll('.room-title')].map(
+        (el) => el.childNodes[0]?.textContent,
+      )
+    // Ops is the second most recent, but low priority puts it last.
+    await waitFor(() => expect(titles().at(-1)).toBe('Ops'))
+    const separators = container.querySelectorAll('.room-separator')
+    expect(separators).toHaveLength(1)
+    expect(separators[0]!.getAttribute('aria-label')).toBe('low priority rooms')
+    // Above the last row, not at the top of the list.
+    expect(
+      Number.parseFloat((separators[0] as HTMLElement).style.top),
+    ).toBeGreaterThan(0)
+    const label = separators[0]!.querySelector('.room-separator-label')
+    expect(label?.textContent).toBe('Low priority')
+    expect(label?.getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('labels the favourites line when every other room is low priority', async () => {
+    const low = [{ name: 'm.lowpriority' }]
+    const { findByText, container } = renderPage([
+      { ...OPS, tags: low },
+      { ...LOUNGE, tags: [{ name: 'm.favourite', order: 0.5 }] },
+      { ...DM, tags: low },
+    ])
+    await findByText('Ops')
+
+    await waitFor(() =>
+      expect(container.querySelectorAll('.room-separator')).toHaveLength(1),
+    )
+    const separator = container.querySelector('.room-separator')!
+    expect(separator.getAttribute('aria-label')).toBe('unpinned rooms')
+    expect(separator.querySelector('.room-separator-label')?.textContent).toBe(
+      'Low priority',
+    )
+  })
+
   it('pinning floats a room to the top with a separator, persisted', async () => {
     const { services, findByText, container } = renderPage()
     await findByText('Ops')

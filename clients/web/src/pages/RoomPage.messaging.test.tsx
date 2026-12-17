@@ -3284,6 +3284,155 @@ describe('room command', () => {
     )
   })
 
+  it('/lowpriority toggles, and on/off set, the current room', async () => {
+    const { services, findByLabelText, findByText } = renderRoom([
+      event('$root', 100),
+    ])
+    const textarea = (await findByLabelText(
+      'Message Ops',
+    )) as HTMLTextAreaElement
+    const key = `${ACCOUNT}/${ROOM}`
+    const lowPriority = () =>
+      services.rooms.rooms.value
+        .find((room) => roomKey(room) === key)
+        ?.tags?.some((tag) => tag.name === 'm.lowpriority') ?? false
+    await waitFor(() =>
+      expect(
+        services.rooms.rooms.value.some((room) => roomKey(room) === key),
+      ).toBe(true),
+    )
+    const send = (body: string) => {
+      fireEvent.input(textarea, { target: { value: body } })
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+    }
+
+    send('/lowpriority')
+    await waitFor(() => expect(lowPriority()).toBe(true))
+    send('/lowpriority on')
+    await waitFor(() => expect(textarea.value).toBe(''))
+    expect(lowPriority()).toBe(true)
+    send('/lowpriority')
+    await waitFor(() => expect(lowPriority()).toBe(false))
+    send('/lowpriority off')
+    await waitFor(() => expect(textarea.value).toBe(''))
+    expect(lowPriority()).toBe(false)
+
+    send('/lowpriority maybe')
+    expect(await findByText('usage: /lowpriority [on|off]')).toBeTruthy()
+  })
+
+  describe('notification commands (ADR 0145 § 5)', () => {
+    const modePath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}/notification-mode`
+
+    /** A room whose mode is `initial` and that records each write. */
+    function modeServer(initial: string) {
+      let mode = initial
+      const writes: string[] = []
+      server.use(
+        http.get(modePath, () =>
+          HttpResponse.json({
+            data: { mode, effective_mode: mode === 'default' ? 'all' : mode },
+          }),
+        ),
+        http.put(modePath, async ({ request }) => {
+          mode = ((await request.json()) as { mode: string }).mode
+          writes.push(mode)
+          return HttpResponse.json({
+            data: { mode, effective_mode: mode === 'default' ? 'all' : mode },
+          })
+        }),
+      )
+      return writes
+    }
+
+    async function joinedComposer(view: ReturnType<typeof renderRoom>) {
+      const textarea = (await view.findByLabelText(
+        'Message Ops',
+      )) as HTMLTextAreaElement
+      await waitFor(() =>
+        expect(
+          view.services.rooms.rooms.value.some((room) => room.room_id === ROOM),
+        ).toBe(true),
+      )
+      return (body: string) => {
+        fireEvent.input(textarea, { target: { value: body } })
+        fireEvent.keyDown(textarea, { key: 'Enter' })
+        return textarea
+      }
+    }
+
+    it('/mute and /notify write the room mode', async () => {
+      const writes = modeServer('default')
+      const send = await joinedComposer(renderRoom([event('$root', 100)]))
+
+      const textarea = send('/mute')
+      await waitFor(() => expect(writes).toEqual(['mute']))
+      await waitFor(() => expect(textarea.value).toBe(''))
+      send('/notify mentions')
+      await waitFor(() =>
+        expect(writes).toEqual(['mute', 'mentions_and_keywords']),
+      )
+      send('/notify ALL')
+      await waitFor(() =>
+        expect(writes).toEqual(['mute', 'mentions_and_keywords', 'all']),
+      )
+      send('/notify default')
+      await waitFor(() => expect(writes).toHaveLength(4))
+      expect(writes[3]).toBe('default')
+    })
+
+    it('/unmute returns a muted room to the default', async () => {
+      const writes = modeServer('mute')
+      const send = await joinedComposer(renderRoom([event('$root', 100)]))
+      const textarea = send('/unmute')
+      await waitFor(() => expect(writes).toEqual(['default']))
+      await waitFor(() => expect(textarea.value).toBe(''))
+    })
+
+    it('/unmute leaves a room that is not muted alone', async () => {
+      const writes = modeServer('mentions_and_keywords')
+      const view = renderRoom([event('$root', 100)])
+      const send = await joinedComposer(view)
+      send('/unmute')
+      expect(await view.findByText('This room is not muted.')).toBeTruthy()
+      expect(writes).toEqual([])
+    })
+
+    it('/notify without a known mode answers with its usage', async () => {
+      const writes = modeServer('default')
+      const view = renderRoom([event('$root', 100)])
+      const send = await joinedComposer(view)
+      const textarea = send('/notify loud')
+      expect(
+        await view.findByText('usage: /notify <all|mentions|mute|default>'),
+      ).toBeTruthy()
+      expect(textarea.value).toBe('/notify loud')
+      send('/mute now')
+      expect(await view.findByText('usage: /mute')).toBeTruthy()
+      expect(writes).toEqual([])
+    })
+
+    it('keeps the command when the write fails', async () => {
+      server.use(
+        http.put(modePath, () =>
+          HttpResponse.json(
+            { error: { code: 'upstream', message: 'homeserver said no' } },
+            { status: 502 },
+          ),
+        ),
+      )
+      const view = renderRoom([event('$root', 100)])
+      const send = await joinedComposer(view)
+      const textarea = send('/mute')
+      expect(
+        await view.findByText(
+          'Could not change notifications: homeserver said no',
+        ),
+      ).toBeTruthy()
+      expect(textarea.value).toBe('/mute')
+    })
+  })
+
   it('/refresh and /rooms refresh the room list', async () => {
     let roomRequests = 0
     server.use(

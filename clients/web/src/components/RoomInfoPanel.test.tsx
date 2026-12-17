@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,7 +11,15 @@ import { HttpResponse, delay, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { LocationProvider } from 'preact-iso'
 import { signal } from '@preact/signals'
-import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { ServicesContext } from '../services'
 import { createMembersStore } from '../stores/members'
 import {
@@ -2336,3 +2345,228 @@ it.each([
     expect(within(preview).queryByRole('alert')).toBeNull()
   },
 )
+
+describe('Notifications (ADR 0145 § 5)', () => {
+  const modePath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/notification-mode`
+
+  it('names the default mode in force and writes a new setting', async () => {
+    const writes: unknown[] = []
+    let current = { mode: 'default', effective_mode: 'mentions_and_keywords' }
+    server.use(
+      ...handlers(),
+      http.get(modePath, () => HttpResponse.json({ data: current })),
+      http.put(modePath, async ({ request }) => {
+        const body = (await request.json()) as { mode: 'mute' }
+        writes.push(body)
+        current = { mode: body.mode, effective_mode: body.mode }
+        return HttpResponse.json({ data: current })
+      }),
+    )
+    const view = renderPanel(FIRST)
+    const group = await view.findByRole('radiogroup', { name: 'Notifications' })
+    const fallback = within(group).getByRole('radio', {
+      name: 'Default (Mentions and keywords)',
+    }) as HTMLInputElement
+    expect(fallback.checked).toBe(true)
+
+    fireEvent.click(within(group).getByRole('radio', { name: 'Mute' }))
+    await waitFor(() => expect(writes).toEqual([{ mode: 'mute' }]))
+    await waitFor(() =>
+      expect(
+        (within(group).getByRole('radio', { name: 'Mute' }) as HTMLInputElement)
+          .checked,
+      ).toBe(true),
+    )
+    // Off `default`, the server no longer reports what the default gives.
+    expect(within(group).getByRole('radio', { name: 'Default' })).toBeTruthy()
+  })
+
+  it('reports a failed write and keeps the mode it read again', async () => {
+    server.use(
+      ...handlers(),
+      http.put(modePath, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    const view = renderPanel(FIRST)
+    const group = await view.findByRole('radiogroup', { name: 'Notifications' })
+    fireEvent.click(within(group).getByRole('radio', { name: 'Mute' }))
+    expect(
+      (await view.findByText(/Could not change notifications/)).textContent,
+    ).toBe('Could not change notifications: homeserver said no')
+    await waitFor(() =>
+      expect(
+        (
+          within(group).getByRole('radio', {
+            name: 'Default (All messages)',
+          }) as HTMLInputElement
+        ).checked,
+      ).toBe(true),
+    )
+  })
+
+  it('reports a failed read with a Retry', async () => {
+    let fail = true
+    server.use(
+      ...handlers(),
+      http.get(modePath, () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: 'unavailable', message: 'offline' } },
+              { status: 503 },
+            )
+          : HttpResponse.json({
+              data: { mode: 'mute', effective_mode: 'mute' },
+            }),
+      ),
+    )
+    const view = renderPanel(FIRST)
+    expect(
+      (await view.findByText(/Could not load notifications/)).textContent,
+    ).toBe('Could not load notifications: offline')
+    fail = false
+    const section = view
+      .getByRole('heading', { name: 'Notifications' })
+      .closest('section')!
+    fireEvent.click(within(section).getByRole('button', { name: 'Retry' }))
+    const group = await view.findByRole('radiogroup', { name: 'Notifications' })
+    expect(
+      (within(group).getByRole('radio', { name: 'Mute' }) as HTMLInputElement)
+        .checked,
+    ).toBe(true)
+  })
+
+  it('reports a failed re-read beside the mode it still shows, with a Retry', async () => {
+    let fail = false
+    server.use(
+      ...handlers(),
+      http.get(modePath, () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: 'unavailable', message: 'offline' } },
+              { status: 503 },
+            )
+          : HttpResponse.json({
+              data: { mode: 'mute', effective_mode: 'mute' },
+            }),
+      ),
+    )
+    const view = renderPanel(FIRST)
+    const group = await view.findByRole('radiogroup', { name: 'Notifications' })
+    fail = true
+    // What a frame or a reconnect does.
+    act(() => view.services.roomNotificationMode.retry())
+    expect(
+      (await view.findByText(/Could not refresh notifications/)).textContent,
+    ).toBe('Could not refresh notifications: offline')
+    expect(
+      (within(group).getByRole('radio', { name: 'Mute' }) as HTMLInputElement)
+        .checked,
+    ).toBe(true)
+    fail = false
+    const section = view
+      .getByRole('heading', { name: 'Notifications' })
+      .closest('section')!
+    fireEvent.click(within(section).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(within(section).queryByRole('alert')).toBeNull())
+  })
+
+  it('says the server needs an update when it has no such route', async () => {
+    server.use(
+      ...handlers(),
+      http.get(modePath, () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'route not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+    const view = renderPanel(FIRST)
+    expect(
+      await view.findByText(/This Axon server cannot change notification/),
+    ).toBeTruthy()
+    const section = view
+      .getByRole('heading', { name: 'Notifications' })
+      .closest('section')!
+    expect(within(section).queryByRole('alert')).toBeNull()
+    expect(within(section).queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(within(section).queryByRole('radiogroup')).toBeNull()
+  })
+
+  it('leaves the section out for a space', async () => {
+    let reads = 0
+    server.use(
+      ...handlers(),
+      http.get(modePath, () => {
+        reads += 1
+        return HttpResponse.json({
+          data: { mode: 'default', effective_mode: 'all' },
+        })
+      }),
+    )
+    const view = renderPanel(FIRST, { room_type: 'm.space' })
+    await view.findByRole('heading', { name: 'Details' })
+    expect(view.queryByRole('heading', { name: 'Notifications' })).toBeNull()
+    expect(reads).toBe(0)
+  })
+})
+
+describe('Room list placement', () => {
+  it('shows favorite and low priority and writes through the favorites store', async () => {
+    server.use(...handlers())
+    const services = testServices()
+    const setLowPriority = vi
+      .spyOn(services.favourites, 'setLowPriority')
+      .mockReturnValue(true)
+    const pin = vi.spyOn(services.favourites, 'pin').mockReturnValue(true)
+    const view = renderPanel(
+      FIRST,
+      { tags: [{ name: 'm.lowpriority' }] },
+      new Map(),
+      services,
+    )
+    const section = (
+      await view.findByRole('heading', { name: 'Room list' })
+    ).closest('section')!
+    const favorite = within(section).getByRole('checkbox', {
+      name: 'Favorite',
+    }) as HTMLInputElement
+    const low = within(section).getByRole('checkbox', {
+      name: 'Low priority',
+    }) as HTMLInputElement
+    expect(favorite.checked).toBe(false)
+    expect(low.checked).toBe(true)
+
+    fireEvent.click(low)
+    expect(setLowPriority).toHaveBeenCalledWith(`${ACCOUNT}/${FIRST}`, false)
+    fireEvent.click(favorite)
+    expect(pin).toHaveBeenCalledWith(`${ACCOUNT}/${FIRST}`)
+  })
+
+  it('shows a room tagged both ways as a favorite only', async () => {
+    server.use(...handlers())
+    const view = renderPanel(FIRST, {
+      tags: [{ name: 'm.favourite', order: 0.5 }, { name: 'm.lowpriority' }],
+    })
+    const section = (
+      await view.findByRole('heading', { name: 'Room list' })
+    ).closest('section')!
+    expect(
+      (
+        within(section).getByRole('checkbox', {
+          name: 'Favorite',
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(true)
+    expect(
+      (
+        within(section).getByRole('checkbox', {
+          name: 'Low priority',
+        }) as HTMLInputElement
+      ).checked,
+    ).toBe(false)
+  })
+})

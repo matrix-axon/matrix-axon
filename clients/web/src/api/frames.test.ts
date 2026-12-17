@@ -8,6 +8,8 @@ import {
   INVITE_ADDED,
   inviteRemoved,
   INVITE_REMOVED,
+  notificationSettingsChanged,
+  NOTIFICATION_SETTINGS_CHANGED,
   accountDataChange,
   ACCOUNT_DATA_CHANGED,
   preferenceChange,
@@ -380,6 +382,28 @@ describe('roomDisplayNameChange', () => {
     expect(
       roomDisplayNameChange(nameFrame({ room_id: 1, display_name: 'x' })),
     ).toBeNull()
+  })
+})
+
+describe('notificationSettingsChanged', () => {
+  it('names the account whose push rules changed (ADR 0145 § 1)', () => {
+    // The wire shape pinned by `notification_settings_changed_frame_wire_shape`
+    // in `crates/axon-api/src/ws.rs`: the payload is an empty object.
+    const frame = decodeFrame(
+      envelope(NOTIFICATION_SETTINGS_CHANGED, 'acct-1', {}),
+    )!
+    expect(frame.accountId).toBe('acct-1')
+    expect(notificationSettingsChanged(frame)).toBe(true)
+  })
+
+  it('ignores every other tag', () => {
+    const frame = decodeFrame(
+      envelope(ACCOUNT_DATA_CHANGED, 'acct-1', {
+        event_type: 'm.push_rules',
+        content: {},
+      }),
+    )!
+    expect(notificationSettingsChanged(frame)).toBe(false)
   })
 })
 

@@ -1388,6 +1388,27 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && /\/rooms\/[^/]+\/pinned$/.test(pathname)) {
     return json(res, { data: [] })
   }
+  // Room Information's Notifications section (ADR 0145 § 5). Every room is on
+  // the default, and a write is echoed without being kept: this mock is one
+  // process shared by every spec, and a kept mode would leak between them.
+  if (/\/rooms\/[^/]+\/notification-mode$/.test(pathname)) {
+    if (method === 'GET') {
+      return json(res, { data: { mode: 'default', effective_mode: 'all' } })
+    }
+    if (method === 'PUT') {
+      let raw = ''
+      req.on('data', (chunk) => {
+        raw += chunk
+      })
+      req.on('end', () => {
+        const mode = parseJsonBody(raw).mode ?? 'default'
+        json(res, {
+          data: { mode, effective_mode: mode === 'default' ? 'all' : mode },
+        })
+      })
+      return
+    }
+  }
   if (method === 'GET' && /\/rooms\/[^/]+\/upgrade$/.test(pathname)) {
     return json(res, { data: { tombstoned_to: null, upgraded_from: null } })
   }

@@ -127,6 +127,10 @@ import {
   type RoomDetailsStore,
 } from './stores/room-details'
 import {
+  createRoomNotificationModeStore,
+  type RoomNotificationModeStore,
+} from './stores/room-notification-mode'
+import {
   createRoomMembersStore,
   type RoomMembersStore,
 } from './stores/room-members'
@@ -197,6 +201,8 @@ export interface AppServices {
   spaces: SpacesStore
   /** The typed detail reads behind Room Information (ADR 0133). */
   roomDetails: RoomDetailsStore
+  /** The notification mode Room Information shows and slash commands set (ADR 0145). */
+  roomNotificationMode: RoomNotificationModeStore
   roomMembers: RoomMembersStore
   railSpaceBrowse: SpaceBrowseStore
   search: SearchStore
@@ -2088,6 +2094,7 @@ export function createServices(
     settings.expandedSpacePaths,
   )
   const roomDetails = createRoomDetailsStore(api, live)
+  const roomNotificationMode = createRoomNotificationModeStore(api, live)
   const roomMembers = createRoomMembersStore(api, live)
   const railSpaceBrowse = createSpaceBrowseStore(api, live)
   const invites = createInvitesStore(api, rooms)
@@ -2243,6 +2250,7 @@ export function createServices(
     verification,
     spaces,
     roomDetails,
+    roomNotificationMode,
     roomMembers,
     railSpaceBrowse,
     search,

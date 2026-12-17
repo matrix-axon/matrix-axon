@@ -19,6 +19,10 @@ export function roomPageReadHandlers(baseUrl: string) {
     ),
     http.get(`${room}/info`, () => HttpResponse.json({ data: {} })),
     http.get(`${room}/pinned`, () => HttpResponse.json({ data: [] })),
+    // Room Information's Notifications section (ADR 0145 § 5).
+    http.get(`${room}/notification-mode`, () =>
+      HttpResponse.json({ data: { mode: 'default', effective_mode: 'all' } }),
+    ),
   ]
 }
 

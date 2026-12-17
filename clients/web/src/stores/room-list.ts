@@ -33,6 +33,34 @@ export function isFavourite(room: Pick<RoomDto, 'tags'>): boolean {
   return room.tags?.some((tag) => tag.name === FAVOURITE_TAG) ?? false
 }
 
+/** The Matrix tag that sinks a room below the rest of the list. */
+export const LOW_PRIORITY_TAG = 'm.lowpriority'
+
+/**
+ * Whether the room carries `m.lowpriority`. Axon never writes it beside
+ * `m.favourite`, but another client may, and the spec does not say which
+ * wins. Axon treats such a room as a favourite everywhere: see
+ * {@link roomPlacement}.
+ */
+export function isLowPriority(room: Pick<RoomDto, 'tags'>): boolean {
+  return room.tags?.some((tag) => tag.name === LOW_PRIORITY_TAG) ?? false
+}
+
+/**
+ * Where the user has put a room: a favourite (`m.favourite`, or a local pin
+ * not yet migrated), low priority, or neither. A room tagged both ways by
+ * another client counts as a favourite, as Room Information shows it.
+ */
+export function roomPlacement(
+  room: Pick<RoomDto, 'tags' | 'account_id' | 'room_id'>,
+  pinnedRooms: readonly string[],
+): 'favourite' | 'low_priority' | 'normal' {
+  if (isFavourite(room) || pinnedRooms.includes(roomKey(room))) {
+    return 'favourite'
+  }
+  return isLowPriority(room) ? 'low_priority' : 'normal'
+}
+
 /** `null` when the room is not a favourite or the tag carries no finite order. */
 export function favouriteOrder(room: Pick<RoomDto, 'tags'>): number | null {
   const order = room.tags?.find((tag) => tag.name === FAVOURITE_TAG)?.order
@@ -207,7 +235,12 @@ export function accountLabels(
  * Among that prefix a lower order sorts higher. A favourite with no order
  * sorts after every finite order (the TUI uses `Infinity`). A local pin that
  * is not already a favourite takes `index / n`, which stays in `[0, 1)`.
- * The tail keeps the active sort. Alphabetical modes compare the lowercased
+ * A low-priority room ({@link roomPlacement}) sinks below the rest, whether
+ * or not favourites are kept at the top: low priority is a request made for
+ * that one room. A room that is also a favourite, or a local pin, never
+ * sinks, so the list agrees with Room Information whichever way favourites
+ * are shown. Both the middle and the low-priority tail keep the active sort,
+ * with no order of their own. Alphabetical modes compare the lowercased
  * rendered title, so unnamed rooms sort by their member-derived names once
  * known instead of by opaque room ids.
  */
@@ -242,6 +275,9 @@ export function sortRooms(
           order = localIndex / localCount
         }
       }
+    }
+    if (group !== 0 && roomPlacement(room, pinned) === 'low_priority') {
+      group = 2
     }
     return {
       room,

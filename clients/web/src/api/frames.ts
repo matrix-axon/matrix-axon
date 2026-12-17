@@ -14,7 +14,8 @@ export type EventDto = components['schemas']['EventDto']
  * `sender_trust.violation`, `device_state.changed`, `ephemeral.passthrough`,
  * `unread_counts.changed`, `room_display_name.changed`, `invite.added`,
  * `invite.removed`, `account_data.changed`, `preferences.changed`,
- * `room_details.changed`, `account.own_identity_changed`, `heartbeat`.
+ * `room_details.changed`, `account.own_identity_changed`,
+ * `notification_settings.changed`, `heartbeat`.
  */
 export interface LiveFrame {
   /** Namespaced tag, e.g. `timeline.event`. */
@@ -63,6 +64,13 @@ export const PREFERENCES_CHANGED = 'preferences.changed'
 
 /** The `type` tag for a Matrix account-data write (ADR 0103). */
 export const ACCOUNT_DATA_CHANGED = 'account_data.changed'
+
+/**
+ * The `type` tag for a change to the account's push rules (ADR 0145 § 1),
+ * from Axon or from another Matrix client. The payload is empty: the frame
+ * names only the account, and clients re-read the modes they show.
+ */
+export const NOTIFICATION_SETTINGS_CHANGED = 'notification_settings.changed'
 
 /**
  * The `type` tag for the server's liveness beat (`ws.rs` `HEARTBEAT`).
@@ -435,6 +443,15 @@ export function roomDetailsChange(frame: LiveFrame): RoomDetailsChange | null {
     }
   }
   return sources.size === 0 ? null : { roomId, sources }
+}
+
+/**
+ * Whether `frame` says the account's push rules changed (ADR 0145 § 1). The
+ * account is on the envelope; the payload carries nothing a client needs, so
+ * it is not inspected.
+ */
+export function notificationSettingsChanged(frame: LiveFrame): boolean {
+  return frame.type === NOTIFICATION_SETTINGS_CHANGED
 }
 
 function isCount(value: unknown): value is number {
