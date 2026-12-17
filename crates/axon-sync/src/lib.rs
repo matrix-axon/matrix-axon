@@ -24,6 +24,7 @@ mod backup;
 mod bounded_body;
 mod client;
 mod devices;
+mod direct_rooms;
 mod discovery;
 #[cfg(test)]
 mod dispatch_boundary_spike;

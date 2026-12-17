@@ -389,6 +389,31 @@ async fn remove_tag_routes_to_sender_and_envelope_result() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn direct_routes_to_sender_by_method() {
+    let store = store().await;
+    let stub = Arc::new(StubRoomSettings::ok());
+    let app = app(store, stub.clone());
+
+    let account_id = Uuid::new_v4();
+    let room_id = "!room:localhost";
+    let uri = format!("/v1/accounts/{account_id}/rooms/{room_id}/direct");
+    for method in ["PUT", "DELETE"] {
+        let (status, body) = send(&app, method, &uri, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!({}));
+    }
+    assert_eq!(
+        stub.calls(),
+        [true, false].map(|direct| RoomSettingsCall::SetDirect {
+            account_id,
+            room_id: room_id.to_owned(),
+            direct,
+        })
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn room_settings_error_maps_to_status() {
     let store = store().await;
     let account_id = Uuid::new_v4();

@@ -364,7 +364,8 @@ pub struct SyncConfig {
     /// Per-call timeout for an outbound room-membership mutation — `invite`,
     /// `kick`, `ban`, `unban` (ADR 0068, M19b) — or an
     /// outbound room-settings mutation — `set_name`, `set_topic`,
-    /// `remove_avatar`, `set_tag`, `remove_tag` (ADR 0068, M19d) — in
+    /// `remove_avatar`, `set_tag`, `remove_tag` (ADR 0068, M19d),
+    /// `set_direct` (ADR 0103) — in
     /// seconds. Both groups share this one timeout: each is a purely
     /// local-room state or account-data write with no federation resolution
     /// involved, so there's no principled reason to tune them separately.

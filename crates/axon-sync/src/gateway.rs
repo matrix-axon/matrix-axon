@@ -601,6 +601,38 @@ async fn persist_local_m_tag(
     }
 }
 
+/// Store the account's `m.direct` content as the homeserver now has it, and
+/// fan out `account_data.changed`. Logged rather than returned on failure, for
+/// [`persist_local_m_tag`]'s reason: the homeserver write stands, and the sync
+/// echo reconciles.
+async fn persist_local_m_direct(
+    store: &Store,
+    live_tx: &broadcast::Sender<LiveFrame>,
+    account_id: Uuid,
+    content: serde_json::Value,
+) {
+    let upsert = axon_store::AccountDataUpsert {
+        account_id,
+        room_id: None,
+        event_type: "m.direct",
+        content: content.clone(),
+    };
+    if let Err(err) = store.upsert_account_data(&upsert).await {
+        tracing::warn!(
+            account_id = %account_id,
+            error = %err,
+            "failed to upsert local m.direct after homeserver write"
+        );
+        return;
+    }
+    let _ = live_tx.send(LiveFrame::AccountDataChanged(AccountDataFrame {
+        account_id,
+        room_id: None,
+        event_type: "m.direct".to_owned(),
+        content,
+    }));
+}
+
 fn map_preset(preset: RoomPreset) -> create_room::v3::RoomPreset {
     match preset {
         RoomPreset::Private => create_room::v3::RoomPreset::PrivateChat,
@@ -1755,6 +1787,15 @@ fn sticker_content(
 type PowerLevelLock = Arc<AsyncMutex<()>>;
 type PowerLevelLocks = Arc<Mutex<HashMap<(Uuid, String), PowerLevelLock>>>;
 
+/// One lock per account for edits to its `m.direct` map, which are each a
+/// read, a change and a write of the whole value (see
+/// [`direct_rooms`](crate::direct_rooms)). Taken by
+/// [`SdkGateway::set_direct`] and by the calls that create a direct message,
+/// whose SDK helpers edit the same map. Not covered: matrix-sdk also edits it
+/// while joining an invited direct message and while forgetting one, from the
+/// copy sync last delivered.
+type DirectLocks = Arc<Mutex<HashMap<Uuid, Arc<AsyncMutex<()>>>>>;
+
 /// What [`SdkGateway::leave`] managed to establish about the membership.
 ///
 /// All three variants are a success as far as the client is concerned — the
@@ -1796,6 +1837,7 @@ pub struct SdkGateway {
     /// fan out `account_data.changed` the same way sync ingest does.
     live_tx: broadcast::Sender<LiveFrame>,
     power_level_locks: PowerLevelLocks,
+    direct_locks: DirectLocks,
     /// How media sends upload their originals (ADR 0143 section 4).
     originals: OriginalUploads,
 }
@@ -1813,6 +1855,7 @@ impl SdkGateway {
             store,
             live_tx,
             power_level_locks: Arc::new(Mutex::new(HashMap::new())),
+            direct_locks: Arc::new(Mutex::new(HashMap::new())),
             originals: OriginalUploads::default(),
         }
     }
@@ -1860,6 +1903,16 @@ impl SdkGateway {
             .lock()
             .expect("power-level lock map poisoned");
         map.entry(key).or_default().clone()
+    }
+
+    /// The account's `m.direct` lock. See [`DirectLocks`].
+    fn direct_lock(&self, account_id: Uuid) -> Arc<AsyncMutex<()>> {
+        self.direct_locks
+            .lock()
+            .expect("m.direct lock map poisoned")
+            .entry(account_id)
+            .or_default()
+            .clone()
     }
 
     /// Where `account_id`'s media uploads through `client` report a refusal
@@ -2714,6 +2767,12 @@ impl SdkGateway {
         let built = build_create_room_request(request)?;
         let is_direct = built.is_direct;
         let invite = built.invite.clone();
+        let lock = self.direct_lock(account_id);
+        let _direct = if is_direct {
+            Some(lock.lock().await)
+        } else {
+            None
+        };
         let room = client.create_room(built).await.map_err(map_sdk_err)?;
         // `Client::create_room` already attempts `mark_as_dm` internally when
         // `is_direct` and `invite` are both set, but it only logs a failure
@@ -2744,6 +2803,8 @@ impl SdkGateway {
     pub async fn create_dm(&self, account_id: Uuid, user_id: &str) -> Result<String, GatewayError> {
         let client = self.manager.get_or_connect(account_id).await?;
         let user_id = parse_user_id(user_id)?;
+        let lock = self.direct_lock(account_id);
+        let _direct = lock.lock().await;
         let room = client.create_dm(&user_id).await.map_err(map_sdk_err)?;
         if !room.is_direct().await.unwrap_or(false) {
             client
@@ -2893,6 +2954,34 @@ impl SdkGateway {
             TagWrite::Remove { tag },
         )
         .await;
+        Ok(())
+    }
+
+    /// Mark this room as a direct message, or not, in the account's
+    /// `m.direct` map (ADR 0103). Like a tag this is account data, private to
+    /// the account. Marking needs a joined room, whose other members are who
+    /// the room is with; unmarking works for any room the client knows.
+    ///
+    /// The local copy is updated at once so `GET /v1/rooms` need not wait for
+    /// the sync echo, and under the lock, so copies land in the order of the
+    /// homeserver writes.
+    pub async fn set_direct(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        direct: bool,
+    ) -> Result<(), GatewayError> {
+        let room = self.room(account_id, room_id).await?;
+        if direct && room.state() != RoomState::Joined {
+            return Err(GatewayError::Invalid(format!(
+                "only a joined room can be marked as a direct message; this room is {:?}",
+                room.state()
+            )));
+        }
+        let lock = self.direct_lock(account_id);
+        let _direct = lock.lock().await;
+        let content = crate::direct_rooms::set(&room, direct).await?;
+        persist_local_m_direct(&self.store, &self.live_tx, account_id, content).await;
         Ok(())
     }
 
@@ -7166,5 +7255,223 @@ mod notification_settings_tests {
         cancel.cancel();
         task.await.unwrap();
         store.delete_account_row(account_id).await.unwrap();
+    }
+}
+
+/// `m.direct` edits through a real [`SdkGateway`], against a stand-in
+/// homeserver that keeps the account data.
+#[cfg(test)]
+mod direct_tests {
+    use axum::body::Bytes;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router};
+    use serde_json::{json, Value};
+
+    use super::disowned_room_tests::{gateway_for, serve};
+    use super::*;
+
+    const ROOM: &str = "!dm:localhost";
+    const OTHER: &str = "!other:localhost";
+    const ME: &str = "@leaver:localhost";
+
+    /// The homeserver's `m.direct`, and how many times it was written.
+    #[derive(Default)]
+    struct Direct {
+        content: Option<Value>,
+        writes: usize,
+    }
+
+    /// Joins any room, says each has `members`, and stores `m.direct`. The
+    /// read waits a moment, so overlapping edits would read the same map.
+    fn homeserver(direct: Arc<Mutex<Direct>>, members: Vec<String>) -> Router {
+        Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+            let direct = direct.clone();
+            let members = members.clone();
+            async move {
+                let path = uri.path().to_owned();
+                if path.contains("/join") {
+                    let room = if path.contains("other") { OTHER } else { ROOM };
+                    return Json(json!({ "room_id": room })).into_response();
+                }
+                if path.ends_with("/members") {
+                    let chunk: Vec<Value> = members
+                        .iter()
+                        .enumerate()
+                        .map(|(index, user_id)| {
+                            json!({
+                                "type": "m.room.member",
+                                "state_key": user_id,
+                                "sender": user_id,
+                                "event_id": format!("$member{index}"),
+                                "room_id": ROOM,
+                                "origin_server_ts": 1,
+                                "content": { "membership": "join" },
+                            })
+                        })
+                        .collect();
+                    return Json(json!({ "chunk": chunk })).into_response();
+                }
+                if path.ends_with("/account_data/m.direct") {
+                    if method == Method::PUT {
+                        let mut direct = direct.lock().unwrap();
+                        direct.content = Some(serde_json::from_slice(&body).unwrap());
+                        direct.writes += 1;
+                        return Json(json!({})).into_response();
+                    }
+                    let content = direct.lock().unwrap().content.clone();
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if let Some(content) = content {
+                        return Json(content).into_response();
+                    }
+                }
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({ "errcode": "M_NOT_FOUND", "error": "absent" })),
+                )
+                    .into_response()
+            }
+        })
+    }
+
+    struct Fixture {
+        gateway: SdkGateway,
+        store: Store,
+        account_id: Uuid,
+        direct: Arc<Mutex<Direct>>,
+        live: broadcast::Receiver<LiveFrame>,
+    }
+
+    impl Fixture {
+        async fn new(content: Option<Value>, others: &[String]) -> Self {
+            let url =
+                std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
+            let store = Store::connect(&url, 5).await.expect("connect + migrate");
+            let account_id = store
+                .upsert_account(
+                    &format!("@direct-{}:localhost", Uuid::new_v4()),
+                    "https://hs.example.org",
+                )
+                .await
+                .expect("account")
+                .account_id;
+            let direct = Arc::new(Mutex::new(Direct { content, writes: 0 }));
+            let members = others.iter().cloned().chain([ME.to_owned()]).collect();
+            let addr = serve(homeserver(direct.clone(), members)).await;
+            let (_, manager) = gateway_for(addr, account_id).await;
+            for room in [ROOM, OTHER] {
+                manager
+                    .cached(account_id)
+                    .expect("injected client")
+                    .join_room_by_id(&RoomId::parse(room).unwrap())
+                    .await
+                    .expect("join");
+            }
+            let (live_tx, live) = broadcast::channel(16);
+            Self {
+                gateway: SdkGateway::new(manager, store.clone(), live_tx),
+                store,
+                account_id,
+                direct,
+                live,
+            }
+        }
+
+        async fn set(&self, room_id: &str, direct: bool) -> Result<(), GatewayError> {
+            self.gateway
+                .set_direct(self.account_id, room_id, direct)
+                .await
+        }
+
+        fn upstream(&self) -> (Option<Value>, usize) {
+            let direct = self.direct.lock().unwrap();
+            (direct.content.clone(), direct.writes)
+        }
+
+        async fn local(&self) -> Option<Value> {
+            self.store
+                .account_data(self.account_id, None, "m.direct")
+                .await
+                .expect("read")
+                .map(|row| row.content)
+        }
+    }
+
+    /// The edit starts from the homeserver's map, not the local copy, which
+    /// here has never synced and is empty. Both copies then agree, and
+    /// clients are told.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn marking_and_unmarking_keep_other_rooms_and_update_the_local_copy() {
+        let start = json!({ "@alice:localhost": ["!older:localhost"] });
+        let mut f = Fixture::new(
+            Some(start.clone()),
+            &["@alice:localhost".into(), "@bob:localhost".into()],
+        )
+        .await;
+
+        f.set(ROOM, true).await.unwrap();
+        let marked = json!({
+            "@alice:localhost": ["!older:localhost", ROOM],
+            "@bob:localhost": [ROOM],
+        });
+        assert_eq!(f.upstream(), (Some(marked.clone()), 1));
+        assert_eq!(f.local().await, Some(marked.clone()));
+        let LiveFrame::AccountDataChanged(frame) = f.live.try_recv().expect("a frame") else {
+            panic!("expected account_data.changed");
+        };
+        assert_eq!(frame.event_type, "m.direct");
+        assert_eq!(frame.room_id, None);
+        assert_eq!(frame.content, marked);
+
+        f.set(ROOM, true).await.unwrap();
+        assert_eq!(f.upstream().1, 1, "already marked: no second write");
+
+        f.set(ROOM, false).await.unwrap();
+        assert_eq!(f.upstream(), (Some(start.clone()), 2));
+        assert_eq!(f.local().await, Some(start));
+        f.set(ROOM, false).await.unwrap();
+        assert_eq!(f.upstream().1, 2, "already unmarked: no write");
+        f.store.delete_account_row(f.account_id).await.unwrap();
+    }
+
+    /// Without the account's lock both edits read the same map, and the
+    /// second write drops the first room.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn overlapping_edits_to_two_rooms_both_land() {
+        let f = Fixture::new(None, &["@alice:localhost".into()]).await;
+        let (first, second) = tokio::join!(f.set(ROOM, true), f.set(OTHER, true));
+        first.unwrap();
+        second.unwrap();
+        let (content, writes) = f.upstream();
+        assert_eq!(writes, 2);
+        let content = content.unwrap();
+        let rooms = content["@alice:localhost"].as_array().unwrap();
+        assert_eq!(rooms.len(), 2, "{rooms:?}");
+        assert_eq!(f.local().await, Some(content));
+        f.store.delete_account_row(f.account_id).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_room_with_nobody_else_is_listed_under_the_account_itself() {
+        let f = Fixture::new(None, &[]).await;
+        f.set(ROOM, true).await.unwrap();
+        assert_eq!(f.upstream().0, Some(json!({ ME: [ROOM] })));
+        f.store.delete_account_row(f.account_id).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_large_or_unknown_room_is_refused_without_a_write() {
+        let others: Vec<String> = (0..101).map(|n| format!("@user{n}:localhost")).collect();
+        let f = Fixture::new(None, &others).await;
+        let err = f.set(ROOM, true).await.unwrap_err();
+        assert!(matches!(err, GatewayError::Invalid(_)), "{err:?}");
+        let err = f.set("!elsewhere:localhost", true).await.unwrap_err();
+        assert!(matches!(err, GatewayError::RoomNotFound(_)), "{err:?}");
+        assert_eq!(f.upstream(), (None, 0));
+        f.store.delete_account_row(f.account_id).await.unwrap();
     }
 }

@@ -211,6 +211,8 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::room_settings::remove_room_avatar,
         crate::routes::room_settings::set_room_tag,
         crate::routes::room_settings::remove_room_tag,
+        crate::routes::room_settings::set_room_direct,
+        crate::routes::room_settings::clear_room_direct,
         crate::routes::power_levels::set_power_levels,
         crate::routes::power_levels::get_power_levels,
         crate::routes::notification_settings::get_room_notification_mode,
