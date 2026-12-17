@@ -247,6 +247,7 @@ impl Harness {
             None
         };
         let ctx = PersistContext {
+            ingestion: crate::client::IngestionClient::sdk_only(&client, account_id),
             store: store.clone(),
             account_id,
             live_tx: live_tx.clone(),

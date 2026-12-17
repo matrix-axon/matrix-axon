@@ -316,12 +316,17 @@ mod tests {
         client
     }
 
-    fn persist_context(store: axon_store::Store, account: &axon_store::Account) -> PersistContext {
+    fn persist_context(
+        client: &Client,
+        store: axon_store::Store,
+        account: &axon_store::Account,
+    ) -> PersistContext {
         let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
         let (live_tx, _) = tokio::sync::broadcast::channel(8);
         let room_details =
             crate::room_details::RoomDetailsChanges::new(account.account_id, live_tx.clone());
         PersistContext {
+            ingestion: crate::client::IngestionClient::sdk_only(client, account.account_id),
             store,
             account_id: account.account_id,
             live_tx,
@@ -419,18 +424,14 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let cancel = CancellationToken::new();
-        let ctx = persist_context(store.clone(), &account);
+        let client = client(address).await;
+        let ctx = persist_context(&client, store.clone(), &account);
         let mut frames = ctx.live_tx.subscribe();
         let flusher = tokio::spawn(crate::room_details::run(
             ctx.room_details.clone(),
             cancel.clone(),
         ));
-        let worker = tokio::spawn(run(
-            client(address).await,
-            ctx,
-            HomeserverGate::for_test(),
-            cancel.clone(),
-        ));
+        let worker = tokio::spawn(run(client, ctx, HomeserverGate::for_test(), cancel.clone()));
         let result = tokio::time::timeout(Duration::from_secs(5), async {
             // Polls can replay the same pin tuple before we request the unpin.
             // Identical writes must not enqueue a duplicate frame between
@@ -548,7 +549,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = client(address).await;
-        let ctx = persist_context(store.clone(), &account);
+        let ctx = persist_context(&client, store.clone(), &account);
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(run(
             client.clone(),
@@ -637,7 +638,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = client(address).await;
-        let ctx = persist_context(store.clone(), &account);
+        let ctx = persist_context(&client, store.clone(), &account);
         let room_details = ctx.room_details.clone();
         let cancel = CancellationToken::new();
         let worker = tokio::spawn(run(client, ctx, HomeserverGate::for_test(), cancel.clone()));

@@ -185,7 +185,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for PendingUtd {
 }
 
 /// Columns selected for a [`PendingUtd`].
-const PENDING_UTD_COLUMNS: &str =
+pub(crate) const PENDING_UTD_COLUMNS: &str =
     "id, event_id, room_id, raw_event, COALESCE(utd_reason = 'sender_not_trusted', false) AS trust_refused";
 
 const TRUST_REFUSED_BATCH_SIZE: i64 = 128;

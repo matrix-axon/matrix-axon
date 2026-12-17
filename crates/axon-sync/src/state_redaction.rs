@@ -642,6 +642,7 @@ mod tests {
         let room_details =
             crate::room_details::RoomDetailsChanges::new(account.account_id, live_tx.clone());
         let ctx = PersistContext {
+            ingestion: crate::client::IngestionClient::sdk_only(&client, account.account_id),
             store,
             account_id: account.account_id,
             live_tx,
@@ -1465,6 +1466,7 @@ mod tests {
         let room_details =
             crate::room_details::RoomDetailsChanges::new(account.account_id, live_tx.clone());
         let ctx = PersistContext {
+            ingestion: crate::client::IngestionClient::sdk_only(&client, account.account_id),
             store: store.clone(),
             account_id: account.account_id,
             live_tx,

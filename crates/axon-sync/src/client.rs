@@ -15,7 +15,7 @@
 use std::{
     ops::Deref,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -228,7 +228,54 @@ impl<T> Deref for AccountClient<T> {
     }
 }
 
+/// The SDK owns its handler context. Neither the context nor a queued
+/// backfill page may keep a retired client or its SQLite store alive.
+#[derive(Clone)]
+pub(crate) struct IngestionClient {
+    account_id: uuid::Uuid,
+    sdk: matrix_sdk::WeakClient,
+    crypto_store: Option<Weak<SqliteCryptoStore>>,
+    /// Only the bridge fixture opts into matching refreshed pending envelopes.
+    #[cfg(test)]
+    pub(crate) bridge_spike: bool,
+}
+
+impl IngestionClient {
+    /// Reject a room from any other installation, even with identical
+    /// Matrix user, device and room IDs. The account builder opens a
+    /// dedicated state store for each SDK client. Resolve the room again
+    /// on the upgraded pair rather than attaching a store to an input room.
+    pub(crate) fn upgrade(&self, account_id: uuid::Uuid, room: &Room) -> Option<AccountClient> {
+        let sdk = self.sdk.get()?;
+        if account_id != self.account_id
+            || !std::ptr::addr_eq(sdk.state_store(), room.client().state_store())
+        {
+            return None;
+        }
+        let crypto_store = match &self.crypto_store {
+            Some(store) => Some(store.upgrade()?),
+            None => None,
+        };
+        Some(AccountClient { sdk, crypto_store })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sdk_only(client: &Client, account_id: uuid::Uuid) -> Self {
+        AccountClient::sdk_only(client.clone()).for_ingestion(account_id)
+    }
+}
+
 impl AccountClient {
+    pub(crate) fn for_ingestion(&self, account_id: uuid::Uuid) -> IngestionClient {
+        IngestionClient {
+            account_id,
+            sdk: self.sdk.downgrade(),
+            crypto_store: self.crypto_store.as_ref().map(Arc::downgrade),
+            #[cfg(test)]
+            bridge_spike: false,
+        }
+    }
+
     pub(crate) fn room(&self, room_id: &RoomId) -> Option<AccountClient<Room>> {
         Some(AccountClient {
             sdk: self.sdk.get_room(room_id)?,
@@ -243,8 +290,8 @@ impl AccountClient {
 }
 
 impl<T> AccountClient<T> {
-    /// Live and paged ingestion currently expose only SDK handles. Never
-    /// attach a store from a separate lookup to one of those handles.
+    /// Test clients built without the permanent account store.
+    #[cfg(test)]
     pub(crate) fn sdk_only(sdk: T) -> Self {
         Self {
             crypto_store: None,

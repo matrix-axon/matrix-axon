@@ -5,8 +5,9 @@ use serde_json::Value;
 use sqlx_core::{query::query, query_scalar::query_scalar};
 use sqlx_postgres::PgConnection;
 
-use super::{Binding, Claim};
-use crate::{event_visibility, events::Decryption, EventCrypto, Store, StoreError};
+use super::{Binding, Claim, PendingRepeat};
+use crate::events::{Decryption, PENDING_UTD_COLUMNS};
+use crate::{event_visibility, EventCrypto, NewEvent, Store, StoreError, TimelineWriteOutcome};
 
 pub struct BridgeMessage<'a> {
     pub crypto: EventCrypto<'a>,
@@ -117,7 +118,57 @@ impl BridgeMessage<'_> {
     }
 }
 
+/// Compare the immutable envelope fields at both the pending write and
+/// admission. Neither copy may carry a redaction marker.
+fn same_envelope(parameter: u8) -> String {
+    format!(
+        "raw_event#>'{{unsigned,redacted_because}}' IS NULL \
+         AND ${parameter}::jsonb#>'{{unsigned,redacted_because}}' IS NULL \
+         AND raw_event - ARRAY['unsigned','sticky','msc4354_sticky'] \
+           = ${parameter}::jsonb - ARRAY['unsigned','sticky','msc4354_sticky']"
+    )
+}
+
+/// The homeserver can change unsigned age or bundles between page requests.
+/// Retry only the original row while its identity is still pinned by the
+/// pending writer. Never copy a redaction, reason or ciphertext from a repeat.
+pub(super) async fn pending_repeat(
+    db: &mut PgConnection,
+    event: &NewEvent<'_>,
+    row_id: i64,
+) -> Result<TimelineWriteOutcome, StoreError> {
+    let sql = format!(
+        "SELECT {PENDING_UTD_COLUMNS} FROM events \
+         WHERE account_id=$1 AND room_id=$2 AND id=$3 AND content IS NULL \
+         AND event_type='m.room.encrypted' \
+         AND {same}",
+        same = same_envelope(4),
+    );
+    let pending = sqlx_core::query_as::query_as(&sql)
+        .bind(event.account_id)
+        .bind(event.room_id)
+        .bind(row_id)
+        .bind(&event.raw_event)
+        .fetch_optional(db)
+        .await?;
+    Ok(pending.map_or(
+        TimelineWriteOutcome::Mismatch,
+        TimelineWriteOutcome::Pending,
+    ))
+}
+
 impl Store {
+    /// The bridge prototype can retry an otherwise identical pending event
+    /// when the homeserver has refreshed its unsigned metadata.
+    pub async fn upsert_pending_for_bridge(
+        &self,
+        event: &NewEvent<'_>,
+        decode: fn(&str) -> Option<Vec<u8>>,
+    ) -> Result<TimelineWriteOutcome, StoreError> {
+        self.write_pending_event(event, decode, PendingRepeat::Bridge)
+            .await
+    }
+
     /// Release no content until this succeeds. A repeat from a linked read
     /// may still owe a pending-row transition. Only its winner may publish.
     pub async fn admit_bridge_message(
@@ -183,12 +234,10 @@ impl Store {
                 let sql = format!(
                     "SELECT content IS NULL AND event_type='m.room.encrypted', \
                             (sender=$4 AND origin_ts=$5 AND megolm_session_id=$6 \
-                             AND NOT {redacted} \
-                             AND raw_event#>'{{unsigned,redacted_because}}' IS NULL \
-                             AND raw_event - ARRAY['unsigned','sticky','msc4354_sticky'] \
-                               = $7::jsonb - ARRAY['unsigned','sticky','msc4354_sticky']) IS TRUE \
+                             AND NOT {redacted} AND {same}) IS TRUE \
                      FROM events e \
-                     WHERE account_id=$1 AND room_id=$2 AND event_id=$3 AND e.id=$8 FOR UPDATE"
+                     WHERE account_id=$1 AND room_id=$2 AND event_id=$3 AND e.id=$8 FOR UPDATE",
+                    same = same_envelope(7),
                 );
                 let target: Option<(bool, bool)> = sqlx_core::query_as::query_as(&sql)
                     .bind(account)

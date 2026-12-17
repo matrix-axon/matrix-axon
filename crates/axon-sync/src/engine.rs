@@ -759,6 +759,7 @@ async fn supervise_account(
 /// backfill task (M10), which persists paged events through the same path.
 #[derive(Clone)]
 pub(crate) struct PersistContext {
+    pub(crate) ingestion: crate::client::IngestionClient,
     pub(crate) store: Store,
     pub(crate) account_id: Uuid,
     /// Producer end of the live-event bus; [`persist_timeline_event`] publishes
@@ -781,6 +782,24 @@ pub(crate) struct PersistContext {
     /// [`persist_timeline_event`] before it stores an event. `None` where no
     /// live sync runs, such as most tests.
     pub(crate) gaps: Option<Arc<crate::backfill::gaps::GapRecorder>>,
+}
+
+impl PersistContext {
+    pub(crate) fn ingestion_room(
+        &self,
+        room: &Room,
+        event_id: &str,
+    ) -> Option<crate::client::AccountClient<Room>> {
+        let paired = self
+            .ingestion
+            .upgrade(self.account_id, room)
+            .and_then(|client| client.room(room.room_id()));
+        if paired.is_none() {
+            tracing::warn!(account_id = %self.account_id, room_id = %room.room_id(), event_id,
+                "ingestion room unavailable for decryption retry");
+        }
+        paired
+    }
 }
 
 /// An event row that [`persist_event_core`] could not write, for any reason
@@ -882,9 +901,7 @@ pub(crate) async fn persist_timeline_event(
     // own counter, so they do not cover this call (#949, #1220).
     let recheck = LocalUtdRecheck {
         room: &room,
-        store: &ctx.store,
-        account_id: ctx.account_id,
-        index: ctx.index.as_ref(),
+        ctx: &ctx,
     };
     let _ = persist_live_event(
         &ingest_from(&ctx),
@@ -948,23 +965,20 @@ pub(crate) async fn persist_backfilled_event(
         return Ok(Persisted::default());
     };
     // The paged event already carries the SDK's failure reason.
-    persist_event_core(
+    let persisted = persist_event_core(
         &ingest_from(ctx),
         &ev,
         raw_val,
         room.room_id().as_str(),
         tev.encryption_info().map(|info| info.as_ref()),
-        UtdCheck::Known(
-            redecrypt::utd_reason(tev),
-            &LocalUtdRecheck {
-                room,
-                store: &ctx.store,
-                account_id: ctx.account_id,
-                index: ctx.index.as_ref(),
-            },
-        ),
+        UtdCheck::Known(redecrypt::utd_reason(tev), &LocalUtdRecheck { room, ctx }),
     )
-    .await
+    .await?;
+    #[cfg(test)]
+    if ctx.ingestion.bridge_spike {
+        return redecrypt::recover_paged_bridge(ctx, room, tev, persisted).await;
+    }
+    Ok(persisted)
 }
 
 /// How [`persist_event_core`] learns why a UTD could not be decrypted (ADR 0136
@@ -1003,15 +1017,17 @@ trait PersistedUtdRecheck: Send + Sync {
 /// One local decrypt of a newly pending or redelivered row.
 struct LocalUtdRecheck<'a> {
     room: &'a Room,
-    store: &'a Store,
-    account_id: Uuid,
-    index: Option<&'a IndexHandle>,
+    ctx: &'a PersistContext,
 }
 
 #[async_trait]
 impl PersistedUtdRecheck for LocalUtdRecheck<'_> {
     async fn recheck(&self, row: &PendingUtd) -> redecrypt::Attempt {
-        redecrypt::recheck_persisted_utd(self.room, self.store, self.account_id, row, self.index)
+        let ctx = self.ctx;
+        let Some(room) = ctx.ingestion_room(self.room, &row.event_id) else {
+            return redecrypt::Attempt::WriteFailed;
+        };
+        redecrypt::recheck_persisted_utd(&room, &ctx.store, ctx.account_id, row, ctx.index.as_ref())
             .await
     }
 }
@@ -1075,6 +1091,8 @@ impl TimelineWrite for Store {
 struct Ingest<'a, S: TimelineWrite> {
     account_id: Uuid,
     rows: &'a S,
+    #[cfg(test)]
+    bridge_store: Option<&'a Store>,
     live_tx: &'a broadcast::Sender<LiveFrame>,
     index: Option<&'a IndexHandle>,
 }
@@ -1083,6 +1101,8 @@ fn ingest_from(ctx: &PersistContext) -> Ingest<'_, Store> {
     Ingest {
         account_id: ctx.account_id,
         rows: &ctx.store,
+        #[cfg(test)]
+        bridge_store: ctx.ingestion.bridge_spike.then_some(&ctx.store),
         live_tx: &ctx.live_tx,
         index: ctx.index.as_ref(),
     }
@@ -1213,14 +1233,35 @@ async fn persist_event_core<S: TimelineWrite>(
     // The returned id is the event's arrival order, which the live frame carries
     // so a `/v1/ws` subscriber and a later timeline read agree on it (ADR 0089).
     // Don't write sibling rows if the event row didn't land — they FK to it.
-    let result = if let Some(info) = enc_info {
-        let meta = crate::meta::crypto_meta(info);
-        ingest
-            .rows
-            .upsert_decrypted_event(&new_ev, &meta.as_event_crypto(ingest.account_id, &event_id))
-            .await
-    } else {
-        ingest.rows.upsert_event_outcome(&new_ev).await
+    let result = match enc_info {
+        Some(info) => {
+            let meta = crate::meta::crypto_meta(info);
+            ingest
+                .rows
+                .upsert_decrypted_event(
+                    &new_ev,
+                    &meta.as_event_crypto(ingest.account_id, &event_id),
+                )
+                .await
+        }
+        #[cfg(test)]
+        None if let Some(store) = ingest.bridge_store.filter(|_| is_utd) => {
+            let write = store
+                .upsert_pending_for_bridge(&new_ev, crate::megolm_replay::message_bytes)
+                .await;
+            // Only this writer can match a pending envelope with refreshed
+            // metadata. The page's SDK decision applies to the original row.
+            match (write, &utd) {
+                (Ok(TimelineWriteOutcome::Pending(row)), UtdCheck::Known(reason, _)) => {
+                    return Ok(Persisted {
+                        created: false,
+                        utd: reason.clone().map(|reason| (row, reason)),
+                    });
+                }
+                (result, _) => result,
+            }
+        }
+        None => ingest.rows.upsert_event_outcome(&new_ev).await,
     };
     let (arrival_order, created, stored_trust) = match result {
         Ok(TimelineWriteOutcome::Stored(upserted, trust)) => {
@@ -2364,6 +2405,7 @@ async fn run_account(
         .await,
     ));
     let persist_ctx = PersistContext {
+        ingestion: account_client.for_ingestion(account.account_id),
         store: store.clone(),
         account_id: account.account_id,
         live_tx: live_tx.clone(),
@@ -5509,6 +5551,10 @@ mod purge_ingestion_tests {
                 );
                 let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
                 client.add_event_handler_context(PersistContext {
+                    ingestion: crate::client::IngestionClient::sdk_only(
+                        &client,
+                        account.account_id,
+                    ),
                     store: store.clone(),
                     account_id: account.account_id,
                     live_tx,
@@ -5863,6 +5909,7 @@ mod persisted_utd_recheck_tests {
             &Ingest {
                 account_id: Uuid::nil(),
                 rows: &rows,
+                bridge_store: None,
                 live_tx: &live_tx,
                 index: None,
             },

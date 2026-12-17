@@ -124,3 +124,50 @@ pub(super) async fn recover(
         }
     })
 }
+
+/// Reuse the page's strict SDK refusal. Only rows the store accepted as
+/// pending are eligible, and recovery must match that exact row and envelope.
+pub(crate) async fn recover_paged_bridge(
+    ctx: &crate::engine::PersistContext,
+    room: &Room,
+    event: &TimelineEvent,
+    mut persisted: crate::engine::Persisted,
+) -> Result<crate::engine::Persisted, crate::engine::EventWriteFailed> {
+    use crate::engine::EventWriteFailed;
+
+    let Some((row, reason)) = &mut persisted.utd else {
+        return Ok(persisted);
+    };
+    if !policy::sender_mismatch(event) {
+        return Ok(persisted);
+    }
+    let account = ctx.account_id;
+    let paired = ctx
+        .ingestion_room(room, &row.event_id)
+        .ok_or(EventWriteFailed)?;
+    match recover(&paired, &ctx.store, account, row, event).await {
+        None => {}
+        Some(Attempt::StillUtd(updated)) => *reason = updated,
+        Some(Attempt::Failed | Attempt::WriteFailed) => return Err(EventWriteFailed),
+        Some(Attempt::Decrypted(order)) => {
+            if let Some(order) = order {
+                if let Some(index) = &ctx.index {
+                    index.notify();
+                }
+                // New history is silent. A previously visible pending row
+                // needs the same refetch signal as a late-key recovery.
+                if !persisted.created {
+                    super::publish_decrypted(
+                        &ctx.live_tx,
+                        account,
+                        &row.room_id,
+                        &row.event_id,
+                        order,
+                    );
+                }
+            }
+            persisted.utd = None;
+        }
+    }
+    Ok(persisted)
+}
