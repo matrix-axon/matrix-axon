@@ -45,7 +45,7 @@ use axon_store::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::{broadcast, watch, Notify};
+use tokio::sync::{broadcast, watch, Notify, OwnedSemaphorePermit};
 use uuid::Uuid;
 
 use crate::dto::{LinkPreviewRequest, SendMediaInfo, SendMediaRequest};
@@ -85,10 +85,10 @@ const MAINTENANCE_EVERY: Duration = Duration::from_secs(15);
 const NOT_READY_POLL: Duration = Duration::from_secs(1);
 /// How long a worker waits before giving back an attempt it could not start.
 const START_BACKOFF: Duration = Duration::from_secs(1);
-/// How many times settling is tried before the attempt is left for the next
-/// boot's recovery, which requeues it or settles it as `outcome_unknown`.
-const SETTLE_TRIES: u32 = 5;
-const SETTLE_BACKOFF: Duration = Duration::from_secs(2);
+/// How long to wait after the first failure to settle an attempt, doubling up
+/// to [`SETTLE_BACKOFF_MAX`].
+const SETTLE_BACKOFF: Duration = Duration::from_millis(250);
+const SETTLE_BACKOFF_MAX: Duration = Duration::from_secs(10);
 /// The stored request's format version.
 const REQUEST_VERSION: u32 = 1;
 
@@ -703,15 +703,17 @@ impl MediaSends {
                 let (send_id, attempt) = (entry.send_id, entry.attempt);
                 let run = tokio::spawn({
                     let sends = sends.clone();
-                    async move { sends.run(account_id, entry).await }
+                    async move { sends.run(account_id, entry, permit).await }
                 });
                 let still_queued = match run.await {
                     Ok(entry) => entry,
                     Err(_) => {
                         // A panic outside the attempt's own task, as while
                         // rebuilding it: settle it here rather than leave it
-                        // running until the next boot.
-                        if let Ok(Some(settled)) = sends.settle_panicked(send_id, attempt).await {
+                        // running until the next boot. Its slot and worker
+                        // went with the panic, and it counts until settled.
+                        let _slot = sends.slots.take();
+                        if let Some(settled) = sends.settle(send_id, attempt, None, None).await {
                             sends.uploads.remove_consumed_files(&settled.consumed).await;
                             sends.publish(&settled.record);
                         }
@@ -720,20 +722,25 @@ impl MediaSends {
                 };
                 {
                     let mut queue = sends.queue();
-                    queue.running.remove(&send_id);
+                    queue.running.remove(&(send_id, attempt));
                     if let Some(entry) = still_queued {
                         queue.push(account_id, entry);
                     }
                 }
-                drop(permit);
                 sends.wake.notify_one();
             });
         }
     }
 
     /// Run one queued attempt to settlement. Returns the entry, with its slot,
-    /// if the attempt could not be started and may still be queued.
-    async fn run(self: &Arc<Self>, account_id: Uuid, entry: Entry) -> Option<Entry> {
+    /// if the attempt could not be started and may still be queued. `worker`
+    /// is this attempt's place among the workers.
+    async fn run(
+        self: &Arc<Self>,
+        account_id: Uuid,
+        entry: Entry,
+        worker: OwnedSemaphorePermit,
+    ) -> Option<Entry> {
         let (send_id, attempt) = (entry.send_id, entry.attempt);
         let started = match self.store.start_media_send(send_id, attempt).await {
             // Already settled, or past its queue deadline. Then the row is
@@ -794,9 +801,20 @@ impl MediaSends {
         };
         let outcome = attempt_task.await.ok();
         lease.released(account_id).await;
-        let settled = self.settle(send_id, attempt, outcome.as_ref()).await;
+        let settled = self
+            .settle(send_id, attempt, outcome.as_ref(), Some(worker))
+            .await;
         let Some(settled) = settled else {
-            tracing::error!(%account_id, %room_id, %send_id, attempt, "async media send: could not settle; boot recovery will");
+            // An earlier try committed but its answer was lost, or the
+            // account is gone. Startup cleanup removes any consumed files.
+            tracing::warn!(%account_id, %room_id, %send_id, attempt, "async media send: already settled, or deleted");
+            if let Ok(Some(record)) = self
+                .store
+                .get_media_send(account_id, &room_id, send_id)
+                .await
+            {
+                self.publish(&record);
+            }
             return None;
         };
         self.uploads.remove_consumed_files(&settled.consumed).await;
@@ -907,14 +925,24 @@ impl MediaSends {
         Ok((request, media, previews))
     }
 
-    /// Settle an attempt with its outcome; `None` when its task panicked.
+    /// Settle an attempt with its outcome, or `None` when its task panicked,
+    /// trying until the store answers: nothing else settles the row before
+    /// the next boot, and an event id known only here would be lost by then.
+    /// The attempt keeps its slot meanwhile, but gives its worker back at the
+    /// first failure. Returns `None` if the attempt is no longer active.
     async fn settle(
         &self,
         send_id: Uuid,
         attempt: i32,
         outcome: Option<&MediaAttemptOutcome>,
+        mut worker: Option<OwnedSemaphorePermit>,
     ) -> Option<SettledMediaSend> {
-        for tried in 1..=SETTLE_TRIES {
+        if outcome.is_none() {
+            tracing::error!(%send_id, attempt, "async media send: the attempt panicked");
+        }
+        let mut backoff = SETTLE_BACKOFF;
+        let mut tried = 0_u32;
+        loop {
             let result = match outcome {
                 Some(outcome) => {
                     let settlement = match outcome {
@@ -936,12 +964,14 @@ impl MediaSends {
             match result {
                 Ok(settled) => return settled,
                 Err(error) => {
-                    tracing::warn!(%send_id, attempt, tried, error = %error, "async media send: settling failed");
-                    tokio::time::sleep(SETTLE_BACKOFF).await;
+                    tried = tried.saturating_add(1);
+                    tracing::warn!(%send_id, attempt, tried, error = %error, retry_in_ms = backoff.as_millis(), "async media send: settling failed; trying again");
+                    drop(worker.take());
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(SETTLE_BACKOFF_MAX);
                 }
             }
         }
-        None
     }
 
     /// The attempt's task panicked. Its dispatch marker, if written, means
@@ -951,7 +981,6 @@ impl MediaSends {
         send_id: Uuid,
         attempt: i32,
     ) -> Result<Option<SettledMediaSend>, StoreError> {
-        tracing::error!(%send_id, attempt, "async media send: the attempt panicked");
         if let Some(settled) = self
             .store
             .settle_media_send(
@@ -1004,7 +1033,7 @@ impl MediaSends {
             .await?
         {
             let record = &settled.record;
-            self.queue().remove(record.send_id);
+            self.queue().remove(record.send_id, record.attempt);
             self.publish(record);
             tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, released = settled.released.len(), "async media send failed: no worker within the queue window");
         }
@@ -1020,10 +1049,11 @@ impl MediaSends {
         let mut adopted = 0_usize;
         {
             let mut queue = self.queue();
-            let in_store: HashSet<Uuid> = queued.iter().map(|q| q.send_id).collect();
-            queue.retain(|entry| entry.queued_at > listed_at || in_store.contains(&entry.send_id));
+            let in_store: HashSet<(Uuid, i32)> =
+                queued.iter().map(|q| (q.send_id, q.attempt)).collect();
+            queue.retain(|entry| entry.queued_at > listed_at || in_store.contains(&entry.key()));
             for q in queued {
-                if queue.contains(q.send_id) {
+                if queue.contains((q.send_id, q.attempt)) {
                     continue;
                 }
                 queue.push(
@@ -1228,18 +1258,31 @@ struct Entry {
     queued_at: Instant,
 }
 
+impl Entry {
+    fn key(&self) -> (Uuid, i32) {
+        (self.send_id, self.attempt)
+    }
+}
+
 /// Queued attempts by account, handed out in turn across accounts.
 #[derive(Default)]
 struct Queue {
     accounts: HashMap<Uuid, VecDeque<Entry>>,
     /// Accounts with queued work, in the order they are served next.
     turns: VecDeque<Uuid>,
-    /// Attempts a worker is running.
-    running: HashSet<Uuid>,
+    /// Attempts a worker is running, by send and attempt: a send's retry can
+    /// be queued before the attempt it follows has left here.
+    running: HashSet<(Uuid, i32)>,
 }
 
 impl Queue {
+    /// Queue an attempt. One that is already queued or running is dropped
+    /// with its slot: reconciling can adopt an accepted attempt just before
+    /// its admission queues it.
     fn push(&mut self, account_id: Uuid, entry: Entry) {
+        if self.contains(entry.key()) {
+            return;
+        }
         let entries = self.accounts.entry(account_id).or_default();
         if entries.is_empty() {
             self.turns.push_back(account_id);
@@ -1259,7 +1302,7 @@ impl Queue {
         } else {
             self.turns.push_back(account_id);
         }
-        self.running.insert(entry.send_id);
+        self.running.insert(entry.key());
         Some((account_id, entry))
     }
 
@@ -1267,17 +1310,17 @@ impl Queue {
         self.turns.is_empty()
     }
 
-    fn contains(&self, send_id: Uuid) -> bool {
-        self.running.contains(&send_id)
+    fn contains(&self, key: (Uuid, i32)) -> bool {
+        self.running.contains(&key)
             || self
                 .accounts
                 .values()
                 .flatten()
-                .any(|entry| entry.send_id == send_id)
+                .any(|entry| entry.key() == key)
     }
 
-    fn remove(&mut self, send_id: Uuid) {
-        self.retain(|entry| entry.send_id != send_id);
+    fn remove(&mut self, send_id: Uuid, attempt: i32) {
+        self.retain(|entry| entry.key() != (send_id, attempt));
     }
 
     fn retain(&mut self, keep: impl Fn(&Entry) -> bool) {
@@ -1375,11 +1418,43 @@ mod tests {
         let e = entry(&slots);
         let send_id = e.send_id;
         queue.push(account, e);
-        assert!(queue.contains(send_id));
-        queue.remove(send_id);
-        assert!(!queue.contains(send_id));
+        assert!(queue.contains((send_id, 1)));
+        queue.remove(send_id, 1);
+        assert!(!queue.contains((send_id, 1)));
         assert!(queue.is_empty());
         assert_eq!(*slots.used(), 0);
+    }
+
+    /// Reconciling can adopt an accepted attempt before its admission queues
+    /// it, so the second entry is dropped with its slot, whether the first is
+    /// still queued or already running. The send's next attempt is another.
+    #[test]
+    fn an_attempt_is_queued_once_and_its_retry_is_not_mistaken_for_it() {
+        let slots = slots(16);
+        let account = Uuid::new_v4();
+        let mut queue = Queue::default();
+        let send_id = Uuid::new_v4();
+        let of = |attempt| Entry {
+            send_id,
+            attempt,
+            ..entry(&slots)
+        };
+        queue.push(account, of(1));
+        queue.push(account, of(1));
+        assert_eq!(*slots.used(), 1, "the duplicate gave its slot back");
+        let (_, first) = queue.pop_next(|_| true).expect("queued");
+        queue.push(account, of(1));
+        assert!(queue.is_empty(), "already running");
+        assert_eq!(*slots.used(), 1);
+
+        // Attempt 1 has failed, but its worker has not finished with it.
+        queue.push(account, of(2));
+        assert!(queue.contains((send_id, 2)));
+        queue.remove(send_id, 1);
+        let (_, second) = queue.pop_next(|_| true).expect("the retry is queued");
+        assert_eq!((first.attempt, second.attempt), (1, 2));
+        queue.running.remove(&(send_id, 1));
+        assert!(queue.contains((send_id, 2)), "the retry is still running");
     }
 
     fn request() -> SendMediaRequest {

@@ -994,6 +994,83 @@ async fn an_attempt_that_cannot_start_keeps_its_slot_and_is_tried_again() {
     h.cleanup().await;
 }
 
+/// An attempt whose outcome the store refuses keeps its slot and is tried
+/// until it settles, with its event id, however long that takes. Its worker
+/// moves on: two workers run every send here while none of them settles.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_outcome_the_store_refuses_is_settled_once_it_recovers() {
+    let mut h = harness([]).await;
+    let pool = raw_pool().await;
+    let drop_trigger = "DROP TRIGGER IF EXISTS test_refuse_sent ON media_sends; \
+                        DROP FUNCTION IF EXISTS test_refuse_sent()";
+    execute(&pool, drop_trigger).await;
+    execute(
+        &pool,
+        "CREATE FUNCTION test_refuse_sent() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+         CREATE TRIGGER test_refuse_sent BEFORE UPDATE ON media_sends \
+         FOR EACH ROW WHEN (NEW.state = 'sent') EXECUTE FUNCTION test_refuse_sent()",
+    )
+    .await;
+
+    let mut sends = Vec::new();
+    for i in 0..axon_api::MAX_ACTIVE_SENDS {
+        let upload = h.staged(MediaUploadKind::File).await;
+        let accepted = h.post(body(upload, &format!("t-settle-{i}"))).await;
+        let send_id = accepted.json["data"]["send_id"].as_str().map(str::to_owned);
+        sends.push((accepted.status, send_id, upload));
+    }
+    for _ in 0..200 {
+        if h.sender.seen().len() == sends.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let ran = h.sender.seen().len();
+    // Longer than a bounded handful of quick tries would last.
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    let extra = h.staged(MediaUploadKind::File).await;
+    let while_refused = h.post(body(extra, "t-settle-extra")).await.status;
+    // Dropped before any assertion, so a failure leaves no trigger behind.
+    execute(&pool, drop_trigger).await;
+
+    assert_eq!(ran, sends.len(), "unsettled sends do not hold the workers");
+    assert_eq!(
+        while_refused,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "every slot is still held"
+    );
+    // The longest wait between tries is 10 s.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    for (status, send_id, upload) in sends {
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let send_id = send_id.expect("send_id");
+        let sent = loop {
+            let status = h.get(&send_id).await.json["data"].clone();
+            if status["state"] == "sent" {
+                break status;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "never settled: {status}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(sent["event_id"], format!("$sent-{send_id}-1"));
+        assert_eq!(h.upload_state(upload).await, None, "consumed");
+    }
+    assert_eq!(h.sender.seen().len(), ran, "nothing was sent again");
+    let mut published = 0;
+    while let Ok(frame) = h.live.try_recv() {
+        if matches!(frame, LiveFrame::MediaSendUpdated(s) if s.state.as_str() == "sent") {
+            published += 1;
+        }
+    }
+    assert_eq!(published, ran, "each settlement was published");
+    h.cleanup().await;
+}
+
 /// ADR 0143 section 2: concurrent duplicate POSTs make one send. The second
 /// waits for the first's admission and answers with its status.
 #[tokio::test]

@@ -53,9 +53,6 @@ pub(crate) struct DecodedPreview {
     pub orientation: image::metadata::Orientation,
 }
 
-/// Sniff, check and decode a staged preview image: PNG, JPEG or WebP, a type
-/// that matches its bytes, at most 2 MiB and 4,000,000 pixels, decoded under
-/// a 32 MiB allocation cap.
 /// Validate a read preview image on the blocking pool, holding `permit`
 /// until the decode ends.
 async fn validate_preview_with(
@@ -71,6 +68,9 @@ async fn validate_preview_with(
     .and_then(|value| value)
 }
 
+/// Sniff, check and decode a staged preview image: PNG, JPEG or WebP, a type
+/// that matches its bytes, at most 2 MiB and 4,000,000 pixels, decoded under
+/// a 32 MiB allocation cap.
 pub(crate) fn decode_preview_image(
     upload: ClaimedUpload,
 ) -> Result<DecodedPreview, StageUploadError> {
