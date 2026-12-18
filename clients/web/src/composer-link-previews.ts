@@ -80,7 +80,7 @@ export type CardState =
   | { status: 'loading'; source: 'device' | 'homeserver' }
   | { status: 'ready'; result: PreviewResult }
   | { status: 'failed'; failure: PreviewFailure }
-  /** No device source: the homeserver may be asked, and has not been. */
+  /** No source asked on its own: the homeserver may be asked, and has not been. */
   | { status: 'offer' }
   /** A card the message being edited already has (§ 8). */
   | { status: 'kept'; preview: LinkPreview }
@@ -101,18 +101,34 @@ export interface PreviewSources {
   setting: LinkPreviewSetting
   /** This device's fetcher (`Platform.linkPreview`); absent in a browser. */
   device?: (url: string, signal: AbortSignal) => Promise<DeviceLinkPreview>
-  /** The homeserver, through Axon; asked only from a card's button. */
+  /** The homeserver, through Axon; asked from a card's button, or on its own
+   *  under `homeserver-auto`. */
   homeserver?: (url: string, signal: AbortSignal) => Promise<PreviewResult>
 }
 
 /** This device may build cards: the setting permits it and the platform can. */
 function deviceSourceOn(sources: PreviewSources): boolean {
-  return sources.setting !== 'off' && sources.device != null
+  return (
+    (sources.setting === 'device' || sources.setting === 'device+homeserver') &&
+    sources.device != null
+  )
 }
 
 /** The homeserver may be offered: the setting permits it and it is wired. */
 function homeserverSourceOn(sources: PreviewSources): boolean {
-  return sources.setting === 'device+homeserver' && sources.homeserver != null
+  return (
+    (sources.setting === 'device+homeserver' ||
+      sources.setting === 'homeserver-auto') &&
+    sources.homeserver != null
+  )
+}
+
+/**
+ * The homeserver is asked for each added link without a tap (ADR 0132 § 2,
+ * as amended): the user chose `homeserver-auto`, which never uses a device.
+ */
+function homeserverAutoOn(sources: PreviewSources): boolean {
+  return sources.setting === 'homeserver-auto' && sources.homeserver != null
 }
 
 /**
@@ -214,7 +230,8 @@ export interface ComposerLinkPreviews {
   configure(sources: PreviewSources, suspended: boolean): void
   /** Remove a card, and remember its link for the rest of the draft. */
   discard(identity: string): void
-  /** The user's explicit choice to disclose this link to the homeserver. */
+  /** The user's explicit choice to disclose this link to the homeserver, or
+   *  to ask it again after a failure. */
   askHomeserver(identity: string): void
   /** Whether `text` holds a link this draft discarded. */
   hasDiscardedLink(text: string): boolean
@@ -381,6 +398,9 @@ export function createComposerLinkPreviews(
 
   const deviceOn = () => deviceSourceOn(sources)
   const homeserverOn = () => homeserverSourceOn(sources)
+  /** The source a new card asks on its own, if any. */
+  const automaticSource = (): 'device' | 'homeserver' | null =>
+    deviceOn() ? 'device' : homeserverAutoOn(sources) ? 'homeserver' : null
   const isComplete = (link: Link) =>
     link.complete || previewed.has(link.identity)
 
@@ -502,7 +522,8 @@ export function createComposerLinkPreviews(
       })
       return
     }
-    if (!deviceOn()) {
+    const source = automaticSource()
+    if (source === null) {
       entries.set(identity, {
         matchedUrl: link.matchedUrl,
         state: { status: 'offer' },
@@ -517,14 +538,14 @@ export function createComposerLinkPreviews(
     }
     entries.set(identity, entry)
     if (immediately) {
-      lookUp(identity, entry, 'device')
+      lookUp(identity, entry, source)
       return
     }
     const wait = new AbortController()
     entry.abort = wait
     const timer = setTimeout(() => {
       if (wait.signal.aborted || entries.get(identity) !== entry) return
-      lookUp(identity, entry, 'device')
+      lookUp(identity, entry, source)
       publish()
     }, delayMs)
     wait.signal.addEventListener('abort', () => clearTimeout(timer), {

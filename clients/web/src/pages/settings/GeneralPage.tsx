@@ -67,10 +67,11 @@ const MESSAGE_GESTURE_ACTION_LABELS: Record<MessageGestureAction, string> = {
 }
 
 /**
- * Composer link previews (ADR 0132 § 4). Per device. The shell offers all
- * three values; a browser cannot read another site, so it offers Off and the
- * homeserver on request, and shows "this device" as unavailable. A stored
- * `device` behaves as `off` there, and is shown as Off.
+ * Composer link previews (ADR 0132 § 4). Per device. The shell offers Off,
+ * this device, and this device or the homeserver on request. A browser cannot
+ * read another site, so it shows "this device" as unavailable, and offers Off
+ * and the homeserver, on request or automatically. A stored `device` behaves
+ * as `off` there, and is shown as Off.
  */
 export function LinkPreviewSettings() {
   const { settings, platform } = useServices()
@@ -105,6 +106,19 @@ export function LinkPreviewSettings() {
       detail:
         'A card can offer Try homeserver. Choosing it shows the link to your homeserver, even in an encrypted room.',
     },
+    // Only a browser offers it, where the homeserver is the only source; the
+    // shell keeps its device lookup first (ADR 0132 § 4, as amended). Each
+    // has its own storage, so the shell lists it only if somehow stored.
+    ...(device && stored !== 'homeserver-auto'
+      ? []
+      : [
+          {
+            value: 'homeserver-auto' as const,
+            label: 'Your homeserver, automatically',
+            detail:
+              'Every link you add is sent to your homeserver as you write, before you send, even in an encrypted room, and even if you then remove it.',
+          },
+        ]),
   ]
   return (
     <section class="panel">

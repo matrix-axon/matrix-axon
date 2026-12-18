@@ -464,7 +464,29 @@ describe('SettingsPage', () => {
       }),
     )
     expect(services.settings.linkPreviews.value).toBe('device+homeserver')
-    expect(getByText(/even in an encrypted room/)).toBeTruthy()
+    expect(getByText(/A card can offer Try homeserver/)).toBeTruthy()
+    fireEvent.click(
+      within(group).getByRole('radio', {
+        name: 'Your homeserver, automatically',
+      }),
+    )
+    expect(services.settings.linkPreviews.value).toBe('homeserver-auto')
+    expect(
+      getByText(/Every link you add is sent to your homeserver/),
+    ).toBeTruthy()
+  })
+
+  it('offers the automatic homeserver only in a browser (ADR 0132 § 4)', () => {
+    const services = testServices({
+      platform: { linkPreview: vi.fn() },
+    })
+    const { getByRole } = settingsAt('/settings/general', services)
+    const group = getByRole('radiogroup', { name: 'Link previews' })
+    expect(
+      within(group).queryByRole('radio', {
+        name: 'Your homeserver, automatically',
+      }),
+    ).toBeNull()
   })
 
   it('picks a state-event tier, persisted rather than per-room', () => {

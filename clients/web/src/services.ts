@@ -1956,8 +1956,10 @@ export function createServices(
   }
   const attachments = createAttachmentStaging()
   const settings = createSettingsStore(storage, {
-    // ADR 0132 § 4: a device that can build previews starts with them on.
-    linkPreviewsDefault: platform.linkPreview === undefined ? 'off' : 'device',
+    // ADR 0132 § 4: a device that can build previews starts with them on; a
+    // browser starts with cards that offer the homeserver, asked on a tap.
+    linkPreviewsDefault:
+      platform.linkPreview === undefined ? 'device+homeserver' : 'device',
   })
   // Instrumentation has to be live *before* anything worth measuring happens.
   // The room-list cache marks its read during this function, and `App`'s

@@ -1,6 +1,6 @@
 # ADR 0132 — Composer link previews
 
-**Status:** Accepted and implemented: the shell plugin in [PR 1045](https://github.com/matrix-axon/matrix-axon/pull/1045), the web composer in [PR 1070](https://github.com/matrix-axon/matrix-axon/pull/1070), edit previews (section 8, [PR 1069](https://github.com/matrix-axon/matrix-axon/pull/1069)) in [PR 1116](https://github.com/matrix-axon/matrix-axon/pull/1116) and [PR 1117](https://github.com/matrix-axon/matrix-axon/pull/1117), and the server's check against the link-identity fixture (delivery item 4) in `axon-core`. Follow-ups: [issue 1031](https://github.com/matrix-axon/matrix-axon/issues/1031), [issue 1058](https://github.com/matrix-axon/matrix-axon/issues/1058), [issue 1107](https://github.com/matrix-axon/matrix-axon/issues/1107), [issue 1131](https://github.com/matrix-axon/matrix-axon/issues/1131) and [issue 1132](https://github.com/matrix-axon/matrix-axon/issues/1132). Extends [ADR 0125](0125-ios-first-incoming-sharing.md); supersedes nothing. Amended by [ADR 0138](0138-matrix-link-previews.md) for Matrix links (§§ 1, 5, 6 and 8).
+**Status:** Accepted and implemented: the shell plugin in [PR 1045](https://github.com/matrix-axon/matrix-axon/pull/1045), the web composer in [PR 1070](https://github.com/matrix-axon/matrix-axon/pull/1070), edit previews (section 8, [PR 1069](https://github.com/matrix-axon/matrix-axon/pull/1069)) in [PR 1116](https://github.com/matrix-axon/matrix-axon/pull/1116) and [PR 1117](https://github.com/matrix-axon/matrix-axon/pull/1117), and the server's check against the link-identity fixture (delivery item 4) in `axon-core`. Follow-ups: [issue 1031](https://github.com/matrix-axon/matrix-axon/issues/1031), [issue 1058](https://github.com/matrix-axon/matrix-axon/issues/1058), [issue 1107](https://github.com/matrix-axon/matrix-axon/issues/1107), [issue 1131](https://github.com/matrix-axon/matrix-axon/issues/1131) and [issue 1132](https://github.com/matrix-axon/matrix-axon/issues/1132). Extends [ADR 0125](0125-ios-first-incoming-sharing.md); supersedes nothing. Amended by [ADR 0138](0138-matrix-link-previews.md) for Matrix links (§§ 1, 5, 6 and 8), and on 2026-12-17 in place for an automatic homeserver option in the browser (§§ 2 and 4).
 
 ## Context
 
@@ -77,6 +77,16 @@ That check moves to a shared module, because the composer and share recovery mus
 The homeserver is never asked automatically.
 ADR 0125's reason holds here: its plaintext request can enter the homeserver's logs even when the destination room is encrypted, so each disclosure is a separate, explicit choice for that link.
 
+> **Amended 2026-12-17.** A browser user may instead choose, in the setting (§ 4), to have the homeserver asked for every link they add, with no tap.
+> The disclosure above is unchanged; the choice to make it moves from each link to the setting, and the setting says so plainly.
+> This follows what other browser clients do (gomuks, for one, sends the same request through its own backend, from a per-link button) and gives a browser user the same hands-off composer the shell has.
+>
+> - The homeserver is the source such a card asks on its own, in place of the device: the same timing as a device lookup (§ 5), so only a complete link is ever sent, and a pasted one at once.
+> - It applies in encrypted rooms too, as the setting's text warns.
+> - Removing a link aborts the client's wait for its card, but not the server's lookup: `/link-previews/generate` runs detached, so the homeserver still fetches the page and Axon still stages a thumbnail, which expires unused.
+> - A failed card offers **Try again**, as it does after a tap.
+> - A device failure still never escalates to the homeserver: this setting has no device source.
+
 ### 3. One restricted fetcher in Rust, for all five shell platforms
 
 A new in-repo Tauri plugin, `axon-link-preview`, fetches and parses a page and its preview image.
@@ -140,13 +150,14 @@ The Share Extension keeps its Swift reader, because it is a separate process wit
 That leaves two implementations of one boundary, which the "no duplicate code" rule exists to prevent.
 So the host, address and NAT64 cases become one shared fixture that both test suites read, and a change to either implementation that disagrees with it fails a test.
 
-### 4. Per-device setting with three values
+### 4. Per-device setting
 
 `linkPreviews` in the web settings store (localStorage), with these values:
 
 - `off`: no cards, no fetches.
 - `device`: build previews on this device only.
 - `device+homeserver`: as `device`, plus the per-card "Try homeserver" button.
+- `homeserver-auto` (added 2026-12-17): the homeserver, asked for each link without a tap (§ 2, as amended), and never the device.
 
 A value names what the user permits; a source the platform lacks is unavailable rather than an error.
 The shell offers all three values.
@@ -154,6 +165,12 @@ The browser offers two: Off, and "Homeserver, when I ask", stored as `device+hom
 A browser card therefore starts in the "Try homeserver" state, and a stored `device` behaves as `off` there.
 Stored values do not move between the browser and the shell, because each has its own origin and so its own localStorage, but this rule makes any stored value safe on either.
 The default is `device` in the shell and `off` in the browser.
+
+> **Amended 2026-12-17.** The browser offers three: Off, "Your homeserver, when you ask" (`device+homeserver`), and "Your homeserver, automatically" (`homeserver-auto`), whose text says every link is sent to the homeserver as the user writes, before sending, even in an encrypted room.
+> The shell does not offer `homeserver-auto`, since its device source comes first; were one stored there, it would mean what it says, and the page would list it so that it stays visible and can be changed.
+> The browser's default is now `device+homeserver`, so a browser card starts with its **Try homeserver** button, as gomuks's composer does, and nothing is disclosed until the user taps it.
+> The new default reaches only a browser that has never stored settings: one that has stores the value it had, usually `off`, since the whole settings object is written on any change.
+
 The setting is per device, like Element's encrypted-room settings, because what a device can do and which network it is on differ between devices.
 The settings page explains that a device lookup shows the site your address when you type a link, before you send it, and that the homeserver option discloses the link to your homeserver even in encrypted rooms.
 
@@ -382,7 +399,7 @@ An edit that carries previews uses the same 70-second client deadline as a send 
 ## Consequences
 
 - Every platform shares one composer flow, and the shell's five platforms share one fetcher.
-  Only the browser lacks a device source, and it can still use the homeserver per link.
+  Only the browser lacks a device source, and it can still use the homeserver per link, or for every link if the user chooses.
 - Typing a link in the shell contacts that site from the user's device, as in Signal and WhatsApp.
   The setting can turn it off, and nothing is fetched until the user writes a link.
 - Recipients see what the sender's device saw.

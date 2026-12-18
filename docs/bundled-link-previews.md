@@ -310,9 +310,10 @@ Logs contain account IDs, request phases, HTTP status and stable outcome categor
 ### Composer authoring
 
 The web client's room and thread composers ([ADR 0132](adr/0132-composer-link-previews.md)) are one client of this contract, and follow it as follows.
-Settings → General → Link previews is per device: `off`, `device` or `device+homeserver`.
-The shell builds cards on the device with its restricted fetcher; a browser cannot, so it offers only `off` and the homeserver on request.
-The composer calls generation only from a card's **Try homeserver** button, once per link, never automatically.
+Settings → General → Link previews is per device: `off`, `device`, `device+homeserver` or `homeserver-auto`.
+The shell builds cards on the device with its restricted fetcher, and offers the first three; a browser cannot, so it offers `off`, the homeserver on request (`device+homeserver`, its default), and the homeserver automatically (`homeserver-auto`).
+Under `device+homeserver` the composer calls generation only from a card's **Try homeserver** button, once per link.
+Under `homeserver-auto` it calls generation for every link the user adds, with the same timing as a device lookup, and a failed card offers **Try again**.
 A plain `http://` link gets no card, since only HTTPS links do ([ADR 0132 section 1](adr/0132-composer-link-previews.md#1-the-composer-authors-bundled-previews-up-to-three-per-message)); while previews are on, a complete one the user added gets a short note saying so instead, wherever an `https://` link would have got a card.
 It reads a generated thumbnail at once through the [recovery endpoint](#durable-thumbnail-recovery), keeps the bytes, and forgets the handle, which then expires; a failed read costs the card its image, never its text.
 A ready card stays attached to the same URL when you add a Markdown label or remove trailing whitespace from the draft.

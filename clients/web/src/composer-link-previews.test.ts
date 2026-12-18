@@ -451,6 +451,90 @@ describe('setting and platform (§ 4)', () => {
     expect(homeserver).not.toHaveBeenCalled()
   })
 
+  it('asks the homeserver on its own under homeserver-auto, with the typed-link delay', async () => {
+    const calls: { url: string; signal: AbortSignal }[] = []
+    let finish: (value: PreviewResult) => void = () => {}
+    const homeserver = vi.fn(
+      (url: string, signal: AbortSignal) =>
+        new Promise<PreviewResult>((resolve) => {
+          calls.push({ url, signal })
+          finish = resolve
+        }),
+    )
+    make({ setting: 'homeserver-auto', homeserver })
+    // A link still being typed is never sent anywhere.
+    type(A)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(homeserver).not.toHaveBeenCalled()
+    controller.edit(`${A} `)
+    expect(statuses()).toEqual([[A, 'waiting']])
+    await vi.advanceTimersByTimeAsync(399)
+    expect(homeserver).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(homeserver).toHaveBeenCalledWith(A, expect.any(AbortSignal))
+    expect(controller.cards.value[0]).toMatchObject({
+      state: { status: 'loading', source: 'homeserver' },
+      canAskHomeserver: false,
+    })
+    finish(result('From the homeserver'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(controller.cards.value[0].state).toEqual({
+      status: 'ready',
+      result: result('From the homeserver'),
+    })
+    // Removing the link stops the client waiting on a second lookup.
+    controller.edit(`${A} ${B}`, true)
+    expect(calls[1].url).toBe(B)
+    controller.edit(`${A} `)
+    expect(calls[1].signal.aborted).toBe(true)
+  })
+
+  it('offers Try again after an automatic homeserver failure', async () => {
+    const homeserver = vi
+      .fn<(url: string, signal: AbortSignal) => Promise<PreviewResult>>()
+      .mockRejectedValueOnce(
+        new PreviewLookupError({ source: 'homeserver', kind: 'timeout' }),
+      )
+      .mockResolvedValueOnce(result('Second time'))
+    make({ setting: 'homeserver-auto', homeserver })
+    controller.edit(`${A} `, true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(controller.cards.value[0]).toMatchObject({
+      state: {
+        status: 'failed',
+        failure: { source: 'homeserver', kind: 'timeout' },
+      },
+      canAskHomeserver: true,
+    })
+    // It does not retry on its own.
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(homeserver).toHaveBeenCalledTimes(1)
+    controller.askHomeserver(controller.cards.value[0].identity)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(controller.cards.value[0].state).toEqual({
+      status: 'ready',
+      result: result('Second time'),
+    })
+  })
+
+  it('never uses the device under homeserver-auto', async () => {
+    const { device } = deviceSource()
+    const homeserver = vi.fn(async () => result('x'))
+    make({ setting: 'homeserver-auto', device, homeserver })
+    controller.edit(`${A} `, true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(device).not.toHaveBeenCalled()
+    expect(homeserver).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats homeserver-auto with no homeserver wired as off', () => {
+    const { device } = deviceSource()
+    make({ setting: 'homeserver-auto', device })
+    controller.edit(`${A} `, true)
+    expect(statuses()).toEqual([])
+    expect(device).not.toHaveBeenCalled()
+  })
+
   it('treats a stored device setting as off in a browser', () => {
     make({ setting: 'device', homeserver: vi.fn() })
     controller.edit(`${A} `, true)

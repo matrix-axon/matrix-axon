@@ -46,13 +46,17 @@ export type StateEventVisibility = 'hidden' | 'important' | 'all'
  * Who may build a link preview for the composer (ADR 0132 § 4). A value
  * names what the user permits; a source the platform lacks is unavailable,
  * not an error, so a stored `device` behaves as `off` in a browser.
+ * `homeserver-auto` asks the homeserver for every link the user adds, without
+ * a tap, and never uses a device source; only the browser offers it.
  */
-export type LinkPreviewSetting = 'off' | 'device' | 'device+homeserver'
+export type LinkPreviewSetting =
+  'off' | 'device' | 'device+homeserver' | 'homeserver-auto'
 
 export const LINK_PREVIEW_SETTINGS: readonly LinkPreviewSetting[] = [
   'off',
   'device',
   'device+homeserver',
+  'homeserver-auto',
 ]
 
 /** Width bounds for the named Spaces pane in CSS pixels. */
@@ -230,7 +234,8 @@ export interface SettingsV1 {
    * Composer link previews (ADR 0132 § 4). Per device, like Element's
    * encrypted-room setting, because what a device can do and which network
    * it is on differ between devices. The default depends on the platform:
-   * `device` in the shell, which has a fetcher, and `off` in a browser.
+   * `device` in the shell, which has a fetcher, and `device+homeserver` in a
+   * browser, whose cards then offer the homeserver one link at a time.
    */
   linkPreviews: LinkPreviewSetting
   /**
@@ -604,7 +609,8 @@ export interface SettingsStore {
  * tests (jsdom under Node 25 has no working `localStorage`).
  *
  * `linkPreviewsDefault` is the platform's default for a device that has
- * never chosen: `device` where the shell can build previews, else `off`.
+ * never chosen: `device` where the shell can build previews, else
+ * `device+homeserver`.
  */
 export function createSettingsStore(
   storage: Storage = appLocalStorage(),

@@ -5,7 +5,8 @@ import { ACCOUNT_ID, ROOM_ID, ROOM_URL, expectLive, signIn } from './helpers'
 
 /**
  * Composer link previews in a browser (ADR 0132): no device source, so a
- * card offers the homeserver, which is asked only from its button. Covers
+ * card offers the homeserver, which is asked from its button, or on its own
+ * when the user chose `homeserver-auto` (§ 2, as amended). Covers
  * what jsdom cannot: the thumbnail bytes on the upload, the card's image,
  * and the strip's fit at phone width.
  */
@@ -31,7 +32,10 @@ async function staged(page: Page) {
   ).data
 }
 
-async function routePreviews(page: Page) {
+async function routePreviews(
+  page: Page,
+  setting: string | null = 'device+homeserver',
+) {
   const generated: unknown[] = []
   const sent: Record<string, unknown>[] = []
   const external: string[] = []
@@ -39,12 +43,15 @@ async function routePreviews(page: Page) {
     external.push(route.request().url())
     return route.abort()
   })
-  await page.addInitScript(() =>
-    localStorage.setItem(
-      'axon.settings',
-      JSON.stringify({ version: 1, linkPreviews: 'device+homeserver' }),
-    ),
-  )
+  if (setting !== null)
+    await page.addInitScript(
+      (linkPreviews) =>
+        localStorage.setItem(
+          'axon.settings',
+          JSON.stringify({ version: 1, linkPreviews }),
+        ),
+      setting,
+    )
   await page.route(/\/link-previews\/generate$/, (route) => {
     generated.push(route.request().postDataJSON())
     return route.fulfill({
@@ -214,5 +221,56 @@ test('a discarded card sends the "no previews" marker', async ({ page }) => {
   await expect.poll(() => seen.sent.length).toBe(1)
   expect(seen.sent[0].url_previews).toEqual([])
   expect(seen.generated).toEqual([])
+  expect(seen.external).toEqual([])
+})
+
+test('a browser that never chose starts with cards that ask first', async ({
+  page,
+}) => {
+  const seen = await routePreviews(page, null)
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectLive(page)
+  const field = page.getByRole('textbox', { name: /^Message/ })
+  await field.fill(`read this ${LINK} `)
+  const card = page
+    .getByRole('list', { name: 'Link previews to send' })
+    .getByRole('listitem')
+  await expect(
+    card.getByRole('button', { name: 'Try homeserver' }),
+  ).toBeVisible()
+  await page.waitForTimeout(600)
+  expect(seen.generated).toEqual([])
+})
+
+test('homeserver-auto asks the homeserver with no tap, and sends the card', async ({
+  page,
+}) => {
+  const seen = await routePreviews(page, 'homeserver-auto')
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectLive(page)
+  const field = page.getByRole('textbox', { name: /^Message/ })
+  // Typed a character at a time: nothing is asked while the link is unfinished.
+  await field.pressSequentially(`read this ${LINK}`)
+  await page.waitForTimeout(600)
+  expect(seen.generated).toEqual([])
+  await field.press(' ')
+
+  const card = page
+    .getByRole('list', { name: 'Link previews to send' })
+    .getByRole('listitem')
+  await expect(card).toContainText('Example News')
+  await expect(
+    card.getByRole('button', { name: 'Try homeserver' }),
+  ).toHaveCount(0)
+  expect(seen.generated).toEqual([{ url: LINK }])
+
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect.poll(() => seen.sent.length).toBe(1)
+  expect(seen.sent[0].url_previews).toEqual([
+    expect.objectContaining({ matched_url: LINK, site_name: 'Example News' }),
+  ])
+  expect(seen.generated).toEqual([{ url: LINK }])
   expect(seen.external).toEqual([])
 })
