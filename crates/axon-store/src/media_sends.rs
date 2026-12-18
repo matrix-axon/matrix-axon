@@ -709,7 +709,16 @@ impl Store {
                 settled.push(send);
             }
         }
-        let reconciled = self.reconcile_media_sends_from_events(None).await?;
+        // Best effort: the maintenance pass runs the same sweep soon after
+        // boot, and a sweep that cannot finish must not keep Axon from
+        // starting, nor lose the settlements above.
+        let reconciled = match self.reconcile_media_sends_from_events(None).await {
+            Ok(reconciled) => reconciled,
+            Err(error) => {
+                tracing::warn!(reason = error.diagnostic_reason(), "async media send: looking for the events of open sends at boot failed; the maintenance pass will retry");
+                Vec::new()
+            }
+        };
         Ok(MediaSendRecovery {
             abandoned: deleted + cleared,
             requeued,
@@ -971,6 +980,8 @@ impl Store {
     /// account or for all: evidence that ingest stored but did not record,
     /// as when [`reconcile_media_send`](Self::reconcile_media_send) failed.
     /// Each send found is reconciled as ingest would, under its row lock.
+    /// A send that fails to reconcile is logged and left for the next pass;
+    /// the others are still reconciled and returned.
     pub async fn reconcile_media_sends_from_events(
         &self,
         account_id: Option<Uuid>,
@@ -1000,10 +1011,12 @@ impl Store {
                 attempt,
                 event_id: &event_id,
             };
-            if let MediaSendReconciliation::Reconciled(record) =
-                self.reconcile_media_send(&evidence).await?
-            {
-                reconciled.push(*record);
+            match self.reconcile_media_send(&evidence).await {
+                Ok(MediaSendReconciliation::Reconciled(record)) => reconciled.push(*record),
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(%account_id, room_id, %send_id, attempt, reason = error.diagnostic_reason(), "async media send: reconciling from its stored event failed; the next pass will retry");
+                }
             }
         }
         Ok(reconciled)

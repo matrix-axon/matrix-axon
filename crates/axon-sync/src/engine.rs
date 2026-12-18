@@ -999,7 +999,9 @@ pub(crate) async fn persist_backfilled_event(
         tev.encryption_info().map(|info| info.as_ref()),
         UtdCheck::Known(redecrypt::utd_reason(tev), &LocalUtdRecheck { room, ctx }),
     )
-    .await?;
+    .await;
+    // As on the live path, the send is reconciled whether or not the event
+    // was stored; a failed write is still reported to the page afterwards.
     if let Some(observed) = observed_send {
         crate::media_reconcile::reconcile(
             ctx,
@@ -1009,6 +1011,7 @@ pub(crate) async fn persist_backfilled_event(
         )
         .await;
     }
+    let persisted = persisted?;
     #[cfg(test)]
     if ctx.ingestion.bridge_spike {
         return redecrypt::recover_paged_bridge(ctx, room, tev, persisted).await;

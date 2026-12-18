@@ -103,6 +103,12 @@ pub(crate) async fn reconcile(
             tracing::debug!(%account_id, room_id, event_id, %send_id, attempt, "async media send: event seen while its attempt is sending; its settlement will be sent");
         }
         Ok(MediaSendReconciliation::Unchanged(Some(record))) => match record.state {
+            // Only a failed send admits a retry, so an earlier attempt's
+            // event means that failure did reach the room and the retry
+            // sends (or sent) the media a second time.
+            state if record.attempt > attempt => {
+                tracing::warn!(%account_id, room_id, event_id, %send_id, attempt, current_attempt = record.attempt, state = state.as_str(), recorded = record.event_id.as_deref(), "async media send: event seen for an attempt that was retried; the room may show the media twice");
+            }
             MediaSendState::Failed if record.attempt == attempt => {
                 // An open rejection would have been reconciled: this one was
                 // closed, or recorded before the dispatch marker.
@@ -351,6 +357,7 @@ mod sync_tests {
             .unwrap();
         assert_eq!(settled.record.state, MediaSendState::Failed);
         let (unstored, unstored_attempt) = dispatched(&store, account_id, &user, room).await;
+        let (unwritten, unwritten_attempt) = dispatched(&store, account_id, &user, room).await;
 
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
         let message = |id: &str, sender: &str, send_id: Uuid, attempt: i32| {
@@ -558,6 +565,52 @@ mod sync_tests {
             MediaSendState::Sent
         );
         assert_eq!(get(unstored).await.event_id.as_deref(), Some("$unstored"));
+
+        // Review finding: a paged event whose write fails is still recorded
+        // on its send before the failure goes back to the page.
+        let trigger = format!("reconcile_test_{}", Uuid::new_v4().simple());
+        for sql in [
+            format!(
+                "CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                 BEGIN RAISE EXCEPTION 'injected failure' USING ERRCODE = '40P01'; END $$"
+            ),
+            format!(
+                "CREATE TRIGGER {trigger} BEFORE INSERT ON events FOR EACH ROW \
+                 WHEN (NEW.event_id = '$unwritten') EXECUTE FUNCTION {trigger}()"
+            ),
+        ] {
+            sqlx_core::query::query(&sql)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        let unwritten_event = message("$unwritten", &user, unwritten, unwritten_attempt);
+        let tev = matrix_sdk::deserialized_responses::TimelineEvent::from_plaintext(
+            matrix_sdk::ruma::serde::Raw::new(&unwritten_event)
+                .unwrap()
+                .cast_unchecked(),
+        );
+        let written = persist_backfilled_event(&ctx, &joined, &tev).await;
+        for sql in [
+            format!("DROP TRIGGER {trigger} ON events"),
+            format!("DROP FUNCTION {trigger}()"),
+        ] {
+            sqlx_core::query::query(&sql)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        assert!(written.is_err(), "the write was refused");
+        assert!(store
+            .get_event(account_id, "$unwritten")
+            .await
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            settle_unknown(&store, unwritten, unwritten_attempt).await,
+            MediaSendState::Sent
+        );
+        assert_eq!(get(unwritten).await.event_id.as_deref(), Some("$unwritten"));
 
         store.delete_account_row(account_id).await.unwrap();
         server.abort();

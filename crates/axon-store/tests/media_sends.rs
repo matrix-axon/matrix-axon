@@ -1853,3 +1853,76 @@ async fn an_event_after_a_rejection_settles_it_sent_and_ends_its_retries() {
 
     common::cleanup_account(&pool, account_id).await;
 }
+
+/// Review finding: one send that fails to reconcile neither stops boot
+/// recovery nor drops the sends the sweep already reconciled; it is left
+/// open for the next pass.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_send_that_fails_to_reconcile_is_skipped_and_left_open() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+
+    let mut sends = Vec::new();
+    for _ in 0..2 {
+        let txn = Txn::new(account_id);
+        let (send_id, attempt) = unknown(&store, &txn).await;
+        let event_id = stored_event(
+            &store,
+            account_id,
+            ROOM,
+            SENDER,
+            Some(&matrix_transaction_id(send_id, attempt)),
+            now_ms(),
+        )
+        .await;
+        sends.push((send_id, event_id));
+    }
+    let (stuck_id, stuck_event) = sends[0].clone();
+    let (reconciled_id, reconciled_event) = sends[1].clone();
+
+    let trigger = format!("reconcile_test_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!(
+            "CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'injected failure' USING ERRCODE = '40P01'; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {trigger} BEFORE UPDATE ON media_sends FOR EACH ROW \
+             WHEN (OLD.send_id = '{stuck_id}') EXECUTE FUNCTION {trigger}()"
+        ),
+    ] {
+        sqlx_core::query::query(&sql).execute(&pool).await.unwrap();
+    }
+    let recovery = store.recover_media_sends(QUEUE).await;
+    for sql in [
+        format!("DROP TRIGGER {trigger} ON media_sends"),
+        format!("DROP FUNCTION {trigger}()"),
+    ] {
+        sqlx_core::query::query(&sql).execute(&pool).await.unwrap();
+    }
+    let recovery = recovery.expect("boot recovery does not fail on one send");
+    let reconciled: Vec<_> = recovery
+        .reconciled
+        .iter()
+        .filter(|r| r.account_id == account_id)
+        .map(|r| (r.send_id, r.event_id.clone()))
+        .collect();
+    assert_eq!(reconciled, [(reconciled_id, Some(reconciled_event))]);
+    let stuck = record(&store, account_id, stuck_id).await;
+    assert_eq!(
+        (stuck.state, stuck.reconciliation_open),
+        (MediaSendState::OutcomeUnknown, true)
+    );
+
+    let swept = store
+        .reconcile_media_sends_from_events(Some(account_id))
+        .await
+        .unwrap();
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].send_id, stuck_id);
+    assert_eq!(swept[0].event_id.as_deref(), Some(stuck_event.as_str()));
+
+    common::cleanup_account(&pool, account_id).await;
+}

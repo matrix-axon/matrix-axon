@@ -409,7 +409,8 @@ A failed send that allows a retry can be admitted again with `retry_of`; its upl
 The event request goes out only after a dispatch marker is committed, and an attempt that may have reached the homeserver without an answer ends `outcome_unknown` and is never sent again.
 
 An `outcome_unknown` send becomes `sent` when sync brings back an event from the account's own user in that room whose `unsigned.transaction_id` is the attempt's Matrix transaction ID, `axon-media-async-<send_id>-<attempt>` ([issue 1464](https://github.com/matrix-axon/matrix-axon/issues/1464)).
-So does a send whose event request the homeserver rejected after it went out: the event is in the room after all, and the send can no longer be retried into a second one.
+So does a send whose event request the homeserver rejected after it went out, because the event is in the room after all.
+If sync sees that event before a retry of the send is accepted, the send can no longer be retried into a second one ([issue 1539](https://github.com/matrix-axon/matrix-axon/issues/1539) covers a retry accepted first).
 The homeserver includes that field only for the device that sent the event, and it survives decryption, so encrypted rooms reconcile the same way.
 Sync records it whether the event arrives live or in a page of history, and even if the event itself could not be stored or belongs to a room purged after leaving (`sync.purge_on_leave`).
 An attempt whose event sync has seen settles `sent` when its own answer arrives, even if that answer was lost or reported a rejection.
