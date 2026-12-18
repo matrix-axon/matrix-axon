@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::api::{
-    EventDto, LiveFrame, MemberDto, RoomDto, SenderTrustViolationDto, VerificationFrame,
-    VerificationFrameKind,
+    EventDto, LiveFrame, MemberDto, PortalHistory, RoomDto, SenderTrustViolationDto,
+    VerificationFrame, VerificationFrameKind,
 };
 use crate::config::{DisplayOptions, MessageDensity};
 
@@ -18,6 +18,13 @@ use super::{
     LiveFrameAction, MediaKey, RoomKey, Status, UnreadThread, UnreadThreadPreview,
     IMAGE_THUMB_ROWS,
 };
+
+pub(super) fn sort_room_timeline(events: &mut [EventDto], portal: Option<PortalHistory>) {
+    match portal {
+        Some(portal) => events.sort_by_key(|event| portal.position(event)),
+        None => events.sort_by_key(|event| event.origin_ts),
+    }
+}
 
 /// Minimum interval between background `/members` refreshes for a single room,
 /// triggered by live messages from senders whose display name we don't yet know.
@@ -595,10 +602,7 @@ impl App {
                 self.spawn_members_refresh(key.clone());
             }
             if let Some(events) = self.messages.events.get_mut(&key) {
-                match portal {
-                    Some(portal) => events.sort_by_key(|event| portal.position(event)),
-                    None => events.sort_by_key(|event| event.origin_ts),
-                }
+                sort_room_timeline(events, portal);
             }
             if let Some(root) = thread_root.as_deref() {
                 // If the thread panel is not open for this root, promote the

@@ -191,6 +191,24 @@ pub(super) fn assert_room_caches_pruned(app: &App, key: &RoomKey) {
     assert!(!app.unread_threads.contains_key(key));
 }
 
+pub(super) fn timeline_wire_event(
+    id: &str,
+    timestamp: i64,
+    arrival_order: i64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "account_id": Uuid::nil(),
+        "room_id": "!room:example.com",
+        "event_id": id,
+        "type": "m.room.message",
+        "sender": "@bridge:example.com",
+        "origin_ts": timestamp,
+        "arrival_order": arrival_order,
+        "body": id,
+        "redacted": false,
+    })
+}
+
 pub(super) async fn spawn_api_stub(responses: Vec<String>) -> String {
     spawn_api_stub_with_queries(responses.into_iter().map(|body| (None, body)).collect()).await
 }

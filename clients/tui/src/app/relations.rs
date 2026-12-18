@@ -468,7 +468,7 @@ impl App {
     }
 
     /// Merge fetched events into a room's loaded slice, deduped by event id and
-    /// kept in chronological order. Thread members merged this way are hidden
+    /// kept in the room timeline's display order. Thread members merged this way are hidden
     /// from the main timeline by [`thread_visible`] and surfaced in the panel.
     fn merge_room_events(&mut self, key: &RoomKey, incoming: Vec<EventDto>) {
         let slice = self.messages.events.entry(key.clone()).or_default();
@@ -485,7 +485,10 @@ impl App {
             changed = true;
         }
         if changed {
-            slice.sort_by_key(|event| event.origin_ts);
+            super::timeline::sort_room_timeline(
+                slice,
+                self.messages.portal_history.get(key).copied(),
+            );
         }
     }
 

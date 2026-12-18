@@ -1,7 +1,8 @@
 use uuid::Uuid;
 
 use crate::api::{
-    ApiError, AxonClient, EventDto, RoomListSnapshot, SearchPage, SearchResultDto, TimelinePage,
+    ApiError, AxonClient, EventDto, PortalHistory, RoomListSnapshot, SearchPage, SearchResultDto,
+    TimelinePage,
 };
 use crate::search::{
     parse_search_terms, ParsedSearch, SearchCommandInput, SearchContextKey, SearchFormState,
@@ -558,7 +559,7 @@ impl App {
             return;
         }
         let Some(tx) = self.search_tx.clone() else {
-            self.insert_search_context(key, result.event.clone(), Vec::new());
+            self.insert_search_context(key, result.event.clone(), Vec::new(), None);
             return;
         };
         let client = self.client.clone();
@@ -592,19 +593,16 @@ impl App {
         if !context_is_current {
             return;
         }
-        let events = match result {
-            Ok(mut page) => {
-                page.events.reverse();
-                page.events
-            }
+        let (events, portal) = match result {
+            Ok(page) => (page.events, page.portal_history),
             Err(err) => {
                 if self.mode == Mode::SearchResults {
                     self.status = Status::from(format!("search context failed: {err}"));
                 }
-                Vec::new()
+                (Vec::new(), None)
             }
         };
-        self.insert_search_context(key, hit, events);
+        self.insert_search_context(key, hit, events, portal);
     }
 
     fn insert_search_context(
@@ -612,6 +610,7 @@ impl App {
         key: SearchContextKey,
         hit: EventDto,
         mut events: Vec<EventDto>,
+        portal: Option<PortalHistory>,
     ) {
         let Some(state) = self.search_results.as_mut() else {
             return;
@@ -623,7 +622,7 @@ impl App {
         {
             return;
         }
-        merge_hit_into_events(&mut events, &hit);
+        merge_hit_into_events(&mut events, &hit, portal);
         apply_edits(&mut events);
         let hit_index = events
             .iter()
@@ -762,10 +761,7 @@ impl App {
         if let Some(thread_load) = thread_load {
             merge_search_jump_thread_load(&mut page.events, *thread_load);
         }
-        merge_hit_into_events(&mut page.events, &hit);
-        if let Some(portal) = page.portal_history {
-            page.events.sort_by_key(|event| portal.position(event));
-        }
+        merge_hit_into_events(&mut page.events, &hit, page.portal_history);
         apply_edits(&mut page.events);
         self.rebuild_display_names(&room, &page.events);
         self.set_timeline_page_position(&key, &mut page);
@@ -980,11 +976,19 @@ fn merge_events_into(events: &mut Vec<EventDto>, incoming: impl IntoIterator<Ite
         }
         events.push(event);
     }
-    events.sort_by_key(|event| (event.origin_ts, event.event_id.clone()));
 }
 
-fn merge_hit_into_events(events: &mut Vec<EventDto>, hit: &EventDto) {
+fn merge_hit_into_events(
+    events: &mut Vec<EventDto>,
+    hit: &EventDto,
+    portal: Option<PortalHistory>,
+) {
     merge_events_into(events, [hit.clone()]);
+    if portal.is_some() {
+        super::timeline::sort_room_timeline(events, portal);
+    } else {
+        events.sort_by(|a, b| (a.origin_ts, &a.event_id).cmp(&(b.origin_ts, &b.event_id)));
+    }
 }
 
 impl SearchRequest {
@@ -1044,6 +1048,57 @@ mod tests {
             }}], "total": 200, "next_cursor": cursor
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn portal_search_context_keeps_setup_before_the_imported_hit() {
+        let mut app = test_app();
+        let mut result = page("$imported", None);
+        result.results[0].event.origin_ts = 100;
+        let hit = result.results[0].event.clone();
+        let key = SearchContextKey::from_event(&hit);
+        let request = request();
+        app.pending_search = Some(request.clone());
+        app.apply_initial_search_outcome(
+            app.search_generation,
+            request,
+            SearchFormState::from_parsed(&parse_search_terms("all:true needle").unwrap()),
+            Some(SearchGrouping::None),
+            Ok(result),
+        );
+
+        let neighbor = |id, ts| {
+            let mut event = hit.clone();
+            event.event_id = String::from(id);
+            event.origin_ts = ts;
+            event
+        };
+        app.apply_search_context_outcome(
+            key.clone(),
+            hit.clone(),
+            Ok(TimelinePage {
+                events: vec![
+                    neighbor("$current", 2000),
+                    hit.clone(),
+                    neighbor("$setup", 1300),
+                ],
+                next_cursor: None,
+                portal_history: Some(PortalHistory {
+                    created_ts: 1000,
+                    bridge_ts: 1300,
+                }),
+            }),
+        );
+
+        let context = &app.search_results.as_ref().unwrap().context_cache[&key];
+        assert_eq!(
+            context
+                .events
+                .iter()
+                .map(|e| e.event_id.as_str())
+                .collect::<Vec<_>>(),
+            ["$setup", "$imported", "$current"],
+        );
     }
 
     #[tokio::test]

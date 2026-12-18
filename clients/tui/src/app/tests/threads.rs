@@ -31,6 +31,43 @@ async fn reply_and_thread_actions_target_selected_message() {
     assert_eq!(app.pending_reply, None);
 }
 
+#[tokio::test]
+async fn opening_thread_in_portal_keeps_the_room_in_display_order() {
+    let room = room("!room:example.com", None, Some("Portal"));
+    let key = RoomKey::from(&room);
+    let mut app = app_with_rooms(vec![room.clone()]);
+    app.rooms.selected = Some(0);
+    app.apply_timeline_page(
+        &room,
+        serde_json::from_value(serde_json::json!({
+            "events": [
+                timeline_wire_event("$current", 2000, 3),
+                timeline_wire_event("$imported", 100, 2),
+                timeline_wire_event("$setup", 1300, 1),
+            ],
+            "portal_history": {"created_ts": 1000, "bridge_ts": 1300},
+        }))
+        .unwrap(),
+        None,
+    );
+    let mut reply = timeline_wire_event("$reply", 150, 4);
+    reply["relates_to"] = serde_json::json!({"rel_type": "m.thread", "event_id": "$imported"});
+    let base_url = spawn_api_stub(vec![
+        serde_json::json!({"data": {"events": [reply]}}).to_string()
+    ])
+    .await;
+    app.client = AxonClient::new(base_url, None);
+
+    app.open_thread_panel(room.account_id, "$imported".to_owned())
+        .await;
+
+    let slice = &app.messages.events[&key];
+    assert_eq!(
+        ids(&slice.iter().collect::<Vec<_>>()),
+        ["$setup", "$imported", "$reply", "$current"]
+    );
+}
+
 fn reply_event(event_id: &str, target: &str) -> EventDto {
     let mut event = event_with_id(
         event_id,

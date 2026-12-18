@@ -61,8 +61,6 @@ fn live_event_advances_the_receipt_target_when_the_marker_refuses() {
     );
 }
 
-/// The `event_shown` gate governs both halves: an event the user cannot see
-/// is neither a marker position nor a receipt target.
 #[test]
 fn portal_live_event_follows_setup_even_with_an_older_timestamp() {
     let room = room("!room:example.com", None, Some("Bridge"));
@@ -109,6 +107,8 @@ fn portal_live_event_follows_setup_even_with_an_older_timestamp() {
     assert_eq!(app.messages.events[&key][1].origin_ts, 100);
 }
 
+/// The `event_shown` gate governs both halves: an event the user cannot see
+/// is neither a marker position nor a receipt target.
 #[test]
 fn hidden_live_event_advances_neither_position() {
     let mut app = app_with_rooms(vec![room(
