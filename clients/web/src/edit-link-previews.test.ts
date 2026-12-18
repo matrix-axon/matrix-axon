@@ -32,7 +32,8 @@ const draft = (
   kept: [],
   opened: new Set(),
   discarded: new Set(),
-  offered: new Set(),
+  askFirst: false,
+  asked: new Set(),
   ...fields,
 })
 
@@ -281,17 +282,22 @@ describe('planEditPreviews', () => {
     expect(plan(req, draft(), 'x', false)).toEqual({ kind: 'omit' })
   })
 
-  it('omits the field for an added link whose offer card was never tapped (§ 6, as amended)', () => {
+  it('under ask-first, sends [] for an added link only once the user acts on it (§ 6, as amended)', () => {
+    // No card asked for or discarded: a link typed last, an untouched
+    // offer, or a link in a caption's edit, which gets no card at all.
     const req = request(`x ${B}`, { msgtype: 'm.text', body: 'x' })
-    expect(plan(req, draft({ offered: new Set([B]) }), 'x')).toEqual({
-      kind: 'omit',
-    })
-    // Another added link without such a card still calls for the marker.
-    const both = request(`x ${B} ${C}`, { msgtype: 'm.text', body: 'x' })
-    expect(plan(both, draft({ offered: new Set([B]) }), 'x')).toEqual({
-      kind: 'send',
-      previews: [],
-    })
+    expect(plan(req, draft({ askFirst: true }), 'x')).toEqual({ kind: 'omit' })
+    expect(
+      plan(req, draft({ askFirst: true, asked: new Set([B]) }), 'x'),
+    ).toEqual({ kind: 'send', previews: [] })
+    expect(
+      plan(req, draft({ askFirst: true, discarded: new Set([B]) }), 'x'),
+    ).toEqual({ kind: 'send', previews: [] })
+    // An act on one of the message's own links is not an added link's.
+    const own = request(`${A} ${B}`, { msgtype: 'm.text', body: A })
+    expect(
+      plan(own, draft({ askFirst: true, asked: new Set([A]) }), A),
+    ).toEqual({ kind: 'omit' })
     // Removing one of the message's cards still sends [].
     const removed = request(`${A} ${B}`, withCards(`${A} ${B}`, A))
     expect(
@@ -300,7 +306,7 @@ describe('planEditPreviews', () => {
         draft({
           opened: new Set([A]),
           discarded: new Set([A]),
-          offered: new Set([B]),
+          askFirst: true,
         }),
         A,
       ),

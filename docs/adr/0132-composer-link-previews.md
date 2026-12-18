@@ -169,7 +169,7 @@ The default is `device` in the shell and `off` in the browser.
 > **Amended 2026-12-17.** The browser offers three: Off, "Your homeserver, when you ask" (`device+homeserver`), and "Your homeserver, automatically" (`homeserver-auto`), whose text says every link is sent to the homeserver as the user writes, before sending, even in an encrypted room.
 > The shell does not offer `homeserver-auto`, since its device source comes first; were one stored there, it would mean what it says, and the page would list it so that it stays visible and can be changed.
 > The browser's default is now `device+homeserver`, so a browser card starts with its **Try homeserver** button, as gomuks's composer does, and nothing is disclosed until the user taps it.
-> A card the user never taps is no choice, so a send whose eligible links all have such cards omits `url_previews`, as the old default did, and recipients stay free to preview (§ 6, as amended).
+> A link the user neither asks the homeserver about nor discards is no choice, so a send with no such act omits `url_previews`, as the old default did, and recipients stay free to preview (§ 6, as amended).
 > The new default reaches only a browser that has never stored settings: one that has stores the value it had, usually `off`, since the whole settings object is written on any change.
 
 The setting is per device, like Element's encrypted-room settings, because what a device can do and which network it is on differ between devices.
@@ -221,12 +221,14 @@ Omitting the field instead would let a recipient's client build a preview the se
 The cost is that a link sent before its lookup finishes, or whose lookup failed, has no preview for anyone, as in Signal.
 Links the static check rejects, such as plain `http` links, get no card and do not trigger rule 3, so a message containing only those still omits the field.
 
-> **Amended 2026-12-17.** Rule 3 does not apply when every eligible link in the body has a card still offering **Try homeserver** that the user never tapped: the field is omitted, as under rule 1.
-> Such a card appears only where no source runs on its own, which is the browser under `device+homeserver`, now its default (§ 4, as amended).
+> **Amended 2026-12-17.** Where no source runs on its own, rule 3 applies only when the user acted on an eligible link in the body: tapped **Try homeserver** on its card (so the card is loading, failed or ready), or discarded it.
+> Otherwise the field is omitted, as under rule 1.
+> This is the browser under `device+homeserver`, now its default (§ 4, as amended); the shell under `device` or `device+homeserver`, and `homeserver-auto` anywhere, keep rule 3 as written, because there the user chose a source that asks on its own.
 > A user who neither asked nor discarded made no choice, and sending `[]` would change what recipients see compared with the old default of `off`, without the user knowing.
-> A card that was tapped (loading, failed or ready), a discarded one, a link past the third and a link from a restored draft still count for rule 3, so one of those in the body still sends `[]`.
-> A ready card still makes rule 2 send the whole set, so an untouched offer beside it is not previewed.
-> In an edit (§ 8), a link the edit added whose card is such an offer does not by itself call for `[]`.
+> That covers every link without such an act: a card still offering **Try homeserver**, a link typed last and sent with nothing after it (so it never got a card, § 5), a link past the third, a link from a restored draft, and a link added in a media caption's edit, which gets no card (§ 8).
+> These differ from the shell's, where the device would have looked each one up, so `[]` there keeps the rule that a link is previewed only from a card the sender saw.
+> Once the user has acted on one eligible link, rule 3 sends `[]` for the whole message, since the field cannot name links one by one; a ready card still makes rule 2 send the whole set.
+> In an edit (§ 8), an added link calls for `[]` only when the user acted on it; removing one of the message's cards still does.
 
 A lookup in progress never delays sending.
 

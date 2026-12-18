@@ -2,6 +2,7 @@ import { matchUrls } from './html/linkify'
 import type { PreviewInput } from './incoming-share/contract'
 import { parseLinkPreviews, type LinkPreview } from './link-previews'
 import {
+  actedOn,
   wirePreview,
   type OutgoingLinkPreview,
   type PreviewDraft,
@@ -367,8 +368,9 @@ export function editFits(
  *    now is, so a plain text edit never meets `409 previews_changed`;
  * 3. a card kept or ready after the size check: those cards, in text order,
  *    the message's as `keep` entries;
- * 4. a message card removed, or, with previews on, an eligible link added:
- *    `[]`, or the marker question when even that does not fit;
+ * 4. a message card removed, or, with previews on, an eligible link added
+ *    (under ask-first, one the user acted on): `[]`, or the marker question
+ *    when even that does not fit;
  * 5. otherwise omit, and the server carries the previews forward.
  *
  * The size check drops new cards' images, last first, then new cards, then
@@ -449,12 +451,12 @@ export function planEditPreviews(
   const original = new Set(
     nativePreviewLinks(originalText).map((url) => linkIdentity(url)),
   )
-  // A link the edit added whose card is an untouched offer is no choice, so
-  // on its own it does not call for the marker (§ 6, as amended).
-  const added = eligible.some((url) => {
-    const identity = linkIdentity(url)
-    return !original.has(identity) && !draft.offered.has(identity ?? '')
-  })
+  // Under ask-first, an added link calls for the marker only when the user
+  // acted on it; otherwise it is no choice (§ 6, as amended).
+  const addedLinks = eligible.filter((url) => !original.has(linkIdentity(url)))
+  const added = draft.askFirst
+    ? actedOn(addedLinks, draft)
+    : addedLinks.length > 0
   if (!removed && !(previewsOn && added)) return { kind: 'omit' }
   if (fits([])) return { kind: 'send', previews: [] }
   const discardedInBody = eligible.some((url) => {

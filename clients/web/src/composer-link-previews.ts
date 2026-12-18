@@ -385,6 +385,8 @@ export function createComposerLinkPreviews(
   // A ready preview keeps its link complete while the link stays in the draft.
   let previewed = new Set<string>()
   let discarded = new Set<string>()
+  /** Links the user asked the homeserver about, while in the draft. */
+  let asked = new Set<string>()
   /** Editing a message: its cards by identity, and the links its text had,
    *  which never get new cards (§ 8). */
   let editing = false
@@ -633,13 +635,8 @@ export function createComposerLinkPreviews(
       ),
       opened: new Set(existing.keys()),
       discarded: new Set(discarded),
-      offered: new Set(
-        shown.flatMap((link) =>
-          entries.get(link.identity)?.state.status === 'offer'
-            ? [link.identity]
-            : [],
-        ),
-      ),
+      askFirst: linkPreviewsEnabled(sources) && automaticSource() === null,
+      asked: new Set([...asked, ...previewed]),
     }
   }
 
@@ -650,6 +647,7 @@ export function createComposerLinkPreviews(
   ) {
     dropAll()
     previewed.clear()
+    asked.clear()
     const present = identities(next)
     text = next
     pasted = new Set([...carriedPastes].filter((id) => present.has(id)))
@@ -682,6 +680,7 @@ export function createComposerLinkPreviews(
       restored = new Set([...restored].filter((id) => after.has(id)))
       pasted = new Set([...pasted].filter((id) => after.has(id)))
       previewed = new Set([...previewed].filter((id) => after.has(id)))
+      asked = new Set([...asked].filter((id) => after.has(id)))
       text = next
       reconcile()
     },
@@ -716,6 +715,7 @@ export function createComposerLinkPreviews(
         (entry.state.status !== 'offer' && entry.state.status !== 'failed')
       )
         return
+      asked.add(identity)
       lookUp(identity, entry, 'homeserver')
       publish()
     },

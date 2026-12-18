@@ -451,7 +451,7 @@ describe('setting and platform (§ 4)', () => {
     expect(homeserver).not.toHaveBeenCalled()
   })
 
-  it('reports an untouched offer to the send, until the user asks', async () => {
+  it('reports ask-first and what the user asked about to the send', async () => {
     let finish: (value: PreviewResult) => void = () => {}
     const homeserver = vi.fn(
       () =>
@@ -460,16 +460,28 @@ describe('setting and platform (§ 4)', () => {
         }),
     )
     make({ setting: 'device+homeserver', homeserver })
-    controller.edit(`${A} ${B} `, true)
-    expect([...controller.snapshot().offered]).toEqual([A, B])
-    controller.askHomeserver(controller.cards.value[0].identity)
-    // Asked, and still loading: a choice was made, so the marker applies.
-    expect([...controller.snapshot().offered]).toEqual([B])
+    // B is typed last with nothing after it, so it has no card.
+    type(`${A} ${B}`)
+    expect(controller.cards.value.map((c) => c.identity)).toEqual([A])
+    expect(controller.snapshot()).toMatchObject({ askFirst: true })
+    expect([...controller.snapshot().asked]).toEqual([])
+    controller.askHomeserver(A)
+    expect([...controller.snapshot().asked]).toEqual([A])
     finish(result('x'))
     await vi.advanceTimersByTimeAsync(0)
-    expect([...controller.snapshot().offered]).toEqual([B])
-    controller.discard(controller.cards.value[1].identity)
-    expect([...controller.snapshot().offered]).toEqual([])
+    expect([...controller.snapshot().asked]).toEqual([A])
+    // The link leaves the draft, and its act with it.
+    controller.edit(`${B} `)
+    expect([...controller.snapshot().asked]).toEqual([])
+    controller.reset(`${A} `)
+    expect([...controller.snapshot().asked]).toEqual([])
+  })
+
+  it('is not ask-first where a source asks on its own', () => {
+    make({ setting: 'homeserver-auto', homeserver: vi.fn() })
+    expect(controller.snapshot().askFirst).toBe(false)
+    make({ setting: 'device+homeserver', device: deviceSource().device })
+    expect(controller.snapshot().askFirst).toBe(false)
   })
 
   it('asks the homeserver on its own under homeserver-auto, with the typed-link delay', async () => {
@@ -806,7 +818,8 @@ describe('editing a message (§ 8)', () => {
       kept: [A],
       opened: new Set([A]),
       discarded: new Set(),
-      offered: new Set(),
+      askFirst: false,
+      asked: new Set(),
     })
   })
 

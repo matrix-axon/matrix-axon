@@ -323,7 +323,7 @@ What a send carries is decided against the formatted body being sent:
 
 - previews off, a message with attachments, or one containing a spoiler: the field is omitted;
 - at least one card the user kept and that is ready: those cards, in text order, at most three;
-- every link that passes the static eligibility check has a **Try homeserver** card the user never tapped: the field is omitted, since no choice was made;
+- where no source looks links up on its own (the browser under **Your homeserver, when you ask**), and the user neither tapped **Try homeserver** on nor discarded any link that passes the static eligibility check: the field is omitted, since no choice was made. This includes an untouched card, a link typed last with nothing after it, a link past the third, a link from a restored draft, and a link added in a media caption's edit;
 - any other link that passes the static eligibility check: `url_previews: []`;
 - otherwise the field is omitted.
 

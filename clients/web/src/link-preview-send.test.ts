@@ -57,9 +57,14 @@ function findBody(
 function draft(
   cards: OutgoingLinkPreview[],
   discarded: string[] = [],
-  offered: string[] = [],
+  askFirst?: { asked: string[] },
 ): PreviewDraft {
-  return { cards, discarded: new Set(discarded), offered: new Set(offered) }
+  return {
+    cards,
+    discarded: new Set(discarded),
+    askFirst: askFirst !== undefined,
+    asked: new Set(askFirst?.asked ?? []),
+  }
 }
 
 describe('planLinkPreviews (ADR 0132 § 6)', () => {
@@ -97,21 +102,53 @@ describe('planLinkPreviews (ADR 0132 § 6)', () => {
     })
   })
 
-  it('omits the field when every eligible link is an untouched offer (§ 6, as amended)', () => {
-    expect(
-      planLinkPreviews({ body: `see ${A} and ${B} ` }, draft([], [], [A, B])),
-    ).toEqual({ kind: 'omit' })
-    // One link with no such card, a discarded one say, keeps the marker.
-    expect(
-      planLinkPreviews({ body: `see ${A} and ${B} ` }, draft([], [B], [A])),
-    ).toEqual({ kind: 'send', previews: [] })
-    // A ready card is still the whole set: the offer is not previewed.
+  it('omits the field under ask-first until the user acts on a link (§ 6, as amended)', () => {
+    const askFirst = (asked: string[] = []) => ({ asked })
+    // Untouched offers, a link typed last with nothing after it, or links
+    // past the third: no card was asked for or discarded, so no choice.
     expect(
       planLinkPreviews(
-        { body: `see ${A} and ${B} ` },
-        draft([card(B)], [], [A]),
+        { body: `see ${A} and ${B}` },
+        draft([], [], askFirst()),
+      ),
+    ).toEqual({ kind: 'omit' })
+    expect(
+      planLinkPreviews(
+        { body: `${A} ${B} ${C} https://d.example.org/` },
+        draft([], [], askFirst()),
+      ),
+    ).toEqual({ kind: 'omit' })
+    // Asking the homeserver about one link is a choice: the marker covers
+    // the rest while that card is loading or failed.
+    expect(
+      planLinkPreviews(
+        { body: `see ${A} and ${B}` },
+        draft([], [], askFirst([A])),
+      ),
+    ).toEqual({ kind: 'send', previews: [] })
+    // So is discarding one.
+    expect(
+      planLinkPreviews(
+        { body: `see ${A} and ${B}` },
+        draft([], [B], askFirst()),
+      ),
+    ).toEqual({ kind: 'send', previews: [] })
+    // An act on a link no longer in the body is not.
+    expect(
+      planLinkPreviews({ body: `see ${A}` }, draft([], [B], askFirst([B]))),
+    ).toEqual({ kind: 'omit' })
+    // A ready card is still the whole set.
+    expect(
+      planLinkPreviews(
+        { body: `see ${A} and ${B}` },
+        draft([card(B)], [], askFirst([B])),
       ),
     ).toEqual({ kind: 'send', previews: [card(B)] })
+    // Where a source asks on its own, any eligible link still sends [].
+    expect(planLinkPreviews({ body: `see ${A}` }, draft([]))).toEqual({
+      kind: 'send',
+      previews: [],
+    })
   })
 
   it('omits the field when the body has no eligible link', () => {

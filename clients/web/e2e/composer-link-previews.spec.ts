@@ -250,6 +250,25 @@ test('a browser that never chose starts with cards that ask first', async ({
   expect(seen.generated).toEqual([])
 })
 
+test('a link typed last and sent with nothing after it leaves the field out', async ({
+  page,
+}) => {
+  const seen = await routePreviews(page, null)
+  await signIn(page)
+  await page.goto(ROOM_URL)
+  await expectLive(page)
+  const field = page.getByRole('textbox', { name: /^Message/ })
+  // No whitespace follows the link, so it never gets a card: no choice.
+  await field.pressSequentially(`read this ${LINK}`)
+  await expect(
+    page.getByRole('list', { name: 'Link previews to send' }),
+  ).toHaveCount(0)
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect.poll(() => seen.sent.length).toBe(1)
+  expect(seen.sent[0]).not.toHaveProperty('url_previews')
+  expect(seen.generated).toEqual([])
+})
+
 test('homeserver-auto asks the homeserver with no tap, and sends the card', async ({
   page,
 }) => {

@@ -151,8 +151,9 @@ export function LinkPreviewSettings() {
       <p class="muted">
         A preview is sent with your message, so recipients see the preview you
         saw and do not look the link up themselves. With previews on, a link
-        sent without one carries a marker asking other apps not to preview it,
-        unless its only card was a Try homeserver you never chose. This setting
+        sent without one carries a marker asking other apps not to preview it.
+        Where your homeserver is asked only when you tap Try homeserver, the
+        marker is added only once you tap it or remove a card. This setting
         applies to this device only.
       </p>
       <label class="setting-row">
