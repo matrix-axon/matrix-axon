@@ -215,6 +215,10 @@ export interface EditPreviewSeed {
   /** Links discarded earlier in this edit, by identity, carried across a
    *  reopen after a failed save. */
   discarded?: ReadonlySet<string>
+  /** Links the user asked the homeserver about earlier in this edit, by
+   *  identity, carried across a reopen after a failed save, so an ask-first
+   *  edit still counts them as acted on (§ 6, as amended). */
+  asked?: ReadonlySet<string>
   /** Links whose new cards the server refused, by identity: shown with no
    *  card for the rest of the edit. */
   refused?: ReadonlySet<string>

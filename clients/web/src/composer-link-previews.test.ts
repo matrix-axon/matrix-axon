@@ -953,6 +953,22 @@ describe('editing a message (§ 8)', () => {
     expect(controller.snapshot().opened).toEqual(new Set([A]))
   })
 
+  it('a re-seed after a failed save keeps the links the user asked about', () => {
+    make({ setting: 'device+homeserver', homeserver: vi.fn() })
+    controller.edit(`x ${B} `, true)
+    controller.reseed({
+      originalText: 'x',
+      cards: [],
+      addNew: true,
+      asked: new Set([B, C]),
+      refused: new Set([B]),
+    })
+    // B was refused, so it has no card and cannot be asked about again; C
+    // left the text, and its act with it.
+    expect(statuses()).toEqual([])
+    expect(controller.snapshot().asked).toEqual(new Set([B]))
+  })
+
   it('a new draft leaves edit mode', () => {
     editing({ setting: 'off' }, `${A} `, [A])
     expect(controller.take().kept).toEqual([A])

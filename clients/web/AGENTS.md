@@ -327,6 +327,7 @@ before starting a milestone.
   Suspension (a staged attachment, a slash command) is applied from the new text inside `change()`, before `previews.edit`, so a pasted `/spoiler <link>` never starts a lookup.
   `planLinkPreviews` decides the field against the _formatted_ body the server matches: off or an edit omits it, kept cards are sent after `previewPreflight` degradation, any other eligible link sends `[]`.
   The exception is an ask-first draft (`PreviewDraft.askFirst`: previews on and no automatic source, the browser's default): `[]` is sent only when the user asked the homeserver about (`asked`) or discarded an eligible link in the body, and otherwise the field is omitted; `planEditPreviews` applies the same test to added links (ADR 0132 § 6, as amended).
+  A failed edit's reopen carries `asked` in `EditPreviewsState`/`EditPreviewSeed` alongside `discarded`; a restored draft starts with neither (#1544).
   "Off" includes a stored `device` with no device source; `linkPreviewsEnabled` is the one predicate, and `useMessageComposer` passes no `linkPreviews` to the composer then, which is what keeps the field out.
   A message holding a discarded link waits for `markerFits` before the draft clears, because only then could omitting the field expose that link.
   Thumbnails travel as bytes in `SendOptions.linkPreviews` and are uploaded on every attempt; never cache or retain an `image_upload_id`.

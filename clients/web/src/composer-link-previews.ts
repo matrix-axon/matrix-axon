@@ -647,7 +647,6 @@ export function createComposerLinkPreviews(
   ) {
     dropAll()
     previewed.clear()
-    asked.clear()
     const present = identities(next)
     text = next
     pasted = new Set([...carriedPastes].filter((id) => present.has(id)))
@@ -660,6 +659,7 @@ export function createComposerLinkPreviews(
         : new Set([...identities(edit.originalText), ...(edit.refused ?? [])])
     restored = edit === undefined ? identities(next) : new Set()
     discarded = new Set(edit?.discarded ?? [])
+    asked = new Set([...(edit?.asked ?? [])].filter((id) => present.has(id)))
     reconcile()
   }
 
