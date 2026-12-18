@@ -14,7 +14,7 @@
 
 use matrix_sdk::ruma::events::{AnyGlobalAccountDataEventContent, GlobalAccountDataEventType};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedUserId, RoomId};
+use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use serde_json::{Map, Value};
 
@@ -35,7 +35,14 @@ pub(crate) async fn set(room: &Room, direct: bool) -> Result<Value, GatewayError
     let room_id = room.room_id();
     let edited = match (direct, lists(&current, room_id)) {
         (true, true) | (false, false) => return Ok(Value::Object(current)),
-        (true, false) => with_room(current, room_id, &other_members(room).await?),
+        (true, false) => {
+            let users = other_members(room).await?;
+            with_room(current, room_id, &users, room.own_user_id()).ok_or_else(|| {
+                GatewayError::Upstream(
+                    "m.direct has no list of rooms to add this room to".to_owned(),
+                )
+            })?
+        }
         (false, true) => without_room(current, room_id),
     };
     let content = Value::Object(edited);
@@ -111,23 +118,34 @@ fn lists(map: &Map<String, Value>, room_id: &RoomId) -> bool {
         .any(|entry| names(entry, room_id))
 }
 
-/// `map` with the room added under each of `users`.
+/// `map` with the room added under each of `users`. A user whose value is
+/// not a list keeps it, and is skipped. When that leaves the room under
+/// nobody, it is listed under `own`, as a room with nobody else is; `None`
+/// when `own`'s value is not a list either.
 fn with_room(
     mut map: Map<String, Value>,
     room_id: &RoomId,
     users: &[OwnedUserId],
-) -> Map<String, Value> {
+    own: &UserId,
+) -> Option<Map<String, Value>> {
+    let mut added = false;
     for user_id in users {
-        let rooms = map
-            .entry(user_id.as_str())
-            .or_insert_with(|| Value::Array(Vec::new()));
-        match rooms {
-            Value::Array(rooms) => rooms.push(room_id.as_str().into()),
-            // Not a list of rooms, so no client can be reading one from it.
-            other => *other = Value::Array(vec![room_id.as_str().into()]),
-        }
+        added |= add_under(&mut map, user_id, room_id);
     }
-    map
+    (added || add_under(&mut map, own, room_id)).then_some(map)
+}
+
+/// Add the room to `user_id`'s list, starting one if they have none. False,
+/// with nothing changed, when their value is not a list.
+fn add_under(map: &mut Map<String, Value>, user_id: &UserId, room_id: &RoomId) -> bool {
+    let rooms = map
+        .entry(user_id.as_str())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let Value::Array(rooms) = rooms else {
+        return false;
+    };
+    rooms.push(room_id.as_str().into());
+    true
 }
 
 /// `map` without the room. A user whose only room it was is dropped; every
@@ -176,18 +194,60 @@ mod tests {
                 user_id!("@bob:hs").to_owned(),
                 user_id!("@carol:hs").to_owned(),
             ],
-        );
+            user_id!("@me:hs"),
+        )
+        .expect("added");
         assert!(lists(&after, room));
         assert_eq!(
             Value::Object(after),
             json!({
                 "@alice:hs": ["!one:hs", "!dm:hs"],
                 "@odd:hs": "not a list",
-                "@bob:hs": ["!dm:hs"],
+                "@bob:hs": { "also": "not a list" },
                 "@carol:hs": ["!dm:hs"],
                 "@numbers:hs": [1, "!two:hs"],
             })
         );
+    }
+
+    #[test]
+    fn a_room_no_member_can_take_goes_under_the_account() {
+        let before = map(json!({
+            "@bob:hs": { "not": "a list" },
+            "@me:hs": ["!one:hs"],
+        }));
+        let room = room_id!("!dm:hs");
+        let after = with_room(
+            before,
+            room,
+            &[user_id!("@bob:hs").to_owned()],
+            user_id!("@me:hs"),
+        )
+        .expect("added");
+        assert_eq!(
+            Value::Object(after),
+            json!({
+                "@bob:hs": { "not": "a list" },
+                "@me:hs": ["!one:hs", "!dm:hs"],
+            })
+        );
+    }
+
+    #[test]
+    fn a_room_nobody_can_take_is_refused() {
+        let before = map(json!({
+            "@bob:hs": "not a list",
+            "@me:hs": 7,
+        }));
+        let room = room_id!("!dm:hs");
+        let users = [user_id!("@bob:hs").to_owned()];
+        assert_eq!(
+            with_room(before.clone(), room, &users, user_id!("@me:hs")),
+            None
+        );
+        // A room with nobody else is already listed under the account.
+        let own = [user_id!("@me:hs").to_owned()];
+        assert_eq!(with_room(before, room, &own, user_id!("@me:hs")), None);
     }
 
     #[test]
