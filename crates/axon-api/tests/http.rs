@@ -1653,7 +1653,7 @@ async fn portal_history_display_order_paginates_in_both_directions() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn portal_history_ignores_a_second_spelling_from_a_later_upgrade() {
+async fn portal_history_requires_an_announcement_near_creation() {
     let store = store().await;
     let account_id = store
         .upsert_account(
@@ -1670,7 +1670,7 @@ async fn portal_history_ignores_a_second_spelling_from_a_later_upgrade() {
         room_id,
         &[
             ("$create", "m.room.create", "", 1_000),
-            ("$legacy", "uk.half-shot.bridge", "portal", 2_000),
+            ("$upgrade", "m.bridge", "portal", 31_536_002_000),
         ],
     )
     .await;
@@ -1680,20 +1680,22 @@ async fn portal_history_ignores_a_second_spelling_from_a_later_upgrade() {
     let url = format!("/v1/accounts/{account_id}/rooms/{room_id}/timeline?display_order=true");
     let (status, before) = get(&app, &url).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(before["data"]["portal_history"]["bridge_ts"], 2_000);
+    assert!(before["data"].get("portal_history").is_none());
+    assert_eq!(before["data"]["events"][1]["event_id"], live.as_str());
+    assert_eq!(before["data"]["events"][3]["event_id"], imported.as_str());
 
     insert_portal_state(
         &store,
         account_id,
         room_id,
-        &[("$upgrade", "m.bridge", "portal", 31_536_002_000)],
+        &[("$legacy", "uk.half-shot.bridge", "portal", 2_000)],
     )
     .await;
     let (status, after) = get(&app, &url).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         after["data"]["portal_history"],
-        before["data"]["portal_history"]
+        json!({"created_ts": 1000, "bridge_ts": 2000})
     );
     let ids: Vec<_> = after["data"]["events"]
         .as_array()

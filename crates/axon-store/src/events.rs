@@ -1354,8 +1354,8 @@ impl Store {
         .await
     }
 
-    /// Read the immutable creation timestamp and earliest announcement of each
-    /// bridge-info spelling from the account's local history.
+    /// Find the first announcement of each bridge-info spelling after creation.
+    /// A portal needs at least one of those announcements in the setup window.
     pub async fn portal_history(
         &self,
         account_id: Uuid,
@@ -1371,7 +1371,7 @@ impl Store {
                       AND event_type = 'm.room.create' AND raw_event->>'state_key' = '') \
                  ) AS origin_ts \
              ) creation \
-             CROSS JOIN ( \
+             CROSS JOIN LATERAL ( \
                  SELECT MIN(first.origin_ts) AS earliest_ts, MAX(first.origin_ts) AS latest_ts \
                  FROM (VALUES ('m.bridge'), ('uk.half-shot.bridge')) AS kind(event_type) \
                  CROSS JOIN LATERAL ( \
@@ -1379,6 +1379,7 @@ impl Store {
                      WHERE account_id = $1 AND room_id = $2 AND event_type = kind.event_type \
                        AND event_type IN ('m.bridge', 'uk.half-shot.bridge') \
                        AND raw_event->>'state_key' IS NOT NULL \
+                       AND origin_ts >= creation.origin_ts \
                      ORDER BY origin_ts LIMIT 1 \
                  ) first \
              ) bridge \
@@ -1388,19 +1389,18 @@ impl Store {
         .bind(room_id)
         .fetch_optional(&self.read_pool)
         .await?;
-        Ok(row.map(|(created_ts, earliest_ts, latest_ts)| {
-            // A portal can publish both spellings during setup. A bridge
-            // upgrade may introduce the other spelling much later in the room.
-            let setup_announcement =
-                if latest_ts.saturating_sub(earliest_ts) <= BRIDGE_ANNOUNCEMENT_WINDOW_MS {
+        Ok(row.and_then(|(created_ts, earliest_ts, latest_ts)| {
+            let setup_end = created_ts.saturating_add(BRIDGE_ANNOUNCEMENT_WINDOW_MS);
+            // Axon may have missed the original setup and only stored a
+            // later metadata update. That update cannot define the boundary.
+            (earliest_ts <= setup_end).then_some(PortalHistory {
+                created_ts,
+                bridge_ts: if latest_ts <= setup_end {
                     latest_ts
                 } else {
                     earliest_ts
-                };
-            PortalHistory {
-                created_ts,
-                bridge_ts: created_ts.max(setup_announcement),
-            }
+                },
+            })
         }))
     }
 

@@ -2922,13 +2922,13 @@ impl From<crate::verification::FlowSummary> for FlowDto {
     }
 }
 
-/// One page of a room timeline: the events plus the cursor to fetch the next
-/// (older) page. `next_cursor` is `null` when the last page has been reached.
+/// One page of a room or thread timeline with an optional cursor for an older page.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TimelinePage {
     /// The page of events, newest first.
     pub events: Vec<EventDto>,
-    /// Opaque cursor for the next (older) page, or `null` at the end.
+    /// Opaque cursor for the next (older) page. This is `null` at the end of
+    /// backward paging and on every room timeline read using `after_event_id`.
     pub next_cursor: Option<String>,
     /// Placement for imported portal history, present when display ordering
     /// is requested and the room's setup events are available.

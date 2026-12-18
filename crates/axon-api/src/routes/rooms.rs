@@ -183,10 +183,12 @@ pub struct TimelineQuery {
     pub at_ts: Option<i64>,
     /// Use display placement for bridge-portal history. With this option,
     /// `at_ts` chooses a date in the display timeline.
+    /// Restart a forward walk if `portal_history` changes between pages.
     pub display_order: Option<bool>,
     /// With display ordering, read the closest newer page after this event ID.
-    /// Mutually exclusive with `cursor` and `at_ts`.
-    /// Continue forward with the newest returned event ID as the next anchor.
+    /// Mutually exclusive with `cursor`, `at_ts`, and `from_ts`.
+    /// The response has no older cursor. Continue with the newest returned
+    /// event ID as the next anchor. An empty page ends the forward walk.
     pub after_event_id: Option<String>,
     /// With display ordering, find the first event at or after this timestamp
     /// (Unix milliseconds), then read forward in display order from that event,

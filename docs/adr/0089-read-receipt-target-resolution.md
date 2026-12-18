@@ -111,8 +111,10 @@ arrival order.
 The default room timeline uses `(origin_ts, id)`.
 Issue #133 adds portal history placement via `display_order=true`.
 When Axon has the creation event and a bridge announcement in the room, events stamped before creation follow the portal setup.
-The setup boundary uses the later of room creation and the earliest announcement of `m.bridge` or `uk.half-shot.bridge`.
-When the first announcements of both spellings are within five minutes of each other, the boundary includes both.
+For each spelling (`m.bridge` and `uk.half-shot.bridge`), Axon looks for its first announcement at or within five minutes after room creation.
+The latest of those qualifying announcements ends setup.
+If local history only holds later announcements, the room keeps timestamp order.
+Backward cursors pin the boundary, and clients should restart a forward walk if the response's `portal_history` changes.
 Each part of the timeline orders events by their timestamps with `arrival_order` breaking ties.
 Date jumps can seek to an imported event's actual date, and `from_ts` starts a display-ordered page at the first event at or after a calendar timestamp.
 An event-ID anchor lets clients page forward across the setup boundary.

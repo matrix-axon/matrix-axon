@@ -4294,14 +4294,14 @@ export interface components {
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
         ApiResponse_TimelinePage: {
-            /**
-             * @description One page of a room timeline: the events plus the cursor to fetch the next
-             *     (older) page. `next_cursor` is `null` when the last page has been reached.
-             */
+            /** @description One page of a room or thread timeline with an optional cursor for an older page. */
             data: {
                 /** @description The page of events, newest first. */
                 events: components["schemas"]["EventDto"][];
-                /** @description Opaque cursor for the next (older) page, or `null` at the end. */
+                /**
+                 * @description Opaque cursor for the next (older) page. This is `null` at the end of
+                 *     backward paging and on every room timeline read using `after_event_id`.
+                 */
                 next_cursor?: string | null;
                 portal_history?: null | components["schemas"]["PortalHistoryDto"];
             };
@@ -8206,14 +8206,14 @@ export interface components {
          * @enum {string}
          */
         ThumbnailMethodDto: "crop" | "scale";
-        /**
-         * @description One page of a room timeline: the events plus the cursor to fetch the next
-         *     (older) page. `next_cursor` is `null` when the last page has been reached.
-         */
+        /** @description One page of a room or thread timeline with an optional cursor for an older page. */
         TimelinePage: {
             /** @description The page of events, newest first. */
             events: components["schemas"]["EventDto"][];
-            /** @description Opaque cursor for the next (older) page, or `null` at the end. */
+            /**
+             * @description Opaque cursor for the next (older) page. This is `null` at the end of
+             *     backward paging and on every room timeline read using `after_event_id`.
+             */
             next_cursor?: string | null;
             portal_history?: null | components["schemas"]["PortalHistoryDto"];
         };
@@ -14426,12 +14426,14 @@ export interface operations {
                 /**
                  * @description Use display placement for bridge-portal history. With this option,
                  *     `at_ts` chooses a date in the display timeline.
+                 *     Restart a forward walk if `portal_history` changes between pages.
                  */
                 display_order?: boolean;
                 /**
                  * @description With display ordering, read the closest newer page after this event ID.
-                 *     Mutually exclusive with `cursor` and `at_ts`.
-                 *     Continue forward with the newest returned event ID as the next anchor.
+                 *     Mutually exclusive with `cursor`, `at_ts`, and `from_ts`.
+                 *     The response has no older cursor. Continue with the newest returned
+                 *     event ID as the next anchor. An empty page ends the forward walk.
                  */
                 after_event_id?: string;
                 /**
