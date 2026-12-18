@@ -1,6 +1,6 @@
 # ADR 0132 — Composer link previews
 
-**Status:** Accepted and implemented: the shell plugin in [PR 1045](https://github.com/matrix-axon/matrix-axon/pull/1045), the web composer in [PR 1070](https://github.com/matrix-axon/matrix-axon/pull/1070), edit previews (section 8, [PR 1069](https://github.com/matrix-axon/matrix-axon/pull/1069)) in [PR 1116](https://github.com/matrix-axon/matrix-axon/pull/1116) and [PR 1117](https://github.com/matrix-axon/matrix-axon/pull/1117), and the server's check against the link-identity fixture (delivery item 4) in `axon-core`. Follow-ups: [issue 1031](https://github.com/matrix-axon/matrix-axon/issues/1031), [issue 1058](https://github.com/matrix-axon/matrix-axon/issues/1058), [issue 1107](https://github.com/matrix-axon/matrix-axon/issues/1107), [issue 1131](https://github.com/matrix-axon/matrix-axon/issues/1131) and [issue 1132](https://github.com/matrix-axon/matrix-axon/issues/1132). Extends [ADR 0125](0125-ios-first-incoming-sharing.md); supersedes nothing. Amended by [ADR 0138](0138-matrix-link-previews.md) for Matrix links (§§ 1, 5, 6 and 8), and on 2026-12-17 in place for an automatic homeserver option in the browser (§§ 2 and 4).
+**Status:** Accepted and implemented: the shell plugin in [PR 1045](https://github.com/matrix-axon/matrix-axon/pull/1045), the web composer in [PR 1070](https://github.com/matrix-axon/matrix-axon/pull/1070), edit previews (section 8, [PR 1069](https://github.com/matrix-axon/matrix-axon/pull/1069)) in [PR 1116](https://github.com/matrix-axon/matrix-axon/pull/1116) and [PR 1117](https://github.com/matrix-axon/matrix-axon/pull/1117), and the server's check against the link-identity fixture (delivery item 4) in `axon-core`. Follow-ups: [issue 1031](https://github.com/matrix-axon/matrix-axon/issues/1031), [issue 1058](https://github.com/matrix-axon/matrix-axon/issues/1058), [issue 1107](https://github.com/matrix-axon/matrix-axon/issues/1107), [issue 1131](https://github.com/matrix-axon/matrix-axon/issues/1131) and [issue 1132](https://github.com/matrix-axon/matrix-axon/issues/1132). Extends [ADR 0125](0125-ios-first-incoming-sharing.md); supersedes nothing. Amended by [ADR 0138](0138-matrix-link-previews.md) for Matrix links (§§ 1, 5, 6 and 8), and on 2026-12-17 in place for an automatic homeserver option in the browser and its default (§§ 2, 4 and 6).
 
 ## Context
 
@@ -169,6 +169,7 @@ The default is `device` in the shell and `off` in the browser.
 > **Amended 2026-12-17.** The browser offers three: Off, "Your homeserver, when you ask" (`device+homeserver`), and "Your homeserver, automatically" (`homeserver-auto`), whose text says every link is sent to the homeserver as the user writes, before sending, even in an encrypted room.
 > The shell does not offer `homeserver-auto`, since its device source comes first; were one stored there, it would mean what it says, and the page would list it so that it stays visible and can be changed.
 > The browser's default is now `device+homeserver`, so a browser card starts with its **Try homeserver** button, as gomuks's composer does, and nothing is disclosed until the user taps it.
+> A card the user never taps is no choice, so a send whose eligible links all have such cards omits `url_previews`, as the old default did, and recipients stay free to preview (§ 6, as amended).
 > The new default reaches only a browser that has never stored settings: one that has stores the value it had, usually `off`, since the whole settings object is written on any change.
 
 The setting is per device, like Element's encrypted-room settings, because what a device can do and which network it is on differ between devices.
@@ -219,6 +220,13 @@ So once previews are on, an eligible link is previewed only from a card the user
 Omitting the field instead would let a recipient's client build a preview the sender never saw, and perhaps disclose the link to that recipient's homeserver.
 The cost is that a link sent before its lookup finishes, or whose lookup failed, has no preview for anyone, as in Signal.
 Links the static check rejects, such as plain `http` links, get no card and do not trigger rule 3, so a message containing only those still omits the field.
+
+> **Amended 2026-12-17.** Rule 3 does not apply when every eligible link in the body has a card still offering **Try homeserver** that the user never tapped: the field is omitted, as under rule 1.
+> Such a card appears only where no source runs on its own, which is the browser under `device+homeserver`, now its default (§ 4, as amended).
+> A user who neither asked nor discarded made no choice, and sending `[]` would change what recipients see compared with the old default of `off`, without the user knowing.
+> A card that was tapped (loading, failed or ready), a discarded one, a link past the third and a link from a restored draft still count for rule 3, so one of those in the body still sends `[]`.
+> A ready card still makes rule 2 send the whole set, so an untouched offer beside it is not previewed.
+> In an edit (§ 8), a link the edit added whose card is such an offer does not by itself call for `[]`.
 
 A lookup in progress never delays sending.
 

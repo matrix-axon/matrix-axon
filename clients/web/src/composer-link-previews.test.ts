@@ -451,6 +451,27 @@ describe('setting and platform (§ 4)', () => {
     expect(homeserver).not.toHaveBeenCalled()
   })
 
+  it('reports an untouched offer to the send, until the user asks', async () => {
+    let finish: (value: PreviewResult) => void = () => {}
+    const homeserver = vi.fn(
+      () =>
+        new Promise<PreviewResult>((resolve) => {
+          finish = resolve
+        }),
+    )
+    make({ setting: 'device+homeserver', homeserver })
+    controller.edit(`${A} ${B} `, true)
+    expect([...controller.snapshot().offered]).toEqual([A, B])
+    controller.askHomeserver(controller.cards.value[0].identity)
+    // Asked, and still loading: a choice was made, so the marker applies.
+    expect([...controller.snapshot().offered]).toEqual([B])
+    finish(result('x'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect([...controller.snapshot().offered]).toEqual([B])
+    controller.discard(controller.cards.value[1].identity)
+    expect([...controller.snapshot().offered]).toEqual([])
+  })
+
   it('asks the homeserver on its own under homeserver-auto, with the typed-link delay', async () => {
     const calls: { url: string; signal: AbortSignal }[] = []
     let finish: (value: PreviewResult) => void = () => {}
@@ -785,6 +806,7 @@ describe('editing a message (§ 8)', () => {
       kept: [A],
       opened: new Set([A]),
       discarded: new Set(),
+      offered: new Set(),
     })
   })
 

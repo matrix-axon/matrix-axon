@@ -449,7 +449,12 @@ export function planEditPreviews(
   const original = new Set(
     nativePreviewLinks(originalText).map((url) => linkIdentity(url)),
   )
-  const added = eligible.some((url) => !original.has(linkIdentity(url)))
+  // A link the edit added whose card is an untouched offer is no choice, so
+  // on its own it does not call for the marker (§ 6, as amended).
+  const added = eligible.some((url) => {
+    const identity = linkIdentity(url)
+    return !original.has(identity) && !draft.offered.has(identity ?? '')
+  })
   if (!removed && !(previewsOn && added)) return { kind: 'omit' }
   if (fits([])) return { kind: 'send', previews: [] }
   const discardedInBody = eligible.some((url) => {

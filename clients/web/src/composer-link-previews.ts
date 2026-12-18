@@ -633,6 +633,13 @@ export function createComposerLinkPreviews(
       ),
       opened: new Set(existing.keys()),
       discarded: new Set(discarded),
+      offered: new Set(
+        shown.flatMap((link) =>
+          entries.get(link.identity)?.state.status === 'offer'
+            ? [link.identity]
+            : [],
+        ),
+      ),
     }
   }
 

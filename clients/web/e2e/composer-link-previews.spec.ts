@@ -241,6 +241,13 @@ test('a browser that never chose starts with cards that ask first', async ({
   ).toBeVisible()
   await page.waitForTimeout(600)
   expect(seen.generated).toEqual([])
+
+  // Sent without a tap: no choice was made, so the field is left out and
+  // recipients stay free to preview, as with previews off.
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  await expect.poll(() => seen.sent.length).toBe(1)
+  expect(seen.sent[0]).not.toHaveProperty('url_previews')
+  expect(seen.generated).toEqual([])
 })
 
 test('homeserver-auto asks the homeserver with no tap, and sends the card', async ({

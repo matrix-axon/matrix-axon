@@ -57,8 +57,9 @@ function findBody(
 function draft(
   cards: OutgoingLinkPreview[],
   discarded: string[] = [],
+  offered: string[] = [],
 ): PreviewDraft {
-  return { cards, discarded: new Set(discarded) }
+  return { cards, discarded: new Set(discarded), offered: new Set(offered) }
 }
 
 describe('planLinkPreviews (ADR 0132 § 6)', () => {
@@ -94,6 +95,23 @@ describe('planLinkPreviews (ADR 0132 § 6)', () => {
       kind: 'send',
       previews: [],
     })
+  })
+
+  it('omits the field when every eligible link is an untouched offer (§ 6, as amended)', () => {
+    expect(
+      planLinkPreviews({ body: `see ${A} and ${B} ` }, draft([], [], [A, B])),
+    ).toEqual({ kind: 'omit' })
+    // One link with no such card, a discarded one say, keeps the marker.
+    expect(
+      planLinkPreviews({ body: `see ${A} and ${B} ` }, draft([], [B], [A])),
+    ).toEqual({ kind: 'send', previews: [] })
+    // A ready card is still the whole set: the offer is not previewed.
+    expect(
+      planLinkPreviews(
+        { body: `see ${A} and ${B} ` },
+        draft([card(B)], [], [A]),
+      ),
+    ).toEqual({ kind: 'send', previews: [card(B)] })
   })
 
   it('omits the field when the body has no eligible link', () => {

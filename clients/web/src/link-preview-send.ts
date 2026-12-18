@@ -33,6 +33,29 @@ export interface PreviewDraft {
   /** Ready, kept cards in text order, at most three. */
   cards: readonly OutgoingLinkPreview[]
   discarded: ReadonlySet<string>
+  /**
+   * Links whose card still offers the homeserver and was never asked, by
+   * identity: the user made no choice about them (ADR 0132 § 6, as amended).
+   */
+  offered: ReadonlySet<string>
+}
+
+/**
+ * Every eligible link is a card the user never acted on: a Try homeserver
+ * offer nobody tapped. That is no choice, so the field is left out, as with
+ * previews off, and recipients stay free to preview (§ 6, as amended).
+ */
+export function onlyUntouchedOffers(
+  eligible: readonly string[],
+  offered: ReadonlySet<string>,
+): boolean {
+  return (
+    eligible.length > 0 &&
+    eligible.every((url) => {
+      const identity = linkIdentity(url)
+      return identity !== null && offered.has(identity)
+    })
+  )
 }
 
 export type PreviewPlan =
@@ -77,9 +100,10 @@ export function wirePreview(
  * 1. no draft (previews off, an edit, attachments) or a spoiler: omit;
  * 2. a kept card that fits, after dropping images and then cards from the
  *    end until `previewPreflight` passes: send the cards;
- * 3. any eligible link in the body: send `[]`, unless even that is too
- *    large, which omits the field when no discarded link is in the body and
- *    otherwise asks the user (`allowUnmarked` is their answer);
+ * 3. any eligible link in the body: send `[]`, unless every one is an
+ *    untouched Try homeserver offer, which omits the field, or even `[]` is
+ *    too large, which omits the field when no discarded link is in the body
+ *    and otherwise asks the user (`allowUnmarked` is their answer);
  * 4. otherwise omit.
  */
 export function planLinkPreviews(
@@ -128,6 +152,7 @@ export function planLinkPreviews(
   }
   if (previews.length > 0) return { kind: 'send', previews }
   if (eligible.length === 0) return { kind: 'omit' }
+  if (onlyUntouchedOffers(eligible, draft.offered)) return { kind: 'omit' }
   if (fits([])) return { kind: 'send', previews: [] }
   const discardedInBody = eligible.some((url) => {
     const identity = linkIdentity(url)

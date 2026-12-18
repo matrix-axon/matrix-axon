@@ -32,6 +32,7 @@ const draft = (
   kept: [],
   opened: new Set(),
   discarded: new Set(),
+  offered: new Set(),
   ...fields,
 })
 
@@ -278,6 +279,32 @@ describe('planEditPreviews', () => {
     expect(plan(req, draft(), 'x')).toEqual({ kind: 'send', previews: [] })
     // Off, an added link changes nothing.
     expect(plan(req, draft(), 'x', false)).toEqual({ kind: 'omit' })
+  })
+
+  it('omits the field for an added link whose offer card was never tapped (§ 6, as amended)', () => {
+    const req = request(`x ${B}`, { msgtype: 'm.text', body: 'x' })
+    expect(plan(req, draft({ offered: new Set([B]) }), 'x')).toEqual({
+      kind: 'omit',
+    })
+    // Another added link without such a card still calls for the marker.
+    const both = request(`x ${B} ${C}`, { msgtype: 'm.text', body: 'x' })
+    expect(plan(both, draft({ offered: new Set([B]) }), 'x')).toEqual({
+      kind: 'send',
+      previews: [],
+    })
+    // Removing one of the message's cards still sends [].
+    const removed = request(`${A} ${B}`, withCards(`${A} ${B}`, A))
+    expect(
+      plan(
+        removed,
+        draft({
+          opened: new Set([A]),
+          discarded: new Set([A]),
+          offered: new Set([B]),
+        }),
+        A,
+      ),
+    ).toEqual({ kind: 'send', previews: [] })
   })
 
   it('omits the field when the cards and links are untouched (rule 5)', () => {
