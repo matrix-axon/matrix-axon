@@ -25,7 +25,7 @@ generates their attribution for us. They are recorded here deliberately.
   <https://webkit.org/licensing-webkit/>.
 
 ## OVERVIEW
-- MIT License (used by 444 crates)
+- MIT License (used by 446 crates)
 - Unicode License v3 (used by 19 crates)
 - ISC License (used by 18 crates)
 - Apache License 2.0 (used by 11 crates)
@@ -43,7 +43,7 @@ generates their attribution for us. They are recorded here deliberately.
 ### USED BY:
   - (no copyright statement in the license text)
       - dpi 0.1.2
-      - tao 0.37.1
+      - tao 0.38.0
 ================================================================================
 Apache License
                            Version 2.0, January 2004
@@ -826,7 +826,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## LICENSE: Apache License 2.0 (SPDX ID: Apache-2.0)
 ### USED BY:
   - (no copyright statement in the license text)
-      - target-lexicon 0.12.16
+      - target-lexicon 0.13.5
 ================================================================================
                                  Apache License
                            Version 2.0, January 2004
@@ -1895,10 +1895,9 @@ third-party/chromium/LICENSE.
   - Copyright (c) 2018 Josh Stone
       - autocfg 1.5.1
   - Copyright (c) 2023 The Rust Project Developers
-      - bit-set 0.8.0
-      - bit-vec 0.8.0
+      - bit-set 0.11.1
+      - bit-vec 0.10.2
   - Copyright (c) 2014 The Rust Project Developers
-      - bitflags 1.3.2
       - bitflags 2.13.1
       - glob 0.3.4
       - log 0.4.34
@@ -1908,6 +1907,8 @@ third-party/chromium/LICENSE.
       - regex-syntax 0.8.11
   - Copyright (c) 2018-2019 The RustCrypto Project Developers
       - block-buffer 0.10.4
+  - Copyright (c) 2018-2025 The RustCrypto Project Developers
+      - block-buffer 0.12.2
   - Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
       - brotli 9.0.0
   - Copyright (c) 2018 Carl Lerche
@@ -1918,9 +1919,11 @@ third-party/chromium/LICENSE.
       - find-msvc-tools 0.1.11
       - pkg-config 0.3.34
       - socket2 0.6.5
-      - toml_datetime 0.6.3
   - Copyright (c) 2019 Embark Studios
-      - cfg-expr 0.15.8
+      - cfg-expr 0.20.11
+  - Copyright (c) 2020-2026 The RustCrypto Project Developers
+      - const-oid 0.10.3
+      - cpufeatures 0.3.1
   - Copyright (c) 2016 Amanieu d&#x27;Antras
       - const-random 0.1.18
       - const-random-macro 0.1.16
@@ -1937,12 +1940,16 @@ third-party/chromium/LICENSE.
       - core-foundation-sys 0.8.7
       - core-graphics 0.25.0
       - core-graphics-types 0.2.0
+      - string_cache 0.11.0
       - string_cache 0.9.0
+      - string_cache_codegen 0.11.2
       - string_cache_codegen 0.6.1
   - Copyright (c) 2020-2025 The RustCrypto Project Developers
       - cpufeatures 0.2.17
   - Copyright (c) 2021 RustCrypto Developers
       - crypto-common 0.1.7
+  - Copyright (c) 2021-2026 RustCrypto Developers
+      - crypto-common 0.2.2
   - Copyright (c) 2014-2018 David Henningsson &lt;diwic@ubuntu.com&gt; and other contributors
       - dbus 0.9.12
       - libdbus-sys 0.2.7
@@ -1950,6 +1957,9 @@ third-party/chromium/LICENSE.
       - deranged 0.5.8
   - Copyright (c) 2017 Artyom Pavlov
       - digest 0.10.7
+  - Copyright (c) 2017-2025 RustCrypto Developers
+    Copyright (c) 2017 Artyom Pavlov
+      - digest 0.11.3
   - Copyright (c) 2018-2019 dirs-rs contributors
       - dirs 7.0.0
       - dirs-sys 0.5.0
@@ -1997,7 +2007,6 @@ third-party/chromium/LICENSE.
   - Copyright (c) 2017 h2 authors
       - h2 0.4.19
   - Copyright (c) 2015 The Rust Project Developers
-      - heck 0.4.1
       - heck 0.5.0
       - unicode-segmentation 1.13.3
   - Copyright (c) 2013-2014 The Rust Project Developers.
@@ -2005,9 +2014,12 @@ third-party/chromium/LICENSE.
       - hex 0.4.3
   - Copyright (c) 2014 The html5ever Project Developers
       - html5ever 0.39.0
+      - html5ever 0.40.1
       - markup5ever 0.39.0
+      - markup5ever 0.40.0
       - markup5ever_rcdom 0.39.0+unofficial
       - web_atoms 0.2.6
+      - web_atoms 0.3.0
       - xml5ever 0.39.0
   - Copyright (c) 2017 http-rs authors
       - http 1.5.0
@@ -2018,6 +2030,8 @@ third-party/chromium/LICENSE.
       - httparse 1.10.1
   - Copyright (c) 2016 Pyfisch
       - httpdate 1.0.3
+  - Copyright (c) 2022-2026 The RustCrypto Project Developers
+      - hybrid-array 0.4.16
   - Copyright (c) 2014-2026 Sean McArthur
       - hyper 1.11.1
   - Copyright (c) 2016 Joseph Birr-Pixton &lt;jpixton@gmail.com&gt;
@@ -2064,7 +2078,6 @@ third-party/chromium/LICENSE.
   - Copyright (c) 2015 Edward Barnard
       - plist 1.10.0
   - Copyright (c) 2015 nwin
-      - png 0.17.16
       - png 0.18.1
   - Copyright (c) 2023 Jacob Pratt et al.
       - powerfmt 0.2.0
@@ -2084,13 +2097,9 @@ third-party/chromium/LICENSE.
   - Copyright (c) 2016-2019 Ulrik Sverdrup &quot;bluss&quot; and scopeguard developers
       - scopeguard 1.2.0
   - Copyright (c) Individual contributors
-      - serde_spanned 0.6.9
       - serde_spanned 1.1.1
-      - toml 0.8.2
       - toml 1.1.4+spec-1.1.0
       - toml_datetime 1.1.1+spec-1.1.0
-      - toml_edit 0.19.15
-      - toml_edit 0.20.2
       - toml_edit 0.25.13+spec-1.1.0
       - toml_parser 1.1.3+spec-1.1.0
       - toml_writer 1.1.2+spec-1.1.0
@@ -2100,19 +2109,21 @@ third-party/chromium/LICENSE.
     Copyright (c) 2009-2013 Mozilla Foundation
     Copyright (c) 2016 Artyom Pavlov
       - sha1 0.10.7
-      - sha2 0.10.9
+  - Copyright (c) 2016-2026 The RustCrypto Project Developers
+    Copyright (c) 2016 Artyom Pavlov
+    Copyright (c) 2009-2013 Mozilla Foundation
+    Copyright (c) 2006-2009 Graydon Hoare
+      - sha2 0.11.3
   - Copyright (c) 2017 tokio-jsonrpc developers
       - signal-hook-registry 1.4.8
   - Copyright (c) 2019 Carl Lerche
       - slab 0.4.12
   - Copyright (c) 2018 The Servo Project Developers
       - smallvec 1.15.2
-  - Copyright 2022 Kirill Chibisov
-      - softbuffer 0.4.8
   - Copyright (c) 2017 Robert Grosse
       - stable_deref_trait 1.2.1
   - Copyright (c) 2023 The swift-rs Developers
-      - swift-rs 1.0.8
+      - swift-rs 1.0.9
   - Copyright 2016 Nika Layzell
       - synstructure 0.13.2
   - Copyright (c) 2024 Mullvad VPN AB
@@ -2164,9 +2175,9 @@ third-party/chromium/LICENSE.
   - Copyright (c) 2016 Boucher, Antoni &lt;bouanto@zoho.com&gt;
     Copyright (c) 2017-2021, The Gtk-rs Project Developers.
     Copyright (c) 2021, Tauri Programme within The Commons Conservancy
-      - webkit2gtk 2.0.2
+      - webkit2gtk 3.1.0
   - Copyright (c) 2016 Boucher, Antoni &lt;bouanto@zoho.com&gt;
-      - webkit2gtk-sys 2.0.2
+      - webkit2gtk-sys 3.1.0
   - Copyright (c) 2015-2018 The winapi-rs Developers
       - winapi 0.3.9
   - Copyright (c) 2015 Igor Shaula
@@ -2201,15 +2212,15 @@ third-party/chromium/LICENSE.
       - async-signal 0.2.14
       - async-task 4.7.1
       - async-trait 0.1.92
-      - atk 0.18.2
-      - atk-sys 0.18.2
+      - atk 0.19.0
+      - atk-sys 0.19.0
       - atomic-waker 1.1.2
       - blocking 1.7.0
-      - cairo-rs 0.18.5
-      - cairo-sys-rs 0.18.2
+      - cairo-rs 0.22.11
+      - cairo-sys-rs 0.22.9
       - camino 1.2.5
-      - cargo-platform 0.1.9
-      - cargo_metadata 0.19.2
+      - cargo-platform 0.3.3
+      - cargo_metadata 0.23.1
       - concurrent-queue 2.5.0
       - ctor 1.0.13
       - displaydoc 0.2.7
@@ -2221,34 +2232,32 @@ third-party/chromium/LICENSE.
       - event-listener-strategy 0.5.4
       - fastrand 2.5.0
       - futures-lite 2.6.1
-      - gdk 0.18.2
-      - gdk-pixbuf 0.18.5
-      - gdk-pixbuf-sys 0.18.0
-      - gdk-sys 0.18.2
-      - gdkwayland-sys 0.18.2
-      - gdkx11 0.18.2
-      - gdkx11-sys 0.18.2
-      - gio 0.18.4
-      - gio-sys 0.18.1
-      - glib 0.18.5
-      - glib-macros 0.18.5
-      - glib-sys 0.18.1
-      - gobject-sys 0.18.0
-      - gtk 0.18.2
-      - gtk-sys 0.18.2
-      - gtk3-macros 0.18.2
+      - gdk 0.19.0
+      - gdk-pixbuf 0.22.11
+      - gdk-pixbuf-sys 0.22.9
+      - gdk-sys 0.19.0
+      - gdkwayland-sys 0.19.0
+      - gdkx11 0.19.0
+      - gdkx11-sys 0.19.0
+      - gio 0.22.11
+      - gio-sys 0.22.11
+      - glib 0.22.11
+      - glib-macros 0.22.11
+      - glib-sys 0.22.11
+      - gobject-sys 0.22.9
+      - gtk 0.19.0
+      - gtk-sys 0.19.0
+      - gtk3-macros 0.19.0
       - itoa 1.0.18
       - linux-raw-sys 0.12.1
       - once_cell 1.21.4
       - ordered-stream 0.2.0
-      - pango 0.18.3
-      - pango-sys 0.18.0
+      - pango 0.22.9
+      - pango-sys 0.22.11
       - parking 2.2.1
       - pin-project-lite 0.2.19
       - piper 0.2.5
       - polling 3.11.0
-      - proc-macro-crate 1.3.1
-      - proc-macro-crate 2.0.2
       - proc-macro-crate 3.5.0
       - proc-macro2 1.0.107
       - quote 1.0.47
@@ -2262,18 +2271,15 @@ third-party/chromium/LICENSE.
       - serde_derive_internals 0.29.1
       - serde_json 1.0.157
       - serde_repr 0.1.21
-      - servo_arc 0.4.3
-      - syn 1.0.109
+      - servo_arc 0.5.0
       - syn 2.0.119
       - syn 3.0.4
-      - system-deps 6.2.2
-      - thiserror 1.0.69
+      - system-deps 7.0.8
+      - system-deps 9.0.1
       - thiserror 2.0.20
-      - thiserror-impl 1.0.69
       - thiserror-impl 2.0.20
       - typeid 1.0.3
       - unicode-ident 1.0.24
-      - winnow 0.5.40
       - winnow 1.0.4
       - x11 2.21.0
       - x11-dl 2.21.0
@@ -2324,6 +2330,8 @@ DEALINGS IN THE SOFTWARE.
   - Copyright (c) 2015 Alice Maz
       - base64 0.21.7
       - base64 0.22.1
+  - Copyright (c) 2025 Alice Maz, Marshall Pierce
+      - base64 0.23.1
   - Copyright (c) 2016 PistonDevelopers
       - color_quant 1.1.0
   - Copyright (c) 2019 The Crossbeam Project Developers
@@ -2345,17 +2353,21 @@ DEALINGS IN THE SOFTWARE.
       - gif 0.14.2
   - Copyright (c) 2013-2021, The Gtk-rs Project Developers.
     Copyright (c) 2021, Tauri Programme within The Commons Conservancy.
-      - javascriptcore-rs 1.1.2
+      - javascriptcore-rs 2.1.0
   - Copyright (c) 2013-2017, The Gtk-rs Project Developers.
-      - javascriptcore-rs-sys 1.1.1
-      - soup3 0.5.0
-      - soup3-sys 0.5.0
+      - javascriptcore-rs-sys 2.1.0
+      - soup3 0.9.0
+      - soup3-sys 0.9.0
   - Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
       - phf 0.13.1
+      - phf 0.14.0
       - phf_codegen 0.13.1
+      - phf_codegen 0.14.0
       - phf_generator 0.13.1
-      - phf_macros 0.13.1
+      - phf_generator 0.14.0
+      - phf_macros 0.14.0
       - phf_shared 0.13.1
+      - phf_shared 0.14.0
   - Copyright (c) 2016 Johann Tuffe
       - quick-xml 0.41.0
   - Copyright (c) 2014 Y. T. CHUNG
@@ -2371,7 +2383,7 @@ DEALINGS IN THE SOFTWARE.
       - strsim 0.11.1
   - Copyright (c) 2023 - Present Tauri Apps Contributors
     Copyright (c) 2016 Max Resch
-      - tauri-winres 0.3.6
+      - tauri-winres 0.3.7
   - Copyright (c) 2014 Mathijs van de Nes
       - tracing-core 0.1.36
   - Copyright (c) 2014 Paho Lurie-Gregg
@@ -2427,16 +2439,16 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Copyright (c) 2016-2021 Diggory Blake, and other contributors.
       - field-offset 0.3.6
   - Copyright (c) 2018 Matthew D. Steele
-      - ico 0.5.0
+      - ico 0.6.0
   - Copyright (c) 2019 Bojan
       - infer 0.22.0
   - Copyright (c) 2023 Sean Larkin
       - is-docker 0.2.0
       - is-wsl 0.4.0
   - Copyright (c) 2017 Ivan Dubrov
-      - json-patch 4.2.0
+      - json-patch 5.0.0
   - Copyright (c) 2022 Chance Dinkins
-      - jsonptr 0.7.1
+      - jsonptr 0.8.2
   - Copyright 2013-2014 RAD Game Tools and Valve Software
     Copyright 2010-2014 Rich Geldreich and Tenacious Software LLC
     Copyright (c) 2017 Frommi
@@ -2444,20 +2456,18 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
       - miniz_oxide 0.8.9
       - miniz_oxide 0.9.1
   - Copyright (c) 2022-2022 Tauri Programme within The Commons Conservancy
-      - muda 0.20.0
+      - muda 0.22.2
   - Copyright (c) 2017 Hendrik Sollich
       - notify-rust 4.18.1
   - Copyright (c) 2018 sgodwincs
       - ordered-multimap 0.7.3
   - Copyright (c) 2017 Emilio Cobos Álvarez
       - precomputed-hash 0.1.1
-  - Copyright (c) 2019-2020 CreepySkeleton
-      - proc-macro-error 1.0.4
-      - proc-macro-error-attr 1.0.4
   - Copyright (c) 2019 Osspial
       - raw-window-handle 0.6.2
-  - Copyright (c) 2022 Bartłomiej Maryńczak
-      - rfd 0.16.0
+  - Copyright (c) 2020 Bilal Elmoussaoui
+    Copyright (c) 2022 Bartłomiej Maryńczak
+      - rfd 0.18.0
   - Copyright (c) 2019 Graham Esau
       - schemars 0.8.22
       - schemars_derive 0.8.22
@@ -2467,13 +2477,13 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Copyright (c) [2021] [Marvin Countryman]
       - simd-adler32 0.3.10
   - Copyright (c) 2017 - Present Tauri Apps Contributors
-      - tauri 2.12.1
-      - tauri-build 2.7.1
-      - tauri-codegen 2.7.1
-      - tauri-macros 2.7.1
-      - tauri-runtime 2.12.1
-      - tauri-runtime-wry 2.12.1
-      - tauri-utils 2.10.1
+      - tauri 2.13.1
+      - tauri-build 2.8.1
+      - tauri-codegen 2.8.1
+      - tauri-macros 2.8.1
+      - tauri-runtime 2.13.1
+      - tauri-runtime-wry 2.14.0
+      - tauri-utils 2.11.1
   - Copyright (c) 2018 PistonDevelopers
       - tiff 0.11.3
   - Copyright (c) Tokio Contributors
@@ -2491,7 +2501,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   - Copyright (c) 2020-2022 Tauri Programme within The Commons Conservancy
       - window-vibrancy 0.8.1
   - Copyright (c) 2020-2023 Ngo Iok Ui &amp; Tauri Programme within The Commons Conservancy
-      - wry 0.57.3
+      - wry 0.58.2
   - Copyright (c) zune-image developers
       - zune-core 0.5.3
       - zune-jpeg 0.5.15
@@ -2599,13 +2609,14 @@ DEALINGS IN THE SOFTWARE.
       - objc2-exception-helper 0.1.1
       - objc2-foundation 0.3.2
       - objc2-quartz-core 0.3.2
+      - objc2-uniform-type-identifiers 0.3.2
       - objc2-web-kit 0.3.2
       - siphasher 1.0.3
-      - tauri-plugin 2.7.1
+      - tauri-plugin 2.8.1
       - tauri-plugin-clipboard-manager 2.5.0
       - tauri-plugin-deep-link 2.4.10
-      - tauri-plugin-dialog 2.7.3
-      - tauri-plugin-fs 2.5.2
+      - tauri-plugin-dialog 2.9.0
+      - tauri-plugin-fs 2.8.0
       - tauri-plugin-notification 2.5.1
       - tauri-plugin-opener 2.5.5
       - tauri-plugin-single-instance 2.4.4
@@ -2633,7 +2644,6 @@ DEALINGS IN THE SOFTWARE.
       - windows-result 0.4.1
       - windows-strings 0.4.2
       - windows-strings 0.5.1
-      - windows-sys 0.52.0
       - windows-sys 0.59.0
       - windows-sys 0.60.2
       - windows-sys 0.61.2
@@ -2673,6 +2683,8 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 ### USED BY:
   - Copyright (c) 2019 Daniel &quot;Lokathor&quot; Gee.
       - bytemuck 1.25.2
+  - Copyright (c) 2021 Chris Denton.
+      - static_vcruntime 3.0.0
 ================================================================================
 MIT License
 
@@ -2688,7 +2700,7 @@ THE SOFTWARE IS PROVIDED &quot;AS IS&quot;, WITHOUT WARRANTY OF ANY KIND, EXPRES
 ## LICENSE: MIT License (SPDX ID: MIT)
 ### USED BY:
   - Copyright (c) 2023 Mykola Humanov
-      - dom_query 0.28.0
+      - dom_query 0.30.0
 ================================================================================
 MIT License
 
@@ -2975,7 +2987,7 @@ The above is the version of the MIT &quot;Expat&quot; License used by X.org:
 ## LICENSE: Mozilla Public License 2.0 (SPDX ID: MPL-2.0)
 ### USED BY:
   - (no copyright statement in the license text)
-      - cssparser 0.37.0
+      - cssparser 0.38.0
       - cssparser-macros 0.7.1
       - dtoa-short 0.3.5
 ================================================================================
@@ -3360,7 +3372,7 @@ Exhibit B - &quot;Incompatible With Secondary Licenses&quot; Notice
 ### USED BY:
   - (no copyright statement in the license text)
       - option-ext 0.2.0
-      - selectors 0.38.0
+      - selectors 0.41.0
 ================================================================================
 Mozilla Public License Version 2.0
 &#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;&#x3D;

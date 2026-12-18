@@ -24,9 +24,11 @@ name = "axon"
 # re-sync it in the runner's checkout before the build.
 version = "0.1.0"
 edition = "2021"
-# `tauri-plugin-notification` 2.5 requires 1.90. The repo toolchain is 1.96.1
-# (`rust-toolchain.toml`). This crate's floor was 1.86, which that plugin rejects.
-rust-version = "1.90"
+# `tauri-plugin-fs` 2.8 and `tauri-plugin-dialog` 2.9 require 1.94; Tauri 2.13
+# and its GTK stack (tao 0.38, wry 0.58, gtk-rs 0.19/0.22) require 1.92. Those
+# plugin releases are the first on gtk 0.19, so they come with the Tauri bump.
+# The repo toolchain is 1.96.1 (`rust-toolchain.toml`).
+rust-version = "1.94"
 license = "Apache-2.0"
 description = "Axon desktop client"
 publish = false
@@ -51,8 +53,7 @@ tauri-plugin-fs = "2"
 # `@tauri-apps/plugin-notification` to agree on major.minor, and a newer
 # release can be too young for pnpm's minimumReleaseAge supply-chain guard to
 # install. Pinning down here keeps both sides on the aged release. 2.5
-# requires Rust 1.90 (see `rust-version` above) and fixes the Windows
-# permission check that 2.4 short-circuited to denied.
+# fixes the Windows permission check that 2.4 short-circuited to denied.
 tauri-plugin-notification = "~2.5"
 # In-repo: Sign in with Apple and Keychain token storage on iOS (ADR 0054).
 tauri-plugin-native-auth = { path = "native-auth" }
@@ -83,9 +84,9 @@ tauri = { version = "2", features = ["test"] }
 # Version and feature pinned to what tauri itself depends on, so the types are
 # the same ones `with_webview` hands back rather than a parallel copy.
 [target.'cfg(target_os = "linux")'.dependencies]
-webkit2gtk = { version = "2", features = ["v2_40"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
 # Use the same GTK display and clipboard as the WebView.
-gtk = "0.18"
+gtk = "0.19"
 tokio = { version = "1", features = ["sync", "time"] }
 
 # Reaching AppKit, for the text services a WKWebView app has to switch on
@@ -108,7 +109,7 @@ block2 = "0.6"
 
 # The taskbar overlay's accessible name. Tauri's `set_overlay_icon` cannot
 # carry one. `ITaskbarList3::SetOverlayIcon` can.
-# `windows` 0.62 is the range tao 0.37.1 and tauri 2.12.1 already require.
+# `windows` 0.62 is the range tao 0.38.0 and tauri 2.13.1 already require.
 # Cargo.lock resolves all three to 0.62.2, so `WebviewWindow::hwnd` is this
 # crate's `HWND`. A later bump that resolves a second copy fails the Windows
 # build at that call. `tauri-plugin-opener` keeps its own `windows` 0.61.3
@@ -124,10 +125,12 @@ windows = { version = "0.62", features = [
 # Not used directly. Android streaming (ADR 0139 § 7) needs wry 0.57.1 or
 # later, whose `SkippedPrefixInputStream` offsets the WebView's own `Range`
 # skip of an intercepted response (#1194); under 0.57.0 every range after
-# byte 0 fails. This holds that floor against a lockfile resolved anew.
+# byte 0 fails. This holds that floor against a lockfile resolved anew. It
+# names 0.58.2, the version tauri-runtime-wry 2.14 requires, so the floor and
+# Tauri's own wry are one copy (0.58.2 still carries the fix).
 # No default features, so it adds none to what tauri-runtime-wry enables.
 [target.'cfg(target_os = "android")'.dependencies]
-wry = { version = "0.57.1", default-features = false }
+wry = { version = "0.58.2", default-features = false }
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
