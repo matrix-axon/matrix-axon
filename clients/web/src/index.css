@@ -7047,8 +7047,12 @@ input[type='checkbox'] {
   background: #000;
 }
 
+/* A fixed width, clamped by `.media-player`'s `max-width: 100%`, not a
+   percentage width. In the lightbox the player sits in shrink-to-fit flex
+   wrappers whose width comes from the player, so `min(360px, 100%)` is a cycle,
+   and Chromium (Edge, Chrome) resolves it to zero: an empty dialog. */
 audio.media-player {
-  width: min(360px, 100%);
+  width: 360px;
   background: none;
 }
 
