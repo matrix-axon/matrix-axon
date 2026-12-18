@@ -36,6 +36,7 @@ pub struct FetchedEvent {
     pub redacted: bool,
     pub edited: bool,
     pub sender_trust: Option<String>,
+    pub sender_mismatch: bool,
 }
 
 /// Why a linked event could not be read. Small and HTTP-shaped; the adapter

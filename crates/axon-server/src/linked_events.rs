@@ -53,6 +53,7 @@ fn map_event(event: LinkedEvent) -> FetchedEvent {
         redacted: event.redacted,
         edited: event.edited,
         sender_trust: event.sender_trust,
+        sender_mismatch: event.sender_mismatch,
     }
 }
 

@@ -60,7 +60,7 @@ use tokio::time::error::Elapsed;
 #[cfg(test)]
 mod bridge;
 #[cfg(test)]
-pub(crate) use bridge::recover_paged_bridge;
+pub(crate) use bridge::{recover_linked_bridge, recover_paged_bridge};
 #[cfg(test)]
 mod bridge_spike;
 #[cfg(test)]

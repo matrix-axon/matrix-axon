@@ -99,6 +99,25 @@ pub(super) async fn admit(
     Ok((result, card))
 }
 
+/// Keep the SDK refusal on a definitive denial. A transient failure must
+/// not leave a client caching an undecryptable card.
+pub(crate) async fn recover_linked_bridge(
+    room: &AccountClient<Room>,
+    store: &Store,
+    account_id: Uuid,
+    event_id: &str,
+    refused: &TimelineEvent,
+) -> Result<Option<TimelineEvent>, crate::linked_event::LinkedEventError> {
+    admit(room, store, account_id, refused, Target::Linked(event_id))
+        .await
+        .map(|(_, card)| card)
+        .map_err(|reason| {
+            tracing::warn!(%account_id, room_id = %room.room_id(), event_id, reason,
+                "linked bridge admission failed");
+            crate::linked_event::LinkedEventError::ReplayUnavailable
+        })
+}
+
 pub(super) async fn recover(
     room: &AccountClient<Room>,
     store: &Store,

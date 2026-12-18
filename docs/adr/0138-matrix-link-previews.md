@@ -112,9 +112,12 @@ The path already carries `PUT` (edit) and `DELETE` (redact); this adds `GET`.
    It also keeps rooms the account has left out of the store and the search index.
    Each fetched event's content is kept in memory for an hour, for its media (§ 4); the event itself is read again in each new session.
 
-`LinkedEventDto` carries only what a card needs: `event_id`, `room_id`, `sender`, `origin_ts`, `type`, `content`, `body`, `relates_to`, `redacted`, `edited`, `sender_trust`, and `source` (`store` or `homeserver`).
+`LinkedEventDto` carries only what a card needs: `event_id`, `room_id`, `sender`, `origin_ts`, `type`, `content`, `body`, `relates_to`, `redacted`, `edited`, `sender_trust`, `sender_mismatch`, and `source` (`store` or `homeserver`).
 `sender_trust` has the values and meaning it has on `EventDto`, and is `null` for an unencrypted event and for a UTD.
-It is not an `EventDto`, because a homeserver event has no arrival order or reactions, and a DTO that pretended to have them would invite a client to use them.
+The separate `sender_mismatch` flag covers both the original and the applied edit ([ADR 0147](0147-cross-signed-bridge-messages.md)).
+It is false when the card is redacted or undecryptable.
+Older servers omit it.
+The card is not an `EventDto`, because a homeserver event has no arrival order or reactions, and a DTO that pretended to have them would invite a client to use them.
 
 The homeserver request runs only because a message is on screen, but no one asked for it, so it is a background caller of the homeserver's load gate (ADR 0122), not an interactive one.
 It takes a permit before sending, and waits for one at most five seconds; with no permit by then it answers 503, and the client tries again the next time the message is rendered.

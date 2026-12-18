@@ -611,11 +611,13 @@ impl ClientManager {
     /// cache-hit fast path) without a reachable homeserver.
     #[cfg(test)]
     pub(crate) async fn inject_for_test(&self, account_id: Uuid, client: Client) {
-        let slot = self.slot(account_id);
-        slot.client
-            .lock()
-            .await
-            .put(AccountClient::sdk_only(client));
+        self.inject_account_for_test(account_id, AccountClient::sdk_only(client))
+            .await;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn inject_account_for_test(&self, account_id: Uuid, client: AccountClient) {
+        self.slot(account_id).client.lock().await.put(client);
     }
 
     /// Drop the cached client for `account_id` so the next

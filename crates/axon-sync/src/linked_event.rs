@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use axon_store::{AccountState, Store};
 use matrix_sdk::config::RequestConfig;
+use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::AnyTimelineEvent;
@@ -29,6 +30,7 @@ use serde_json::Value;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+use crate::client::AccountClient;
 use crate::homeserver_gate::{outcome_of, GateError, HomeserverGates, Outcome};
 use crate::manager::ClientManager;
 
@@ -61,6 +63,8 @@ pub struct LinkedEvent {
     /// applied edit's when there is one. `None` for an unencrypted event and
     /// for one that could not be decrypted.
     pub sender_trust: Option<String>,
+    /// A mismatch on either the original or the applied edit (ADR 0147).
+    pub sender_mismatch: bool,
 }
 
 /// Why a linked event could not be read. The adapter in `axon-server` maps
@@ -107,6 +111,8 @@ pub struct LinkedEventReader {
     manager: ClientManager,
     gates: HomeserverGates,
     slots: Arc<Semaphore>,
+    #[cfg(test)]
+    pub(crate) bridge_spike: bool,
 }
 
 impl LinkedEventReader {
@@ -116,6 +122,8 @@ impl LinkedEventReader {
             manager,
             gates,
             slots: Arc::new(Semaphore::new(MAX_CONCURRENT)),
+            #[cfg(test)]
+            bridge_spike: false,
         }
     }
 
@@ -212,7 +220,8 @@ impl LinkedEventReader {
         // client probe a room the account was never in, and an invited room's
         // messages are not shown before the invite is accepted.
         let room = client
-            .get_room(&room_id)
+            .account_client()
+            .room(&room_id)
             .filter(|room| matches!(room.state(), RoomState::Joined | RoomState::Left))
             .ok_or(LinkedEventError::NotFound)?;
 
@@ -248,14 +257,22 @@ impl LinkedEventReader {
         // That is accepted (the SDK de-duplicates and backs off those
         // downloads, and backfill and live sync start the same ones far more
         // often), not overlooked.
-        decrypt_linked_event(&room, &event_id, raw).await
+        decrypt_linked_event(
+            &room,
+            &event_id,
+            raw,
+            #[cfg(test)]
+            self.bridge_spike.then_some((&self.store, account_id)),
+        )
+        .await
     }
 }
 
 pub(crate) async fn decrypt_linked_event(
-    room: &matrix_sdk::Room,
+    room: &AccountClient<matrix_sdk::Room>,
     event_id: &EventId,
     raw: Raw<AnyTimelineEvent>,
+    #[cfg(test)] bridge: Option<(&Store, Uuid)>,
 ) -> Result<LinkedEvent, LinkedEventError> {
     let room_id = room.room_id();
     let server_json: Value = serde_json::from_str(raw.json().get())
@@ -271,6 +288,29 @@ pub(crate) async fn decrypt_linked_event(
         ));
     }
     let original = decrypt_for_card(room, raw).await?;
+    // Only the requested original can enter the test-only fallback.
+    // Never reserve a bridge index for a purported bundled edit.
+    #[cfg(test)]
+    let (original, from_bridge) = {
+        let admitted = match bridge {
+            Some((store, account)) => {
+                crate::redecrypt::recover_linked_bridge(
+                    room,
+                    store,
+                    account,
+                    event_id.as_str(),
+                    &original,
+                )
+                .await?
+            }
+            None => None,
+        };
+        match admitted {
+            Some(card) => (card, true),
+            None => (original, false),
+        }
+    };
+    let original = Decrypted::from(original);
     // An edit cannot contribute to a redacted or undecryptable card.
     let replacement = match bundled_replacement(&server_json) {
         Some(raw) if !is_redacted(&server_json) && original.json["type"] != ENCRYPTED => {
@@ -278,8 +318,17 @@ pub(crate) async fn decrypt_linked_event(
         }
         _ => None,
     };
-    assemble(room_id.as_str(), &server_json, original, replacement)
-        .ok_or_else(|| LinkedEventError::Upstream("malformed event".to_owned()))
+    // Unsigned data cannot supply a plaintext edit of a bridge message.
+    // An encrypted edit still needs its own successful SDK decision.
+    #[cfg(test)]
+    let replacement = replacement.filter(|edit| !from_bridge || edit.encryption_info().is_some());
+    assemble(
+        room_id.as_str(),
+        &server_json,
+        original,
+        replacement.map(Decrypted::from),
+    )
+    .ok_or_else(|| LinkedEventError::Upstream("malformed event".to_owned()))
 }
 
 /// Send the request with the SDK's retries off: a struggling homeserver gets
@@ -332,15 +381,20 @@ pub(crate) struct Decrypted {
 async fn decrypt_for_card(
     room: &matrix_sdk::Room,
     raw: Raw<AnyTimelineEvent>,
-) -> Result<Decrypted, LinkedEventError> {
-    let event = crate::backfill::decrypt_paged_event(room, raw)
+) -> Result<TimelineEvent, LinkedEventError> {
+    crate::backfill::decrypt_paged_event(room, raw)
         .await
-        .map_err(|_| LinkedEventError::ReplayUnavailable)?;
-    let json = serde_json::from_str(event.raw().json().get()).unwrap_or(Value::Null);
-    let sender_trust = event
-        .encryption_info()
-        .map(|info| crate::meta::sender_trust(&info.verification_state));
-    Ok(Decrypted { json, sender_trust })
+        .map_err(|_| LinkedEventError::ReplayUnavailable)
+}
+
+impl From<TimelineEvent> for Decrypted {
+    fn from(event: TimelineEvent) -> Self {
+        let json = serde_json::from_str(event.raw().json().get()).unwrap_or(Value::Null);
+        let sender_trust = event
+            .encryption_info()
+            .map(|info| crate::meta::sender_trust(&info.verification_state));
+        Self { json, sender_trust }
+    }
 }
 
 /// The whole replacement event a homeserver implementing Matrix 1.7 (MSC3925)
@@ -398,6 +452,7 @@ pub(crate) fn assemble(
         redacted: false,
         edited: false,
         sender_trust: None,
+        sender_mismatch: false,
     };
     if is_redacted(server_json) {
         event.redacted = true;
@@ -409,7 +464,12 @@ pub(crate) fn assemble(
     let content = json.get("content").cloned().unwrap_or(Value::Null);
     event.relates_to = crate::meta::relates_to(&content);
     event.sender_trust = original.sender_trust.map(str::to_owned);
-    match replacement.filter(|r| is_valid_edit(json, &r.json)) {
+    let replacement = replacement.filter(|r| is_valid_edit(json, &r.json));
+    event.sender_mismatch = axon_core::matrix_link::sender_mismatch(
+        original.sender_trust,
+        replacement.as_ref().and_then(|edit| edit.sender_trust),
+    );
+    match replacement {
         Some(edit) => {
             let new_content = edit.json["content"]["m.new_content"].clone();
             event.body = crate::meta::body_text(&new_content).map(str::to_owned);
@@ -582,6 +642,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mismatch_on_either_contribution_survives_an_edit() {
+        for (first, second) in [
+            ("verified", "mismatched_sender"),
+            ("mismatched_sender", "verified"),
+        ] {
+            let json = message("$a", "first");
+            let event = assemble(
+                "!room:example.org",
+                &json,
+                trusted(json.clone(), first),
+                Some(trusted(edit_of("$a", "second"), second)),
+            )
+            .unwrap();
+            assert!(event.edited && event.sender_mismatch);
+            assert_eq!(event.sender_trust.as_deref(), Some(second));
+        }
+    }
+
+    #[test]
     fn an_invalid_bundled_edit_is_ignored() {
         let original = message("$a", "first");
         let mut by_someone_else = edit_of("$a", "forged");
@@ -614,10 +693,10 @@ mod tests {
                 "!room:example.org",
                 &original,
                 trusted(original.clone(), "verified"),
-                Some(trusted(edit.clone(), "unknown")),
+                Some(trusted(edit.clone(), "mismatched_sender")),
             )
             .unwrap();
-            assert!(!event.edited, "{edit}");
+            assert!(!event.edited && !event.sender_mismatch, "{edit}");
             assert_eq!(event.body.as_deref(), Some("first"), "{edit}");
             assert_eq!(event.sender_trust.as_deref(), Some("verified"), "{edit}");
         }

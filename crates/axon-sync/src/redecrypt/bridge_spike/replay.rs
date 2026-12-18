@@ -115,6 +115,19 @@ impl Receiver<'_> {
             .unwrap()
     }
 
+    async fn with_locked_selection<T>(&self, check: impl std::future::Future<Output = T>) -> T {
+        let mut lock = self.store.pool().begin().await.unwrap();
+        query("SELECT 1 FROM room_bridges WHERE account_id=$1 AND room_id=$2 FOR UPDATE")
+            .bind(self.account)
+            .bind(self.room.room_id().as_str())
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
+        let result = check.await;
+        lock.rollback().await.unwrap();
+        result
+    }
+
     async fn counts(&self) -> (i64, i64) {
         sqlx_core::query_as::query_as(
             "SELECT (SELECT count(*) FROM megolm_replay WHERE account_id=$1), \
@@ -652,6 +665,35 @@ pub(super) async fn exercise(
     assert_eq!(remaining, 0);
 }
 
+async fn setup_ingestion<'a>(
+    client: &'a AccountClient,
+    room: &'a AccountClient<Room>,
+    bridge: &UserId,
+    store: Store,
+    account: Uuid,
+) -> (
+    Receiver<'a>,
+    crate::engine::PersistContext,
+    broadcast::Receiver<LiveFrame>,
+) {
+    use crate::redecrypt::sdk_replay::{install_ingestion, Ingestion};
+    let (ctx, frames) = install_ingestion(client, &store, account, Ingestion::BridgeSpike);
+    let receiver = Receiver {
+        client,
+        room,
+        account,
+        store,
+        live: ctx.live_tx.clone(),
+    };
+    receiver
+        .persist(&json!({
+            "type":"m.room.message","event_id":"$seed", "sender":bridge, "origin_server_ts":0,
+            "content":{"msgtype":"m.text","body":"seed"}
+        }))
+        .await;
+    (receiver, ctx, frames)
+}
+
 pub(super) async fn ingest(
     client: &AccountClient,
     room: &AccountClient<Room>,
@@ -661,21 +703,10 @@ pub(super) async fn ingest(
     store: Store,
     account: Uuid,
 ) {
-    use crate::redecrypt::sdk_replay::{decrypt_packet, install_ingestion, sync, Ingestion};
+    use crate::redecrypt::sdk_replay::{decrypt_packet, sync};
     use matrix_sdk::ruma::event_id;
-    let (ctx, mut frames) = install_ingestion(client, &store, account, Ingestion::BridgeSpike);
-    let receiver = Receiver {
-        client,
-        room,
-        account,
-        store,
-        live: ctx.live_tx.clone(),
-    };
+    let (receiver, ctx, mut frames) = setup_ingestion(client, room, bridge, store, account).await;
     let room_id = room.room_id();
-    receiver
-        .persist(&json!({"type":"m.room.message","event_id":"$seed",
-        "origin_server_ts":0, "sender":bridge, "content":{"msgtype":"m.text","body":"seed"}}))
-        .await;
     assert!(receiver
         .store
         .set_room_bridge(account, room_id.as_str(), bridge.as_str())
@@ -720,15 +751,9 @@ pub(super) async fn ingest(
 
     // Block only the selection recheck. The pending inserts can commit,
     // but the pager must hold its cursor until admission can finish.
-    let mut lock = receiver.store.pool().begin().await.unwrap();
-    query("SELECT 1 FROM room_bridges WHERE account_id=$1 AND room_id=$2 FOR UPDATE")
-        .bind(account)
-        .bind(room_id.as_str())
-        .fetch_one(&mut *lock)
-        .await
-        .unwrap();
-    crate::backfill::assert_replay_page(&ctx, room, false).await;
-    lock.rollback().await.unwrap();
+    receiver
+        .with_locked_selection(crate::backfill::assert_replay_page(&ctx, room, false))
+        .await;
     let pending = read("$history").await;
     assert!(pending.content.is_none() && pending.utd_reason.is_none());
     assert_eq!(receiver.counts().await.0, 1);
@@ -813,5 +838,159 @@ pub(super) async fn ingest(
     );
     assert!(frames.try_recv().is_err());
     assert_eq!(receiver.counts().await.0, 4);
+    receiver.store.delete_account_row(account).await.unwrap();
+}
+
+pub(super) async fn linked(
+    client: &AccountClient,
+    room: &AccountClient<Room>,
+    bridge: &UserId,
+    served: &std::sync::Mutex<Value>,
+    (outbound, mut native): (&mut GroupSession, GroupSession),
+    store: Store,
+    account: Uuid,
+) {
+    use crate::linked_event::{LinkedEvent, LinkedEventError, LinkedEventReader};
+    use crate::manager::ClientManager;
+    use crate::redecrypt::sdk_replay::decrypt_packet;
+
+    let raw = served.lock().unwrap().clone();
+    let room_id = room.room_id().as_str();
+    let manager = ClientManager::new(store.clone(), Default::default());
+    let sdk = LinkedEventReader::new(store.clone(), manager.clone(), manager.homeserver_gates());
+    let mut reader = sdk.clone();
+    reader.bridge_spike = true;
+    let read = |id| Box::pin(reader.read(account, room_id, id));
+    let withheld = |card: LinkedEvent| {
+        assert_eq!(card.event_type, "m.room.encrypted");
+        assert!(card.body.is_none() && card.content.is_none() && card.relates_to.is_none());
+        assert!(card.sender_trust.is_none() && !card.sender_mismatch && !card.edited);
+    };
+    assert_eq!(
+        read("$bridge").await,
+        Err(LinkedEventError::NotConnected(account))
+    );
+    manager
+        .inject_account_for_test(account, client.clone())
+        .await;
+    assert_eq!(
+        reader.read(account, "!other:localhost", "$bridge").await,
+        Err(LinkedEventError::NotFound)
+    );
+    let (receiver, ctx, mut frames) = setup_ingestion(client, room, bridge, store, account).await;
+    let before = receiver.counts().await;
+    withheld(read("$bridge").await.unwrap());
+    let select = || {
+        receiver
+            .store
+            .set_room_bridge(account, room_id, bridge.as_str())
+    };
+    assert!(select().await.unwrap());
+    // Even with a selection and signed device, a normal reader uses only the SDK.
+    withheld(sdk.read(account, room_id, "$bridge").await.unwrap());
+    assert!(matches!(
+        read("$other").await,
+        Err(LinkedEventError::Upstream(_))
+    ));
+    let serve = |packet: Value| *served.lock().unwrap() = packet;
+    let mut redacted = raw.clone();
+    redacted["unsigned"] = json!({"redacted_because":{"event_id":"$gone"}});
+    serve(redacted);
+    let masked = read("$bridge").await.unwrap();
+    assert!(masked.redacted);
+    withheld(masked);
+    serve(raw.clone());
+    assert_eq!(
+        receiver.with_locked_selection(read("$bridge")).await,
+        Err(LinkedEventError::ReplayUnavailable)
+    );
+    assert_eq!(receiver.counts().await, before);
+
+    let card = read("$bridge").await.unwrap();
+    assert_eq!(card.event_id, "$bridge");
+    assert_eq!(card.sender, raw["sender"]);
+    assert_eq!(card.event_type, "m.room.message");
+    assert_eq!(card.body.as_deref(), Some("encrypted fixture"));
+    assert_eq!(card.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+    assert!(card.sender_mismatch && !card.edited);
+    assert!(receiver
+        .store
+        .get_event(account, "$bridge")
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(receiver.counts().await, (1, before.1));
+
+    // Neither a plaintext substitution nor a bridge-encrypted edit can
+    // replace the original or claim a second index through its bundle.
+    let edit = json!({
+        "event_id":"$edit", "type":"m.room.message", "sender":raw["sender"],
+        "room_id":room_id, "origin_server_ts":2,
+        "content":{"msgtype":"m.text","body":"* changed",
+            "m.relates_to":{"rel_type":"m.replace","event_id":"$bridge"},
+            "m.new_content":{"msgtype":"m.text","body":"changed"}}
+    });
+    let mut encrypted = raw.clone();
+    encrypted["event_id"] = json!("$edit");
+    encrypted["content"]["ciphertext"] = json!(outbound.encrypt(edit.to_string()).to_base64());
+    for replacement in [edit.clone(), encrypted] {
+        let mut repeated = raw.clone();
+        repeated["unsigned"] = json!({"age":9,"m.relations":{"m.replace":replacement}});
+        serve(repeated);
+        assert_eq!(read("$bridge").await.unwrap(), card);
+    }
+    assert_eq!(receiver.counts().await, (1, before.1));
+
+    // A real SDK-accepted edit has its own replay binding and verdict.
+    // It cannot clear the original's sender mismatch.
+    let mut native_edit = raw.clone();
+    native_edit["event_id"] = json!("$edit");
+    native_edit["content"] = json!({
+        "algorithm":"m.megolm.v1.aes-sha2", "session_id":native.session_id(),
+        "ciphertext":native.encrypt(edit.to_string()).to_base64()
+    });
+    let mut edited = raw.clone();
+    edited["unsigned"] = json!({"m.relations":{"m.replace":native_edit}});
+    serve(edited);
+    withheld(sdk.read(account, room_id, "$bridge").await.unwrap());
+    assert_eq!(receiver.counts().await, (1, before.1));
+    let updated = read("$bridge").await.unwrap();
+    assert!(updated.edited && updated.sender_mismatch);
+    assert_eq!(updated.body.as_deref(), Some("changed"));
+    // The device is cross-signed but the receiving user has not verified its owner.
+    assert_eq!(updated.sender_trust.as_deref(), Some("unverified"));
+    let mut alias = raw.clone();
+    alias["event_id"] = json!("$alias");
+    serve(alias);
+    withheld(read("$alias").await.unwrap());
+    serve(raw.clone());
+    assert!(receiver
+        .store
+        .clear_room_bridge(account, room_id)
+        .await
+        .unwrap());
+    withheld(read("$bridge").await.unwrap());
+    assert!(select().await.unwrap());
+    assert_eq!(receiver.counts().await, (2, before.1));
+    assert!(frames.try_recv().is_err());
+
+    // The remote reservation must allow a subsequent real history write.
+    // Once the event exists, an in-flight remote read cannot override it.
+    let page = decrypt_packet(room, raw).await;
+    let written = crate::engine::persist_backfilled_event(&ctx, room, &page)
+        .await
+        .unwrap();
+    assert!(written.created && written.utd.is_none());
+    let stored = receiver
+        .store
+        .get_event(account, "$bridge")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.sender_trust, card.sender_trust);
+    assert_eq!(stored.decrypted_body_text, card.body);
+    withheld(read("$bridge").await.unwrap());
+    assert_eq!(receiver.counts().await.0, 2);
+    assert!(frames.try_recv().is_err());
     receiver.store.delete_account_row(account).await.unwrap();
 }
