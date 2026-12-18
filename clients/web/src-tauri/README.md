@@ -753,6 +753,9 @@ Keep a copy of the keystore and its password away from the machine that made the
 On a pull request that touches the workflow, a script it runs (`package-android.sh`, `sign-apk.sh`, `check-release-apk.sh`, `release-version.sh` or `bundle-version.sh`) or the `check-environment` action, and when run by hand, the workflow rehearses: the same build, signing and checks with a key made for the run and a placeholder `google-services.json`, attaching nothing.
 
 Before attaching, `scripts/check-release-apk.sh` refuses an APK that is signed by another certificate, is not the release's version, is debuggable, holds other than arm64 code, or carries no Firebase configuration.
+It also asks Firebase whether the API key accepts the signing certificate, and refuses the APK if not.
+
+`package-android.sh --upload draft` or `release` does the same for Play, after the upload, with the universal APKs Play signed.
 
 ### The secrets
 
@@ -779,6 +782,7 @@ base64 < '<google-services.json>' | gh secret set GOOGLE_SERVICES_JSON --repo ma
 
 The Firebase API key in `google-services.json` is restricted in Google Cloud Console by package name and certificate.
 It must list the SHA-1 of the distribution certificate and of Play's app signing certificate, or the builds signed with the missing one cannot register for push.
+Read Play's SHA-1 from an APK that Play signed (App bundle explorer > the version > Downloads > Signed, universal APK, then `apksigner verify --print-certs`), not from a label on the App signing page: the two have differed.
 
 ### After a release
 
