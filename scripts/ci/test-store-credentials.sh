@@ -240,6 +240,43 @@ rm -rf "$work/xs" && mkdir -p "$work/xs"
 out=$(run PATH="$stub_path" STUB_STATE="$work/xs" STUB_SELECT_LIES=1 GITHUB_ACTIONS=true GITHUB_ENV="$work/env" -- xcode --min-sdk 1)
 contains "$out" "rc=1" && contains "$out" "but it reports" || fail "xcode: a selection that did not take fails the step" "$out"
 
+# --release-only judges an Xcode by the app a path really is. The runner image's
+# Xcode_27.3.app was a link to Xcode_27.3_Release_Candidate.app, so these offer one
+# installed release Xcode under three names: its own, a Release Candidate's, and a
+# plain alias of that Release Candidate. They report the same SDK, so without the
+# option the last one in glob order, the alias, wins the tie.
+real_xcode=""
+for app in /Applications/Xcode*.app; do
+  [ -d "$app" ] || continue
+  name=$(basename "$(CDPATH="" cd -- "$app" && pwd -P)" | tr '[:upper:]' '[:lower:]')
+  case $name in *beta* | *release_candidate* | *_rc*) continue ;; esac
+  DEVELOPER_DIR="$app/Contents/Developer" xcrun --sdk iphoneos --show-sdk-version >/dev/null 2>&1 || continue
+  real_xcode=$app
+  break
+done
+if [ -z "$real_xcode" ]; then
+  echo "skipped: --release-only needs an installed release Xcode with an iOS SDK"
+else
+  apps="$work/apps"
+  mkdir -p "$apps"
+  ln -s "$real_xcode" "$apps/Xcode_Release.app"
+  ln -s "$real_xcode" "$apps/Xcode_Z_Release_Candidate.app"
+  ln -s "$apps/Xcode_Z_Release_Candidate.app" "$apps/Xcode_Zz.app"
+  rm -f "$work/env"
+  out=$(run XCODE_APPLICATIONS_DIR="$apps" GITHUB_ENV="$work/env" -- xcode --min-sdk 1)
+  contains "$out" "using $apps/Xcode_Zz.app/" || fail "xcode: without --release-only a prerelease can be chosen" "$out"
+  rm -f "$work/env"
+  out=$(run XCODE_APPLICATIONS_DIR="$apps" GITHUB_ENV="$work/env" -- xcode --min-sdk 1 --release-only)
+  contains "$out" "rc=0" && contains "$out" "using $apps/Xcode_Release.app/" || fail "xcode: --release-only chooses the release Xcode" "$out"
+  contains "$out" "Xcode_Z_Release_Candidate.app" && contains "$out" "Xcode_Zz.app" || fail "xcode: --release-only names the Xcodes it skipped, the alias included" "$out"
+  grep -q "^DEVELOPER_DIR=$apps/Xcode_Release.app/Contents/Developer$" "$work/env" 2>/dev/null || fail "xcode: --release-only exports the release Xcode" "$(cat "$work/env" 2>/dev/null)"
+  rm "$apps/Xcode_Release.app"
+  ln -s "$real_xcode" "$apps/Xcode_27.0_beta_2.app"
+  out=$(run XCODE_APPLICATIONS_DIR="$apps" -- xcode --min-sdk 1 --release-only)
+  contains "$out" "rc=1" && contains "$out" "skipped prerelease Xcodes" && contains "$out" "Xcode_27.0_beta_2.app" \
+    || fail "xcode: with only prereleases installed, --release-only fails and says what it skipped" "$out"
+fi
+
 # --- keychain ----------------------------------------------------------------
 
 mkdir -p "$work/kc1"

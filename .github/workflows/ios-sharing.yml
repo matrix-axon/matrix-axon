@@ -51,9 +51,11 @@ jobs:
       # The Xcode is chosen, as the store and launch-check jobs choose it, and not left to
       # whichever the runner image defaults to. The default, 27.1, offered one iPhone
       # simulator, the Duo, whose short screen scrolls the composer's header away; the
-      # launch check on 27.2 ran on a standard-size iPhone.
-      - name: Select an Xcode with the iOS 26 SDK, system-wide as well
-        run: scripts/ci/store-credentials.sh xcode --min-sdk 26
+      # launch check on 27.2 ran on a standard-size iPhone. Release Xcodes only: once the
+      # image added a 27.3 Release Candidate (aliased as Xcode_27.3.app), no run passed,
+      # and the one log kept shows the test build alone outlasting the 15-minute phase.
+      - name: Select a release Xcode with the iOS 26 SDK, system-wide as well
+        run: scripts/ci/store-credentials.sh xcode --min-sdk 26 --release-only
       - uses: actions/setup-node@v6
         with:
           node-version: 24

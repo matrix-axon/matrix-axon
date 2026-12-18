@@ -4,7 +4,7 @@
 # kept out of the YAML so it can be run, and tested, on a Mac.
 #
 #   store-credentials.sh check-secrets <ios|macos> [--asc]
-#   store-credentials.sh xcode [--min-sdk <major>]
+#   store-credentials.sh xcode [--min-sdk <major>] [--release-only]
 #   store-credentials.sh keychain [--require <identity-name[|alternative]>]...
 #   store-credentials.sh profile <ENV_VAR> --ext <mobileprovision|provisionprofile>
 #                                [--expect <app-store|development>] [--bundle-id <id>]
@@ -142,18 +142,49 @@ cmd_check_secrets() {
 # exports DEVELOPER_DIR for later steps. App Store Connect refuses builds made
 # with an older SDK, after the build, the signing and the upload have all
 # succeeded, so it is cheaper to refuse here.
+# Is this Xcode a beta or a release candidate? Judged by every name the path goes by on
+# its way to the real app: runner images add a plain-looking alias (Xcode_27.3.app)
+# that is a link to Xcode_27.3_Release_Candidate.app, and the alias's own name says
+# nothing. Each link is followed one step at a time, because resolving the whole chain
+# at once would skip a prerelease name in the middle of it.
+xcode_is_prerelease() {
+  local path=$1 hops=0 name target
+  while :; do
+    name=$(basename "$path" | tr '[:upper:]' '[:lower:]')
+    case $name in
+      *beta* | *release_candidate* | *release\ candidate* | *_rc.app | *_rc_*) return 0 ;;
+    esac
+    [ -L "$path" ] && [ "$hops" -lt 16 ] || return 1
+    target=$(readlink "$path") || return 1
+    case $target in
+      /*) path=$target ;;
+      *) path=$(dirname "$path")/$target ;;
+    esac
+    hops=$((hops + 1))
+  done
+}
+
 cmd_xcode() {
-  local min=26
+  local min=26 release_only=""
   while [ $# -gt 0 ]; do
     case $1 in
       --min-sdk) min=${2:?--min-sdk needs a major version}; shift ;;
+      # A job that tests rather than ships: the first Xcode 27.3 Release Candidate on
+      # the hosted image left no iOS sharing run passing, where 27.2 had (2026-12-17).
+      --release-only) release_only=1 ;;
       *) die "xcode: unknown option $1" ;;
     esac
     shift
   done
-  local best="" best_ver="" app dir ver major
-  for app in /Applications/Xcode*.app; do
+  # Where to look. Only the tests change it, to offer Xcodes under names of their own.
+  local apps=${XCODE_APPLICATIONS_DIR:-/Applications}
+  local best="" best_ver="" app dir ver major skipped=""
+  for app in "$apps"/Xcode*.app; do
     [ -d "$app" ] || continue
+    if [ -n "$release_only" ] && xcode_is_prerelease "$app"; then
+      skipped="$skipped $(basename "$app")"
+      continue
+    fi
     dir="$app/Contents/Developer"
     ver=$(DEVELOPER_DIR=$dir xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)
     [ -n "$ver" ] || continue
@@ -167,8 +198,10 @@ cmd_xcode() {
   if [ -z "$best" ]; then
     local have
     have=$(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo "none")
+    [ -z "$skipped" ] || echo "skipped prerelease Xcodes (--release-only):$skipped" >&2
     die "no installed Xcode has an iOS SDK of at least $min (the default one has $have). App Store Connect rejects uploads built with an older SDK."
   fi
+  [ -z "$skipped" ] || echo "skipped prerelease Xcodes (--release-only):$skipped"
   echo "using $best (iOS SDK $best_ver)"
   export_env DEVELOPER_DIR "$best"
 
