@@ -45,12 +45,15 @@ concurrency:
 jobs:
   native:
     runs-on: xcode-27
-    # Observed passing runs take 16-40 min. The simulator step's caps add up to 65
-    # minutes (build 15, unit tests 10, UI build 10, UI tests with one retry 30), and
-    # the job has about 5 minutes of setup and teardown around it, so a cap always
-    # fires first. A job that times out is cancelled, which skips the step that keeps
-    # the diagnostics.
-    timeout-minutes: 80
+    # Observed passing runs take 16-41 min. This cap has to outlast every cap in the
+    # simulator step, or a job that runs out of time is cancelled, which skips the
+    # step that keeps the diagnostics. In test-sharing-simulator.mjs those add up to
+    # about 89 minutes: xcodebuild 65 (build 15, unit tests 10, UI build 10, UI tests
+    # with one retry 30), simctl boot status 10, xcodegen with its retry 4, choosing,
+    # making, booting and removing a simulator 6, and summarizing the four result
+    # bundles of a failed run 4. The steps before it took at most 6 minutes in the
+    # 2026-12-18 trial, which leaves a few minutes of margin.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
       # The Xcode is chosen, as the store and launch-check jobs choose it, and not left to

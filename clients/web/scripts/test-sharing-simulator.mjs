@@ -325,7 +325,13 @@ try {
   // DerivedData, so the second build compiles only its own targets. On Xcode 27.2
   // the first build took about two minutes; under the 27.3 Release Candidate it was
   // still going after fourteen, which used to read as a test-phase timeout.
-  xcodebuild('build-for-testing', 'FoundationTests', [], 900_000)
+  // Each step writes a result bundle of its own, which a failed run keeps.
+  xcodebuild(
+    'build-for-testing',
+    'FoundationTests',
+    ['-resultBundlePath', join(output, 'build-foundation.xcresult')],
+    900_000,
+  )
   // The unit tests themselves take under a minute when green.
   xcodebuild(
     'test-without-building',
@@ -333,7 +339,12 @@ try {
     ['-resultBundlePath', join(output, 'results.xcresult')],
     600_000,
   )
-  xcodebuild('build-for-testing', 'ActivationTests', [], 600_000)
+  xcodebuild(
+    'build-for-testing',
+    'ActivationTests',
+    ['-resultBundlePath', join(output, 'build-activation.xcresult')],
+    600_000,
+  )
   // Eight UI scenarios, their simulator launches, and result-bundle finalization
   // take about 13 and a half minutes when green; a slow Xcode 27.2 runner took more
   // than fifteen, with the eighth and longest, about four minutes, still running.

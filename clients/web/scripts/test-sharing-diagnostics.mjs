@@ -80,6 +80,20 @@ test('a bundle Xcode cannot summarize is still kept', () => {
   rmSync(root, { recursive: true })
 })
 
+test("keeps a build's bundle, in the order the run made them", () => {
+  const { root, output, reportsDir, destination } = fixture()
+  mkdirSync(join(output, 'build-foundation.xcresult'))
+  const kept = collectDiagnostics({
+    output,
+    destination,
+    since: 0,
+    reportsDir,
+    summarize: () => '',
+  })
+  assert.deepEqual(kept, ['build-foundation.xcresult', 'activation.xcresult'])
+  rmSync(root, { recursive: true })
+})
+
 test('keeps only crash reports written since the run began', () => {
   const { root, output, reportsDir, destination } = fixture()
   report(reportsDir, 'ShareSource-new.ips', 5)

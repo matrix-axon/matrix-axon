@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 // What to keep from a failed simulator run, so that a failure on a runner can be
 // read afterwards. The script that runs the tests puts its result bundles in a
@@ -16,12 +16,27 @@ import { join } from 'node:path'
 // A host app that "crashed" says nothing more than that without them: the reason
 // is in the crash report the host wrote, and in the result bundle.
 
-/** The failures of one result bundle as JSON, or '' when Xcode cannot say. */
+// The result bundles a run can leave, in the order it makes them: each scheme's build,
+// then its tests. A build that fails or runs out of time leaves only its own bundle.
+export const resultBundles = [
+  'build-foundation.xcresult',
+  'results.xcresult',
+  'build-activation.xcresult',
+  'activation.xcresult',
+]
+
+/**
+ * The failures of one result bundle as JSON, or '' when Xcode cannot say. A
+ * build's bundle holds build results, and a test run's test results.
+ */
 export const summarizeBundle = (bundle) => {
+  const args = basename(bundle).startsWith('build-')
+    ? ['build-results']
+    : ['test-results', 'summary']
   try {
     return execFileSync(
       'xcrun',
-      ['xcresulttool', 'get', 'test-results', 'summary', '--path', bundle],
+      ['xcresulttool', 'get', ...args, '--path', bundle],
       { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024 },
     )
   } catch {
@@ -44,7 +59,7 @@ export const collectDiagnostics = ({
 }) => {
   const kept = []
   mkdirSync(destination, { recursive: true })
-  for (const name of ['results.xcresult', 'activation.xcresult']) {
+  for (const name of resultBundles) {
     const from = join(output, name)
     if (!existsSync(from)) continue
     try {
