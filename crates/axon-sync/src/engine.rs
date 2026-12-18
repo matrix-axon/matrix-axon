@@ -885,6 +885,7 @@ pub(crate) async fn persist_timeline_event(
     // retain its departure/trailing events after the state handler captures a purge
     // watermark, even if the worker has already finished deleting room state.
     if skip_departed_room_ingestion(&ctx, &room) {
+        crate::media_reconcile::reconcile_unstored(&ctx, room.room_id().as_str(), raw.get()).await;
         return;
     }
     let Some(raw_val) = parse_raw_json(raw.get(), ctx.account_id, "timeline event") else {
@@ -894,6 +895,8 @@ pub(crate) async fn persist_timeline_event(
         == Some("m.room.redaction"))
     .then(|| crate::meta::redacts(&raw_val).map(str::to_owned))
     .flatten();
+    let observed_send =
+        crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The live sync path: persist and emit the fresh event to `/v1/ws`. A UTD
     // gets one local decryption retry first (see [`persist_live_event`]), which
     // records its reason, so nothing comes back. This handler passes
@@ -912,6 +915,19 @@ pub(crate) async fn persist_timeline_event(
         &recheck,
     )
     .await;
+    // After trying to store the event, and whether or not that worked: a send
+    // still `sending` records the event ID here, and if this record fails the
+    // stored row is what a later settlement or sweep finds (ADR 0143 section
+    // 2).
+    if let Some(observed) = observed_send {
+        crate::media_reconcile::reconcile(
+            &ctx,
+            room.room_id().as_str(),
+            ev.event_id().as_str(),
+            observed,
+        )
+        .await;
+    }
     if let Some(target) = redaction_target {
         crate::state_redaction::queue_redaction_hint(&ctx, room.room_id(), &target).await;
     }
@@ -947,6 +963,12 @@ pub(crate) async fn persist_backfilled_event(
     tev: &matrix_sdk::deserialized_responses::TimelineEvent,
 ) -> Result<Persisted, EventWriteFailed> {
     if skip_departed_room_ingestion(ctx, room) {
+        crate::media_reconcile::reconcile_unstored(
+            ctx,
+            room.room_id().as_str(),
+            tev.raw().json().get(),
+        )
+        .await;
         return Ok(Persisted::default());
     }
     let raw = tev.raw();
@@ -964,6 +986,10 @@ pub(crate) async fn persist_backfilled_event(
     let Some(raw_val) = parse_raw_json(raw.json().get(), ctx.account_id, "backfilled event") else {
         return Ok(Persisted::default());
     };
+    // A page fetched by this device carries its transaction IDs too, as when
+    // gap fill (ADR 0140) brings back an event a limited sync skipped.
+    let observed_send =
+        crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The paged event already carries the SDK's failure reason.
     let persisted = persist_event_core(
         &ingest_from(ctx),
@@ -973,7 +999,19 @@ pub(crate) async fn persist_backfilled_event(
         tev.encryption_info().map(|info| info.as_ref()),
         UtdCheck::Known(redecrypt::utd_reason(tev), &LocalUtdRecheck { room, ctx }),
     )
-    .await?;
+    .await;
+    // As on the live path, the send is reconciled whether or not the event
+    // was stored; a failed write is still reported to the page afterwards.
+    if let Some(observed) = observed_send {
+        crate::media_reconcile::reconcile(
+            ctx,
+            room.room_id().as_str(),
+            ev.event_id().as_str(),
+            observed,
+        )
+        .await;
+    }
+    let persisted = persisted?;
     #[cfg(test)]
     if ctx.ingestion.bridge_spike {
         return redecrypt::recover_paged_bridge(ctx, room, tev, persisted).await;

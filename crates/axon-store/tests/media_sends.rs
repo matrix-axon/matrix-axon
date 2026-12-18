@@ -1,5 +1,5 @@
 //! Integration tests for asynchronous media-send records (ADR 0143 section 2,
-//! issue 1463).
+//! issues 1463 and 1464).
 //!
 //! Like the other store tests these need a running Postgres and are `#[ignore]`d
 //! by default. Recovery and expiry act on every account, so run them one at a
@@ -13,10 +13,12 @@ mod common;
 
 use std::time::Duration;
 
+use axon_core::media_attempt::matrix_transaction_id;
 use axon_store::{
     MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendConflict,
-    MediaSendIdentity, MediaSendSettlement, MediaSendState, MediaSendThumbnail, MediaUploadKind,
-    MediaUploadState, NewMediaUpload, Store,
+    MediaSendEvidence, MediaSendIdentity, MediaSendReconciliation, MediaSendSettlement,
+    MediaSendState, MediaSendThumbnail, MediaUploadKind, MediaUploadState, NewEvent,
+    NewMediaUpload, Store,
 };
 use chrono::Utc;
 use common::test_account;
@@ -24,12 +26,13 @@ use sqlx_core::row::Row;
 use uuid::Uuid;
 
 const ROOM: &str = "!room:localhost";
+const SENDER: &str = "@sender:localhost";
 const QUEUE: Duration = Duration::from_secs(15 * 60);
 const RETENTION: Duration = Duration::from_secs(15 * 60);
 
 fn identity(device: &str) -> MediaSendIdentity {
     MediaSendIdentity {
-        matrix_user_id: "@sender:localhost".into(),
+        matrix_user_id: SENDER.into(),
         homeserver_url: "https://hs.example.org".into(),
         device_id: device.into(),
     }
@@ -830,7 +833,7 @@ async fn boot_recovery_releases_requeues_and_settles_unknown() {
         Some(("sending".into(), Some(uploading_id)))
     );
     let unknown = recovery
-        .unknown
+        .dispatched
         .iter()
         .find(|s| s.record.send_id == dispatched_id)
         .expect("unknown");
@@ -978,4 +981,948 @@ async fn a_lookup_answers_without_reserving_or_claiming() {
             .unwrap(),
         Some(MediaSendAdmission::Conflict(MediaSendConflict::StaleRetry))
     ));
+}
+
+/// Admit an initial request and take it to its dispatch marker, as a worker
+/// does just before the room-event request. Returns `(send_id, attempt)`.
+async fn dispatched(store: &Store, txn: &Txn) -> (Uuid, i32) {
+    let original = staged(store, txn.account_id).await;
+    let (send_id, attempt) = txn.admit(store, None, &[original]).await;
+    store
+        .start_media_send(send_id, attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .media_send_uploaded(send_id, attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(store
+        .mark_media_send_dispatched(send_id, attempt)
+        .await
+        .unwrap());
+    (send_id, attempt)
+}
+
+/// A dispatched attempt settled `outcome_unknown`, reconciliation open.
+async fn unknown(store: &Store, txn: &Txn) -> (Uuid, i32) {
+    let (send_id, attempt) = dispatched(store, txn).await;
+    let settled = store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::OutcomeUnknown,
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.record.state, MediaSendState::OutcomeUnknown);
+    assert!(settled.record.reconciliation_open);
+    (send_id, attempt)
+}
+
+/// A dispatched attempt the homeserver rejected, retryable, with no event
+/// seen: `failed` with reconciliation open.
+async fn rejected_after_marker(store: &Store, txn: &Txn) -> (Uuid, i32) {
+    let (send_id, attempt) = dispatched(store, txn).await;
+    let settled = store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::Failed {
+                error_code: "rate_limited",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.record.state, MediaSendState::Failed);
+    assert!(settled.record.retry_allowed);
+    assert!(settled.record.reconciliation_open);
+    assert_eq!(settled.released.len(), 1);
+    (send_id, attempt)
+}
+
+/// Store an event as sync ingest would: `raw_event` carries `unsigned`,
+/// with `txn_id` as its transaction ID when given. Returns its event ID.
+async fn stored_event(
+    store: &Store,
+    account_id: Uuid,
+    room_id: &str,
+    sender: &str,
+    txn_id: Option<&str>,
+    origin_ts: i64,
+) -> String {
+    let event_id = format!("$evt-{}:localhost", Uuid::new_v4().simple());
+    let content = serde_json::json!({ "msgtype": "m.file", "body": "report.pdf" });
+    let mut unsigned = serde_json::json!({ "age": 12 });
+    if let Some(txn_id) = txn_id {
+        unsigned["transaction_id"] = txn_id.into();
+    }
+    store
+        .upsert_event(&NewEvent {
+            event_id: &event_id,
+            room_id,
+            account_id,
+            sender,
+            origin_ts,
+            event_type: "m.room.message",
+            content: Some(content.clone()),
+            raw_event: serde_json::json!({
+                "type": "m.room.message",
+                "event_id": event_id,
+                "sender": sender,
+                "origin_server_ts": origin_ts,
+                "content": content,
+                "unsigned": unsigned,
+            }),
+            megolm_session_id: None,
+            redacts: None,
+            relates_to: None,
+            decrypted_body_text: None,
+        })
+        .await
+        .expect("store event");
+    event_id
+}
+
+fn now_ms() -> i64 {
+    Utc::now().timestamp_millis()
+}
+
+async fn record(store: &Store, account_id: Uuid, send_id: Uuid) -> axon_store::MediaSendRecord {
+    store
+        .get_media_send(account_id, ROOM, send_id)
+        .await
+        .unwrap()
+        .expect("send")
+}
+
+/// Settling a dispatched attempt looks for its stored event first (ADR 0143
+/// section 2): the event wins over an unknown outcome and over a reported
+/// rejection, and only an event that matches every part counts.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_stored_event_settles_a_dispatched_attempt_as_sent() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+
+    // The worker's answer was lost, but sync stored the event first.
+    let lost = Txn::new(account_id);
+    let (send_id, attempt) = dispatched(&store, &lost).await;
+    let event_id = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(send_id, attempt)),
+        now_ms(),
+    )
+    .await;
+    let settled = store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::OutcomeUnknown,
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.record.state, MediaSendState::Sent);
+    assert_eq!(settled.record.event_id.as_deref(), Some(event_id.as_str()));
+    assert!(!settled.record.reconciliation_open);
+    assert_eq!(settled.consumed.len(), 1);
+
+    // A rejection reported for an attempt whose event is in the room: the
+    // event wins, and the uploads are consumed, not kept for a retry.
+    let rejected = Txn::new(account_id);
+    let (send_id, attempt) = dispatched(&store, &rejected).await;
+    let event_id = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(send_id, attempt)),
+        now_ms(),
+    )
+    .await;
+    let settled = store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::Failed {
+                error_code: "upstream_rejected",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (settled.record.state, settled.record.event_id.as_deref()),
+        (MediaSendState::Sent, Some(event_id.as_str()))
+    );
+    assert_eq!((settled.consumed.len(), settled.released.len()), (1, 0));
+    assert!(!settled.record.retry_allowed);
+
+    // Events that do not prove it: another sender, another room, another
+    // attempt, another account, a client's own transaction ID, and one from
+    // long before the send.
+    let unproven = Txn::new(account_id);
+    let (send_id, attempt) = dispatched(&store, &unproven).await;
+    let txn_id = matrix_transaction_id(send_id, attempt);
+    let other_account = test_account(&store, "media-reconcile-other").await;
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        "@else:localhost",
+        Some(&txn_id),
+        now_ms(),
+    )
+    .await;
+    stored_event(
+        &store,
+        account_id,
+        "!other:localhost",
+        SENDER,
+        Some(&txn_id),
+        now_ms(),
+    )
+    .await;
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(send_id, attempt + 1)),
+        now_ms(),
+    )
+    .await;
+    stored_event(&store, other_account, ROOM, SENDER, Some(&txn_id), now_ms()).await;
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some("m1712345.7"),
+        now_ms(),
+    )
+    .await;
+    stored_event(&store, account_id, ROOM, SENDER, None, now_ms()).await;
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&txn_id),
+        now_ms() - 3 * 60 * 60 * 1000,
+    )
+    .await;
+    let settled = store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::OutcomeUnknown,
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.record.state, MediaSendState::OutcomeUnknown);
+    assert!(settled.record.reconciliation_open);
+
+    // A failure before the marker never looks: nothing was transmitted.
+    let early = Txn::new(account_id);
+    let original = staged(&store, account_id).await;
+    let (send_id, attempt) = early.admit(&store, None, &[original]).await;
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(send_id, attempt)),
+        now_ms(),
+    )
+    .await;
+    let settled = store
+        .settle_media_send(
+            send_id,
+            attempt,
+            MediaSendSettlement::Failed {
+                error_code: "x",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled.record.state, MediaSendState::Failed);
+    assert!(!settled.record.reconciliation_open);
+    assert_eq!(settled.released.len(), 1);
+
+    common::cleanup_account(&pool, other_account).await;
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// Sync ingest's evidence settles an open `outcome_unknown` send once, and
+/// leaves every other send as it is.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn sync_evidence_reconciles_an_open_unknown_send() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+    let txn = Txn::new(account_id);
+    let (send_id, attempt) = unknown(&store, &txn).await;
+    let before = record(&store, account_id, send_id).await;
+    let evidence = |room_id, sender, attempt, event_id| MediaSendEvidence {
+        account_id,
+        room_id,
+        sender,
+        send_id,
+        attempt,
+        event_id,
+    };
+
+    for (what, wrong) in [
+        (
+            "another sender",
+            evidence(ROOM, "@else:localhost", attempt, "$x"),
+        ),
+        ("another attempt", evidence(ROOM, SENDER, attempt + 1, "$x")),
+    ] {
+        match store.reconcile_media_send(&wrong).await.unwrap() {
+            MediaSendReconciliation::Unchanged(Some(r)) => {
+                assert_eq!(r.state, MediaSendState::OutcomeUnknown, "{what}");
+                assert_eq!(r.revision, before.revision, "{what}");
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        store
+            .reconcile_media_send(&evidence("!other:localhost", SENDER, attempt, "$x"))
+            .await
+            .unwrap(),
+        MediaSendReconciliation::Unchanged(None)
+    ));
+    assert!(matches!(
+        store
+            .reconcile_media_send(&MediaSendEvidence {
+                account_id: Uuid::new_v4(),
+                ..evidence(ROOM, SENDER, attempt, "$x")
+            })
+            .await
+            .unwrap(),
+        MediaSendReconciliation::Unchanged(None)
+    ));
+
+    let MediaSendReconciliation::Reconciled(sent) = store
+        .reconcile_media_send(&evidence(ROOM, SENDER, attempt, "$seen"))
+        .await
+        .unwrap()
+    else {
+        panic!("reconciled");
+    };
+    assert_eq!(sent.state, MediaSendState::Sent);
+    assert_eq!(sent.event_id.as_deref(), Some("$seen"));
+    assert!(!sent.reconciliation_open);
+    assert_eq!(sent.revision, before.revision + 1);
+    let status = sent.status().unwrap();
+    assert_eq!(status.state.as_str(), "sent");
+    assert_eq!(status.event_id.as_deref(), Some("$seen"));
+
+    // Seen again, as on a replayed sync: nothing changes.
+    match store
+        .reconcile_media_send(&evidence(ROOM, SENDER, attempt, "$seen"))
+        .await
+        .unwrap()
+    {
+        MediaSendReconciliation::Unchanged(Some(r)) => {
+            assert_eq!((r.state, r.revision), (MediaSendState::Sent, sent.revision));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // An attempt still sending notes the event for its worker, without a
+    // change clients see. No event row was stored, as when ingest's write
+    // failed, and the settlement is `sent` all the same.
+    let running = Txn::new(account_id);
+    let (running_id, running_attempt) = dispatched(&store, &running).await;
+    let revision = record(&store, account_id, running_id).await.revision;
+    match store
+        .reconcile_media_send(&MediaSendEvidence {
+            send_id: running_id,
+            ..evidence(ROOM, SENDER, running_attempt, "$running")
+        })
+        .await
+        .unwrap()
+    {
+        MediaSendReconciliation::Observed(r) => {
+            assert_eq!((r.state, r.revision), (MediaSendState::Sending, revision));
+            assert_eq!(r.event_id, None);
+        }
+        other => panic!("{other:?}"),
+    }
+    let settled = store
+        .settle_media_send(
+            running_id,
+            running_attempt,
+            MediaSendSettlement::OutcomeUnknown,
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (settled.record.state, settled.record.event_id.as_deref()),
+        (MediaSendState::Sent, Some("$running"))
+    );
+    assert!(!settled.record.reconciliation_open);
+    assert_eq!(settled.consumed.len(), 1);
+    // A rejection reported for such an attempt is overridden the same way.
+    let rejected = Txn::new(account_id);
+    let (rejected_id, rejected_attempt) = dispatched(&store, &rejected).await;
+    assert!(matches!(
+        store
+            .reconcile_media_send(&MediaSendEvidence {
+                send_id: rejected_id,
+                ..evidence(ROOM, SENDER, rejected_attempt, "$rejected")
+            })
+            .await
+            .unwrap(),
+        MediaSendReconciliation::Observed(_)
+    ));
+    let settled = store
+        .settle_media_send(
+            rejected_id,
+            rejected_attempt,
+            MediaSendSettlement::Failed {
+                error_code: "rate_limited",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (settled.record.state, settled.record.event_id.as_deref()),
+        (MediaSendState::Sent, Some("$rejected"))
+    );
+    assert_eq!((settled.consumed.len(), settled.released.len()), (1, 0));
+
+    // A closed reconciliation stays closed.
+    let closed = Txn::new(account_id);
+    let (closed_id, closed_attempt) = unknown(&store, &closed).await;
+    sqlx_core::query::query(
+        "UPDATE media_sends SET reconciliation_open = false WHERE send_id = $1",
+    )
+    .bind(closed_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    match store
+        .reconcile_media_send(&MediaSendEvidence {
+            send_id: closed_id,
+            ..evidence(ROOM, SENDER, closed_attempt, "$late")
+        })
+        .await
+        .unwrap()
+    {
+        MediaSendReconciliation::Unchanged(Some(r)) => {
+            assert_eq!(r.state, MediaSendState::OutcomeUnknown);
+            assert!(!r.reconciliation_open);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// The sweep settles each open `outcome_unknown` send whose event is stored,
+/// for one account or for every account, and nothing else.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn the_sweep_reconciles_stored_events_of_open_unknown_sends() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+    let other_account = test_account(&store, "media-reconcile-other").await;
+
+    let found = Txn::new(account_id);
+    let (found_id, found_attempt) = unknown(&store, &found).await;
+    let found_event = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(found_id, found_attempt)),
+        now_ms(),
+    )
+    .await;
+    let missing = Txn::new(account_id);
+    let (missing_id, _) = unknown(&store, &missing).await;
+    let closed = Txn::new(account_id);
+    let (closed_id, closed_attempt) = unknown(&store, &closed).await;
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(closed_id, closed_attempt)),
+        now_ms(),
+    )
+    .await;
+    sqlx_core::query::query(
+        "UPDATE media_sends SET reconciliation_open = false WHERE send_id = $1",
+    )
+    .bind(closed_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rejected = Txn::new(account_id);
+    let (rejected_id, rejected_attempt) = rejected_after_marker(&store, &rejected).await;
+    let rejected_event = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(rejected_id, rejected_attempt)),
+        now_ms(),
+    )
+    .await;
+    let early = Txn::new(account_id);
+    let early_upload = staged(&store, account_id).await;
+    let (early_id, early_attempt) = early.admit(&store, None, &[early_upload]).await;
+    store
+        .settle_media_send(
+            early_id,
+            early_attempt,
+            MediaSendSettlement::Failed {
+                error_code: "upload_failed",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(early_id, early_attempt)),
+        now_ms(),
+    )
+    .await;
+    let elsewhere = Txn::new(other_account);
+    let (elsewhere_id, elsewhere_attempt) = unknown(&store, &elsewhere).await;
+    stored_event(
+        &store,
+        other_account,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(elsewhere_id, elsewhere_attempt)),
+        now_ms(),
+    )
+    .await;
+    let before = record(&store, account_id, found_id).await.revision;
+
+    let swept = store
+        .reconcile_media_sends_from_events(Some(account_id))
+        .await
+        .unwrap();
+    let mut swept_ids = swept.iter().map(|r| r.send_id).collect::<Vec<_>>();
+    swept_ids.sort();
+    let mut expected = vec![found_id, rejected_id];
+    expected.sort();
+    assert_eq!(swept_ids, expected);
+    let rejected_now = swept.iter().find(|r| r.send_id == rejected_id).unwrap();
+    assert_eq!(
+        (rejected_now.state, rejected_now.event_id.as_deref()),
+        (MediaSendState::Sent, Some(rejected_event.as_str()))
+    );
+    assert!(!rejected_now.retry_allowed);
+    assert_eq!(rejected_now.error_code, None);
+    let early_now = record(&store, account_id, early_id).await;
+    assert_eq!(
+        (early_now.state, early_now.reconciliation_open),
+        (MediaSendState::Failed, false)
+    );
+    let sent = swept.iter().find(|r| r.send_id == found_id).unwrap();
+    assert_eq!(sent.state, MediaSendState::Sent);
+    assert_eq!(sent.event_id.as_deref(), Some(found_event.as_str()));
+    assert!(!sent.reconciliation_open);
+    assert_eq!(sent.revision, before + 1);
+    assert_eq!(
+        record(&store, account_id, missing_id).await.state,
+        MediaSendState::OutcomeUnknown
+    );
+    let closed_now = record(&store, account_id, closed_id).await;
+    assert_eq!(
+        (closed_now.state, closed_now.reconciliation_open),
+        (MediaSendState::OutcomeUnknown, false)
+    );
+    assert!(store
+        .reconcile_media_sends_from_events(Some(account_id))
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Every account: the other account's send now, and only it.
+    let swept = store.reconcile_media_sends_from_events(None).await.unwrap();
+    assert!(swept.iter().any(|r| r.send_id == elsewhere_id));
+    assert!(swept
+        .iter()
+        .all(|r| r.send_id != missing_id && r.send_id != closed_id));
+
+    common::cleanup_account(&pool, other_account).await;
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// Boot recovery settles an attempt interrupted after its marker as `sent`
+/// when its event is stored, and sweeps up stored events of sends that
+/// were already `outcome_unknown`.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn boot_recovery_settles_dispatched_attempts_with_stored_events_as_sent() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+
+    let interrupted = Txn::new(account_id);
+    let (interrupted_id, interrupted_attempt) = dispatched(&store, &interrupted).await;
+    let interrupted_event = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(interrupted_id, interrupted_attempt)),
+        now_ms(),
+    )
+    .await;
+    let earlier = Txn::new(account_id);
+    let (earlier_id, earlier_attempt) = unknown(&store, &earlier).await;
+    let earlier_event = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(earlier_id, earlier_attempt)),
+        now_ms(),
+    )
+    .await;
+
+    let recovery = store.recover_media_sends(QUEUE).await.unwrap();
+    let settled = recovery
+        .dispatched
+        .iter()
+        .find(|s| s.record.send_id == interrupted_id)
+        .expect("settled at boot");
+    assert_eq!(settled.record.state, MediaSendState::Sent);
+    assert_eq!(
+        settled.record.event_id.as_deref(),
+        Some(interrupted_event.as_str())
+    );
+    assert_eq!(settled.consumed.len(), 1);
+    let reconciled = recovery
+        .reconciled
+        .iter()
+        .find(|r| r.send_id == earlier_id)
+        .expect("reconciled at boot");
+    assert_eq!(reconciled.event_id.as_deref(), Some(earlier_event.as_str()));
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// The race the row lock closes: a settlement that looked for the event
+/// before ingest stored it holds the send's lock while ingest reconciles.
+/// Ingest waits for it and reconciles the `outcome_unknown` it leaves,
+/// rather than seeing `sending` and leaving the send unknown.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn sync_evidence_waits_for_a_settlement_in_progress() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+    let txn = Txn::new(account_id);
+    let (send_id, attempt) = dispatched(&store, &txn).await;
+
+    // The settlement's transaction: lock, find no event, then settle.
+    let mut settling = pool.begin().await.unwrap();
+    sqlx_core::query::query("SELECT send_id FROM media_sends WHERE send_id = $1 FOR UPDATE")
+        .bind(send_id)
+        .execute(&mut *settling)
+        .await
+        .unwrap();
+    let reconcile = tokio::spawn({
+        let store = store.clone();
+        async move {
+            store
+                .reconcile_media_send(&MediaSendEvidence {
+                    account_id,
+                    room_id: ROOM,
+                    sender: SENDER,
+                    send_id,
+                    attempt,
+                    event_id: "$raced",
+                })
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!reconcile.is_finished(), "waits for the settlement's lock");
+    sqlx_core::query::query(
+        "UPDATE media_sends SET state = 'outcome_unknown', reconciliation_open = true, \
+           settled_at = now(), revision = revision + 1 WHERE send_id = $1",
+    )
+    .bind(send_id)
+    .execute(&mut *settling)
+    .await
+    .unwrap();
+    settling.commit().await.unwrap();
+
+    let MediaSendReconciliation::Reconciled(sent) = reconcile.await.unwrap().unwrap() else {
+        panic!("reconciled after the settlement");
+    };
+    assert_eq!(sent.state, MediaSendState::Sent);
+    assert_eq!(sent.event_id.as_deref(), Some("$raced"));
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// A rejection reported after the dispatch marker, then the event arrives:
+/// the send becomes `sent` and takes no retry, whether ingest records the
+/// event, a retry is being admitted when it does, or the retry finds the
+/// stored event first.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_event_after_a_rejection_settles_it_sent_and_ends_its_retries() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+    let evidence = |send_id, attempt, event_id| MediaSendEvidence {
+        account_id,
+        room_id: ROOM,
+        sender: SENDER,
+        send_id,
+        attempt,
+        event_id,
+    };
+
+    // Ingest sees the event after the rejection was recorded.
+    let seen = Txn::new(account_id);
+    let (send_id, attempt) = rejected_after_marker(&store, &seen).await;
+    let before = record(&store, account_id, send_id).await.revision;
+    let MediaSendReconciliation::Reconciled(sent) = store
+        .reconcile_media_send(&evidence(send_id, attempt, "$late"))
+        .await
+        .unwrap()
+    else {
+        panic!("reconciled");
+    };
+    assert_eq!(
+        (sent.state, sent.event_id.as_deref()),
+        (MediaSendState::Sent, Some("$late"))
+    );
+    assert_eq!(
+        (sent.error_code.as_deref(), sent.retry_allowed),
+        (None, false)
+    );
+    assert!(!sent.reconciliation_open);
+    assert_eq!(sent.revision, before + 1);
+    let retry_upload = staged(&store, account_id).await;
+    assert!(matches!(
+        seen.begin(&store, Some(attempt), &[retry_upload]).await,
+        MediaSendAdmission::Existing(r) if r.state == MediaSendState::Sent
+    ));
+    assert_eq!(
+        upload_row(&pool, retry_upload).await,
+        Some(("staged".into(), None))
+    );
+
+    // A retry is being admitted when ingest sees the event: it is called
+    // off, its claims released, and accepting it finds nothing.
+    let racing = Txn::new(account_id);
+    let (send_id, attempt) = rejected_after_marker(&store, &racing).await;
+    let retry_upload = staged(&store, account_id).await;
+    let MediaSendAdmission::Reserved {
+        attempt: retry_attempt,
+        ..
+    } = racing.begin(&store, Some(attempt), &[retry_upload]).await
+    else {
+        panic!("retry reserved");
+    };
+    assert_eq!(
+        upload_row(&pool, retry_upload).await,
+        Some(("sending".into(), Some(send_id)))
+    );
+    let MediaSendReconciliation::Reconciled(sent) = store
+        .reconcile_media_send(&evidence(send_id, attempt, "$during"))
+        .await
+        .unwrap()
+    else {
+        panic!("reconciled");
+    };
+    assert_eq!(sent.state, MediaSendState::Sent);
+    assert_eq!(sent.provisional, None);
+    assert_eq!(
+        upload_row(&pool, retry_upload).await,
+        Some(("staged".into(), None))
+    );
+    let request = serde_json::json!({ "upload_id": retry_upload });
+    assert!(store
+        .accept_media_send(&MediaSendAcceptance {
+            send_id,
+            attempt: retry_attempt,
+            identity: &racing.identity,
+            request: &request,
+            thumbnail: None,
+            queue_window: QUEUE,
+        })
+        .await
+        .unwrap()
+        .is_none());
+    assert!(!store
+        .abandon_media_send_admission(send_id, retry_attempt)
+        .await
+        .unwrap());
+    assert_eq!(
+        record(&store, account_id, send_id).await.state,
+        MediaSendState::Sent
+    );
+
+    // The event was stored but ingest did not record it, and a retry comes
+    // first: admission finds the event and reserves nothing.
+    let unrecorded = Txn::new(account_id);
+    let (send_id, attempt) = rejected_after_marker(&store, &unrecorded).await;
+    let event_id = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(send_id, attempt)),
+        now_ms(),
+    )
+    .await;
+    let retry_upload = staged(&store, account_id).await;
+    let MediaSendAdmission::Reconciled(sent) = unrecorded
+        .begin(&store, Some(attempt), &[retry_upload])
+        .await
+    else {
+        panic!("reconciled at admission");
+    };
+    assert_eq!(
+        (sent.state, sent.event_id.as_deref()),
+        (MediaSendState::Sent, Some(event_id.as_str()))
+    );
+    assert_eq!(sent.provisional, None);
+    assert_eq!(
+        upload_row(&pool, retry_upload).await,
+        Some(("staged".into(), None))
+    );
+
+    // Without its event, the rejected attempt is retried as before, and the
+    // new attempt starts with reconciliation closed.
+    let plain = Txn::new(account_id);
+    let (send_id, attempt) = rejected_after_marker(&store, &plain).await;
+    let retry_upload = staged(&store, account_id).await;
+    let (_, second) = plain.admit(&store, Some(attempt), &[retry_upload]).await;
+    let now = record(&store, account_id, send_id).await;
+    assert_eq!((now.attempt, now.state), (second, MediaSendState::Queued));
+    assert!(!now.reconciliation_open);
+    // The first attempt's event no longer settles anything.
+    assert!(matches!(
+        store
+            .reconcile_media_send(&evidence(send_id, attempt, "$old"))
+            .await
+            .unwrap(),
+        MediaSendReconciliation::Unchanged(Some(r)) if r.state == MediaSendState::Queued
+    ));
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// Review finding: one send that fails to reconcile neither stops boot
+/// recovery nor drops the sends the sweep already reconciled; it is left
+/// open for the next pass.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_send_that_fails_to_reconcile_is_skipped_and_left_open() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-reconcile").await;
+
+    let mut sends = Vec::new();
+    for _ in 0..2 {
+        let txn = Txn::new(account_id);
+        let (send_id, attempt) = unknown(&store, &txn).await;
+        let event_id = stored_event(
+            &store,
+            account_id,
+            ROOM,
+            SENDER,
+            Some(&matrix_transaction_id(send_id, attempt)),
+            now_ms(),
+        )
+        .await;
+        sends.push((send_id, event_id));
+    }
+    let (stuck_id, stuck_event) = sends[0].clone();
+    let (reconciled_id, reconciled_event) = sends[1].clone();
+
+    let trigger = format!("reconcile_test_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!(
+            "CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'injected failure' USING ERRCODE = '40P01'; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {trigger} BEFORE UPDATE ON media_sends FOR EACH ROW \
+             WHEN (OLD.send_id = '{stuck_id}') EXECUTE FUNCTION {trigger}()"
+        ),
+    ] {
+        sqlx_core::query::query(&sql).execute(&pool).await.unwrap();
+    }
+    let recovery = store.recover_media_sends(QUEUE).await;
+    for sql in [
+        format!("DROP TRIGGER {trigger} ON media_sends"),
+        format!("DROP FUNCTION {trigger}()"),
+    ] {
+        sqlx_core::query::query(&sql).execute(&pool).await.unwrap();
+    }
+    let recovery = recovery.expect("boot recovery does not fail on one send");
+    let reconciled: Vec<_> = recovery
+        .reconciled
+        .iter()
+        .filter(|r| r.account_id == account_id)
+        .map(|r| (r.send_id, r.event_id.clone()))
+        .collect();
+    assert_eq!(reconciled, [(reconciled_id, Some(reconciled_event))]);
+    let stuck = record(&store, account_id, stuck_id).await;
+    assert_eq!(
+        (stuck.state, stuck.reconciliation_open),
+        (MediaSendState::OutcomeUnknown, true)
+    );
+
+    let swept = store
+        .reconcile_media_sends_from_events(Some(account_id))
+        .await
+        .unwrap();
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].send_id, stuck_id);
+    assert_eq!(swept[0].event_id.as_deref(), Some(stuck_event.as_str()));
+
+    common::cleanup_account(&pool, account_id).await;
 }

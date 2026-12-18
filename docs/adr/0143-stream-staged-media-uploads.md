@@ -107,12 +107,15 @@ This includes the small crash window between committing the marker and handing t
 The worker never dispatches that send again after an unknown outcome.
 If the sending device observes a matching `unsigned.transaction_id` on an event from its own Matrix identity in the exact room, reconcile the job to `sent` using that event ID.
 Record that positive evidence in the durable ingest path before the sync position can advance past it, including for encrypted events, and let it win over any racing unknown result.
+It also wins over a rejection recorded after the dispatch marker, because an earlier transmission of the same attempt can be stored before a later one is rejected.
+Such a `failed` send keeps `reconciliation_open` until its event is seen, a retry of it is accepted, or logout closes it; clients see the flag only on `outcome_unknown`.
+Admitting a retry of that send first looks for its event and, if the event is stored, answers with the `sent` status instead.
 A missing transaction ID or a timeline gap leaves the state unknown.
 Keep the compact terminal records, canonical fingerprint and accepted attempt selectors for the account's lifetime so expiry cannot turn a replay into a new send.
 
 On logout, block new admissions and new event requests, including auth resends, and settle active work using the dispatch boundary.
 Before stopping the original device's sync and invalidating its session, allow that existing sync task up to five seconds to record positive evidence for outstanding ambiguous attempts.
-Keep confirmed event IDs and close reconciliation durably for any remaining `outcome_unknown` sends, incrementing their status revision.
+Keep confirmed event IDs and close reconciliation durably for any remaining `outcome_unknown` sends and `failed` sends rejected after their marker, incrementing their status revision.
 Startup completes this settlement for an interrupted logout before allowing the account to resume work.
 A replacement session uses a new device and cannot supply the old device's transaction evidence.
 The status GET remains readable for deactivated accounts under the usual account authorization so clients can observe the final status.

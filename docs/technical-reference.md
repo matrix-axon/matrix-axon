@@ -408,6 +408,17 @@ A repeat of an accepted request returns the send's status and sends nothing.
 A failed send that allows a retry can be admitted again with `retry_of`; its uploads stay staged for at most 15 minutes after the failure.
 The event request goes out only after a dispatch marker is committed, and an attempt that may have reached the homeserver without an answer ends `outcome_unknown` and is never sent again.
 
+An `outcome_unknown` send becomes `sent` when sync brings back an event from the account's own user in that room whose `unsigned.transaction_id` is the attempt's Matrix transaction ID, `axon-media-async-<send_id>-<attempt>` ([issue 1464](https://github.com/matrix-axon/matrix-axon/issues/1464)).
+So does a send whose event request the homeserver rejected after it went out, because the event is in the room after all.
+If sync sees that event before a retry of the send is accepted, the send can no longer be retried into a second one ([issue 1539](https://github.com/matrix-axon/matrix-axon/issues/1539) covers a retry accepted first).
+The homeserver includes that field only for the device that sent the event, and it survives decryption, so encrypted rooms reconcile the same way.
+Sync records it whether the event arrives live or in a page of history, and even if the event itself could not be stored or belongs to a room purged after leaving (`sync.purge_on_leave`).
+An attempt whose event sync has seen settles `sent` when its own answer arrives, even if that answer was lost or reported a rejection.
+A retry of a rejected attempt whose event is stored is answered with the `sent` status and sends nothing.
+Every 15 seconds the worker's maintenance pass also settles any such send whose event is stored, in case sync could not record it.
+Each such change increases the status `revision` and goes out as `media_send.updated`.
+Without such an event the outcome stays as it was, and an `outcome_unknown` send is never dispatched again.
+
 These limits are fixed:
 
 - At most 16 sends are admitted, queued or running at once, across all accounts.
@@ -415,8 +426,8 @@ These limits are fixed:
 - Queued sends run in turn across accounts, `media.max_concurrent_upstream_uploads` at once, and only once the account's sync is `ready`.
 - A send that waits 15 minutes for a worker fails with the retryable code `queue_timeout`.
 
-At startup, before any upload is touched, Axon releases admissions a restart interrupted, queues again any attempt that had not reached its dispatch marker, and settles any that had as `outcome_unknown`.
-Logs at `INFO` record each send's acceptance, start and settlement with its account, room, send id, attempt, state, event id or error code, and timing.
+At startup, before any upload is touched, Axon releases admissions a restart interrupted, queues again any attempt that had not reached its dispatch marker, and settles any that had as `sent` if its event is stored and `outcome_unknown` otherwise.
+Logs at `INFO` record each send's acceptance, start and settlement with its account, room, send id, attempt, state, event id or error code, and timing, and each reconciliation with the event that proved it.
 
 ## Base path
 

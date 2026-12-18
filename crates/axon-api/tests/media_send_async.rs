@@ -1,5 +1,5 @@
 //! Handler and worker tests for asynchronous `send-media` (ADR 0143 sections
-//! 1, 2 and 5; issue 1463).
+//! 1, 2 and 5; issues 1463 and 1464).
 //!
 //! They need Postgres and are `#[ignore]`d by default. The worker's queue
 //! adopts every account's queued sends, so run them one at a time on a fresh
@@ -23,10 +23,11 @@ use axon_api::{
     StagedUploadService, SyncStateProvider, UploadStream,
 };
 use axon_core::media_attempt::{
-    failure_codes, MediaAttempt, MediaAttemptFailure, MediaAttemptOutcome, MediaSendLedger,
+    failure_codes, matrix_transaction_id, MediaAttempt, MediaAttemptFailure, MediaAttemptOutcome,
+    MediaSendLedger,
 };
 use axon_core::LiveFrame;
-use axon_store::{MediaUploadKind, MediaUploadState, NewMediaUpload, Store};
+use axon_store::{MediaUploadKind, MediaUploadState, NewEvent, NewMediaUpload, Store};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
@@ -108,6 +109,10 @@ enum Script {
     Panic,
     /// Upload, then wait for `release` before the marker and success.
     Hold(Arc<tokio::sync::Notify>),
+    /// Upload and mark, then wait for `release` and lose the response.
+    UnknownAfter(Arc<tokio::sync::Notify>),
+    /// Upload and mark, then report a rejection of the event request.
+    RejectedAfterMarker(MediaAttemptFailure),
 }
 
 /// One attempt as the sender saw it.
@@ -188,15 +193,25 @@ impl MessageSender for AttemptSender {
         let event_id = format!("$sent-{}-{}", attempt.send_id, attempt.attempt);
         match script {
             Script::Fail(failure) => MediaAttemptOutcome::Failed(failure),
+            Script::RejectedAfterMarker(failure) => {
+                ledger.uploaded().await.expect("uploaded");
+                ledger.mark_dispatched().await.expect("marked");
+                MediaAttemptOutcome::Failed(failure)
+            }
             Script::Panic => panic!("a scripted panic"),
-            Script::Sent | Script::Unknown | Script::Hold(_) => {
+            Script::Sent | Script::Unknown | Script::Hold(_) | Script::UnknownAfter(_) => {
                 ledger.uploaded().await.expect("uploaded");
                 if let Script::Hold(release) = &script {
                     release.notified().await;
                 }
                 ledger.mark_dispatched().await.expect("marked");
+                if let Script::UnknownAfter(release) = &script {
+                    release.notified().await;
+                }
                 match script {
-                    Script::Unknown => MediaAttemptOutcome::OutcomeUnknown,
+                    Script::Unknown | Script::UnknownAfter(_) => {
+                        MediaAttemptOutcome::OutcomeUnknown
+                    }
                     _ => MediaAttemptOutcome::Sent { event_id },
                 }
             }
@@ -1168,5 +1183,166 @@ async fn the_capability_is_advertised() {
     let h = harness([]).await;
     let response = h.request("GET", "/v1/capabilities", None).await;
     assert_eq!(response.json["data"]["send_media_async"], true);
+    h.cleanup().await;
+}
+
+/// Store the event sync would have stored for `send_id`'s first attempt:
+/// from the send's own Matrix user, carrying its transaction ID.
+async fn store_own_event(h: &Harness, send_id: &str) -> String {
+    let send_id: Uuid = send_id.parse().unwrap();
+    let record = h
+        .store
+        .get_media_send(h.account_id, ROOM, send_id)
+        .await
+        .unwrap()
+        .expect("send");
+    let sender = record.identity.matrix_user_id;
+    let event_id = format!("$seen-{}", send_id.simple());
+    let content = json!({ "msgtype": "m.image", "body": "a.png", "url": "mxc://hs/a" });
+    h.store
+        .upsert_event(&NewEvent {
+            event_id: &event_id,
+            room_id: ROOM,
+            account_id: h.account_id,
+            sender: &sender,
+            origin_ts: Utc::now().timestamp_millis(),
+            event_type: "m.room.message",
+            content: Some(content.clone()),
+            raw_event: json!({
+                "type": "m.room.message", "event_id": event_id, "sender": sender,
+                "content": content,
+                "unsigned": { "transaction_id": matrix_transaction_id(send_id, 1) },
+            }),
+            megolm_session_id: None,
+            redacts: None,
+            relates_to: None,
+            decrypted_body_text: None,
+        })
+        .await
+        .expect("store event");
+    event_id
+}
+
+/// ADR 0143 section 2: sync stored the event while the attempt waited for
+/// its response, then the response was lost. The attempt settles `sent`
+/// with that event, never `outcome_unknown`, and its uploads are consumed.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_attempt_whose_event_is_stored_settles_sent_though_its_answer_was_lost() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut h = harness([Script::UnknownAfter(release.clone())]).await;
+    let upload = h.staged(MediaUploadKind::Image).await;
+    let accepted = h.post(body(upload, "t-seen-first")).await;
+    let send_id = accepted.json["data"]["send_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.until(&send_id, "sending").await;
+    // The marker is committed just before the worker waits.
+    for _ in 0..200 {
+        let record = h
+            .store
+            .get_media_send(h.account_id, ROOM, send_id.parse().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        if record.dispatched_attempt == Some(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let event_id = store_own_event(&h, &send_id).await;
+    release.notify_one();
+    let sent = h.until(&send_id, "sent").await;
+    assert_eq!(sent["event_id"], event_id.as_str());
+    assert_eq!(h.upload_state(upload).await, None, "consumed");
+    let states = h.states(&send_id);
+    assert!(
+        states.iter().all(|(_, state)| state != "outcome_unknown"),
+        "{states:?}"
+    );
+    assert_eq!(states.last().map(|(_, s)| s.as_str()), Some("sent"));
+    h.cleanup().await;
+}
+
+/// ADR 0143 section 2: an `outcome_unknown` send whose event is stored, but
+/// whose reconciliation sync ingest did not record, is settled `sent` by
+/// the maintenance pass and published. Waits for one maintenance tick.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn the_maintenance_pass_reconciles_an_unknown_send_from_its_stored_event() {
+    let mut h = harness([Script::Unknown]).await;
+    let upload = h.staged(MediaUploadKind::Image).await;
+    let accepted = h.post(body(upload, "t-swept")).await;
+    let send_id = accepted.json["data"]["send_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let unknown = h.until(&send_id, "outcome_unknown").await;
+    let revision = unknown["revision"].as_i64().unwrap();
+    let event_id = store_own_event(&h, &send_id).await;
+    let mut sent = None;
+    for _ in 0..160 {
+        let status = h.get(&send_id).await;
+        if status.json["data"]["state"] == "sent" {
+            sent = Some(status.json["data"].clone());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let sent = sent.expect("reconciled within a maintenance tick");
+    assert_eq!(sent["event_id"], event_id.as_str());
+    assert_eq!(sent["revision"], revision + 1);
+    assert!(
+        sent.get("reconciliation_open").is_none(),
+        "outcome_unknown only"
+    );
+    let states = h.states(&send_id);
+    assert_eq!(states.last(), Some(&(revision + 1, "sent".to_owned())));
+    h.cleanup().await;
+}
+
+/// ADR 0143 section 2: the homeserver rejected the event request after the
+/// marker, but the event is in the room after all, stored by sync without
+/// the reconciliation being recorded. A retry finds the event: it answers
+/// `200` with the send `sent`, publishes that, and sends nothing again.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_retry_of_a_rejected_attempt_whose_event_is_stored_is_answered_sent() {
+    let mut h = harness([Script::RejectedAfterMarker(MediaAttemptFailure::retryable(
+        failure_codes::RATE_LIMITED,
+    ))])
+    .await;
+    let first = h.staged(MediaUploadKind::Image).await;
+    let accepted = h.post(body(first, "t-rejected-seen")).await;
+    let send_id = accepted.json["data"]["send_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let failed = h.until(&send_id, "failed").await;
+    assert_eq!(
+        failed["error"],
+        json!({"code": "rate_limited", "retry_allowed": true})
+    );
+    let event_id = store_own_event(&h, &send_id).await;
+
+    let replacement = h.staged(MediaUploadKind::Image).await;
+    let mut retry = body(replacement, "t-rejected-seen");
+    retry["retry_of"] = json!(1);
+    let answered = h.post(retry).await;
+    assert_eq!(answered.status, StatusCode::OK, "{}", answered.json);
+    assert_eq!(answered.json["data"]["state"], "sent");
+    assert_eq!(answered.json["data"]["attempt"], 1);
+    assert_eq!(answered.json["data"]["event_id"], event_id.as_str());
+    assert!(answered.json["data"].get("error").is_none());
+    assert_eq!(
+        h.upload_state(replacement).await,
+        Some(MediaUploadState::Staged),
+        "the retry claimed nothing"
+    );
+    let states = h.states(&send_id);
+    assert_eq!(states.last().map(|(_, s)| s.as_str()), Some("sent"));
+    let attempts: Vec<_> = h.sender.seen().iter().map(|s| s.attempt).collect();
+    assert_eq!(attempts, [1]);
     h.cleanup().await;
 }
