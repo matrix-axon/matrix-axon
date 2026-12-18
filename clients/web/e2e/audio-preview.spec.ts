@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import {
   ACCOUNT_ID,
   ROOM_ID,
@@ -39,7 +39,7 @@ function silentWav(): Buffer {
  * width came from the player, and Chromium resolves that cycle to nothing.
  * jsdom has no layout, so only a real engine can see it.
  */
-test('the lightbox audio player has a usable width', async ({ page }) => {
+async function openAudio(page: Page) {
   await page.route(/\/rooms\/[^/]+\/timeline(\?|$)/, (route) =>
     route.fulfill({
       json: {
@@ -95,8 +95,30 @@ test('the lightbox audio player has a usable width', async ({ page }) => {
 
   const audio = page.getByRole('dialog').locator('audio')
   // Attached, not visible: a zero-width element is not "visible", and that
-  // is the very failure this guards, which should read as a width.
+  // is the very failure these guard, which should read as a width.
   await expect(audio).toHaveCount(1)
+  return audio
+}
+
+test('the lightbox audio player has a usable width', async ({ page }) => {
+  const audio = await openAudio(page)
   const box = await audio.boundingBox()
   expect(box?.width ?? 0).toBeGreaterThanOrEqual(280)
+})
+
+/**
+ * The width is a fixed 360px, so the player must still give way on a screen
+ * narrower than that. 280px rather than a phone's 320px: down to about 300px,
+ * flex shrinking fits the player by itself, and only below that does Firefox
+ * need `.media-player`'s `max-width: 100%` to keep it on screen.
+ */
+test('the lightbox audio player shrinks to fit a narrow screen', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 280, height: 640 })
+  const audio = await openAudio(page)
+  const box = (await audio.boundingBox())!
+  expect(box.width).toBeGreaterThanOrEqual(240)
+  expect(box.x).toBeGreaterThanOrEqual(0)
+  expect(box.x + box.width).toBeLessThanOrEqual(280)
 })
