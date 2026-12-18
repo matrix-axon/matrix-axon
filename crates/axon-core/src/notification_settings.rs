@@ -4,8 +4,9 @@
 //! so the two sibling crates share one type without depending on each other.
 //!
 //! Every value here is a reading of the account's Matrix push rules, which
-//! matrix-sdk's `NotificationSettings` maps onto room modes. Axon stores none
-//! of it: the homeserver's `m.push_rules` is the only copy.
+//! matrix-sdk's `NotificationSettings` maps onto room modes. The homeserver's
+//! `m.push_rules` is the source of truth; Axon only caches each room's modes
+//! for the room list ([`RoomListNotification`]).
 
 /// How a room notifies, as matrix-sdk's `RoomNotificationMode` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,6 +38,20 @@ pub struct RoomNotificationState {
     /// The mode in force: the room's own, or else the account default for
     /// the room's kind (group or one-to-one, encrypted or not).
     pub effective: RoomNotificationMode,
+}
+
+/// A room's notification modes as the room list shows them. Unlike
+/// [`RoomNotificationState`], which may ask the homeserver whether the room is
+/// encrypted, this is computed from local state alone for every joined room,
+/// so the mode in force can be unknown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RoomListNotification {
+    /// The room's own setting, or [`RoomNotificationSetting::Default`].
+    pub setting: RoomNotificationSetting,
+    /// The mode in force. `None` only for a room on `Default` whose
+    /// encryption is not known yet, when the account's defaults for encrypted
+    /// and unencrypted rooms differ.
+    pub effective: Option<RoomNotificationMode>,
 }
 
 /// A mode an account default can hold. matrix-sdk stores a default as the

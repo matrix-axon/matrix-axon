@@ -161,6 +161,8 @@ export function persistable(room: RoomDto): RoomDto {
     highlight_count: count(room.highlight_count),
     unread_message_count: count(room.unread_message_count),
     is_direct: room.is_direct === true,
+    notification_mode: room.notification_mode ?? null,
+    effective_notification_mode: room.effective_notification_mode ?? null,
     tags: persistableTags(room.tags),
   } satisfies Required<Omit<RoomDto, UnpersistedRoomField>>
 }

@@ -242,6 +242,17 @@ pub struct RoomDto {
     /// Whether this room appears in the account's global `m.direct` map
     /// (ADR 0103 / ADR 0055 Tier 1).
     pub is_direct: bool,
+    /// The room's own notification setting, or `default` (ADR 0145 § 1): the
+    /// `mode` that `GET …/rooms/{room_id}/notification-mode` returns, cached
+    /// for the list. `null` until the sync engine has captured the room, and
+    /// absent from a server older than this field. A change reaches the list
+    /// just before `notification_settings.changed` is sent.
+    pub notification_mode: Option<RoomNotificationSettingDto>,
+    /// The mode in force, like that route's `effective_mode`. Also `null` for
+    /// a room on `default` while the server does not know whether the room is
+    /// encrypted and the account's defaults differ on that; the route asks
+    /// the homeserver instead.
+    pub effective_notification_mode: Option<NotificationModeDto>,
 }
 
 /// `GET /v1/rooms`: the room list, in full or as a delta (ADR 0134).
@@ -382,6 +393,11 @@ impl From<RoomSummary> for RoomDto {
             unread_message_count: r.unread_message_count,
             tags: r.tags.into_iter().map(RoomTag::from).collect(),
             is_direct: r.is_direct,
+            notification_mode: r.notification.map(|modes| modes.setting.into()),
+            effective_notification_mode: r
+                .notification
+                .and_then(|modes| modes.effective)
+                .map(NotificationModeDto::from),
         }
     }
 }

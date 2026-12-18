@@ -1052,6 +1052,17 @@ impl RoomSettingsSender for NoopRoomSettingsSender {
             "room-settings port is not configured".to_owned(),
         ))
     }
+
+    async fn set_direct(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+        _direct: bool,
+    ) -> Result<(), SendError> {
+        Err(SendError::Unavailable(
+            "room-settings port is not configured".to_owned(),
+        ))
+    }
 }
 
 /// The default `power_levels` port when the binary hasn't injected one:

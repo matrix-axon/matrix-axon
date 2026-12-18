@@ -728,6 +728,11 @@ fn routes(state: AppState) -> Router {
             "/v1/accounts/{account_id}/rooms/{room_id}/tags/{tag}",
             put(routes::room_settings::set_room_tag).delete(routes::room_settings::remove_room_tag),
         )
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/direct",
+            put(routes::room_settings::set_room_direct)
+                .delete(routes::room_settings::clear_room_direct),
+        )
         // Power levels (ADR 0068, M19e): role thresholds and per-user levels,
         // merged into one `m.room.power_levels` write, split from the M19d
         // block above because a bad write here can permanently strand the

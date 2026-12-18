@@ -12,6 +12,7 @@
 
 mod common;
 
+use axon_core::{RoomListNotification, RoomNotificationMode, RoomNotificationSetting};
 use axon_store::{
     AccountDataUpsert, AccountState, RoomListRead, RoomStateUpsert, RoomUnreadCounts, Store,
 };
@@ -29,10 +30,10 @@ fn room(prefix: &str) -> String {
 /// past, well behind any cursor's overlap, so the next delta holds only what a
 /// test writes after this.
 ///
-/// The unread and tag rows keep their `updated_at` up to date with a trigger on
-/// UPDATE, so they are deleted and re-inserted with an explicit time instead.
-/// Deleting the unread rows bumps their summaries (ADR 0134), so the summaries
-/// are backdated last.
+/// The unread, tag and notification-mode rows keep their `updated_at` up to
+/// date with a trigger on UPDATE, so they are deleted and re-inserted with an
+/// explicit time instead. Deleting the unread and mode rows bumps their
+/// summaries (ADR 0134), so the summaries are backdated last.
 async fn backdate(pool: &PgPool, account_id: Uuid) {
     let mut tx = pool.begin().await.expect("begin");
     let unread: Vec<(String, i64, i64, i64)> = sqlx_core::query_as::query_as(
@@ -78,6 +79,28 @@ async fn backdate(pool: &PgPool, account_id: Uuid) {
         .execute(&mut *tx)
         .await
         .expect("restore tag");
+    }
+    let modes: Vec<(String, String, Option<String>)> = sqlx_core::query_as::query_as(
+        "DELETE FROM room_notification_modes WHERE account_id = $1 \
+         RETURNING room_id, mode, effective_mode",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *tx)
+    .await
+    .expect("take modes");
+    for (room_id, mode, effective_mode) in modes {
+        sqlx_core::query::query(
+            "INSERT INTO room_notification_modes \
+               (account_id, room_id, mode, effective_mode, updated_at) \
+             VALUES ($1, $2, $3, $4, now() - interval '1 day')",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(mode)
+        .bind(effective_mode)
+        .execute(&mut *tx)
+        .await
+        .expect("restore modes");
     }
     sqlx_core::query::query(
         "UPDATE room_summaries SET list_changed_at = now() - interval '1 day' \
@@ -819,4 +842,89 @@ async fn deleting_an_account_still_cascades() {
     .await
     .unwrap();
     assert_eq!(left, 0);
+}
+
+const MUTED: RoomListNotification = RoomListNotification {
+    setting: RoomNotificationSetting::Mode(RoomNotificationMode::Mute),
+    effective: Some(RoomNotificationMode::Mute),
+};
+const ON_DEFAULT: RoomListNotification = RoomListNotification {
+    setting: RoomNotificationSetting::Default,
+    effective: Some(RoomNotificationMode::AllMessages),
+};
+
+/// A room's first captured notification mode, a changed one, and a deleted
+/// row each put the room in the delta with its current value (ADR 0145 § 1).
+/// Writing the value a row already holds changes nothing, so the sync
+/// engine's captures cannot resend the list.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn notification_modes_reach_the_delta_only_when_they_change() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "rl-modes").await;
+    let (a, b) = (room("a"), room("b"));
+    insert_message(&store, account_id, &a, 1_000, "a").await;
+    insert_message(&store, account_id, &b, 1_000, "b").await;
+
+    let mode_of = |read: &RoomListRead, id: &str| {
+        read.rooms
+            .iter()
+            .find(|r| r.room_id == id)
+            .expect("listed")
+            .notification
+    };
+    let full = store.read_room_list(Some(account_id), None).await.unwrap();
+    assert_eq!(mode_of(&full, &a), None, "not captured yet");
+
+    let since = settled_cursor(&store, &pool, account_id).await;
+    let written = store
+        .upsert_room_notification_modes(
+            account_id,
+            &[(a.clone(), ON_DEFAULT), (b.clone(), ON_DEFAULT)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(written, 2);
+    let read = delta(&store, account_id, since).await;
+    assert_eq!(changed_ids(&read), sorted(vec![a.as_str(), b.as_str()]));
+    assert_eq!(mode_of(&read, &a), Some(ON_DEFAULT));
+
+    let since = settled_cursor(&store, &pool, account_id).await;
+    let written = store
+        .upsert_room_notification_modes(account_id, &[(a.clone(), MUTED), (b.clone(), ON_DEFAULT)])
+        .await
+        .unwrap();
+    assert_eq!(written, 1, "the unchanged row is not rewritten");
+    let read = delta(&store, account_id, since).await;
+    assert_eq!(changed_ids(&read), vec![a.as_str()]);
+    assert_eq!(mode_of(&read, &a), Some(MUTED));
+
+    // Only the mode in force changes, and to unknown: a NULL must compare.
+    let unknown = RoomListNotification {
+        effective: None,
+        ..ON_DEFAULT
+    };
+    for expected in [1, 0] {
+        let written = store
+            .upsert_room_notification_modes(account_id, &[(b.clone(), unknown)])
+            .await
+            .unwrap();
+        assert_eq!(written, expected);
+    }
+    assert_eq!(
+        store.room_notification_modes(account_id).await.unwrap(),
+        std::collections::HashMap::from([(a.clone(), MUTED), (b.clone(), unknown)])
+    );
+
+    let since = settled_cursor(&store, &pool, account_id).await;
+    store
+        .delete_stale_room_notification_modes(account_id, std::slice::from_ref(&b))
+        .await
+        .unwrap();
+    let read = delta(&store, account_id, since).await;
+    assert_eq!(changed_ids(&read), vec![a.as_str()]);
+    assert_eq!(mode_of(&read, &a), None);
+
+    common::cleanup_account(&pool, account_id).await;
 }

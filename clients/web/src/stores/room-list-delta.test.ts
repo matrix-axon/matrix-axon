@@ -45,6 +45,28 @@ describe('mergeRoomListDelta', () => {
     expect(merged.changed).toBe(false)
   })
 
+  it('merges a change to the notification modes alone, and reads missing ones as null', () => {
+    const held = room('!a', 300, {
+      notification_mode: null,
+      effective_notification_mode: null,
+    })
+    expect(mergeRoomListDelta([held], [room('!a', 300)], []).changed).toBe(
+      false,
+    )
+
+    const captured = room('!a', 300, {
+      notification_mode: 'default',
+      effective_notification_mode: 'all',
+    })
+    expect(mergeRoomListDelta([held], [captured], []).changed).toBe(true)
+    // The account default changed; the room's own setting did not.
+    const quieter = room('!a', 300, {
+      notification_mode: 'default',
+      effective_notification_mode: 'mentions_and_keywords',
+    })
+    expect(mergeRoomListDelta([captured], [quieter], []).changed).toBe(true)
+  })
+
   it('reports no change when a delta only repeats rows already held', () => {
     // The server's overlap resends recent rows. A row read back from disk has
     // `null` for absent fields and `[]` for no tags, and must still compare

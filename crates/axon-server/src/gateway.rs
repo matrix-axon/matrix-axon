@@ -679,6 +679,21 @@ impl RoomSettingsSender for GatewayAdapter {
         )
         .await
     }
+
+    async fn set_direct(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        direct: bool,
+    ) -> Result<(), SendError> {
+        self.bounded(
+            account_id,
+            self.membership_mutation_timeout,
+            "set_direct",
+            self.gateway.set_direct(account_id, room_id, direct),
+        )
+        .await
+    }
 }
 
 #[async_trait]

@@ -334,12 +334,13 @@ pub trait RoomEntrySender: Send + Sync {
     async fn create_dm(&self, account_id: Uuid, user_id: &str) -> Result<String, SendError>;
 }
 
-/// Sets this room's `name`/`topic`/`avatar` state and this account's `m.tag`
-/// room account data (ADR 0068, M19d). Split from [`MembershipSender`] rather
+/// Sets this room's `name`/`topic`/`avatar` state, this account's `m.tag`
+/// room account data (ADR 0068, M19d), and whether the account's `m.direct`
+/// map lists the room (ADR 0103). Split from [`MembershipSender`] rather
 /// than folded into it because, unlike a membership change, `set_tag`/
 /// `remove_tag` write **room account data**, not a state event — there is no
 /// `m.room.member`-style state change for the homeserver to fan out to other
-/// members, only a private per-user record. All six methods still return
+/// members, only a private per-user record. Every method still returns
 /// `()` on success, same shape as [`MembershipSender`]: none hand back an id
 /// a caller needs, since the resulting state/account-data change round-trips
 /// through sync like any other.
@@ -389,6 +390,16 @@ pub trait RoomSettingsSender: Send + Sync {
     /// Remove `tag` from this room.
     async fn remove_tag(&self, account_id: Uuid, room_id: &str, tag: &str)
         -> Result<(), SendError>;
+
+    /// Mark this room as a direct message, or not, in this account's
+    /// `m.direct` account data. A no-op on the homeserver when it already is
+    /// as asked.
+    async fn set_direct(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        direct: bool,
+    ) -> Result<(), SendError>;
 }
 
 /// Reads and writes a room's power levels (ADR 0068, M19e): role thresholds
