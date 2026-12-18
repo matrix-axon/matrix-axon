@@ -2,7 +2,7 @@
 
 ## Context
 
-Axon sorts every read surface by `origin_ts`: `room_timeline` pages
+Before this ADR, Axon sorted reads by `origin_ts`: `room_timeline` paged
 `ORDER BY origin_ts DESC, id DESC`, the pagination cursor is `(origin_ts, id)`,
 and `list_rooms` derives `last_activity_ts`/`last_event_id` from
 `MAX(origin_ts)`. Clients inherit that order — the web client reverses a
@@ -62,8 +62,7 @@ verbatim.
 Two consequences worth stating plainly, because both were violated by the first
 attempt at this:
 
-- **`origin_ts` order is not receipt order.** Display order is
-  `(origin_ts, id)`; receipt order is arrival order. A client must therefore
+- **Receipts use arrival order.** A client must
   keep its forward-only receipt floor on `arrival_order` too, or the message it
   most needs to acknowledge — a backfilled one, stamped below the floor — can
   never be named.
@@ -107,13 +106,18 @@ reach the same place: it keeps a resolver, an inference, and a fallback path on
 the server, for no capability the client doesn't already have once it can see
 arrival order.
 
-### What this does not change
+### Display order and read positions
 
-- **`origin_ts` stays the display order.** Clients still sort and paginate by it,
-  and a bridge-backfilled message still *renders* above the portal's creation
-  notices. That is the other half of the same divergence, deliberately out of
-  scope, tracked in issue #133 — which this ADR's `arrival_order` field also
-  unblocks, since a display-order change needs exactly that key.
+The default room timeline uses `(origin_ts, id)`.
+Issue #133 adds portal history placement via `display_order=true`.
+When Axon has the creation event and a bridge announcement in the room, events stamped before creation follow the portal setup.
+The setup boundary uses the later of room creation and the earliest announcement of `m.bridge` or `uk.half-shot.bridge`.
+When the first announcements of both spellings are within five minutes of each other, the boundary includes both.
+Each part of the timeline orders events by their timestamps with `arrival_order` breaking ties.
+Date jumps can seek to an imported event's actual date, and `from_ts` starts a display-ordered page at the first event at or after a calendar timestamp.
+An event-ID anchor lets clients page forward across the setup boundary.
+The room list and thread summaries use original activity timestamps.
+
 - **The cross-device read marker** (`read_markers` device state, ADR 0048) stays
   on `origin_ts`. It is a display-order artifact — where to draw the "new
   messages" line — not a Matrix receipt, and no unread count derives from it.

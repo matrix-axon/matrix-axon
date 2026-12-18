@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axon_store::{MemberAvatarObservation, RoomListRead, Store};
+use axon_store::{MemberAvatarObservation, RoomListRead, RoomTimelinePosition, Store};
 use axum::extract::State;
 use futures_util::future::{join, try_join, try_join5};
 use serde::Deserialize;
@@ -181,6 +181,17 @@ pub struct TimelineQuery {
     /// events at or before this timestamp. Mutually exclusive with `cursor`;
     /// supplying both is a 400.
     pub at_ts: Option<i64>,
+    /// Use display placement for bridge-portal history. With this option,
+    /// `at_ts` chooses a date in the display timeline.
+    pub display_order: Option<bool>,
+    /// With display ordering, read the closest newer page after this event ID.
+    /// Mutually exclusive with `cursor` and `at_ts`.
+    /// Continue forward with the newest returned event ID as the next anchor.
+    pub after_event_id: Option<String>,
+    /// With display ordering, find the first event at or after this timestamp
+    /// (Unix milliseconds), then read forward in display order from that event,
+    /// including it. Mutually exclusive with `cursor`, `at_ts`, and `after_event_id`.
+    pub from_ts: Option<i64>,
 }
 
 /// Get a room timeline
@@ -200,7 +211,8 @@ pub struct TimelineQuery {
     ),
     responses(
         (status = 200, description = "A page of timeline events", body = ApiResponse<TimelinePage>),
-        (status = 400, description = "Malformed cursor, or both cursor and at_ts supplied", body = crate::response::ErrorResponse),
+        (status = 400, description = "Malformed cursor or incompatible position parameters", body = crate::response::ErrorResponse),
+        (status = 404, description = "Forward anchor is absent from this room", body = crate::response::ErrorResponse),
     ),
     tag = "rooms",
 )]
@@ -209,26 +221,89 @@ pub async fn room_timeline(
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Query(q): Query<TimelineQuery>,
 ) -> Result<ApiResponse<TimelinePage>, ApiError> {
-    let before = match (q.cursor.as_deref(), q.at_ts) {
-        (Some(_), Some(_)) => {
+    let display_order = q.display_order.unwrap_or_default();
+    if [
+        q.cursor.is_some(),
+        q.at_ts.is_some(),
+        q.after_event_id.is_some(),
+        q.from_ts.is_some(),
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count()
+        > 1
+    {
+        return Err(ApiError::bad_request(
+            "cursor, at_ts, after_event_id and from_ts are mutually exclusive",
+        ));
+    }
+    let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let forward = q.after_event_id.is_some();
+    let (rows, portal) = if let Some(from_ts) = q.from_ts {
+        if !display_order {
+            return Err(ApiError::bad_request("from_ts requires display_order"));
+        }
+        let portal = store.portal_history(account_id, &room_id).await?;
+        let rows = store
+            .room_display_timeline_from_date(account_id, &room_id, portal, from_ts, limit)
+            .await?;
+        (rows, portal)
+    } else if display_order {
+        let (position, portal) = if let Some(cursor) = q.cursor {
+            let (before, portal) = cursor::decode_portal_timeline(&cursor)
+                .map(|(before, portal)| (before, Some(portal)))
+                .or_else(|| cursor::decode(&cursor).map(|before| (before, None)))
+                .ok_or_else(|| ApiError::bad_request("invalid cursor"))?;
+            (RoomTimelinePosition::Before(before), portal)
+        } else {
+            let position = match (q.at_ts, q.after_event_id) {
+                (Some(timestamp), _) => RoomTimelinePosition::At(timestamp),
+                (_, Some(event_id)) => {
+                    if event_id.is_empty() || event_id.len() > 255 {
+                        return Err(ApiError::bad_request("invalid timeline anchor"));
+                    }
+                    let anchor = store
+                        .room_event_position(account_id, &room_id, &event_id)
+                        .await?
+                        .ok_or_else(|| ApiError::not_found("timeline anchor not found"))?;
+                    RoomTimelinePosition::After(anchor)
+                }
+                _ => RoomTimelinePosition::Head,
+            };
+            (position, store.portal_history(account_id, &room_id).await?)
+        };
+        let rows = store
+            .room_display_timeline(account_id, &room_id, portal, position, limit)
+            .await?;
+        (rows, portal)
+    } else {
+        if q.after_event_id.is_some() {
             return Err(ApiError::bad_request(
-                "cursor and at_ts are mutually exclusive",
+                "after_event_id requires display_order",
             ));
         }
-        (Some(c), None) => {
-            Some(cursor::decode(c).ok_or_else(|| ApiError::bad_request("invalid cursor"))?)
-        }
-        (None, Some(ts)) => Some(cursor::from_ts(ts)),
-        (None, None) => None,
+        let before = match q.cursor {
+            Some(c) => {
+                Some(cursor::decode(&c).ok_or_else(|| ApiError::bad_request("invalid cursor"))?)
+            }
+            None => q.at_ts.map(cursor::from_ts),
+        };
+        (
+            store
+                .room_timeline(account_id, &room_id, before, limit)
+                .await?,
+            None,
+        )
     };
-    let limit = q.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-
-    let rows = store
-        .room_timeline(account_id, &room_id, before, limit)
-        .await?;
-    // A full page implies there may be more; a short page is the end.
-    let next_cursor = (rows.len() as i64 == limit)
-        .then(|| rows.last().map(|r| cursor::encode(r.cursor())))
+    // A date-start page can have older history even when the forward run is
+    // short. Continue a page anchored by event ID with its newest event ID.
+    let next_cursor = (q.from_ts.is_some() || (!forward && rows.len() as i64 == limit))
+        .then(|| {
+            rows.last().map(|row| match portal {
+                Some(history) => cursor::encode_portal_timeline(row.cursor(), history),
+                None => cursor::encode(row.cursor()),
+            })
+        })
         .flatten();
     let events = rows
         .into_iter()
@@ -238,6 +313,7 @@ pub async fn room_timeline(
     Ok(ApiResponse::new(TimelinePage {
         events,
         next_cursor,
+        portal_history: portal.map(Into::into),
     }))
 }
 
@@ -494,6 +570,7 @@ pub async fn thread_timeline(
     Ok(ApiResponse::new(TimelinePage {
         events,
         next_cursor,
+        portal_history: None,
     }))
 }
 

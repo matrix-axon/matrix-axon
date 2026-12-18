@@ -60,8 +60,8 @@ pub use display_names::DisplayNameWrite;
 pub use error::StoreError;
 pub use events::{
     Decryption, EventCiphertext, EventCrypto, EventSenderTrust, LinkedEventRow, NewEvent,
-    PendingUtd, ReactionTally, ThreadSummary, TimelineCursor, TimelineRow, TimelineWriteOutcome,
-    UpsertedEvent, UtdReasonUpdate,
+    PendingUtd, PortalHistory, ReactionTally, RoomTimelinePosition, ThreadSummary, TimelineCursor,
+    TimelineRow, TimelineWriteOutcome, UpsertedEvent, UtdReasonUpdate,
 };
 pub use history_verify::{
     HistoryVerifyCounts, HistoryVerifyRow, VerifyPageLookup, VerifyStop, VerifyStops, VerifyTotals,

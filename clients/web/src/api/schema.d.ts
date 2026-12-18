@@ -4303,6 +4303,7 @@ export interface components {
                 events: components["schemas"]["EventDto"][];
                 /** @description Opaque cursor for the next (older) page, or `null` at the end. */
                 next_cursor?: string | null;
+                portal_history?: null | components["schemas"]["PortalHistoryDto"];
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -6759,6 +6760,17 @@ export interface components {
             user_id: string;
         };
         /**
+         * @description In ascending display order, events stamped before `created_ts` follow
+         *     events stamped from `created_ts` through `bridge_ts` (both inclusive).
+         *     Each group keeps its usual timestamp and arrival-order tiebreaker.
+         */
+        PortalHistoryDto: {
+            /** Format: int64 */
+            bridge_ts: number;
+            /** Format: int64 */
+            created_ts: number;
+        };
+        /**
          * @description Request body for setting a room's power levels (`PUT
          *     …/rooms/{room_id}/power_levels`; ADR 0068 M19e): role thresholds and
          *     per-user levels, merged into one `m.room.power_levels` state event. A
@@ -8203,6 +8215,7 @@ export interface components {
             events: components["schemas"]["EventDto"][];
             /** @description Opaque cursor for the next (older) page, or `null` at the end. */
             next_cursor?: string | null;
+            portal_history?: null | components["schemas"]["PortalHistoryDto"];
         };
         /**
          * @description `POST /v1/oauth/token`'s success body (RFC 6749 §5.1) — plain, not
@@ -14410,6 +14423,23 @@ export interface operations {
                  *     supplying both is a 400.
                  */
                 at_ts?: number;
+                /**
+                 * @description Use display placement for bridge-portal history. With this option,
+                 *     `at_ts` chooses a date in the display timeline.
+                 */
+                display_order?: boolean;
+                /**
+                 * @description With display ordering, read the closest newer page after this event ID.
+                 *     Mutually exclusive with `cursor` and `at_ts`.
+                 *     Continue forward with the newest returned event ID as the next anchor.
+                 */
+                after_event_id?: string;
+                /**
+                 * @description With display ordering, find the first event at or after this timestamp
+                 *     (Unix milliseconds), then read forward in display order from that event,
+                 *     including it. Mutually exclusive with `cursor`, `at_ts`, and `after_event_id`.
+                 */
+                from_ts?: number;
             };
             header?: never;
             path: {
@@ -14431,7 +14461,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiResponse_TimelinePage"];
                 };
             };
-            /** @description Malformed cursor, or both cursor and at_ts supplied */
+            /** @description Malformed cursor or incompatible position parameters */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -14445,6 +14475,15 @@ export interface operations {
                 headers: {
                     /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
                     "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Forward anchor is absent from this room */
+            404: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
