@@ -944,6 +944,11 @@ pub enum RoomSettingsCall {
         room_id: String,
         tag: String,
     },
+    SetDirect {
+        account_id: Uuid,
+        room_id: String,
+        direct: bool,
+    },
 }
 
 /// Wraps `Option<f64>` so [`RoomSettingsCall`] can derive `Eq` (`f64` has no
@@ -1095,6 +1100,23 @@ impl RoomSettingsSender for StubRoomSettings {
                 account_id,
                 room_id: room_id.to_owned(),
                 tag: tag.to_owned(),
+            });
+        self.outcome.to_result()
+    }
+
+    async fn set_direct(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        direct: bool,
+    ) -> Result<(), SendError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(RoomSettingsCall::SetDirect {
+                account_id,
+                room_id: room_id.to_owned(),
+                direct,
             });
         self.outcome.to_result()
     }

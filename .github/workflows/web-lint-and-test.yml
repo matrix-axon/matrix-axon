@@ -13,6 +13,10 @@ on:
     paths:
       - "openapi/openapi.json"
       - "clients/web/**"
+      # `check:api` (the web-api-schema step) ends with share-contract.mjs, which
+      # fingerprints the server's preview policy. It is CI's only check of the
+      # incoming-share wire schemas, so ios-sharing.yml leaves these two paths here.
+      - "crates/axon-core/src/link_preview.rs"
       - ".github/workflows/web-lint-and-test.yml"
       # The job execs the web hook entries through this script. A pull
       # request that edits only the runner must still run them.

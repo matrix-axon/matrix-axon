@@ -78,9 +78,10 @@ pub enum LiveFrame {
     /// frames whose `device_id` is their own (echo suppression, same rule as
     /// [`DeviceStateFrame`]).
     PreferencesChanged(PreferencesFrame),
-    /// The account's push rules changed (ADR 0145 § 1), from any client. A
-    /// signal naming the account, never a payload: clients re-read the
-    /// notification settings they display.
+    /// The account's push rules changed (ADR 0145 § 1), from any client, or a
+    /// room's mode in the room list did, for example when a third member
+    /// joined a one-to-one room. A signal naming the account, never a payload:
+    /// clients re-read the notification settings they display.
     NotificationSettingsChanged(NotificationSettingsFrame),
     /// An asynchronous media send's committed status changed (ADR 0143
     /// section 3). The payload is the status itself, the same as its `GET`.

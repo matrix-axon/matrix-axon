@@ -112,9 +112,13 @@ jobs:
         run: scripts/ci/test-ios-launch-check.sh
 
       # One Xcode for every process, as in the store build: the Tauri build starts its
-      # own xcodebuild, which ignores DEVELOPER_DIR.
-      - name: Select an Xcode with the iOS 26 SDK, system-wide as well
-        run: scripts/ci/store-credentials.sh xcode --min-sdk 26
+      # own xcodebuild, which ignores DEVELOPER_DIR. A release Xcode only: on 2026-12-17
+      # the xcode-27 image added a 27.3 release candidate, under its own name and as
+      # Xcode_27.3.app, and the newest-SDK pick took it. Builds with it took more than
+      # twice as long as with 27.2 (see ios-sharing.yml). The team does not ship with a
+      # release candidate, and the check moves to the newest release once it is out.
+      - name: Select a release Xcode with the iOS 26 SDK, system-wide as well
+        run: scripts/ci/store-credentials.sh xcode --min-sdk 26 --release-only
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

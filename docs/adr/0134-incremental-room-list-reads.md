@@ -57,9 +57,9 @@ A `since` later than the database clock did not come from this clock, so the rea
 
 ### What counts as a change
 
-A `RoomDto` is built from four sources: the room's `room_summaries` row, its `room_unread_counts` row, its room-scoped `m.tag` account data, and the account's global `m.direct` map.
+A `RoomDto` is built from five sources: the room's `room_summaries` row, its `room_unread_counts` row, its `room_notification_modes` row ([ADR 0145](0145-notification-settings-for-rooms-and-threads.md) § 1, added later), its room-scoped `m.tag` account data, and the account's global `m.direct` map.
 Whether the room is listed at all also depends on its account's state.
-A room is in a delta when any of the four changed for it, or its account entered or left `active`.
+A room is in a delta when any of the five changed for it, or its account entered or left `active`.
 
 **The summary row** gains a column, `list_changed_at`.
 A trigger sets it to `clock_timestamp()` when an update changes a column that `RoomDto` shows: `last_activity_ts`, `last_event_id`, `name`, `topic`, `avatar_url`, `canonical_alias`, `room_type`, `display_name`, `hidden_left` or `hidden_tombstoned`.
@@ -72,9 +72,10 @@ Every room-state write calls `refresh_room_summary_display`, which rewrites the 
 A delta keyed on `updated_at` would resend the whole list after every restart.
 The trigger compares old and new values, so a rewrite with the same values, a member-count write or a membership-epoch advance leaves `list_changed_at` alone.
 
-**Unread counts and tags** use their own rows' `updated_at`, which a trigger already maintains.
+**Unread counts, tags and notification modes** use their own rows' `updated_at`, which a trigger already maintains.
 Their writers are single statements, and adding a write to `room_summaries` on every unread change would make the hottest write path wait on the summary row's lock.
 Deleting an unread row (`delete_stale_room_unread_counts`) leaves no row to carry a time, so a trigger on that delete bumps the room's `list_changed_at` instead.
+Deleting a notification-mode row does the same.
 Tag rows are updated in place and axon never deletes one, except with the account; a trigger on a tag-row delete bumps the room anyway, so a future or manual delete still reaches a delta.
 These delete triggers, and the `m.direct` one below, bump only rooms the list shows: a hidden room is stamped when it is un-hidden, which sends its whole row.
 
@@ -88,7 +89,7 @@ A rewrite that leaves the set of room ids unchanged bumps nothing.
 A delta reads it beside the room's own stamps, so every row of an account that changed state is in the delta: as a room when the account became active, in `removed` when it stopped.
 State changes are rare, so repeating a whole account's rows for one overlap window afterwards is cheap; stamping each of its summary rows instead would take a row lock on all of them.
 
-So a delta is the scoped rows where `GREATEST(list_changed_at, account list_changed_at, unread updated_at, tag updated_at)` is after the cursor, less the overlap below.
+So a delta is the scoped rows where `GREATEST(list_changed_at, account list_changed_at, unread updated_at, tag updated_at, notification-mode updated_at)` is after the cursor, less the overlap below.
 
 ### Removals
 
@@ -163,6 +164,6 @@ The first delta after the cache was off or cleared writes the record even if it 
 - A client that keeps nothing across launches still saves every refresh after its first.
 - Clients that never send `since`, such as the TUI, get the same list as before.
 - The first full read on a new install is still the whole list. Issue 279's comment about re-requesting it while an earlier attempt is still downloading still applies to that one read.
-- A future write path that changes a listed value, or that brings a room into the list, must go through `room_summaries`, `room_unread_counts`, the account-data rows or `accounts.state`, or it must bump `list_changed_at` itself. A future condition on which rooms are listed needs its own stamp, for the reason in "Removals". A new field in `RoomDto` must be added to the trigger's column list, or a change to that field alone never reaches a delta. The trigger's migration and `Store::list_rooms` say this beside each other.
+- A future write path that changes a listed value, or that brings a room into the list, must go through `room_summaries`, `room_unread_counts`, `room_notification_modes`, the account-data rows or `accounts.state`, or it must bump `list_changed_at` itself. A future condition on which rooms are listed needs its own stamp, for the reason in "Removals". A new field in `RoomDto` must be added to the trigger's column list, or a change to that field alone never reaches a delta. The trigger's migration and `Store::list_rooms` say this beside each other.
 - A writer whose transaction stays open longer than the overlap after its first listed write can be missed by a delta. The rebuild is the longest writer today; raising `maintenance_statement_secs` widens the overlap in step.
 - Restoring the database from an older backup loses changes newer than the backup. A client's next delta is then answered from the restored rows, as ADR 0131 accepts for markers, and its next full read corrects it.

@@ -172,6 +172,7 @@ async fn list_rooms_orders_by_activity_with_summary_fields() {
     assert_eq!(rooms[1].unread_message_count, 6);
     assert!(rooms[1].tags.is_empty());
     assert!(!rooms[1].is_direct);
+    assert_eq!(rooms[1].notification, None, "no captured mode yet");
 
     common::cleanup_account(&pool, account_id).await;
 }

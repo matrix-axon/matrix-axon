@@ -28,8 +28,8 @@
 //! `m.direct`, …; ADR 0103). `preferences.changed` carries instance-wide
 //! preference writes (`space_order`, `message_gestures`).
 //! `notification_settings.changed` names an account whose push rules changed,
-//! from any client, so open clients re-read its notification settings (ADR
-//! 0145).
+//! from any client, or whose rooms' modes in the room list did, so open
+//! clients re-read its notification settings and the room list (ADR 0145).
 //!
 //! Delivery is **best-effort live tail**, not a replay: a client sees events
 //! that arrive after it connects, and uses the HTTP read API for history. The
@@ -363,7 +363,9 @@ impl From<SyncStateFrame> for SyncStateFramePayload {
     }
 }
 
-/// The `type` tag for a change to an account's push rules (ADR 0145 § 1).
+/// The `type` tag for a change to an account's push rules, or to the modes
+/// the room list shows for its rooms (ADR 0145 § 1). Sent after the list has
+/// the new modes.
 const NOTIFICATION_SETTINGS_CHANGED: &str = "notification_settings.changed";
 
 /// The wire payload for a `notification_settings.changed` frame: empty. The

@@ -4541,6 +4541,246 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/rooms/{room_id}/direct": {
+      "put": {
+        "tags": [
+          "room-settings"
+        ],
+        "summary": "Mark a room as a direct message",
+        "description": "List the room in this account's `m.direct` account data, under each other\njoined or invited member, so every client of the account shows it as a\ndirect message (`RoomDto.is_direct`). Nothing in the room changes, and\nother members do not see it. The room must be joined and have at most 100\nother members. Does nothing if the room is already listed.",
+        "operationId": "set_room_direct",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The room is a direct message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Value"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request, the room is not joined, or it has too many members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); a write may still take effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "room-settings"
+        ],
+        "summary": "Stop marking a room as a direct message",
+        "description": "Remove the room from every user's list in this account's `m.direct`\naccount data. The room itself, and its membership, do not change. Does\nnothing if the room is not listed.",
+        "operationId": "clear_room_direct",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The room is not a direct message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Value"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Operation not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The homeserver did not answer in time (ADR 0121); a write may still take effect",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/rooms/{room_id}/discovery": {
       "get": {
         "tags": [
@@ -20590,6 +20830,17 @@
             ],
             "description": "The room's display name as Matrix clients calculate it (ADR 0118):\n`m.room.name`, else the canonical alias, else a name built from the\nroom's other members, such as `Alice, Bob` or `Empty Room (was Alice)`.\nComputed by matrix-rust-sdk and cached by Axon; `null` until the sync\nengine has stored a value. `name` and `canonical_alias` update first\nwhen state changes, so titles should prefer them, then this."
           },
+          "effective_notification_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NotificationModeDto",
+                "description": "The mode in force, like that route's `effective_mode`. Also `null` for\na room on `default` while the server does not know whether the room is\nencrypted and the account's defaults differ on that; the route asks\nthe homeserver instead."
+              }
+            ]
+          },
           "highlight_count": {
             "type": "integer",
             "format": "int64",
@@ -20622,6 +20873,17 @@
             "type": "integer",
             "format": "int64",
             "description": "SDK-derived unread notification count (issue #313, ADR 0070). This is\nmatrix-sdk's client-side read-receipt-derived\n`Room::num_unread_notifications()` value, cached by Axon so a fresh\nclient load can show a real number without first observing a live event\nthis session. `0` until the sync engine has captured a value for this\nroom."
+          },
+          "notification_mode": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/RoomNotificationSettingDto",
+                "description": "The room's own notification setting, or `default` (ADR 0145 § 1): the\n`mode` that `GET …/rooms/{room_id}/notification-mode` returns, cached\nfor the list. `null` until the sync engine has captured the room, and\nabsent from a server older than this field. A change reaches the list\njust before `notification_settings.changed` is sent."
+              }
+            ]
           },
           "room_id": {
             "type": "string",

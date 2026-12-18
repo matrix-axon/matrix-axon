@@ -24,6 +24,7 @@ mod backup;
 mod bounded_body;
 mod client;
 mod devices;
+mod direct_rooms;
 mod discovery;
 #[cfg(test)]
 mod dispatch_boundary_spike;
@@ -62,6 +63,7 @@ mod reconcile;
 mod redecrypt;
 mod room_details;
 mod room_identity;
+mod room_modes;
 mod room_sweep;
 mod state_redaction;
 mod supplementary_state;
