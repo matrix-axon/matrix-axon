@@ -203,8 +203,8 @@ repos:
       # SHA-256 of the whole of link_preview.rs, so any edit there -- a test
       # or a comment included -- needs `node clients/web/scripts/share-contract.mjs
       # --write`. web-api-schema runs the same check but needs node_modules,
-      # which a Rust-only push never installs; this needs only node. CI's twin
-      # is ios-sharing.yml, on macOS, so the miss used to surface there.
+      # which a Rust-only push never installs; this needs only node. In CI,
+      # web-api-schema is the twin: web-lint-and-test.yml watches link_preview.rs.
       - id: share-contract
         name: incoming-share wire schemas are current
         language: system

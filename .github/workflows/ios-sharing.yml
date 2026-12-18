@@ -23,8 +23,12 @@ on:
       - clients/web/scripts/is-entry-point.mjs
       - clients/web/scripts/test-is-entry-point.mjs
       - clients/web/scripts/test-sharing-simulator-cleanup.mjs
-      - openapi/openapi.json
-      - crates/axon-core/src/link_preview.rs
+      # Not openapi/openapi.json or crates/axon-core/src/link_preview.rs: the web job
+      # (web-lint-and-test.yml, `pnpm check:api`) runs share-contract.mjs, which checks
+      # them against the generated WireSchemas.swift on Linux. A change the share
+      # extension must see changes that file too, and it is under incoming-share/**
+      # above. Server PRs that touched only the spec were 7 of the 8 PRs that ran
+      # this job from 2026-12-13 to 12-17. The Swift tests read these fixtures directly.
       - crates/axon-api/tests/fixtures/*preview*.json
       - .github/workflows/ios-sharing.yml
   push:
@@ -59,8 +63,6 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Check OpenAPI and server validation policy drift
-        run: node clients/web/scripts/share-contract.mjs
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: clients/web/package.json

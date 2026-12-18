@@ -232,8 +232,9 @@ LOCAL_ONLY: dict[str, str] = {
         "is the pre-push hook."
     ),
     "share-contract": (
-        "ios-sharing.yml runs the same command on macOS, as the first check of "
-        "its native job. This script does not watch that workflow."
+        "The web job's web-api-schema step runs `pnpm check:api`, which ends "
+        "with this command; web-lint-and-test.yml lists link_preview.rs in its "
+        "paths for it."
     ),
     "smoke-gate": (
         "The entry is scripts/smoke-gate-hook.sh, a no-op unless RUN_SMOKE is "
