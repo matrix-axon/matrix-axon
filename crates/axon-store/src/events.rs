@@ -188,7 +188,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for PendingUtd {
 pub(crate) const PENDING_UTD_COLUMNS: &str =
     "id, event_id, room_id, raw_event, COALESCE(utd_reason = 'sender_not_trusted', false) AS trust_refused";
 
-const TRUST_REFUSED_BATCH_SIZE: i64 = 128;
+pub(crate) const TRUST_REFUSED_BATCH_SIZE: i64 = 128;
 const BRIDGE_ANNOUNCEMENT_WINDOW_MS: i64 = 5 * 60 * 1_000;
 
 /// A position in a room timeline — the `(origin_ts, id)` sort key of a row —

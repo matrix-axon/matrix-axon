@@ -9,6 +9,10 @@
 mod accounts;
 mod avatar_media;
 mod backfill;
+#[cfg(any(test, feature = "bridge-spike"))]
+mod bridge_retry;
+#[cfg(any(test, feature = "bridge-spike"))]
+pub use bridge_retry::BridgeRetry;
 mod device_state;
 mod display_names;
 mod error;

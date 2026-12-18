@@ -994,3 +994,121 @@ pub(super) async fn linked(
     assert!(frames.try_recv().is_err());
     receiver.store.delete_account_row(account).await.unwrap();
 }
+
+/// Exercise the supervised strict-mode driver with real SDK trust streams.
+/// Neither ciphertext claims the bot as its sender.
+pub(super) async fn trust_changes(
+    client: &AccountClient,
+    room: &AccountClient<Room>,
+    store: Store,
+    account: Uuid,
+    [first, second]: [&Value; 2],
+    bot: &UserId,
+    sign_device: impl std::future::Future,
+) {
+    use crate::redecrypt::trust::RetryMode;
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    let (live, mut frames) = broadcast::channel(8);
+    let receiver = Receiver {
+        client,
+        room,
+        account,
+        store,
+        live,
+    };
+    let ctx = receiver.context();
+    let room_id = room.room_id().as_str();
+    let select = async |user: &str| {
+        assert!(ctx
+            .store
+            .set_room_bridge(account, room_id, user)
+            .await
+            .unwrap());
+    };
+    let pending = async |raw: &Value| {
+        assert_ne!(raw["sender"], bot.as_str());
+        let order = receiver.persist(raw).await;
+        let id = raw["event_id"].as_str().unwrap();
+        let result = receiver.recover(receiver.pending(id).await).await;
+        assert_eq!(result.still_refused, 1);
+        assert_eq!(
+            ctx.store
+                .get_event(account, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .utd_reason,
+            Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER))
+        );
+        ctx.store
+            .mark_utd_startup_redecrypt_attempted(account, &[order])
+            .await
+            .unwrap();
+        order
+    };
+    let idle = async || {
+        while !query_scalar::<_, bool>(
+            "SELECT retry_at IS NULL FROM room_bridges WHERE account_id=$1 AND room_id=$2",
+        )
+        .bind(account)
+        .bind(room_id)
+        .fetch_one(ctx.store.pool())
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    let order = pending(first).await;
+    select(bot.as_str()).await;
+    let mode = RetryMode::prepare(client, true, account).await;
+    let cancel = CancellationToken::new();
+    let exercise = async {
+        // Let the first pass finish while the device is still unsigned.
+        idle().await;
+        assert!(frames.try_recv().is_err());
+        assert_eq!(receiver.counts().await.0, 0);
+        sign_device.await;
+        assert!(
+            matches!(frames.recv().await.unwrap(), LiveFrame::EventDecrypted(f)
+            if f.account_id == account && f.room_id == room_id && f.event_id == "$bridge" && f.arrival_order == order)
+        );
+        idle().await;
+
+        // No more trust changes. Switching from the wrong bot must trigger
+        // recovery by itself, even for a row already attempted at startup.
+        select("@other:localhost").await;
+        let order = pending(second).await;
+        idle().await;
+        assert!(frames.try_recv().is_err());
+        select(bot.as_str()).await;
+        assert!(
+            matches!(frames.recv().await.unwrap(), LiveFrame::EventDecrypted(f)
+            if f.event_id == "$selection" && f.arrival_order == order)
+        );
+        idle().await;
+        assert!(frames.try_recv().is_err());
+        cancel.cancel();
+    };
+    tokio::time::timeout(Duration::from_secs(40), async {
+        tokio::join!(
+            Box::pin(mode.run(client, &ctx, &cancel)),
+            Box::pin(exercise)
+        );
+    })
+    .await
+    .unwrap();
+    for id in ["$bridge", "$selection"] {
+        let event = ctx.store.get_event(account, id).await.unwrap().unwrap();
+        assert_eq!(event.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+        assert_eq!(
+            event.decrypted_body_text.as_deref(),
+            Some("encrypted fixture")
+        );
+    }
+    assert_eq!(receiver.counts().await.0, 2);
+    receiver.store.delete_account_row(account).await.unwrap();
+}
