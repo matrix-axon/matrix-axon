@@ -45,11 +45,12 @@ concurrency:
 jobs:
   native:
     runs-on: xcode-27
-    # Observed passing runs take 16-35 min; leave room for one xcodegen retry and for the
-    # simulator phases running long on a slow runner (15 minutes for the unit phase, 25
-    # for the UI phase). A job that times out is cancelled, which skips the step that
-    # keeps the diagnostics.
-    timeout-minutes: 65
+    # Observed passing runs take 16-40 min. The simulator step's caps add up to 65
+    # minutes (build 15, unit tests 10, UI build 10, UI tests with one retry 30), and
+    # the job has about 5 minutes of setup and teardown around it, so a cap always
+    # fires first. A job that times out is cancelled, which skips the step that keeps
+    # the diagnostics.
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v7
       # The Xcode is chosen, as the store and launch-check jobs choose it, and not left to

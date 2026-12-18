@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { collectDiagnostics } from './sharing-diagnostics.mjs'
+import {
+  collectDiagnostics,
+  readTestTree,
+  retryWarnings,
+} from './sharing-diagnostics.mjs'
 import {
   createStandardPhone,
   pickPhone,
@@ -278,8 +282,8 @@ const project = {
 }
 writeFileSync(join(output, 'project.yml'), JSON.stringify(project))
 // A loaded shared runner has exceeded 30 s here and died ETIMEDOUT. Project
-// generation is idempotent, so retry that infrastructure timeout once; the
-// test suites below are never retried, and any other failure propagates.
+// generation is idempotent, so retry that infrastructure timeout once; any other
+// failure propagates. Of the test suites below, only a failed UI test is retried.
 const generate = () =>
   run('xcodegen', ['generate', '--spec', join(output, 'project.yml')], 120_000)
 try {
@@ -297,51 +301,61 @@ try {
 console.log(
   `Testing on ${device.name}. Results: ${join(output, 'results.xcresult')}`,
 )
-try {
-  // Build plus the unit tests took well under ten minutes on Xcode 26 and, on a slow
-  // Xcode 27 runner, ten minutes and two seconds with tests still passing as the
-  // cap killed it. The UI phase below has the same allowance for the same reason.
+const xcodebuild = (action, scheme, extra, timeout) =>
   run(
     'xcodebuild',
     [
-      'test',
+      action,
       '-project',
       join(output, 'SharingFoundationTests.xcodeproj'),
       '-scheme',
-      'FoundationTests',
+      scheme,
       '-destination',
       `platform=iOS Simulator,id=${device.udid}`,
       '-derivedDataPath',
       join(output, 'DerivedData'),
-      '-resultBundlePath',
-      join(output, 'results.xcresult'),
+      ...extra,
       'CODE_SIGNING_ALLOWED=NO',
     ],
-    900_000,
+    timeout,
   )
-  // Eight UI scenarios plus their build, simulator launches, and result-bundle
-  // finalization exceeded ten minutes on CI even though every test passed, and on a
-  // slow Xcode 27.2 runner fifteen: seven had passed and the eighth, the longest at
-  // about four minutes, was running when the cap killed it. A green run takes about
-  // 13 and a half, so this leaves room for a slower one.
-  run(
-    'xcodebuild',
+try {
+  // Each scheme is built before its tests run, so a slow build and slow tests each
+  // meet their own cap, and the log says which one ran out. Both schemes share one
+  // DerivedData, so the second build compiles only its own targets. On Xcode 27.2
+  // the first build took about two minutes; under the 27.3 Release Candidate it was
+  // still going after fourteen, which used to read as a test-phase timeout.
+  xcodebuild('build-for-testing', 'FoundationTests', [], 900_000)
+  // The unit tests themselves take under a minute when green.
+  xcodebuild(
+    'test-without-building',
+    'FoundationTests',
+    ['-resultBundlePath', join(output, 'results.xcresult')],
+    600_000,
+  )
+  xcodebuild('build-for-testing', 'ActivationTests', [], 600_000)
+  // Eight UI scenarios, their simulator launches, and result-bundle finalization
+  // take about 13 and a half minutes when green; a slow Xcode 27.2 runner took more
+  // than fifteen, with the eighth and longest, about four minutes, still running.
+  // They drive the real share sheet, which sometimes never appears on a loaded
+  // runner, so a failed test runs once more; only the tests that failed run again.
+  // A pass on that retry still passes, and is reported as a warning below.
+  xcodebuild(
+    'test-without-building',
+    'ActivationTests',
     [
-      'test',
-      '-project',
-      join(output, 'SharingFoundationTests.xcodeproj'),
-      '-scheme',
-      'ActivationTests',
-      '-destination',
-      `platform=iOS Simulator,id=${device.udid}`,
-      '-derivedDataPath',
-      join(output, 'DerivedData'),
       '-resultBundlePath',
       join(output, 'activation.xcresult'),
-      'CODE_SIGNING_ALLOWED=NO',
+      '-retry-tests-on-failure',
+      '-test-iterations',
+      '2',
     ],
-    1_500_000,
+    1_800_000,
   )
+  for (const line of retryWarnings(
+    readTestTree(join(output, 'activation.xcresult')),
+  ))
+    console.log(line)
 } catch (error) {
   keepDiagnostics()
   throw error

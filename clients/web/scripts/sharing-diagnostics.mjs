@@ -80,3 +80,66 @@ export const collectDiagnostics = ({
   }
   return kept
 }
+
+// A UI test that fails and then passes on its retry is a passing run, so without
+// this nobody would hear about it. The tree is `xcresulttool get test-results
+// tests` JSON: such a test is a passing "Test Case" with a failing "Repetition"
+// child (Xcode 26.6, read from a real bundle).
+
+/** The tests that passed only on a retry, with the first attempt's messages. */
+export const retriedTests = (tree) => {
+  const found = []
+  const visit = (node) => {
+    if (node === null || typeof node !== 'object') return
+    const children = Array.isArray(node.children) ? node.children : []
+    if (node.nodeType === 'Test Case' && node.result === 'Passed') {
+      const failed = children.filter(
+        (child) =>
+          child?.nodeType === 'Repetition' && child.result === 'Failed',
+      )
+      if (failed.length > 0)
+        found.push({
+          name: node.nodeIdentifier ?? node.name ?? 'unnamed test',
+          messages: failed.flatMap((repetition) =>
+            (repetition.children ?? [])
+              .filter((child) => child?.nodeType === 'Failure Message')
+              .map((child) => child.name),
+          ),
+        })
+      return
+    }
+    children.forEach(visit)
+  }
+  ;(tree?.testNodes ?? []).forEach(visit)
+  return found
+}
+
+/**
+ * Reads a result bundle's test tree, or returns undefined when Xcode cannot.
+ * Like summarizeBundle, it never throws: it reports on a run that passed.
+ */
+export const readTestTree = (bundle) => {
+  try {
+    return JSON.parse(
+      execFileSync(
+        'xcrun',
+        ['xcresulttool', 'get', 'test-results', 'tests', '--path', bundle],
+        { encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024 },
+      ),
+    )
+  } catch {
+    return undefined
+  }
+}
+
+/** GitHub warning lines for the retried tests in `tree`, one per test. */
+export const retryWarnings = (tree) =>
+  retriedTests(tree).map(({ name, messages }) => {
+    const why = messages.length > 0 ? `: ${messages.join('; ')}` : ''
+    // A workflow command ends at a newline, and % starts an escape.
+    const text = `${name} failed, then passed on its retry${why}`
+      .replaceAll('%', '%25')
+      .replaceAll('\r', '%0D')
+      .replaceAll('\n', '%0A')
+    return `::warning title=iOS sharing test passed only on retry::${text}`
+  })

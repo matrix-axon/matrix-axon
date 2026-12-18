@@ -13,7 +13,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { collectDiagnostics } from './sharing-diagnostics.mjs'
+import {
+  collectDiagnostics,
+  retriedTests,
+  retryWarnings,
+} from './sharing-diagnostics.mjs'
 
 const fixture = () => {
   const root = mkdtempSync(join(tmpdir(), 'sharing-diagnostics-test-'))
@@ -114,4 +118,97 @@ test('a run that left nothing yields an empty directory, not an error', () => {
   assert.ok(existsSync(destination))
   assert.equal(existsSync(join(destination, 'crash-reports')), false)
   rmSync(root, { recursive: true })
+})
+
+// Trimmed from `xcresulttool get test-results tests` on Xcode 26.6, for a test
+// that failed once and passed on its retry beside one that passed outright.
+const retriedTree = {
+  testNodes: [
+    {
+      name: 'Plan',
+      nodeType: 'Test Plan',
+      result: 'Passed',
+      children: [
+        {
+          name: 'ActivationTests',
+          nodeType: 'Unit test bundle',
+          result: 'Passed',
+          children: [
+            {
+              name: 'ActivationUITests',
+              nodeType: 'Test Suite',
+              result: 'Passed',
+              children: [
+                {
+                  name: 'testOnceFails()',
+                  nodeIdentifier: 'ActivationUITests/testOnceFails()',
+                  nodeType: 'Test Case',
+                  result: 'Passed',
+                  details: '⚠️ Passed after 1 retry',
+                  children: [
+                    {
+                      name: 'First Run',
+                      nodeType: 'Repetition',
+                      result: 'Failed',
+                      children: [
+                        {
+                          name: 'ActivationUITests.swift:89: failed - 50% done\nstill waiting',
+                          nodeType: 'Failure Message',
+                        },
+                      ],
+                    },
+                    {
+                      name: 'Retry 1',
+                      nodeType: 'Repetition',
+                      result: 'Passed',
+                    },
+                  ],
+                },
+                {
+                  name: 'testSteady()',
+                  nodeIdentifier: 'ActivationUITests/testSteady()',
+                  nodeType: 'Test Case',
+                  result: 'Passed',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+}
+
+test('finds a test that passed only on its retry, with the first failure', () => {
+  assert.deepEqual(retriedTests(retriedTree), [
+    {
+      name: 'ActivationUITests/testOnceFails()',
+      messages: [
+        'ActivationUITests.swift:89: failed - 50% done\nstill waiting',
+      ],
+    },
+  ])
+})
+
+test('a test that failed every attempt is not reported as retried', () => {
+  const tree = structuredClone(retriedTree)
+  const suite = tree.testNodes[0].children[0].children[0]
+  suite.result = 'Failed'
+  suite.children[0].result = 'Failed'
+  suite.children[0].children[1].result = 'Failed'
+  assert.deepEqual(retriedTests(tree), [])
+})
+
+test('no tree, or one with no retries, yields nothing', () => {
+  assert.deepEqual(retriedTests(undefined), [])
+  assert.deepEqual(retriedTests({ testNodes: [] }), [])
+  const tree = structuredClone(retriedTree)
+  tree.testNodes[0].children[0].children[0].children.shift()
+  assert.deepEqual(retriedTests(tree), [])
+})
+
+test('each retried test becomes one escaped warning line', () => {
+  assert.deepEqual(retryWarnings(retriedTree), [
+    '::warning title=iOS sharing test passed only on retry::ActivationUITests/testOnceFails() failed, then passed on its retry: ActivationUITests.swift:89: failed - 50%25 done%0Astill waiting',
+  ])
 })
