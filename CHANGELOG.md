@@ -3,6 +3,25 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.11 - 2026-12-18
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(server): reconcile unknown asynchronous media sends from sync by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1528
+* feat(server): notification modes on the room list, and a direct-message route by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1529
+* feat(server): preserve sender mismatch warnings on linked events by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1527
+#### Bug Fixes
+* fix(web): give the audio preview a width that does not depend on its wrapper by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1525
+#### Dependencies
+* build(deps): update the desktop shell to Tauri 2.13 and its gtk-rs 0.19 stack by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1506
+#### Build and CI
+* ci(ios): make the iOS sharing job cheaper and less flaky by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1531
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.10...v0.3.11
+
 ## v0.3.10 - 2026-12-17
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
