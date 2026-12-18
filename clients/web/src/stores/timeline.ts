@@ -1246,7 +1246,9 @@ export function createTimelineStore(
    * events, or a probe at the present that found nothing — comes back as an
    * array, because an empty array is read as "caught up".
    */
-  async function fetchStraddlingRun(pivot: number): Promise<EventDto[] | null> {
+  async function fetchStraddlingRun(
+    pivot: number,
+  ): Promise<EventDto[] | 'portal' | null> {
     const DAY_MS = 86_400_000
     let window = DAY_MS
     /** Best overlapping page so far (ascending), and its events above pivot. */
@@ -1294,6 +1296,7 @@ export function createTimelineStore(
       if (page === null) {
         return null
       }
+      if (page.portal !== null) return 'portal'
       const slice = page.events // ascending, per fetchPage
       if (slice.length === 0) {
         if (atTs >= now) {
@@ -1375,7 +1378,10 @@ export function createTimelineStore(
       if (run === null) {
         return // fetch error; `error` is already set, the button stays
       }
-      if (page !== null && !samePortal(portal, page.portal)) {
+      if (
+        run === 'portal' ||
+        (page !== null && !samePortal(portal, page.portal))
+      ) {
         // A new setup boundary invalidates the cursor chain. Re-anchor near
         // the current row's date instead of splicing different orders.
         await trackJump(replaceSlice({ at_ts: pivot }))
@@ -1426,13 +1432,24 @@ export function createTimelineStore(
   function placePortalEvents(list: TimelineEvent[]): TimelineEvent[] {
     const portal = portalHistory
     if (portal === null) return list
-    const confirmed = list
-      .filter((event) => event.localEcho === undefined)
-      .sort((a, b) => comparePortalEvents(portal, a, b))
-    let index = 0
-    return list.map((event) =>
-      event.localEcho === undefined ? confirmed[index++] : event,
-    )
+    const leadingEchoes: TimelineEvent[] = []
+    const groups: { event: EventDto; echoes: TimelineEvent[] }[] = []
+    let echoes = leadingEchoes
+    for (const event of list) {
+      if (event.localEcho !== undefined) {
+        echoes.push(event)
+      } else {
+        // Keep unsent rows with the confirmed message they followed. A
+        // backdated insert before that message must not move it past them.
+        echoes = []
+        groups.push({ event, echoes })
+      }
+    }
+    groups.sort((a, b) => comparePortalEvents(portal, a.event, b.event))
+    return [
+      ...leadingEchoes,
+      ...groups.flatMap(({ event, echoes }) => [event, ...echoes]),
+    ]
   }
 
   /**
@@ -1840,15 +1857,17 @@ export function createTimelineStore(
       )
       return
     }
-    events.value = events.value.map((event) => {
-      if (event.event_id !== localId) {
-        return event
-      }
-      // The confirmed event renders from the media proxy, so the echo's local
-      // blob is retired as it is replaced.
-      revokePreview(event)
-      return confirmed
-    })
+    events.value = placePortalEvents(
+      events.value.map((event) => {
+        if (event.event_id !== localId) {
+          return event
+        }
+        // The confirmed event renders from the media proxy, so the echo's local
+        // blob is retired as it is replaced.
+        revokePreview(event)
+        return confirmed
+      }),
+    )
   }
 
   async function send(
