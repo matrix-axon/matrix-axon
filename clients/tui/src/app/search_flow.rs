@@ -756,22 +756,19 @@ impl App {
         let mut page = result.unwrap_or_else(|_| TimelinePage {
             events: vec![hit.clone()],
             next_cursor: None,
+            portal_history: None,
         });
         page.events.reverse();
         if let Some(thread_load) = thread_load {
             merge_search_jump_thread_load(&mut page.events, *thread_load);
         }
         merge_hit_into_events(&mut page.events, &hit);
+        if let Some(portal) = page.portal_history {
+            page.events.sort_by_key(|event| portal.position(event));
+        }
         apply_edits(&mut page.events);
         self.rebuild_display_names(&room, &page.events);
-        match page.next_cursor.take() {
-            Some(cursor) => {
-                self.messages.history_cursors.insert(key.clone(), cursor);
-            }
-            None => {
-                self.messages.history_cursors.remove(&key);
-            }
-        }
+        self.set_timeline_page_position(&key, &mut page);
         let selected_index = page
             .events
             .iter()

@@ -924,6 +924,7 @@ fn timeline_result(app: &App, request: u64, events: Vec<EventDto>) -> SpaceOutco
         page: Ok(TimelinePage {
             events,
             next_cursor: None,
+            portal_history: None,
         }),
         members: Ok(Vec::new()),
     }))
@@ -1386,6 +1387,7 @@ async fn historical_search_jump_reveals_parent_and_cancels_sidebar_read() {
         result: Ok(TimelinePage {
             events: vec![hit],
             next_cursor: None,
+            portal_history: None,
         }),
         thread_load: None,
     });

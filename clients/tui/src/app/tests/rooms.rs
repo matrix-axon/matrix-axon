@@ -780,6 +780,7 @@ fn opening_a_room_with_older_history_names_the_ways_to_reach_it() {
         TimelinePage {
             events: Vec::new(),
             next_cursor: Some("older".to_owned()),
+            portal_history: None,
         },
         None,
     );
@@ -793,6 +794,7 @@ fn opening_a_room_with_older_history_names_the_ways_to_reach_it() {
         TimelinePage {
             events: Vec::new(),
             next_cursor: None,
+            portal_history: None,
         },
         None,
     );
@@ -803,6 +805,53 @@ fn opening_a_room_with_older_history_names_the_ways_to_reach_it() {
         .messages
         .history_cursors
         .contains_key(&RoomKey::from(&room)));
+}
+
+#[tokio::test]
+async fn portal_date_jump_seeks_first_import_when_day_starts_before_history() {
+    let portal = serde_json::json!({"created_ts": 3_000, "bridge_ts": 3_100});
+    let event = |id: &str, timestamp: i64, arrival_order: i64| {
+        serde_json::json!({
+            "account_id": Uuid::nil(),
+            "room_id": "!portal:example.com",
+            "event_id": id,
+            "type": "m.room.message",
+            "sender": "@bridge:example.com",
+            "origin_ts": timestamp,
+            "arrival_order": arrival_order,
+            "body": id,
+            "redacted": false,
+        })
+    };
+    let base_url = spawn_api_stub_with_queries(vec![
+        (
+            Some("display_order=true&at_ts=0"),
+            serde_json::json!({"data": {"events": [], "portal_history": portal}}).to_string(),
+        ),
+        (
+            Some("display_order=true&from_ts=0"),
+            serde_json::json!({"data": {
+                "events": [event("$live", 4_000, 4), event("$imported", 1_400, 3)],
+                "next_cursor": "older-setup",
+                "portal_history": portal,
+            }})
+            .to_string(),
+        ),
+    ])
+    .await;
+
+    let page = crate::app::rooms::fetch_straddling_timeline_page(
+        AxonClient::new(base_url, None),
+        Uuid::nil(),
+        "!portal:example.com".to_owned(),
+        0,
+        50,
+        25,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.events.last().unwrap().event_id, "$imported");
+    assert_eq!(page.next_cursor.as_deref(), Some("older-setup"));
 }
 
 fn display_name_frame(room: &RoomDto, title: &str) -> crate::api::LiveFrame {

@@ -648,11 +648,13 @@ fn search_jump_merges_fetched_thread_before_opening_panel() {
         result: Ok(TimelinePage {
             events: vec![hit],
             next_cursor: None,
+            portal_history: None,
         }),
         thread_load: Some(Box::new(SearchJumpThreadLoad {
             timeline: Ok(TimelinePage {
                 events: vec![fetched_member],
                 next_cursor: None,
+                portal_history: None,
             }),
             root_event: Ok(root),
         })),

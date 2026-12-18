@@ -551,6 +551,21 @@ impl App {
             if self.last_jump_ts.is_some() {
                 return LiveFrameAction::None;
             }
+            let portal = self.messages.portal_history.get(&key).copied();
+            if let Some(portal) = portal {
+                if self.messages.history_cursors.contains_key(&key)
+                    && self
+                        .messages
+                        .events
+                        .get(&key)
+                        .and_then(|events| events.first())
+                        .is_some_and(|oldest| portal.position(&event) < portal.position(oldest))
+                {
+                    // An imported event below the loaded window belongs on
+                    // a later scroll-back page.
+                    return LiveFrameAction::None;
+                }
+            }
             let thread_root = event.thread_relation().map(str::to_owned);
             let should_mark_thread_unread = thread_root.as_deref().is_some_and(|_| {
                 self.thread_event_counts_as_unread(&event, self.thread_panel.as_deref())
@@ -580,7 +595,10 @@ impl App {
                 self.spawn_members_refresh(key.clone());
             }
             if let Some(events) = self.messages.events.get_mut(&key) {
-                events.sort_by_key(|event| event.origin_ts);
+                match portal {
+                    Some(portal) => events.sort_by_key(|event| portal.position(event)),
+                    None => events.sort_by_key(|event| event.origin_ts),
+                }
             }
             if let Some(root) = thread_root.as_deref() {
                 // If the thread panel is not open for this root, promote the
@@ -1618,7 +1636,7 @@ impl App {
         self.messages.scroll = scroll.min(max_scroll);
     }
 
-    /// Select the first loaded message at or after `pivot` (Unix ms) and center
+    /// Select the closest loaded message at or after `pivot` (Unix ms) and center
     /// it in the pane, so a jump lands with later messages filling the lower
     /// half. Falls back to the newest loaded message when none is at or after
     /// `pivot` (e.g. the pivot lies past all loaded history).
@@ -1627,9 +1645,16 @@ impl App {
             let events = self.selected_events();
             events
                 .iter()
-                .position(|e| e.origin_ts >= pivot)
-                .or_else(|| events.len().checked_sub(1))
-                .map(|index| (index, events[index].event_id.clone()))
+                .enumerate()
+                .filter(|(_, event)| event.origin_ts >= pivot)
+                .min_by_key(|(_, event)| event.origin_ts)
+                .or_else(|| {
+                    events
+                        .iter()
+                        .enumerate()
+                        .max_by_key(|(_, event)| event.origin_ts)
+                })
+                .map(|(index, event)| (index, event.event_id.clone()))
         };
         if let Some((index, event_id)) = target {
             self.messages.selection = Some(event_id);
