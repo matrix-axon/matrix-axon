@@ -139,6 +139,8 @@ describe('Composer link previews', () => {
           },
         ],
         discarded: new Set(),
+        askFirst: false,
+        asked: new Set([A]),
         kept: [],
         opened: new Set(),
       },
@@ -174,6 +176,8 @@ describe('Composer link previews', () => {
           },
         ],
         discarded: new Set(),
+        askFirst: false,
+        asked: new Set([A]),
         kept: [],
         opened: new Set(),
       },
@@ -253,6 +257,8 @@ describe('Composer link previews', () => {
         draft: {
           cards: [],
           discarded: new Set([A]),
+          askFirst: false,
+          asked: new Set(),
           kept: [],
           opened: new Set(),
         },
@@ -478,6 +484,8 @@ describe('Composer link previews', () => {
     expect(markerFits).toHaveBeenCalledWith(`${A} ${B}`, undefined, {
       cards: [],
       discarded: new Set([A]),
+      askFirst: false,
+      asked: new Set(),
       kept: [],
       opened: new Set(),
     })
@@ -489,6 +497,8 @@ describe('Composer link previews', () => {
       draft: {
         cards: [],
         discarded: new Set([A]),
+        askFirst: false,
+        asked: new Set(),
         kept: [],
         opened: new Set(),
       },
@@ -646,6 +656,8 @@ describe('Composer link previews', () => {
           kept: [A],
           opened: new Set([A]),
           discarded: new Set(),
+          askFirst: false,
+          asked: new Set([B]),
         },
         allowUnmarked: false,
       }),
@@ -663,7 +675,14 @@ describe('Composer link previews', () => {
     send()
     // Still a preview-authoring composer: the parent decides the field.
     expect(onSubmit).toHaveBeenCalledWith(A, undefined, {
-      draft: { cards: [], discarded: new Set(), kept: [], opened: new Set() },
+      draft: {
+        cards: [],
+        discarded: new Set(),
+        askFirst: false,
+        asked: new Set(),
+        kept: [],
+        opened: new Set(),
+      },
       allowUnmarked: false,
     })
   })

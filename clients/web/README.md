@@ -144,11 +144,12 @@ The room and thread composers build preview cards for the links you add ([ADR 01
 **Settings → General → Link previews** chooses who may build them, per device.
 In the app, the default is **On this device**: Axon reads the page from your device when you add a link, through the shell's own restricted fetcher, before you send.
 **On this device, or your homeserver when you ask** adds a **Try homeserver** button to a card the device could not fill; choosing it shows the link to your homeserver, even in an encrypted room.
-A browser cannot read other sites, so it offers only **Off** (the default) and **Your homeserver, when you ask**.
+A browser cannot read other sites, so it offers **Off**, **Your homeserver, when you ask** (the default), and **Your homeserver, automatically**, which sends every link you add to your homeserver as you write, before you send, even in an encrypted room.
 A typed link is looked up about 400 ms after you finish it with a space or a new line, and a pasted link at once.
 The ✕ on a card sends the message without that preview, and the link is not looked up again in that draft.
 Links in a restored draft get no card until you type or paste them again.
 With previews on, a link sent without a card carries the "no previews" marker (`m.url_previews: []`), so other apps do not preview it either.
+Under **Your homeserver, when you ask**, the marker is added only once you tap **Try homeserver** on a link in the message or remove one of its cards; otherwise the field is left out and other apps may preview the link, as with previews off.
 Links are recognized whatever the case of their `http://` or `https://`, so a capitalized first word such as `Https://…` still gets a card; the composer sends the scheme in lowercase, except inside code.
 The iOS extension also accepts single/multiple photos with an optional first-photo caption, bounded HEIC previews, and per-photo delivery recovery; signed-device photo acceptance remains pending.
 Formatted messages containing spoilers omit preview cards, even after the spoiler is revealed.

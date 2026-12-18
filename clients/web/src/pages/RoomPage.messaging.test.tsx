@@ -1025,6 +1025,68 @@ describe('editing link previews (ADR 0132 § 8)', () => {
     expect(edits[1]).not.toHaveProperty('url_previews')
   })
 
+  it('in a browser, a failed save remembers a link the user asked the homeserver about', async () => {
+    // A browser on "Your homeserver, when you ask": no device, and every
+    // card waits for a tap (ADR 0132 § 6, as amended).
+    const plain = event('$mine', 200, {
+      sender: OWN_USER,
+      body: 'x',
+      content: { msgtype: 'm.text', body: 'x' },
+    })
+    let fail = true
+    const edits = serveEdit(
+      supported(),
+      () => {
+        if (!fail) return HttpResponse.json({ data: { event_id: '$edit' } })
+        fail = false
+        return HttpResponse.json(
+          { error: { code: 'internal', message: 'boom' } },
+          { status: 500 },
+        )
+      },
+      plain,
+    )
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/link-previews/generate`,
+        () => HttpResponse.json({ data: { status: 'unsupported' } }),
+      ),
+    )
+    const utils = renderRoom([plain])
+    utils.services.settings.linkPreviews.value = 'device+homeserver'
+    utils.services.capabilities.refresh()
+    await waitFor(() =>
+      expect(utils.services.capabilities.editUrlPreviews.value).toBe(true),
+    )
+    fireEvent.click((await utils.findAllByRole('button', { name: 'Edit' }))[0])
+    const textarea = utils.getByLabelText('Message Ops') as HTMLTextAreaElement
+    fireEvent.input(textarea, {
+      target: { value: `x ${LINK2} ` },
+      inputType: 'insertFromPaste',
+    })
+    fireEvent.click(
+      await utils.findByRole('button', { name: 'Try homeserver' }),
+    )
+    await utils.findByRole('button', { name: 'Try again' })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(edits).toHaveLength(1))
+    // The user asked, so the added link carries the marker.
+    expect(edits[0].url_previews).toEqual([])
+    await waitFor(() =>
+      expect(
+        (utils.getByLabelText('Message Ops') as HTMLTextAreaElement).value,
+      ).toBe(`x ${LINK2}`),
+    )
+    // Reopened in a new composer, with the failed card gone. Its focus runs
+    // after its previews are configured, so the save below sees them.
+    const reopened = utils.getByLabelText('Message Ops')
+    await waitFor(() => expect(document.activeElement).toBe(reopened))
+    // The tap is not forgotten.
+    fireEvent.keyDown(reopened, { key: 'Enter' })
+    await waitFor(() => expect(edits).toHaveLength(2))
+    expect(edits[1].url_previews).toEqual([])
+  })
+
   it('upgrades an edit opened before the server answered', async () => {
     let answer!: () => void
     const answered = new Promise<void>((resolve) => (answer = resolve))

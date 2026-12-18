@@ -432,6 +432,11 @@ describe('room-list settings (ADRs 0038/0042)', () => {
       'device+homeserver',
     )
 
+    shell.linkPreviews.value = 'homeserver-auto'
+    expect(createSettingsStore(storage).linkPreviews.value).toBe(
+      'homeserver-auto',
+    )
+
     // An unknown value falls back to the platform default.
     expect(
       createSettingsStore(

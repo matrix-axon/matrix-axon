@@ -82,6 +82,9 @@ export interface EditPreviewsState {
   pending?: boolean
   /** Links discarded earlier in this edit, kept across a failed save. */
   discarded?: ReadonlySet<string>
+  /** Links the user asked the homeserver about, or that had a preview,
+   *  earlier in this edit, kept across a failed save. */
+  asked?: ReadonlySet<string>
   /** Links whose new cards the server refused, which get none again. */
   refused?: ReadonlySet<string>
   /** Why edit mode reopened, shown with the banner. */
@@ -396,6 +399,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
             cards: editCards,
             addNew: !MEDIA_MSGTYPES.has(action.event.content?.msgtype),
             discarded: action.previews?.discarded,
+            asked: action.previews?.asked,
             refused: action.previews?.refused,
           }
         : undefined,
@@ -519,11 +523,15 @@ export function useMessageComposer(options: MessageComposerOptions): {
         // A failed edit has no retryable echo (sends do), so re-open edit
         // mode carrying the text the user typed — the error banner alone
         // would silently discard it (WCR-10) — and, with previews, the
-        // links the user discarded.
+        // links the user discarded or asked the homeserver about.
         const reopened: EditPreviewsState | undefined =
           current.previews === undefined
             ? undefined
-            : { ...current.previews, discarded: draft?.discarded }
+            : {
+                ...current.previews,
+                discarded: draft?.discarded,
+                asked: draft?.asked,
+              }
         const reason = failure as {
           kind: 'rejected' | 'changed'
           event?: EventDto

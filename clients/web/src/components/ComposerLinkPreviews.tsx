@@ -190,7 +190,8 @@ function useTurnedReady(
 /**
  * The composer's preview cards (ADR 0132 § 5): what will be sent with the
  * message, each with an X that discards it. A card that has no preview may
- * offer the homeserver, which is asked only from that button.
+ * offer the homeserver, which is asked from that button, or, under
+ * `homeserver-auto`, on its own before the card appears ready.
  */
 export function ComposerLinkPreviews({
   cards,

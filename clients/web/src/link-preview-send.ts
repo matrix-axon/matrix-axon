@@ -33,6 +33,36 @@ export interface PreviewDraft {
   /** Ready, kept cards in text order, at most three. */
   cards: readonly OutgoingLinkPreview[]
   discarded: ReadonlySet<string>
+  /**
+   * No source asks on its own: every card waits for the user to ask the
+   * homeserver (a browser under `device+homeserver`). Then only the user's
+   * own act calls for the "no previews" marker (ADR 0132 § 6, as amended).
+   */
+  askFirst: boolean
+  /**
+   * Links the user asked the homeserver about, or that have a preview, by
+   * identity, while their link stays in the draft.
+   */
+  asked: ReadonlySet<string>
+}
+
+/**
+ * Under ask-first, whether the user acted on one of `urls`: asked the
+ * homeserver about it, or discarded its card. A link with no card (typed
+ * last with nothing after it, past the third, restored, or in a caption's
+ * edit) or with an untouched offer is no choice (§ 6, as amended).
+ */
+export function actedOn(
+  urls: readonly string[],
+  draft: Pick<PreviewDraft, 'discarded' | 'asked'>,
+): boolean {
+  return urls.some((url) => {
+    const identity = linkIdentity(url)
+    return (
+      identity !== null &&
+      (draft.discarded.has(identity) || draft.asked.has(identity))
+    )
+  })
 }
 
 export type PreviewPlan =
@@ -77,9 +107,10 @@ export function wirePreview(
  * 1. no draft (previews off, an edit, attachments) or a spoiler: omit;
  * 2. a kept card that fits, after dropping images and then cards from the
  *    end until `previewPreflight` passes: send the cards;
- * 3. any eligible link in the body: send `[]`, unless even that is too
- *    large, which omits the field when no discarded link is in the body and
- *    otherwise asks the user (`allowUnmarked` is their answer);
+ * 3. any eligible link in the body: send `[]`, unless the draft is ask-first
+ *    and the user acted on none of them, which omits the field, or even `[]`
+ *    is too large, which omits the field when no discarded link is in the
+ *    body and otherwise asks the user (`allowUnmarked` is their answer);
  * 4. otherwise omit.
  */
 export function planLinkPreviews(
@@ -128,6 +159,7 @@ export function planLinkPreviews(
   }
   if (previews.length > 0) return { kind: 'send', previews }
   if (eligible.length === 0) return { kind: 'omit' }
+  if (draft.askFirst && !actedOn(eligible, draft)) return { kind: 'omit' }
   if (fits([])) return { kind: 'send', previews: [] }
   const discardedInBody = eligible.some((url) => {
     const identity = linkIdentity(url)
