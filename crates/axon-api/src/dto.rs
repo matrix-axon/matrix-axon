@@ -644,7 +644,8 @@ pub struct LinkedEventDto {
 }
 
 impl LinkedEventDto {
-    /// A stored event, as the timeline shows it.
+    /// Builds a stored card using the applied edit's body and trust verdict
+    /// even if either is absent. A mismatch on either event can warn the reader.
     pub fn from_row(linked: axon_store::LinkedEventRow) -> Self {
         let row = linked.timeline;
         let redacted = row.redaction_event_id.is_some();

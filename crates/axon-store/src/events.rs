@@ -283,7 +283,12 @@ pub struct TimelineRow {
 /// Both verdicts come from the same snapshot as the displayed content.
 #[derive(Debug)]
 pub struct LinkedEventRow {
+    /// The displayed content and the original event's sender trust. When
+    /// `edited` is true, `decrypted_body_text` is the edit's `m.new_content.body`
+    /// or `None` if absent. The ordinary timeline falls back to the original body.
     pub timeline: TimelineRow,
+    /// The applied edit's recorded verdict. `None` if no valid edit applies,
+    /// the original event is redacted, or the edit has no recorded verdict.
     pub edit_sender_trust: Option<String>,
 }
 
@@ -1500,8 +1505,15 @@ impl Store {
         Ok(row)
     }
 
-    /// A second lookup could lose a mismatch warning if an edit disappears
-    /// between reads. Only linked reads pay for the extra sender lookup.
+    /// Returns the `TIMELINE_SELECT` row for `event_id` as a [`LinkedEventRow`],
+    /// or `None` if the account has not stored the event. The caller must
+    /// check the room ID.
+    ///
+    /// When edited, the card uses the edit's `m.new_content.body` or `None`,
+    /// with no fallback to the original body. `edit_sender_trust` is `None`
+    /// for a redacted original, no valid edit, or an edit without a verdict.
+    /// Reading both verdicts alongside the content prevents a concurrent
+    /// edit removal from hiding a mismatch warning.
     pub async fn linked_event(
         &self,
         account_id: Uuid,
