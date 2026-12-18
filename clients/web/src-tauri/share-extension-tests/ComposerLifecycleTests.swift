@@ -10,7 +10,31 @@ import XCTest
 // returns as soon as it is fulfilled, so a generous ceiling costs nothing; a 3 s one
 // failed on a loaded hosted runner (testOverLimitPhotoSelection…, 2026-12-15). Waits
 // that assert promptness keep their own short timeouts.
-private let settleTimeout: TimeInterval = 30
+//
+// A failing wait does cost its ceiling, and about 70 waits here go through `settle`.
+// A change that leaves every composer stuck would then take 30 s at each one, past
+// the 10-minute cap on the unit-test phase, and the run would end as an xcodebuild
+// timeout instead of a list of failures. So once one settle wait runs out, the rest in
+// this run get the old 3 s: about 4 minutes in all, and every failure is reported.
+private var settleTimedOut = false
+
+extension XCTestCase {
+  fileprivate func settle(
+    _ expectations: XCTestExpectation..., file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let timeout: TimeInterval = settleTimedOut ? 3 : 30
+    let result = XCTWaiter().wait(for: expectations, timeout: timeout)
+    guard result != .completed else { return }
+    if result == .timedOut { settleTimedOut = true }
+    // Reported at the test's own line, as `wait(for:timeout:)` would report it.
+    let waited = expectations.map { "\"\($0.description)\"" }.joined(separator: ", ")
+    XCTFail(
+      result == .timedOut
+        ? "Exceeded the \(Int(timeout)) s settle timeout waiting for \(waited)"
+        : "Settle wait for \(waited) ended without fulfilment (XCTWaiter result \(result.rawValue))",
+      file: file, line: line)
+  }
+}
 
 private final class ComposerRoomsProtocol: URLProtocol {
   final class Reply {
@@ -72,7 +96,7 @@ final class ComposerLifecycleTests: XCTestCase {
       XCTAssertFalse(model.status.contains("another item"))
       if status == 400 { XCTAssertTrue(model.status.contains("Edit the text")) }
       model.cancel()
-      wait(for: [fixture.closed], timeout: settleTimeout)
+      settle(fixture.closed)
     }
     XCTAssertTrue(ShareComposer.importProblem("too_many_source_previews").contains("link previews"))
     XCTAssertFalse(ShareComposer.importProblem("unknown_future_category").contains("image"))
@@ -97,7 +121,7 @@ final class ComposerLifecycleTests: XCTestCase {
       model.chooseRoom("!first:example.org")
       XCTAssertTrue(model.canSend)
       model.send()
-      wait(for: [fixture.closed], timeout: settleTimeout)
+      settle(fixture.closed)
       XCTAssertEqual(sent, max(1, count))
       XCTAssertEqual(closed, 1)
       XCTAssertTrue(try fixture.store.list().isEmpty)
@@ -130,7 +154,7 @@ final class ComposerLifecycleTests: XCTestCase {
       XCTAssertEqual(model.record?.files.first?.operation?.eventId, "$confirmed")
       XCTAssertFalse(model.canSend)
       model.cancel()
-      wait(for: [fixture.closed], timeout: settleTimeout)
+      settle(fixture.closed)
       XCTAssertEqual(try fixture.store.list().first?.files.first?.operation?.eventId, "$confirmed")
     }
   }
@@ -162,7 +186,7 @@ final class ComposerLifecycleTests: XCTestCase {
     try fixture.restoreStorage()
     XCTAssertEqual(try fixture.store.list().first?.operation.state, .sent)
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     XCTAssertEqual(sent, 1)
     XCTAssertTrue(try fixture.store.list().isEmpty)
   }
@@ -189,7 +213,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.images.count, 1)
     model.setPhotoCaption("Keep this first-photo caption", file: model.record!.files[0].id)
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     let saved = try XCTUnwrap(fixture.store.list().first)
     XCTAssertEqual(saved.files.count, 1)
     XCTAssertEqual(saved.files[0].caption, "Keep this first-photo caption")
@@ -215,7 +239,7 @@ final class ComposerLifecycleTests: XCTestCase {
     item.attachments = [NSItemProvider(object: image), NSItemProvider(object: image)]
     let model = fixture.composer()
     // Initial import includes provider encoding and staging of both photos on CI.
-    load(model, timeout: 15) { model.start([item]) }
+    load(model) { model.start([item]) }
     XCTAssertEqual(model.commonPhotoSize, .original)
     let first = try XCTUnwrap(model.record?.files.first?.id)
     model.text = "Caption survives resizing"
@@ -231,7 +255,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.record?.files[0].photoSize, .medium)
     XCTAssertEqual(model.record?.files[1].photoSize, .small)
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     let recovered = try XCTUnwrap(fixture.store.list().first)
     XCTAssertEqual(recovered.files.map(\.photoSize), [.medium, .small])
   }
@@ -249,7 +273,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.record?.files[1], files[1])
     XCTAssertEqual(model.photoCaption(files[0].id), "Keep my caption")
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     let recovered = try XCTUnwrap(fixture.store.list().first)
     XCTAssertEqual(recovered.files[0].name, "Café coast.heic")
     XCTAssertEqual(recovered.files[0].caption, "Keep my caption")
@@ -268,7 +292,7 @@ final class ComposerLifecycleTests: XCTestCase {
     model.chooseRoom("!first:example.org")
     XCTAssertFalse(model.canSend)
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testEmptyPhotoShareUsesPlainEmptyStateAndKeepsSendDisabled() throws {
@@ -286,7 +310,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertFalse(model.canSend)
     XCTAssertTrue(model.record?.files.isEmpty == true)
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testInlineFilenameIsAppliedBeforeImmediateSend() throws {
@@ -305,7 +329,7 @@ final class ComposerLifecycleTests: XCTestCase {
     let files = try XCTUnwrap(model.record?.files)
     model.setPhotoName("Coast trip.heic", file: files[0].id)
     model.send()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     XCTAssertEqual(uploadedNames, ["Coast trip.heic", files[1].name])
   }
 
@@ -328,7 +352,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.record?.files[0].name, "Corrected coast.heic")
     XCTAssertNil(model.validationMessage)
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testSendStaysDisabledWhilePhotoUploadIsInFlight() throws {
@@ -354,7 +378,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.status, "Sending…")
     load(model) { release.signal() }
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testMasterCaptionAndReorderKeepSourceAndPerPhotoOverrides() throws {
@@ -375,7 +399,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.text, "Separate source")
     XCTAssertEqual(model.record?.files[1].name, "First coast.heic")
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     let recovered = try XCTUnwrap(fixture.store.list().first)
     XCTAssertEqual(recovered.files.map(\.id), [files[1].id, files[0].id])
     XCTAssertEqual(recovered.files.map(\.caption), ["Individual", "Together 🌊"])
@@ -422,7 +446,7 @@ final class ComposerLifecycleTests: XCTestCase {
     model.chooseRoom("!first:example.org")
     XCTAssertTrue(model.canSend)
     model.send()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     lock.lock()
     defer { lock.unlock() }
     let events = sends.filter {
@@ -453,7 +477,7 @@ final class ComposerLifecycleTests: XCTestCase {
     model.useMessageAsCaption()
     XCTAssertEqual(model.text, "https://example.org/")
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testMessageThatFitsAloneButNotAsACaptionIsNotMoved() throws {
@@ -477,7 +501,7 @@ final class ComposerLifecycleTests: XCTestCase {
     let photo = try XCTUnwrap(model.record?.files.first(where: { !$0.thumbnail }))
     XCTAssertEqual(model.photoCaption(photo.id), "")
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testPhotoCaptionsSaveWithTheirPhotoAndSurviveRemovalAndImmediateClose() throws {
@@ -495,7 +519,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.photoCaption(files[1].id), "Second café 🌊\nTwo lines")
     model.setPhotoCaption("Edited remaining caption", file: files[1].id)
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     let recovered = try XCTUnwrap(fixture.store.list().first)
     XCTAssertEqual(recovered.files.map(\.id), [files[1].id])
     XCTAssertEqual(recovered.files[0].caption, "Edited remaining caption")
@@ -516,7 +540,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertTrue(model.status.contains("Confirmed items: 1"), model.status)
     XCTAssertFalse(model.status.contains("Nothing was sent"), model.status)
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testFailedFinishKeepsHeartbeatAndAllowsRetry() throws {
@@ -535,7 +559,7 @@ final class ComposerLifecycleTests: XCTestCase {
     wait(for: [renewed], timeout: 1)
     subscription.cancel()
     model.finish(discard: false)
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
     XCTAssertNil(try fixture.store.list().first?.owner)
   }
 
@@ -554,7 +578,7 @@ final class ComposerLifecycleTests: XCTestCase {
     wait(for: [checked], timeout: 1)
     try fixture.restoreStorage()
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testEditDebounceDuringBlockingWorkIsRetriedWhenItSettles() throws {
@@ -577,7 +601,7 @@ final class ComposerLifecycleTests: XCTestCase {
     wait(for: [saved], timeout: 2)
     subscription.cancel()
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
   func testCancelInterruptsBlockedRoomRequestAndRemovesItsDraft() throws {
     try checkCancellation(stalled: true)
@@ -601,7 +625,7 @@ final class ComposerLifecycleTests: XCTestCase {
     model.chooseRoom("!first:example.org")
     XCTAssertTrue(model.canSend)
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testNoAccountsExplainsRecoveryAndReloadAutomaticallySelectsNewAccount() throws {
@@ -622,7 +646,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertEqual(model.record?.accountId, fixture.first)
     XCTAssertEqual(model.status, "")
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testOneAccountWithoutJoinedRoomsIsNotReportedAsNoAccounts() throws {
@@ -636,7 +660,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertTrue(model.status.contains("No joined rooms"), model.status)
     XCTAssertFalse(model.canSend)
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testMultipleAccountsIncludeRoomlessAccountAndReloadClearsStaleDestination() throws {
@@ -664,7 +688,7 @@ final class ComposerLifecycleTests: XCTestCase {
     XCTAssertNil(model.record?.accountId)
     XCTAssertTrue(model.status.contains("No active Matrix accounts"), model.status)
     model.cancel()
-    wait(for: [fixture.closed], timeout: settleTimeout)
+    settle(fixture.closed)
   }
 
   func testRememberedRoomStillRestoresForOneOrMultipleAccounts() throws {
@@ -679,7 +703,7 @@ final class ComposerLifecycleTests: XCTestCase {
       first.chooseRoom("!first:example.org")
       load(first) { first.reloadDestinations() }  // Flush and verify the persisted selection.
       first.cancel()
-      wait(for: [fixture.closed], timeout: settleTimeout)
+      settle(fixture.closed)
       let closed = expectation(description: "second composer closed")
       let next = fixture.composer(transport: ComposerFixture.transport()) { closed.fulfill() }
       load(next) { next.start([fixture.item]) }
@@ -687,16 +711,16 @@ final class ComposerLifecycleTests: XCTestCase {
       XCTAssertEqual(next.room, "!first:example.org")
       XCTAssertTrue(next.canSend)
       next.cancel()
-      wait(for: [closed], timeout: settleTimeout)
+      settle(closed)
     }
   }
 
-  private func load(_ model: ShareComposer, timeout: TimeInterval = settleTimeout, action: () -> Void) {
+  private func load(_ model: ShareComposer, action: () -> Void) {
     let loaded = expectation(description: "destinations loaded")
     let subscription = model.$busy.dropFirst().filter { !$0 }.prefix(1).sink { _ in loaded.fulfill()
     }
     action()
-    wait(for: [loaded], timeout: timeout)
+    settle(loaded)
     subscription.cancel()
   }
 
