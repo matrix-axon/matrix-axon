@@ -138,21 +138,18 @@ cmd_check_secrets() {
 
 # --- xcode -------------------------------------------------------------------
 
-# Selects the newest Xcode whose iOS SDK is at least --min-sdk (default 26) and
-# exports DEVELOPER_DIR for later steps. App Store Connect refuses builds made
-# with an older SDK, after the build, the signing and the upload have all
-# succeeded, so it is cheaper to refuse here.
 # Is this Xcode a beta or a release candidate? Judged by every name the path goes by on
 # its way to the real app: runner images add a plain-looking alias (Xcode_27.3.app)
 # that is a link to Xcode_27.3_Release_Candidate.app, and the alias's own name says
 # nothing. Each link is followed one step at a time, because resolving the whole chain
-# at once would skip a prerelease name in the middle of it.
+# at once would skip a prerelease name in the middle of it. The test finds its release
+# Xcode with this script, so these patterns are the only list.
 xcode_is_prerelease() {
   local path=$1 hops=0 name target
   while :; do
     name=$(basename "$path" | tr '[:upper:]' '[:lower:]')
     case $name in
-      *beta* | *release_candidate* | *release\ candidate* | *_rc.app | *_rc_*) return 0 ;;
+      *beta* | *release_candidate* | *release\ candidate* | *_rc.app | *_rc_* | *_rc[0-9]*) return 0 ;;
     esac
     [ -L "$path" ] && [ "$hops" -lt 16 ] || return 1
     target=$(readlink "$path") || return 1
@@ -164,6 +161,10 @@ xcode_is_prerelease() {
   done
 }
 
+# Selects the newest Xcode whose iOS SDK is at least --min-sdk (default 26) and
+# exports DEVELOPER_DIR for later steps. App Store Connect refuses builds made
+# with an older SDK, after the build, the signing and the upload have all
+# succeeded, so it is cheaper to refuse here.
 cmd_xcode() {
   local min=26 release_only=""
   while [ $# -gt 0 ]; do
@@ -178,12 +179,26 @@ cmd_xcode() {
   done
   # Where to look. Only the tests change it, to offer Xcodes under names of their own.
   local apps=${XCODE_APPLICATIONS_DIR:-/Applications}
-  local best="" best_ver="" app dir ver major skipped=""
+  local best="" best_ver="" app dir ver major skipped="" real prereleases=""
+  # The name can also be on the link alone, with the app itself under a plain name
+  # (Xcode_28.0_beta_3.app -> Xcode_28.0.0.app). So whatever a prerelease name leads
+  # to is a prerelease, under every name it goes by.
+  if [ -n "$release_only" ]; then
+    for app in "$apps"/Xcode*.app; do
+      [ -d "$app" ] && xcode_is_prerelease "$app" || continue
+      real=$(CDPATH="" cd -P -- "$app" && pwd -P) || continue
+      prereleases="$prereleases$real
+"
+    done
+  fi
   for app in "$apps"/Xcode*.app; do
     [ -d "$app" ] || continue
-    if [ -n "$release_only" ] && xcode_is_prerelease "$app"; then
-      skipped="$skipped $(basename "$app")"
-      continue
+    if [ -n "$release_only" ]; then
+      real=$(CDPATH="" cd -P -- "$app" && pwd -P) || real=$app
+      if xcode_is_prerelease "$app" || printf '%s' "$prereleases" | grep -qxF -- "$real"; then
+        skipped="$skipped $(basename "$app")"
+        continue
+      fi
     fi
     dir="$app/Contents/Developer"
     ver=$(DEVELOPER_DIR=$dir xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || true)
