@@ -240,6 +240,43 @@ rm -rf "$work/xs" && mkdir -p "$work/xs"
 out=$(run PATH="$stub_path" STUB_STATE="$work/xs" STUB_SELECT_LIES=1 GITHUB_ACTIONS=true GITHUB_ENV="$work/env" -- xcode --min-sdk 1)
 contains "$out" "rc=1" && contains "$out" "but it reports" || fail "xcode: a selection that did not take fails the step" "$out"
 
+# --release-only judges an Xcode by every name that leads to the app. Each Xcode here
+# is a directory of its own whose Contents is the one installed release Xcode's, so
+# they all report the same SDK, and without the option one late in glob order, all
+# of them prereleases, wins the tie. The layouts are the runner image's (Xcode_27.3.app was a link to
+# Xcode_27.3_Release_Candidate.app), the reverse of it (a plain-named app that only a
+# link calls a beta), and a numbered RC. The release Xcode is found with the script
+# itself, so the test and the script judge names by the same list.
+out=$(run -- xcode --min-sdk 1 --release-only)
+real_xcode=$(printf '%s\n' "$out" | sed -n 's|^.*using \(/.*\)/Contents/Developer (iOS SDK .*$|\1|p' | head -1)
+if [ -z "$real_xcode" ]; then
+  echo "skipped: --release-only needs an installed release Xcode with an iOS SDK"
+else
+  apps="$work/apps"
+  mkdir -p "$apps"
+  fake_xcode() { mkdir "$apps/$1" && ln -s "$real_xcode/Contents" "$apps/$1/Contents"; }
+  fake_xcode Xcode_Release.app
+  fake_xcode Xcode_Y_RC2.app
+  fake_xcode Xcode_Z_Release_Candidate.app
+  ln -s "$apps/Xcode_Z_Release_Candidate.app" "$apps/Xcode_Zz.app"
+  fake_xcode Xcode_Zzz.app
+  ln -s Xcode_Zzz.app "$apps/Xcode_Zzz_beta_3.app"
+  rm -f "$work/env"
+  out=$(run XCODE_APPLICATIONS_DIR="$apps" GITHUB_ENV="$work/env" -- xcode --min-sdk 1)
+  contains "$out" "using $apps/Xcode_Z" || fail "xcode: without --release-only a prerelease can be chosen" "$out"
+  rm -f "$work/env"
+  out=$(run XCODE_APPLICATIONS_DIR="$apps" GITHUB_ENV="$work/env" -- xcode --min-sdk 1 --release-only)
+  contains "$out" "rc=0" && contains "$out" "using $apps/Xcode_Release.app/" || fail "xcode: --release-only chooses the release Xcode" "$out"
+  contains "$out" "Xcode_Z_Release_Candidate.app" && contains "$out" "Xcode_Zz.app" || fail "xcode: --release-only skips a Release Candidate and its plain alias" "$out"
+  contains "$out" "Xcode_Zzz.app" && contains "$out" "Xcode_Zzz_beta_3.app" || fail "xcode: --release-only skips a plain-named app that a beta link leads to" "$out"
+  contains "$out" "Xcode_Y_RC2.app" || fail "xcode: --release-only skips a numbered RC" "$out"
+  grep -q "^DEVELOPER_DIR=$apps/Xcode_Release.app/Contents/Developer$" "$work/env" 2>/dev/null || fail "xcode: --release-only exports the release Xcode" "$(cat "$work/env" 2>/dev/null)"
+  rm -rf "${apps:?}/Xcode_Release.app"
+  out=$(run XCODE_APPLICATIONS_DIR="$apps" -- xcode --min-sdk 1 --release-only)
+  contains "$out" "rc=1" && contains "$out" "skipped prerelease Xcodes" && contains "$out" "Xcode_Zzz_beta_3.app" \
+    || fail "xcode: with only prereleases installed, --release-only fails and says what it skipped" "$out"
+fi
+
 # --- keychain ----------------------------------------------------------------
 
 mkdir -p "$work/kc1"

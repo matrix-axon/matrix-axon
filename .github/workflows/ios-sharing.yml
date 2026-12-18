@@ -23,8 +23,12 @@ on:
       - clients/web/scripts/is-entry-point.mjs
       - clients/web/scripts/test-is-entry-point.mjs
       - clients/web/scripts/test-sharing-simulator-cleanup.mjs
-      - openapi/openapi.json
-      - crates/axon-core/src/link_preview.rs
+      # Not openapi/openapi.json or crates/axon-core/src/link_preview.rs: the web job
+      # (web-lint-and-test.yml, `pnpm check:api`) runs share-contract.mjs, which checks
+      # them against the generated WireSchemas.swift on Linux. A change the share
+      # extension must see changes that file too, and it is under incoming-share/**
+      # above. Server PRs that touched only the spec were 7 of the 8 PRs that ran
+      # this job from 2026-12-13 to 12-17. The Swift tests read these fixtures directly.
       - crates/axon-api/tests/fixtures/*preview*.json
       - .github/workflows/ios-sharing.yml
   push:
@@ -41,24 +45,28 @@ concurrency:
 jobs:
   native:
     runs-on: xcode-27
-    # Observed passing runs take 16-35 min; leave room for one xcodegen retry and for the
-    # simulator phases running long on a slow runner (15 minutes for the unit phase, 25
-    # for the UI phase). A job that times out is cancelled, which skips the step that
-    # keeps the diagnostics.
-    timeout-minutes: 65
+    # Observed passing runs take 16-41 min. This cap has to outlast every cap in the
+    # simulator step, or a job that runs out of time is cancelled, which skips the
+    # step that keeps the diagnostics. In test-sharing-simulator.mjs those add up to
+    # about 89 minutes: xcodebuild 65 (build 15, unit tests 10, UI build 10, UI tests
+    # with one retry 30), simctl boot status 10, xcodegen with its retry 4, choosing,
+    # making, booting and removing a simulator 6, and summarizing the four result
+    # bundles of a failed run 4. The steps before it took at most 6 minutes in the
+    # 2026-12-18 trial, which leaves a few minutes of margin.
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v7
       # The Xcode is chosen, as the store and launch-check jobs choose it, and not left to
       # whichever the runner image defaults to. The default, 27.1, offered one iPhone
       # simulator, the Duo, whose short screen scrolls the composer's header away; the
-      # launch check on 27.2 ran on a standard-size iPhone.
-      - name: Select an Xcode with the iOS 26 SDK, system-wide as well
-        run: scripts/ci/store-credentials.sh xcode --min-sdk 26
+      # launch check on 27.2 ran on a standard-size iPhone. Release Xcodes only: once the
+      # image added a 27.3 Release Candidate (aliased as Xcode_27.3.app), no run passed,
+      # and the one log kept shows the test build alone outlasting the 15-minute phase.
+      - name: Select a release Xcode with the iOS 26 SDK, system-wide as well
+        run: scripts/ci/store-credentials.sh xcode --min-sdk 26 --release-only
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-      - name: Check OpenAPI and server validation policy drift
-        run: node clients/web/scripts/share-contract.mjs
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: clients/web/package.json
