@@ -219,6 +219,11 @@ On subscription it checks for pending mismatches outside any unfinished scan to 
 It reads the SDK streams during that check so a locked selection cannot stall the subscriber.
 Production builds leave this worker disabled.
 
+Every installation applies the [bridge retry migration](../../crates/axon-store/migrations/20261218214109_bridge_retry.sql).
+It adds five `retry_*` columns to `room_bridges` and installs the `room_bridges_reset_retry` trigger, which resets the checkpoint when the selected bot changes.
+The migration builds the partial index `events_bridge_retry_idx` on pending sender mismatches, and PostgreSQL maintains it on writes that affect those rows.
+Once this migration lands on `main`, any schema change requires a new migration, even before the worker is enabled.
+
 Each [checkpoint](../../crates/axon-store/src/bridge_retry.rs) belongs to a single account and room in `room_bridges`.
 Selecting or replacing a bot starts a pass in the same transaction.
 Repeating the same selection preserves progress.
@@ -229,7 +234,9 @@ The worker checks for work every five seconds when idle.
 It rotates between rooms after each page and skips locked selections.
 A pass reads up to 128 pending `sender_not_trusted` events with detail `mismatched_sender` at a time in `events.id` order.
 The first page sets an upper bound so new arrivals cannot extend the pass indefinitely.
-A missing room handle or failed write leaves the earliest gap scheduled for another pass after a delay.
+A missing room handle, SDK error or failed write leaves a gap.
+Five seconds after the pass ends, the worker can start again at the earliest gap.
+A persistent gap causes repeated scans of all later pending mismatches in the room, including those the SDK already refused.
 A trust change during a pass schedules a repeat from the beginning, including when the change races the final checkpoint.
 
 The bulk worker holds no database lock across SDK calls.
@@ -322,6 +329,9 @@ Production integration and activation requirements are tracked in [issue #1420](
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict and still need to honor the independent `sender_mismatch` flag.
   Verify the timelines and other message displays in client changes.
+- Bound repeated work on persistent gaps before enabling bridge retries.
+  Use capped backoff per selection or pause retries until trust or the selection changes.
+  Test that a persistent gap stops triggering scans every five seconds and that a trust or selection change still prompts a retry.
 - Enable bridge retries alongside production admission and verify live delivery after a bot becomes cross-signed or the room selection changes.
 - Exercise sending and receiving with a cross-signed bridge and an unsigned control on a disposable bridge deployment.
   Deployment self-signing is an operator action.
