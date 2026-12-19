@@ -47,6 +47,9 @@ on:
       - 'scripts/lib/test_play_next_version_code.py'
       - 'scripts/lib/play-upload.py'
       - 'scripts/lib/test_play_upload.py'
+      - 'scripts/lib/firebase-cert-check.py'
+      - 'scripts/lib/play-check-cert.py'
+      - 'scripts/lib/test_firebase_cert_check.py'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
 
@@ -85,6 +88,7 @@ jobs:
         run: |
           python3 scripts/lib/test_play_next_version_code.py
           python3 scripts/lib/test_play_upload.py
+          python3 scripts/lib/test_firebase_cert_check.py
 
       # ANDROID_HOME is set on GitHub's Ubuntu images. The licenses are
       # accepted without a pipe failing the step: `yes` is killed by SIGPIPE
