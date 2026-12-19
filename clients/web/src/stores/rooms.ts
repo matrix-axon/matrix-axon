@@ -173,6 +173,13 @@ export interface RoomsStore {
   /** Fetch the room list (server-side membership filtering per ADR 0037). */
   refresh(recovery?: Recovery): Promise<void>
   /**
+   * Fetch the room list in a request that starts now or later, never one
+   * already in flight: for a frame that says the server's rows changed,
+   * which a read started before the change cannot show. Calls made while one
+   * read is in flight share the one read that follows it.
+   */
+  refreshAfterChange(): Promise<void>
+  /**
    * Abandon everything belonging to the session that just ended.
    *
    * The service graph outlives a sign-out — nothing reloads the document — so
@@ -1954,6 +1961,15 @@ export function createRoomsStore(
     return refreshing
   }
 
+  function refreshAfterChange(): Promise<void> {
+    if (refreshing === null) return refresh()
+    const generation = sessionGeneration
+    // `doRefresh` reports its own failures, so the follow-up runs either way.
+    const after = () =>
+      generation === sessionGeneration ? refresh() : undefined
+    return refreshing.then(after, after)
+  }
+
   function ensureLoaded(): Promise<void> {
     return settled ? Promise.resolve() : refresh()
   }
@@ -2705,6 +2721,7 @@ export function createRoomsStore(
     dmAvatar: (key: string) => dmAvatarSlot(key).value,
     hydrateDmAvatar,
     refresh,
+    refreshAfterChange,
     ensureLoaded,
     resetSession,
     leaveRoom,

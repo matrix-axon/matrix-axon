@@ -68,6 +68,30 @@ export function favouriteOrder(room: Pick<RoomDto, 'tags'>): number | null {
 }
 
 /**
+ * The notification glyph a room-list row carries (ADR 0145 § 5): `mute` for a
+ * muted room, `mentions` for one set to mentions and keywords, `null` for any
+ * other.
+ *
+ * Only the room's own setting counts. A room on `default` that the account
+ * default makes mentions-only gets no glyph: with that default, every group
+ * room in the list would carry one. The default cannot be `mute`, so every
+ * muted room has a setting of its own. A server older than v0.3.12 sends no
+ * setting, and its rows carry no glyph.
+ */
+export function roomNotificationGlyph(
+  room: Pick<RoomDto, 'notification_mode'>,
+): 'mute' | 'mentions' | null {
+  switch (room.notification_mode) {
+    case 'mute':
+      return 'mute'
+    case 'mentions_and_keywords':
+      return 'mentions'
+    default:
+      return null
+  }
+}
+
+/**
  * Whether a room is a direct message (ADR 0103). This is the server-derived
  * `is_direct` flag from the global `m.direct` account data, the same check as
  * the TUI's `is_likely_dm`.

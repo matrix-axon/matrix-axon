@@ -47,6 +47,7 @@ import {
   type RoomFilter,
   type RoomSort,
 } from '../stores/settings'
+import { RoomNotificationGlyph } from './RoomNotificationGlyph'
 import { rowWindow, scrollToReveal } from './virtual-window'
 import { scrollParentOf } from '../scroll-parent'
 import { appPathOf, appUrl } from '../app-base'
@@ -1635,6 +1636,7 @@ function RoomRow({
               {/* The name needs its own box: `text-overflow` ellipsizes a block's
                 inline content, never a flex item, so the badges cannot share it. */}
               <span class="room-name">{title}</span>
+              <RoomNotificationGlyph room={room} />
               {isLikelyDm(room) && <span class="badge dm">DM</span>}
               {count > 0 && (
                 <span class="badge unread-count" aria-label={`${count} unread`}>

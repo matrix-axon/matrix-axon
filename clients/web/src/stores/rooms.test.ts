@@ -1077,6 +1077,55 @@ describe('createRoomsStore', () => {
     expect(listCalls).toBe(2)
   })
 
+  it('a change refresh never settles for a read already in flight (ADR 0145 § 5)', async () => {
+    let listCalls = 0
+    const releases: (() => void)[] = []
+    let mode: 'default' | 'mute' = 'default'
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, async () => {
+        listCalls += 1
+        // Each read sees the rows as they stood when it started.
+        const rows = [{ ...NAMED, notification_mode: mode }]
+        await new Promise<void>((resolve) => releases.push(resolve))
+        return HttpResponse.json({ data: rows })
+      }),
+    )
+    const store = makeStore()
+    const first = store.refresh()
+    await vi.waitFor(() => expect(listCalls).toBe(1))
+
+    // The mode changes while the first read is out, and a burst of frames
+    // says so: one read follows, after the first.
+    mode = 'mute'
+    const changed = [
+      store.refreshAfterChange(),
+      store.refreshAfterChange(),
+      store.refreshAfterChange(),
+    ]
+    releases.shift()!()
+    await first
+    expect(store.rooms.value[0].notification_mode).toBe('default')
+
+    await vi.waitFor(() => expect(listCalls).toBe(2))
+    releases.shift()!()
+    await Promise.all(changed)
+    expect(listCalls).toBe(2)
+    expect(store.rooms.value[0].notification_mode).toBe('mute')
+  })
+
+  it('a change refresh with nothing in flight reads at once', async () => {
+    let listCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () => {
+        listCalls += 1
+        return HttpResponse.json({ data: [NAMED] })
+      }),
+    )
+    const store = makeStore()
+    await store.refreshAfterChange()
+    expect(listCalls).toBe(1)
+  })
+
   it('leaves a room through M19b, hides it immediately, and refreshes authoritative rooms', async () => {
     let leaveCalls = 0
     let listCalls = 0
