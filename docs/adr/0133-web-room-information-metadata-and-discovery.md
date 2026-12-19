@@ -188,6 +188,10 @@ A collapsed **Advanced** group shows:
 
 The full ACL lists and power levels are not shown here; issue 659 and issue 324 cover roles.
 
+**Amended 2026-12-19, in [PR 1561](https://github.com/matrix-axon/matrix-axon/pull/1561).**
+Details now shows only the name, topic, members and encryption, so the panel reaches the room's settings and actions sooner.
+Every other row above (identifiers, aliases, avatar, last activity and event, access, history visibility, guest access and room type) moves into the collapsed Advanced group, ahead of the rows it already held.
+
 `/homeserver_details` is read only for joined rooms: first when the panel opens, then again under decision 2 (on a `homeserver_details` frame, a reconnect, or a reopen), so a newly added local alias reaches "Aliases on your homeserver" without a reopen.
 Each read schedules a refresh only when a detail is unknown or expired and no backoff is in force: an answer stays fresh for 15 minutes, a denial for an hour, and a failure backs off from one minute, doubling to 30 (ADR 0126).
 So the panel can repeat the read on every open and frame without a gate of its own.

@@ -22,6 +22,7 @@ import { effect, signal, type ReadonlySignal } from '@preact/signals'
 import {
   apiErrorCode,
   apiErrorMessage,
+  isMissingRoute,
   requestFailureMessage,
   type ApiClient,
 } from '../api/client'
@@ -67,15 +68,6 @@ export type RoomNotificationResult =
 /** What the panel and the commands say on a server without the route. */
 export const NOTIFICATION_MODE_UNSUPPORTED_MESSAGE =
   'This Axon server cannot change notification settings. Update the server to change them here.'
-
-/**
- * Whether a failed request is the server's answer for a route it does not
- * have: Axon's `/v1` fallback, which is the only `404` that says "route not
- * found". A room or account that is not found answers differently.
- */
-function isMissingRoute(status: number, error: unknown): boolean {
-  return status === 404 && apiErrorMessage(error) === 'route not found'
-}
 
 export interface RoomNotificationModeStore {
   state: ReadonlySignal<RoomNotificationModeState>

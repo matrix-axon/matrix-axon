@@ -674,61 +674,11 @@ export function RoomInfoPanel({
       <section class="room-info-section" aria-labelledby="room-info-details">
         <h3 id="room-info-details">Details</h3>
         <dl class="detail-list">
-          {/* While editing, the form above owns these three fields; leaving
-              the read-only rows up would show stale values beside the inputs
-              and duplicate their labels. */}
+          {/* While editing, the form above owns name, topic and avatar (the
+              last under Advanced); leaving the read-only rows up would show
+              stale values beside the inputs and duplicate their labels. */}
           {!editing && <DetailRow label="Name" value={displayTitle} />}
-          <DetailRow label="Room ID" value={room?.room_id ?? roomId} code />
-          <DetailRow
-            label="Account ID"
-            value={room?.account_id ?? accountId}
-            code
-          />
-          <DetailRow
-            label="Your Matrix ID"
-            value={room?.account_user_id}
-            empty="Unavailable from room summary"
-            code
-          />
-          <DetailRow
-            label="Canonical alias"
-            {...shownProps(canonicalAlias)}
-            code
-          />
-          <DetailRow
-            label="Advertised aliases"
-            {...shownProps(
-              fromRead(details.metadata, (metadata, now) =>
-                advertisedAliasesShown(metadata, now),
-              ),
-            )}
-            code
-          />
-          <DetailRow
-            label="Aliases on your homeserver"
-            {...shownProps(
-              fromRead(
-                details.homeserverDetails,
-                (homeserver, now) => localAliasesShown(homeserver, now),
-                joined,
-              ),
-            )}
-            code
-          />
           {!editing && <DetailRow label="Topic" value={room?.topic} />}
-          {!editing && (
-            <DetailRow label="Avatar" value={room?.avatar_url} code />
-          )}
-          <DetailRow
-            label="Last activity"
-            value={
-              room !== undefined
-                ? new Date(room.last_activity_ts).toLocaleString()
-                : null
-            }
-            empty="Unavailable from room summary"
-          />
-          <DetailRow label="Last event" value={room?.last_event_id} code />
           <DetailRow
             label="Members"
             {...shownProps(fromRead(details.info, memberCountsShown))}
@@ -741,35 +691,85 @@ export function RoomInfoPanel({
               ),
             )}
           />
-          <DetailRow
-            label="Access"
-            {...shownProps(
-              fromRead(details.metadata, (metadata, now) =>
-                accessShown(metadata, now, roomName),
-              ),
-            )}
-          />
-          <DetailRow
-            label="History visibility"
-            {...shownProps(
-              fromRead(details.metadata, (metadata, now) =>
-                historyVisibilityShown(metadata, now),
-              ),
-            )}
-          />
-          <DetailRow
-            label="Guest access"
-            {...shownProps(
-              fromRead(details.metadata, (metadata, now) =>
-                guestAccessShown(metadata, now),
-              ),
-            )}
-          />
-          <DetailRow label="Room type" value={room?.room_type} />
         </dl>
         <details class="room-info-advanced">
           <summary>Advanced</summary>
           <dl class="detail-list">
+            <DetailRow label="Room ID" value={room?.room_id ?? roomId} code />
+            <DetailRow
+              label="Account ID"
+              value={room?.account_id ?? accountId}
+              code
+            />
+            <DetailRow
+              label="Your Matrix ID"
+              value={room?.account_user_id}
+              empty="Unavailable from room summary"
+              code
+            />
+            <DetailRow
+              label="Canonical alias"
+              {...shownProps(canonicalAlias)}
+              code
+            />
+            <DetailRow
+              label="Advertised aliases"
+              {...shownProps(
+                fromRead(details.metadata, (metadata, now) =>
+                  advertisedAliasesShown(metadata, now),
+                ),
+              )}
+              code
+            />
+            <DetailRow
+              label="Aliases on your homeserver"
+              {...shownProps(
+                fromRead(
+                  details.homeserverDetails,
+                  (homeserver, now) => localAliasesShown(homeserver, now),
+                  joined,
+                ),
+              )}
+              code
+            />
+            {!editing && (
+              <DetailRow label="Avatar" value={room?.avatar_url} code />
+            )}
+            <DetailRow
+              label="Last activity"
+              value={
+                room !== undefined
+                  ? new Date(room.last_activity_ts).toLocaleString()
+                  : null
+              }
+              empty="Unavailable from room summary"
+            />
+            <DetailRow label="Last event" value={room?.last_event_id} code />
+            <DetailRow
+              label="Access"
+              {...shownProps(
+                fromRead(details.metadata, (metadata, now) =>
+                  accessShown(metadata, now, roomName),
+                ),
+              )}
+            />
+            <DetailRow
+              label="History visibility"
+              {...shownProps(
+                fromRead(details.metadata, (metadata, now) =>
+                  historyVisibilityShown(metadata, now),
+                ),
+              )}
+            />
+            <DetailRow
+              label="Guest access"
+              {...shownProps(
+                fromRead(details.metadata, (metadata, now) =>
+                  guestAccessShown(metadata, now),
+                ),
+              )}
+            />
+            <DetailRow label="Room type" value={room?.room_type} />
             <DetailRow
               label="Room version"
               {...shownProps(

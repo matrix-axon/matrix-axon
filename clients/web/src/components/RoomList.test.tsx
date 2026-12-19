@@ -1113,6 +1113,62 @@ describe('RoomList', () => {
     expect(bob.querySelector('.room-activity-dot')).toBeNull()
   })
 
+  it('marks muted and mentions-only rooms by their own setting (ADR 0145 § 5)', async () => {
+    const rooms = [
+      {
+        ...OPS,
+        notification_mode: 'mute',
+        effective_notification_mode: 'mute',
+      },
+      {
+        ...LOUNGE,
+        notification_mode: 'mentions_and_keywords',
+        effective_notification_mode: 'mentions_and_keywords',
+      },
+      // Mentions-only by the account default, not by a setting of its own.
+      {
+        ...DM,
+        notification_mode: 'default',
+        effective_notification_mode: 'mentions_and_keywords',
+      },
+      // A server before v0.3.12 sends no mode.
+      OTHER,
+    ]
+    const { findByText } = renderPage(rooms)
+    const row = async (name: string) => (await findByText(name)).closest('a')!
+    const glyph = async (name: string) =>
+      (await row(name)).querySelector('.room-notification-glyph')
+
+    expect((await glyph('Ops'))?.getAttribute('aria-label')).toBe('Muted')
+    expect((await glyph('#lounge:hs'))?.getAttribute('aria-label')).toBe(
+      'Mentions and keywords only',
+    )
+    expect(await glyph('Bob')).toBeNull()
+    expect(await glyph('Work')).toBeNull()
+  })
+
+  it('updates the glyph when notification_settings.changed arrives', async () => {
+    const rooms = [{ ...OPS, notification_mode: 'default' }]
+    const { services, findByText, findByRole } = renderPage(rooms)
+    const name = await findByText('Ops')
+    expect(name.closest('a')!.querySelector('.room-notification-glyph')).toBe(
+      null,
+    )
+
+    // Muted in another client: the server stores the mode, then says so.
+    rooms[0] = { ...OPS, notification_mode: 'mute' }
+    services.live.start()
+    services.sockets[0].emitOpen()
+    services.sockets[0].emitMessage(
+      JSON.stringify({
+        type: 'notification_settings.changed',
+        account_id: ACCOUNT,
+        payload: {},
+      }),
+    )
+    expect(await findByRole('img', { name: 'Muted' })).toBeTruthy()
+  })
+
   it('badges a notifying room without the activity dot, and bolds it too', async () => {
     const unreadOps = { ...OPS, notification_count: 2, unread_message_count: 2 }
     const { findByText, container } = renderPage([unreadOps])
