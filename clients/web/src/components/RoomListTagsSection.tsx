@@ -67,7 +67,7 @@ export function RoomListTagsSection({ room }: { room: RoomDto }) {
             Favorite
           </label>
           <p id="room-info-favorite-detail" class="muted setting-detail">
-            Keep this room with your favorites at the top of the list.
+            Keep this room at top of room list when “Favs” is enabled.
           </p>
         </div>
         <div>
@@ -81,7 +81,7 @@ export function RoomListTagsSection({ room }: { room: RoomDto }) {
             Low priority
           </label>
           <p id="room-info-low-priority-detail" class="muted setting-detail">
-            Move this room below the rest of the list.
+            Move this room to the bottom of room list.
           </p>
         </div>
         <div>
