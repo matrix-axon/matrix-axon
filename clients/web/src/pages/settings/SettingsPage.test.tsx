@@ -193,6 +193,7 @@ describe('Settings pages (ADR 0148)', () => {
     ])
     expect(await headings('/settings/advanced', 'Axon status')).toEqual([
       'Axon status',
+      'Encryption warnings',
       'Debug',
     ])
     expect(await headings('/settings/accounts', 'Linked sign-ins')).toEqual([

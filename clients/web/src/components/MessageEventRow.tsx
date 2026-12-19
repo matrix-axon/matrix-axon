@@ -529,6 +529,7 @@ export function MessageEventRow({
             displayName={senderDisplay}
             onOpenUser={onOpenUser}
           />
+          <SenderMismatchWarning event={event} slot="icon" />
           <EventTime
             event={event}
             format={settings.timeFormat.value}
@@ -685,6 +686,7 @@ export function MessageEventRow({
           />
         )}
         <div class="event-body">
+          <SenderMismatchWarning event={event} slot="text" />
           <EventBody
             event={event}
             senderDisplay={senderDisplay}
@@ -1330,6 +1332,8 @@ function ReplyContext({
           displayName={senderDisplay}
           onOpenUser={onOpenUser}
         />{' '}
+        <SenderMismatchWarning event={target} slot="icon" />
+        <SenderMismatchWarning event={target} slot="text" />
         <span class="muted reply-context-body">
           <ReplyContextBody event={target} senderDisplay={senderDisplay} />
         </span>
@@ -1357,12 +1361,7 @@ function ReplyContextBody({
   if (!collapsedMedia && typeof formattedBody === 'string') {
     return <EventBody event={event} senderDisplay={senderDisplay} />
   }
-  return (
-    <>
-      <SenderMismatchWarning event={event} />
-      {clip(event.body ?? '…', 200)}
-    </>
-  )
+  return <>{clip(event.body ?? '…', 200)}</>
 }
 
 function clip(text: string, max: number): string {

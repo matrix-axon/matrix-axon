@@ -99,6 +99,7 @@ describe('createSettingsStore', () => {
       matrixProtocolHandler: false,
       recentReactions: [],
       developerMode: false,
+      compactSenderMismatch: false,
       perfMarks: false,
       persistTelemetry: false,
       perfOverlay: true,

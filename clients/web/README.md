@@ -299,6 +299,10 @@ Recovering older messages depends on whether their keys are available in backup.
 When another user's device encrypted a message, Axon shows a warning beside it in room and thread timelines, reply quotes, pinned messages, search results, and Matrix-link cards.
 A Matrix-link card keeps that warning if an edit to the message has a different trust verdict.
 Images with a sender mismatch appear in individual timeline rows so each warning stays with its image.
+In **Settings → Advanced → Encryption warnings**, turn on **Use an icon for sender-mismatch warnings** to show an icon between the sender and time in the timeline.
+Select the warning text or icon to open **Encryption details**.
+The dialog shows the sender named on the event and, when available, the currently selected room bridge.
+The encrypting account is unavailable in the current server response.
 
 Each account card in **Accounts** shows whether **Exclude insecure devices** is **On** or **Off** when the server supports the setting.
 Select **Exclude insecure devices** on the card to open its device trust settings.

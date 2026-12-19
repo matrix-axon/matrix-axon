@@ -11,7 +11,6 @@ import { MediaAttachment } from './MediaAttachment'
 import { MediaImage } from './MediaImage'
 import { LinkPreviews } from './LinkPreviews'
 import { MatrixLinkCards } from './MatrixLinkCards'
-import { SenderMismatchWarning } from './SenderMismatchWarning'
 import { appUrl } from '../app-base'
 import { SETTINGS_ACCOUNTS_PATH } from '../settings-paths'
 
@@ -234,7 +233,6 @@ export function EventBody({
     // The decrypted content never reached the store — a UTD (ADR 0015).
     return <UtdPlaceholder event={event} />
   }
-  const warning = <SenderMismatchWarning event={event} />
 
   // Bundled previews, then the cards this client builds for the message's
   // Matrix links (ADR 0138), which collapse with them.
@@ -253,7 +251,6 @@ export function EventBody({
   if (resolved !== null) {
     return (
       <>
-        {warning}
         <MediaBody event={event} resolved={resolved} />
         {previews}
       </>
@@ -264,7 +261,6 @@ export function EventBody({
   if (msgtype === 'm.emote') {
     return (
       <>
-        {warning}
         <em>
           * {senderDisplay ?? event.sender}{' '}
           <FormattedBody
@@ -297,7 +293,6 @@ export function EventBody({
   }
   return (
     <>
-      {warning}
       {msgtype === 'm.notice' ? <span class="muted">{body}</span> : body}
       {previews}
     </>
