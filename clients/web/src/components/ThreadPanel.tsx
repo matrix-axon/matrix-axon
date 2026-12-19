@@ -3,6 +3,7 @@ import { type InlineEmojiReference } from '../inline-emoji'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -88,6 +89,7 @@ function ThreadRoot({
   compact?: boolean
   onOpenUser?: OpenUserHandler
 }) {
+  const mismatchWarningId = useId()
   const senderDisplay =
     root === undefined ? '' : members.displayName(root.sender)
   return (
@@ -107,8 +109,14 @@ function ThreadRoot({
               displayName={senderDisplay}
               onOpenUser={onOpenUser}
             />{' '}
-            <SenderMismatchWarning event={root} slot="icon" />
-            <SenderMismatchWarning event={root} slot="text" />
+            <SenderMismatchWarning
+              event={root}
+              slot={{ groupId: mismatchWarningId, style: 'icon' }}
+            />
+            <SenderMismatchWarning
+              event={root}
+              slot={{ groupId: mismatchWarningId, style: 'text' }}
+            />
             <EventBody
               event={root}
               senderDisplay={senderDisplay}

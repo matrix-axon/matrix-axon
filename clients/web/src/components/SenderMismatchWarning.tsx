@@ -16,8 +16,8 @@ interface WarningProps {
   }
   /** Linked events are read under this account and omit it in the response. */
   accountId?: string
-  /** For displays that put the icon and text in different places. */
-  slot?: 'icon' | 'text'
+  /** Split placements share an ID so the dialog can restore focus after a switch. */
+  slot?: { groupId: string; style: 'icon' | 'text' }
   /** Lets a parent dialog suspend its own focus trap while details are open. */
   onOpenDetails?: (trigger: HTMLButtonElement) => void
 }
@@ -36,43 +36,53 @@ function WarningControl({
   const compact = settings.compactSenderMismatch.value
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
-  if (slot !== undefined && (slot === 'icon') !== compact) return null
+  const style = compact ? 'icon' : 'text'
+  const restoreTo = () => {
+    if (slot === undefined) return trigger.current
+    const visibleStyle = settings.compactSenderMismatch.value ? 'icon' : 'text'
+    return document.getElementById(`${slot.groupId}-${visibleStyle}`)
+  }
 
   return (
     <>
-      <span
-        class={`sender-mismatch-warning${compact ? ' compact' : ''}`}
-        role="note"
-      >
-        <button
-          ref={trigger}
-          class="ghost sender-mismatch-trigger"
-          type="button"
-          aria-haspopup="dialog"
-          aria-label={WARNING}
-          title={compact ? WARNING : 'Show encryption details'}
-          onClick={(click) => {
-            click.stopPropagation()
-            if (onOpenDetails === undefined) setOpen(true)
-            else onOpenDetails(click.currentTarget)
-          }}
+      {(slot === undefined || slot.style === style) && (
+        <span
+          class={`sender-mismatch-warning${compact ? ' compact' : ''}`}
+          role="note"
         >
-          {compact ? (
-            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-              <path
-                d="M12 3 3 20h18L12 3Zm0 6v4m0 3h.01"
-                fill="none"
-                stroke="currentColor"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-              />
-            </svg>
-          ) : (
-            WARNING
-          )}
-        </button>
-      </span>
+          <button
+            id={
+              slot === undefined ? undefined : `${slot.groupId}-${slot.style}`
+            }
+            ref={trigger}
+            class="sender-mismatch-trigger"
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={WARNING}
+            title={compact ? WARNING : 'Show encryption details'}
+            onClick={(click) => {
+              click.stopPropagation()
+              if (onOpenDetails === undefined) setOpen(true)
+              else onOpenDetails(click.currentTarget)
+            }}
+          >
+            {compact ? (
+              <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path
+                  d="M12 3 3 20h18L12 3Zm0 6v4m0 3h.01"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  stroke-width="2"
+                />
+              </svg>
+            ) : (
+              WARNING
+            )}
+          </button>
+        </span>
+      )}
       {open && (
         <EncryptionDetails
           key={`${accountId ?? ''}\0${event.room_id}\0${event.event_id}`}
@@ -80,10 +90,31 @@ function WarningControl({
           roomId={event.room_id}
           sender={event.sender}
           onClose={() => setOpen(false)}
-          restoreTo={() => trigger.current}
+          restoreTo={restoreTo}
         />
       )}
     </>
+  )
+}
+
+export function SenderMismatchPreference({
+  descriptionId,
+}: {
+  descriptionId?: string
+}) {
+  const { settings } = useServices()
+  return (
+    <label class="setting-row">
+      <input
+        type="checkbox"
+        aria-describedby={descriptionId}
+        checked={settings.compactSenderMismatch.value}
+        onChange={(event) =>
+          (settings.compactSenderMismatch.value = event.currentTarget.checked)
+        }
+      />
+      Use an icon for sender-mismatch warnings
+    </label>
   )
 }
 
@@ -98,7 +129,7 @@ export function EncryptionDetails({
   roomId: string
   sender: string
   onClose: () => void
-  restoreTo: () => HTMLButtonElement | null
+  restoreTo: () => HTMLElement | null
 }) {
   const { api } = useServices()
   const { containerRef } = useModalFocus<HTMLDivElement>({ restoreTo })
@@ -165,6 +196,7 @@ export function EncryptionDetails({
               </>
             )}
           </dl>
+          <SenderMismatchPreference />
         </div>
       </div>
     </BodyPortal>

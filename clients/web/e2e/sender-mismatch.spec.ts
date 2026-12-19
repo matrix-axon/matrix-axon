@@ -1,7 +1,8 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Locator } from '@playwright/test'
 import { ACCOUNT_ID, appUrl, ROOM_ID, ROOM_URL, signIn } from './helpers'
 
 const WARNING = "Encrypted by another user's device, such as a bridge."
+const PREFERENCE = 'Use an icon for sender-mismatch warnings'
 const LINK = 'https://matrix.to/#/!other%3Ahs/%24linked?via=hs'
 
 function message(eventId: string, order: number, body: string) {
@@ -25,6 +26,8 @@ function message(eventId: string, order: number, body: string) {
 test('sender mismatch stays beside its message and opens details in either style', async ({
   page,
 }, testInfo) => {
+  const activate = (button: Locator) =>
+    testInfo.project.use.hasTouch ? button.tap() : button.click()
   const bridged = {
     ...message('$bridge', 1, 'Bridged message'),
     sender_trust: 'mismatched_sender',
@@ -95,8 +98,8 @@ test('sender mismatch stays beside its message and opens details in either style
   const dialog = page.getByRole('dialog', { name: 'Encryption details' })
   for (const surface of [original, quote, card]) {
     const trigger = surface.getByRole('button', { name: WARNING })
-    if (testInfo.project.use.hasTouch) await trigger.tap()
-    else await trigger.click()
+    await expect(trigger).toHaveCSS('text-decoration-line', 'none')
+    await activate(trigger)
     await expect(dialog.getByText('@other:hs', { exact: true })).toBeVisible()
     await expect(dialog.getByText('Unavailable for this message')).toBeVisible()
     await expect(
@@ -109,17 +112,14 @@ test('sender mismatch stays beside its message and opens details in either style
     await expect(trigger).toBeFocused()
   }
 
-  const settingsUrl = appUrl('/settings/advanced')
-  const setting = page.getByRole('checkbox', {
-    name: 'Use an icon for sender-mismatch warnings',
-  })
-  await page.goto(settingsUrl)
-  await expect(setting).not.toBeChecked()
-  await setting.check()
-  await page.goto(ROOM_URL)
-
   const header = row.locator('.event-head')
   const icon = header.getByRole('button', { name: WARNING })
+  const textWarning = original.getByRole('button', { name: WARNING })
+  const popupSetting = dialog.getByRole('checkbox', { name: PREFERENCE })
+  await activate(textWarning)
+  await expect(popupSetting).not.toBeChecked()
+  await popupSetting.check()
+  await expect(popupSetting).toBeChecked()
   await expect(icon).toBeVisible()
   await expect(icon.locator('svg')).toBeVisible()
   await expect(original.getByRole('note')).toHaveCount(0)
@@ -132,12 +132,27 @@ test('sender mismatch stays beside its message and opens details in either style
       )
     }),
   ).toBe(true)
-  if (testInfo.project.use.hasTouch) await icon.tap()
-  else await icon.click()
-  await expect(dialog.getByText('Unavailable for this message')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await expect(icon).toBeFocused()
+
+  const settingsUrl = appUrl('/settings/advanced')
+  const setting = page.getByRole('checkbox', { name: PREFERENCE })
+  await page.goto(settingsUrl)
+  await expect(setting).toBeChecked()
+  await page.goto(ROOM_URL)
+  await activate(icon)
+  await expect(dialog.getByText('Unavailable for this message')).toBeVisible()
+  await expect(popupSetting).toBeChecked()
+  await popupSetting.uncheck()
+  await expect(popupSetting).not.toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(textWarning).toBeFocused()
+
+  await page.goto(settingsUrl)
+  await expect(setting).not.toBeChecked()
+  await setting.check()
 
   await page.route(/\/v1\/search\?/, (route) =>
     route.fulfill({
@@ -153,10 +168,12 @@ test('sender mismatch stays beside its message and opens details in either style
   await page.goto(`${ROOM_URL}?search=all:true+Bridged`)
   const search = page.getByRole('dialog', { name: 'Search messages' })
   const searchWarning = search.getByRole('button', { name: WARNING })
-  if (testInfo.project.use.hasTouch) await searchWarning.tap()
-  else await searchWarning.click()
+  await activate(searchWarning)
   const close = dialog.getByRole('button', { name: 'Close' })
   await expect(close).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(popupSetting).toBeFocused()
+  await expect(popupSetting).toBeChecked()
   await page.keyboard.press('Tab')
   await expect(close).toBeFocused()
   await page.keyboard.press('Escape')

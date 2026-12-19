@@ -3262,28 +3262,22 @@ button.event-person:focus-visible {
 }
 
 .sender-mismatch-warning > button.sender-mismatch-trigger {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 1.5rem;
   max-width: 100%;
-  padding: 0 0.1rem;
-  border-color: transparent;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--danger);
   font-size: 0.85rem;
   text-align: start;
-  text-decoration: underline;
-  text-underline-offset: 0.16em;
   overflow-wrap: anywhere;
 }
 
-.sender-mismatch-warning > button.sender-mismatch-trigger:hover {
-  border-color: currentColor;
-}
-
 .sender-mismatch-warning.compact > button.sender-mismatch-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 1.5rem;
-  padding: 0;
+  min-height: 1.5rem;
 }
 
 .sender-mismatch-trigger svg {

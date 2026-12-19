@@ -328,6 +328,7 @@ export function MessageEventRow({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [withheldDetailsOpen, setWithheldDetailsOpen] = useState(false)
   const withheldDetailsId = useId()
+  const mismatchWarningId = useId()
   // Sender tooltips share one position above the message's reaction row.
   // A focused chip must yield when the pointer enters another chip.
   const [reactionTooltipKey, setReactionTooltipKey] = useState<string | null>(
@@ -529,7 +530,10 @@ export function MessageEventRow({
             displayName={senderDisplay}
             onOpenUser={onOpenUser}
           />
-          <SenderMismatchWarning event={event} slot="icon" />
+          <SenderMismatchWarning
+            event={event}
+            slot={{ groupId: mismatchWarningId, style: 'icon' }}
+          />
           <EventTime
             event={event}
             format={settings.timeFormat.value}
@@ -686,7 +690,10 @@ export function MessageEventRow({
           />
         )}
         <div class="event-body">
-          <SenderMismatchWarning event={event} slot="text" />
+          <SenderMismatchWarning
+            event={event}
+            slot={{ groupId: mismatchWarningId, style: 'text' }}
+          />
           <EventBody
             event={event}
             senderDisplay={senderDisplay}
@@ -1268,6 +1275,7 @@ function ReplyContext({
   onJump: ((eventId: string) => void) | undefined
   onOpenUser?: OpenUserHandler
 }) {
+  const mismatchWarningId = useId()
   const href = appUrl(
     threadRootId === undefined
       ? localRoomPath(accountId, roomId, targetId)
@@ -1332,8 +1340,14 @@ function ReplyContext({
           displayName={senderDisplay}
           onOpenUser={onOpenUser}
         />{' '}
-        <SenderMismatchWarning event={target} slot="icon" />
-        <SenderMismatchWarning event={target} slot="text" />
+        <SenderMismatchWarning
+          event={target}
+          slot={{ groupId: mismatchWarningId, style: 'icon' }}
+        />
+        <SenderMismatchWarning
+          event={target}
+          slot={{ groupId: mismatchWarningId, style: 'text' }}
+        />
         <span class="muted reply-context-body">
           <ReplyContextBody event={target} senderDisplay={senderDisplay} />
         </span>
