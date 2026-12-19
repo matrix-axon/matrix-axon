@@ -1,5 +1,6 @@
 import { sameLocalDay } from '../calendar-day'
 import { eventMedia, isImageMedia } from '../media/event-media'
+import { hasSenderMismatch } from '../sender-mismatch'
 import { inReplyToId, type TimelineEvent } from '../stores/timeline'
 
 /**
@@ -46,6 +47,7 @@ export interface GroupMediaRunsOptions {
  * block; rendering either per cell would drag `MessageEventRow`'s whole
  * apparatus into the grid, and dropping them would silently hide information.
  * A failed send needs its retry affordance, which the full row already gives.
+ * An image with a sender mismatch needs its own warning beside the content.
  *
  * An **edit does not break a run**. It was originally lumped in with
  * reactions, but the two are not alike: editing an image's caption changes
@@ -65,6 +67,7 @@ function groupable(
   }
   if (
     event.redacted ||
+    hasSenderMismatch(event) ||
     (event.state_key !== null && event.state_key !== undefined) ||
     event.localEcho?.status === 'failed' ||
     inReplyToId(event) !== null

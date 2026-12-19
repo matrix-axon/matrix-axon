@@ -194,7 +194,7 @@ Both stored and remote cards expose `sender_mismatch` separately from `sender_tr
 A mismatch on either the original or the applied edit sets the warning, while the displayed edit keeps its own verdict.
 Stored cards read the content and both verdicts in one PostgreSQL snapshot so a concurrent redaction cannot separate an edit from its warning.
 This additive field also covers ordinary SDK decryptions.
-Clients still need to consume it before production bridge activation.
+Web cards display the warning alongside any notice for the displayed edit's own verdict.
 
 The [bridge transaction](../../crates/axon-store/src/megolm_replay/bridge.rs) takes the existing room redaction lock and rechecks the active account, device, strict setting, purge status and bridge selection.
 Purge intent creation takes that same lock before reading the watermark, since a check for absence cannot lock a missing intent.
@@ -327,8 +327,11 @@ Production integration and activation requirements are tracked in [issue #1420](
   Track replay table and index growth against the account-lifetime budget.
   Preserve both uniqueness checks and test key recovery and room purge before considering any compaction.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
-  Web Matrix-link cards already display the verdict and still need to honor the independent `sender_mismatch` flag.
-  Verify the timelines and other message displays in client changes.
+  The web timeline, reply quotes, pinned messages, and search results display the event's mismatch verdict, and Matrix-link cards honor the independent `sender_mismatch` flag.
+  On the web, either warning text or an opt-in warning icon opens encryption details, where the user can also change the warning style.
+  The dialog labels the current room bridge selection separately from the event's encrypting account, which the API does not expose ([issue #1565](https://github.com/matrix-axon/matrix-axon/issues/1565)).
+  The room list preview response carries the message body and sender without a trust verdict.
+  Review remaining message previews and media viewers before activation.
 - Bound repeated work on persistent gaps before enabling bridge retries.
   Use capped backoff per selection or pause retries until trust or the selection changes.
   Test that a persistent gap stops triggering scans every five seconds and that a trust or selection change still prompts a retry.

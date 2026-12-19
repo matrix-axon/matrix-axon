@@ -28,6 +28,7 @@ import {
 } from '../stores/timeline'
 import { EditHistory } from './EditHistory'
 import { EventBody } from './EventBody'
+import { SenderMismatchWarning } from './SenderMismatchWarning'
 import {
   customReactionMxc,
   ReactionContent,
@@ -327,6 +328,7 @@ export function MessageEventRow({
   const [historyOpen, setHistoryOpen] = useState(false)
   const [withheldDetailsOpen, setWithheldDetailsOpen] = useState(false)
   const withheldDetailsId = useId()
+  const mismatchWarningId = useId()
   // Sender tooltips share one position above the message's reaction row.
   // A focused chip must yield when the pointer enters another chip.
   const [reactionTooltipKey, setReactionTooltipKey] = useState<string | null>(
@@ -528,6 +530,10 @@ export function MessageEventRow({
             displayName={senderDisplay}
             onOpenUser={onOpenUser}
           />
+          <SenderMismatchWarning
+            event={event}
+            slot={{ groupId: mismatchWarningId, style: 'icon' }}
+          />
           <EventTime
             event={event}
             format={settings.timeFormat.value}
@@ -684,6 +690,10 @@ export function MessageEventRow({
           />
         )}
         <div class="event-body">
+          <SenderMismatchWarning
+            event={event}
+            slot={{ groupId: mismatchWarningId, style: 'text' }}
+          />
           <EventBody
             event={event}
             senderDisplay={senderDisplay}
@@ -1265,6 +1275,7 @@ function ReplyContext({
   onJump: ((eventId: string) => void) | undefined
   onOpenUser?: OpenUserHandler
 }) {
+  const mismatchWarningId = useId()
   const href = appUrl(
     threadRootId === undefined
       ? localRoomPath(accountId, roomId, targetId)
@@ -1329,6 +1340,14 @@ function ReplyContext({
           displayName={senderDisplay}
           onOpenUser={onOpenUser}
         />{' '}
+        <SenderMismatchWarning
+          event={target}
+          slot={{ groupId: mismatchWarningId, style: 'icon' }}
+        />
+        <SenderMismatchWarning
+          event={target}
+          slot={{ groupId: mismatchWarningId, style: 'text' }}
+        />
         <span class="muted reply-context-body">
           <ReplyContextBody event={target} senderDisplay={senderDisplay} />
         </span>
@@ -1345,21 +1364,18 @@ function ReplyContextBody({
   senderDisplay: string
 }) {
   const { timelineMediaExpanded } = useServices()
+  if (event.redacted) return <>message deleted</>
   // The quote's jump link covers its body. Collapsed media stays a text
   // excerpt here so preview/download buttons cannot sit beneath that link.
-  if (!timelineMediaExpanded.value && parseMedia(event) !== null) {
-    return (
-      <>{event.redacted ? 'message deleted' : clip(event.body ?? '…', 200)}</>
-    )
-  }
+  const collapsedMedia =
+    !timelineMediaExpanded.value && parseMedia(event) !== null
   const formattedBody = (
     event.content as { formatted_body?: unknown } | null | undefined
   )?.formatted_body
-  if (typeof formattedBody === 'string') {
+  if (!collapsedMedia && typeof formattedBody === 'string') {
     return <EventBody event={event} senderDisplay={senderDisplay} />
   }
-  const excerpt = event.body ?? (event.redacted ? 'message deleted' : '…')
-  return <>{clip(excerpt, 200)}</>
+  return <>{clip(event.body ?? '…', 200)}</>
 }
 
 function clip(text: string, max: number): string {
