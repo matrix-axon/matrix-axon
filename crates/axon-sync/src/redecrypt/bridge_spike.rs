@@ -88,7 +88,14 @@ async fn bridge_spike_linked_reader_requires_explicit_admission_before_history()
     exercise_bridge(Scenario::Linked).await;
 }
 
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn bridge_spike_trust_and_selection_changes_recover_ghost_messages() {
+    exercise_bridge(Scenario::Retry).await;
+}
+
 enum Scenario {
+    Retry,
     Linked,
     Ingest,
     Policy,
@@ -297,6 +304,22 @@ async fn exercise_bridge(scenario: Scenario) {
         decrypt_bridge_message(&room, bridge.user_id(), &refused).await,
         Err(Refusal::Ineligible)
     ));
+
+    if matches!(scenario, Scenario::Retry) {
+        let (_, store, account) = db.unwrap();
+        let second = encrypted_event(room_id, "$selection", &mut outbound, &sender_key);
+        Box::pin(replay::trust_changes(
+            &client,
+            &room,
+            store,
+            account,
+            [&envelope, &second],
+            bridge.user_id(),
+            sign_device(),
+        ))
+        .await;
+        return;
+    }
 
     let identity = sign_device().await;
 

@@ -994,3 +994,180 @@ pub(super) async fn linked(
     assert!(frames.try_recv().is_err());
     receiver.store.delete_account_row(account).await.unwrap();
 }
+
+/// Simulate an idle selection with a mismatch that subscription reconciliation
+/// needs to revisit. The watcher must poll the stream while the write is blocked.
+async fn check_blocked_subscription(receiver: &Receiver<'_>, bot: &UserId) {
+    use crate::redecrypt::trust::RetryMode;
+    use futures_util::{stream, StreamExt};
+    use tokio_util::sync::CancellationToken;
+
+    let ctx = receiver.context();
+    let room_id = receiver.room.room_id().as_str();
+    query("UPDATE room_bridges SET retry_at=NULL WHERE account_id=$1 AND room_id=$2")
+        .bind(ctx.account_id)
+        .bind(room_id)
+        .execute(ctx.store.pool())
+        .await
+        .unwrap();
+    let (sent, received) = tokio::sync::oneshot::channel();
+    let user = bot.to_owned();
+    let updates = stream::once(async move {
+        sent.send(()).unwrap();
+        vec![user]
+    })
+    .chain(stream::pending())
+    .boxed();
+    let mode = RetryMode::SenderUpdates(Some(updates));
+    let cancel = CancellationToken::new();
+    receiver
+        .with_locked_selection(async {
+            let check = async {
+                tokio::time::timeout(std::time::Duration::from_secs(3), received)
+                    .await
+                    .expect("trust stream stalled behind the selection lock")
+                    .unwrap();
+                cancel.cancel();
+            };
+            tokio::join!(Box::pin(mode.run(receiver.client, &ctx, &cancel)), check);
+        })
+        .await;
+}
+
+/// Exercise the supervised strict-mode driver with real SDK trust streams.
+/// Neither ciphertext claims the bot as its sender.
+pub(super) async fn trust_changes(
+    client: &AccountClient,
+    room: &AccountClient<Room>,
+    store: Store,
+    account: Uuid,
+    [first, second]: [&Value; 2],
+    bot: &UserId,
+    sign_device: impl std::future::Future,
+) {
+    use crate::redecrypt::trust::RetryMode;
+    use std::time::Duration;
+    use tokio_util::sync::CancellationToken;
+
+    let (live, mut frames) = broadcast::channel(8);
+    let receiver = Receiver {
+        client,
+        room,
+        account,
+        store,
+        live,
+    };
+    let ctx = receiver.context();
+    let room_id = room.room_id().as_str();
+    let select = async |user: &str| {
+        assert!(ctx
+            .store
+            .set_room_bridge(account, room_id, user)
+            .await
+            .unwrap());
+    };
+    let pending = async |raw: &Value| {
+        assert_ne!(raw["sender"], bot.as_str());
+        let order = receiver.persist(raw).await;
+        let id = raw["event_id"].as_str().unwrap();
+        let result = receiver.recover(receiver.pending(id).await).await;
+        assert_eq!(result.still_refused, 1);
+        assert_eq!(
+            ctx.store
+                .get_event(account, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .utd_reason,
+            Some(UtdReason::sender_not_trusted(MISMATCHED_SENDER))
+        );
+        ctx.store
+            .mark_utd_startup_redecrypt_attempted(account, &[order])
+            .await
+            .unwrap();
+        order
+    };
+    // A finished pass either cleared the checkpoint or scheduled a delay.
+    let wait_for_pass = async || loop {
+        let idle: Option<bool> = query_scalar(
+            "SELECT retry_at IS NULL FROM room_bridges WHERE account_id=$1 AND room_id=$2 \
+                 AND (retry_at IS NULL OR retry_at > now())",
+        )
+        .bind(account)
+        .bind(room_id)
+        .fetch_optional(ctx.store.pool())
+        .await
+        .unwrap();
+        if let Some(idle) = idle {
+            return idle;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let order = pending(first).await;
+    select(bot.as_str()).await;
+    Box::pin(check_blocked_subscription(&receiver, bot)).await;
+    assert!(ctx.store.clear_room_bridge(account, room_id).await.unwrap());
+    select(bot.as_str()).await;
+    let mode = RetryMode::prepare(client, true, account).await;
+    let cancel = CancellationToken::new();
+    let exercise = async {
+        // Let the first pass finish while the device is still unsigned.
+        assert!(wait_for_pass().await);
+        assert!(frames.try_recv().is_err());
+        assert_eq!(receiver.counts().await.0, 0);
+        sign_device.await;
+        assert!(
+            matches!(frames.recv().await.unwrap(), LiveFrame::EventDecrypted(f)
+            if f.account_id == account && f.room_id == room_id && f.event_id == "$bridge" && f.arrival_order == order)
+        );
+        assert!(wait_for_pass().await);
+
+        // No more trust changes. Switching from the wrong bot must trigger
+        // recovery by itself, even for a row already attempted at startup.
+        select("@other:localhost").await;
+        let order = pending(second).await;
+        assert!(wait_for_pass().await);
+        assert!(frames.try_recv().is_err());
+        // Force admission to time out after its tentative replay claim.
+        // The next pass must need no new trust update or policy write.
+        let before = receiver.counts().await;
+        let mut lock = ctx.store.pool().begin().await.unwrap();
+        query("SELECT 1 FROM events WHERE account_id=$1 AND id=$2 FOR UPDATE")
+            .bind(account)
+            .bind(order)
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
+        select(bot.as_str()).await;
+        assert!(!wait_for_pass().await, "failed write lost its checkpoint");
+        assert_eq!(receiver.counts().await, before);
+        assert!(frames.try_recv().is_err());
+        lock.rollback().await.unwrap();
+        assert!(
+            matches!(frames.recv().await.unwrap(), LiveFrame::EventDecrypted(f)
+            if f.event_id == "$selection" && f.arrival_order == order)
+        );
+        assert!(wait_for_pass().await);
+        assert!(frames.try_recv().is_err());
+        cancel.cancel();
+    };
+    tokio::time::timeout(Duration::from_secs(40), async {
+        tokio::join!(
+            Box::pin(mode.run(client, &ctx, &cancel)),
+            Box::pin(exercise)
+        );
+    })
+    .await
+    .unwrap();
+    for id in ["$bridge", "$selection"] {
+        let event = ctx.store.get_event(account, id).await.unwrap().unwrap();
+        assert_eq!(event.sender_trust.as_deref(), Some(MISMATCHED_SENDER));
+        assert_eq!(
+            event.decrypted_body_text.as_deref(),
+            Some("encrypted fixture")
+        );
+    }
+    assert_eq!(receiver.counts().await.0, 2);
+    receiver.store.delete_account_row(account).await.unwrap();
+}

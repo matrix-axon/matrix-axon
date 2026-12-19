@@ -210,6 +210,39 @@ A failure reading the crypto store or committing admission leaves the event pend
 A room purge, redaction, new device or selection change cannot reset replay history.
 Only account removal deletes it, in bounded batches.
 
+#### Test-only bridge retries
+
+The [strict-mode worker](../../crates/axon-sync/src/redecrypt/trust/bridge.rs) uses the SDK device and identity streams that feed ordinary sender retries.
+The claimed sender may be a ghost, so the worker also matches each changed user against the receiving account's selected bots.
+It groups changes over one second and schedules up to 128 rooms per database statement.
+On subscription it checks for pending mismatches outside any unfinished scan to catch changes missed while offline.
+It reads the SDK streams during that check so a locked selection cannot stall the subscriber.
+Production builds leave this worker disabled.
+
+Every installation applies the [bridge retry migration](../../crates/axon-store/migrations/20261218214109_bridge_retry.sql).
+It adds five `retry_*` columns to `room_bridges` and installs the `room_bridges_reset_retry` trigger, which resets the checkpoint when the selected bot changes.
+The migration builds the partial index `events_bridge_retry_idx` on pending sender mismatches, and PostgreSQL maintains it on writes that affect those rows.
+Once this migration lands on `main`, any schema change requires a new migration, even before the worker is enabled.
+
+Each [checkpoint](../../crates/axon-store/src/bridge_retry.rs) belongs to a single account and room in `room_bridges`.
+Selecting or replacing a bot starts a pass in the same transaction.
+Repeating the same selection preserves progress.
+Clearing the selection or purging the room removes the checkpoint.
+A fresh identifier on selection and after each page prevents a stale worker from advancing a replacement, even if the same bot was selected again.
+
+The worker checks for work every five seconds when idle.
+It rotates between rooms after each page and skips locked selections.
+A pass reads up to 128 pending `sender_not_trusted` events with detail `mismatched_sender` at a time in `events.id` order.
+The first page sets an upper bound so new arrivals cannot extend the pass indefinitely.
+A missing room handle, SDK error or failed write leaves a gap.
+Five seconds after the pass ends, the worker can start again at the earliest gap.
+A persistent gap causes repeated scans of all later pending mismatches in the room, including those the SDK already refused.
+A trust change during a pass schedules a repeat from the beginning, including when the change races the final checkpoint.
+
+The bulk worker holds no database lock across SDK calls.
+Every row goes through normal pending recovery, including a fresh strict SDK decision and the transaction's selection check.
+Only the worker that commits a recovery publishes `timeline.event_decrypted`.
+
 #### Cost and retention
 
 A local PostgreSQL 18.7 sample with 100 messages per session used 392,740,864 bytes for one million bindings including indexes.
@@ -249,6 +282,13 @@ The PostgreSQL bridge fixture exercises the session drain before and after a key
 It races two workers on one pending row and verifies that only the winner publishes a recovery.
 It also purges and reinserts the same ciphertext and checks that the stale attempt cannot reserve the index or update the replacement.
 
+The retry fixture waits for an unsigned bridge to finish its first pass before cross-signing the device.
+It verifies recovery of a ghost sender's message from the SDK trust update, then recovers a second message by changing the room selection alone.
+A row lock forces the first write of that second message to time out.
+The worker retains its checkpoint without committing replay evidence or search work, then recovers the message after the lock clears.
+Both messages already have startup markers and each produces one live refetch signal.
+The store tests cover restart between pages, skipped rows, locked selections, concurrent changes and account isolation.
+
 The loopback SDK test exercises Sliding Sync, encrypted bundles and late-key cache recovery.
 The bridge ingestion test blocks the selection lock during a history page, changes the unsigned age on retry and checks that a conflicting event ID cannot reuse the live message's index.
 It also feeds a buffered key arrival to the page writer after an initial missing-key refusal.
@@ -258,8 +298,8 @@ Set `DATABASE_URL` to a disposable PostgreSQL database for the remaining tests.
 They exercise the permanent client, live frame and history writes, linked reads, failed writes, concurrent recovery, both orders of SDK and fallback acceptance, and overlapping claims, summary updates, revocation and purge.
 
 ```sh
-cargo test --locked -p axon-sync --lib -- --include-ignored bridge_spike sdk_replay
-cargo test --locked -p axon-store --lib megolm_replay -- --ignored
+cargo test --locked -p axon-sync --lib -- --include-ignored bridge_spike sdk_replay redecrypt::trust
+cargo test --locked -p axon-store --lib -- --include-ignored megolm_replay bridge_retry
 ```
 
 ## Alternatives
@@ -289,9 +329,9 @@ Production integration and activation requirements are tracked in [issue #1420](
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   Web Matrix-link cards already display the verdict and still need to honor the independent `sender_mismatch` flag.
   Verify the timelines and other message displays in client changes.
-- Handle stored trust refusals when the bot becomes cross-signed or the room's bridge policy changes.
-  The current sender-scoped retry selects by the event's claimed sender, which is often a ghost account.
-  Retry stored mismatches in rooms selecting the affected bridge in bounded, resumable batches.
-  Verify live delivery on recovery.
+- Bound repeated work on persistent gaps before enabling bridge retries.
+  Use capped backoff per selection or pause retries until trust or the selection changes.
+  Test that a persistent gap stops triggering scans every five seconds and that a trust or selection change still prompts a retry.
+- Enable bridge retries alongside production admission and verify live delivery after a bot becomes cross-signed or the room selection changes.
 - Exercise sending and receiving with a cross-signed bridge and an unsigned control on a disposable bridge deployment.
   Deployment self-signing is an operator action.

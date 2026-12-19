@@ -12,6 +12,9 @@ use tokio_util::sync::CancellationToken;
 use super::{redecrypt_rows, RedecryptContext, RedecryptSummary};
 use crate::client::AccountClient;
 
+#[cfg(test)]
+mod bridge;
+
 const DEBOUNCE: Duration = Duration::from_secs(1);
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
@@ -45,7 +48,7 @@ impl RetryMode {
             Self::SenderUpdates(updates) => tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {},
-                () = watch_senders(client, ctx, updates) => {},
+                () = watch_trust(client, ctx, updates) => {},
             },
             Self::Account => {
                 // Use the same back-fill and provenance writes as the rest of
@@ -99,6 +102,22 @@ async fn subscribe(client: &Client, account_id: uuid::Uuid) -> Option<SenderUpda
     }
 }
 
+async fn watch_trust(
+    client: &AccountClient,
+    ctx: &RedecryptContext<'_>,
+    updates: Option<SenderUpdates>,
+) {
+    let senders = watch_senders(client, ctx, updates);
+    // Until admission is enabled there is no reason for production to poll
+    // selections or repeat SDK refusals for a bridge's ghost senders.
+    #[cfg(test)]
+    if client.recovery_store().is_some() {
+        tokio::join!(Box::pin(senders), Box::pin(bridge::run(client, ctx)));
+        return;
+    }
+    senders.await;
+}
+
 async fn watch_senders(
     client: &AccountClient,
     ctx: &RedecryptContext<'_>,
@@ -106,12 +125,27 @@ async fn watch_senders(
 ) {
     loop {
         if let Some(changes) = updates.take() {
-            follow_changes(changes, |senders| retry_senders(client, ctx, senders)).await;
+            follow_subscription(client, ctx, changes).await;
             tracing::warn!(account_id = %ctx.account_id, "trust change streams ended");
         }
         tokio::time::sleep(RETRY_DELAY).await;
         updates = subscribe(client, ctx.account_id).await;
     }
+}
+
+async fn follow_subscription(
+    client: &AccountClient,
+    ctx: &RedecryptContext<'_>,
+    changes: SenderUpdates,
+) {
+    #[cfg(test)]
+    if client.recovery_store().is_some() {
+        return bridge::follow(client, ctx, changes).await;
+    }
+    follow_changes(changes, |senders| async move {
+        retry_senders(client, ctx, &senders).await;
+    })
+    .await;
 }
 
 /// A fixed window starting at the first update coalesces both streams. Keep
@@ -171,7 +205,7 @@ where
 async fn retry_senders(
     client: &AccountClient,
     ctx: &RedecryptContext<'_>,
-    senders: BTreeSet<OwnedUserId>,
+    senders: &BTreeSet<OwnedUserId>,
 ) {
     let account_id = ctx.account_id;
     let mut counts = RetryCounts::default();
