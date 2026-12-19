@@ -419,6 +419,14 @@ Every 15 seconds the worker's maintenance pass also settles any such send whose 
 Each such change increases the status `revision` and goes out as `media_send.updated`.
 Without such an event the outcome stays as it was, and an `outcome_unknown` send is never dispatched again.
 
+Logging an account out ends that evidence, so logout settles its sends first.
+From the moment logout begins, no send is accepted and no event request goes out for the account, and a login that follows cannot revive an admission or attempt of the old session.
+Queued sends, and running ones that had not sent their event request, fail with the retryable code `account_unavailable`, so a retry after the next login sends them under the new session.
+A running send whose event request was already out ends `outcome_unknown`.
+While its sync is still running, logout then waits up to 5 seconds for the events of `outcome_unknown` sends to come back, and stops waiting as soon as none is left.
+Once sync stops, any send whose event is stored settles `sent`, and every other `outcome_unknown` send, and every send rejected after its event request went out, has `reconciliation_open` set to `false` for good, even if a new device later sees the event.
+Each change goes out as `media_send.updated`, and the status remains readable after logout.
+
 These limits are fixed:
 
 - At most 16 sends are admitted, queued or running at once, across all accounts.
@@ -427,6 +435,7 @@ These limits are fixed:
 - A send that waits 15 minutes for a worker fails with the retryable code `queue_timeout`.
 
 At startup, before any upload is touched, Axon releases admissions a restart interrupted, queues again any attempt that had not reached its dispatch marker, and settles any that had as `sent` if its event is stored and `outcome_unknown` otherwise.
+For an account that is logged out, it then finishes the logout's settlement: those attempts fail as `account_unavailable`, and reconciliation closes.
 Logs at `INFO` record each send's acceptance, start and settlement with its account, room, send id, attempt, state, event id or error code, and timing, and each reconciliation with the event that proved it.
 
 ## Base path

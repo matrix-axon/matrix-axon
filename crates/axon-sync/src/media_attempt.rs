@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use axon_core::link_preview::{self, LinkPreview, PreviewImage};
 use axon_core::media_attempt::{
-    failure_codes as code, MediaAttempt, MediaAttemptFailure, MediaSendLedger,
+    failure_codes as code, LedgerError, MediaAttempt, MediaAttemptFailure, MediaSendLedger,
 };
 use axon_core::{AttachmentBody, MediaAttachment, MediaSend, MediaSendKind, MediaThumbnail};
 use futures_util::{FutureExt, StreamExt, TryStreamExt};
@@ -406,7 +406,13 @@ async fn dispatch(
             return Ok(sent);
         }
         Ok(Err(error)) => {
-            let ended = classify(&error, marked, guard.retry_allowed());
+            let ended = if !marked && guard.refused_at_logout() {
+                // Logout refused the first transmission: nothing was sent,
+                // as when its stop cancels the attempt (ADR 0143 section 2).
+                MediaAttemptFailure::retryable(code::ACCOUNT_UNAVAILABLE).into()
+            } else {
+                classify(&error, marked, guard.retry_allowed())
+            };
             let status = error
                 .as_client_api_error()
                 .map(|api| api.status_code.as_u16());
@@ -526,8 +532,9 @@ pub(crate) fn check_encryption(
 /// The guard on the room-event request (ADR 0143 section 2).
 ///
 /// The first transmission commits the dispatch marker, and nothing reaches
-/// the transport if that fails. An auth resend follows an explicit rejection
-/// and may proceed under the marker, unless new event requests are blocked.
+/// the transport if that fails or new event requests are blocked. An auth
+/// resend follows an explicit rejection and may proceed under the marker,
+/// unless new event requests are blocked.
 /// Every retry is refused, so the rejected transmission was the only one.
 #[derive(Debug)]
 pub(crate) struct DispatchGuard {
@@ -536,6 +543,10 @@ pub(crate) struct DispatchGuard {
     /// Whether any `Retry` was allowed. Never, with this policy; kept so
     /// classification stays sound if the policy is relaxed.
     retry_allowed: AtomicBool,
+    /// Whether the first transmission was refused at logout: new event
+    /// requests were blocked, or the store refused the marker because the
+    /// account's session had ended.
+    refused_at_logout: AtomicBool,
 }
 
 impl DispatchGuard {
@@ -544,6 +555,7 @@ impl DispatchGuard {
             ledger,
             marked: AtomicBool::new(false),
             retry_allowed: AtomicBool::new(false),
+            refused_at_logout: AtomicBool::new(false),
         }
     }
 
@@ -555,13 +567,28 @@ impl DispatchGuard {
         self.retry_allowed.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn refused_at_logout(&self) -> bool {
+        self.refused_at_logout.load(Ordering::SeqCst)
+    }
+
     async fn decide(&self, attempt: &TransmitAttempt) -> Result<(), TransmitGuardError> {
         if attempt.method != Method::PUT || !attempt.path.contains("/send/") {
             return Err("not a room event request".into());
         }
         match attempt.reason {
             TransmitReason::Initial if !self.marked() => {
-                self.ledger.mark_dispatched().await?;
+                if self.ledger.event_requests_blocked() {
+                    self.refused_at_logout.store(true, Ordering::SeqCst);
+                    return Err("new event requests are blocked".into());
+                }
+                // Logout's state change can land before its stop blocks the
+                // account: the store refuses the marker then.
+                if let Err(error) = self.ledger.mark_dispatched().await {
+                    if error == LedgerError::SESSION_ENDED {
+                        self.refused_at_logout.store(true, Ordering::SeqCst);
+                    }
+                    return Err(error.into());
+                }
                 self.marked.store(true, Ordering::SeqCst);
                 Ok(())
             }
@@ -634,9 +661,9 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
         GatewayError::EventTooLarge => F::permanent(code::EVENT_TOO_LARGE),
         GatewayError::UploadTooLarge(_) => F::permanent(code::UPLOAD_TOO_LARGE),
         GatewayError::Timeout(_) => F::retryable(code::TIMEOUT),
-        GatewayError::UnknownAccount(_) | GatewayError::AccountNotActive(_) => {
-            F::permanent(code::ACCOUNT_UNAVAILABLE)
-        }
+        GatewayError::UnknownAccount(_) => F::permanent(code::ACCOUNT_UNAVAILABLE),
+        // Logged out: a retry after the next login runs under that session.
+        GatewayError::AccountNotActive(_) => F::retryable(code::ACCOUNT_UNAVAILABLE),
         GatewayError::RoomNotFound(_) => F::permanent(code::ROOM_NOT_FOUND),
         GatewayError::Forbidden(_) => F::permanent(code::FORBIDDEN),
         GatewayError::NotConnected(_) => F::retryable(code::NOT_CONNECTED),
