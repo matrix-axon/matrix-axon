@@ -29,7 +29,7 @@ use std::time::Duration;
 
 use axon_core::link_preview::{self, LinkPreview, PreviewImage};
 use axon_core::media_attempt::{
-    failure_codes as code, MediaAttempt, MediaAttemptFailure, MediaSendLedger,
+    failure_codes as code, LedgerError, MediaAttempt, MediaAttemptFailure, MediaSendLedger,
 };
 use axon_core::{AttachmentBody, MediaAttachment, MediaSend, MediaSendKind, MediaThumbnail};
 use futures_util::{FutureExt, StreamExt, TryStreamExt};
@@ -406,8 +406,8 @@ async fn dispatch(
             return Ok(sent);
         }
         Ok(Err(error)) => {
-            let ended = if !marked && guard.refused_blocked() {
-                // Logout blocked the first transmission: nothing was sent,
+            let ended = if !marked && guard.refused_at_logout() {
+                // Logout refused the first transmission: nothing was sent,
                 // as when its stop cancels the attempt (ADR 0143 section 2).
                 MediaAttemptFailure::retryable(code::ACCOUNT_UNAVAILABLE).into()
             } else {
@@ -543,9 +543,10 @@ pub(crate) struct DispatchGuard {
     /// Whether any `Retry` was allowed. Never, with this policy; kept so
     /// classification stays sound if the policy is relaxed.
     retry_allowed: AtomicBool,
-    /// Whether the first transmission was refused because new event
-    /// requests are blocked.
-    refused_blocked: AtomicBool,
+    /// Whether the first transmission was refused at logout: new event
+    /// requests were blocked, or the store refused the marker because the
+    /// account's session had ended.
+    refused_at_logout: AtomicBool,
 }
 
 impl DispatchGuard {
@@ -554,7 +555,7 @@ impl DispatchGuard {
             ledger,
             marked: AtomicBool::new(false),
             retry_allowed: AtomicBool::new(false),
-            refused_blocked: AtomicBool::new(false),
+            refused_at_logout: AtomicBool::new(false),
         }
     }
 
@@ -566,8 +567,8 @@ impl DispatchGuard {
         self.retry_allowed.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn refused_blocked(&self) -> bool {
-        self.refused_blocked.load(Ordering::SeqCst)
+    pub(crate) fn refused_at_logout(&self) -> bool {
+        self.refused_at_logout.load(Ordering::SeqCst)
     }
 
     async fn decide(&self, attempt: &TransmitAttempt) -> Result<(), TransmitGuardError> {
@@ -577,10 +578,17 @@ impl DispatchGuard {
         match attempt.reason {
             TransmitReason::Initial if !self.marked() => {
                 if self.ledger.event_requests_blocked() {
-                    self.refused_blocked.store(true, Ordering::SeqCst);
+                    self.refused_at_logout.store(true, Ordering::SeqCst);
                     return Err("new event requests are blocked".into());
                 }
-                self.ledger.mark_dispatched().await?;
+                // Logout's state change can land before its stop blocks the
+                // account: the store refuses the marker then.
+                if let Err(error) = self.ledger.mark_dispatched().await {
+                    if error == LedgerError::SESSION_ENDED {
+                        self.refused_at_logout.store(true, Ordering::SeqCst);
+                    }
+                    return Err(error.into());
+                }
                 self.marked.store(true, Ordering::SeqCst);
                 Ok(())
             }

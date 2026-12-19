@@ -16,9 +16,9 @@ use std::time::Duration;
 use axon_core::media_attempt::matrix_transaction_id;
 use axon_store::{
     AccountState, MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest,
-    MediaSendConflict, MediaSendEvidence, MediaSendIdentity, MediaSendReconciliation,
-    MediaSendSettlement, MediaSendState, MediaSendThumbnail, MediaUploadKind, MediaUploadState,
-    NewEvent, NewMediaUpload, Store,
+    MediaSendConflict, MediaSendEvidence, MediaSendIdentity, MediaSendMarker,
+    MediaSendReconciliation, MediaSendSettlement, MediaSendState, MediaSendThumbnail,
+    MediaUploadKind, MediaUploadState, NewEvent, NewMediaUpload, Store,
 };
 use chrono::Utc;
 use common::test_account;
@@ -500,11 +500,12 @@ async fn a_sent_attempt_consumes_its_uploads() {
     };
     unsettled("queued").await;
 
-    assert!(
-        !store
+    assert_eq!(
+        store
             .mark_media_send_dispatched(send_id, attempt)
             .await
             .unwrap(),
+        MediaSendMarker::NotSending,
         "not sending yet"
     );
     store
@@ -524,15 +525,19 @@ async fn a_sent_attempt_consumes_its_uploads() {
         upload_row(&pool, original).await.map(|row| row.0),
         Some("sending".into())
     );
-    assert!(store
-        .mark_media_send_dispatched(send_id, attempt)
-        .await
-        .unwrap());
-    assert!(
-        !store
+    assert_eq!(
+        store
             .mark_media_send_dispatched(send_id, attempt)
             .await
             .unwrap(),
+        MediaSendMarker::Written
+    );
+    assert_eq!(
+        store
+            .mark_media_send_dispatched(send_id, attempt)
+            .await
+            .unwrap(),
+        MediaSendMarker::NotSending,
         "once"
     );
 
@@ -795,10 +800,13 @@ async fn boot_recovery_releases_requeues_and_settles_unknown() {
         .await
         .unwrap()
         .unwrap();
-    assert!(store
-        .mark_media_send_dispatched(dispatched_id, b)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .mark_media_send_dispatched(dispatched_id, b)
+            .await
+            .unwrap(),
+        MediaSendMarker::Written
+    );
 
     // The legacy reset runs too and must not steal job claims.
     store.reconcile_sending_media_uploads().await.unwrap();
@@ -1013,10 +1021,13 @@ async fn dispatched(store: &Store, txn: &Txn) -> (Uuid, i32) {
         .await
         .unwrap()
         .unwrap();
-    assert!(store
-        .mark_media_send_dispatched(send_id, attempt)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .mark_media_send_dispatched(send_id, attempt)
+            .await
+            .unwrap(),
+        MediaSendMarker::Written
+    );
     (send_id, attempt)
 }
 
@@ -2005,11 +2016,12 @@ async fn logout_blocks_acceptance_and_the_dispatch_marker() {
         upload_row(&pool, upload).await,
         Some(("staged".into(), None))
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .mark_media_send_dispatched(started_id, started_attempt)
             .await
             .unwrap(),
+        MediaSendMarker::SessionEnded,
         "no marker, so no event request"
     );
     let row = record(&store, account_id, started_id).await;
@@ -2020,10 +2032,13 @@ async fn logout_blocks_acceptance_and_the_dispatch_marker() {
 
     // The gate is the account's state.
     set_state(&store, account_id, AccountState::Active).await;
-    assert!(store
-        .mark_media_send_dispatched(started_id, started_attempt)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .mark_media_send_dispatched(started_id, started_attempt)
+            .await
+            .unwrap(),
+        MediaSendMarker::Written
+    );
 
     common::cleanup_account(&pool, account_id).await;
 }
@@ -2400,11 +2415,12 @@ async fn an_earlier_session_accepts_and_dispatches_nothing() {
         .await
         .unwrap();
     assert!(accepted.is_none(), "the old device's admission");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .mark_media_send_dispatched(started_id, started_attempt)
             .await
             .unwrap(),
+        MediaSendMarker::SessionEnded,
         "the old device's attempt"
     );
 

@@ -39,6 +39,8 @@ const CIPHERTEXT: &str = "application/octet-stream";
 struct Ledger {
     homeserver: Arc<Homeserver>,
     fail_mark: AtomicBool,
+    /// Refuse the marker as the store does once the session has ended.
+    session_ended: AtomicBool,
     blocked: AtomicBool,
     /// Block new event requests as the marker is written, as a logout that
     /// starts while the first transmission is in flight does.
@@ -50,6 +52,7 @@ impl Ledger {
         Arc::new(Self {
             homeserver: Arc::clone(homeserver),
             fail_mark: AtomicBool::new(false),
+            session_ended: AtomicBool::new(false),
             blocked: AtomicBool::new(false),
             block_after_mark: AtomicBool::new(false),
         })
@@ -64,13 +67,16 @@ impl MediaSendLedger for Ledger {
 
     fn mark_dispatched(&self) -> LedgerFuture<'_> {
         let failed = self.fail_mark.load(Ordering::SeqCst);
+        let session_ended = self.session_ended.load(Ordering::SeqCst);
         self.homeserver
             .record(format!("LEDGER marked failed={failed}"));
         if self.block_after_mark.load(Ordering::SeqCst) {
             self.blocked.store(true, Ordering::SeqCst);
         }
         Box::pin(async move {
-            if failed {
+            if session_ended {
+                Err(LedgerError::SESSION_ENDED)
+            } else if failed {
                 Err(LedgerError { kind: "test" })
             } else {
                 Ok(())
@@ -464,6 +470,36 @@ async fn a_blocked_attempt_writes_no_marker_and_sends_nothing() {
             .log()
             .iter()
             .any(|line| line.starts_with("LEDGER marked")),
+        "{:#?}",
+        homeserver.log()
+    );
+}
+
+/// Review finding (#1552): logout's state change can land before its stop
+/// blocks the account, and the store then refuses the marker. Nothing was
+/// sent, so that reads as the account being unavailable too, not as an
+/// internal failure.
+#[tokio::test]
+async fn a_marker_refused_because_the_session_ended_fails_as_account_unavailable() {
+    let (homeserver, room, ledger) = setup(false).await;
+    ledger.session_ended.store(true, Ordering::SeqCst);
+
+    let sent = run_attempt(
+        &room,
+        &ledger,
+        attempt(Uuid::new_v4(), DEVICE),
+        &uploads(Duration::from_secs(5)),
+    )
+    .await;
+
+    assert_eq!(
+        sent,
+        Err(Ended::Failed(MediaAttemptFailure::retryable(
+            code::ACCOUNT_UNAVAILABLE
+        )))
+    );
+    assert!(
+        homeserver.event_puts().is_empty(),
         "{:#?}",
         homeserver.log()
     );

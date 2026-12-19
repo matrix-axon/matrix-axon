@@ -8,8 +8,8 @@ use std::pin::Pin;
 use axon_core::media_attempt::{MediaSendStatus, RETRY_RETENTION};
 use axon_store::{
     MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendEvidence,
-    MediaSendIdentity, MediaSendReconciliation, MediaSendSettlement, MediaSendState,
-    MediaUploadKind, NewMediaUpload,
+    MediaSendIdentity, MediaSendMarker, MediaSendReconciliation, MediaSendSettlement,
+    MediaSendState, MediaUploadKind, NewMediaUpload,
 };
 
 use crate::engine::AccountTask;
@@ -125,10 +125,13 @@ async fn unknown_send(store: &Store, account_id: Uuid, user: &str) -> (Uuid, i32
         .await
         .unwrap()
         .unwrap();
-    assert!(store
-        .mark_media_send_dispatched(send_id, attempt)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .mark_media_send_dispatched(send_id, attempt)
+            .await
+            .unwrap(),
+        MediaSendMarker::Written
+    );
     let settled = store
         .settle_media_send(
             send_id,

@@ -80,9 +80,9 @@ pub use matrix_oauth_acquire::{
 };
 pub use media_sends::{
     MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendConflict,
-    MediaSendEvidence, MediaSendIdentity, MediaSendJob, MediaSendLogout, MediaSendReconciliation,
-    MediaSendRecord, MediaSendRecovery, MediaSendSettlement, MediaSendState, MediaSendThumbnail,
-    QueuedMediaSend, SettledMediaSend,
+    MediaSendEvidence, MediaSendIdentity, MediaSendJob, MediaSendLogout, MediaSendMarker,
+    MediaSendReconciliation, MediaSendRecord, MediaSendRecovery, MediaSendSettlement,
+    MediaSendState, MediaSendThumbnail, QueuedMediaSend, SettledMediaSend,
 };
 pub use media_uploads::{
     MediaUpload, MediaUploadFootprint, MediaUploadKind, MediaUploadState, NewMediaUpload,

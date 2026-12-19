@@ -54,9 +54,9 @@ use axon_core::media_attempt::{
 use axon_core::{Formatted, LiveFrame, MediaThumbnail, Relation};
 use axon_store::{
     AccountState, MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest,
-    MediaSendConflict, MediaSendIdentity, MediaSendJob, MediaSendLogout, MediaSendRecord,
-    MediaSendSettlement, MediaSendState, MediaSendThumbnail, MediaUpload, SettledMediaSend, Store,
-    StoreError,
+    MediaSendConflict, MediaSendIdentity, MediaSendJob, MediaSendLogout, MediaSendMarker,
+    MediaSendRecord, MediaSendSettlement, MediaSendState, MediaSendThumbnail, MediaUpload,
+    SettledMediaSend, Store, StoreError,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1365,8 +1365,9 @@ impl MediaSendLedger for StoreLedger {
                 .mark_media_send_dispatched(self.send_id, self.attempt)
                 .await
             {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(LedgerError {
+                Ok(MediaSendMarker::Written) => Ok(()),
+                Ok(MediaSendMarker::SessionEnded) => Err(LedgerError::SESSION_ENDED),
+                Ok(MediaSendMarker::NotSending) => Err(LedgerError {
                     kind: "not_sending",
                 }),
                 Err(_) => Err(LedgerError { kind: "store" }),

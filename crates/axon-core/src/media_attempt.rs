@@ -127,6 +127,15 @@ pub struct LedgerError {
     pub kind: &'static str,
 }
 
+impl LedgerError {
+    /// The dispatch marker was refused because the account is no longer
+    /// `active` on the attempt's device: a logout began, and perhaps a login
+    /// on another device followed (ADR 0143 section 2).
+    pub const SESSION_ENDED: Self = Self {
+        kind: "session_ended",
+    };
+}
+
 impl std::fmt::Display for LedgerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "media send ledger write failed: {}", self.kind)

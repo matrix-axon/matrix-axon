@@ -23,12 +23,13 @@ use axon_api::{
     StagedUploadService, SyncStateProvider, UploadStream,
 };
 use axon_core::media_attempt::{
-    failure_codes, matrix_transaction_id, MediaAttempt, MediaAttemptFailure, MediaAttemptOutcome,
-    MediaSendLedger,
+    failure_codes, matrix_transaction_id, LedgerError, MediaAttempt, MediaAttemptFailure,
+    MediaAttemptOutcome, MediaSendLedger,
 };
 use axon_core::LiveFrame;
 use axon_store::{
-    AccountState, MediaUploadKind, MediaUploadState, NewEvent, NewMediaUpload, Store,
+    AccountState, MediaSendMarker, MediaUploadKind, MediaUploadState, NewEvent, NewMediaUpload,
+    Store,
 };
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -115,6 +116,9 @@ enum Script {
     UnknownAfter(Arc<tokio::sync::Notify>),
     /// Upload and mark, then report a rejection of the event request.
     RejectedAfterMarker(MediaAttemptFailure),
+    /// Upload, wait for `release`, then try the marker. A refusal is
+    /// recorded, and the attempt fails as the dispatch guard fails it.
+    MarkAfter(Arc<tokio::sync::Notify>, Arc<Mutex<Option<LedgerError>>>),
 }
 
 /// One attempt as the sender saw it.
@@ -201,6 +205,19 @@ impl MessageSender for AttemptSender {
                 MediaAttemptOutcome::Failed(failure)
             }
             Script::Panic => panic!("a scripted panic"),
+            Script::MarkAfter(release, refused) => {
+                ledger.uploaded().await.expect("uploaded");
+                release.notified().await;
+                match ledger.mark_dispatched().await {
+                    Ok(()) => MediaAttemptOutcome::Sent { event_id },
+                    Err(error) => {
+                        *refused.lock().unwrap() = Some(error);
+                        MediaAttemptOutcome::Failed(MediaAttemptFailure::retryable(
+                            failure_codes::ACCOUNT_UNAVAILABLE,
+                        ))
+                    }
+                }
+            }
             Script::Sent | Script::Unknown | Script::Hold(_) | Script::UnknownAfter(_) => {
                 ledger.uploaded().await.expect("uploaded");
                 if let Script::Hold(release) = &script {
@@ -1162,10 +1179,13 @@ async fn a_restart_requeues_before_the_marker_and_settles_after_it() {
     let marked_id = marked.json["data"]["send_id"].as_str().unwrap().to_owned();
     before.until(&marked_id, "sending").await;
     let marked_uuid: Uuid = marked_id.parse().unwrap();
-    assert!(store
-        .mark_media_send_dispatched(marked_uuid, 1)
-        .await
-        .unwrap());
+    assert_eq!(
+        store
+            .mark_media_send_dispatched(marked_uuid, 1)
+            .await
+            .unwrap(),
+        MediaSendMarker::Written
+    );
     // "Restart": drop the first instance mid-attempt, and start another.
     drop(before);
     let after = harness_for(store.clone(), account_id, [Script::Sent], true).await;
@@ -1536,5 +1556,36 @@ async fn an_admission_overtaken_by_a_new_session_is_refused_for_a_retry() {
     h.until(&send_id, "sent").await;
     assert_eq!(h.sender.seen()[0].device_id, "NEWDEVICE");
     let h = Arc::into_inner(h).expect("one owner");
+    h.cleanup().await;
+}
+
+/// Review finding (#1552): logout's state change can land before its stop
+/// blocks the account. The store refuses the marker then, and the ledger
+/// says the session ended, which the dispatch guard reads as the account
+/// being unavailable rather than as an internal failure.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_marker_after_the_logout_state_change_is_refused_as_session_ended() {
+    let release = Arc::new(tokio::sync::Notify::new());
+    let refused = Arc::new(Mutex::new(None));
+    let h = harness([Script::MarkAfter(release.clone(), refused.clone())]).await;
+    let upload = h.staged(MediaUploadKind::Image).await;
+    let accepted = h.post(body(upload, "t-session-ended")).await;
+    assert_eq!(accepted.status, StatusCode::ACCEPTED, "{}", accepted.json);
+    let send_id = accepted.json["data"]["send_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    h.until(&send_id, "sending").await;
+
+    // Logout's first step, with its stop not yet begun.
+    h.store
+        .set_account_state(h.account_id, AccountState::Deactivated)
+        .await
+        .unwrap();
+    release.notify_one();
+    h.until(&send_id, "failed").await;
+
+    assert_eq!(*refused.lock().unwrap(), Some(LedgerError::SESSION_ENDED));
     h.cleanup().await;
 }

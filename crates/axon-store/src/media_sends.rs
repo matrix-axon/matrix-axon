@@ -371,6 +371,19 @@ pub struct MediaSendRecovery {
     pub logged_out: MediaSendLogout,
 }
 
+/// Whether [`Store::mark_media_send_dispatched`] wrote the dispatch marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSendMarker {
+    /// Written: the room-event request may be transmitted.
+    Written,
+    /// Not written, because the account is no longer `active` on the
+    /// device that accepted the attempt (or is gone): a logout began, and
+    /// perhaps a login on another device followed.
+    SessionEnded,
+    /// Not written, because the attempt is not `sending` or has its marker.
+    NotSending,
+}
+
 /// What settling an account's sends at logout did (ADR 0143 section 2).
 #[derive(Debug, Clone, Default)]
 pub struct MediaSendLogout {
@@ -904,20 +917,20 @@ impl Store {
     }
 
     /// Commit the dispatch marker for an attempt that is `sending` and has
-    /// none. `false` means the marker was not written, and the room-event
-    /// request must not be transmitted. It is not written once the account
-    /// is no longer `active` on the device that accepted the attempt: logout
-    /// blocks new event requests (ADR 0143 section 2), and a login after it
-    /// is another device.
+    /// none. Unless it is [`Written`](MediaSendMarker::Written), the
+    /// room-event request must not be transmitted. It is not written once
+    /// the account is no longer `active` on the device that accepted the
+    /// attempt: logout blocks new event requests (ADR 0143 section 2), and a
+    /// login after it is another device.
     pub async fn mark_media_send_dispatched(
         &self,
         send_id: Uuid,
         attempt: i32,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<MediaSendMarker, StoreError> {
         let mut tx = self.pool.begin().await?;
         if !session_current(&mut tx, send_id, None).await? {
             tx.rollback().await?;
-            return Ok(false);
+            return Ok(MediaSendMarker::SessionEnded);
         }
         let marked = sqlx_core::query::query(
             "UPDATE media_sends SET dispatched_attempt = $2 \
@@ -930,7 +943,11 @@ impl Store {
         .await?
         .rows_affected();
         tx.commit().await?;
-        Ok(marked == 1)
+        Ok(if marked == 1 {
+            MediaSendMarker::Written
+        } else {
+            MediaSendMarker::NotSending
+        })
     }
 
     /// Settle an active attempt and its uploads in one transaction (ADR 0143

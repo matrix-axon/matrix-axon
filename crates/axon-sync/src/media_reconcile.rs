@@ -207,7 +207,8 @@ mod sync_tests {
     use axon_core::LiveFrame;
     use axon_store::{
         MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendIdentity,
-        MediaSendSettlement, MediaSendState, MediaUploadKind, NewMediaUpload, Store,
+        MediaSendMarker, MediaSendSettlement, MediaSendState, MediaUploadKind, NewMediaUpload,
+        Store,
     };
     use axum::{extract::Request, response::IntoResponse, Json, Router};
     use matrix_sdk::authentication::matrix::MatrixSession;
@@ -284,10 +285,13 @@ mod sync_tests {
             .await
             .unwrap()
             .unwrap();
-        assert!(store
-            .mark_media_send_dispatched(send_id, attempt)
-            .await
-            .unwrap());
+        assert_eq!(
+            store
+                .mark_media_send_dispatched(send_id, attempt)
+                .await
+                .unwrap(),
+            MediaSendMarker::Written
+        );
         (send_id, attempt)
     }
 
