@@ -433,7 +433,8 @@ async fn an_auth_resend_follows_only_an_explicit_rejection() {
 
 /// Logout blocks new event requests (ADR 0143 section 2): with them
 /// blocked, the first transmission is refused before any marker, so nothing
-/// was sent and the failure is definite.
+/// was sent and the failure is definite. It reads as the account being
+/// unavailable, as when logout's stop cancels the attempt.
 #[tokio::test]
 async fn a_blocked_attempt_writes_no_marker_and_sends_nothing() {
     let (homeserver, room, ledger) = setup(false).await;
@@ -450,7 +451,7 @@ async fn a_blocked_attempt_writes_no_marker_and_sends_nothing() {
     assert_eq!(
         sent,
         Err(Ended::Failed(MediaAttemptFailure::retryable(
-            code::INTERNAL
+            code::ACCOUNT_UNAVAILABLE
         )))
     );
     assert!(

@@ -114,8 +114,8 @@ A missing transaction ID or a timeline gap leaves the state unknown.
 Keep the compact terminal records, canonical fingerprint and accepted attempt selectors for the account's lifetime so expiry cannot turn a replay into a new send.
 
 On logout, block new admissions and new event requests, including auth resends, and settle active work using the dispatch boundary.
-Admission's acceptance and the dispatch marker both check the account's state under a share lock on its row, which logout changes first, so neither can slip past the start of a logout.
-A queued attempt, and a running one cancelled before its marker, fail as a retryable `account_unavailable`: a retry admitted after the next login runs under that session's identity and device.
+Admission's acceptance and the dispatch marker both check, under a share lock on the account row, that the account is `active` on the attempt's device. Logout changes that row's state first, so neither can slip past the start of a logout, and a login that follows it stores a new device, so an admission or attempt of the old session still fails.
+A queued attempt, a running one cancelled or refused before its marker, and one whose worker has not settled it by the time sync stops, fail as a retryable `account_unavailable`: a retry admitted after the next login runs under that session's identity and device.
 A running attempt cancelled after its marker settles `outcome_unknown` with reconciliation open, so the drain below can still settle it.
 Before stopping the original device's sync and invalidating its session, allow that existing sync task up to five seconds to record positive evidence for outstanding ambiguous attempts.
 Keep confirmed event IDs and close reconciliation durably for any remaining `outcome_unknown` sends and `failed` sends rejected after their marker, incrementing their status revision.

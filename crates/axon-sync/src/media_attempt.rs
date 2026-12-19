@@ -406,7 +406,13 @@ async fn dispatch(
             return Ok(sent);
         }
         Ok(Err(error)) => {
-            let ended = classify(&error, marked, guard.retry_allowed());
+            let ended = if !marked && guard.refused_blocked() {
+                // Logout blocked the first transmission: nothing was sent,
+                // as when its stop cancels the attempt (ADR 0143 section 2).
+                MediaAttemptFailure::retryable(code::ACCOUNT_UNAVAILABLE).into()
+            } else {
+                classify(&error, marked, guard.retry_allowed())
+            };
             let status = error
                 .as_client_api_error()
                 .map(|api| api.status_code.as_u16());
@@ -537,6 +543,9 @@ pub(crate) struct DispatchGuard {
     /// Whether any `Retry` was allowed. Never, with this policy; kept so
     /// classification stays sound if the policy is relaxed.
     retry_allowed: AtomicBool,
+    /// Whether the first transmission was refused because new event
+    /// requests are blocked.
+    refused_blocked: AtomicBool,
 }
 
 impl DispatchGuard {
@@ -545,6 +554,7 @@ impl DispatchGuard {
             ledger,
             marked: AtomicBool::new(false),
             retry_allowed: AtomicBool::new(false),
+            refused_blocked: AtomicBool::new(false),
         }
     }
 
@@ -556,6 +566,10 @@ impl DispatchGuard {
         self.retry_allowed.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn refused_blocked(&self) -> bool {
+        self.refused_blocked.load(Ordering::SeqCst)
+    }
+
     async fn decide(&self, attempt: &TransmitAttempt) -> Result<(), TransmitGuardError> {
         if attempt.method != Method::PUT || !attempt.path.contains("/send/") {
             return Err("not a room event request".into());
@@ -563,6 +577,7 @@ impl DispatchGuard {
         match attempt.reason {
             TransmitReason::Initial if !self.marked() => {
                 if self.ledger.event_requests_blocked() {
+                    self.refused_blocked.store(true, Ordering::SeqCst);
                     return Err("new event requests are blocked".into());
                 }
                 self.ledger.mark_dispatched().await?;

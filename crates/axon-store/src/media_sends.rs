@@ -51,10 +51,11 @@
 //! it was.
 //!
 //! Logout ends the evidence: only the device that sent an event learns its
-//! transaction ID. Once the account is no longer `active`, admission cannot
-//! accept an attempt and no dispatch marker can be written, so no new event
-//! request starts ([`account_active`] holds the account row against the
-//! logout's state change). Logout then fails the queued attempts
+//! transaction ID. Once the account is no longer `active` on the device the
+//! attempt runs under, admission cannot accept the attempt and no dispatch
+//! marker can be written, so no new event request starts
+//! ([`session_current`] holds the account row against the logout's state
+//! change, and a later login's new device fails the check too). Logout then fails the queued attempts
 //! ([`Store::fail_queued_media_sends_at_logout`]) and, after its sync stops,
 //! closes reconciliation for good ([`Store::close_media_send_reconciliation`]).
 //! Boot does both for any account a logout left part way.
@@ -373,8 +374,9 @@ pub struct MediaSendRecovery {
 /// What settling an account's sends at logout did (ADR 0143 section 2).
 #[derive(Debug, Clone, Default)]
 pub struct MediaSendLogout {
-    /// Queued attempts, failed as `account_unavailable` with their uploads
-    /// released for a retry after the next login.
+    /// Attempts that had not reached their dispatch marker (queued, or at
+    /// logout also `uploading` or `sending`), failed as `account_unavailable`
+    /// with their uploads released for a retry after the next login.
     pub failed: Vec<SettledMediaSend>,
     /// Attempts still `sending` after their dispatch marker, which no worker
     /// settled: now `outcome_unknown` (or `sent`, if their event was seen),
@@ -598,14 +600,21 @@ impl Store {
     /// Commit an admission: the attempt becomes the send's current one and
     /// enters the queue, with its validated request and normalised client
     /// thumbnail. `None` if the attempt is no longer provisional, or if the
-    /// account is no longer `active`: a logout has begun, and the caller
-    /// abandons the reservation.
+    /// account is no longer `active` on the device in `identity`: a logout
+    /// began, and perhaps a login after it, while the admission ran. The
+    /// caller abandons the reservation.
     pub async fn accept_media_send(
         &self,
         acceptance: &MediaSendAcceptance<'_>,
     ) -> Result<Option<MediaSendRecord>, StoreError> {
         let mut tx = self.pool.begin().await?;
-        if !account_active(&mut tx, acceptance.send_id).await? {
+        if !session_current(
+            &mut tx,
+            acceptance.send_id,
+            Some(&acceptance.identity.device_id),
+        )
+        .await?
+        {
             tx.rollback().await?;
             return Ok(None);
         }
@@ -888,15 +897,16 @@ impl Store {
     /// Commit the dispatch marker for an attempt that is `sending` and has
     /// none. `false` means the marker was not written, and the room-event
     /// request must not be transmitted. It is not written once the account
-    /// is no longer `active`: logout blocks new event requests (ADR 0143
-    /// section 2).
+    /// is no longer `active` on the device that accepted the attempt: logout
+    /// blocks new event requests (ADR 0143 section 2), and a login after it
+    /// is another device.
     pub async fn mark_media_send_dispatched(
         &self,
         send_id: Uuid,
         attempt: i32,
     ) -> Result<bool, StoreError> {
         let mut tx = self.pool.begin().await?;
-        if !account_active(&mut tx, send_id).await? {
+        if !session_current(&mut tx, send_id, None).await? {
             tx.rollback().await?;
             return Ok(false);
         }
@@ -1072,15 +1082,19 @@ impl Store {
     }
 
     /// Settle an account's sends at logout, after its sync has stopped
-    /// (ADR 0143 section 2): fail its queued attempts, settle any attempt
-    /// still `sending` after its dispatch marker as `outcome_unknown`, settle
-    /// `sent` every open send whose event is stored, and close
-    /// reconciliation on the rest. Does nothing while the account is
-    /// `active`. Idempotent: a logout run again, or boot, finishes one that
-    /// stopped part way.
+    /// (ADR 0143 section 2): fail its queued attempts, and its `uploading`
+    /// or `sending` attempts before their dispatch marker, as a retryable
+    /// `account_unavailable`; settle any attempt still `sending` after its
+    /// marker as `outcome_unknown`; settle `sent` every open send whose event
+    /// is stored; and close reconciliation on the rest. Does nothing while
+    /// the account is `active`. Idempotent: a logout run again, or boot,
+    /// finishes one that stopped part way.
     ///
     /// The worker normally settles its own attempt before this runs. One
-    /// that has not finds the attempt settled, and its own outcome is lost.
+    /// that has not, as when it was still rebuilding the attempt or retrying
+    /// its settlement, finds every active state settled here: its claims are
+    /// released or consumed already, it can write no marker, and its own
+    /// outcome is lost.
     pub async fn settle_media_sends_at_logout(
         &self,
         account_id: Uuid,
@@ -1094,9 +1108,37 @@ impl Store {
         if !matches!(state, Some((ref state,)) if state != "active") {
             return Ok(MediaSendLogout::default());
         }
-        let failed = self
+        let mut failed = self
             .fail_queued_media_sends_at_logout(Some(account_id), retry_retention)
             .await?;
+        let undispatched: Vec<(Uuid, i32)> = sqlx_core::query_as::query_as(
+            "SELECT s.send_id, s.attempt FROM media_sends s \
+               JOIN accounts a ON a.account_id = s.account_id \
+             WHERE s.account_id = $1 AND a.state <> 'active' \
+               AND s.state IN ('uploading', 'sending') \
+               AND s.dispatched_attempt IS DISTINCT FROM s.attempt",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        for (send_id, attempt) in undispatched {
+            // No marker can be written now, so this attempt sent nothing.
+            if let Some(send) = self
+                .settle_from(
+                    send_id,
+                    attempt,
+                    &["uploading", "sending"],
+                    MediaSendSettlement::Failed {
+                        error_code: ACCOUNT_UNAVAILABLE,
+                        retry_allowed: true,
+                    },
+                    retry_retention,
+                )
+                .await?
+            {
+                failed.push(send);
+            }
+        }
         if self.count_unresolved_media_sends(account_id).await? == 0 {
             return Ok(MediaSendLogout {
                 failed,
@@ -1424,18 +1466,27 @@ fn qualified_record_columns(alias: &str) -> String {
         .join(", ")
 }
 
-/// Whether the account of `send_id` is `active`, holding a share lock on the
-/// account row for the rest of `tx`. Logging out changes that row's state
-/// first, so it waits for a transaction that found the account active, and
-/// every later one finds it is not (ADR 0143 section 2).
-async fn account_active(tx: &mut PgConnection, send_id: Uuid) -> Result<bool, StoreError> {
+/// Whether the account of `send_id` is `active` on `device_id`, or when
+/// `None` on the device the send's current attempt was accepted under,
+/// holding a share lock on the account row for the rest of `tx`. Logging out
+/// changes that row's state first, so it waits for a transaction that found
+/// the session current, and every later one finds it is not (ADR 0143
+/// section 2). A login after the logout stores a new device, so an
+/// admission or attempt of the old session still fails.
+async fn session_current(
+    tx: &mut PgConnection,
+    send_id: Uuid,
+    device_id: Option<&str>,
+) -> Result<bool, StoreError> {
     let row: Option<(bool,)> = sqlx_core::query_as::query_as(
-        "SELECT a.state = 'active' FROM media_sends s \
+        "SELECT COALESCE(a.state = 'active' AND a.device_id = COALESCE($2, s.device_id), false) \
+         FROM media_sends s \
            JOIN accounts a ON a.account_id = s.account_id \
          WHERE s.send_id = $1 \
          FOR SHARE OF a",
     )
     .bind(send_id)
+    .bind(device_id)
     .fetch_optional(tx)
     .await?;
     Ok(matches!(row, Some((true,))))

@@ -61,6 +61,11 @@ fn syncing(lc: &AccountLifecycle, account_id: Uuid) {
 /// An attempt that reached its dispatch marker and settled
 /// `outcome_unknown`, reconciliation open. Returns `(send_id, attempt)`.
 async fn unknown_send(store: &Store, account_id: Uuid, user: &str) -> (Uuid, i32) {
+    // Signed in on the device the attempt is accepted under.
+    store
+        .set_account_matrix_session(account_id, "DEVICE", "token", "test-key")
+        .await
+        .unwrap();
     let upload_id = Uuid::new_v4();
     store
         .insert_media_upload(&NewMediaUpload {

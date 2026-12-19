@@ -84,14 +84,16 @@ impl AccountLifecycle {
                     tracing::warn!(%account_id, error = %error, "logout: looking for the events of open media sends failed");
                 }
             }
+            // A failed count is not a reason to stop early: the close after
+            // the reap is final, so the drain keeps its full time.
             let unresolved = match self.store.count_unresolved_media_sends(account_id).await {
-                Ok(unresolved) => unresolved,
+                Ok(unresolved) => Some(unresolved),
                 Err(error) => {
-                    tracing::warn!(%account_id, error = %error, "logout: counting unresolved media sends failed; not waiting for their events");
-                    return;
+                    tracing::warn!(%account_id, error = %error, "logout: counting unresolved media sends failed; still waiting for their events");
+                    None
                 }
             };
-            if unresolved == 0 {
+            if unresolved == Some(0) {
                 if started.elapsed() >= DRAIN_POLL {
                     tracing::info!(%account_id, elapsed_ms = started.elapsed().as_millis(), "logout: every media send with an unknown outcome was resolved");
                 }
@@ -99,7 +101,7 @@ impl AccountLifecycle {
             }
             let now = tokio::time::Instant::now();
             if now >= deadline {
-                tracing::info!(%account_id, unresolved, drain_secs = EVIDENCE_DRAIN.as_secs(), "logout: media sends still unresolved after the drain; closing their reconciliation");
+                tracing::info!(%account_id, ?unresolved, drain_secs = EVIDENCE_DRAIN.as_secs(), "logout: media sends still unresolved after the drain; closing their reconciliation");
                 return;
             }
             tokio::time::sleep(DRAIN_POLL.min(deadline - now)).await;
@@ -120,8 +122,10 @@ impl AccountLifecycle {
         }
         for settled in &logout.interrupted {
             let record = &settled.record;
-            // Its worker did not settle it within the stop's bound. Boot
-            // removes the files of the uploads it consumed.
+            // Its worker did not settle it within the stop's bound. The
+            // upload rows it consumed are gone, but not their files: the
+            // staging expiry sweep or the next boot removes those, and until
+            // then they count against the staging budget.
             tracing::warn!(%account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, state = record.state.as_str(), consumed = settled.consumed.len(), "logout: a media send was still sending after its marker");
             self.publish_media_send(record);
         }

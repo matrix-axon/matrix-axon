@@ -668,19 +668,30 @@ impl MediaSends {
                     tracing::info!(%account_id, room_id, %send_id, attempt, event_id = status.event_id.as_deref(), "async media send: retry called off; the attempt it retried was sent");
                     return Ok(Admitted::Existing(status));
                 }
-                // Or the account's logout began after admission checked it:
-                // nothing is accepted then, and the claims go back.
+                // Or the account's logout began after admission checked it,
+                // perhaps followed by a login on a new device: nothing is
+                // accepted under the old session, and the claims go back.
                 reservation.abandon().await;
-                let active = self
-                    .store
-                    .get_account(account_id)
-                    .await?
-                    .is_some_and(|account| account.state == AccountState::Active);
-                if !active {
-                    tracing::info!(%account_id, room_id, %send_id, attempt, "async media send refused: the account logged out during admission; claims released");
-                    return Err(ApiError::forbidden(format!(
-                        "account {account_id} is not active"
-                    )));
+                let account = self.store.get_account(account_id).await?;
+                match account {
+                    Some(account) if account.state != AccountState::Active => {
+                        tracing::info!(%account_id, room_id, %send_id, attempt, "async media send refused: the account logged out during admission; claims released");
+                        return Err(ApiError::forbidden(format!(
+                            "account {account_id} is not active"
+                        )));
+                    }
+                    Some(account)
+                        if account.device_id.as_deref() != Some(identity.device_id.as_str()) =>
+                    {
+                        // The same request admitted again runs under the new
+                        // session.
+                        tracing::info!(%account_id, room_id, %send_id, attempt, "async media send refused: the account signed in again during admission; claims released");
+                        return Err(ApiError::service_unavailable(
+                            "the account's session changed while the send was admitted; try again",
+                        )
+                        .with_retry_after(1));
+                    }
+                    _ => {}
                 }
                 tracing::error!(%account_id, room_id, %send_id, attempt, "async media send: the reservation vanished before acceptance");
                 return Err(ApiError::internal());

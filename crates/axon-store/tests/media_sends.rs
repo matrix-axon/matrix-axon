@@ -38,6 +38,21 @@ fn identity(device: &str) -> MediaSendIdentity {
     }
 }
 
+/// An active account signed in on `DEVICE`, the device [`Txn`] admits under.
+async fn signed_in(store: &Store, prefix: &str) -> Uuid {
+    let account_id = test_account(store, prefix).await;
+    sign_in(store, account_id, "DEVICE").await;
+    account_id
+}
+
+/// Store a new session on `device`, as a login does.
+async fn sign_in(store: &Store, account_id: Uuid, device: &str) {
+    store
+        .set_account_matrix_session(account_id, device, "token", "key")
+        .await
+        .expect("session");
+}
+
 async fn staged(store: &Store, account_id: Uuid) -> Uuid {
     let upload_id = Uuid::new_v4();
     store
@@ -148,7 +163,7 @@ async fn upload_row(
 async fn an_initial_request_is_reserved_accepted_and_then_replayed() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let (original, thumb) = (
         staged(&store, account_id).await,
         staged(&store, account_id).await,
@@ -277,7 +292,7 @@ async fn an_initial_request_is_reserved_accepted_and_then_replayed() {
 async fn claims_are_all_or_nothing_and_abandoning_releases_them() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let original = staged(&store, account_id).await;
     let missing = Uuid::new_v4();
     let txn = Txn::new(account_id);
@@ -338,7 +353,7 @@ async fn claims_are_all_or_nothing_and_abandoning_releases_them() {
 async fn concurrent_duplicates_reserve_once() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let (a, b) = (
         staged(&store, account_id).await,
         staged(&store, account_id).await,
@@ -376,7 +391,7 @@ async fn concurrent_duplicates_reserve_once() {
 async fn a_duplicate_that_outlives_an_abandoned_admission_reserves() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let upload = staged(&store, account_id).await;
     let txn = Txn::new(account_id);
     let first = Uuid::new_v4();
@@ -459,7 +474,7 @@ async fn a_duplicate_that_outlives_an_abandoned_admission_reserves() {
 async fn a_sent_attempt_consumes_its_uploads() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let original = staged(&store, account_id).await;
     let txn = Txn::new(account_id);
     let (send_id, attempt) = txn.admit(&store, None, &[original]).await;
@@ -578,7 +593,7 @@ async fn a_sent_attempt_consumes_its_uploads() {
 async fn a_failed_attempt_can_be_retried_once_per_attempt() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let original = staged(&store, account_id).await;
     let txn = Txn::new(account_id);
     let (send_id, attempt) = txn.admit(&store, None, &[original]).await;
@@ -667,7 +682,7 @@ async fn a_failed_attempt_can_be_retried_once_per_attempt() {
 async fn an_unknown_outcome_takes_no_further_attempt() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let original = staged(&store, account_id).await;
     let txn = Txn::new(account_id);
     let (send_id, attempt) = txn.admit(&store, None, &[original]).await;
@@ -719,7 +734,7 @@ async fn an_unknown_outcome_takes_no_further_attempt() {
 async fn boot_recovery_releases_requeues_and_settles_unknown() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
 
     // An initial admission a restart abandoned.
     let abandoned_upload = staged(&store, account_id).await;
@@ -856,7 +871,7 @@ async fn boot_recovery_releases_requeues_and_settles_unknown() {
 async fn a_queued_attempt_expires() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send").await;
+    let account_id = signed_in(&store, "media-send").await;
     let original = staged(&store, account_id).await;
     let txn = Txn::new(account_id);
     let MediaSendAdmission::Reserved {
@@ -913,7 +928,7 @@ async fn a_queued_attempt_expires() {
 async fn a_lookup_answers_without_reserving_or_claiming() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-send-lookup").await;
+    let account_id = signed_in(&store, "media-send-lookup").await;
     let txn = Txn::new(account_id);
     let first = staged(&store, account_id).await;
     let lookup = |retry_of, ids: &'static [Uuid]| {
@@ -1110,7 +1125,7 @@ async fn record(store: &Store, account_id: Uuid, send_id: Uuid) -> axon_store::M
 async fn a_stored_event_settles_a_dispatched_attempt_as_sent() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
 
     // The worker's answer was lost, but sync stored the event first.
     let lost = Txn::new(account_id);
@@ -1178,7 +1193,7 @@ async fn a_stored_event_settles_a_dispatched_attempt_as_sent() {
     let unproven = Txn::new(account_id);
     let (send_id, attempt) = dispatched(&store, &unproven).await;
     let txn_id = matrix_transaction_id(send_id, attempt);
-    let other_account = test_account(&store, "media-reconcile-other").await;
+    let other_account = signed_in(&store, "media-reconcile-other").await;
     stored_event(
         &store,
         account_id,
@@ -1280,7 +1295,7 @@ async fn a_stored_event_settles_a_dispatched_attempt_as_sent() {
 async fn sync_evidence_reconciles_an_open_unknown_send() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
     let txn = Txn::new(account_id);
     let (send_id, attempt) = unknown(&store, &txn).await;
     let before = record(&store, account_id, send_id).await;
@@ -1456,8 +1471,8 @@ async fn sync_evidence_reconciles_an_open_unknown_send() {
 async fn the_sweep_reconciles_stored_events_of_open_unknown_sends() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
-    let other_account = test_account(&store, "media-reconcile-other").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
+    let other_account = signed_in(&store, "media-reconcile-other").await;
 
     let found = Txn::new(account_id);
     let (found_id, found_attempt) = unknown(&store, &found).await;
@@ -1599,7 +1614,7 @@ async fn the_sweep_reconciles_stored_events_of_open_unknown_sends() {
 async fn boot_recovery_settles_dispatched_attempts_with_stored_events_as_sent() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
 
     let interrupted = Txn::new(account_id);
     let (interrupted_id, interrupted_attempt) = dispatched(&store, &interrupted).await;
@@ -1655,7 +1670,7 @@ async fn boot_recovery_settles_dispatched_attempts_with_stored_events_as_sent() 
 async fn sync_evidence_waits_for_a_settlement_in_progress() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
     let txn = Txn::new(account_id);
     let (send_id, attempt) = dispatched(&store, &txn).await;
 
@@ -1711,7 +1726,7 @@ async fn sync_evidence_waits_for_a_settlement_in_progress() {
 async fn an_event_after_a_rejection_settles_it_sent_and_ends_its_retries() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
     let evidence = |send_id, attempt, event_id| MediaSendEvidence {
         account_id,
         room_id: ROOM,
@@ -1862,7 +1877,7 @@ async fn an_event_after_a_rejection_settles_it_sent_and_ends_its_retries() {
 async fn a_send_that_fails_to_reconcile_is_skipped_and_left_open() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-reconcile").await;
+    let account_id = signed_in(&store, "media-reconcile").await;
 
     let mut sends = Vec::new();
     for _ in 0..2 {
@@ -1942,7 +1957,7 @@ async fn set_state(store: &Store, account_id: Uuid, state: AccountState) {
 async fn logout_blocks_acceptance_and_the_dispatch_marker() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-logout").await;
+    let account_id = signed_in(&store, "media-logout").await;
 
     // Reserved while active, accepted after logout began.
     let upload = staged(&store, account_id).await;
@@ -2022,7 +2037,7 @@ async fn logout_blocks_acceptance_and_the_dispatch_marker() {
 async fn logout_settles_queued_interrupted_and_open_sends() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-logout").await;
+    let account_id = signed_in(&store, "media-logout").await;
 
     let queued_upload = staged(&store, account_id).await;
     let (queued_id, _) = Txn::new(account_id)
@@ -2041,6 +2056,30 @@ async fn logout_settles_queued_interrupted_and_open_sends() {
     )
     .await;
     let (sending_id, _) = dispatched(&store, &Txn::new(account_id)).await;
+    // A worker still rebuilding one attempt, and one short of its marker.
+    let uploading_upload = staged(&store, account_id).await;
+    let (uploading_id, uploading_attempt) = Txn::new(account_id)
+        .admit(&store, None, &[uploading_upload])
+        .await;
+    store
+        .start_media_send(uploading_id, uploading_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    let unmarked_upload = staged(&store, account_id).await;
+    let (unmarked_id, unmarked_attempt) = Txn::new(account_id)
+        .admit(&store, None, &[unmarked_upload])
+        .await;
+    store
+        .start_media_send(unmarked_id, unmarked_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .media_send_uploaded(unmarked_id, unmarked_attempt)
+        .await
+        .unwrap()
+        .unwrap();
     let mut revisions = Vec::new();
     for id in [unknown_id, rejected_id] {
         revisions.push((id, record(&store, account_id, id).await.revision));
@@ -2069,20 +2108,40 @@ async fn logout_settles_queued_interrupted_and_open_sends() {
         .await
         .unwrap();
 
-    assert_eq!(logout.failed.len(), 1);
-    let failed = &logout.failed[0];
-    assert_eq!(failed.record.send_id, queued_id);
-    assert_eq!(failed.record.state, MediaSendState::Failed);
-    assert_eq!(
-        failed.record.error_code.as_deref(),
-        Some("account_unavailable")
-    );
-    assert!(failed.record.retry_allowed, "a retry after login runs");
-    assert!(!failed.record.reconciliation_open);
-    assert_eq!(
-        upload_row(&pool, queued_upload).await,
-        Some(("staged".into(), None))
-    );
+    let mut failed_ids: Vec<Uuid> = logout.failed.iter().map(|s| s.record.send_id).collect();
+    failed_ids.sort();
+    let mut expected = vec![queued_id, uploading_id, unmarked_id];
+    expected.sort();
+    assert_eq!(failed_ids, expected);
+    for failed in &logout.failed {
+        assert_eq!(failed.record.state, MediaSendState::Failed);
+        assert_eq!(
+            failed.record.error_code.as_deref(),
+            Some("account_unavailable")
+        );
+        assert!(failed.record.retry_allowed, "a retry after login runs");
+        assert!(!failed.record.reconciliation_open);
+    }
+    for upload in [queued_upload, uploading_upload, unmarked_upload] {
+        assert_eq!(
+            upload_row(&pool, upload).await,
+            Some(("staged".into(), None))
+        );
+    }
+    // A worker that settles late finds nothing to settle.
+    assert!(store
+        .settle_media_send(
+            unmarked_id,
+            unmarked_attempt,
+            MediaSendSettlement::Failed {
+                error_code: "internal",
+                retry_allowed: true,
+            },
+            RETENTION,
+        )
+        .await
+        .unwrap()
+        .is_none());
 
     assert_eq!(logout.interrupted.len(), 1);
     let interrupted = &logout.interrupted[0];
@@ -2167,7 +2226,7 @@ async fn logout_settles_queued_interrupted_and_open_sends() {
 async fn closing_leaves_a_send_with_a_stored_event_open() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let account_id = test_account(&store, "media-logout").await;
+    let account_id = signed_in(&store, "media-logout").await;
     let (send_id, attempt) = unknown(&store, &Txn::new(account_id)).await;
     let event_id = stored_event(
         &store,
@@ -2209,8 +2268,8 @@ async fn closing_leaves_a_send_with_a_stored_event_open() {
 async fn boot_recovery_finishes_an_interrupted_logout() {
     let store = common::migrated_store().await;
     let pool = common::raw_pool().await;
-    let gone = test_account(&store, "media-logout").await;
-    let live = test_account(&store, "media-logout").await;
+    let gone = signed_in(&store, "media-logout").await;
+    let live = signed_in(&store, "media-logout").await;
 
     let queued_upload = staged(&store, gone).await;
     let (queued_id, _) = Txn::new(gone).admit(&store, None, &[queued_upload]).await;
@@ -2288,4 +2347,81 @@ async fn boot_recovery_finishes_an_interrupted_logout() {
 
     common::cleanup_account(&pool, gone).await;
     common::cleanup_account(&pool, live).await;
+}
+
+/// A logout and a login can both finish while an admission validates its
+/// uploads, or while an attempt prepares its event. The account is `active`
+/// again, but on a new device: the old session's admission is not accepted,
+/// and its attempt writes no marker.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_earlier_session_accepts_and_dispatches_nothing() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = signed_in(&store, "media-logout").await;
+
+    let upload = staged(&store, account_id).await;
+    let txn = Txn::new(account_id);
+    let MediaSendAdmission::Reserved {
+        send_id, attempt, ..
+    } = txn.begin(&store, None, &[upload]).await
+    else {
+        panic!("reserved");
+    };
+    let original = staged(&store, account_id).await;
+    let started = Txn::new(account_id);
+    let (started_id, started_attempt) = started.admit(&store, None, &[original]).await;
+    store
+        .start_media_send(started_id, started_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .media_send_uploaded(started_id, started_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Logout, then login on a new device.
+    set_state(&store, account_id, AccountState::Deactivated).await;
+    sign_in(&store, account_id, "NEWDEVICE").await;
+    set_state(&store, account_id, AccountState::Active).await;
+
+    let request = serde_json::json!({ "upload_id": upload });
+    let accepted = store
+        .accept_media_send(&MediaSendAcceptance {
+            send_id,
+            attempt,
+            identity: &txn.identity,
+            request: &request,
+            thumbnail: None,
+            queue_window: QUEUE,
+        })
+        .await
+        .unwrap();
+    assert!(accepted.is_none(), "the old device's admission");
+    assert!(
+        !store
+            .mark_media_send_dispatched(started_id, started_attempt)
+            .await
+            .unwrap(),
+        "the old device's attempt"
+    );
+
+    // The new session's admission is accepted.
+    let accepted = store
+        .accept_media_send(&MediaSendAcceptance {
+            send_id,
+            attempt,
+            identity: &identity("NEWDEVICE"),
+            request: &request,
+            thumbnail: None,
+            queue_window: QUEUE,
+        })
+        .await
+        .unwrap()
+        .expect("the current device's admission");
+    assert_eq!(accepted.identity.device_id, "NEWDEVICE");
+
+    common::cleanup_account(&pool, account_id).await;
 }

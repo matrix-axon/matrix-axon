@@ -1482,3 +1482,59 @@ async fn an_admission_overtaken_by_logout_is_refused_and_releases_its_claims() {
     let h = Arc::into_inner(h).expect("one owner");
     h.cleanup().await;
 }
+
+/// A logout and a login on a new device can both finish while an admission
+/// validates its uploads. The old session's admission is not accepted: the
+/// client is asked to try again, which admits it under the new session.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_admission_overtaken_by_a_new_session_is_refused_for_a_retry() {
+    let h = Arc::new(harness([Script::Sent]).await);
+    *h.uploads.original.lock().unwrap() = Check::Gated;
+    let upload = h.staged(MediaUploadKind::Image).await;
+    let admission = tokio::spawn({
+        let h = h.clone();
+        async move { h.post(body(upload, "t-new-session")).await }
+    });
+    for _ in 0..200 {
+        if h.upload_state(upload).await == Some(MediaUploadState::Sending) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        h.upload_state(upload).await,
+        Some(MediaUploadState::Sending)
+    );
+
+    h.store
+        .set_account_state(h.account_id, AccountState::Deactivated)
+        .await
+        .unwrap();
+    h.store
+        .set_account_matrix_session(h.account_id, "NEWDEVICE", "token", "key")
+        .await
+        .unwrap();
+    h.store
+        .set_account_state(h.account_id, AccountState::Active)
+        .await
+        .unwrap();
+    *h.uploads.original.lock().unwrap() = Check::Ok;
+    h.uploads.gate.notify_one();
+    let refused = admission.await.unwrap();
+
+    assert_eq!(
+        refused.status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "{}",
+        refused.json
+    );
+    assert_eq!(h.upload_state(upload).await, Some(MediaUploadState::Staged));
+    let again = h.post(body(upload, "t-new-session")).await;
+    assert_eq!(again.status, StatusCode::ACCEPTED, "{}", again.json);
+    let send_id = again.json["data"]["send_id"].as_str().unwrap().to_owned();
+    h.until(&send_id, "sent").await;
+    assert_eq!(h.sender.seen()[0].device_id, "NEWDEVICE");
+    let h = Arc::into_inner(h).expect("one owner");
+    h.cleanup().await;
+}
