@@ -440,7 +440,7 @@ fn escape() -> Step {
     Step::Key("Esc", vec![0x1b])
 }
 
-/// Terminals encode Alt-<char> as ESC followed by the character in one write,
+/// Terminals encode `Alt-<char>` as ESC followed by the character in one write,
 /// which crossterm parses as `KeyModifiers::ALT`.
 fn alt(ch: char) -> Step {
     Step::Key("Alt-/", vec![0x1b, ch as u8])

@@ -5,7 +5,7 @@
 //! Microsoft, purely to answer "is this the bound owner?". See the ADR for
 //! the full design; this module tree is the implementation:
 //!
-//! - [`provider`]: the [`OidcProvider`](provider::OidcProvider) port.
+//! - [`provider`]: the [`OidcProvider`] port.
 //! - [`jwks`]: cached, refresh-rate-limited JWKS lookup.
 //! - [`generic`]: the discovery-doc-driven provider impl (Google, Microsoft).
 //! - [`apple`]: credentialed browser provider and keyless native verifier.

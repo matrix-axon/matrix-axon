@@ -100,7 +100,7 @@ const CLIENT_REQUEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 const CLIENT_RETIRE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// What can go wrong running a lifecycle verb. Wire-neutral, like
-/// [`GatewayError`](crate::GatewayError): the composition-root adapter
+/// [`GatewayError`]: the composition-root adapter
 /// (`axon-server`) maps these onto the API layer's own login error so `axon-api`
 /// never depends on this crate. Variants map cleanly to HTTP status: bad MXID →
 /// 400, rejected credentials → 401, an account mid-teardown → 409, an

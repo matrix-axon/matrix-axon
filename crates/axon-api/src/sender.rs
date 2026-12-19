@@ -363,7 +363,7 @@ pub trait RoomSettingsSender: Send + Sync {
     /// Upload `attachment`'s bytes as this room's avatar and set
     /// `m.room.avatar` to the resulting `mxc://` URI in one call. The
     /// attachment is already claimed from the staging service, mirroring
-    /// [`MessageSender::send_media`](crate::sender::MessageSender::send_media);
+    /// [`MessageSender::send_media`];
     /// the sender owns only the Matrix SDK upload/state-event operation.
     async fn set_avatar(
         &self,

@@ -273,7 +273,7 @@ impl TuiConfig {
 
     /// Persist the room-list sort + filter mode to the `[display]` section,
     /// leaving every other setting and the file's comments intact. Written
-    /// eagerly on each change (ADR 0042). Mirrors [`save_pinned_rooms`].
+    /// eagerly on each change (ADR 0042). Mirrors [`Self::save_pinned_rooms`].
     pub fn save_room_view(
         path: &Path,
         room_sort: &str,

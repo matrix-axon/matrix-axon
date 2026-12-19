@@ -20,7 +20,7 @@ use super::AccountSelection;
 
 /// Where every pane landed on this frame's screen.
 ///
-/// Computed once by [`ui::pane_areas`](crate::ui::pane_areas) and stored here,
+/// Computed once by `ui::pane_areas` and stored here,
 /// rather than recomputed by each half — the renderer and the update step
 /// painting to two different sets of rects is exactly the failure this split
 /// exists to prevent (#70), and one stored answer makes it unrepresentable

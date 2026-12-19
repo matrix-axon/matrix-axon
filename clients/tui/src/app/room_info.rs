@@ -1782,7 +1782,7 @@ fn homeserver_lines(
 
 /// The lines `/whereami` adds below the room summary: everything read from
 /// `/metadata`, `/info`, and `/upgrade`. The member projection is
-/// [`member_list_lines`]; a failed refresh is flagged by
+/// [`render_member_section`]; a failed refresh is flagged by
 /// [`refresh_failed_with_stale_data`] after both sections.
 pub(crate) fn detail_lines(
     room: &RoomDto,

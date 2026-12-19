@@ -1822,7 +1822,8 @@ pub struct VerificationEngine {
     live_tx: broadcast::Sender<LiveFrame>,
     tracker: TaskTracker,
     cancel: CancellationToken,
-    /// Per-identity lifecycle locks, shared with [`AccountLifecycle`]. `start`
+    /// Per-identity lifecycle locks, shared with
+    /// [`AccountLifecycle`](crate::AccountLifecycle). `start`
     /// takes the same lock the login/logout/delete verbs take, so a flow can't be
     /// started against an account that a concurrent logout/delete is severing, and
     /// the login activation window (row `active` but the supervised task not yet

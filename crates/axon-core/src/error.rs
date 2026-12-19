@@ -1,6 +1,6 @@
 //! Error types for Axon.
 //!
-//! [`Error`] is the workspace-wide top-level error. Each crate defines its own
+//! [`enum@Error`] is the workspace-wide top-level error. Each crate defines its own
 //! narrower `thiserror` enum and converts *into* `Error` (see e.g.
 //! `axon_store::StoreError`). Because `axon-core` is the lowest crate and must
 //! not depend on `axon-store`/`axon-api`, variants for those domains carry a
@@ -70,5 +70,5 @@ impl ConfigError {
     }
 }
 
-/// Convenience alias for fallible APIs returning the top-level [`Error`].
+/// Convenience alias for fallible APIs returning the top-level [`enum@Error`].
 pub type Result<T> = std::result::Result<T, Error>;

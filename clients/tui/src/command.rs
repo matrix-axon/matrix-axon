@@ -23,21 +23,21 @@ pub enum Command {
     BackupEnable(Option<String>),
     Delete(Option<String>),
     Room(String),
-    /// /pin [room] — pin the given room (or the selected room) to the top.
+    /// `/pin [room]` — pin the given room (or the selected room) to the top.
     Pin(Option<String>),
-    /// /unpin [room] — unpin the given room (or the selected room).
+    /// `/unpin [room]` — unpin the given room (or the selected room).
     Unpin(Option<String>),
-    /// /filter [all|dms|groups|unread|fav|<text>] — set the room-list filter
+    /// `/filter [all|dms|groups|unread|fav|<text>]` — set the room-list filter
     /// (ADR 0042). Empty argument clears to all rooms.
     Filter(String),
-    /// /sort [recent|oldest|az|za] — set the room-list sort (ADR 0042).
+    /// `/sort [recent|oldest|az|za]` — set the room-list sort (ADR 0042).
     Sort(String),
     Account(String),
     Status,
     Event(String),
     Whoami,
     Whereami,
-    /// /space [name] — browse the current or named space's children (ADR 0135).
+    /// `/space [name]` — browse the current or named space's children (ADR 0135).
     Space(Option<String>),
     Identity(Option<(IdentityChangeKind, String)>),
     Search(crate::search::SearchCommandInput),
@@ -60,41 +60,41 @@ pub enum Command {
     EditConfig,
     Quit,
     Send(String),
-    /// /send <path> [caption] — upload a local file and send it to the current
+    /// `/send <path> [caption]` — upload a local file and send it to the current
     /// room as a media message.
     SendMedia {
         path: String,
         caption: Option<String>,
     },
-    /// /html <raw-html> — send HTML literally as formatted_body
+    /// `/html <raw-html>` — send HTML literally as formatted_body
     SendHtml(String),
-    /// /literal <text> — send as plaintext, skip markdown auto-conversion
+    /// `/literal <text>` — send as plaintext, skip markdown auto-conversion
     SendLiteral(String),
-    /// /rainbow <text> — send text with each character in a cycling rainbow color
+    /// `/rainbow <text>` — send text with each character in a cycling rainbow color
     Rainbow(String),
-    /// /spoiler [reason |] text — send text hidden behind a spoiler warning
+    /// `/spoiler [reason |] text` — send text hidden behind a spoiler warning
     Spoiler {
         reason: Option<String>,
         text: String,
     },
-    /// /jump <date> — navigate the current room's timeline to the given date.
+    /// `/jump <date>` — navigate the current room's timeline to the given date.
     /// The i64 is a Unix timestamp in milliseconds.
     JumpToDate(i64),
-    /// /top — jump to the earliest message the Axon server has for the current room.
+    /// `/top` — jump to the earliest message the Axon server has for the current room.
     JumpToTop,
-    /// /leave or /part — leave the selected room.
+    /// `/leave` or `/part` — leave the selected room.
     Leave,
-    /// /forget [room] — forget the selected or named left/banned room.
+    /// `/forget [room]` — forget the selected or named left/banned room.
     Forget(Option<String>),
-    /// /invite <user> — invite a user to the selected room.
+    /// `/invite <user>` — invite a user to the selected room.
     Invite(String),
-    /// /kick <user> [reason] — kick a user from the selected room.
+    /// `/kick <user> [reason]` — kick a user from the selected room.
     Kick(UserReasonCommand),
-    /// /ban <user> [reason] — ban a user from the selected room.
+    /// `/ban <user> [reason]` — ban a user from the selected room.
     Ban(UserReasonCommand),
-    /// /unban <user> [reason] — unban a user from the selected room.
+    /// `/unban <user> [reason]` — unban a user from the selected room.
     Unban(UserReasonCommand),
-    /// /join <room> — join a room by id, alias, or Matrix link.
+    /// `/join <room>` — join a room by id, alias, or Matrix link.
     Join(JoinTarget),
     Invalid(String),
     Unknown(String),
