@@ -66,6 +66,155 @@ const SEND_PATH = `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent
 const EVENT_PATH = `${BASE_URL}/v1/accounts/${ACCOUNT}/events/:eventId`
 
 describe('createTimelineStore', () => {
+  it('keeps imported portal messages after setup across live frames and forward paging', async () => {
+    const portal_history = { created_ts: 1000, bridge_ts: 1300 }
+    const setup = event('$setup', 1100, { type: 'm.bridge' })
+    const first = event('$imported', 100)
+    const newer = event('$current', 2000)
+    server.use(
+      http.get(TIMELINE_PATH, ({ request }) => {
+        const params = new URL(request.url).searchParams
+        expect(params.get('display_order')).toBe('true')
+        const after = params.get('after_event_id')
+        const events =
+          after === '$current'
+            ? []
+            : after === '$setup'
+              ? [newer, first]
+              : params.get('at_ts') === '1200'
+                ? [setup]
+                : [newer, first, setup]
+        return HttpResponse.json({
+          data: { events, next_cursor: null, portal_history },
+        })
+      }),
+    )
+    const store = makeStore()
+    const ids = () => store.events.value.map((row) => row.event_id)
+    await store.loadLatest()
+    expect(ids()).toEqual(['$setup', '$imported', '$current'])
+    store.ingestLive(event('$late-import', 120))
+    expect(ids()).toEqual(['$setup', '$imported', '$late-import', '$current'])
+
+    await store.jumpTo(1200)
+    expect(ids()).toEqual(['$setup'])
+    await store.loadNewer()
+    expect(ids()).toEqual(['$setup', '$imported', '$current'])
+    await store.loadNewer()
+    expect(store.atEnd.value).toBe(true)
+  })
+
+  it.each(['pending', 'failed'] as const)(
+    'keeps a %s echo after the current message when an import arrives',
+    async (status) => {
+      let finishSend!: () => void
+      const sendGate = new Promise<void>((resolve) => {
+        finishSend = resolve
+      })
+      server.use(
+        http.get(TIMELINE_PATH, () =>
+          HttpResponse.json({
+            data: {
+              events: [
+                event('$current', 2000),
+                event('$imported', 100),
+                event('$setup', 1100),
+              ],
+              next_cursor: null,
+              portal_history: { created_ts: 1000, bridge_ts: 1300 },
+            },
+          }),
+        ),
+        http.post(SEND_PATH, async () => {
+          await sendGate
+          return status === 'failed'
+            ? new HttpResponse(null, { status: 500 })
+            : HttpResponse.json({ data: { event_id: '$mine' } })
+        }),
+        http.get(EVENT_PATH, () =>
+          HttpResponse.json({
+            data: event('$mine', 3000, { body: 'new send' }),
+          }),
+        ),
+      )
+      const store = makeStore()
+      await store.loadLatest()
+      const sending = store.send('new send', { senderId: '@alice:hs' })
+      try {
+        if (status === 'failed') {
+          finishSend()
+          await sending
+        }
+        expect(store.events.value.at(-1)?.localEcho?.status).toBe(status)
+        const echoId = store.events.value.at(-1)?.event_id
+        store.ingestLive(event('$late-import', 120))
+        expect(store.events.value.map((row) => row.event_id)).toEqual([
+          '$setup',
+          '$imported',
+          '$late-import',
+          '$current',
+          echoId,
+        ])
+      } finally {
+        finishSend()
+        await sending
+      }
+      if (status === 'pending') {
+        expect(store.events.value.map((row) => row.event_id)).toEqual([
+          '$setup',
+          '$imported',
+          '$late-import',
+          '$current',
+          '$mine',
+        ])
+      }
+    },
+  )
+
+  it('re-anchors a timestamp slice if a forward probe discovers a portal boundary', async () => {
+    let discovered = false
+    const requests: string[] = []
+    const setup = event('$setup', 1000)
+    const imported = event('$imported', 100)
+    const current = event('$current', 2000)
+    server.use(
+      http.get(TIMELINE_PATH, ({ request }) => {
+        const query = new URL(request.url).searchParams
+        const at = query.get('at_ts')
+        const after = query.get('after_event_id')
+        requests.push(after ?? at ?? 'head')
+        return HttpResponse.json({
+          data: {
+            events:
+              after === '$setup'
+                ? [current, imported]
+                : discovered && at !== '1000'
+                  ? [current]
+                  : [setup],
+            next_cursor: null,
+            ...(discovered && {
+              portal_history: { created_ts: 1000, bridge_ts: 1300 },
+            }),
+          },
+        })
+      }),
+    )
+    const store = makeStore()
+    await store.jumpTo(1000)
+    discovered = true
+    await store.loadNewer()
+    expect(requests).toHaveLength(3)
+    expect(requests.at(-1)).toBe('1000')
+    expect(store.events.value.map((row) => row.event_id)).toEqual(['$setup'])
+    await store.loadNewer()
+    expect(requests.at(-1)).toBe('$setup')
+    expect(store.events.value.map((row) => row.event_id)).toEqual([
+      '$setup',
+      '$imported',
+      '$current',
+    ])
+  })
+
   it('loads the newest page into ascending display order', async () => {
     server.use(
       http.get(TIMELINE_PATH, () =>
@@ -763,7 +912,10 @@ describe('createTimelineStore', () => {
     const store = makeStore()
     await store.jumpToDate(100, 1000)
 
-    expect(requests).toEqual(['limit=50&at_ts=1000', 'limit=50&cursor=older'])
+    expect(requests).toEqual([
+      'limit=50&at_ts=1000&display_order=true',
+      'limit=50&cursor=older&display_order=true',
+    ])
     expect(store.events.value.map((e) => e.event_id)).toEqual([
       '$before',
       '$early',
@@ -808,7 +960,10 @@ describe('createTimelineStore', () => {
     const store = makeStore()
     await store.jumpToDate(100, 1000)
 
-    expect(requests).toEqual(['limit=50&at_ts=1000', 'limit=50&cursor=older'])
+    expect(requests).toEqual([
+      'limit=50&at_ts=1000&display_order=true',
+      'limit=50&cursor=older&display_order=true',
+    ])
     expect(store.events.value.map((e) => e.event_id)).toEqual([
       '$before-day',
       '$visible-on-day',

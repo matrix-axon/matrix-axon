@@ -87,6 +87,8 @@ before starting a milestone.
   (retryable via `retrySend`/discardable via `discardSend`) on error;
   edit/redact/react use the same re-fetch-and-patch shape against a real
   event id (scroll position survives throughout — no full reload).
+  The room timeline requests portal history placement and uses the returned setup boundary for live inserts.
+  Forward paging in a portal anchors on the last confirmed event ID because imported timestamps can precede room creation.
 - **Staged attachments outlive the room switch too**
   (`src/media/attachment-staging.ts`, issue #89): staging is retained per scope
   (`accountId\0roomId`, plus the thread root in `ThreadPanel`) with an LRU cap of

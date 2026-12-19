@@ -1395,18 +1395,13 @@ export function RoomPage() {
   //
   //   - the cross-device marker is a display-order artifact (where to draw the
   //     "new messages" line), so it names the display-last event, on `origin_ts`;
-  //   - a Matrix receipt is interpreted in *arrival* order, so it names the
-  //     greatest `arrival_order` among the same events.
+  //   - the Matrix receipt uses the greatest `arrival_order` among the
+  //     events the client can claim as read.
   //
-  // They disagree whenever a homeserver delivers an event stamped earlier than
-  // events already held — routinely, for a bridge backfilling a conversation
-  // into a freshly created portal, where the room's only message is oldest by
-  // `origin_ts` and newest by arrival order. Naming the display-last event there
-  // receipts a portal state event that does not cover the message, and the room
-  // shows unread forever. Do not collapse these back into one pick: handing the
-  // arrival-newest event to `advanceReadMarker` would feed it an older
-  // `origin_ts` than the marker already holds, and the marker — forward-only on
-  // `origin_ts` — would simply stop advancing.
+  // A portal can display imported messages after setup even when their original
+  // timestamps precede it. An existing marker on a setup event advances only
+  // to a later timestamp. The receipt can still advance to an imported message
+  // with a higher arrival order.
   useEffect(() => {
     // The loading term is here for the same reason its siblings carry it: an
     // `atEnd` slice that has not loaded is vacuously at the end. Not reachable
@@ -3417,9 +3412,19 @@ function Timeline({
     if (dateJumpStart === null) {
       return
     }
-    const target =
-      visible.find((event) => event.origin_ts >= dateJumpStart) ??
-      visible.at(-1)
+    // Portal setup can precede events stamped earlier than the room itself.
+    // Find the nearest calendar timestamp independently of display placement.
+    let after: EventDto | undefined
+    let before: EventDto | undefined
+    for (const event of visible) {
+      if (event.origin_ts >= dateJumpStart) {
+        if (after === undefined || event.origin_ts < after.origin_ts)
+          after = event
+      } else if (before === undefined || event.origin_ts >= before.origin_ts) {
+        before = event
+      }
+    }
+    const target = after ?? before
     if (target === undefined) {
       onDateJumpAnchored()
       return

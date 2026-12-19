@@ -42,6 +42,26 @@ export type SendProgress = (
 ) => Promise<void>
 
 export type EventDto = components['schemas']['EventDto']
+type PortalHistory = components['schemas']['PortalHistoryDto']
+
+type TimelinePage = {
+  events: EventDto[]
+  next: string | null
+  portal: PortalHistory | null
+}
+
+function portalSegment(portal: PortalHistory, timestamp: number): number {
+  if (timestamp < portal.created_ts) return 1
+  return timestamp > portal.bridge_ts ? 2 : 0
+}
+
+function comparePortalDates(portal: PortalHistory, a: number, b: number) {
+  return portalSegment(portal, a) - portalSegment(portal, b) || a - b
+}
+
+function samePortal(a: PortalHistory | null, b: PortalHistory | null) {
+  return a?.created_ts === b?.created_ts && a?.bridge_ts === b?.bridge_ts
+}
 
 type SentEvent = {
   eventId: string
@@ -325,10 +345,8 @@ export interface TimelineStore {
   }): Promise<boolean>
   /**
    * Append the next newer run after a jump (forward scroll toward the
-   * present). The read API pages backwards only, so this probes `at_ts`
-   * above the loaded tail until a page overlaps it — the TUI's
-   * `load_newer_history` ported (clients/tui/src/app/rooms.rs). A probe that
-   * finds nothing newer flips `atEnd`.
+   * present). Portal history uses the last loaded event ID as its anchor.
+   * Other rooms use overlapping timestamp probes, which older servers support.
    */
   loadNewer(): Promise<void>
   /**
@@ -571,6 +589,7 @@ export function createTimelineStore(
   const reachedStart = signal(false)
   const reachedEnd = signal(true)
   const error = signal<string | null>(null)
+  let portalHistory: PortalHistory | null = null
   const reactionTrustFailure = signal<ReactionTrustFailure | null>(null)
   let reactionAttempt = 0
   const replyTargets = signal<ReadonlyMap<string, EventDto>>(new Map())
@@ -782,14 +801,15 @@ export function createTimelineStore(
     query: {
       cursor?: string
       at_ts?: number
+      after_event_id?: string
     },
     recovery?: Recovery,
-  ): Promise<{ events: EventDto[]; next: string | null } | null> {
+  ): Promise<TimelinePage | null> {
     const issued = recoveryGeneration
     const kind =
       query.at_ts !== undefined
         ? 'jump'
-        : query.cursor !== undefined
+        : query.cursor !== undefined || query.after_event_id !== undefined
           ? 'paged'
           : 'head'
     perfMark('timeline:fetch:start', {
@@ -800,8 +820,7 @@ export function createTimelineStore(
     const cancelled = () =>
       recovery?.signal.aborted ||
       (kind === 'head' && issued !== recoveryGeneration)
-    type Page = { events: EventDto[]; next: string | null }
-    const settled = (page: Page | null): Page | null => {
+    const settled = (page: TimelinePage | null): TimelinePage | null => {
       perfMark('timeline:fetch:end', {
         kind,
         roomId,
@@ -822,7 +841,7 @@ export function createTimelineStore(
                 signal: recovery?.signal,
                 params: {
                   path: { account_id: accountId, room_id: roomId },
-                  query: pageQuery,
+                  query: { ...pageQuery, display_order: true },
                 },
               })
             : api.GET(
@@ -850,6 +869,7 @@ export function createTimelineStore(
         // Server order is newest-first; display order is oldest-first.
         events: data.data.events.map((event) => withKeyReport(event)).reverse(),
         next: data.data.next_cursor ?? null,
+        portal: data.data.portal_history ?? null,
       })
     } catch (cause) {
       if (!cancelled())
@@ -956,6 +976,7 @@ export function createTimelineStore(
       }
       // A notification jump can land while an offline send is still pending.
       // Keep its preview and retry action unless the page confirms the send.
+      portalHistory = page.portal
       events.value =
         events.value.length === 0
           ? page.events
@@ -999,12 +1020,16 @@ export function createTimelineStore(
       generation === sliceGeneration &&
       page.next !== null &&
       page.events.length > 0 &&
-      (anchors.length === 0 || anchors[0].origin_ts > startTs)
+      (anchors.length === 0 ||
+        (page.portal === null
+          ? anchors[0].origin_ts > startTs
+          : comparePortalDates(page.portal, anchors[0].origin_ts, startTs) > 0))
     ) {
       page = await fetchPage({ cursor: page.next })
       anchors = page === null ? [] : dateJumpAnchors(page.events, anchor)
     }
     if (page !== null && generation === sliceGeneration) {
+      portalHistory = page.portal
       events.value = page.events
       nextCursor.value = page.next
       reachedStart.value = page.next === null
@@ -1108,7 +1133,7 @@ export function createTimelineStore(
    * room stuck on "Loading messages…".
    */
   function foldHead(
-    page: { events: EventDto[]; next: string | null },
+    page: TimelinePage,
     issued: number,
     liveIssuedAt: number,
     report?: FoldReport,
@@ -1122,7 +1147,9 @@ export function createTimelineStore(
     }
     const loaded = events.value
     const headIds = new Set(page.events.map((e) => e.event_id))
-    const overlaps = loaded.some((e) => headIds.has(e.event_id))
+    const overlaps =
+      samePortal(portalHistory, page.portal) &&
+      loaded.some((e) => headIds.has(e.event_id))
     if (!overlaps && !reachedEnd.value) {
       // A slice deliberately parked in history — a date jump, or a scroll-back
       // that trimmed its tail — shares nothing with the head *by design*, and
@@ -1139,6 +1166,7 @@ export function createTimelineStore(
       // dropping any this page confirms. Before this, re-entering a room whose
       // slice had moved on silently discarded the user's pending send.
       const echoes = unconfirmedEchoes(page.events)
+      portalHistory = page.portal
       events.value = [...page.events, ...echoes]
       if (report !== undefined) {
         // The gap was wider than a page, so this is a lower bound.
@@ -1178,7 +1206,7 @@ export function createTimelineStore(
     const tail = rest.filter(
       (e) => e.localEcho !== undefined || arrivedSince(e),
     )
-    events.value = [...history, ...page.events, ...tail]
+    events.value = placePortalEvents([...history, ...page.events, ...tail])
     pruneLiveArrivals()
     // The merged slice provably ends at the head just fetched.
     reachedEnd.value = true
@@ -1218,7 +1246,9 @@ export function createTimelineStore(
    * events, or a probe at the present that found nothing — comes back as an
    * array, because an empty array is read as "caught up".
    */
-  async function fetchStraddlingRun(pivot: number): Promise<EventDto[] | null> {
+  async function fetchStraddlingRun(
+    pivot: number,
+  ): Promise<EventDto[] | 'portal' | null> {
     const DAY_MS = 86_400_000
     let window = DAY_MS
     /** Best overlapping page so far (ascending), and its events above pivot. */
@@ -1266,6 +1296,7 @@ export function createTimelineStore(
       if (page === null) {
         return null
       }
+      if (page.portal !== null) return 'portal'
       const slice = page.events // ascending, per fetchPage
       if (slice.length === 0) {
         if (atTs >= now) {
@@ -1332,12 +1363,29 @@ export function createTimelineStore(
     loadingNewer.value = true
     const generation = sliceGeneration
     try {
-      const run = await fetchStraddlingRun(pivot)
+      const portal = portalHistory
+      const page =
+        portal === null
+          ? null
+          : await fetchPage({ after_event_id: pivotEvent.event_id })
+      const run =
+        portal === null
+          ? await fetchStraddlingRun(pivot)
+          : (page?.events ?? null)
       if (generation !== sliceGeneration) {
         return
       }
       if (run === null) {
         return // fetch error; `error` is already set, the button stays
+      }
+      if (
+        run === 'portal' ||
+        (page !== null && !samePortal(portal, page.portal))
+      ) {
+        // A new setup boundary invalidates the cursor chain. Re-anchor near
+        // the current row's date instead of splicing different orders.
+        await trackJump(replaceSlice({ at_ts: pivot }))
+        return
       }
       const current = events.value
       const have = new Set(current.map((e) => e.event_id))
@@ -1347,7 +1395,7 @@ export function createTimelineStore(
       // set is what actually separates new from already-loaded; adding as we
       // go also drops the duplicate a stitched run carries at its seam.
       const fresh = run.filter((e) => {
-        if (e.origin_ts < pivot || have.has(e.event_id)) {
+        if ((portal === null && e.origin_ts < pivot) || have.has(e.event_id)) {
           return false
         }
         have.add(e.event_id)
@@ -1368,6 +1416,40 @@ export function createTimelineStore(
       // leave the flag latched.
       loadingNewer.value = false
     }
+  }
+
+  function comparePortalEvents(
+    portal: PortalHistory,
+    a: EventDto,
+    b: EventDto,
+  ) {
+    return (
+      comparePortalDates(portal, a.origin_ts, b.origin_ts) ||
+      a.arrival_order - b.arrival_order
+    )
+  }
+
+  function placePortalEvents(list: TimelineEvent[]): TimelineEvent[] {
+    const portal = portalHistory
+    if (portal === null) return list
+    const leadingEchoes: TimelineEvent[] = []
+    const groups: { event: EventDto; echoes: TimelineEvent[] }[] = []
+    let echoes = leadingEchoes
+    for (const event of list) {
+      if (event.localEcho !== undefined) {
+        echoes.push(event)
+      } else {
+        // Keep unsent rows with the confirmed message they followed. A
+        // backdated insert before that message must not move it past them.
+        echoes = []
+        groups.push({ event, echoes })
+      }
+    }
+    groups.sort((a, b) => comparePortalEvents(portal, a.event, b.event))
+    return [
+      ...leadingEchoes,
+      ...groups.flatMap(({ event, echoes }) => [event, ...echoes]),
+    ]
   }
 
   /**
@@ -1494,11 +1576,21 @@ export function createTimelineStore(
       // because the server assigns room order and Matrix carries no album
       // marker (ADR 0081, #130).
       revokePreview(list[echoIndex])
-      events.value = list.map((existing, i) =>
-        i === echoIndex ? event : existing,
+      events.value = placePortalEvents(
+        list.map((existing, i) => (i === echoIndex ? event : existing)),
       )
     } else {
-      events.value = [...list, event]
+      const first = list.find((existing) => existing.localEcho === undefined)
+      if (
+        portalHistory !== null &&
+        nextCursor.value !== null &&
+        first !== undefined &&
+        comparePortalEvents(portalHistory, event, first) < 0
+      ) {
+        // Its place is below the loaded window. Paging back will reach it.
+        return
+      }
+      events.value = placePortalEvents([...list, event])
     }
     resolveReplyTargets([event])
   }
@@ -1765,15 +1857,17 @@ export function createTimelineStore(
       )
       return
     }
-    events.value = events.value.map((event) => {
-      if (event.event_id !== localId) {
-        return event
-      }
-      // The confirmed event renders from the media proxy, so the echo's local
-      // blob is retired as it is replaced.
-      revokePreview(event)
-      return confirmed
-    })
+    events.value = placePortalEvents(
+      events.value.map((event) => {
+        if (event.event_id !== localId) {
+          return event
+        }
+        // The confirmed event renders from the media proxy, so the echo's local
+        // blob is retired as it is replaced.
+        revokePreview(event)
+        return confirmed
+      }),
+    )
   }
 
   async function send(
