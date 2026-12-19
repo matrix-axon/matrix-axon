@@ -244,7 +244,9 @@ describe('Settings pages (ADR 0148)', () => {
       // A browser keeps the badge in General's Install app panel, and the
       // version is in every page's footer, until ADR 0148 § 7 step 3.
       expect(summary('Notifications')).toBe(notifications)
-      expect(summary('Advanced')).toBe('Debugging, server status')
+      expect(summary('Advanced')).toBe(
+        'Encryption warnings, server status, debugging',
+      )
     },
   )
 

@@ -8,8 +8,8 @@ import { formatTelemetry } from '../../stores/telemetry'
 import { ServerStatus } from './ServerStatus'
 
 /**
- * Settings → Advanced (ADR 0148 § 2): diagnostics, server status and version
- * details.
+ * Settings → Advanced (ADR 0148 § 2) contains server status, version details,
+ * encryption warnings, and diagnostics.
  */
 export function AdvancedPage() {
   return (
@@ -19,8 +19,10 @@ export function AdvancedPage() {
         <h2>Encryption warnings</h2>
         <SenderMismatchPreference descriptionId="compact-sender-mismatch-description" />
         <p class="muted" id="compact-sender-mismatch-description">
-          Shows an icon next to the sender when another user's device encrypted
-          the message. Select the icon for encryption details.
+          When another user's device encrypted a message, the default is a
+          warning sentence beside the message. Turn this on to show an icon next
+          to the sender in the timeline. Select the sentence or icon for
+          encryption details.
         </p>
       </section>
       <DebugSettings />
