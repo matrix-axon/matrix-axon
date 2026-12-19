@@ -166,6 +166,7 @@ shows it.
 - **TUI and web trust warnings.** The demo data has neither withheld keys nor identity replacements, so it does not show the decryption reasons, room warnings, or own-identity alerts.
   The web demo does not show the **Exclude insecure devices** status on account cards, the impact review, or trust-refused messages and withdrawal before retry.
   The web timeline's outgoing **Room key withheld** badge also needs a recipient with an excluded device.
+  The demo corpus has no message encrypted by a device belonging to another sender, so it does not show the web sender-mismatch warning (ADR 0147).
 - **Device verification.** Needs a second device to verify against, which the
   corpus does not stand up.
 - **Matrix OAuth QR account acquisition.** Needs MAS and a second trusted

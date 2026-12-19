@@ -3243,9 +3243,15 @@ button.event-person:focus-visible {
   font-size: 0.85rem;
 }
 
+.sender-mismatch-warning,
 .matrix-link-card-trust {
   color: var(--danger);
   font-size: 0.85rem;
+}
+
+.sender-mismatch-warning {
+  display: block;
+  overflow-wrap: anywhere;
 }
 
 .matrix-link-card-text {

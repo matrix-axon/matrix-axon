@@ -28,6 +28,7 @@ import {
 } from '../stores/timeline'
 import { EditHistory } from './EditHistory'
 import { EventBody } from './EventBody'
+import { SenderMismatchWarning } from './SenderMismatchWarning'
 import {
   customReactionMxc,
   ReactionContent,
@@ -1345,21 +1346,23 @@ function ReplyContextBody({
   senderDisplay: string
 }) {
   const { timelineMediaExpanded } = useServices()
+  if (event.redacted) return <>message deleted</>
   // The quote's jump link covers its body. Collapsed media stays a text
   // excerpt here so preview/download buttons cannot sit beneath that link.
-  if (!timelineMediaExpanded.value && parseMedia(event) !== null) {
-    return (
-      <>{event.redacted ? 'message deleted' : clip(event.body ?? '…', 200)}</>
-    )
-  }
+  const collapsedMedia =
+    !timelineMediaExpanded.value && parseMedia(event) !== null
   const formattedBody = (
     event.content as { formatted_body?: unknown } | null | undefined
   )?.formatted_body
-  if (typeof formattedBody === 'string') {
+  if (!collapsedMedia && typeof formattedBody === 'string') {
     return <EventBody event={event} senderDisplay={senderDisplay} />
   }
-  const excerpt = event.body ?? (event.redacted ? 'message deleted' : '…')
-  return <>{clip(excerpt, 200)}</>
+  return (
+    <>
+      <SenderMismatchWarning event={event} />
+      {clip(event.body ?? '…', 200)}
+    </>
+  )
 }
 
 function clip(text: string, max: number): string {

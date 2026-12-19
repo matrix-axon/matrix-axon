@@ -76,6 +76,15 @@ describe('groupMediaRuns', () => {
     expect(shape(rows)).toBe('[$1,$2,$3]')
   })
 
+  it('keeps a sender mismatch on the individual image row', () => {
+    const rows = groupMediaRuns([
+      image('$1'),
+      image('$2', { sender_trust: 'mismatched_sender' }),
+      image('$3'),
+    ])
+    expect(shape(rows)).toBe('$1 $2 $3')
+  })
+
   it('leaves a lone image as an ordinary row', () => {
     expect(shape(groupMediaRuns([text('$a'), image('$1'), text('$b')]))).toBe(
       '$a $1 $b',
