@@ -3,6 +3,23 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.12 - 2026-12-19
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(web): automatic homeserver link previews in the browser by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1530
+#### Bug Fixes
+* fix(api): place imported history after bridge portal setup by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1534
+* fix(web): display imported messages after portal setup by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1535
+* fix(tui): keep imported messages below bridge portal setup by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1536
+#### Build and CI
+* ci(android): check that Firebase accepts the signing certificate by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1549
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.11...v0.3.12
+
 ## v0.3.11 - 2026-12-18
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
