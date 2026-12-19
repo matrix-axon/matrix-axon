@@ -16,6 +16,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import itertools
 import json
 import os
 import subprocess
@@ -128,7 +129,7 @@ class CertCheckTest(base.HelperTest):
         self.assertIn("google-services.json did not reach the build", result.stderr)
         self.assertEqual(server.requests, [])
 
-    def play_check(self, signers, *, listed=True):
+    def play_check(self, signers, *, listed=True, pending=0):
         """Run the Play helper with one generated APK per signer."""
 
         def media(sha1):
@@ -148,10 +149,20 @@ class CertCheckTest(base.HelperTest):
             {"certificateSha256Hash": f"hash-{i}", "generatedUniversalApk": {"downloadId": f"apk{i}"}}
             for i in range(len(signers))
         ]
+        # The first `pending` listings name the keys before their universal APKs.
+        listings = itertools.count()
+
+        def listing(handler, body):
+            if not listed:
+                return 404, {}
+            if next(listings) < pending:
+                return 200, {"generatedApks": [{"certificateSha256Hash": e["certificateSha256Hash"]} for e in entries]}
+            return 200, {"generatedApks": entries}
+
         routes = {
             **self.play_routes(),
             **self.firebase_routes(),
-            ("GET", GENERATED): lambda h, b: (200, {"generatedApks": entries}) if listed else (404, {}),
+            ("GET", GENERATED): listing,
         }
         for i, sha1 in enumerate(signers):
             routes[("GET", f"{GENERATED}/downloads/apk{i}:download")] = media(sha1)
@@ -190,6 +201,15 @@ class CertCheckTest(base.HelperTest):
         result = self.play_check([GOOD], listed=False)
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertIn("no generated APKs", result.stderr)
+
+    def test_a_universal_apk_still_being_generated_is_waited_for(self):
+        result = self.play_check([GOOD], pending=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_key_that_never_gets_a_universal_apk_is_not_a_pass(self):
+        result = self.play_check([GOOD], pending=2)
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertIn("no universal APK for the key with SHA-256 hash-0", result.stderr)
 
 
 # Only the plumbing of the version-code tests is wanted, not the tests again.

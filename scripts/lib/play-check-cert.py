@@ -48,17 +48,32 @@ WAIT_SECONDS = float(os.environ.get("PLAY_CHECK_WAIT_SECONDS", "10"))
 DOWNLOAD_TIMEOUT_SECONDS = 900
 
 
+def universal_download_id(entry: dict) -> str | None:
+    return (entry.get("generatedUniversalApk") or {}).get("downloadId")
+
+
 def generated_apks(package: str, version_code: str, token: str, account: dict) -> list[dict]:
-    """One entry per key Play signs this version with."""
+    """One entry per key Play signs this version with.
+
+    Waits for every entry to name a universal APK. After the last attempt, returns
+    what Play lists, so that the caller can say which key has none.
+    """
+    entries: list[dict] = []
     for attempt in range(ATTEMPTS):
         status, parsed = play_api.play("GET", f"{package}/generatedApks/{version_code}", token)
-        if status == 200 and parsed.get("generatedApks"):
-            return [entry for entry in parsed["generatedApks"] if isinstance(entry, dict)]
-        if status not in (200, 404):
+        if status == 200:
+            listed = [entry for entry in parsed.get("generatedApks") or [] if isinstance(entry, dict)]
+            if listed:
+                entries = listed
+                if all(universal_download_id(entry) for entry in listed):
+                    break
+        elif status != 404:
             raise play_api.explain(status, parsed, "list the generated APKs", package, account)
         if attempt + 1 < ATTEMPTS:
             time.sleep(WAIT_SECONDS)
-    raise PlayError(f"Play has no generated APKs for versionCode {version_code} yet")
+    if not entries:
+        raise PlayError(f"Play has no generated APKs for versionCode {version_code} yet")
+    return entries
 
 
 def download(package: str, version_code: str, download_id: str, token: str, into: Path) -> None:
@@ -83,7 +98,7 @@ def check(package: str, version_code: str) -> int:
     verdicts = []
     with tempfile.TemporaryDirectory(prefix="play-apk-") as directory:
         for index, entry in enumerate(generated_apks(quoted, version_code, token, account)):
-            download_id = (entry.get("generatedUniversalApk") or {}).get("downloadId")
+            download_id = universal_download_id(entry)
             if not download_id:
                 print(
                     "error: Play lists no universal APK for the key with SHA-256 "
