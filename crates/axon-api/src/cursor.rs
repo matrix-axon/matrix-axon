@@ -10,7 +10,7 @@
 //! form is ASCII digits with at most a leading `-` — never a `.` — so
 //! `split_once('.')` always cleaves the two fields cleanly (negatives included).
 
-use axon_store::{SpaceGraphKey, SpaceHierarchyCursor, TimelineCursor};
+use axon_store::{PortalHistory, SpaceGraphKey, SpaceHierarchyCursor, TimelineCursor};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
@@ -107,6 +107,36 @@ pub fn decode(s: &str) -> Option<TimelineCursor> {
         origin_ts: ts.parse().ok()?,
         id: id.parse().ok()?,
     })
+}
+
+/// Preserve the portal boundaries for the entire backward cursor chain, even
+/// if the account learns about more of the room's setup between pages.
+pub fn encode_portal_timeline(cursor: TimelineCursor, history: PortalHistory) -> String {
+    format!(
+        "p.{}.{}.{}",
+        encode(cursor),
+        history.created_ts,
+        history.bridge_ts
+    )
+}
+
+pub fn decode_portal_timeline(value: &str) -> Option<(TimelineCursor, PortalHistory)> {
+    // Prefix, a two-i64 base64 cursor, and two more decimal i64s.
+    if value.len() > 2 + MAX_ENCODED_LEN + 2 * 21 {
+        return None;
+    }
+    let payload = value.strip_prefix("p.")?;
+    let (cursor, history) = payload.split_once('.')?;
+    let (created_ts, bridge_ts) = history.split_once('.')?;
+    let created_ts = created_ts.parse().ok()?;
+    let bridge_ts = bridge_ts.parse().ok()?;
+    (created_ts <= bridge_ts).then_some((
+        decode(cursor)?,
+        PortalHistory {
+            created_ts,
+            bridge_ts,
+        },
+    ))
 }
 
 /// Encode a search offset into an opaque cursor string. Search results are

@@ -2922,14 +2922,36 @@ impl From<crate::verification::FlowSummary> for FlowDto {
     }
 }
 
-/// One page of a room timeline: the events plus the cursor to fetch the next
-/// (older) page. `next_cursor` is `null` when the last page has been reached.
+/// One page of a room or thread timeline with an optional cursor for an older page.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct TimelinePage {
     /// The page of events, newest first.
     pub events: Vec<EventDto>,
-    /// Opaque cursor for the next (older) page, or `null` at the end.
+    /// Opaque cursor for the next (older) page. This is `null` at the end of
+    /// backward paging and on every room timeline read using `after_event_id`.
     pub next_cursor: Option<String>,
+    /// Placement for imported portal history, present when display ordering
+    /// is requested and the room's setup events are available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portal_history: Option<PortalHistoryDto>,
+}
+
+/// In ascending display order, events stamped before `created_ts` follow
+/// events stamped from `created_ts` through `bridge_ts` (both inclusive).
+/// Each group keeps its usual timestamp and arrival-order tiebreaker.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PortalHistoryDto {
+    pub created_ts: i64,
+    pub bridge_ts: i64,
+}
+
+impl From<axon_store::PortalHistory> for PortalHistoryDto {
+    fn from(history: axon_store::PortalHistory) -> Self {
+        Self {
+            created_ts: history.created_ts,
+            bridge_ts: history.bridge_ts,
+        }
+    }
 }
 
 /// One hit in the `GET /v1/search` response (M9b): the hydrated event plus its

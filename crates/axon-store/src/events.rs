@@ -189,6 +189,7 @@ pub(crate) const PENDING_UTD_COLUMNS: &str =
     "id, event_id, room_id, raw_event, COALESCE(utd_reason = 'sender_not_trusted', false) AS trust_refused";
 
 const TRUST_REFUSED_BATCH_SIZE: i64 = 128;
+const BRIDGE_ANNOUNCEMENT_WINDOW_MS: i64 = 5 * 60 * 1_000;
 
 /// A position in a room timeline — the `(origin_ts, id)` sort key of a row —
 /// used for stable reverse-chronological pagination. Pass it as the `before`
@@ -200,12 +201,74 @@ const TRUST_REFUSED_BATCH_SIZE: i64 = 128;
 /// callers can construct one directly. The HTTP layer (`axon-api`) serializes it
 /// into an opaque cursor string, so the wire contract can stay fixed even if the
 /// internal sort key changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TimelineCursor {
     /// `origin_server_ts` in milliseconds — the primary sort key.
     pub origin_ts: i64,
     /// The row's monotonic `id`, the tiebreaker within an `origin_ts`.
     pub id: i64,
+}
+
+/// Put events stamped before a bridge portal existed just after its initial
+/// bridge announcements. Each of the three timestamp ranges retains its own
+/// chronological order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PortalHistory {
+    pub created_ts: i64,
+    pub bridge_ts: i64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum RoomTimelinePosition {
+    Head,
+    Before(TimelineCursor),
+    At(i64),
+    After(TimelineCursor),
+}
+
+#[derive(Clone, Copy, Default)]
+struct TimelineRange {
+    after: Option<TimelineCursor>,
+    before: Option<TimelineCursor>,
+}
+
+impl PortalHistory {
+    /// Timestamp ranges in display order, oldest first. Actual row IDs fall
+    /// strictly between MIN and MAX.
+    fn ranges(self) -> [TimelineRange; 3] {
+        let creation = TimelineCursor {
+            origin_ts: self.created_ts,
+            id: i64::MIN,
+        };
+        let bridge = TimelineCursor {
+            origin_ts: self.bridge_ts,
+            id: i64::MAX,
+        };
+        [
+            TimelineRange {
+                after: Some(creation),
+                before: Some(bridge),
+            },
+            TimelineRange {
+                after: None,
+                before: Some(creation),
+            },
+            TimelineRange {
+                after: Some(bridge),
+                before: None,
+            },
+        ]
+    }
+
+    fn segment(self, timestamp: i64) -> usize {
+        if timestamp < self.created_ts {
+            1
+        } else if timestamp > self.bridge_ts {
+            2
+        } else {
+            0
+        }
+    }
 }
 
 /// One row of a room timeline read. Content is masked at read time for redacted
@@ -1278,6 +1341,221 @@ impl Store {
         before: Option<TimelineCursor>,
         limit: i64,
     ) -> Result<Vec<TimelineRow>, StoreError> {
+        self.room_timeline_range(
+            account_id,
+            room_id,
+            TimelineRange {
+                before,
+                after: None,
+            },
+            false,
+            limit,
+        )
+        .await
+    }
+
+    /// Find the first announcement of each bridge-info spelling after creation.
+    /// A portal needs at least one of those announcements in the setup window.
+    pub async fn portal_history(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<Option<PortalHistory>, StoreError> {
+        let row: Option<(i64, i64, i64)> = sqlx_core::query_as::query_as(
+            "SELECT creation.origin_ts, bridge.earliest_ts, bridge.latest_ts \
+             FROM ( \
+                 SELECT COALESCE( \
+                     (SELECT origin_ts FROM room_state WHERE account_id = $1 AND room_id = $2 \
+                      AND event_type = 'm.room.create' AND state_key = ''), \
+                     (SELECT MIN(origin_ts) FROM events WHERE account_id = $1 AND room_id = $2 \
+                      AND event_type = 'm.room.create' AND raw_event->>'state_key' = '') \
+                 ) AS origin_ts \
+             ) creation \
+             CROSS JOIN LATERAL ( \
+                 SELECT MIN(first.origin_ts) AS earliest_ts, MAX(first.origin_ts) AS latest_ts \
+                 FROM (VALUES ('m.bridge'), ('uk.half-shot.bridge')) AS kind(event_type) \
+                 CROSS JOIN LATERAL ( \
+                     SELECT origin_ts FROM events \
+                     WHERE account_id = $1 AND room_id = $2 AND event_type = kind.event_type \
+                       AND event_type IN ('m.bridge', 'uk.half-shot.bridge') \
+                       AND raw_event->>'state_key' IS NOT NULL \
+                       AND origin_ts >= creation.origin_ts \
+                     ORDER BY origin_ts LIMIT 1 \
+                 ) first \
+             ) bridge \
+             WHERE creation.origin_ts IS NOT NULL AND bridge.earliest_ts IS NOT NULL",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .fetch_optional(&self.read_pool)
+        .await?;
+        Ok(row.and_then(|(created_ts, earliest_ts, latest_ts)| {
+            let setup_end = created_ts.saturating_add(BRIDGE_ANNOUNCEMENT_WINDOW_MS);
+            // Axon may have missed the original setup and only stored a
+            // later metadata update. That update cannot define the boundary.
+            (earliest_ts <= setup_end).then_some(PortalHistory {
+                created_ts,
+                bridge_ts: if latest_ts <= setup_end {
+                    latest_ts
+                } else {
+                    earliest_ts
+                },
+            })
+        }))
+    }
+
+    /// Resolve a forward anchor within the requested account and room.
+    pub async fn room_event_position(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event_id: &str,
+    ) -> Result<Option<TimelineCursor>, StoreError> {
+        let row: Option<(i64, i64)> = sqlx_core::query_as::query_as(
+            "SELECT origin_ts, id FROM events WHERE account_id = $1 AND room_id = $2 AND event_id = $3",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(event_id)
+        .fetch_optional(&self.read_pool)
+        .await?;
+        Ok(row.map(|(origin_ts, id)| TimelineCursor { origin_ts, id }))
+    }
+
+    /// Find the first visible event at or after the calendar timestamp, then
+    /// read forward from it in display order. The anchor is part of the page.
+    pub async fn room_display_timeline_from_date(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        portal: Option<PortalHistory>,
+        from_ts: i64,
+        limit: i64,
+    ) -> Result<Vec<TimelineRow>, StoreError> {
+        let lower = TimelineCursor {
+            origin_ts: from_ts,
+            id: i64::MIN,
+        };
+        let first = self
+            .room_timeline_range(
+                account_id,
+                room_id,
+                TimelineRange {
+                    after: Some(lower),
+                    before: None,
+                },
+                true,
+                1,
+            )
+            .await?;
+        let Some(anchor) = first.first() else {
+            return Ok(Vec::new());
+        };
+        // The page is inclusive of the anchor. Row IDs come from BIGSERIAL.
+        let before_anchor = TimelineCursor {
+            id: anchor.id - 1,
+            ..anchor.cursor()
+        };
+        self.room_display_timeline(
+            account_id,
+            room_id,
+            portal,
+            RoomTimelinePosition::After(before_anchor),
+            limit,
+        )
+        .await
+    }
+
+    /// Read the page nearest the supplied position, always newest first.
+    /// A forward read walks from the anchor toward the head. A date within
+    /// imported history seeks by its original date. At and beyond the end of
+    /// setup, the date includes the entire imported segment.
+    pub async fn room_display_timeline(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        portal: Option<PortalHistory>,
+        position: RoomTimelinePosition,
+        limit: i64,
+    ) -> Result<Vec<TimelineRow>, StoreError> {
+        let default_ranges = [TimelineRange::default()];
+        let portal_ranges = portal.map(PortalHistory::ranges);
+        let ranges = portal_ranges
+            .as_ref()
+            .map_or(&default_ranges[..], |ranges| &ranges[..]);
+        let mut ranges = ranges.to_vec();
+        let segment = |timestamp| portal.map_or(0, |portal| portal.segment(timestamp));
+        let last = ranges.len() - 1;
+        let mut forward = false;
+        let mut seeking_import = false;
+        match position {
+            RoomTimelinePosition::Head => {}
+            RoomTimelinePosition::Before(cursor) => {
+                let index = segment(cursor.origin_ts);
+                ranges.truncate(index + 1);
+                ranges[index].before = Some(cursor);
+            }
+            RoomTimelinePosition::At(timestamp) => {
+                seeking_import = portal.is_some_and(|portal| timestamp < portal.created_ts);
+                let index = if portal.is_some_and(|portal| timestamp >= portal.bridge_ts) {
+                    last
+                } else {
+                    segment(timestamp)
+                };
+                ranges.truncate(index + 1);
+                ranges[index].before = Some(TimelineCursor {
+                    origin_ts: timestamp,
+                    id: i64::MAX,
+                });
+            }
+            RoomTimelinePosition::After(cursor) => {
+                let index = segment(cursor.origin_ts);
+                ranges.drain(..index);
+                ranges[0].after = Some(cursor);
+                forward = true;
+            }
+        }
+        if !forward {
+            ranges.reverse();
+        }
+
+        let mut rows = Vec::new();
+        for range in ranges {
+            if range
+                .after
+                .zip(range.before)
+                .is_some_and(|(after, before)| after >= before)
+            {
+                continue;
+            }
+            let remaining = limit - rows.len() as i64;
+            if remaining <= 0 {
+                break;
+            }
+            let page = self
+                .room_timeline_range(account_id, room_id, range, forward, remaining)
+                .await?;
+            // A date before room creation can only anchor on imported
+            // history. Include setup as context once there is an anchor.
+            if seeking_import && rows.is_empty() && page.is_empty() {
+                break;
+            }
+            rows.extend(page);
+        }
+        if forward {
+            rows.reverse();
+        }
+        Ok(rows)
+    }
+
+    async fn room_timeline_range(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        range: TimelineRange,
+        forward: bool,
+        limit: i64,
+    ) -> Result<Vec<TimelineRow>, StoreError> {
         // The redaction match (in TIMELINE_SELECT) is a LATERAL subselect with
         // LIMIT 1 so a target event redacted more than once still yields a single
         // row (a plain JOIN would duplicate it and corrupt the page size). The
@@ -1292,29 +1570,39 @@ impl Store {
         // target row via the lateral `r` match, so an un-collapsed redaction is
         // pure blank-row noise (seen from bridges/bots that redact-and-repost
         // instead of sending `m.replace` edits).
-        let mut sql = format!(
-            "{} WHERE e.account_id = $1 AND e.room_id = $2 \
-             AND e.event_type <> 'm.room.redaction' \
+        let mut sql =
+            sqlx_core::query_builder::QueryBuilder::<Postgres>::new(TIMELINE_SELECT.as_str());
+        sql.push(" WHERE e.account_id = ")
+            .push_bind(account_id)
+            .push(" AND e.room_id = ")
+            .push_bind(room_id)
+            .push(
+                " AND e.event_type <> 'm.room.redaction' \
              AND COALESCE(e.relates_to->>'rel_type', '') <> 'm.replace' \
              AND NOT (COALESCE(e.relates_to->>'rel_type', '') = 'm.annotation' \
                       AND e.event_type = 'm.reaction')",
-            TIMELINE_SELECT.as_str()
-        );
-        if before.is_some() {
-            sql.push_str(" AND (e.origin_ts, e.id) < ($3, $4)");
+            );
+        if let Some(cursor) = range.after {
+            sql.push(" AND (e.origin_ts, e.id) > (")
+                .push_bind(cursor.origin_ts)
+                .push(", ")
+                .push_bind(cursor.id)
+                .push(")");
         }
-        sql.push_str(" ORDER BY e.origin_ts DESC, e.id DESC LIMIT ");
-        // `limit` is bound, not interpolated, below.
-        sql.push_str(if before.is_some() { "$5" } else { "$3" });
-
-        let mut q = sqlx_core::query_as::query_as::<Postgres, TimelineRow>(&sql)
-            .bind(account_id)
-            .bind(room_id);
-        if let Some(cursor) = before {
-            q = q.bind(cursor.origin_ts).bind(cursor.id);
+        if let Some(cursor) = range.before {
+            sql.push(" AND (e.origin_ts, e.id) < (")
+                .push_bind(cursor.origin_ts)
+                .push(", ")
+                .push_bind(cursor.id)
+                .push(")");
         }
-        let rows = q.bind(limit).fetch_all(&self.read_pool).await?;
-        Ok(rows)
+        sql.push(if forward {
+            " ORDER BY e.origin_ts ASC, e.id ASC LIMIT "
+        } else {
+            " ORDER BY e.origin_ts DESC, e.id DESC LIMIT "
+        })
+        .push_bind(limit);
+        Ok(sql.build_query_as().fetch_all(&self.read_pool).await?)
     }
 
     /// Read a single event by `(account_id, event_id)`, with the same read-time

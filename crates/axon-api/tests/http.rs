@@ -1512,6 +1512,209 @@ async fn thumbnail_route_preserves_forbidden_and_not_connected_statuses() {
         .await;
 }
 
+async fn insert_portal_state(
+    store: &Store,
+    account_id: Uuid,
+    room_id: &str,
+    state: &[(&str, &str, &str, i64)],
+) {
+    for &(id, event_type, key, timestamp) in state {
+        store
+            .upsert_event(&NewEvent {
+                event_id: id,
+                room_id,
+                account_id,
+                sender: "@bridge:localhost",
+                origin_ts: timestamp,
+                event_type,
+                content: Some(json!({})),
+                raw_event: json!({"type": event_type, "state_key": key, "content": {}}),
+                megolm_session_id: None,
+                redacts: None,
+                relates_to: None,
+                decrypted_body_text: None,
+            })
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn portal_history_display_order_paginates_in_both_directions() {
+    let store = store().await;
+    let account_id = store
+        .upsert_account(
+            &format!("@portal-{}:localhost", Uuid::new_v4()),
+            "https://hs.example.org",
+        )
+        .await
+        .unwrap()
+        .account_id;
+    let room_id = "!portal:localhost";
+    insert_portal_state(
+        &store,
+        account_id,
+        room_id,
+        &[
+            ("$create", "m.room.create", "", 1_000),
+            ("$name", "m.room.name", "", 1_100),
+            ("$bridge", "m.bridge", "portal", 1_200),
+            ("$legacy", "uk.half-shot.bridge", "portal", 1_300),
+            ("$updated", "m.bridge", "portal", 1_700),
+        ],
+    )
+    .await;
+    let newest = insert_message(&store, account_id, room_id, 1_500, "live").await;
+    // Matrix history may be discovered after newer events, and a batch can
+    // contain multiple messages with the same timestamp.
+    let older = insert_message(&store, account_id, room_id, 100, "imported first").await;
+    let newer = insert_message(&store, account_id, room_id, 100, "imported second").await;
+    let app = read_app(store.clone());
+    let url = format!("/v1/accounts/{account_id}/rooms/{room_id}/timeline");
+    let ids = |response: &Value| {
+        response["data"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["event_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let (status, legacy) = get(&app, &url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        ids(&legacy),
+        ["$updated", &newest, "$legacy", "$bridge", "$name", "$create", &newer, &older]
+    );
+    assert!(legacy["data"].get("portal_history").is_none());
+
+    let mut page_url = format!("{url}?display_order=true&limit=3");
+    let mut seen = Vec::new();
+    loop {
+        let (status, page) = get(&app, &page_url).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            page["data"]["portal_history"],
+            json!({"created_ts": 1000, "bridge_ts": 1300})
+        );
+        seen.extend(ids(&page));
+        let Some(cursor) = page["data"]["next_cursor"].as_str() else {
+            break;
+        };
+        page_url = format!("{url}?display_order=true&limit=3&cursor={cursor}");
+    }
+    assert_eq!(
+        seen,
+        ["$updated", &newest, &newer, &older, "$legacy", "$bridge", "$name", "$create"]
+    );
+
+    let (status, page) = get(
+        &app,
+        &format!("{url}?display_order=true&limit=2&after_event_id=$legacy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&page), [newer.as_str(), older.as_str()]);
+    assert_eq!(page["data"]["events"][0]["origin_ts"], 100);
+    assert!(page["data"]["next_cursor"].is_null());
+    let (status, page) = get(&app, &format!("{url}?display_order=true&limit=1&at_ts=100")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&page), [newer.as_str()]);
+    let (status, page) = get(&app, &format!("{url}?display_order=true&at_ts=99")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(ids(&page).is_empty());
+    let (status, page) = get(
+        &app,
+        &format!("{url}?display_order=true&from_ts=99&limit=5"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&page), ["$updated", &newest, &newer, &older]);
+    let cursor = page["data"]["next_cursor"].as_str().expect("older setup");
+    let (status, setup) = get(&app, &format!("{url}?display_order=true&cursor={cursor}")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&setup), ["$legacy", "$bridge", "$name", "$create"]);
+    let (status, page) = get(
+        &app,
+        &format!("{url}?display_order=true&limit=1&at_ts=1300"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&page), [newer.as_str()]);
+
+    let unknown = url.replace(room_id, "!unrelated:localhost");
+    let (status, _) = get(
+        &app,
+        &format!("{unknown}?display_order=true&after_event_id=$legacy"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn portal_history_requires_an_announcement_near_creation() {
+    let store = store().await;
+    let account_id = store
+        .upsert_account(
+            &format!("@upgraded-portal-{}:localhost", Uuid::new_v4()),
+            "https://hs.example.org",
+        )
+        .await
+        .unwrap()
+        .account_id;
+    let room_id = "!upgraded-portal:localhost";
+    insert_portal_state(
+        &store,
+        account_id,
+        room_id,
+        &[
+            ("$create", "m.room.create", "", 1_000),
+            ("$upgrade", "m.bridge", "portal", 31_536_002_000),
+        ],
+    )
+    .await;
+    let imported = insert_message(&store, account_id, room_id, 100, "imported").await;
+    let live = insert_message(&store, account_id, room_id, 3_000, "live").await;
+    let app = read_app(store.clone());
+    let url = format!("/v1/accounts/{account_id}/rooms/{room_id}/timeline?display_order=true");
+    let (status, before) = get(&app, &url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(before["data"].get("portal_history").is_none());
+    assert_eq!(before["data"]["events"][1]["event_id"], live.as_str());
+    assert_eq!(before["data"]["events"][3]["event_id"], imported.as_str());
+
+    insert_portal_state(
+        &store,
+        account_id,
+        room_id,
+        &[("$legacy", "uk.half-shot.bridge", "portal", 2_000)],
+    )
+    .await;
+    let (status, after) = get(&app, &url).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        after["data"]["portal_history"],
+        json!({"created_ts": 1000, "bridge_ts": 2000})
+    );
+    let ids: Vec<_> = after["data"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["event_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "$upgrade",
+            live.as_str(),
+            imported.as_str(),
+            "$legacy",
+            "$create"
+        ]
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn read_api_end_to_end() {

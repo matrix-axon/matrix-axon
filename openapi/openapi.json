@@ -8700,6 +8700,34 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "display_order",
+            "in": "query",
+            "description": "Use display placement for bridge-portal history. With this option,\n`at_ts` chooses a date in the display timeline.\nRestart a forward walk if `portal_history` changes between pages.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "after_event_id",
+            "in": "query",
+            "description": "With display ordering, read the closest newer page after this event ID.\nMutually exclusive with `cursor`, `at_ts`, and `from_ts`.\nThe response has no older cursor. Continue with the newest returned\nevent ID as the next anchor. An empty page ends the forward walk.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from_ts",
+            "in": "query",
+            "description": "With display ordering, find the first event at or after this timestamp\n(Unix milliseconds), then read forward in display order from that event,\nincluding it. Mutually exclusive with `cursor`, `at_ts`, and `after_event_id`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
           }
         ],
         "responses": {
@@ -8714,7 +8742,7 @@
             }
           },
           "400": {
-            "description": "Malformed cursor, or both cursor and at_ts supplied",
+            "description": "Malformed cursor or incompatible position parameters",
             "content": {
               "application/json": {
                 "schema": {
@@ -8733,6 +8761,16 @@
                 "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
               }
             },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Forward anchor is absent from this room",
             "content": {
               "application/json": {
                 "schema": {
@@ -15320,7 +15358,7 @@
         "properties": {
           "data": {
             "type": "object",
-            "description": "One page of a room timeline: the events plus the cursor to fetch the next\n(older) page. `next_cursor` is `null` when the last page has been reached.",
+            "description": "One page of a room or thread timeline with an optional cursor for an older page.",
             "required": [
               "events"
             ],
@@ -15337,7 +15375,18 @@
                   "string",
                   "null"
                 ],
-                "description": "Opaque cursor for the next (older) page, or `null` at the end."
+                "description": "Opaque cursor for the next (older) page. This is `null` at the end of\nbackward paging and on every room timeline read using `after_event_id`."
+              },
+              "portal_history": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PortalHistoryDto",
+                    "description": "Placement for imported portal history, present when display ordering\nis requested and the room's setup events are available."
+                  }
+                ]
               }
             }
           }
@@ -20085,6 +20134,24 @@
           }
         }
       },
+      "PortalHistoryDto": {
+        "type": "object",
+        "description": "In ascending display order, events stamped before `created_ts` follow\nevents stamped from `created_ts` through `bridge_ts` (both inclusive).\nEach group keeps its usual timestamp and arrival-order tiebreaker.",
+        "required": [
+          "created_ts",
+          "bridge_ts"
+        ],
+        "properties": {
+          "bridge_ts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_ts": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "PowerLevelChangesRequest": {
         "type": "object",
         "description": "Request body for setting a room's power levels (`PUT\n…/rooms/{room_id}/power_levels`; ADR 0068 M19e): role thresholds and\nper-user levels, merged into one `m.room.power_levels` state event. A\nfield left absent leaves that level unchanged; `users` entries are\nmerged into the room's existing per-user map, not a wholesale\nreplacement of it.",
@@ -22609,7 +22676,7 @@
       },
       "TimelinePage": {
         "type": "object",
-        "description": "One page of a room timeline: the events plus the cursor to fetch the next\n(older) page. `next_cursor` is `null` when the last page has been reached.",
+        "description": "One page of a room or thread timeline with an optional cursor for an older page.",
         "required": [
           "events"
         ],
@@ -22626,7 +22693,18 @@
               "string",
               "null"
             ],
-            "description": "Opaque cursor for the next (older) page, or `null` at the end."
+            "description": "Opaque cursor for the next (older) page. This is `null` at the end of\nbackward paging and on every room timeline read using `after_event_id`."
+          },
+          "portal_history": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PortalHistoryDto",
+                "description": "Placement for imported portal history, present when display ordering\nis requested and the room's setup events are available."
+              }
+            ]
           }
         }
       },
