@@ -183,12 +183,15 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
-      # The rustfmt, rust-clippy, and cargo-test hook entries.
+      # The rustfmt, rust-clippy, rustdoc, and cargo-test hook entries.
       - name: Check formatting
         run: python3 scripts/ci/run-hook-entry.py rustfmt
 
       - name: Clippy
         run: python3 scripts/ci/run-hook-entry.py rust-clippy
+
+      - name: Rustdoc
+        run: python3 scripts/ci/run-hook-entry.py rustdoc
 
       - name: Test
         run: python3 scripts/ci/run-hook-entry.py cargo-test

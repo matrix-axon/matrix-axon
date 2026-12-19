@@ -203,7 +203,7 @@ See `docs/mvp/prd.md` for the full product description.
   The `embed-web` cargo feature compiles `clients/web/dist` (or `AXON_WEB_DIST`) into `axon-server`, and the router's fallback serves it unless `[server] web_client` is off.
   The feature is off by default, and the gate's `--all-features` builds on a checkout with no bundle only warn and embed nothing, so cargo and the pre-push gate need no Node.
   With the default `clients/web/dist`, `build.rs` runs `pnpm` itself when the bundle is missing or older than `clients/web` sources, so a local `cargo build --features embed-web` needs no separate `pnpm build`.
-  It does nothing when `AXON_WEB_DIST` is set, when `CI` is set (and not `false`/`0`), or when `AXON_WEB_AUTOBUILD` is `0`, `false`, `no` or `off` (the gate's clippy hook sets it; set it in an IDE's `cargo check --all-features` too); with no `pnpm`, or a failed build, it warns and embeds what `dist` holds.
+  It does nothing when `AXON_WEB_DIST` is set, when `CI` is set (and not `false`/`0`), or when `AXON_WEB_AUTOBUILD` is `0`, `false`, `no` or `off` (the gate's clippy and rustdoc hooks set it; set it in an IDE's `cargo check --all-features` too); with no `pnpm`, or a failed build, it warns and embeds what `dist` holds.
   The autobuild is a developer convenience, not a release mechanism: a release lane without `CI` that forgets `AXON_WEB_DIST` would build from the checkout instead of failing, so release lanes still set `AXON_WEB_DIST`.
   On Windows it runs `pnpm.cmd`. Its staleness check and failure handling are mtime-only (#840), and it takes no lock and has no timeout (#841).
   `AXON_WEB_DIST` is the explicit form: it must be an absolute path, and a directory there with no `index.html` fails the build, which is what release pipelines rely on.
@@ -229,7 +229,7 @@ See `docs/mvp/prd.md` for the full product description.
     `gh`'s "uncommitted changes" warning in colocated mode can be ignored as long as the bookmark was pushed correctly.
 - **Pre-push hook (strongly recommended).**
   `.pre-commit-config.yaml` is the **only** list of checks the repo runs before a push, for both front-ends (ADR 0092).
-  It mirrors CI's web job (`web-lint-and-test.yml`) and Rust fmt/clippy/test jobs (`lint-and-test.yml` / `lint-and-clippy.yml`), path-filtered so a web-only push does not run clippy and a rust-only push does not run `pnpm`.
+  It mirrors CI's web job (`web-lint-and-test.yml`) and Rust fmt/clippy/rustdoc/test jobs (`lint-and-test.yml` / `lint-and-clippy.yml`), path-filtered so a web-only push does not run clippy and a rust-only push does not run `pnpm`.
   The automatic required `lint-and-test` PR job also runs `cargo test --all`; keeping it in the hook catches failures before review begins.
   The hook requires the [`pre-commit`](https://pre-commit.com) runner (`pipx install pre-commit`, `uv tool install pre-commit`, `pip install --user pre-commit`, or `sudo apt install pre-commit`);
   everything else it needs it installs itself.
@@ -251,7 +251,7 @@ See `docs/mvp/prd.md` for the full product description.
   only the driver differs.
   On a failure, run the command printed by the hook (for example `pnpm --dir clients/web format` for formatting, `cargo fmt --all` for rustfmt, or `pnpm --dir clients/web gen:api` for schema drift) and push again.
   To skip deliberately: `SKIP=<hook-id> jj push` for one hook, `git push --no-verify` for all of them.
-  CI is the backstop for fmt, clippy, `cargo test --all`, and the web job.
+  CI is the backstop for fmt, clippy, rustdoc, `cargo test --all`, and the web job.
 
   **For what is in the gate, read `.pre-commit-config.yaml` itself** — it is the list, top to bottom in the order it runs, with each hook's command, path filter, and a comment on why it is there.
   Do not restate it here: a prose copy is a second list to keep in sync, which is the exact failure ADR 0092 exists to end.
@@ -356,7 +356,7 @@ They apply across crates and clients.
   workflows stay `workflow_dispatch`-only only where that's the right call for other reasons (e.g. expensive/manual smoke or integration runs), not because of a minutes budget.
   The pre-push hook remains the earliest safety net, while the required `lint-and-test` job repeats the full Rust suite on the pull-request commit.
   The job always runs and reports, because a required check that never reports blocks the merge, so never put a `paths:` filter on its workflow.
-  On a pull request that changes none of the pre-push hooks' Rust inputs (the `files` filter of the `rust-clippy` hook), it skips the cache restore, rustfmt, clippy and the test suite, and the repo-wide checks still run.
+  On a pull request that changes none of the pre-push hooks' Rust inputs (the `files` filter of the `rust-clippy` hook), it skips the cache restore, rustfmt, clippy, rustdoc and the test suite, and the repo-wide checks still run.
   `scripts/ci/changed-by-hook.py` makes that decision from the same filter the hooks use, and any doubt about the diff runs everything.
   `scripts/ci/test-changed-by-hook.py` tests it and runs in that job, so change the two together.
   Pushes to `main` and manual runs always run the full suite.
@@ -365,6 +365,7 @@ They apply across crates and clients.
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-features --all-targets -- -D warnings
+RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --workspace --no-deps --all-features --document-private-items
 cargo test --all
 ```
 

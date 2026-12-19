@@ -54,8 +54,8 @@ Not a member of the repo root's. `cross-build.yml` runs `cargo build
 every one of them. The root `Cargo.toml` names this directory in `exclude` so
 cargo treats it as deliberate rather than an unlisted member.
 
-The pre-push gate covers it separately, as `shell-fmt`, `shell-clippy` and
-`shell-test`, filtered to this directory.
+The pre-push gate covers it separately, as `shell-fmt`, `shell-clippy`,
+`shell-rustdoc` and `shell-test`, filtered to this directory.
 
 ## Crates and JS packages move together
 

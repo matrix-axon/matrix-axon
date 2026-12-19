@@ -99,7 +99,7 @@ CASES: list[tuple[str, set[str]]] = [
     ),
     (
         "clients/web/src-tauri/Cargo.lock",
-        {"shell-fmt", "shell-clippy", "shell-test", "tauri-versions"},
+        {"shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test", "tauri-versions"},
     ),
     (
         "clients/web/pnpm-workspace.yaml",
@@ -117,7 +117,7 @@ CASES: list[tuple[str, set[str]]] = [
     # preview policy reaches the share-contract check as well as the rust hooks.
     (
         "crates/axon-core/src/link_preview.rs",
-        {"rustfmt", "rust-clippy", "cargo-test", "share-contract"},
+        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test", "share-contract"},
     ),
     (
         "clients/web/src-tauri/incoming-share/Sources/AxonIncomingShare/WireSchemas.swift",
@@ -137,13 +137,13 @@ CASES: list[tuple[str, set[str]]] = [
         {"prettier", "tauri-versions", "web-lint", "web-test", "web-build"},
     ),
     # Rust sources reach every rust hook...
-    ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "cargo-test"}),
-    ("clients/tui/src/app/rooms.rs", {"rustfmt", "rust-clippy", "cargo-test"}),
-    ("crates/axon-api/Cargo.toml", {"rustfmt", "rust-clippy", "cargo-test"}),
-    ("Cargo.lock", {"rustfmt", "rust-clippy", "cargo-test"}),
+    ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    ("clients/tui/src/app/rooms.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    ("crates/axon-api/Cargo.toml", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    ("Cargo.lock", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # ...including the fixtures axon-sync `include_str!`s, which the old filter
     # missed entirely.
-    ("tests/fixtures/decryption/utd_encrypted_event.json", {"rustfmt", "rust-clippy", "cargo-test"}),
+    ("tests/fixtures/decryption/utd_encrypted_event.json", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # ...and docs and binary fixtures under the same trees reach *no rust hook*.
     # A full `cargo clippy --all-features --all-targets` is minutes and a README
     # cannot change a compilation unit. They do reach prettier, which is the
@@ -159,7 +159,7 @@ CASES: list[tuple[str, set[str]]] = [
     # near-miss these cases exist to pin down.
     (
         "crates/axon-store/migrations/20260101000000_init.sql",
-        {"rustfmt", "rust-clippy", "cargo-test"},
+        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     # The Tauri shell (ADR 0102, M-W12) is its own cargo workspace, excluded
     # from the root one, so it reaches the *shell* rust hooks and neither the
@@ -168,21 +168,21 @@ CASES: list[tuple[str, set[str]]] = [
     # `pnpm build` behind a change to a Rust file it does not affect.
     (
         "clients/web/src-tauri/src/lib.rs",
-        {"shell-fmt", "shell-clippy", "shell-test"},
+        {"shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test"},
     ),
     (
         "clients/web/src-tauri/Cargo.toml",
-        {"shell-fmt", "shell-clippy", "shell-test"},
+        {"shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test"},
     ),
     # The in-repo transport plugin (ADR 0127) is a member of the shell's
     # workspace, so its sources and test fixtures reach the shell hooks too.
     (
         "clients/web/src-tauri/axon-http/src/transport.rs",
-        {"shell-fmt", "shell-clippy", "shell-test"},
+        {"shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test"},
     ),
     (
         "clients/web/src-tauri/axon-http/testdata/localhost.cert.der",
-        {"shell-fmt", "shell-clippy", "shell-test"},
+        {"shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test"},
     ),
     # Its build script rewrites these on every build; not ours to format.
     ("clients/web/src-tauri/axon-http/permissions/schemas/schema.json", set()),
@@ -190,7 +190,7 @@ CASES: list[tuple[str, set[str]]] = [
     # embeds it, so changing it changes the binary. It is also prettier's.
     (
         "clients/web/src-tauri/tauri.conf.json",
-        {"prettier", "shell-fmt", "shell-clippy", "shell-test"},
+        {"prettier", "shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test"},
     ),
     # The icon source and its generated set both reach the coupling check, and
     # neither reaches a compiler: they are artwork, not code. `icons/` is
@@ -229,10 +229,10 @@ CASES: list[tuple[str, set[str]]] = [
     # ...but the root workspace's own manifest still gates the workspace hooks
     # even though it now names src-tauri in `exclude`.
     # bundle-version too: the release version lives here and the web client's copy must follow.
-    ("Cargo.toml", {"rustfmt", "rust-clippy", "cargo-test", "bundle-version"}),
+    ("Cargo.toml", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test", "bundle-version"}),
     # .cargo/config.toml can carry rustflags and target overrides, so it is a
     # rust build input even though it holds only aliases today.
-    (".cargo/config.toml", {"rustfmt", "rust-clippy", "cargo-test"}),
+    (".cargo/config.toml", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # ADRs are numbered-checked but deliberately not prettier-formatted.
     ("docs/adr/0092-unified-pre-push-gate.md", {"adr-numbers", "markdown-no-liquid"}),
     ("docs/client-parity.md", {"markdown-no-liquid", "prettier"}),
@@ -270,6 +270,7 @@ CASES: list[tuple[str, set[str]]] = [
             "web-build",
             "rustfmt",
             "rust-clippy",
+            "rustdoc",
             "cargo-test",
             "hook-filters",
         },
@@ -286,19 +287,19 @@ CASES: list[tuple[str, set[str]]] = [
     # have no row here: nothing else local selects them.
     (
         ".github/workflows/lint-and-clippy.yml",
-        {"rustfmt", "rust-clippy", "cargo-test"},
+        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     (
         ".github/workflows/lint-and-test.yml",
-        {"rustfmt", "rust-clippy", "cargo-test"},
+        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     (
         ".github/workflows/cross-build.yml",
-        {"rustfmt", "rust-clippy", "cargo-test"},
+        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     (
         ".github/workflows/desktop-build.yml",
-        {"shell-fmt", "shell-clippy", "shell-test"},
+        {"shell-fmt", "shell-clippy", "shell-rustdoc", "shell-test"},
     ),
     # The web workflow is a web input. hook-commands is added from the path list.
     (
@@ -309,14 +310,14 @@ CASES: list[tuple[str, set[str]]] = [
     # hook-filters. hook-commands is added because the path is on its list.
     (
         "scripts/check-hook-commands.py",
-        {"hook-filters", "rustfmt", "rust-clippy", "cargo-test"},
+        {"hook-filters", "rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     # The runner execs every gated hook entry. The rust filter selects it so
     # rust-changed cannot skip the required steps. Shell and web CI select it
     # through workflow path lists, which this script does not model.
     (
         "scripts/ci/run-hook-entry.py",
-        {"rustfmt", "rust-clippy", "cargo-test"},
+        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     # Nothing local claims this workflow file; actionlint does, and it is out
     # of scope here (see the module docstring). A hook-commands filter wide
@@ -355,9 +356,9 @@ SKIP_EXAMPLE = re.compile(r"SKIP=([a-z][a-z0-9-]*)")
 # guarantee is really about file order -- reorder the file and the gate keeps
 # passing while silently protecting nothing.
 FAIL_FAST_GATES = {
-    "rustfmt": ("rust-clippy", "cargo-test"),
+    "rustfmt": ("rust-clippy", "rustdoc", "cargo-test"),
     "web-lint": ("web-test", "web-build"),
-    "shell-fmt": ("shell-clippy", "shell-test"),
+    "shell-fmt": ("shell-clippy", "shell-rustdoc", "shell-test"),
 }
 
 

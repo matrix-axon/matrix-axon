@@ -161,9 +161,9 @@ jobs:
         run: pnpm build
         working-directory: clients/web
 
-      # The shell-fmt, shell-clippy, and shell-test hook entries. The runner
-      # reads them from .pre-commit-config.yaml and execs them at the repo root,
-      # where --manifest-path points at the shell crate.
+      # The shell-fmt, shell-clippy, shell-rustdoc, and shell-test hook entries.
+      # The runner reads them from .pre-commit-config.yaml and execs them at the
+      # repo root, where --manifest-path points at the shell crate.
       - name: rustfmt
         if: runner.os == 'Linux'
         run: python3 scripts/ci/run-hook-entry.py shell-fmt
@@ -176,6 +176,10 @@ jobs:
 
       - name: clippy
         run: python3 scripts/ci/run-hook-entry.py shell-clippy
+
+      # Both legs: only the macOS one documents the macOS-only code.
+      - name: rustdoc
+        run: python3 scripts/ci/run-hook-entry.py shell-rustdoc
 
       - name: test
         if: runner.os == 'Linux'
