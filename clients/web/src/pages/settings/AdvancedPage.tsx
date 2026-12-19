@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 import { BUILD_INFO } from '../../build-info'
 import { CopyableText } from '../../components/CopyableText'
+import { SenderMismatchPreference } from '../../components/SenderMismatchWarning'
 import { browserReloadEnvironment, reloadNow } from '../../reload'
 import { useServices } from '../../services'
 import { formatTelemetry } from '../../stores/telemetry'
@@ -11,24 +12,12 @@ import { ServerStatus } from './ServerStatus'
  * details.
  */
 export function AdvancedPage() {
-  const { settings } = useServices()
   return (
     <>
       <ServerStatus />
       <section class="panel">
         <h2>Encryption warnings</h2>
-        <label class="setting-row">
-          <input
-            type="checkbox"
-            aria-describedby="compact-sender-mismatch-description"
-            checked={settings.compactSenderMismatch.value}
-            onChange={(event) =>
-              (settings.compactSenderMismatch.value =
-                event.currentTarget.checked)
-            }
-          />
-          Use an icon for sender-mismatch warnings
-        </label>
+        <SenderMismatchPreference descriptionId="compact-sender-mismatch-description" />
         <p class="muted" id="compact-sender-mismatch-description">
           Shows an icon next to the sender when another user's device encrypted
           the message. Select the icon for encryption details.
