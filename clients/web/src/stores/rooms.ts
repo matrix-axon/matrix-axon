@@ -7,7 +7,13 @@ import {
 import { perfMark, perfMarkBootRoomList } from '../perf'
 import type { components } from '../api/schema'
 import { recoveryRead, type Recovery } from '../api/recovery'
-import { apiErrorCode, apiErrorMessage, type ApiClient } from '../api/client'
+import {
+  apiErrorCode,
+  apiErrorMessage,
+  isMissingRoute,
+  requestFailureMessage,
+  type ApiClient,
+} from '../api/client'
 import type { AccountDataChange } from '../api/frames'
 import { markdownToPlainText } from '../markdown/markdown'
 import { parseRoomTags, roomIdsInDirectMap, type RoomTag } from './favourites'
@@ -89,6 +95,15 @@ export const PENDING_MEMBERSHIP_REFRESH_DELAYS_MS: readonly number[] = [
  */
 export type RoomSettingsResult =
   { ok: true } | { ok: false; message: string; code: string | null }
+/**
+ * A direct-message write. `unsupported` marks a server older than v0.3.12,
+ * which has no route for it.
+ */
+export type RoomDirectResult =
+  { ok: true } | { ok: false; message: string; unsupported?: true }
+/** What Room Information and `/direct` say on a server without the route. */
+export const DIRECT_UNSUPPORTED_MESSAGE =
+  'This Axon server cannot mark direct messages. Update the server to change this here.'
 export type RoomEntryResult =
   | { ok: true; roomId: string }
   | { ok: false; message: string; code: string | null }
@@ -243,6 +258,17 @@ export interface RoomsStore {
     accountId: string,
     roomId: string,
   ): Promise<RoomSettingsResult>
+  /**
+   * Mark a room as a direct message, or stop marking it (ADR 0103): the
+   * account's `m.direct`, which every client of the account reads. The row's
+   * `is_direct` follows a write that worked at once; the `account_data`
+   * frame the write causes says the same thing again.
+   */
+  setDirect(
+    accountId: string,
+    roomId: string,
+    direct: boolean,
+  ): Promise<RoomDirectResult>
   /** Join a room by id or alias through M19c, then refresh room state. */
   joinRoom(
     accountId: string,
@@ -2201,6 +2227,66 @@ export function createRoomsStore(
     )
   }
 
+  async function setDirect(
+    accountId: string,
+    roomId: string,
+    direct: boolean,
+  ): Promise<RoomDirectResult> {
+    const params = { path: { account_id: accountId, room_id: roomId } }
+    const generation = sessionGeneration
+    let failure: { status: number; error: unknown } | null = null
+    try {
+      const { error: apiError, response } = direct
+        ? await api.PUT('/v1/accounts/{account_id}/rooms/{room_id}/direct', {
+            params,
+          })
+        : await api.DELETE('/v1/accounts/{account_id}/rooms/{room_id}/direct', {
+            params,
+          })
+      if (apiError !== undefined) {
+        failure = { status: response.status, error: apiError }
+      }
+    } catch (cause) {
+      return { ok: false, message: requestFailureMessage(cause) }
+    }
+    if (failure !== null) {
+      if (isMissingRoute(failure.status, failure.error)) {
+        return {
+          ok: false,
+          message: DIRECT_UNSUPPORTED_MESSAGE,
+          unsupported: true,
+        }
+      }
+      return {
+        ok: false,
+        message: `Could not change direct message: ${apiErrorMessage(failure.error)}`,
+      }
+    }
+    if (generation === sessionGeneration) {
+      noteDirect(accountId, roomId, direct)
+    }
+    return { ok: true }
+  }
+
+  /**
+   * Set one row's `is_direct`, stamped as `applyAccountData` stamps an
+   * `m.direct` frame, so a list read already in flight keeps it.
+   */
+  function noteDirect(accountId: string, roomId: string, direct: boolean) {
+    metadataPatchSeq += 1
+    directPatchedAt.set(accountId, metadataPatchSeq)
+    const key = roomKey({ account_id: accountId, room_id: roomId })
+    const current = rooms.value
+    const index = current.findIndex((room) => roomKey(room) === key)
+    if (index === -1 || (current[index].is_direct === true) === direct) {
+      return
+    }
+    rooms.value = current.map((entry, i) =>
+      i === index ? { ...entry, is_direct: direct } : entry,
+    )
+    scheduleCacheWrite()
+  }
+
   async function roomEntryMutation(
     call: () => Promise<{
       data?: { data: { room_id: string } }
@@ -2731,6 +2817,7 @@ export function createRoomsStore(
     setRoomTopic,
     setRoomAvatar,
     removeRoomAvatar,
+    setDirect,
     joinRoom,
     knockRoom,
     createRoom,

@@ -1113,6 +1113,62 @@ describe('createRoomsStore', () => {
     expect(store.rooms.value[0].notification_mode).toBe('mute')
   })
 
+  it('setDirect marks the row, and a list read already in flight keeps it', async () => {
+    const releases: (() => void)[] = []
+    let listCalls = 0
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, async () => {
+        listCalls += 1
+        // Read before the write: the room is not yet direct.
+        const rows = [{ ...NAMED, is_direct: false }]
+        if (listCalls > 1) {
+          await new Promise<void>((resolve) => releases.push(resolve))
+        }
+        return HttpResponse.json({ data: rows })
+      }),
+      http.put(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(NAMED.room_id)}/direct`,
+        () => HttpResponse.json({ data: {} }),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    const inFlight = store.refresh()
+    await vi.waitFor(() => expect(listCalls).toBe(2))
+
+    expect(await store.setDirect(ACCOUNT, NAMED.room_id, true)).toEqual({
+      ok: true,
+    })
+    expect(isLikelyDm(store.rooms.value[0])).toBe(true)
+
+    releases.shift()!()
+    await inFlight
+    expect(isLikelyDm(store.rooms.value[0])).toBe(true)
+  })
+
+  it('setDirect leaves the row alone when the write fails', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.delete(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/direct`,
+        () =>
+          HttpResponse.json(
+            { error: { code: 'upstream', message: 'homeserver said no' } },
+            { status: 502 },
+          ),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    expect(await store.setDirect(ACCOUNT, UNNAMED.room_id, false)).toEqual({
+      ok: false,
+      message: 'Could not change direct message: homeserver said no',
+    })
+    expect(isLikelyDm(store.rooms.value[0])).toBe(true)
+  })
+
   it('a change refresh with nothing in flight reads at once', async () => {
     let listCalls = 0
     server.use(

@@ -4,7 +4,10 @@ export const SLASH_COMMAND = {
   cancel: '/cancel',
   collapse: '/collapse',
   expand: '/expand',
+  converttodm: '/converttodm',
+  converttoroom: '/converttoroom',
   create: '/create',
+  direct: '/direct',
   dm: '/dm',
   find: '/find',
   invite: '/invite',
@@ -176,6 +179,21 @@ export const SLASH_COMMANDS: SlashCommandSpec[] = [
     name: SLASH_COMMAND.lowpriority,
     usage: '/lowpriority [on|off]',
     description: 'Move this room below the rest of the list, or back',
+  },
+  {
+    name: SLASH_COMMAND.direct,
+    usage: '/direct [on|off]',
+    description: 'List this room with your DMs, or stop',
+  },
+  {
+    name: SLASH_COMMAND.converttodm,
+    usage: '/converttodm',
+    description: 'List this room with your DMs (same as /direct on)',
+  },
+  {
+    name: SLASH_COMMAND.converttoroom,
+    usage: '/converttoroom',
+    description: 'Stop listing this room with your DMs (same as /direct off)',
   },
   {
     name: SLASH_COMMAND.sort,
