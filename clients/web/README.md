@@ -296,6 +296,10 @@ If a sender withholds keys from Axon's unverified device, use **Verify device** 
 Verification can help with new messages.
 Recovering older messages depends on whether their keys are available in backup.
 
+When another user's device encrypted a message, Axon shows a warning beside it in room and thread timelines, reply quotes, pinned messages, search results, and Matrix-link cards.
+A Matrix-link card keeps that warning if an edit to the message has a different trust verdict.
+Images with a sender mismatch appear in individual timeline rows so each warning stays with its image.
+
 Each account card in **Accounts** shows whether **Exclude insecure devices** is **On** or **Off** when the server supports the setting.
 Select **Exclude insecure devices** on the card to open its device trust settings.
 With the setting on, Axon still sends an encrypted event to the room and shares its keys only with cross-signed devices.

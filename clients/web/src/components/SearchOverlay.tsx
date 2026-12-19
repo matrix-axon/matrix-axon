@@ -21,6 +21,7 @@ import { threadRootId } from '../stores/threads'
 import { localRoomPath, localThreadEventPath } from '../matrix-to'
 import { useModalFocus } from './use-modal-focus'
 import { appUrl } from '../app-base'
+import { SenderMismatchWarning } from './SenderMismatchWarning'
 
 /**
  * The message-search overlay (ADR 0066, M-W10). Its open state and query live
@@ -510,6 +511,7 @@ function SearchHit({
             })}
           </time>
         </span>
+        <SenderMismatchWarning event={event} />
         <span class={`search-hit-body${event.redacted ? ' redacted' : ''}`}>
           {segments.map((segment, index) =>
             segment.hit ? (

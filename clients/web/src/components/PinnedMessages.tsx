@@ -7,6 +7,7 @@ import {
 import { localRoomPath } from '../matrix-to'
 import type { MembersStore } from '../stores/members'
 import type { EventDto } from '../stores/timeline'
+import { SenderMismatchWarning } from './SenderMismatchWarning'
 
 const TIMELINE_PINS_ID = 'timeline-pinned-messages'
 
@@ -57,6 +58,7 @@ export function PinnedMessageList({ events, members }: PinnedMessageListProps) {
         return (
           <li key={event.event_id}>
             <strong title={event.sender}>{sender}</strong>
+            <SenderMismatchWarning event={event} />
             <p>{preview}</p>
             <div class="pinned-message-footer">
               <span>{formatTimelineDay(event.origin_ts)}</span>
