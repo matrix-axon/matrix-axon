@@ -53,7 +53,7 @@ It lists the hooks top to bottom in the order they run, each with its command, i
 Two copies of one list is the problem ADR 0092 exists to fix;
 a copy here would go stale the first time a hook is added.
 
-The required `lint-and-test` pull-request job runs `cargo test --all` after formatting and clippy.
+The required `lint-and-test` pull-request job runs `cargo test --all` after formatting, clippy and rustdoc.
 The local hook runs the same suite so failures are caught before review begins; skipping that hook no longer skips the required CI copy.
 CI skips those Rust steps, and reports success, on a pull request that changes none of the files the local Rust hooks select, such as a docs-only or web-only change.
 CI also gates the whole web job on web pull requests.
