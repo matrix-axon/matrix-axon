@@ -335,7 +335,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     // Same adapter again, unsized onto the account-actions port (profile,
     // ignore list, directory search, ADR 0068 M19f).
     let account_actions: Arc<dyn axon_api::AccountActionsSender> = sender.clone();
-    let lifecycle = Arc::new(LifecycleAdapter(sync_engine.lifecycle()));
     let matrix_oauth_acquire = Arc::new(MatrixOAuthAcquireAdapter(
         sync_engine.matrix_oauth_acquire(),
     ));
@@ -428,6 +427,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     )
     .await
     .context("starting asynchronous media sends")?;
+    // Logout stops the account's media sends at the dispatch boundary before
+    // it closes their reconciliation (ADR 0143 section 2).
+    let lifecycle = Arc::new(LifecycleAdapter(
+        sync_engine
+            .lifecycle()
+            .with_media_sends(media_sends.clone()),
+    ));
     let mut state = axon_api::AppState::new(
         store,
         sync_engine.live_events(),

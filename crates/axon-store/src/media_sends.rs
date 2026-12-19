@@ -49,6 +49,15 @@
 //!
 //! A missing transaction ID, or an event never seen, leaves the outcome as
 //! it was.
+//!
+//! Logout ends the evidence: only the device that sent an event learns its
+//! transaction ID. Once the account is no longer `active`, admission cannot
+//! accept an attempt and no dispatch marker can be written, so no new event
+//! request starts ([`account_active`] holds the account row against the
+//! logout's state change). Logout then fails the queued attempts
+//! ([`Store::fail_queued_media_sends_at_logout`]) and, after its sync stops,
+//! closes reconciliation for good ([`Store::close_media_send_reconciliation`]).
+//! Boot does both for any account a logout left part way.
 
 use std::time::Duration;
 
@@ -57,7 +66,7 @@ use sqlx_core::row::Row;
 use sqlx_postgres::{PgConnection, PgRow, Postgres};
 use uuid::Uuid;
 
-use axon_core::media_attempt::failure_codes::QUEUE_TIMEOUT;
+use axon_core::media_attempt::failure_codes::{ACCOUNT_UNAVAILABLE, QUEUE_TIMEOUT};
 use axon_core::media_attempt::{MediaSendPhase, MediaSendStatus, MATRIX_TRANSACTION_PREFIX};
 
 use crate::media_uploads::MEDIA_UPLOAD_COLUMNS;
@@ -356,6 +365,25 @@ pub struct MediaSendRecovery {
     /// Open sends (`outcome_unknown`, or `failed` after the marker) whose
     /// event is stored, now `sent`.
     pub reconciled: Vec<MediaSendRecord>,
+    /// What a logout left part way, for every account that is not `active`:
+    /// its queued attempts failed and its reconciliation closed.
+    pub logged_out: MediaSendLogout,
+}
+
+/// What settling an account's sends at logout did (ADR 0143 section 2).
+#[derive(Debug, Clone, Default)]
+pub struct MediaSendLogout {
+    /// Queued attempts, failed as `account_unavailable` with their uploads
+    /// released for a retry after the next login.
+    pub failed: Vec<SettledMediaSend>,
+    /// Attempts still `sending` after their dispatch marker, which no worker
+    /// settled: now `outcome_unknown` (or `sent`, if their event was seen),
+    /// their uploads consumed.
+    pub interrupted: Vec<SettledMediaSend>,
+    /// Open sends whose event the store held, now `sent`.
+    pub reconciled: Vec<MediaSendRecord>,
+    /// Open sends whose reconciliation is now closed for good.
+    pub closed: Vec<MediaSendRecord>,
 }
 
 /// An event sync ingest saw that may prove a send reached its room: sent by
@@ -569,11 +597,18 @@ impl Store {
 
     /// Commit an admission: the attempt becomes the send's current one and
     /// enters the queue, with its validated request and normalised client
-    /// thumbnail. `None` if the attempt is no longer provisional.
+    /// thumbnail. `None` if the attempt is no longer provisional, or if the
+    /// account is no longer `active`: a logout has begun, and the caller
+    /// abandons the reservation.
     pub async fn accept_media_send(
         &self,
         acceptance: &MediaSendAcceptance<'_>,
     ) -> Result<Option<MediaSendRecord>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        if !account_active(&mut tx, acceptance.send_id).await? {
+            tx.rollback().await?;
+            return Ok(None);
+        }
         let thumbnail = acceptance.thumbnail;
         let sql = format!(
             "UPDATE media_sends SET \
@@ -602,8 +637,9 @@ impl Store {
             .bind(thumbnail.map(|t| dimension(t.width)))
             .bind(thumbnail.map(|t| dimension(t.height)))
             .bind(acceptance.queue_window.as_secs_f64())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(row)
     }
 
@@ -651,9 +687,16 @@ impl Store {
     /// never accepted. Then each attempt a restart interrupted is queued
     /// again with a new queue deadline if it had not reached its dispatch
     /// marker, and settled as `outcome_unknown` if it had.
+    ///
+    /// Last, it finishes what a logout left part way, before any account can
+    /// resume work: every account that is not `active` has its queued
+    /// attempts failed, its uploads released for at most `retry_retention`,
+    /// and, once the stored events have been looked for, its reconciliation
+    /// closed.
     pub async fn recover_media_sends(
         &self,
         queue_window: Duration,
+        retry_retention: Duration,
     ) -> Result<MediaSendRecovery, StoreError> {
         let mut tx = self.pool.begin().await?;
         sqlx_core::query::query(
@@ -709,9 +752,13 @@ impl Store {
                 settled.push(send);
             }
         }
+        let failed = self
+            .fail_queued_media_sends_at_logout(None, retry_retention)
+            .await?;
         // Best effort: the maintenance pass runs the same sweep soon after
         // boot, and a sweep that cannot finish must not keep Axon from
-        // starting, nor lose the settlements above.
+        // starting, nor lose the settlements above. Closing leaves open any
+        // send whose event is stored, for that pass to settle.
         let reconciled = match self.reconcile_media_sends_from_events(None).await {
             Ok(reconciled) => reconciled,
             Err(error) => {
@@ -719,11 +766,26 @@ impl Store {
                 Vec::new()
             }
         };
+        let closed = self.close_media_send_reconciliation(None).await?;
+        let requeued = requeued
+            .into_iter()
+            .filter(|record| {
+                !failed
+                    .iter()
+                    .any(|settled| settled.record.send_id == record.send_id)
+            })
+            .collect();
         Ok(MediaSendRecovery {
             abandoned: deleted + cleared,
             requeued,
             dispatched: settled,
             reconciled,
+            logged_out: MediaSendLogout {
+                failed,
+                interrupted: Vec::new(),
+                reconciled: Vec::new(),
+                closed,
+            },
         })
     }
 
@@ -825,12 +887,19 @@ impl Store {
 
     /// Commit the dispatch marker for an attempt that is `sending` and has
     /// none. `false` means the marker was not written, and the room-event
-    /// request must not be transmitted.
+    /// request must not be transmitted. It is not written once the account
+    /// is no longer `active`: logout blocks new event requests (ADR 0143
+    /// section 2).
     pub async fn mark_media_send_dispatched(
         &self,
         send_id: Uuid,
         attempt: i32,
     ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        if !account_active(&mut tx, send_id).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         let marked = sqlx_core::query::query(
             "UPDATE media_sends SET dispatched_attempt = $2 \
              WHERE send_id = $1 AND attempt = $2 AND state = 'sending' \
@@ -838,9 +907,10 @@ impl Store {
         )
         .bind(send_id)
         .bind(attempt)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
+        tx.commit().await?;
         Ok(marked == 1)
     }
 
@@ -907,6 +977,168 @@ impl Store {
             }
         }
         Ok(settled)
+    }
+
+    /// Fail every queued attempt of `account_id`, or of every account when
+    /// `None`, whose account is not `active`: a retryable
+    /// `account_unavailable`, its uploads released for no longer than
+    /// `retry_retention` (ADR 0143 section 2). A retry after the next login
+    /// runs under the session current then. An attempt a worker has started
+    /// is not queued, and is left to that worker.
+    pub async fn fail_queued_media_sends_at_logout(
+        &self,
+        account_id: Option<Uuid>,
+        retry_retention: Duration,
+    ) -> Result<Vec<SettledMediaSend>, StoreError> {
+        let queued: Vec<(Uuid, i32)> = sqlx_core::query_as::query_as(
+            "SELECT s.send_id, s.attempt FROM media_sends s \
+               JOIN accounts a ON a.account_id = s.account_id \
+             WHERE s.state = 'queued' AND a.state <> 'active' \
+               AND ($1::uuid IS NULL OR s.account_id = $1)",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut settled = Vec::with_capacity(queued.len());
+        for (send_id, attempt) in queued {
+            if let Some(send) = self
+                .settle_from(
+                    send_id,
+                    attempt,
+                    &["queued"],
+                    MediaSendSettlement::Failed {
+                        error_code: ACCOUNT_UNAVAILABLE,
+                        retry_allowed: true,
+                    },
+                    retry_retention,
+                )
+                .await?
+            {
+                settled.push(send);
+            }
+        }
+        Ok(settled)
+    }
+
+    /// How many of the account's sends sync evidence could still settle:
+    /// `outcome_unknown`, `failed` after its dispatch marker, or `sending`
+    /// after it. Logout waits a few seconds for these (ADR 0143 section 2).
+    pub async fn count_unresolved_media_sends(&self, account_id: Uuid) -> Result<i64, StoreError> {
+        let (count,): (i64,) = sqlx_core::query_as::query_as(
+            "SELECT count(*) FROM media_sends \
+             WHERE account_id = $1 \
+               AND (reconciliation_open \
+                 OR (state = 'sending' AND dispatched_attempt IS NOT DISTINCT FROM attempt))",
+        )
+        .bind(account_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
+    }
+
+    /// Close reconciliation for good on the open sends of `account_id`, or
+    /// of every account when `None`, whose account is not `active`: the
+    /// session that could see their events is ending or gone (ADR 0143
+    /// section 2). Each closed send's revision increases.
+    ///
+    /// A send whose event is stored already stays open: the event was seen
+    /// before logout, and the sweep
+    /// ([`reconcile_media_sends_from_events`](Self::reconcile_media_sends_from_events),
+    /// which callers run first) settles it `sent`, now or on a later pass.
+    /// An `active` account is never touched. A send ingest is reconciling
+    /// holds its row lock, so this waits for it; one closed first stays
+    /// closed, and later evidence changes nothing.
+    pub async fn close_media_send_reconciliation(
+        &self,
+        account_id: Option<Uuid>,
+    ) -> Result<Vec<MediaSendRecord>, StoreError> {
+        let sql = format!(
+            "UPDATE media_sends s SET reconciliation_open = false, revision = s.revision + 1 \
+             FROM accounts a \
+             WHERE a.account_id = s.account_id AND a.state <> 'active' \
+               AND s.reconciliation_open AND ($1::uuid IS NULL OR s.account_id = $1) \
+               AND {} IS NULL \
+             RETURNING {}",
+            evidence_sql("$2", "$3", "s.settled_at"),
+            qualified_record_columns("s")
+        );
+        let closed = sqlx_core::query_as::query_as::<Postgres, MediaSendRecord>(&sql)
+            .bind(account_id)
+            .bind(MATRIX_TRANSACTION_PREFIX)
+            .bind(EVIDENCE_CLOCK_SKEW_MS)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(closed)
+    }
+
+    /// Settle an account's sends at logout, after its sync has stopped
+    /// (ADR 0143 section 2): fail its queued attempts, settle any attempt
+    /// still `sending` after its dispatch marker as `outcome_unknown`, settle
+    /// `sent` every open send whose event is stored, and close
+    /// reconciliation on the rest. Does nothing while the account is
+    /// `active`. Idempotent: a logout run again, or boot, finishes one that
+    /// stopped part way.
+    ///
+    /// The worker normally settles its own attempt before this runs. One
+    /// that has not finds the attempt settled, and its own outcome is lost.
+    pub async fn settle_media_sends_at_logout(
+        &self,
+        account_id: Uuid,
+        retry_retention: Duration,
+    ) -> Result<MediaSendLogout, StoreError> {
+        let state: Option<(String,)> =
+            sqlx_core::query_as::query_as("SELECT state FROM accounts WHERE account_id = $1")
+                .bind(account_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if !matches!(state, Some((ref state,)) if state != "active") {
+            return Ok(MediaSendLogout::default());
+        }
+        let failed = self
+            .fail_queued_media_sends_at_logout(Some(account_id), retry_retention)
+            .await?;
+        if self.count_unresolved_media_sends(account_id).await? == 0 {
+            return Ok(MediaSendLogout {
+                failed,
+                ..MediaSendLogout::default()
+            });
+        }
+        let dispatched: Vec<(Uuid, i32)> = sqlx_core::query_as::query_as(
+            "SELECT s.send_id, s.attempt FROM media_sends s \
+               JOIN accounts a ON a.account_id = s.account_id \
+             WHERE s.account_id = $1 AND a.state <> 'active' \
+               AND s.state = 'sending' AND s.dispatched_attempt = s.attempt",
+        )
+        .bind(account_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut interrupted = Vec::with_capacity(dispatched.len());
+        for (send_id, attempt) in dispatched {
+            if let Some(send) = self
+                .settle_from(
+                    send_id,
+                    attempt,
+                    &["sending"],
+                    MediaSendSettlement::OutcomeUnknown,
+                    Duration::ZERO,
+                )
+                .await?
+            {
+                interrupted.push(send);
+            }
+        }
+        let reconciled = self
+            .reconcile_media_sends_from_events(Some(account_id))
+            .await?;
+        let closed = self
+            .close_media_send_reconciliation(Some(account_id))
+            .await?;
+        Ok(MediaSendLogout {
+            failed,
+            interrupted,
+            reconciled,
+            closed,
+        })
     }
 
     /// Record what sync ingest saw (ADR 0143 section 2). The evidence counts
@@ -1180,6 +1412,33 @@ fn admission_for(row: &MediaSendRecord, request: &MediaSendAdmissionRequest<'_>)
     Admit::Reserve {
         attempt: row.attempt + 1,
     }
+}
+
+/// [`RECORD_COLUMNS`], each qualified by the table alias `alias`, for a
+/// statement that joins another table with columns of the same names.
+fn qualified_record_columns(alias: &str) -> String {
+    RECORD_COLUMNS
+        .split(',')
+        .map(|column| format!("{alias}.{}", column.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether the account of `send_id` is `active`, holding a share lock on the
+/// account row for the rest of `tx`. Logging out changes that row's state
+/// first, so it waits for a transaction that found the account active, and
+/// every later one finds it is not (ADR 0143 section 2).
+async fn account_active(tx: &mut PgConnection, send_id: Uuid) -> Result<bool, StoreError> {
+    let row: Option<(bool,)> = sqlx_core::query_as::query_as(
+        "SELECT a.state = 'active' FROM media_sends s \
+           JOIN accounts a ON a.account_id = s.account_id \
+         WHERE s.send_id = $1 \
+         FOR SHARE OF a",
+    )
+    .bind(send_id)
+    .fetch_optional(tx)
+    .await?;
+    Ok(matches!(row, Some((true,))))
 }
 
 /// The transaction's row, locked for the rest of `tx`.

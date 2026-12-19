@@ -149,10 +149,29 @@ pub trait MediaSendLedger: Send + Sync + std::fmt::Debug {
     fn mark_dispatched(&self) -> LedgerFuture<'_>;
 
     /// Whether new event requests are blocked, as when the account is
-    /// logging out. An auth resend is refused then (ADR 0143 section 2).
+    /// logging out. Neither a first transmission nor an auth resend is
+    /// allowed then (ADR 0143 section 2).
     fn event_requests_blocked(&self) -> bool {
         false
     }
+}
+
+/// The longest a failed attempt's uploads stay staged for its retry (ADR 0143
+/// section 6).
+pub const RETRY_RETENTION: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// What logging an account out asks of its asynchronous media sends (ADR
+/// 0143 section 2). The API's worker implements it and the account
+/// lifecycle calls it, so neither crate depends on the other.
+pub trait MediaSendsAtLogout: Send + Sync {
+    /// Stop the account's active sends at the dispatch boundary, once its
+    /// state has left `active`. Its event requests are blocked, auth
+    /// resends included, its queued attempts fail, and its running attempts
+    /// are cancelled. Returns when they have settled, or after a bound if
+    /// one will not. A running attempt cancelled after its dispatch marker
+    /// settles `outcome_unknown` with reconciliation open, so the
+    /// logout's drain can still find its event.
+    fn stop_account(&self, account_id: Uuid) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
 }
 
 /// How an attempt ended.
@@ -198,7 +217,9 @@ impl MediaAttemptFailure {
 pub mod failure_codes {
     /// The request cannot be sent as it is.
     pub const INVALID: &str = "invalid";
-    /// The account is gone or not active.
+    /// The account is gone or not active. Retryable when it is logged out
+    /// (ADR 0143 section 2): a retry after the next login runs under the
+    /// new session.
     pub const ACCOUNT_UNAVAILABLE: &str = "account_unavailable";
     /// The account's session is no longer the identity or device that
     /// accepted the send.

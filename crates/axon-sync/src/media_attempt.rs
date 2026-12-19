@@ -526,8 +526,9 @@ pub(crate) fn check_encryption(
 /// The guard on the room-event request (ADR 0143 section 2).
 ///
 /// The first transmission commits the dispatch marker, and nothing reaches
-/// the transport if that fails. An auth resend follows an explicit rejection
-/// and may proceed under the marker, unless new event requests are blocked.
+/// the transport if that fails or new event requests are blocked. An auth
+/// resend follows an explicit rejection and may proceed under the marker,
+/// unless new event requests are blocked.
 /// Every retry is refused, so the rejected transmission was the only one.
 #[derive(Debug)]
 pub(crate) struct DispatchGuard {
@@ -561,6 +562,9 @@ impl DispatchGuard {
         }
         match attempt.reason {
             TransmitReason::Initial if !self.marked() => {
+                if self.ledger.event_requests_blocked() {
+                    return Err("new event requests are blocked".into());
+                }
                 self.ledger.mark_dispatched().await?;
                 self.marked.store(true, Ordering::SeqCst);
                 Ok(())
@@ -634,9 +638,9 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
         GatewayError::EventTooLarge => F::permanent(code::EVENT_TOO_LARGE),
         GatewayError::UploadTooLarge(_) => F::permanent(code::UPLOAD_TOO_LARGE),
         GatewayError::Timeout(_) => F::retryable(code::TIMEOUT),
-        GatewayError::UnknownAccount(_) | GatewayError::AccountNotActive(_) => {
-            F::permanent(code::ACCOUNT_UNAVAILABLE)
-        }
+        GatewayError::UnknownAccount(_) => F::permanent(code::ACCOUNT_UNAVAILABLE),
+        // Logged out: a retry after the next login runs under that session.
+        GatewayError::AccountNotActive(_) => F::retryable(code::ACCOUNT_UNAVAILABLE),
         GatewayError::RoomNotFound(_) => F::permanent(code::ROOM_NOT_FOUND),
         GatewayError::Forbidden(_) => F::permanent(code::FORBIDDEN),
         GatewayError::NotConnected(_) => F::retryable(code::NOT_CONNECTED),

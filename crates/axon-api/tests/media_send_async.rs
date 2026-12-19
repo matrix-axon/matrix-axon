@@ -27,7 +27,9 @@ use axon_core::media_attempt::{
     MediaSendLedger,
 };
 use axon_core::LiveFrame;
-use axon_store::{MediaUploadKind, MediaUploadState, NewEvent, NewMediaUpload, Store};
+use axon_store::{
+    AccountState, MediaUploadKind, MediaUploadState, NewEvent, NewMediaUpload, Store,
+};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::Utc;
@@ -354,6 +356,7 @@ impl SyncStateProvider for Ready {
 struct Harness {
     store: Store,
     app: axum::Router,
+    sends: Arc<MediaSends>,
     sender: Arc<AttemptSender>,
     uploads: Arc<ClaimedUploads>,
     ready: Arc<Ready>,
@@ -426,11 +429,12 @@ async fn harness_for(
             None,
         )
         .with_staged_uploads(uploads.clone())
-        .with_media_sends(sends),
+        .with_media_sends(sends.clone()),
     );
     Harness {
         store,
         app,
+        sends,
         sender,
         uploads,
         ready: ready_accounts,
@@ -1344,5 +1348,137 @@ async fn a_retry_of_a_rejected_attempt_whose_event_is_stored_is_answered_sent() 
     assert_eq!(states.last().map(|(_, s)| s.as_str()), Some("sent"));
     let attempts: Vec<_> = h.sender.seen().iter().map(|s| s.attempt).collect();
     assert_eq!(attempts, [1]);
+    h.cleanup().await;
+}
+
+/// Logout stops the account's sends at the dispatch boundary (ADR 0143
+/// section 2; issue 1464). With the account no longer `active`, an attempt
+/// running before its marker and a queued one fail retryably, their uploads
+/// released for a retry after the next login. One cancelled after its
+/// marker is `outcome_unknown`, its reconciliation still open for the
+/// logout's drain.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn logout_stops_running_and_queued_sends_at_the_dispatch_boundary() {
+    let (before_marker, after_marker) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let mut h = harness([
+        Script::Hold(before_marker.clone()),
+        Script::UnknownAfter(after_marker.clone()),
+    ])
+    .await;
+    let (a, b, c) = (
+        h.staged(MediaUploadKind::Image).await,
+        h.staged(MediaUploadKind::Image).await,
+        h.staged(MediaUploadKind::Image).await,
+    );
+    let held = h.post(body(a, "t-logout-held")).await;
+    let held_id = held.json["data"]["send_id"].as_str().unwrap().to_owned();
+    h.until(&held_id, "sending").await;
+    let marked = h.post(body(b, "t-logout-marked")).await;
+    let marked_id = marked.json["data"]["send_id"].as_str().unwrap().to_owned();
+    h.until(&marked_id, "sending").await;
+    let marked_uuid: Uuid = marked_id.parse().unwrap();
+    for _ in 0..200 {
+        let row = h
+            .store
+            .get_media_send(h.account_id, ROOM, marked_uuid)
+            .await
+            .unwrap()
+            .unwrap();
+        if row.dispatched_attempt == Some(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Both workers are busy: the third waits in the queue.
+    let queued = h.post(body(c, "t-logout-queued")).await;
+    let queued_id = queued.json["data"]["send_id"].as_str().unwrap().to_owned();
+    assert_eq!(h.get(&queued_id).await.json["data"]["state"], "queued");
+
+    h.store
+        .set_account_state(h.account_id, AccountState::Deactivated)
+        .await
+        .unwrap();
+    // Logout stops the account's sync soon after, so no worker would start
+    // the queued attempt: stopping fails it itself.
+    h.ready.0.lock().unwrap().clear();
+    tokio::time::timeout(Duration::from_secs(5), h.sends.stop_account(h.account_id))
+        .await
+        .expect("stopping is bounded");
+
+    let account_unavailable = json!({"code": "account_unavailable", "retry_allowed": true});
+    for id in [&held_id, &queued_id] {
+        let failed = h.get(id).await.json["data"].clone();
+        assert_eq!(failed["state"], "failed", "{failed}");
+        assert_eq!(failed["error"], account_unavailable);
+    }
+    let unknown = h.get(&marked_id).await.json["data"].clone();
+    assert_eq!(unknown["state"], "outcome_unknown", "{unknown}");
+    assert_eq!(unknown["reconciliation_open"], true);
+    assert_eq!(h.upload_state(a).await, Some(MediaUploadState::Staged));
+    assert_eq!(h.upload_state(c).await, Some(MediaUploadState::Staged));
+    assert_eq!(h.upload_state(b).await, None, "consumed");
+    assert!(h.uploads.removed.lock().unwrap().contains(&b));
+    // Every change went out on the socket.
+    let mut last = std::collections::HashMap::new();
+    while let Ok(frame) = h.live.try_recv() {
+        if let LiveFrame::MediaSendUpdated(status) = frame {
+            last.insert(status.send_id.to_string(), status.state.as_str());
+        }
+    }
+    for (id, state) in [
+        (&held_id, "failed"),
+        (&marked_id, "outcome_unknown"),
+        (&queued_id, "failed"),
+    ] {
+        assert_eq!(last.get(id).copied(), Some(state), "{id}");
+    }
+    // Releasing the holds now changes nothing: those attempts are gone.
+    before_marker.notify_waiters();
+    after_marker.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(h.get(&held_id).await.json["data"]["state"], "failed");
+    assert_eq!(h.sender.seen().len(), 2, "the queued one never ran");
+    h.cleanup().await;
+}
+
+/// An admission the logout overtakes is refused, not accepted: its claims
+/// are released and nothing is queued (ADR 0143 section 2).
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_admission_overtaken_by_logout_is_refused_and_releases_its_claims() {
+    let h = Arc::new(harness([]).await);
+    *h.uploads.original.lock().unwrap() = Check::Gated;
+    let upload = h.staged(MediaUploadKind::Image).await;
+    let admission = tokio::spawn({
+        let h = h.clone();
+        async move { h.post(body(upload, "t-logout-admission")).await }
+    });
+    for _ in 0..200 {
+        if h.upload_state(upload).await == Some(MediaUploadState::Sending) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        h.upload_state(upload).await,
+        Some(MediaUploadState::Sending)
+    );
+
+    h.store
+        .set_account_state(h.account_id, AccountState::Deactivated)
+        .await
+        .unwrap();
+    *h.uploads.original.lock().unwrap() = Check::Ok;
+    h.uploads.gate.notify_one();
+    let refused = admission.await.unwrap();
+
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.json);
+    assert_eq!(h.upload_state(upload).await, Some(MediaUploadState::Staged));
+    assert!(h.sender.seen().is_empty());
+    let h = Arc::into_inner(h).expect("one owner");
     h.cleanup().await;
 }

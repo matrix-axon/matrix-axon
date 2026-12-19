@@ -18,6 +18,7 @@ use std::future::IntoFuture;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axon_core::media_attempt::MediaSendsAtLogout;
 use axon_core::{insecure_devices::InsecureDeviceImpact, LiveFrame, SyncConfig};
 use axon_media::MediaCacheHandle;
 use axon_search::IndexHandle;
@@ -54,6 +55,8 @@ use crate::own_identity;
 use crate::redecrypt::{BackupSource, RedecryptContext, RedecryptSummary, SweepScope};
 use crate::sync_health::SyncHealth;
 use crate::verification::{cancel_account_flows, FlowRegistry, VerificationRooms};
+
+mod media_sends;
 
 /// How long logout waits for a cancelled supervised task to finish draining
 /// (sync-service stop + re-decryption join) before escalating to an abort
@@ -412,6 +415,10 @@ pub struct AccountLifecycle {
     matrix_oauth_grants: MatrixOAuthGrantRegistry,
     /// Process-wide push router. Account deletion drops that account's slots.
     push: crate::push::PushIngress,
+    /// The API's asynchronous media-send worker, which logout asks to stop
+    /// the account's sends (ADR 0143 section 2). `None` until wired in with
+    /// [`with_media_sends`](Self::with_media_sends).
+    media_sends: Option<Arc<dyn MediaSendsAtLogout>>,
 }
 
 /// Outcome of [`AccountLifecycle::resolve_login_target`], the identity
@@ -467,7 +474,16 @@ impl AccountLifecycle {
             sync_health,
             matrix_oauth_grants,
             push,
+            media_sends: None,
         }
+    }
+
+    /// Wire in the asynchronous media-send worker, which logout and delete
+    /// ask to stop the account's sends at the dispatch boundary.
+    #[must_use]
+    pub fn with_media_sends(mut self, sends: Arc<dyn MediaSendsAtLogout>) -> Self {
+        self.media_sends = Some(sends);
+        self
     }
 
     /// The per-identity lock for a Matrix user id, created on first use.
@@ -1510,9 +1526,11 @@ impl AccountLifecycle {
         })
     }
 
-    /// Log a Matrix account out at runtime: move the row to `deactivated`, stop
-    /// its supervised sync task **and await its drain**, then invalidate its
-    /// device token upstream (best-effort, capped). All of axon's data is
+    /// Log a Matrix account out at runtime: move the row to `deactivated`,
+    /// settle its asynchronous media sends (ADR 0143 section 2, see
+    /// [`media_sends`]), stop its supervised sync task **and await its
+    /// drain**, then invalidate its device token upstream (best-effort,
+    /// capped). All of axon's data is
     /// **retained** (the Postgres archive and the on-disk SDK store), so a later
     /// [`login`](Self::login) reactivates the same `account_id` as a fresh
     /// device. On `Ok` the account's task has *terminated* and its store dir is
@@ -1589,11 +1607,20 @@ impl AccountLifecycle {
         // (and on the retry/already-`deactivated` path it re-clears harmlessly).
         self.store.set_account_verified(account_id, false).await?;
 
-        // Sever the live session: reap the supervised task (awaiting its drain)
-        // and take + upstream-invalidate the cached client. Shared with `delete`.
-        // A wedged task surfaces as `Draining` and leaves the row `deactivated` for
-        // a retry to reap.
-        self.sever_session(account_id).await?;
+        // Settle the account's asynchronous media sends at the dispatch
+        // boundary, and give its sync, still running, a few seconds to bring
+        // back the events of the ambiguous ones (ADR 0143 section 2). The
+        // row left `active` above, so no new send or event request starts.
+        self.stop_media_sends(account_id).await;
+        self.drain_media_send_evidence(account_id).await;
+
+        // Reap the supervised task (awaiting its drain). A wedged task surfaces
+        // as `Draining` and leaves the row `deactivated` for a retry to reap.
+        self.reap_task(account_id).await?;
+        // With sync stopped, close reconciliation for good on what it did not
+        // resolve, then take + upstream-invalidate the cached client.
+        self.settle_media_sends(account_id).await?;
+        self.invalidate_session(account_id).await;
 
         tracing::info!(%account_id, user_id = %account.user_id, "account logged out");
         Ok(())
@@ -1836,7 +1863,14 @@ impl AccountLifecycle {
     /// so the device merely lingers upstream until reachable.
     async fn sever_session(&self, account_id: Uuid) -> Result<(), LifecycleError> {
         self.reap_task(account_id).await?;
+        self.invalidate_session(account_id).await;
+        Ok(())
+    }
 
+    /// The tail of [`sever_session`](Self::sever_session), after the task is
+    /// reaped: take the cached client out of its slot and best-effort,
+    /// time-capped, invalidate the device token upstream.
+    async fn invalidate_session(&self, account_id: Uuid) {
         if let Some(client) = self.manager.take(account_id).await {
             // `Client::logout` dispatches to the session's matching auth
             // implementation: Matrix `/logout` for legacy sessions, OAuth token
@@ -1856,7 +1890,6 @@ impl AccountLifecycle {
                 ),
             }
         }
-        Ok(())
     }
 
     /// Permanently delete a Matrix account and every trace of it — an **ordered,
@@ -1929,6 +1962,10 @@ impl AccountLifecycle {
                 .set_account_state(account_id, AccountState::Deleting)
                 .await?;
         }
+
+        // Its media sends stop first: a running attempt settles now rather
+        // than against rows the delete is about to remove.
+        self.stop_media_sends(account_id).await;
 
         // Sever the live session. A wedged task returns `Draining` and we stop here
         // — the row stays `deleting`, nothing on disk is touched, and a retry (or
@@ -2069,6 +2106,7 @@ pub(crate) mod tests {
     use super::*;
 
     mod insecure_devices;
+    mod media_sends;
 
     /// A media-cache handle over a throwaway temp directory, for the lifecycle
     /// tests (the delete path calls `purge_account`, which is a no-op when the

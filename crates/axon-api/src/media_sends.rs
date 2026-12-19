@@ -28,11 +28,19 @@
 //! and the maintenance pass sweeps up any stored event whose reconciliation
 //! was not recorded.
 //!
+//! Logging an account out stops its sends at the dispatch boundary
+//! ([`MediaSends::stop_account`]): its auth resends are refused, its queued
+//! attempts fail, and its running ones are cancelled and settled, an attempt
+//! past its dispatch marker as `outcome_unknown`. The account lifecycle then
+//! waits a few seconds for sync to bring back their events and closes
+//! reconciliation on the rest (ADR 0143 section 2).
+//!
 //! The slots count admissions in progress, queued attempts and running ones.
 //! Shared state and its owners: `slots` (a counter behind a mutex, released by
 //! [`Slot`]'s `Drop`), `queue` (the dispatcher pops, admission and the
-//! maintenance pass push and prune) and `admissions` (each admission
-//! registers itself and its guard removes it).
+//! maintenance pass push and prune), `admissions` (each admission
+//! registers itself and its guard removes it) and `stopping` (a logout's
+//! [`MediaSends::stop_account`] adds its account and its guard removes it).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -41,17 +49,19 @@ use std::time::{Duration, Instant};
 use axon_core::link_preview::LinkPreview;
 use axon_core::media_attempt::{
     failure_codes as code, LedgerError, LedgerFuture, MediaAttempt, MediaAttemptFailure,
-    MediaAttemptOutcome, MediaSendLedger, MediaSendStatus,
+    MediaAttemptOutcome, MediaSendLedger, MediaSendStatus, MediaSendsAtLogout,
 };
 use axon_core::{Formatted, LiveFrame, MediaThumbnail, Relation};
 use axon_store::{
     AccountState, MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest,
-    MediaSendConflict, MediaSendIdentity, MediaSendJob, MediaSendRecord, MediaSendSettlement,
-    MediaSendState, MediaSendThumbnail, MediaUpload, SettledMediaSend, Store, StoreError,
+    MediaSendConflict, MediaSendIdentity, MediaSendJob, MediaSendLogout, MediaSendRecord,
+    MediaSendSettlement, MediaSendState, MediaSendThumbnail, MediaUpload, SettledMediaSend, Store,
+    StoreError,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, watch, Notify, OwnedSemaphorePermit};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::dto::{LinkPreviewRequest, SendMediaInfo, SendMediaRequest};
@@ -72,7 +82,7 @@ pub const MAX_ACTIVE_SENDS: usize = 16;
 pub const QUEUE_WINDOW: Duration = Duration::from_secs(15 * 60);
 /// The longest a failed attempt's uploads stay staged for its retry (ADR 0143
 /// section 6).
-pub const RETRY_RETENTION: Duration = Duration::from_secs(15 * 60);
+pub const RETRY_RETENTION: Duration = axon_core::media_attempt::RETRY_RETENTION;
 /// What `Retry-After` asks of a client refused for lack of a slot.
 const FULL_RETRY_AFTER_SECS: u32 = 10;
 /// A backstop on checking an admission's claimed uploads. Each check has a
@@ -95,6 +105,10 @@ const START_BACKOFF: Duration = Duration::from_secs(1);
 /// to [`SETTLE_BACKOFF_MAX`].
 const SETTLE_BACKOFF: Duration = Duration::from_millis(250);
 const SETTLE_BACKOFF_MAX: Duration = Duration::from_secs(10);
+/// How long a logout waits for the account's cancelled attempts to settle.
+/// Each settles in one store transaction once cancelled; this bounds a store
+/// that does not answer.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 /// The stored request's format version.
 const REQUEST_VERSION: u32 = 1;
 
@@ -312,7 +326,9 @@ pub async fn recover_media_sends(
     store: &Store,
     uploads: &dyn StagedUploadService,
 ) -> Result<RecoveredMediaSends, StoreError> {
-    let recovery = store.recover_media_sends(QUEUE_WINDOW).await?;
+    let recovery = store
+        .recover_media_sends(QUEUE_WINDOW, RETRY_RETENTION)
+        .await?;
     for settled in &recovery.dispatched {
         uploads.remove_consumed_files(&settled.consumed).await;
         let record = &settled.record;
@@ -334,6 +350,7 @@ pub async fn recover_media_sends(
             "async media send: released abandoned admissions"
         );
     }
+    log_logout(&recovery.logged_out);
     Ok(RecoveredMediaSends(()))
 }
 
@@ -352,6 +369,11 @@ pub struct MediaSends {
     /// Admissions in progress, by send. The sender is never written: a
     /// replay waits for it to drop.
     admissions: Mutex<HashMap<Uuid, watch::Receiver<()>>>,
+    /// Accounts whose logout is stopping their sends: their event requests
+    /// are blocked.
+    stopping: Mutex<HashSet<Uuid>>,
+    /// Woken whenever a running attempt leaves the queue's `running`.
+    finished: Notify,
     workers: usize,
 }
 
@@ -378,6 +400,8 @@ impl MediaSends {
             queue: Mutex::new(Queue::default()),
             wake: Notify::new(),
             admissions: Mutex::new(HashMap::new()),
+            stopping: Mutex::new(HashSet::new()),
+            finished: Notify::new(),
             workers: workers.max(1),
         });
         sends.reconcile_queue().await?;
@@ -408,6 +432,10 @@ impl MediaSends {
 
     fn admissions(&self) -> MutexGuard<'_, HashMap<Uuid, watch::Receiver<()>>> {
         self.admissions.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn stopping(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        self.stopping.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn enqueue(&self, account_id: Uuid, entry: Entry) {
@@ -627,17 +655,32 @@ impl MediaSends {
                 // turns out to be in the room, releasing its claims (ADR 0143
                 // section 2). Boot recovery is the only other release, and it
                 // runs before admission opens.
-                reservation.disarm();
                 let current = self
                     .store
                     .get_media_send(account_id, room_id, send_id)
                     .await?;
                 if let Some(status) = current
+                    .as_ref()
                     .filter(|record| record.state == MediaSendState::Sent)
                     .and_then(|record| record.status())
                 {
+                    reservation.disarm();
                     tracing::info!(%account_id, room_id, %send_id, attempt, event_id = status.event_id.as_deref(), "async media send: retry called off; the attempt it retried was sent");
                     return Ok(Admitted::Existing(status));
+                }
+                // Or the account's logout began after admission checked it:
+                // nothing is accepted then, and the claims go back.
+                reservation.abandon().await;
+                let active = self
+                    .store
+                    .get_account(account_id)
+                    .await?
+                    .is_some_and(|account| account.state == AccountState::Active);
+                if !active {
+                    tracing::info!(%account_id, room_id, %send_id, attempt, "async media send refused: the account logged out during admission; claims released");
+                    return Err(ApiError::forbidden(format!(
+                        "account {account_id} is not active"
+                    )));
                 }
                 tracing::error!(%account_id, room_id, %send_id, attempt, "async media send: the reservation vanished before acceptance");
                 return Err(ApiError::internal());
@@ -730,12 +773,18 @@ impl MediaSends {
                     let _ = tokio::time::timeout(NOT_READY_POLL, self.wake.notified()).await;
                 }
             };
+            let cancel = self
+                .queue()
+                .running
+                .get(&entry.key())
+                .map(|running| running.cancel.clone())
+                .unwrap_or_default();
             let sends = self.clone();
             tokio::spawn(async move {
                 let (send_id, attempt) = (entry.send_id, entry.attempt);
                 let run = tokio::spawn({
                     let sends = sends.clone();
-                    async move { sends.run(account_id, entry, permit).await }
+                    async move { sends.run(account_id, entry, permit, cancel).await }
                 });
                 let still_queued = match run.await {
                     Ok(entry) => entry,
@@ -745,7 +794,9 @@ impl MediaSends {
                         // running until the next boot. Its slot and worker
                         // went with the panic, and it counts until settled.
                         let _slot = sends.slots.take();
-                        if let Some(settled) = sends.settle(send_id, attempt, None, None).await {
+                        if let Some(settled) =
+                            sends.settle(send_id, attempt, Ended::Panicked, None).await
+                        {
                             sends.uploads.remove_consumed_files(&settled.consumed).await;
                             sends.publish(&settled.record);
                         }
@@ -759,6 +810,7 @@ impl MediaSends {
                         queue.push(account_id, entry);
                     }
                 }
+                sends.finished.notify_waiters();
                 sends.wake.notify_one();
             });
         }
@@ -766,12 +818,14 @@ impl MediaSends {
 
     /// Run one queued attempt to settlement. Returns the entry, with its slot,
     /// if the attempt could not be started and may still be queued. `worker`
-    /// is this attempt's place among the workers.
+    /// is this attempt's place among the workers. `cancel` is a logout's
+    /// stop ([`stop_account`](Self::stop_account)).
     async fn run(
         self: &Arc<Self>,
         account_id: Uuid,
         entry: Entry,
         worker: OwnedSemaphorePermit,
+        cancel: CancellationToken,
     ) -> Option<Entry> {
         let (send_id, attempt) = (entry.send_id, entry.attempt);
         let started = match self.store.start_media_send(send_id, attempt).await {
@@ -800,7 +854,7 @@ impl MediaSends {
         // settles the job here. The original's readers are waited for before
         // its claim is settled.
         let mut lease = FileLease::default();
-        let attempt_task = {
+        let mut attempt_task = {
             let sends = self.clone();
             let built = self.build(&job, &mut lease).await;
             tokio::spawn(async move {
@@ -811,6 +865,7 @@ impl MediaSends {
                 let identity = &job.record.identity;
                 let ledger: Arc<dyn MediaSendLedger> = Arc::new(StoreLedger {
                     sends: sends.clone(),
+                    account_id,
                     send_id,
                     attempt,
                 });
@@ -831,11 +886,28 @@ impl MediaSends {
                     .await
             })
         };
-        let outcome = attempt_task.await.ok();
+        // A logout's stop cancels the attempt wherever it is. The event
+        // request may be in flight: past the marker, that is an unknown
+        // outcome like any other.
+        let joined = tokio::select! {
+            biased;
+            joined = &mut attempt_task => joined,
+            () = cancel.cancelled() => {
+                attempt_task.abort();
+                (&mut attempt_task).await
+            }
+        };
+        let outcome = joined.as_ref().ok().cloned();
+        let ended = match &joined {
+            Ok(outcome) => Ended::Outcome(outcome),
+            Err(error) if error.is_cancelled() => {
+                tracing::info!(%account_id, %room_id, %send_id, attempt, "async media send: stopped by the account's logout");
+                Ended::Stopped
+            }
+            Err(_) => Ended::Panicked,
+        };
         lease.released(account_id).await;
-        let settled = self
-            .settle(send_id, attempt, outcome.as_ref(), Some(worker))
-            .await;
+        let settled = self.settle(send_id, attempt, ended, Some(worker)).await;
         let Some(settled) = settled else {
             // An earlier try committed but its answer was lost, or the
             // account is gone. Startup cleanup removes any consumed files.
@@ -897,7 +969,10 @@ impl MediaSends {
         };
         match self.store.get_account(account_id).await {
             Ok(Some(account)) if account.state == AccountState::Active => {}
-            Ok(_) => return Err(MediaAttemptFailure::permanent(code::ACCOUNT_UNAVAILABLE)),
+            // Logged out: a retry after the next login runs under that
+            // session (ADR 0143 section 2).
+            Ok(Some(_)) => return Err(MediaAttemptFailure::retryable(code::ACCOUNT_UNAVAILABLE)),
+            Ok(None) => return Err(MediaAttemptFailure::permanent(code::ACCOUNT_UNAVAILABLE)),
             Err(_) => return Err(internal("account")),
         }
         let request: StoredRequest =
@@ -962,26 +1037,26 @@ impl MediaSends {
         Ok((request, media, previews))
     }
 
-    /// Settle an attempt with its outcome, or `None` when its task panicked,
-    /// trying until the store answers: nothing else settles the row before
-    /// the next boot, and an event id known only here would be lost by then.
-    /// The attempt keeps its slot meanwhile, but gives its worker back at the
-    /// first failure. Returns `None` if the attempt is no longer active.
+    /// Settle an attempt as it ended, trying until the store answers:
+    /// nothing else settles the row before the next boot, and an event id
+    /// known only here would be lost by then. The attempt keeps its slot
+    /// meanwhile, but gives its worker back at the first failure. Returns
+    /// `None` if the attempt is no longer active.
     async fn settle(
         &self,
         send_id: Uuid,
         attempt: i32,
-        outcome: Option<&MediaAttemptOutcome>,
+        ended: Ended<'_>,
         mut worker: Option<OwnedSemaphorePermit>,
     ) -> Option<SettledMediaSend> {
-        if outcome.is_none() {
+        if matches!(ended, Ended::Panicked) {
             tracing::error!(%send_id, attempt, "async media send: the attempt panicked");
         }
         let mut backoff = SETTLE_BACKOFF;
         let mut tried = 0_u32;
         loop {
-            let result = match outcome {
-                Some(outcome) => {
+            let result = match ended {
+                Ended::Outcome(outcome) => {
                     let settlement = match outcome {
                         MediaAttemptOutcome::Sent { event_id } => {
                             MediaSendSettlement::Sent { event_id }
@@ -996,7 +1071,14 @@ impl MediaSends {
                         .settle_media_send(send_id, attempt, settlement, RETRY_RETENTION)
                         .await
                 }
-                None => self.settle_panicked(send_id, attempt).await,
+                Ended::Panicked => {
+                    self.settle_interrupted(send_id, attempt, code::INTERNAL)
+                        .await
+                }
+                Ended::Stopped => {
+                    self.settle_interrupted(send_id, attempt, code::ACCOUNT_UNAVAILABLE)
+                        .await
+                }
             };
             match result {
                 Ok(settled) => return settled,
@@ -1011,12 +1093,14 @@ impl MediaSends {
         }
     }
 
-    /// The attempt's task panicked. Its dispatch marker, if written, means
-    /// the event request may have gone out; otherwise nothing was sent.
-    async fn settle_panicked(
+    /// The attempt's task panicked, or a logout stopped it. Its dispatch
+    /// marker, if written, means the event request may have gone out;
+    /// otherwise nothing was sent, and it fails retryably with `error_code`.
+    async fn settle_interrupted(
         &self,
         send_id: Uuid,
         attempt: i32,
+        error_code: &'static str,
     ) -> Result<Option<SettledMediaSend>, StoreError> {
         if let Some(settled) = self
             .store
@@ -1036,12 +1120,69 @@ impl MediaSends {
                 send_id,
                 attempt,
                 MediaSendSettlement::Failed {
-                    error_code: code::INTERNAL,
+                    error_code,
                     retry_allowed: true,
                 },
                 RETRY_RETENTION,
             )
             .await
+    }
+
+    // ---- Logout -----------------------------------------------------------
+
+    /// Stop the account's sends at the dispatch boundary for its logout (ADR
+    /// 0143 section 2), once its state has left `active`. Admission already
+    /// refuses it then, and the store writes no dispatch marker for it.
+    ///
+    /// Its event requests are blocked, auth resends included, until this
+    /// returns. Its queued attempts fail as a retryable `account_unavailable`,
+    /// and each running attempt is cancelled and settled: `outcome_unknown`
+    /// past its marker, with reconciliation open for the logout's drain, and
+    /// otherwise `failed` like a queued one. Returns once they have settled,
+    /// or after [`STOP_WAIT`] if the store does not answer; the lifecycle's
+    /// settlement after sync stops covers anything left.
+    pub async fn stop_account(&self, account_id: Uuid) {
+        let _blocked = Stopping::new(self, account_id);
+        match self
+            .store
+            .fail_queued_media_sends_at_logout(Some(account_id), RETRY_RETENTION)
+            .await
+        {
+            Ok(failed) => {
+                for settled in failed {
+                    let record = &settled.record;
+                    self.queue().remove(record.send_id, record.attempt);
+                    self.publish(record);
+                    tracing::info!(%account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, released = settled.released.len(), "async media send failed: the account logged out before it started");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%account_id, error = %error, "async media send: failing queued sends at logout failed; settling after sync stops will retry");
+            }
+        }
+        let deadline = tokio::time::Instant::now() + STOP_WAIT;
+        loop {
+            let finished = self.finished.notified();
+            tokio::pin!(finished);
+            finished.as_mut().enable();
+            let running: Vec<CancellationToken> = self
+                .queue()
+                .running
+                .values()
+                .filter(|running| running.account_id == account_id)
+                .map(|running| running.cancel.clone())
+                .collect();
+            if running.is_empty() {
+                return;
+            }
+            for cancel in &running {
+                cancel.cancel();
+            }
+            if tokio::time::timeout_at(deadline, finished).await.is_err() {
+                tracing::warn!(%account_id, running = running.len(), wait_secs = STOP_WAIT.as_secs(), "async media send: attempts still settling at logout; settling after sync stops covers them");
+                return;
+            }
+        }
     }
 
     // ---- Maintenance ------------------------------------------------------
@@ -1127,6 +1268,24 @@ impl MediaSends {
     }
 }
 
+/// Log what settling an account's sends at logout did, at boot.
+fn log_logout(logout: &MediaSendLogout) {
+    for settled in &logout.failed {
+        let record = &settled.record;
+        tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, "async media send failed: its account is logged out");
+    }
+    for settled in &logout.interrupted {
+        let record = &settled.record;
+        tracing::warn!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, state = record.state.as_str(), "async media send: still sending after its marker when its account logged out");
+    }
+    for record in &logout.reconciled {
+        log_reconciled(record);
+    }
+    for record in &logout.closed {
+        tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, state = record.state.as_str(), "async media send: reconciliation closed; its account is logged out");
+    }
+}
+
 fn log_reconciled(record: &MediaSendRecord) {
     tracing::info!(account_id = %record.account_id, room_id = %record.room_id, send_id = %record.send_id, attempt = record.attempt, event_id = record.event_id.as_deref(), "async media send: reconciled from its stored event");
 }
@@ -1152,6 +1311,7 @@ where
 /// The ledger an attempt reports to: the job's durable record.
 struct StoreLedger {
     sends: Arc<MediaSends>,
+    account_id: Uuid,
     send_id: Uuid,
     attempt: i32,
 }
@@ -1201,6 +1361,48 @@ impl MediaSendLedger for StoreLedger {
                 Err(_) => Err(LedgerError { kind: "store" }),
             }
         })
+    }
+
+    fn event_requests_blocked(&self) -> bool {
+        self.sends.stopping().contains(&self.account_id)
+    }
+}
+
+impl MediaSendsAtLogout for MediaSends {
+    fn stop_account(
+        &self,
+        account_id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(MediaSends::stop_account(self, account_id))
+    }
+}
+
+/// How a running attempt ended.
+enum Ended<'a> {
+    Outcome(&'a MediaAttemptOutcome),
+    /// Its task panicked.
+    Panicked,
+    /// A logout cancelled it.
+    Stopped,
+}
+
+/// An account in [`MediaSends::stop_account`], blocking its event requests
+/// until dropped.
+struct Stopping<'a> {
+    sends: &'a MediaSends,
+    account_id: Uuid,
+}
+
+impl<'a> Stopping<'a> {
+    fn new(sends: &'a MediaSends, account_id: Uuid) -> Self {
+        sends.stopping().insert(account_id);
+        Self { sends, account_id }
+    }
+}
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.sends.stopping().remove(&self.account_id);
     }
 }
 
@@ -1327,7 +1529,13 @@ struct Queue {
     turns: VecDeque<Uuid>,
     /// Attempts a worker is running, by send and attempt: a send's retry can
     /// be queued before the attempt it follows has left here.
-    running: HashSet<(Uuid, i32)>,
+    running: HashMap<(Uuid, i32), Running>,
+}
+
+/// A running attempt's account, and the token that stops it.
+struct Running {
+    account_id: Uuid,
+    cancel: CancellationToken,
 }
 
 impl Queue {
@@ -1357,7 +1565,13 @@ impl Queue {
         } else {
             self.turns.push_back(account_id);
         }
-        self.running.insert(entry.key());
+        self.running.insert(
+            entry.key(),
+            Running {
+                account_id,
+                cancel: CancellationToken::new(),
+            },
+        );
         Some((account_id, entry))
     }
 
@@ -1366,7 +1580,7 @@ impl Queue {
     }
 
     fn contains(&self, key: (Uuid, i32)) -> bool {
-        self.running.contains(&key)
+        self.running.contains_key(&key)
             || self
                 .accounts
                 .values()

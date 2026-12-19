@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use axon_core::media_attempt::matrix_transaction_id;
 use axon_store::{
-    MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest, MediaSendConflict,
-    MediaSendEvidence, MediaSendIdentity, MediaSendReconciliation, MediaSendSettlement,
-    MediaSendState, MediaSendThumbnail, MediaUploadKind, MediaUploadState, NewEvent,
-    NewMediaUpload, Store,
+    AccountState, MediaSendAcceptance, MediaSendAdmission, MediaSendAdmissionRequest,
+    MediaSendConflict, MediaSendEvidence, MediaSendIdentity, MediaSendReconciliation,
+    MediaSendSettlement, MediaSendState, MediaSendThumbnail, MediaUploadKind, MediaUploadState,
+    NewEvent, NewMediaUpload, Store,
 };
 use chrono::Utc;
 use common::test_account;
@@ -792,7 +792,7 @@ async fn boot_recovery_releases_requeues_and_settles_unknown() {
         Some(("sending".into(), Some(uploading_id)))
     );
 
-    let recovery = store.recover_media_sends(QUEUE).await.unwrap();
+    let recovery = store.recover_media_sends(QUEUE, RETENTION).await.unwrap();
     assert!(recovery.abandoned >= 2);
     let exists: Option<(Uuid,)> =
         sqlx_core::query_as::query_as("SELECT send_id FROM media_sends WHERE send_id = $1")
@@ -1624,7 +1624,7 @@ async fn boot_recovery_settles_dispatched_attempts_with_stored_events_as_sent() 
     )
     .await;
 
-    let recovery = store.recover_media_sends(QUEUE).await.unwrap();
+    let recovery = store.recover_media_sends(QUEUE, RETENTION).await.unwrap();
     let settled = recovery
         .dispatched
         .iter()
@@ -1895,7 +1895,7 @@ async fn a_send_that_fails_to_reconcile_is_skipped_and_left_open() {
     ] {
         sqlx_core::query::query(&sql).execute(&pool).await.unwrap();
     }
-    let recovery = store.recover_media_sends(QUEUE).await;
+    let recovery = store.recover_media_sends(QUEUE, RETENTION).await;
     for sql in [
         format!("DROP TRIGGER {trigger} ON media_sends"),
         format!("DROP FUNCTION {trigger}()"),
@@ -1925,4 +1925,367 @@ async fn a_send_that_fails_to_reconcile_is_skipped_and_left_open() {
     assert_eq!(swept[0].event_id.as_deref(), Some(stuck_event.as_str()));
 
     common::cleanup_account(&pool, account_id).await;
+}
+
+async fn set_state(store: &Store, account_id: Uuid, state: AccountState) {
+    store
+        .set_account_state(account_id, state)
+        .await
+        .expect("account state");
+}
+
+/// Logout blocks new admissions and new event requests (ADR 0143 section 2):
+/// once the account is not `active`, an admission in progress cannot be
+/// accepted, and no dispatch marker can be written.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn logout_blocks_acceptance_and_the_dispatch_marker() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-logout").await;
+
+    // Reserved while active, accepted after logout began.
+    let upload = staged(&store, account_id).await;
+    let txn = Txn::new(account_id);
+    let MediaSendAdmission::Reserved {
+        send_id, attempt, ..
+    } = txn.begin(&store, None, &[upload]).await
+    else {
+        panic!("reserved");
+    };
+    // Started while active, its marker asked for after logout began.
+    let original = staged(&store, account_id).await;
+    let started = Txn::new(account_id);
+    let (started_id, started_attempt) = started.admit(&store, None, &[original]).await;
+    store
+        .start_media_send(started_id, started_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    store
+        .media_send_uploaded(started_id, started_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+
+    set_state(&store, account_id, AccountState::Deactivated).await;
+    let request = serde_json::json!({ "upload_id": upload });
+    let accepted = store
+        .accept_media_send(&MediaSendAcceptance {
+            send_id,
+            attempt,
+            identity: &txn.identity,
+            request: &request,
+            thumbnail: None,
+            queue_window: QUEUE,
+        })
+        .await
+        .unwrap();
+    assert!(accepted.is_none(), "an inactive account accepts nothing");
+    assert!(store
+        .abandon_media_send_admission(send_id, attempt)
+        .await
+        .unwrap());
+    assert_eq!(
+        upload_row(&pool, upload).await,
+        Some(("staged".into(), None))
+    );
+    assert!(
+        !store
+            .mark_media_send_dispatched(started_id, started_attempt)
+            .await
+            .unwrap(),
+        "no marker, so no event request"
+    );
+    let row = record(&store, account_id, started_id).await;
+    assert_eq!(
+        (row.state, row.dispatched_attempt),
+        (MediaSendState::Sending, None)
+    );
+
+    // The gate is the account's state.
+    set_state(&store, account_id, AccountState::Active).await;
+    assert!(store
+        .mark_media_send_dispatched(started_id, started_attempt)
+        .await
+        .unwrap());
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// Settling at logout (ADR 0143 section 2): queued attempts fail retryably,
+/// an attempt still `sending` after its marker becomes `outcome_unknown`, a
+/// stored event still settles its send, and every other open send closes
+/// for good, its revision bumped. Later evidence changes nothing.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn logout_settles_queued_interrupted_and_open_sends() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-logout").await;
+
+    let queued_upload = staged(&store, account_id).await;
+    let (queued_id, _) = Txn::new(account_id)
+        .admit(&store, None, &[queued_upload])
+        .await;
+    let (unknown_id, unknown_attempt) = unknown(&store, &Txn::new(account_id)).await;
+    let (rejected_id, _) = rejected_after_marker(&store, &Txn::new(account_id)).await;
+    let (seen_id, seen_attempt) = unknown(&store, &Txn::new(account_id)).await;
+    let seen_event = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(seen_id, seen_attempt)),
+        now_ms(),
+    )
+    .await;
+    let (sending_id, _) = dispatched(&store, &Txn::new(account_id)).await;
+    let mut revisions = Vec::new();
+    for id in [unknown_id, rejected_id] {
+        revisions.push((id, record(&store, account_id, id).await.revision));
+    }
+
+    // Nothing happens while the account is active.
+    let idle = store
+        .settle_media_sends_at_logout(account_id, RETENTION)
+        .await
+        .unwrap();
+    assert!(
+        idle.failed.is_empty()
+            && idle.interrupted.is_empty()
+            && idle.reconciled.is_empty()
+            && idle.closed.is_empty()
+    );
+    assert!(
+        record(&store, account_id, unknown_id)
+            .await
+            .reconciliation_open
+    );
+
+    set_state(&store, account_id, AccountState::Deactivated).await;
+    let logout = store
+        .settle_media_sends_at_logout(account_id, RETENTION)
+        .await
+        .unwrap();
+
+    assert_eq!(logout.failed.len(), 1);
+    let failed = &logout.failed[0];
+    assert_eq!(failed.record.send_id, queued_id);
+    assert_eq!(failed.record.state, MediaSendState::Failed);
+    assert_eq!(
+        failed.record.error_code.as_deref(),
+        Some("account_unavailable")
+    );
+    assert!(failed.record.retry_allowed, "a retry after login runs");
+    assert!(!failed.record.reconciliation_open);
+    assert_eq!(
+        upload_row(&pool, queued_upload).await,
+        Some(("staged".into(), None))
+    );
+
+    assert_eq!(logout.interrupted.len(), 1);
+    let interrupted = &logout.interrupted[0];
+    assert_eq!(interrupted.record.send_id, sending_id);
+    assert_eq!(interrupted.record.state, MediaSendState::OutcomeUnknown);
+    assert_eq!(interrupted.consumed.len(), 1);
+
+    // The stored event was seen before logout: it settles its send.
+    let seen = record(&store, account_id, seen_id).await;
+    assert_eq!(seen.state, MediaSendState::Sent);
+    assert_eq!(seen.event_id.as_deref(), Some(seen_event.as_str()));
+    let reconciled: Vec<Uuid> = logout.reconciled.iter().map(|r| r.send_id).collect();
+    assert_eq!(reconciled, [seen_id]);
+
+    let mut closed: Vec<Uuid> = logout.closed.iter().map(|r| r.send_id).collect();
+    closed.sort();
+    let mut expected = vec![unknown_id, rejected_id, sending_id];
+    expected.sort();
+    assert_eq!(closed, expected);
+    for (id, revision) in revisions {
+        let row = record(&store, account_id, id).await;
+        assert!(!row.reconciliation_open);
+        assert_eq!(
+            row.revision,
+            revision + 1,
+            "closing is a change clients see"
+        );
+        let status = row.status().unwrap();
+        assert!(!status.reconciliation_open);
+    }
+
+    // Closed for good: evidence after logout changes nothing.
+    let late = MediaSendEvidence {
+        account_id,
+        room_id: ROOM,
+        sender: SENDER,
+        send_id: unknown_id,
+        attempt: unknown_attempt,
+        event_id: "$late",
+    };
+    match store.reconcile_media_send(&late).await.unwrap() {
+        MediaSendReconciliation::Unchanged(Some(r)) => {
+            assert_eq!(r.state, MediaSendState::OutcomeUnknown);
+        }
+        other => panic!("{other:?}"),
+    }
+    stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(unknown_id, unknown_attempt)),
+        now_ms(),
+    )
+    .await;
+    assert!(store
+        .reconcile_media_sends_from_events(Some(account_id))
+        .await
+        .unwrap()
+        .is_empty());
+    // A new session does not reopen it, and settling again is a no-op.
+    set_state(&store, account_id, AccountState::Active).await;
+    assert!(
+        !record(&store, account_id, unknown_id)
+            .await
+            .reconciliation_open
+    );
+    set_state(&store, account_id, AccountState::Deactivated).await;
+    let again = store
+        .settle_media_sends_at_logout(account_id, RETENTION)
+        .await
+        .unwrap();
+    assert!(again.failed.is_empty() && again.interrupted.is_empty() && again.closed.is_empty());
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// Closing never loses evidence already stored: a send whose event is in
+/// the store stays open for the sweep to settle.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn closing_leaves_a_send_with_a_stored_event_open() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = test_account(&store, "media-logout").await;
+    let (send_id, attempt) = unknown(&store, &Txn::new(account_id)).await;
+    let event_id = stored_event(
+        &store,
+        account_id,
+        ROOM,
+        SENDER,
+        Some(&matrix_transaction_id(send_id, attempt)),
+        now_ms(),
+    )
+    .await;
+
+    set_state(&store, account_id, AccountState::Deactivated).await;
+    assert!(store
+        .close_media_send_reconciliation(Some(account_id))
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        record(&store, account_id, send_id)
+            .await
+            .reconciliation_open
+    );
+    let swept = store
+        .reconcile_media_sends_from_events(Some(account_id))
+        .await
+        .unwrap();
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].event_id.as_deref(), Some(event_id.as_str()));
+
+    common::cleanup_account(&pool, account_id).await;
+}
+
+/// Boot finishes a logout a restart interrupted (ADR 0143 section 2): for
+/// an account that is not `active`, attempts it would have queued again
+/// fail, an attempt after its marker becomes `outcome_unknown`, and every
+/// open send closes. An active account's sends are left as they were.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn boot_recovery_finishes_an_interrupted_logout() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let gone = test_account(&store, "media-logout").await;
+    let live = test_account(&store, "media-logout").await;
+
+    let queued_upload = staged(&store, gone).await;
+    let (queued_id, _) = Txn::new(gone).admit(&store, None, &[queued_upload]).await;
+    let uploading_upload = staged(&store, gone).await;
+    let (uploading_id, uploading_attempt) = Txn::new(gone)
+        .admit(&store, None, &[uploading_upload])
+        .await;
+    store
+        .start_media_send(uploading_id, uploading_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    let (sending_id, _) = dispatched(&store, &Txn::new(gone)).await;
+    let (unknown_id, _) = unknown(&store, &Txn::new(gone)).await;
+
+    let (live_unknown, _) = unknown(&store, &Txn::new(live)).await;
+    let live_upload = staged(&store, live).await;
+    let (live_uploading, live_attempt) = Txn::new(live).admit(&store, None, &[live_upload]).await;
+    store
+        .start_media_send(live_uploading, live_attempt)
+        .await
+        .unwrap()
+        .unwrap();
+
+    set_state(&store, gone, AccountState::Deactivated).await;
+    let recovery = store.recover_media_sends(QUEUE, RETENTION).await.unwrap();
+
+    let mut failed: Vec<Uuid> = recovery
+        .logged_out
+        .failed
+        .iter()
+        .filter(|s| s.record.account_id == gone)
+        .map(|s| s.record.send_id)
+        .collect();
+    failed.sort();
+    let mut expected = vec![queued_id, uploading_id];
+    expected.sort();
+    assert_eq!(failed, expected);
+    for id in [queued_id, uploading_id] {
+        let row = record(&store, gone, id).await;
+        assert_eq!(row.state, MediaSendState::Failed);
+        assert_eq!(row.error_code.as_deref(), Some("account_unavailable"));
+        assert!(row.retry_allowed);
+    }
+    assert!(
+        recovery.requeued.iter().all(|r| r.account_id != gone),
+        "a failed attempt is not reported as queued"
+    );
+    let mut closed: Vec<Uuid> = recovery
+        .logged_out
+        .closed
+        .iter()
+        .filter(|r| r.account_id == gone)
+        .map(|r| r.send_id)
+        .collect();
+    closed.sort();
+    let mut expected = vec![sending_id, unknown_id];
+    expected.sort();
+    assert_eq!(closed, expected);
+    let sending = record(&store, gone, sending_id).await;
+    assert_eq!(
+        (sending.state, sending.reconciliation_open),
+        (MediaSendState::OutcomeUnknown, false)
+    );
+
+    assert!(record(&store, live, live_unknown).await.reconciliation_open);
+    assert_eq!(
+        record(&store, live, live_uploading).await.state,
+        MediaSendState::Queued
+    );
+    assert!(recovery
+        .requeued
+        .iter()
+        .any(|r| r.send_id == live_uploading));
+
+    common::cleanup_account(&pool, gone).await;
+    common::cleanup_account(&pool, live).await;
 }
