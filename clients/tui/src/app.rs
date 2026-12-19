@@ -1289,6 +1289,8 @@ impl Default for AccountsState {
 
 pub(crate) struct MessagePane {
     pub(crate) events: HashMap<RoomKey, Vec<EventDto>>,
+    /// Setup boundary for the current slice of each bridge portal.
+    pub(crate) portal_history: HashMap<RoomKey, crate::api::PortalHistory>,
     pub(crate) selection: Option<String>,
     pub(crate) scroll: usize,
     pub(crate) page_size: usize,
@@ -1323,6 +1325,7 @@ impl Default for MessagePane {
     fn default() -> Self {
         Self {
             events: HashMap::new(),
+            portal_history: HashMap::new(),
             selection: None,
             scroll: usize::MAX,
             page_size: 1,

@@ -780,6 +780,7 @@ fn opening_a_room_with_older_history_names_the_ways_to_reach_it() {
         TimelinePage {
             events: Vec::new(),
             next_cursor: Some("older".to_owned()),
+            portal_history: None,
         },
         None,
     );
@@ -793,6 +794,7 @@ fn opening_a_room_with_older_history_names_the_ways_to_reach_it() {
         TimelinePage {
             events: Vec::new(),
             next_cursor: None,
+            portal_history: None,
         },
         None,
     );
@@ -803,6 +805,124 @@ fn opening_a_room_with_older_history_names_the_ways_to_reach_it() {
         .messages
         .history_cursors
         .contains_key(&RoomKey::from(&room)));
+}
+
+#[tokio::test]
+async fn portal_date_jump_seeks_first_import_when_day_starts_before_history() {
+    let portal = serde_json::json!({"created_ts": 3_000, "bridge_ts": 3_100});
+    let base_url = spawn_api_stub_with_queries(vec![
+        (
+            Some("display_order=true&at_ts=0"),
+            serde_json::json!({"data": {"events": [], "portal_history": portal}}).to_string(),
+        ),
+        (
+            Some("display_order=true&from_ts=0"),
+            serde_json::json!({"data": {
+                "events": [timeline_wire_event("$live", 4_000, 4), timeline_wire_event("$imported", 1_400, 3)],
+                "next_cursor": "older-setup",
+                "portal_history": portal,
+            }})
+            .to_string(),
+        ),
+    ])
+    .await;
+
+    let page = crate::app::rooms::fetch_straddling_timeline_page(
+        AxonClient::new(base_url, None),
+        Uuid::nil(),
+        "!portal:example.com".to_owned(),
+        0,
+        50,
+        25,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.events.last().unwrap().event_id, "$imported");
+    assert_eq!(page.next_cursor.as_deref(), Some("older-setup"));
+}
+
+#[tokio::test]
+async fn portal_page_down_appends_by_id_across_setup_and_import_timestamps() {
+    let room = room("!room:example.com", None, Some("Portal"));
+    let key = RoomKey::from(&room);
+    let mut app = app_with_rooms(vec![room.clone()]);
+    app.rooms.selected = Some(0);
+    app.last_jump_ts = Some(1200);
+    app.apply_timeline_page(
+        &room,
+        serde_json::from_value(serde_json::json!({
+            "events": [timeline_wire_event("$setup", 1200, 1)],
+            "next_cursor": "setup-cursor",
+            "portal_history": {"created_ts": 1000, "bridge_ts": 1200},
+        }))
+        .unwrap(),
+        None,
+    );
+    let base_url = spawn_api_stub_with_queries(vec![
+        (Some("after_event_id=%24setup"), serde_json::json!({"data": {
+            "events": [timeline_wire_event("$live", 2000, 3), timeline_wire_event("$imported", 100, 2)],
+            "portal_history": {"created_ts": 1000, "bridge_ts": 1200},
+        }}).to_string())
+    ]).await;
+    app.client = AxonClient::new(base_url, None);
+
+    app.load_newer_history().await;
+
+    assert_eq!(
+        app.messages.events[&key]
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$setup", "$imported", "$live"]
+    );
+    assert_eq!(app.messages.selection.as_deref(), Some("$imported"));
+    assert_eq!(app.messages.history_cursors[&key], "setup-cursor");
+}
+
+#[tokio::test]
+async fn portal_page_down_reanchors_and_merges_pages_when_setup_changes() {
+    let room = room("!room:example.com", None, Some("Portal"));
+    let key = RoomKey::from(&room);
+    let mut app = app_with_rooms(vec![room.clone()]);
+    app.rooms.selected = Some(0);
+    app.last_jump_ts = Some(1200);
+    app.apply_timeline_page(
+        &room,
+        serde_json::from_value(serde_json::json!({
+            "events": [timeline_wire_event("$setup", 1200, 1)],
+            "next_cursor": "old-cursor",
+            "portal_history": {"created_ts": 1000, "bridge_ts": 1200},
+        }))
+        .unwrap(),
+        None,
+    );
+    let portal = serde_json::json!({"created_ts": 1000, "bridge_ts": 1300});
+    let base_url = spawn_api_stub_with_queries(vec![
+        (Some("after_event_id=%24setup"), serde_json::json!({"data": {
+            "events": [timeline_wire_event("$unusable", 2100, 5)], "portal_history": portal,
+        }}).to_string()),
+        (Some("at_ts=1200"), serde_json::json!({"data": {
+            "events": [timeline_wire_event("$setup", 1200, 1)], "next_cursor": "new-cursor", "portal_history": portal,
+        }}).to_string()),
+        (Some("after_event_id=%24setup"), serde_json::json!({"data": {
+            "events": [timeline_wire_event("$imported", 100, 3), timeline_wire_event("$new-setup", 1300, 2)],
+            "portal_history": portal,
+        }}).to_string()),
+        (None, r#"{"data":[]}"#.to_owned()),
+    ]).await;
+    app.client = AxonClient::new(base_url, None);
+
+    app.load_newer_history().await;
+
+    assert_eq!(
+        app.messages.events[&key]
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$setup", "$new-setup", "$imported"]
+    );
+    assert_eq!(app.messages.portal_history[&key].bridge_ts, 1300);
+    assert_eq!(app.messages.history_cursors[&key], "new-cursor");
 }
 
 fn display_name_frame(room: &RoomDto, title: &str) -> crate::api::LiveFrame {

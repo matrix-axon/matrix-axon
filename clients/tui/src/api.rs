@@ -436,14 +436,9 @@ impl AxonClient {
         at_ts: Option<i64>,
         limit: usize,
     ) -> Result<TimelinePage, ApiError> {
-        let mut request = self.http.get(format!(
-            "{}/v1/accounts/{}/rooms/{}/timeline",
-            self.base_url,
-            account_id,
-            path_segment(room_id)
-        ));
-        let limit = limit.to_string();
-        request = request.query(&[("limit", limit.as_str())]);
+        let mut request = self
+            .room_timeline_request(account_id, room_id, limit)
+            .query(&[("display_order", true)]);
         if let Some(cursor) = cursor {
             request = request.query(&[("cursor", cursor)]);
         }
@@ -452,6 +447,64 @@ impl AxonClient {
             request = request.query(&[("at_ts", at_ts.as_str())]);
         }
         self.send(read_request(request)).await
+    }
+
+    /// Calendar probes use original timestamps even when the room displays
+    /// imported events after its setup.
+    pub async fn room_timeline_by_date(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        at_ts: i64,
+        limit: usize,
+    ) -> Result<TimelinePage, ApiError> {
+        let request = self
+            .room_timeline_request(account_id, room_id, limit)
+            .query(&[("at_ts", at_ts)]);
+        self.send(read_request(request)).await
+    }
+
+    pub async fn room_timeline_after(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event_id: &str,
+        limit: usize,
+    ) -> Result<TimelinePage, ApiError> {
+        let request = self
+            .room_timeline_request(account_id, room_id, limit)
+            .query(&[("display_order", "true"), ("after_event_id", event_id)]);
+        self.send(read_request(request)).await
+    }
+
+    pub async fn room_timeline_from_date(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        from_ts: i64,
+        limit: usize,
+    ) -> Result<TimelinePage, ApiError> {
+        let request = self
+            .room_timeline_request(account_id, room_id, limit)
+            .query(&[("display_order", true)])
+            .query(&[("from_ts", from_ts)]);
+        self.send(read_request(request)).await
+    }
+
+    fn room_timeline_request(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        limit: usize,
+    ) -> reqwest::RequestBuilder {
+        self.http
+            .get(format!(
+                "{}/v1/accounts/{}/rooms/{}/timeline",
+                self.base_url,
+                account_id,
+                path_segment(room_id)
+            ))
+            .query(&[("limit", limit)])
     }
 
     pub async fn search(&self, params: &SearchRequest) -> Result<SearchPage, ApiError> {
@@ -2804,6 +2857,24 @@ pub fn room_ids_in_direct_map(content: &Value) -> impl Iterator<Item = &str> {
 pub struct TimelinePage {
     pub events: Vec<EventDto>,
     pub next_cursor: Option<String>,
+    pub portal_history: Option<PortalHistory>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct PortalHistory {
+    pub created_ts: i64,
+    pub bridge_ts: i64,
+}
+
+impl PortalHistory {
+    pub(crate) fn position(self, event: &EventDto) -> (u8, i64, i64) {
+        let segment = match event.origin_ts {
+            timestamp if timestamp < self.created_ts => 1,
+            timestamp if timestamp > self.bridge_ts => 2,
+            _ => 0,
+        };
+        (segment, event.origin_ts, event.arrival_order)
+    }
 }
 
 /// One thread root in the `GET …/rooms/{room_id}/threads` response (M8 / ADR

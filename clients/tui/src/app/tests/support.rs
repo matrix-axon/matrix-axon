@@ -191,7 +191,31 @@ pub(super) fn assert_room_caches_pruned(app: &App, key: &RoomKey) {
     assert!(!app.unread_threads.contains_key(key));
 }
 
+pub(super) fn timeline_wire_event(
+    id: &str,
+    timestamp: i64,
+    arrival_order: i64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "account_id": Uuid::nil(),
+        "room_id": "!room:example.com",
+        "event_id": id,
+        "type": "m.room.message",
+        "sender": "@bridge:example.com",
+        "origin_ts": timestamp,
+        "arrival_order": arrival_order,
+        "body": id,
+        "redacted": false,
+    })
+}
+
 pub(super) async fn spawn_api_stub(responses: Vec<String>) -> String {
+    spawn_api_stub_with_queries(responses.into_iter().map(|body| (None, body)).collect()).await
+}
+
+pub(super) async fn spawn_api_stub_with_queries(
+    responses: Vec<(Option<&'static str>, String)>,
+) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -199,7 +223,7 @@ pub(super) async fn spawn_api_stub(responses: Vec<String>) -> String {
         .expect("bind test API stub");
     let address = listener.local_addr().expect("test API stub address");
     tokio::spawn(async move {
-        for body in responses {
+        for (query, body) in responses {
             let (mut socket, _) = listener.accept().await.expect("accept API request");
             let mut request = Vec::new();
             let mut buffer = [0_u8; 1024];
@@ -212,6 +236,17 @@ pub(super) async fn spawn_api_stub(responses: Vec<String>) -> String {
                 if request.windows(4).any(|window| window == b"\r\n\r\n") {
                     break;
                 }
+            }
+            if let Some(expected) = query {
+                let request = String::from_utf8_lossy(&request);
+                assert!(
+                    request
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.contains(expected)),
+                    "expected {expected} in request line: {:?}",
+                    request.lines().next()
+                );
             }
             let response = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",

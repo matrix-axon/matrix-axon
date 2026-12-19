@@ -282,6 +282,7 @@ impl App {
             self.room_title_updates.remove(&(key.clone(), field));
         }
         self.messages.events.remove(key);
+        self.messages.portal_history.remove(key);
         self.messages.history_cursors.remove(key);
         self.thread_summaries.remove(key);
         self.relation_refresh_latest.remove(key);
@@ -398,14 +399,7 @@ impl App {
         apply_edits(&mut page.events);
         let has_more = page.next_cursor.is_some();
         let key = RoomKey::from(room);
-        match page.next_cursor {
-            Some(c) => {
-                self.messages.history_cursors.insert(key.clone(), c);
-            }
-            None => {
-                self.messages.history_cursors.remove(&key);
-            }
-        }
+        self.set_timeline_page_position(&key, &mut page);
         self.rebuild_display_names(room, &page.events);
         if let Some(members) = members {
             self.seed_display_names_from_members(room, members);
@@ -419,8 +413,7 @@ impl App {
         let unseen_thread_roots = self.collect_unseen_thread_promotions(&key, &page.events);
         // Opening the room reads it up to its newest loaded event (M12).
         // Two positions, two orders, one candidate set: the marker names
-        // the display-last event (`page.events` is ascending by
-        // `origin_ts`), the receipt the greatest `arrival_order` among
+        // the display-last event, the receipt the greatest `arrival_order` among
         // the same displayed events (ADR 0089). The marker used to read
         // the raw page here, so a trailing hidden state event advanced
         // it past everything rendered (#167).
@@ -450,6 +443,25 @@ impl App {
             } else {
                 format!("showing {}", room.title())
             });
+        }
+    }
+
+    pub(super) fn set_timeline_page_position(&mut self, key: &RoomKey, page: &mut TimelinePage) {
+        match page.next_cursor.take() {
+            Some(cursor) => {
+                self.messages.history_cursors.insert(key.clone(), cursor);
+            }
+            None => {
+                self.messages.history_cursors.remove(key);
+            }
+        }
+        match page.portal_history {
+            Some(history) => {
+                self.messages.portal_history.insert(key.clone(), history);
+            }
+            None => {
+                self.messages.portal_history.remove(key);
+            }
         }
     }
 
@@ -573,8 +585,9 @@ impl App {
     /// of the screen rather than the target being pinned to the bottom edge.
     /// Replaces the in-memory event list entirely.
     ///
-    /// The timeline read is end-anchored (newest events at or before `at_ts`),
-    /// so we expand a window forward from `ts` until the returned page holds
+    /// Portal history anchors at the chosen date and fills the rest of the
+    /// page by event ID. For other rooms, expand a window forward from `ts`
+    /// until the returned page holds
     /// enough messages after `ts` to fill the lower half — while it still
     /// straddles `ts` so earlier context survives in the same page. Iteration is
     /// capped so a server that does not honor `at_ts` cannot spin forever.
@@ -596,16 +609,9 @@ impl App {
         page.events.reverse();
         apply_edits(&mut page.events);
         let key = RoomKey::from(&room);
-        match page.next_cursor {
-            Some(c) => {
-                self.messages.history_cursors.insert(key.clone(), c);
-            }
-            None => {
-                self.messages.history_cursors.remove(&key);
-            }
-        }
+        self.set_timeline_page_position(&key, &mut page);
         self.reseed_display_names(&room, &page.events).await;
-        let earliest_ts = page.events.first().map(|e| e.origin_ts);
+        let earliest_ts = page.events.iter().map(|event| event.origin_ts).min();
         self.messages.events.insert(key.clone(), page.events);
         self.clear_stale_redaction(&key);
         self.messages.selection = None;
@@ -682,14 +688,7 @@ impl App {
         page.events.reverse();
         apply_edits(&mut page.events);
         let key = RoomKey::from(&room);
-        match page.next_cursor.take() {
-            Some(c) => {
-                self.messages.history_cursors.insert(key.clone(), c);
-            }
-            None => {
-                self.messages.history_cursors.remove(&key);
-            }
-        }
+        self.set_timeline_page_position(&key, &mut page);
         self.reseed_display_names(&room, &page.events).await;
         self.messages.events.insert(key.clone(), page.events);
         self.clear_stale_redaction(&key);
@@ -757,13 +756,7 @@ impl App {
             return;
         };
         let key = RoomKey::from(&room);
-        let Some(newest_ts) = self
-            .messages
-            .events
-            .get(&key)
-            .and_then(|v| v.last())
-            .map(|e| e.origin_ts)
-        else {
+        let Some(anchor) = self.messages.events.get(&key).and_then(|v| v.last()) else {
             return;
         };
 
@@ -779,20 +772,54 @@ impl App {
         self.messages.loading_history = true;
         self.status = Status::Info("Loading newer messages…".to_owned());
 
-        // A full page of forward progress, while still straddling `newest_ts` so
-        // the appended run is contiguous with what we already have.
-        let mut newer: Vec<EventDto> = match self
-            .fetch_straddling_page(&room, newest_ts, TIMELINE_LIMIT / 2)
-            .await
-        {
-            Some(mut page) => {
-                page.events.reverse();
-                page.events
-                    .into_iter()
-                    .filter(|e| e.origin_ts > newest_ts)
-                    .collect()
+        let newest_ts = anchor.origin_ts;
+        let mut newer = if let Some(portal) = self.messages.portal_history.get(&key).copied() {
+            match self
+                .client
+                .room_timeline_after(
+                    room.account_id,
+                    &room.room_id,
+                    &anchor.event_id,
+                    TIMELINE_LIMIT,
+                )
+                .await
+            {
+                Ok(mut page) if page.portal_history == Some(portal) => {
+                    page.events.reverse();
+                    page.events
+                }
+                Ok(_) => {
+                    self.messages.loading_history = false;
+                    self.jump_to_date(newest_ts).await;
+                    return;
+                }
+                Err(error) => {
+                    self.messages.loading_history = false;
+                    self.status = Status::from(format!("Could not load newer messages: {error}"));
+                    return;
+                }
             }
-            None => Vec::new(),
+        } else {
+            // Older servers provide forward progress via overlapping date probes.
+            match fetch_chronological_timeline_page(
+                &self.client,
+                room.account_id,
+                &room.room_id,
+                newest_ts,
+                TIMELINE_LIMIT,
+                TIMELINE_LIMIT / 2,
+            )
+            .await
+            {
+                Ok(Some(mut page)) => {
+                    page.events.reverse();
+                    page.events
+                        .into_iter()
+                        .filter(|e| e.origin_ts > newest_ts)
+                        .collect()
+                }
+                Ok(None) | Err(_) => Vec::new(),
+            }
         };
         if let Some(existing) = self.messages.events.get(&key) {
             let have: std::collections::HashSet<&str> =
@@ -845,7 +872,7 @@ impl App {
         let room = self.selected_room()?.clone();
         let page = self
             .client
-            .room_timeline(room.account_id, &room.room_id, None, Some(ts), 1)
+            .room_timeline_by_date(room.account_id, &room.room_id, ts, 1)
             .await
             .ok()?;
         page.events.first().map(|e| e.origin_ts)
@@ -877,13 +904,7 @@ impl App {
             };
             let page = self
                 .client
-                .room_timeline(
-                    room.account_id,
-                    &room.room_id,
-                    None,
-                    Some(at_ts),
-                    TIMELINE_LIMIT,
-                )
+                .room_timeline_by_date(room.account_id, &room.room_id, at_ts, TIMELINE_LIMIT)
                 .await
                 .ok()?;
             // The API returns events newest-first.
@@ -1208,16 +1229,56 @@ pub(super) async fn fetch_straddling_timeline_page(
     limit: usize,
     want_after: usize,
 ) -> Result<TimelinePage, ApiError> {
+    let want_after = want_after
+        .clamp(1, (limit / 2).max(1))
+        .min(limit.saturating_sub(1));
+
+    let mut anchored = client
+        .room_timeline(account_id, &room_id, None, Some(pivot), limit - want_after)
+        .await?;
+    if anchored.portal_history.is_some() {
+        let Some(anchor) = anchored.events.first() else {
+            // A calendar day can start before the first imported timestamp.
+            // Seek the next timestamp before continuing in display order.
+            return client
+                .room_timeline_from_date(account_id, &room_id, pivot, limit)
+                .await;
+        };
+        if want_after > 0 {
+            let mut newer = client
+                .room_timeline_after(account_id, &room_id, &anchor.event_id, want_after)
+                .await?;
+            if newer.portal_history == anchored.portal_history {
+                newer.events.append(&mut anchored.events);
+                anchored.events = newer.events;
+            }
+        }
+        return Ok(anchored);
+    }
+
+    Ok(
+        fetch_chronological_timeline_page(&client, account_id, &room_id, pivot, limit, want_after)
+            .await?
+            .unwrap_or(anchored),
+    )
+}
+
+async fn fetch_chronological_timeline_page(
+    client: &AxonClient,
+    account_id: Uuid,
+    room_id: &str,
+    pivot: i64,
+    limit: usize,
+    want_after: usize,
+) -> Result<Option<TimelinePage>, ApiError> {
     const DAY_MS: i64 = 86_400_000;
     let now = chrono::Utc::now().timestamp_millis();
-    let want_after = want_after.clamp(1, (limit / 2).max(1));
-
-    let mut chosen: Option<TimelinePage> = None;
+    let mut chosen = None;
     let mut window = DAY_MS;
     for _ in 0..32 {
         let at_ts = pivot.saturating_add(window).min(now);
         let page = client
-            .room_timeline(account_id, &room_id, None, Some(at_ts), limit)
+            .room_timeline_by_date(account_id, room_id, at_ts, limit)
             .await?;
         if page.events.is_empty() {
             if at_ts >= now {
@@ -1250,10 +1311,7 @@ pub(super) async fn fetch_straddling_timeline_page(
         window = window.saturating_mul(2);
     }
 
-    Ok(chosen.unwrap_or(TimelinePage {
-        events: Vec::new(),
-        next_cursor: None,
-    }))
+    Ok(chosen)
 }
 
 /// Whether a room is a DM: the server-derived `m.direct` flag (ADR 0103).

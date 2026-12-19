@@ -61,6 +61,52 @@ fn live_event_advances_the_receipt_target_when_the_marker_refuses() {
     );
 }
 
+#[test]
+fn portal_live_event_follows_setup_even_with_an_older_timestamp() {
+    let room = room("!room:example.com", None, Some("Bridge"));
+    let key = RoomKey::from(&room);
+    let mut app = app_with_rooms(vec![room.clone()]);
+    app.rooms.selected = Some(0);
+    let mut bridge = event_with_id("$setup", "m.bridge", None, serde_json::json!({}));
+    bridge.origin_ts = 1300;
+    let mut current = event_with_id(
+        "$current",
+        "m.room.message",
+        Some("current"),
+        serde_json::json!({ "msgtype": "m.text", "body": "current" }),
+    );
+    current.origin_ts = 2000;
+    app.apply_timeline_page(
+        &room,
+        crate::api::TimelinePage {
+            events: vec![current, bridge],
+            next_cursor: None,
+            portal_history: Some(crate::api::PortalHistory {
+                created_ts: 1000,
+                bridge_ts: 1300,
+            }),
+        },
+        None,
+    );
+    let mut imported = event_with_id(
+        "$imported",
+        "m.room.message",
+        Some("imported"),
+        serde_json::json!({ "msgtype": "m.text", "body": "imported" }),
+    );
+    imported.origin_ts = 100;
+    imported.arrival_order = 6000;
+    app.handle_live_frame(LiveFrame::Timeline(Box::new(imported)));
+    assert_eq!(
+        app.messages.events[&key]
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<Vec<_>>(),
+        ["$setup", "$imported", "$current"],
+    );
+    assert_eq!(app.messages.events[&key][1].origin_ts, 100);
+}
+
 /// The `event_shown` gate governs both halves: an event the user cannot see
 /// is neither a marker position nor a receipt target.
 #[test]
@@ -1598,6 +1644,7 @@ fn a_search_jump_drops_an_in_flight_redaction_heal() {
         Ok(TimelinePage {
             events: vec![jumped],
             next_cursor: None,
+            portal_history: None,
         }),
         None,
     );
