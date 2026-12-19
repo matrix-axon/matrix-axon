@@ -125,25 +125,27 @@ async fn watch_senders(
 ) {
     loop {
         if let Some(changes) = updates.take() {
-            #[cfg(test)]
-            if client.recovery_store().is_some() {
-                bridge::schedule(ctx, None).await;
-            }
-            follow_changes(changes, |senders| async move {
-                let retry = retry_senders(client, ctx, &senders);
-                #[cfg(test)]
-                if client.recovery_store().is_some() {
-                    tokio::join!(Box::pin(retry), bridge::queue_changes(ctx, &senders));
-                    return;
-                }
-                retry.await;
-            })
-            .await;
+            follow_subscription(client, ctx, changes).await;
             tracing::warn!(account_id = %ctx.account_id, "trust change streams ended");
         }
         tokio::time::sleep(RETRY_DELAY).await;
         updates = subscribe(client, ctx.account_id).await;
     }
+}
+
+async fn follow_subscription(
+    client: &AccountClient,
+    ctx: &RedecryptContext<'_>,
+    changes: SenderUpdates,
+) {
+    #[cfg(test)]
+    if client.recovery_store().is_some() {
+        return bridge::follow(client, ctx, changes).await;
+    }
+    follow_changes(changes, |senders| async move {
+        retry_senders(client, ctx, &senders).await;
+    })
+    .await;
 }
 
 /// A fixed window starting at the first update coalesces both streams. Keep

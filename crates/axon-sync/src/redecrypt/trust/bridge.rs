@@ -6,14 +6,35 @@ use axon_store::StoreError;
 use matrix_sdk::ruma::OwnedUserId;
 
 use super::{
-    redecrypt_rows, AccountClient, RedecryptContext, ACCOUNT_RETRY_MAX_DELAY, RETRY_DELAY,
+    follow_changes, redecrypt_rows, retry_senders, AccountClient, RedecryptContext, SenderUpdates,
+    ACCOUNT_RETRY_MAX_DELAY, RETRY_DELAY,
 };
 
 const USERS_PER_QUERY: usize = 128;
 
+/// Subscribe before reconciling and drain the SDK broadcast even while the
+/// initial selection update waits for a lock or backs off. If the stream ends,
+/// the next subscription will reconcile again.
+pub(super) async fn follow(
+    client: &AccountClient,
+    ctx: &RedecryptContext<'_>,
+    changes: SenderUpdates,
+) {
+    let mut updates = Box::pin(follow_changes(changes, |senders| async move {
+        tokio::join!(
+            Box::pin(retry_senders(client, ctx, &senders)),
+            queue_changes(ctx, &senders),
+        );
+    }));
+    tokio::select! {
+        () = &mut updates => {},
+        () = schedule(ctx, None) => updates.await,
+    }
+}
+
 /// The claimed sender may be a ghost. Match the changed users against the
 /// receiving account's selections independently of the ordinary sender scan.
-pub(super) async fn queue_changes(ctx: &RedecryptContext<'_>, senders: &BTreeSet<OwnedUserId>) {
+async fn queue_changes(ctx: &RedecryptContext<'_>, senders: &BTreeSet<OwnedUserId>) {
     let mut users = senders.iter().map(|user| user.as_str());
     loop {
         let chunk: Vec<_> = users.by_ref().take(USERS_PER_QUERY).collect();
@@ -24,7 +45,7 @@ pub(super) async fn queue_changes(ctx: &RedecryptContext<'_>, senders: &BTreeSet
     }
 }
 
-pub(super) async fn schedule(ctx: &RedecryptContext<'_>, users: Option<&[&str]>) {
+async fn schedule(ctx: &RedecryptContext<'_>, users: Option<&[&str]>) {
     let account_id = ctx.account_id;
     let mut delay = RETRY_DELAY;
     while let Err(error) = ctx.store.queue_bridge_retries(account_id, users).await {

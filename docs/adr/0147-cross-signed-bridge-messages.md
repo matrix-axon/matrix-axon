@@ -216,6 +216,7 @@ The [strict-mode worker](../../crates/axon-sync/src/redecrypt/trust/bridge.rs) u
 The claimed sender may be a ghost, so the worker also matches each changed user against the receiving account's selected bots.
 It groups changes over one second and schedules up to 128 rooms per database statement.
 On subscription it checks for pending mismatches outside any unfinished scan to catch changes missed while offline.
+It reads the SDK streams during that check so a locked selection cannot stall the subscriber.
 Production builds leave this worker disabled.
 
 Each [checkpoint](../../crates/axon-store/src/bridge_retry.rs) belongs to a single account and room in `room_bridges`.
@@ -276,6 +277,8 @@ It also purges and reinserts the same ciphertext and checks that the stale attem
 
 The retry fixture waits for an unsigned bridge to finish its first pass before cross-signing the device.
 It verifies recovery of a ghost sender's message from the SDK trust update, then recovers a second message by changing the room selection alone.
+A row lock forces the first write of that second message to time out.
+The worker retains its checkpoint without committing replay evidence or search work, then recovers the message after the lock clears.
 Both messages already have startup markers and each produces one live refetch signal.
 The store tests cover restart between pages, skipped rows, locked selections, concurrent changes and account isolation.
 
