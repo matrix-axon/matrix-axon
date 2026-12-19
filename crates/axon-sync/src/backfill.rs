@@ -5,7 +5,7 @@
 //! [`run_account`](crate::engine) — that pages each *joined* room's pre-existing
 //! history backward through `/messages` and persists every event through the same
 //! ingestion path as live sync
-//! ([`persist_backfilled_event`](crate::engine::persist_backfilled_event)). So
+//! ([`persist_backfilled_event`]). So
 //! hot columns, crypto siblings, redaction handling, the M8 aggregation indexes,
 //! and the M9 search index all apply uniformly, and re-runs are idempotent
 //! (`upsert_event` is `ON CONFLICT DO NOTHING`).

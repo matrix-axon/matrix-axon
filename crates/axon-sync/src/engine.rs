@@ -3,7 +3,7 @@
 //! [`SyncEngine::start`] spawns a task per active account (accounts come into
 //! existence only via the runtime `login`/`import_token` API — there is no
 //! boot-time provisioning, ADR 0024). Each task builds a
-//! [`Client`](matrix_sdk::Client), starts a [`SyncService`] (Simplified
+//! [`Client`], starts a [`SyncService`] (Simplified
 //! Sliding Sync, MSC4186), and watches its state. If the service errors or
 //! terminates unexpectedly the task restarts it with exponential backoff; a
 //! cancellation token drives graceful shutdown.
@@ -515,7 +515,7 @@ impl SyncEngine {
     /// The runtime sender-trust port, for the API layer's verification-bundle
     /// route (M7c). `axon-server` wraps this in an adapter implementing its
     /// `SenderTrustService` port. Shares this engine's store and client manager;
-    /// it's a read-only port and takes no lifecycle lock (see [`trust`]).
+    /// it's a read-only port and takes no lifecycle lock (see [`trust`](crate::trust)).
     pub fn sender_trust(&self) -> crate::trust::SenderTrustEngine {
         crate::trust::SenderTrustEngine::new(self.store.clone(), self.manager.clone())
     }
@@ -543,7 +543,7 @@ impl SyncEngine {
     /// The runtime device-list port, for the API layer's device-picker route
     /// (M16, ADR 0060). `axon-server` wraps this in an adapter implementing
     /// its `DeviceListService` port. Shares this engine's store and client
-    /// manager; read-only, no lifecycle lock (see [`devices`]).
+    /// manager; read-only, no lifecycle lock (see [`devices`](crate::devices)).
     pub fn devices(&self) -> crate::devices::DeviceListEngine {
         crate::devices::DeviceListEngine::new(self.store.clone(), self.manager.clone())
     }

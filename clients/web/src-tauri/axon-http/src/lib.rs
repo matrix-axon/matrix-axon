@@ -29,7 +29,7 @@
 //! same pooled client. [`set_media_stream_base`] tells it where the server is.
 //! WebKitGTK cannot play a custom scheme, so the Linux shell's media elements
 //! load the same proxy from a loopback HTTP server instead
-//! ([`media_loopback`], see [`media_loopback`](crate::media_loopback)).
+//! ([`media_loopback()`], see [`mod@media_loopback`]).
 //!
 //! Failures reject with `{ kind, detail }` and no free text (see [`error`]).
 //! Any `http` or `https` URL is reachable: the authority is unchanged from the

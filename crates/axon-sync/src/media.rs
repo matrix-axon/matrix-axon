@@ -125,7 +125,8 @@ impl SdkMediaProxy {
     }
 
     /// Request a homeserver-generated thumbnail of `mxc_url` at `spec`'s
-    /// dimensions/method, bounded by the same fetch timeout as [`download`].
+    /// dimensions/method, bounded by the same fetch timeout as
+    /// [`download`](Self::download).
     ///
     /// **Plain media only.** `Media::get_media_content` (matrix-sdk 0.18.0)
     /// only honors `MediaFormat::Thumbnail` when `request.source` is

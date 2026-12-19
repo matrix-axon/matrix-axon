@@ -7,7 +7,7 @@
 //! next restarts).
 //!
 //! [`SearchAdapter`] is the binary-side glue that implements the API's
-//! [`SearchQuery`](axon_api::SearchQuery) port over the `axon-search` Tantivy
+//! [`SearchQuery`] port over the `axon-search` Tantivy
 //! index, keeping `axon-api` free of `tantivy`.
 
 use std::sync::Arc;

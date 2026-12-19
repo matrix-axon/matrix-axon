@@ -742,7 +742,7 @@ impl App {
     }
 
     /// Fetch the next *newer* page of history and append it to the in-memory
-    /// event list — the forward counterpart to [`load_more_history`]. Only acts
+    /// event list — the forward counterpart to [`Self::load_more_history`]. Only acts
     /// in a jumped (historical) view; in the live view the tail already follows
     /// new events. Triggered by Down / PageDown at the bottom of a jumped buffer.
     /// When no newer messages remain, clears the jump anchor so live updates

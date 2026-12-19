@@ -1,5 +1,5 @@
 //! The background indexing actor: the sole owner of the Tantivy
-//! [`IndexWriter`](tantivy::IndexWriter).
+//! [`IndexWriter`].
 //!
 //! The actor turns the durable `search_outbox` change log into Tantivy writes
 //! (ADR 0039). It is the single point that ever writes the index, so there is

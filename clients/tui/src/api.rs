@@ -2849,7 +2849,7 @@ pub struct EventDto {
     /// into a freshly created portal. A Matrix read receipt is interpreted in
     /// arrival order, so marking a room read names the greatest `arrival_order`
     /// among the events actually displayed, not the display-last one
-    /// (ADR 0089); see [`crate::app::read_markers`].
+    /// (ADR 0089); see `app::read_markers`.
     ///
     /// Comparable only within one room of one account, and only for ordering —
     /// the values are not contiguous and carry no other meaning.

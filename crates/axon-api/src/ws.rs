@@ -385,7 +385,7 @@ const INVITE_ADDED: &str = "invite.added";
 /// The `type` tag for a pending invite that is no longer pending (ADR 0091).
 const INVITE_REMOVED: &str = "invite.removed";
 
-/// Wire payload for `invite.added`: the same fields as [`InviteDto`].
+/// Wire payload for `invite.added`: the same fields as [`InviteDto`](crate::dto::InviteDto).
 #[derive(Debug, Serialize)]
 struct InviteAddedFramePayload {
     account_id: uuid::Uuid,

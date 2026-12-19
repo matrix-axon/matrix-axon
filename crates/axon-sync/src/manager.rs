@@ -3,7 +3,7 @@
 //!
 //! [`ClientManager`] owns connection only — building the SQLite-backed
 //! [`Client`], authenticating it (login on first boot, session restore
-//! thereafter, via [`connect_account`](crate::client::connect_account)), and
+//! thereafter, via [`connect_account`]), and
 //! caching one Arc-backed client per `account_id`. It runs no retry loop of its
 //! own: the sync supervisor (see [`engine`](crate::engine)) is the always-on
 //! caller that keeps each account online via its backoff loop, and the message

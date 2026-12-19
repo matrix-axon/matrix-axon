@@ -648,7 +648,8 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
 }
 
 /// An SDK error from preparation, or from a send that never transmitted:
-/// [`map_sdk_err`]'s reading, with a trust refusal told apart.
+/// [`map_sdk_err`](crate::gateway::map_sdk_err)'s reading, with a trust refusal
+/// told apart.
 fn sdk_failure(error: &matrix_sdk::Error) -> MediaAttemptFailure {
     if trust_refusal(error).is_some() {
         return MediaAttemptFailure::retryable(code::TRUST_REFUSED);

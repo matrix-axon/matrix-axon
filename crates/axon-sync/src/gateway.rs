@@ -1,5 +1,5 @@
 //! The message gateway: turns high-level mutation requests into matrix-rust-sdk
-//! send calls on the right account's [`Client`](matrix_sdk::Client).
+//! send calls on the right account's [`Client`].
 //!
 //! [`SdkGateway`] owns *message semantics only* — building the ruma content for a
 //! send / edit / redact / react and issuing it. It resolves the account's client
@@ -2160,7 +2160,8 @@ impl SdkGateway {
     /// event.
     ///
     /// Never fails: every way an attempt can end is a
-    /// [`MediaAttemptOutcome`], and `Failed` only when nothing was stored.
+    /// [`MediaAttemptOutcome`](axon_core::media_attempt::MediaAttemptOutcome),
+    /// and `Failed` only when nothing was stored.
     pub async fn send_media_attempt(
         &self,
         account_id: Uuid,
@@ -3088,9 +3089,9 @@ impl SdkGateway {
     }
 
     /// Read this room's fully resolved power levels, defaults filled in
-    /// (ADR 0068, M19e) — the same computation [`set_power_levels`]
-    /// (Self::set_power_levels) performs internally for its guardrail,
-    /// exposed as its own read so a client can build a power-levels UI. No
+    /// (ADR 0068, M19e) — the same computation
+    /// [`set_power_levels`](Self::set_power_levels) performs internally for its
+    /// guardrail, exposed as its own read so a client can build a power-levels UI. No
     /// generic Tier-2 state read exists yet to cover this (ADR 0055's
     /// proposal was never implemented), so without this there would be no
     /// way for a client to read a room's power levels through Axon at all.
