@@ -221,6 +221,46 @@ const detail = (label: string): string => {
   return term?.nextElementSibling?.textContent ?? ''
 }
 
+it('keeps Details to name, topic, members and encryption, and the rest under Advanced', async () => {
+  server.use(...handlers())
+  const { container } = renderPanel(FIRST, { topic: 'Counting fish' })
+  const section = container.querySelector(
+    'section[aria-labelledby="room-info-details"]',
+  ) as HTMLElement
+  const labels = (list: Element | null) =>
+    [...(list?.querySelectorAll('dt') ?? [])].map((dt) => dt.textContent)
+  await waitFor(() =>
+    expect(labels(section.querySelector(':scope > dl.detail-list'))).toEqual([
+      'Name',
+      'Topic',
+      'Members',
+      'Encryption',
+    ]),
+  )
+  const advanced = section.querySelector(
+    ':scope > details.room-info-advanced',
+  ) as HTMLDetailsElement
+  expect(advanced.open).toBe(false)
+  expect(labels(advanced.querySelector('dl.detail-list'))).toEqual(
+    expect.arrayContaining([
+      'Room ID',
+      'Account ID',
+      'Your Matrix ID',
+      'Canonical alias',
+      'Advertised aliases',
+      'Aliases on your homeserver',
+      'Avatar',
+      'Last activity',
+      'Last event',
+      'Access',
+      'History visibility',
+      'Guest access',
+      'Room type',
+      'Room version',
+    ]),
+  )
+})
+
 it('copies a populated detail on click and skips placeholders', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
