@@ -1876,9 +1876,6 @@ fn append_member_filter(state: &mut RoomInfoState, chars: impl IntoIterator<Item
     store_member_lines(state);
 }
 
-/// The `/members` section. Every loaded row is rendered; the popup scrolls.
-/// The heading never calls the list complete: the projection is lazy, and a
-/// joined count larger than the list is the only proof of a gap.
 #[cfg(test)]
 fn member_list_lines(room: &RoomDto, state: Option<&RoomInfoState>) -> Vec<String> {
     let Some(state) = state.filter(|state| state.key == RoomKey::from(room)) else {
@@ -1887,6 +1884,9 @@ fn member_list_lines(room: &RoomDto, state: Option<&RoomInfoState>) -> Vec<Strin
     render_member_section(state)
 }
 
+/// The `/members` section. Every loaded row is rendered; the popup scrolls.
+/// The heading never calls the list complete: the projection is lazy, and a
+/// joined count larger than the list is the only proof of a gap.
 fn render_member_section(state: &RoomInfoState) -> Vec<String> {
     let query = state.member_filter.trim();
     let filtering = !query.is_empty();
