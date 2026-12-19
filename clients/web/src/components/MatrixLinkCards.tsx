@@ -220,43 +220,45 @@ function CardBody({
   )
   return (
     <>
-      <a
-        class="matrix-link-card"
-        href={href}
-        onClick={(click) => {
-          setJoinError(null)
-          routeRoomPillClick(
-            click,
-            accountId,
-            rooms,
-            setJoinError,
-            'a.matrix-link-card',
-          )
-        }}
-      >
-        <span class="matrix-link-card-head">
-          <strong class="matrix-link-card-sender">{sender}</strong>
-          <span class="muted">
-            {' '}
-            in {roomName} · {time}
+      <div class="matrix-link-card-frame">
+        <a
+          class="matrix-link-card"
+          href={href}
+          onClick={(click) => {
+            setJoinError(null)
+            routeRoomPillClick(
+              click,
+              accountId,
+              rooms,
+              setJoinError,
+              'a.matrix-link-card',
+            )
+          }}
+        >
+          <span class="matrix-link-card-head">
+            <strong class="matrix-link-card-sender">{sender}</strong>
+            <span class="muted">
+              {' '}
+              in {roomName} · {time}
+            </span>
           </span>
-        </span>
-        <SenderMismatchWarning event={event} />
-        {notice !== undefined && (
-          <span class="matrix-link-card-trust" role="note">
-            {notice}
-          </span>
-        )}
-        {media !== null && (
-          <CardMedia
-            accountId={accountId}
-            event={event}
-            media={media}
-            retry={imageRetry}
-          />
-        )}
-        <span class="matrix-link-card-text">{text}</span>
-      </a>
+          {notice !== undefined && (
+            <span class="matrix-link-card-trust" role="note">
+              {notice}
+            </span>
+          )}
+          {media !== null && (
+            <CardMedia
+              accountId={accountId}
+              event={event}
+              media={media}
+              retry={imageRetry}
+            />
+          )}
+          <span class="matrix-link-card-text">{text}</span>
+        </a>
+        <SenderMismatchWarning event={event} accountId={accountId} />
+      </div>
       {joinError !== null && (
         <span class="event-copy-status error" role="alert">
           {joinError}

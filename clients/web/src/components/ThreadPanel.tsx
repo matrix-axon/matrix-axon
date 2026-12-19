@@ -58,6 +58,7 @@ import {
   type OpenUserHandler,
 } from './UserOpenTarget'
 import { useMessageComposer, type ComposerAction } from './use-message-composer'
+import { SenderMismatchWarning } from './SenderMismatchWarning'
 
 type ThreadCommandHandler = (
   body: string,
@@ -106,6 +107,8 @@ function ThreadRoot({
               displayName={senderDisplay}
               onOpenUser={onOpenUser}
             />{' '}
+            <SenderMismatchWarning event={root} slot="icon" />
+            <SenderMismatchWarning event={root} slot="text" />
             <EventBody
               event={root}
               senderDisplay={senderDisplay}

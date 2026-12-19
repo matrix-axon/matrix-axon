@@ -153,6 +153,8 @@ export interface SettingsV1 {
    * Off by default because event content can include decrypted message data.
    */
   developerMode: boolean
+  /** Use an icon for sender-mismatch warnings. */
+  compactSenderMismatch: boolean
   /**
    * Emit the `performance.mark` instrumentation and draw its on-screen
    * readout. A development aid: the marks are cheap but not free, and the
@@ -276,6 +278,7 @@ const DEFAULTS: SettingsV1 = {
   matrixProtocolHandler: false,
   recentReactions: [],
   developerMode: false,
+  compactSenderMismatch: false,
   perfMarks: false,
   persistTelemetry: false,
   perfOverlay: true,
@@ -499,6 +502,10 @@ function parse(
       typeof v1.developerMode === 'boolean'
         ? v1.developerMode
         : DEFAULTS.developerMode,
+    compactSenderMismatch:
+      typeof v1.compactSenderMismatch === 'boolean'
+        ? v1.compactSenderMismatch
+        : DEFAULTS.compactSenderMismatch,
     perfMarks:
       typeof v1.perfMarks === 'boolean' ? v1.perfMarks : DEFAULTS.perfMarks,
     persistTelemetry:
@@ -570,6 +577,7 @@ export interface SettingsStore {
   matrixProtocolHandler: Signal<boolean>
   recentReactions: Signal<string[]>
   developerMode: Signal<boolean>
+  compactSenderMismatch: Signal<boolean>
   perfMarks: Signal<boolean>
   persistTelemetry: Signal<boolean>
   perfOverlay: Signal<boolean>
@@ -650,6 +658,7 @@ export function createSettingsStore(
   const matrixProtocolHandler = signal<boolean>(initial.matrixProtocolHandler)
   const recentReactions = signal<string[]>(initial.recentReactions)
   const developerMode = signal<boolean>(initial.developerMode)
+  const compactSenderMismatch = signal(initial.compactSenderMismatch)
   const perfMarks = signal<boolean>(initial.perfMarks)
   const persistTelemetry = signal<boolean>(initial.persistTelemetry)
   const perfOverlay = signal<boolean>(initial.perfOverlay)
@@ -710,6 +719,7 @@ export function createSettingsStore(
       matrixProtocolHandler: matrixProtocolHandler.value,
       recentReactions: recentReactions.value,
       developerMode: developerMode.value,
+      compactSenderMismatch: compactSenderMismatch.value,
       perfMarks: perfMarks.value,
       persistTelemetry: persistTelemetry.value,
       perfOverlay: perfOverlay.value,
@@ -763,6 +773,7 @@ export function createSettingsStore(
     matrixProtocolHandler,
     recentReactions,
     developerMode,
+    compactSenderMismatch,
     perfMarks,
     persistTelemetry,
     perfOverlay,

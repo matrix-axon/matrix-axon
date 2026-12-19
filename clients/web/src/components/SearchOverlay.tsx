@@ -21,7 +21,10 @@ import { threadRootId } from '../stores/threads'
 import { localRoomPath, localThreadEventPath } from '../matrix-to'
 import { useModalFocus } from './use-modal-focus'
 import { appUrl } from '../app-base'
-import { SenderMismatchWarning } from './SenderMismatchWarning'
+import {
+  EncryptionDetails,
+  SenderMismatchWarning,
+} from './SenderMismatchWarning'
 
 /**
  * The message-search overlay (ADR 0066, M-W10). Its open state and query live
@@ -38,7 +41,13 @@ import { SenderMismatchWarning } from './SenderMismatchWarning'
 export function SearchOverlay() {
   const location = useLocation()
   const { search, rooms, accounts } = useServices()
-  const { containerRef } = useModalFocus<HTMLDivElement>()
+  const [encryptionDetails, setEncryptionDetails] = useState<{
+    event: SearchResult['event']
+    trigger: HTMLButtonElement
+  } | null>(null)
+  const { containerRef } = useModalFocus<HTMLDivElement>({
+    paused: encryptionDetails !== null,
+  })
 
   const tokens =
     typeof location.query.search === 'string' ? location.query.search : ''
@@ -126,6 +135,7 @@ export function SearchOverlay() {
   useShortcuts(
     {
       Escape: (event) => {
+        if (encryptionDetails !== null) return
         event.preventDefault()
         close()
       },
@@ -196,7 +206,7 @@ export function SearchOverlay() {
       ref={containerRef}
       class="overlay"
       role="dialog"
-      aria-modal="true"
+      aria-modal={encryptionDetails === null ? 'true' : undefined}
       aria-label="Search messages"
     >
       <div class="overlay-panel search-panel">
@@ -331,6 +341,9 @@ export function SearchOverlay() {
                         result.event.account_id)
                       : null
                   }
+                  onOpenDetails={(trigger) =>
+                    setEncryptionDetails({ event: result.event, trigger })
+                  }
                 />
               ))}
             </ol>
@@ -343,6 +356,15 @@ export function SearchOverlay() {
           </>
         )}
       </div>
+      {encryptionDetails !== null && (
+        <EncryptionDetails
+          accountId={encryptionDetails.event.account_id}
+          roomId={encryptionDetails.event.room_id}
+          sender={encryptionDetails.event.sender}
+          onClose={() => setEncryptionDetails(null)}
+          restoreTo={() => encryptionDetails.trigger}
+        />
+      )}
     </div>
   )
 }
@@ -448,12 +470,14 @@ function SearchHit({
   ctx,
   titles,
   accountLabel,
+  onOpenDetails,
 }: {
   result: SearchResult
   terms: string[]
   ctx: SearchTokenContext
   titles: ReadonlyMap<string, string>
   accountLabel: string | null
+  onOpenDetails: (trigger: HTMLButtonElement) => void
 }) {
   const { search } = useServices()
   const { event } = result
@@ -477,7 +501,7 @@ function SearchHit({
         ),
   )
   return (
-    <li>
+    <li class="search-result">
       <a
         class="search-hit"
         href={href}
@@ -511,7 +535,6 @@ function SearchHit({
             })}
           </time>
         </span>
-        <SenderMismatchWarning event={event} />
         <span class={`search-hit-body${event.redacted ? ' redacted' : ''}`}>
           {segments.map((segment, index) =>
             segment.hit ? (
@@ -522,6 +545,7 @@ function SearchHit({
           )}
         </span>
       </a>
+      <SenderMismatchWarning event={event} onOpenDetails={onOpenDetails} />
     </li>
   )
 }

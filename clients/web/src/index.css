@@ -3222,28 +3222,30 @@ button.event-person:focus-visible {
   height: 1px;
 }
 
-.matrix-link-card {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+.matrix-link-card-frame {
   box-sizing: border-box;
   min-width: 0;
   max-width: 100%;
   margin-top: 0.4rem;
-  padding: 0.65rem 0.8rem;
   border: 1px solid var(--border);
   border-left-width: 3px;
   background: var(--bg-raised);
+  overflow-wrap: anywhere;
+}
+
+.matrix-link-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.65rem 0.8rem;
   color: inherit;
   text-decoration: none;
-  overflow-wrap: anywhere;
 }
 
 .matrix-link-card-head {
   font-size: 0.85rem;
 }
 
-.sender-mismatch-warning,
 .matrix-link-card-trust {
   color: var(--danger);
   font-size: 0.85rem;
@@ -3251,7 +3253,64 @@ button.event-person:focus-visible {
 
 .sender-mismatch-warning {
   display: block;
+}
+
+.sender-mismatch-warning.compact {
+  display: inline-flex;
+  flex: none;
+  vertical-align: middle;
+}
+
+.sender-mismatch-warning > button.sender-mismatch-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.5rem;
+  max-width: 100%;
+  padding: 0 0.1rem;
+  border-color: transparent;
+  color: var(--danger);
+  font-size: 0.85rem;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 0.16em;
   overflow-wrap: anywhere;
+}
+
+.sender-mismatch-warning > button.sender-mismatch-trigger:hover {
+  border-color: currentColor;
+}
+
+.sender-mismatch-warning.compact > button.sender-mismatch-trigger {
+  width: 1.5rem;
+  padding: 0;
+}
+
+.sender-mismatch-trigger svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.reply-context .sender-mismatch-trigger {
+  position: relative;
+  z-index: 2;
+}
+
+.matrix-link-card-frame > .sender-mismatch-warning {
+  margin: 0 0.8rem 0.65rem;
+}
+
+.search-result > .sender-mismatch-warning {
+  padding-inline: 0.6rem;
+}
+
+.sender-mismatch-details dt {
+  font-weight: 600;
+}
+
+.sender-mismatch-details dd {
+  margin-inline-start: 0;
+  margin-block-end: 0.75rem;
 }
 
 .matrix-link-card-text {
@@ -5682,7 +5741,8 @@ span.composer-attachment-thumb {
   overflow-y: auto;
 }
 
-.room-identity-review {
+.room-identity-review,
+.sender-mismatch-dialog {
   max-width: 28rem;
   overflow-wrap: anywhere;
 }

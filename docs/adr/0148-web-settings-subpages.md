@@ -28,12 +28,12 @@ The app icon badge is already a notification setting in all but name: WebKit dra
 
 ### 1. Four pages, each at its own path
 
-| Path                      | Page          | Purpose                                                       |
-| ------------------------- | ------------- | ------------------------------------------------------------- |
-| `/settings/general`       | General       | How Axon looks and behaves on this device                     |
-| `/settings/accounts`      | Accounts      | Who you are signed in as, and to which Axon server            |
-| `/settings/notifications` | Notifications | What alerts you and how                                       |
-| `/settings/advanced`      | Advanced      | Diagnostics, server status and version details                |
+| Path                      | Page          | Purpose                                             |
+| ------------------------- | ------------- | --------------------------------------------------- |
+| `/settings/general`       | General       | How Axon looks and behaves on this device           |
+| `/settings/accounts`      | Accounts      | Who you are signed in as, and to which Axon server  |
+| `/settings/notifications` | Notifications | What alerts you and how                             |
+| `/settings/advanced`      | Advanced      | Server status, encryption warnings, and diagnostics |
 
 Each page has its own path so it can be bookmarked and linked to, and so the browser's back button works between pages.
 
@@ -81,6 +81,7 @@ The wording above is the intent: the implementation may tighten it, but each con
 
 - Axon status, moved from the Accounts page.
 - About: web client version, build time, install ID and the update check, moved from the footer.
+- **Encryption warnings** controls whether a sender mismatch uses warning text or an icon (ADR 0147).
 - Today's Debug options, in two sections of their own. The Debug panel hides them behind a "Debug" disclosure button. The button goes, because choosing the Advanced page is already the opt-in, but each section keeps its own heading and today's explanatory text:
   - **Performance diagnostics:** performance instrumentation, the live readout, keeping performance summaries on this device, and Copy, Share and Clear. The summaries stay with instrumentation rather than in a section of their own, because keeping them requires instrumentation to be on. Their text keeps saying what is stored (timings and failed requests, no room or account identifiers), that it stays on this device unless you copy or share it, and that sign-out clears it.
   - **Developer options:** developer mode. It changes what ordinary use looks like, so this section comes last on the page, where someone checking the version or Axon status does not pass it.

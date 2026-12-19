@@ -328,6 +328,8 @@ Production integration and activation requirements are tracked in [issue #1420](
   Preserve both uniqueness checks and test key recovery and room purge before considering any compaction.
 - Make the sender-mismatch warning visible in the web and TUI before enabling acceptance.
   The web timeline, reply quotes, pinned messages, and search results display the event's mismatch verdict, and Matrix-link cards honor the independent `sender_mismatch` flag.
+  On the web, either warning text or an opt-in warning icon opens encryption details.
+  The dialog labels the current room bridge selection separately from the event's encrypting account, which the API does not expose.
   The room list preview response carries the message body and sender without a trust verdict.
   Review remaining message previews and media viewers before activation.
 - Bound repeated work on persistent gaps before enabling bridge retries.
