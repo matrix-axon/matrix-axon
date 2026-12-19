@@ -29,6 +29,7 @@ import {
   type RoomDetailsStore,
 } from '../stores/room-details'
 import type { RoomDto } from '../stores/room-list'
+import { DIRECT_UNSUPPORTED_MESSAGE } from '../stores/rooms'
 import {
   discoveredRoom,
   hierarchyChild,
@@ -2568,5 +2569,108 @@ describe('Room list placement', () => {
         }) as HTMLInputElement
       ).checked,
     ).toBe(false)
+  })
+})
+
+describe('Direct message (ADR 0103)', () => {
+  const directPath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(FIRST)}/direct`
+
+  async function directBox(view: ReturnType<typeof renderPanel>) {
+    const section = (
+      await view.findByRole('heading', { name: 'Room list' })
+    ).closest('section')!
+    const box = within(section).getByRole('checkbox', {
+      name: 'Direct message',
+    }) as HTMLInputElement
+    return { section, box }
+  }
+
+  it('marks a room, showing the new value while the write runs', async () => {
+    let release = () => {}
+    const writes: string[] = []
+    server.use(
+      ...handlers(),
+      http.put(directPath, async () => {
+        writes.push('PUT')
+        await new Promise<void>((resolve) => (release = resolve))
+        return HttpResponse.json({ data: {} })
+      }),
+    )
+    const services = testServices()
+    const setDirect = vi.spyOn(services.rooms, 'setDirect')
+    const view = renderPanel(FIRST, { is_direct: false }, new Map(), services)
+    const { section, box } = await directBox(view)
+    expect(box.checked).toBe(false)
+
+    fireEvent.click(box)
+    expect(setDirect).toHaveBeenCalledWith(ACCOUNT, FIRST, true)
+    await waitFor(() => expect(writes).toEqual(['PUT']))
+    expect(box.checked).toBe(true)
+    expect(box.disabled).toBe(true)
+    expect(within(section).getByRole('status').textContent).toBe('Saving…')
+
+    release()
+    await waitFor(() => expect(box.disabled).toBe(false))
+    expect(within(section).queryByRole('status')).toBeNull()
+    expect(within(section).queryByRole('alert')).toBeNull()
+  })
+
+  it('unmarks a direct message', async () => {
+    const writes: string[] = []
+    server.use(
+      ...handlers(),
+      http.delete(directPath, () => {
+        writes.push('DELETE')
+        return HttpResponse.json({ data: {} })
+      }),
+    )
+    const view = renderPanel(FIRST, { is_direct: true })
+    const { box } = await directBox(view)
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    await waitFor(() => expect(writes).toEqual(['DELETE']))
+  })
+
+  it("shows the server's refusal and the value as it stands", async () => {
+    server.use(
+      ...handlers(),
+      http.put(directPath, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'invalid_request',
+              message: 'this room has more than 100 other members',
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    )
+    const view = renderPanel(FIRST, { is_direct: false })
+    const { section, box } = await directBox(view)
+    fireEvent.click(box)
+    expect((await within(section).findByRole('alert')).textContent).toBe(
+      'Could not change direct message: this room has more than 100 other members',
+    )
+    expect(box.checked).toBe(false)
+    expect(box.disabled).toBe(false)
+  })
+
+  it('says to update a server without the route', async () => {
+    server.use(
+      ...handlers(),
+      http.put(directPath, () =>
+        HttpResponse.json(
+          { error: { code: 'not_found', message: 'route not found' } },
+          { status: 404 },
+        ),
+      ),
+    )
+    const view = renderPanel(FIRST, { is_direct: false })
+    const { section, box } = await directBox(view)
+    fireEvent.click(box)
+    expect((await within(section).findByRole('alert')).textContent).toBe(
+      DIRECT_UNSUPPORTED_MESSAGE,
+    )
   })
 })

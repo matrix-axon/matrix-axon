@@ -185,6 +185,7 @@ function roomsStub() {
     setRoomTopic: () => Promise.resolve({ ok: true as const }),
     setRoomAvatar: () => Promise.resolve({ ok: true as const }),
     removeRoomAvatar: () => Promise.resolve({ ok: true as const }),
+    setDirect: () => Promise.resolve({ ok: true as const }),
     joinRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     knockRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     createRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
