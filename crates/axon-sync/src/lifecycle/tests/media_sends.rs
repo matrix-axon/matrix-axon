@@ -291,3 +291,67 @@ async fn logout_without_sync_closes_at_once_and_delete_stops_sends() {
         [(acct.account_id, false), (acct.account_id, false)]
     );
 }
+
+/// Review finding (#1552): a close that fails still takes the cached
+/// client and invalidates the session, since the close needs only the
+/// store. The logout fails, and a retry finishes the close.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_failed_close_still_ends_the_session_and_a_retry_finishes_it() {
+    let worker = Arc::new(Worker::default());
+    let lc = lifecycle_with_worker(&worker).await;
+    let user = format!("@logout-media-{}:localhost", Uuid::new_v4());
+    let acct = lc.store.upsert_account(&user, HS).await.unwrap();
+    let (send_id, _) = unknown_send(&lc.store, acct.account_id, &user).await;
+    // `server_versions` skips the discovery request, so this builds offline.
+    let client = matrix_sdk::Client::builder()
+        .homeserver_url("http://127.0.0.1:9")
+        .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+        .build()
+        .await
+        .expect("offline client");
+    lc.manager.inject_for_test(acct.account_id, client).await;
+
+    // The close's update of this account's sends fails.
+    let trigger = format!("logout_close_{}", Uuid::new_v4().simple());
+    let exec = |sql: String| {
+        let pool = lc.store.pool().clone();
+        async move {
+            sqlx_core::query::query(&sql).execute(&pool).await.unwrap();
+        }
+    };
+    exec(format!(
+        "CREATE FUNCTION {trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN RAISE EXCEPTION 'injected failure'; END $$"
+    ))
+    .await;
+    exec(format!(
+        "CREATE TRIGGER {trigger} BEFORE UPDATE ON media_sends FOR EACH ROW \
+         WHEN (NEW.account_id = '{}') EXECUTE FUNCTION {trigger}()",
+        acct.account_id
+    ))
+    .await;
+    let failed = lc.logout(acct.account_id).await;
+    exec(format!("DROP TRIGGER {trigger} ON media_sends")).await;
+    exec(format!("DROP FUNCTION {trigger}()")).await;
+
+    assert!(failed.is_err(), "the close failed");
+    assert!(
+        lc.manager.take(acct.account_id).await.is_none(),
+        "the session ended anyway"
+    );
+    assert!(
+        send(&lc.store, acct.account_id, send_id)
+            .await
+            .reconciliation_open
+    );
+
+    lc.logout(acct.account_id).await.expect("a retry succeeds");
+    assert!(
+        !send(&lc.store, acct.account_id, send_id)
+            .await
+            .reconciliation_open
+    );
+
+    delete_account(&lc.store, acct.account_id).await;
+}

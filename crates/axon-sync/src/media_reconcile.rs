@@ -324,6 +324,11 @@ mod sync_tests {
             .await
             .unwrap();
         let account_id = account.account_id;
+        // Signed in on the device its sends are accepted under.
+        store
+            .set_account_matrix_session(account_id, DEVICE, "token", "test-key")
+            .await
+            .unwrap();
         let room_id: OwnedRoomId = format!("!reconcile-{}:localhost", Uuid::new_v4())
             .parse()
             .unwrap();

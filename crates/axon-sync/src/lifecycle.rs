@@ -1618,9 +1618,14 @@ impl AccountLifecycle {
         // as `Draining` and leaves the row `deactivated` for a retry to reap.
         self.reap_task(account_id).await?;
         // With sync stopped, close reconciliation for good on what it did not
-        // resolve, then take + upstream-invalidate the cached client.
-        self.settle_media_sends(account_id).await?;
+        // resolve, then take + upstream-invalidate the cached client. The
+        // close needs only the store, so the session goes whatever it
+        // returns: a `deactivated` account must not keep a live client. A
+        // failed close is finished by a retry, which the `Deactivated` arm
+        // above lets through, or by the next boot.
+        let settled = self.settle_media_sends(account_id).await;
         self.invalidate_session(account_id).await;
+        settled?;
 
         tracing::info!(%account_id, user_id = %account.user_id, "account logged out");
         Ok(())

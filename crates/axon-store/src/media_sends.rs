@@ -761,6 +761,13 @@ impl Store {
                 settled.push(send);
             }
         }
+        // Unlike the sweep below, finishing a logout is not best effort.
+        // Nothing later does it again before a login can make the account
+        // `active`. Each step is one statement over the logged-out accounts'
+        // rows, with no single send to skip. So a failure here is a failing
+        // database, like one in the steps above, and Axon does not start.
+        // Without this step, a queued attempt of a logged-out account would
+        // wait for a sync that never comes, or run under the next session.
         let failed = self
             .fail_queued_media_sends_at_logout(None, retry_retention)
             .await?;
@@ -775,6 +782,8 @@ impl Store {
                 Vec::new()
             }
         };
+        // Not best effort, as above: left open, a send could still be settled
+        // by the next session's sync, which the close exists to prevent.
         let closed = self.close_media_send_reconciliation(None).await?;
         let requeued = requeued
             .into_iter()
