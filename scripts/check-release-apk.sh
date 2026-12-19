@@ -7,7 +7,10 @@
 # Fails unless the APK is signed by exactly that certificate, is our package at
 # that version, holds arm64 code only, is not debuggable, and carries the
 # Firebase configuration the Google services plugin compiles in. Without the
-# last, the app installs and runs and can never register for push.
+# last, the app installs and runs and can never register for push. So it does if
+# the Firebase API key does not list the signing certificate, which is checked
+# by asking Firebase (`lib/firebase-cert-check.py`); FIREBASE_CHECK=no skips
+# that, for a rehearsal whose key and configuration are made up.
 #
 # Needs ANDROID_HOME, for apksigner and aapt2.
 set -euo pipefail
@@ -61,5 +64,10 @@ fi
 resources=$("$build_tools/aapt2" dump resources "$apk")
 grep -q 'string/google_app_id' <<<"$resources" ||
 	fail "no google_app_id resource: google-services.json did not reach the build"
+
+if [ "${FIREBASE_CHECK:-yes}" != no ]; then
+	python3 "$(dirname "${BASH_SOURCE[0]}")/lib/firebase-cert-check.py" "$apk" ||
+		fail "the Firebase check did not pass"
+fi
 
 echo "$apk: $package $got_version ($abi), signed by $got_cert"

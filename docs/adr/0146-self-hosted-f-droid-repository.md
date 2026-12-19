@@ -95,6 +95,8 @@ The key inside `google-services.json` is restricted in Google Cloud Console to t
 A key restricted by certificate rejects requests from an app signed by a key it has not been told about, so the distribution key's SHA-1 is added next to Play's before the first release.
 The SHA-1 that counts for Play is the one of its app signing certificate, shown in Play Console under App integrity, and not the upload key's: Play re-signs what it delivers.
 That one was missing from the restriction when it was first checked, and Firebase refused a request carrying it (HTTP 403) until it was added.
+The console's labels are not enough: a later Play build was signed by a certificate other than the one labelled as the app signing key, and could not register.
+The release check and `package-android.sh --upload` now read the certificate from the signed APK and ask Firebase whether it is accepted.
 
 ### 5. A separate repository publishes the F-Droid index
 

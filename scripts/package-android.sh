@@ -62,6 +62,10 @@ Usage: scripts/package-android.sh [options]
                        draft    leave it as a DRAFT release; testers see nothing
                                 until it is completed in Play Console
                        release  roll it out to the track
+                       After draft or release, the APKs Play signed are
+                       downloaded and their certificates checked against
+                       Firebase. Use draft first: a refused certificate is then
+                       found before testers have the build.
   --install            adb install the built APK (uses ANDROID_SERIAL or the
                        only connected device/emulator). Needs --debug or
                        --sign: an unsigned release APK is refused.
@@ -72,6 +76,10 @@ Environment for --version-code auto and --upload:
                               invited in Play Console with permission to view
                               the app and its releases (and, for --upload, to
                               release to testing tracks); never in the repo
+
+A signed bundle (--aab --sign) also needs
+clients/web/src-tauri/google-services.json: without it the app cannot register
+for push.
 
 Environment for --sign:
   ANDROID_KEYSTORE            path to the keystore (never in the repo): the
@@ -190,6 +198,14 @@ if [ -n "$upload_mode" ]; then
       exit 2
     fi
   done
+fi
+# A signed bundle is one that goes to Play. Without this file it builds, installs
+# and can never register for push. An unsigned bundle is only a compile check
+# (`android-build.yml`), so it may go without.
+if [ "$aab" -eq 1 ] && [ "$sign" -eq 1 ] &&
+  [ ! -f "$(dirname "${BASH_SOURCE[0]}")/../clients/web/src-tauri/google-services.json" ]; then
+  echo "error: no clients/web/src-tauri/google-services.json; a bundle built without it cannot register for push. It is gitignored, so each checkout needs its own copy" >&2
+  exit 2
 fi
 if [ "$sign" -eq 1 ]; then
   : "${ANDROID_KEYSTORE:?set ANDROID_KEYSTORE to the signing keystore path (keep it outside the repo)}"
@@ -510,6 +526,18 @@ if [ -n "$upload_mode" ]; then
     --track internal --mode "$upload_mode" --name "$built_name ($built_code)" \
     --expect-version-code "$built_code") || exit 1
   echo "==> Play accepted versionCode $uploaded_code ($upload_mode)"
+
+  # Play signs what it delivers with its own keys, so this is the first moment
+  # the certificate a tester's device will present exists.
+  if [ "$upload_mode" = "check" ]; then
+    echo "==> not checking Firebase: check mode discards the upload, so Play signs nothing"
+  else
+    echo "==> checking that Firebase accepts the certificates Play signs with"
+    if ! python3 "$repo_root/scripts/lib/play-check-cert.py" "$package" "$uploaded_code"; then
+      echo "error: the upload succeeded (versionCode $uploaded_code), but the Firebase check did not pass; see above. A refused certificate is fixed in Google Cloud Console, with no new build. To check again: python3 scripts/lib/play-check-cert.py $package $uploaded_code" >&2
+      exit 1
+    fi
+  fi
 fi
 
 if [ "$install_app" -eq 1 ]; then

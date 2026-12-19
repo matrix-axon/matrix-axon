@@ -33,6 +33,8 @@ on:
       - 'scripts/package-android.sh'
       - 'scripts/sign-apk.sh'
       - 'scripts/check-release-apk.sh'
+      - 'scripts/lib/firebase-cert-check.py'
+      - 'scripts/lib/play-next-version-code.py'
       - 'scripts/release-version.sh'
       - 'scripts/bundle-version.sh'
       - '.github/actions/check-environment/**'
@@ -234,6 +236,9 @@ jobs:
         run: rm -rf "$RUNNER_TEMP/signing"
 
       - name: Check the APK
+        env:
+          # A rehearsal's Firebase project does not exist.
+          FIREBASE_CHECK: ${{ env.RELEASE == 'true' && 'yes' || 'no' }}
         run: |
           version=$(scripts/release-version.sh print)
           scripts/check-release-apk.sh app-universal-release-signed.apk "$EXPECTED_CERT_SHA256" "$version"
