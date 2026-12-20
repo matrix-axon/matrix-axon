@@ -20,7 +20,12 @@ The operator selects hosted delivery in setup or configuration, and the user gra
 The operator needs outbound HTTPS and the user uses their existing Axon sign-in.
 Upgrades preserve the existing configuration until the operator selects hosted delivery.
 Direct APNs and FCM remain available for custom builds and independent deployments.
-Each registration uses one delivery path, and explicit direct credentials take precedence for their provider.
+Axon selects delivery independently for APNs and FCM.
+A configured direct sender takes precedence for its provider.
+For example, with hosted delivery enabled and only direct APNs credentials configured, Apple devices use direct delivery and enrolled Android devices use the gateway.
+When a provider switches to direct delivery or is disabled, Axon detaches its hosted bindings and records their revocation before enabling sends under the new configuration.
+Switching back to hosted delivery requires fresh enrollment for that provider.
+Each send selects one transport, and a failure on that transport ends the send.
 Gateway downtime drops affected hosted sends while sync, sign-in, and foreground notifications continue.
 
 ```text
@@ -51,7 +56,7 @@ Its built-in handlers translate Matrix notifications into their own payloads, so
 Use a versioned HTTPS interface for enrollment, sends, and revocation.
 The only notification operations are an activity alert, an APNs badge update, and an FCM room-read clear.
 The gateway renders or validates the fixed generic alert and selects the official app topic or project itself.
-Its send request selects one enrolled device and accepts only the routing data for that operation.
+Its send request selects one enrolled device and accepts only the data required for that operation.
 
 Hosted alerts use the existing `Axon` / `New activity` banner and current tap routing fields for the local Axon account, room, event, and optional thread.
 The gateway and Apple or Google can see those IDs where present, delivery timing, the device target, and any included badge count.
@@ -62,7 +67,15 @@ The staging review verifies redaction at the gateway, reverse proxy, and provide
 
 Provider acceptance means handoff to Apple or Google.
 Use distinct results for acceptance, a confirmed invalid target, an expired or revoked gateway binding, and a temporary failure or rate limit.
-Only an authoritative provider verdict may remove the matching device registration, and that verdict must still apply to its current generation.
+The send request carries the binding ID and an opaque Axon registration generation.
+Axon assigns a fresh generation when a device registers again or its ownership, token, environment, or hosted binding changes.
+The gateway echoes the binding ID and generation from the request in its result.
+For APNs `410 Unregistered`, the result also carries Apple's invalidation timestamp in milliseconds.
+Axon accepts that result for cleanup only if the timestamp is strictly newer than the registration's `updated_at` and the binding ID and generation still match.
+Without a usable timestamp, Axon retains the registration.
+Other definitive invalid-target responses also require a matching binding ID and generation.
+Axon checks those values in the same database operation that deletes the registration.
+A refresh that commits first leaves the newer registration intact.
 An expired gateway binding calls for re-enrollment.
 Ambiguous sends expire without automatic replay, so a timeout cannot create duplicate alerts or replay an old read clear.
 Bound request sizes, pending enrollments, connection concurrency, provider time, and rates per source and enrolled device.
@@ -71,16 +84,29 @@ Bound request sizes, pending enrollments, connection concurrency, provider time,
 
 Keep the existing authenticated device registration and its Axon-session ownership.
 Add hosted enrollment alongside it.
-On a foreground enable or renewal, the Axon server starts a short-lived challenge for its current registration and the gateway sends it through the provider to that device.
-The app completes only an attempt it initiated for the same Axon connection, and submits the challenge response through that authenticated Axon session.
-For APNs, prototype a remote alert handled by the foreground notification delegate.
-For FCM, use a data message handled by the foreground app.
-Normal enrollment should complete through the notification enable flow without asking the user to copy a code.
-If the device is suspended or the challenge expires, resume on the next foreground attempt. [Axon iOS notification delegate](../../clients/web/src-tauri/remote-push/ios/Sources/tauri-plugin-remote-push/RemotePushPlugin.swift) · [Apple background update delivery](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app)
+Axon creates and persists a random installation ID for the lifetime of its database and uses it to namespace enrollment and identify the instance in gateway requests.
+The installation ID is public metadata. The gateway authorizes sends and revocations with the capability issued for a specific installation and binding.
 
-The gateway grants a revocable, expiring send capability scoped to that instance and device binding after successful proof of delivery.
-The Axon server keeps the capability with the registration for server-to-gateway use.
-An enrollment attempt has a stable identity so lost responses and duplicate completions can recover the same binding without creating another working capability.
+On a foreground enable or renewal, the app creates an unpredictable attempt ID and records the Axon connection and authenticated session that initiated it.
+The Axon server binds that attempt to its current registration and asks the gateway to deliver a short-lived, single-use challenge to the device.
+The start response carries enrollment status. The provider delivers the challenge, and the app returns it only for a matching pending attempt through the same authenticated Axon session.
+The gateway verifies the proof against the pending installation, attempt, provider, environment, and device token before issuing a binding.
+The Axon server attaches the result only if the initiating session still owns the same registration generation.
+Knowing a device token or another installation's ID is insufficient to enroll for that device.
+
+APNs enrollment uses a silent background push with `content-available: 1`, push type `background`, priority 5, and no alert, sound, or badge.
+The iOS and iPadOS apps enable the remote notifications background mode and receive the challenge through the app delegate.
+FCM enrollment uses a data-only message.
+On either platform, the app completes enrollment only while foregrounded.
+It can hold a matching challenge in memory if the user backgrounds the app, then submit it on return while the attempt and challenge are still valid.
+Apple can delay or drop background pushes. On expiry or if the challenge is lost, the app offers a foreground retry subject to the enrollment rate limit. [Apple background update delivery](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app)
+
+The gateway grants an opaque, revocable, expiring bearer capability scoped to the installation ID and one binding.
+The binding fixes the provider, environment, official app, and device token at enrollment.
+The gateway verifies that the capability matches the requested installation and binding and derives the device target from the binding.
+A separate installation can obtain its own binding to the same device only after the device completes a separate enrollment for that installation.
+The Axon server keeps the capability with the registration for server-to-gateway use, protected at rest.
+The gateway treats duplicate completions with the same valid proof as a retry of the original attempt, recovering the same binding without creating another working capability.
 Token rotation or transfer to another session on the instance supersedes the previous binding.
 When the server applies a registration removal, sign-out, or session revocation, it disables local sends and records the gateway revocation in the same database transaction.
 The server retries pending gateway revocations across outages and restarts until the gateway acknowledges them or the binding expires.
@@ -94,10 +120,23 @@ Each step is a separate PR, starting with this ADR as its own docs PR.
 The gateway remains private through the device pilot.
 
 1. **Axon server — extract the delivery boundary.** Separate push decisions, rendering inputs, and registration cleanup from provider delivery at `axon-sync`'s existing send boundary. Preserve direct behavior, including coalescing, deadlines, and configuration. Capture the current alert, badge, and room-read behavior and the stale-token response cases in fixtures usable by the gateway work.
-2. **Gateway — prototype the provider adapter.** Add the versioned request and result contract, run a pinned Gorush behind an internal adapter, and compare outgoing APNs and FCM requests against the fixtures with fake providers. Cover APNs production and sandbox, badge zero, FCM channel and tag, data-only clearing, invalid-token responses, timeouts, and secret redaction. Record whether upstream Gorush can be used as-is. If a patch or the shared Axon sender is needed, land that provider change in a separate PR before enabling the gateway, with no public deployment in either PR.
-3. **Gateway — add device authorization.** Implement bounded enrollment challenges, durable bindings, capability validation, structured provider results, and idempotent revocation. Test cross-device and cross-instance denial, duplicate completion, expired challenges, late provider responses, restart recovery, rate limits, and logging with synthetic values. Keep the service private.
-4. **Axon server — add hosted delivery.** Add the hosted transport behind an explicit configuration switch, plus additive enrollment endpoints and status fields. Keep `push.apns` and `push.fcm` in `GET /v1/status` as indicators for direct provider configuration and advertise hosted capability separately. Reuse the existing device registration, wire session teardown and token rotation to the binding and revocation lifecycle, and exercise both delivery modes against a fake gateway. Document configuration and regenerate any mechanical OpenAPI client artifacts in this PR.
-5. **Packaged mobile client — enroll and report status.** Extend the Tauri notification plugin and shared mobile settings flow to enroll or renew while foregrounded, report pending enrollment or errors, and disclose generic alert text for hosted delivery. Preserve the direct flow on servers without the hosted capability. Verify both upgrade orders. A new server with an older app continues to support direct push, and hosted eligibility requires an app that can complete enrollment.
+2. **Gateway — prototype the provider adapter.** Add the versioned request and result contract, run a pinned Gorush behind an internal adapter, and compare outgoing APNs and FCM requests against the fixtures with fake providers.
+   Cover APNs production and sandbox, badge zero, FCM channel and tag, data-only clearing, invalid-token responses, timeouts, and secret redaction.
+   Include the silent APNs challenge and confirm that `410 Unregistered` results preserve Apple's timestamp on the wire.
+   Record whether upstream Gorush can be used as-is.
+   If a patch or the shared Axon sender is needed, land that provider change in a separate PR before enabling the gateway, with no public deployment in either PR.
+3. **Gateway — add device authorization.** Implement bounded enrollment challenges, durable bindings, capability validation, structured provider results, and idempotent revocation.
+   Test cross-device and cross-instance denial, duplicate completion, expired challenges, late provider responses, restart recovery, rate limits, and logging with synthetic values.
+   Verify that knowing a token alone cannot complete enrollment and that separate authorized enrollments for the same device have independent revocations.
+   Keep the service private.
+4. **Axon server — add hosted delivery.** Add the hosted transport behind an explicit configuration switch, plus additive enrollment endpoints and status fields.
+   Keep `push.apns` and `push.fcm` in `GET /v1/status` as indicators for direct provider configuration and advertise hosted capability separately.
+   Reuse the existing device registration and wire session teardown and token rotation to the binding and revocation lifecycle.
+   Use a fake gateway to exercise mixed delivery modes, switching to direct during a gateway outage, and a late rejection after re-registration.
+   Document configuration and regenerate any mechanical OpenAPI client artifacts in this PR.
+5. **Packaged mobile client — enroll and report status.** Extend the Tauri notification plugin and shared mobile settings flow to enroll or renew while foregrounded, report pending enrollment or errors, and disclose generic alert text for hosted delivery.
+   Verify both upgrade orders.
+   A new server with an older app continues to support direct push, and hosted eligibility requires an app that can complete enrollment.
 6. **Deployment — stage a restricted pilot.** Add the private deployment, provider credential rotation, redacted metrics and logs, rate limits, and a rollback runbook. Register official builds with a staging gateway and run the device acceptance below. The pilot must also prove delivery from a self-hosted server with neither provider key installed.
 7. **Deployment — release hosted delivery as an opt-in.** Enable public enrollment after the pilot passes and publish the operator setup, mobile setup, and privacy disclosures. Document how to disable enrollment or delivery at the gateway and how operators can select direct delivery if they hold matching credentials. Keep production credentials on the gateway.
 
@@ -106,9 +145,13 @@ The gateway remains private through the device pilot.
 - Produce a generic visible alert on suspended iOS, iPadOS, and Android devices using the official builds. Tap through to the expected room or thread under the correct Axon account.
 - Read from another client and verify Apple badge reduction and clearing to zero, plus Android withdrawal of the notification for the room that was read.
 - Complete enrollment, cancel it, retry after a timeout, refresh the Axon session, rotate the provider token, and confirm that sign-out and revoked sessions stop new sends.
+- On iOS and iPadOS, background the app between starting enrollment and receiving the challenge.
+  Verify that the challenge causes no banner, sound, or badge change and that enrollment can finish on return or after a foreground retry.
 - Interrupt the gateway during delivery and during revocation, restart it, and confirm that chat still works, no stale notification is replayed, and retries converge. Confirm direct delivery still works with the gateway disabled.
 
 ### Decisions before public rollout
 
 Set enrollment expiry, renewal windows, rate limits, and operational log retention from pilot evidence.
+Step 3 defines per-installation quotas and retains pre-enrollment limits that work without a verified installation.
+Step 6 documents provider credential storage and rotation, including whether the deployment needs a managed key service or hardware-backed custody.
 Assign ownership for the gateway deployment, provider credential rotation, and outage response before enabling public enrollment.
