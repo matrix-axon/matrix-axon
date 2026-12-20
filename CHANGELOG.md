@@ -3,6 +3,26 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.13 - 2026-12-20
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(server): settle asynchronous media sends at logout by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1552
+* feat(web): notification glyph, mark a room as a DM, shorter Room Information details by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1561
+* feat(web): show sender-mismatch warnings and encryption details by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1567
+* feat(web): edit Matrix account profiles by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1570
+* feat(tui): paginate and search /whereami members by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1571
+#### Documentation
+* docs(adr): propose a hosted mobile push gateway by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1568
+#### Build and CI
+* ci: gate rustdoc warnings in the pre-push hooks and CI by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1559
+* fix(ci): wait for a downloaded iOS simulator before the launch check installs by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1572
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.12...v0.3.13
+
 ## v0.3.12 - 2026-12-19
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
