@@ -310,9 +310,20 @@ boot_simulator() {
 
 # True when simctl's reply is CoreSimulator dropping the device, which a downloaded
 # runtime has done in the seconds after bootstatus reported it finished (#1541).
+# simctl also exits 148 for "Invalid device" and "No devices are booted."
 retryable_simulator_error() {
   printf '%s\n' "$1" | grep -Eq \
-    'Connection interrupted|Invalid device state|Mach error -308|\(ipc/mig\) server died'
+    'Connection interrupted|Invalid device state|Invalid device|Mach error -308|\(ipc/mig\) server died|No devices are booted|device is not booted'
+}
+
+# 148 is simctl's invalid-or-unbooted device status; 124 is with_timeout giving up.
+retryable_simulator_status() {
+  [ "$1" -eq 148 ] || [ "$1" -eq 124 ]
+}
+
+simulator_failure_retryable() {
+  retryable_simulator_status "$1" && return 0
+  retryable_simulator_error "$2"
 }
 
 # bootstatus finishing is not enough on a runtime that has just been downloaded: on
@@ -381,12 +392,13 @@ if [ -n "${LAUNCH_CHECK_IOS:-}" ]; then op_scale=3; fi
 install_app() {
   local status=0
   install_out=$(with_timeout $((300 * op_scale)) xcrun simctl install "$udid" "$app" 2>&1) || status=$?
+  install_status=$status
   if [ -n "$install_out" ]; then printf '%s\n' "$install_out"; fi
   return "$status"
 }
 
 if ! install_app; then
-  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && retryable_simulator_error "$install_out"; then
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$install_status" "$install_out"; then
     echo "    install failed because the simulator was not ready; rebooting and trying once more" >&2
     reboot_simulator
     ensure_downloaded_runtime_ready
@@ -406,10 +418,11 @@ note "launching $bundle_id"
 launch_app() {
   local status=0
   launch=$(with_timeout $((180 * op_scale)) xcrun simctl launch "$udid" "$bundle_id" 2>&1) || status=$?
+  launch_status=$status
   return "$status"
 }
 if ! launch_app; then
-  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && retryable_simulator_error "$launch"; then
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$launch_status" "$launch"; then
     echo "    launch failed because the simulator was not ready; rebooting and trying once more" >&2
     reboot_simulator
     ensure_downloaded_runtime_ready
@@ -424,14 +437,62 @@ if ! launch_app; then
   fi
 fi
 echo "    $launch"
-sleep "$settle"
 
 # The app's process id from the simulator's launchd: a number while it runs, "-" once
-# it has exited.
-pid=$(
-  xcrun simctl spawn "$udid" launchctl list 2>/dev/null \
-    | awk -v id="UIKitApplication:$bundle_id" 'index($3, id) == 1 { print $1; exit }'
-)
+# it has exited. The spawn is the same probe as the ready wait: after launch on a
+# downloaded runtime it has returned simctl 148 with the device already gone, and
+# discarding that status under pipefail ended the script with no diagnostics.
+read_app_pid() {
+  local listed="" status=0 parsed=""
+  listed=$(with_timeout "$ready_probe_seconds" xcrun simctl spawn "$udid" launchctl list 2>&1) || status=$?
+  app_pid_listed=$listed
+  app_pid_status=$status
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$listed" >&2
+    return "$status"
+  fi
+  parsed=$(
+    printf '%s\n' "$listed" \
+      | awk -v id="UIKitApplication:$bundle_id" 'index($3, id) == 1 { print $1; exit }'
+  )
+  pid=$parsed
+}
+
+settle_and_read_pid() {
+  local status=0
+  sleep "$settle"
+  pid=""
+  read_app_pid || status=$?
+  return "$status"
+}
+
+if ! settle_and_read_pid; then
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$app_pid_status" "$app_pid_listed"; then
+    echo "    could not ask the simulator whether the app was still running; rebooting and trying once more" >&2
+    keep_simulator_diagnostics
+    reboot_simulator
+    ensure_downloaded_runtime_ready
+    if ! install_app; then
+      keep_simulator_diagnostics
+      die "the simulator would not install the app" 1
+    fi
+    # Crash reports newer than this marker are this second launch's.
+    touch "$started_marker"
+    note "launching $bundle_id"
+    if ! launch_app; then
+      keep_simulator_diagnostics
+      die "simctl could not launch it: $launch" 1
+    fi
+    echo "    $launch"
+    if ! settle_and_read_pid; then
+      keep_simulator_diagnostics
+      die "could not ask the simulator whether the app was still running: $app_pid_listed" 1
+    fi
+  else
+    keep_simulator_diagnostics
+    die "could not ask the simulator whether the app was still running: $app_pid_listed" 1
+  fi
+fi
 reports_dir="$HOME/Library/Logs/DiagnosticReports"
 crashes=$(find "$reports_dir" -maxdepth 1 -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$started_marker" 2>/dev/null \
   | grep -i -e "/axon" -e "$bundle_id" || true)

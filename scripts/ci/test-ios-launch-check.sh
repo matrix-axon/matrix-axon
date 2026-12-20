@@ -29,11 +29,13 @@ pass() { echo "ok:   $1"; }
 functions="$work/functions.sh"
 printf 'note() { :; }\n' >"$functions"
 for name in with_timeout remove_created_sim keep_simulator_diagnostics \
-  retryable_simulator_error simulator_is_ready wait_until_simulator_ready; do
+  retryable_simulator_error retryable_simulator_status simulator_failure_retryable \
+  simulator_is_ready wait_until_simulator_ready read_app_pid; do
   sed -n "/^$name() {/,/^}/p" "$script" >>"$functions"
 done
 grep -q '^keep_simulator_diagnostics() {' "$functions" || { echo "could not cut the functions out of $script" >&2; exit 2; }
 grep -q '^wait_until_simulator_ready() {' "$functions" || { echo "could not cut the ready-wait functions out of $script" >&2; exit 2; }
+grep -q '^read_app_pid() {' "$functions" || { echo "could not cut read_app_pid out of $script" >&2; exit 2; }
 
 # Stubs: xcrun records what it was asked and, when told to, fails; log always fails.
 # Ready-wait tests set STUB_DEVICE_STATE and the spawn controls; the older cases
@@ -49,6 +51,10 @@ if [ "$1" = simctl ] && [ "$2" = list ] && [ "$3" = devices ] && [ -n "${STUB_DE
   exit 0
 fi
 if [ "$1" = simctl ] && [ "$2" = spawn ]; then
+  if [ -n "${STUB_SPAWN_STATUS:-}" ]; then
+    echo "Invalid device: ${STUB_UDID:-U}" >&2
+    exit "$STUB_SPAWN_STATUS"
+  fi
   if [ -n "${STUB_SPAWN_ALWAYS_FAIL:-}" ]; then exit 1; fi
   if [ -n "${STUB_SPAWN_FAILS_UNTIL:-}" ]; then
     n=0
@@ -58,6 +64,7 @@ if [ "$1" = simctl ] && [ "$2" = spawn ]; then
     [ "$n" -ge "$STUB_SPAWN_FAILS_UNTIL" ] || exit 1
   fi
   echo "PID Status Label"
+  echo "${STUB_APP_PID:-99} 0 UIKitApplication:${STUB_BUNDLE_ID:-org.matrixaxon.axon}[0x0]"
   exit 0
 fi
 echo "simctl output for: $*"
@@ -178,6 +185,38 @@ else
   fail "an ordinary install failure was treated as retryable" "output: [$out]"
 fi
 
+CASE_CODE='retryable_simulator_error "Invalid device: U"'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "Invalid device is a retryable simulator error"
+else
+  fail "Invalid device was not treated as retryable" "output: [$out]"
+fi
+
+CASE_CODE='retryable_simulator_status 148'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "simctl status 148 is retryable"
+else
+  fail "simctl status 148 was not treated as retryable" "output: [$out]"
+fi
+
+CASE_CODE='if retryable_simulator_status 1; then exit 1; fi'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "an ordinary simctl status is not retryable"
+else
+  fail "an ordinary simctl status was treated as retryable" "output: [$out]"
+fi
+
+CASE_CODE='simulator_failure_retryable 148 ""'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "status 148 is retryable even when simctl printed nothing"
+else
+  fail "status 148 with empty output was not treated as retryable" "output: [$out]"
+fi
+
 : >"$work/calls"
 CASE_CODE="$ready_setup; simulator_is_ready"
 out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted)
@@ -222,6 +261,25 @@ if [ "$out" = survived ]; then
   pass "the ready wait gives up when launchd never answers"
 else
   fail "the ready wait did not give up" "output: [$out]"
+fi
+
+# --- post-launch pid probe ----------------------------------------------------------
+pid_setup='udid="U"; bundle_id="org.matrixaxon.axon"; ready_probe_seconds=1'
+
+CASE_CODE="$pid_setup; read_app_pid; [ \"\$pid\" = 43897 ]"
+out=$(run_case x STUB_UDID=U STUB_APP_PID=43897 STUB_BUNDLE_ID=org.matrixaxon.axon)
+if [ "$out" = survived ]; then
+  pass "the pid probe reads the running app from launchctl"
+else
+  fail "the pid probe did not read the running app" "output: [$out]"
+fi
+
+CASE_CODE="$pid_setup; if read_app_pid; then exit 1; fi; [ \"\$app_pid_status\" -eq 148 ]"
+out=$(run_case x STUB_UDID=U STUB_SPAWN_STATUS=148)
+if [ "$out" = survived ]; then
+  pass "the pid probe reports simctl 148 instead of ending the script"
+else
+  fail "the pid probe did not survive simctl 148" "output: [$out]"
 fi
 
 # --- what the script does not do ----------------------------------------------------
