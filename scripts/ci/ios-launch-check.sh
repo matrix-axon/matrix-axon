@@ -45,6 +45,8 @@
 #                             launch, or the post-launch pid probe fails because
 #                             the runtime or device has gone. After launch on that
 #                             runtime, the pid probe waits until launchd answers.
+#                             The SDK lanes keep an unbounded pid probe: a 10s
+#                             spawn timeout failed a successful xcode-27 launch.
 #
 # Exit status: 0 if the app was running after it settled and no crash report was
 # written; 1 if it was not, or crashed; 2 for a problem with the setup.
@@ -331,7 +333,7 @@ boot_simulator() {
 # simctl also exits 148 for "Invalid device" and "No devices are booted."
 retryable_simulator_error() {
   printf '%s\n' "$1" | grep -Eq \
-    'Connection interrupted|Invalid device state|Invalid device|Mach error -308|\(ipc/mig\) server died|No devices are booted|device is not booted'
+    'Connection interrupted|Invalid device|Mach error -308|\(ipc/mig\) server died|No devices are booted|device is not booted'
 }
 
 # 148 is simctl's invalid-or-unbooted device status; 124 is with_timeout giving up.
@@ -565,7 +567,14 @@ echo "    $launch"
 # discarding that status under pipefail ended the script with no diagnostics.
 read_app_pid() {
   local listed="" status=0 parsed=""
-  listed=$(with_timeout "$ready_probe_seconds" xcrun simctl spawn "$udid" launchctl list 2>&1) || status=$?
+  # The 10s spawn bound belongs to the downloaded-runtime ready wait. On the SDK
+  # lanes that same bound ended a successful launch: xcode-27 spawned launchctl
+  # for more than 10s after the app was already running.
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ]; then
+    listed=$(with_timeout "$ready_probe_seconds" xcrun simctl spawn "$udid" launchctl list 2>&1) || status=$?
+  else
+    listed=$(xcrun simctl spawn "$udid" launchctl list 2>&1) || status=$?
+  fi
   app_pid_listed=$listed
   app_pid_status=$status
   if [ "$status" -ne 0 ]; then

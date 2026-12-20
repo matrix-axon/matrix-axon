@@ -83,6 +83,9 @@ if [ "$1" = simctl ] && [ "$2" = spawn ]; then
     echo "$n" >"$STUB_SPAWN_COUNT"
     [ "$n" -ge "$STUB_SPAWN_FAILS_UNTIL" ] || exit 1
   fi
+  if [ -n "${STUB_SPAWN_SLEEP:-}" ]; then
+    sleep "$STUB_SPAWN_SLEEP"
+  fi
   echo "PID Status Label"
   echo "${STUB_APP_PID:-99} 0 UIKitApplication:${STUB_BUNDLE_ID:-org.matrixaxon.axon}[0x0]"
   exit 0
@@ -522,6 +525,22 @@ if [ "$out" = survived ]; then
   pass "the SDK lane still reads the pid without the downloaded-runtime wait"
 else
   fail "the SDK lane pid probe changed" "output: [$out]"
+fi
+
+CASE_CODE="$settle_setup; ready_probe_seconds=1; settle_and_read_pid; [ \"\$pid\" = 99 ]"
+out=$(run_case x STUB_UDID=U STUB_APP_PID=99 STUB_BUNDLE_ID=org.matrixaxon.axon STUB_SPAWN_SLEEP=2)
+if [ "$out" = survived ]; then
+  pass "the SDK lane waits for a pid probe slower than the ready-probe timeout"
+else
+  fail "the SDK lane pid probe used the downloaded-runtime timeout" "output: [$out]"
+fi
+
+CASE_CODE="$settle_setup; LAUNCH_CHECK_IOS=26.0; ready_probe_seconds=1; if settle_and_read_pid; then exit 1; fi; [ \"\$app_pid_status\" -eq 124 ]"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_APP_PID=99 STUB_BUNDLE_ID=org.matrixaxon.axon STUB_SPAWN_SLEEP=2)
+if [ "$out" = survived ]; then
+  pass "the downloaded-runtime pid probe still times out a slow launchctl"
+else
+  fail "the downloaded-runtime pid probe did not time out a slow launchctl" "output: [$out]"
 fi
 
 # --- what the script does not do ----------------------------------------------------
