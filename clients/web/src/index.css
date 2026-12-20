@@ -1536,7 +1536,28 @@ h2 {
   margin-top: 0;
 }
 
+.account-profile-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  position: relative;
+  margin-top: 0.75rem;
+  max-width: 28rem;
+}
+
+.account-profile-editor > p {
+  margin: 0;
+}
+
+.account-profile-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
 .account-display-name {
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-weight: 600;
 }
@@ -1550,6 +1571,211 @@ h2 {
 
 .account-card-actions > button {
   padding-inline: 0.4rem;
+}
+
+.account-card-mobile {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.account-card-mobile .account-identity {
+  flex-wrap: nowrap;
+  gap: 0.75rem;
+}
+
+.account-identity .room-avatar {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 10px;
+  font-size: 1rem;
+}
+
+.account-identity-text {
+  min-inline-size: 0;
+}
+
+.account-identity-text > .account-display-name {
+  display: block;
+  font-size: 1.1rem;
+}
+
+.account-card-mobile .copyable-text {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.account-mxid {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.account-mxid strong {
+  color: var(--fg);
+}
+
+.account-card-mobile .account-profile-summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+}
+
+.account-lifecycle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.account-lifecycle > span:first-child {
+  text-transform: capitalize;
+}
+
+.account-card-mobile .account-profile-summary > button,
+.account-card-mobile .account-section-content button:not(.copyable-text),
+.account-card-mobile .account-profile-editor button:not(.avatar-view-button),
+.account-card-mobile .avatar-picker-file,
+.account-card-mobile > button {
+  min-block-size: 2.75rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+
+.account-card-mobile .account-profile-editor {
+  margin: 0;
+  max-width: none;
+}
+
+.account-card-mobile .account-profile-editor > label {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+}
+
+.account-card-mobile .avatar-picker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.65rem;
+}
+
+.account-card-mobile .avatar-picker-actions,
+.account-card-mobile .account-profile-editor .dialog-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.account-card-mobile .avatar-picker-file {
+  justify-content: center;
+  text-align: center;
+}
+
+.account-card-mobile .trust-warning {
+  margin: 0;
+}
+
+.account-sections {
+  border-block: 1px solid var(--border);
+}
+
+.account-section + .account-section {
+  border-block-start: 1px solid var(--border);
+}
+
+.account-section-toggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-block-size: 2.75rem;
+  padding: 0.45rem 0.15rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.95rem;
+  font-weight: 600;
+  text-align: start;
+}
+
+.account-section-toggle > span {
+  flex: none;
+  inline-size: 0.45rem;
+  block-size: 0.45rem;
+  margin-inline-end: 0.25rem;
+  border-inline-end: 1.5px solid currentColor;
+  border-block-end: 1.5px solid currentColor;
+  color: var(--muted);
+  transform: rotate(-45deg);
+}
+
+.account-section-toggle[aria-expanded='true'] > span {
+  transform: rotate(45deg);
+}
+
+.account-section-content:not([hidden]) {
+  display: grid;
+  gap: 0.5rem;
+  padding-block: 0.25rem 0.75rem;
+  min-inline-size: 0;
+}
+
+.account-setting-row {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  padding-block: 0.45rem;
+  font-size: 0.875rem;
+}
+
+.account-setting-row + .account-setting-row {
+  border-block-start: 1px solid var(--border);
+}
+
+.account-setting-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.account-setting-heading > :last-child:not(:first-child) {
+  text-align: end;
+  font-weight: 400;
+}
+
+.account-setting-row p {
+  margin: 0;
+}
+
+.account-section-content .card-meta {
+  margin: 0;
+}
+
+.account-detail-label {
+  display: block;
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.account-card-mobile .account-delete-confirm {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.account-delete-confirm > span {
+  grid-column: 1 / -1;
 }
 
 .default-account-picker label {
@@ -5420,14 +5646,14 @@ span.composer-attachment-thumb {
   resize: vertical;
 }
 
-.room-settings-avatar {
+.avatar-picker {
   display: flex;
   align-items: center;
   gap: 0.85rem;
   min-width: 0;
 }
 
-.room-settings-avatar .room-avatar {
+.avatar-picker .room-avatar {
   width: 3.5rem;
   height: 3.5rem;
   border-radius: 12px;
@@ -5435,7 +5661,7 @@ span.composer-attachment-thumb {
   flex: 0 0 auto;
 }
 
-.room-settings-avatar-actions {
+.avatar-picker-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
@@ -5444,6 +5670,7 @@ span.composer-attachment-thumb {
 
 /* The identity avatar as a viewer trigger: a bare button around the image,
    with a focus ring so keyboard users can see it is reachable. */
+.avatar-view-button,
 .room-info-avatar-button {
   padding: 0;
   border: 0;
@@ -5454,6 +5681,7 @@ span.composer-attachment-thumb {
   line-height: 0;
 }
 
+.avatar-view-button:focus-visible,
 .room-info-avatar-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -5538,7 +5766,7 @@ span.composer-attachment-thumb {
   border: 0;
 }
 
-.room-settings-file {
+.avatar-picker-file {
   font-size: 0.9rem;
 }
 

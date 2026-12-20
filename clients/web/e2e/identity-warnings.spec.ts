@@ -439,7 +439,19 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
 
   await signIn(page)
   await page.goto('/settings/accounts')
-  const opener = page.getByRole('button', { name: 'Exclude insecure devices' })
+  const card = page.locator('.card').filter({ hasText: '@me:hs' })
+  await expect(card).toBeVisible()
+  const security = card.getByRole('button', { name: 'Security & recovery' })
+  const compact = await security.isVisible()
+  const openSecurity = async () => {
+    if (compact && (await security.getAttribute('aria-expanded')) === 'false') {
+      await security.click()
+    }
+  }
+  await openSecurity()
+  const opener = card.getByRole('button', {
+    name: compact ? 'Manage device policy' : 'Exclude insecure devices',
+  })
   await expect(opener).toBeVisible()
   const defaultAccount = page.getByRole('combobox', { name: 'Default account' })
   await expect(defaultAccount).toBeVisible()
@@ -455,38 +467,41 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
       ),
     )
     .toBe(ACCOUNT_ID_2)
-  const card = page.locator('.card').filter({ has: opener })
   const cardStatus = card.getByRole('status', {
     name: 'Exclude insecure devices status',
   })
   await expect(cardStatus).toHaveText('Off')
+  if (compact) await cardStatus.scrollIntoViewIfNeeded()
   await expectWithinViewport(page, cardStatus)
   const secretStorage = card.getByRole('status', { name: '4S status' })
   await expect(secretStorage).toHaveText('Off')
   await expect(secretStorage).toHaveClass('badge')
+  if (compact) await secretStorage.scrollIntoViewIfNeeded()
   await expectWithinViewport(page, secretStorage)
-  const actions = card.locator('.card-actions')
-  const lastActions = await actions.getByRole('button').allTextContents()
-  const index = lastActions.indexOf('Exclude insecure devices')
-  expect(lastActions.slice(index - 1, index + 2)).toEqual([
-    'Enable backup',
-    'Exclude insecure devices',
-    'Log out',
-  ])
-  const bounds = await actions.evaluate((row) => {
-    const buttons = [...row.querySelectorAll('button')]
-    return {
-      width: row.clientWidth,
-      overflow: row.scrollWidth - row.clientWidth,
-      lines: new Set(buttons.map((button) => button.offsetTop)).size,
-    }
-  })
-  expect(bounds.overflow).toBe(0)
-  if (page.viewportSize()!.width >= 1024) expect(bounds.lines).toBe(1)
-  test.info().annotations.push({
-    type: 'account action row',
-    description: `${bounds.width}px wide, ${bounds.lines} lines for the account buttons`,
-  })
+  if (!compact) {
+    const actions = card.locator('.card-actions')
+    const lastActions = await actions.getByRole('button').allTextContents()
+    const index = lastActions.indexOf('Exclude insecure devices')
+    expect(lastActions.slice(index - 1, index + 2)).toEqual([
+      'Enable backup',
+      'Exclude insecure devices',
+      'Log out',
+    ])
+    const bounds = await actions.evaluate((row) => {
+      const buttons = [...row.querySelectorAll('button')]
+      return {
+        width: row.clientWidth,
+        overflow: row.scrollWidth - row.clientWidth,
+        lines: new Set(buttons.map((button) => button.offsetTop)).size,
+      }
+    })
+    expect(bounds.overflow).toBe(0)
+    if (page.viewportSize()!.width >= 1024) expect(bounds.lines).toBe(1)
+    test.info().annotations.push({
+      type: 'account action row',
+      description: `${bounds.width}px wide, ${bounds.lines} lines for the account buttons`,
+    })
+  }
   await opener.click()
   const setting = page.getByRole('dialog', { name: 'Exclude insecure devices' })
   const close = setting.getByRole('button', { name: 'Close' })
@@ -570,6 +585,8 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
   await expectRoomReady(page)
   expect(enabled).toBe(false)
   await page.evaluate(() => history.back())
+  await expect(card).toBeVisible()
+  await openSecurity()
   await opener.click()
   await review.click()
   await showRooms.click()

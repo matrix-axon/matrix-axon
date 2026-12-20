@@ -282,6 +282,15 @@ The shortcut is listed under **Messages** in keyboard help, and Undo reverses th
 
 ### Default Matrix account
 
+On **Settings → Accounts**, choose **Edit profile** on a signed-in account to change its global Matrix display name or avatar.
+Clear the display name field or choose **Remove avatar**, then select **Save profile** to remove that value.
+Choose, drop, or paste a single image up to 8 MB to preview a new avatar before saving.
+Tap an account's avatar or an avatar preview in the editor to open it full size.
+
+On a phone, expand **Security & recovery** for verification, megolm backup, Matrix Server-Side Secret Storage (4S), and the insecure-device policy.
+**Account details** holds the copyable account and device identifiers and the homeserver URL.
+**Account actions** holds **Log out** and **Delete**.
+
 When several Matrix accounts are signed in, **Default account** on Settings → Accounts sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
 **Automatic** uses the first signed-in account.
 
@@ -306,6 +315,7 @@ The dialog shows the sender named on the event and, when available, the currentl
 The encrypting account is unavailable in the current server response.
 
 Each account card in **Accounts** shows whether **Exclude insecure devices** is **On** or **Off** when the server supports the setting.
+On a phone, open **Security & recovery** and choose **Manage device policy**.
 Select **Exclude insecure devices** on the card to open its device trust settings.
 With the setting on, Axon still sends an encrypted event to the room and shares its keys only with cross-signed devices.
 Room members can read new messages on their cross-signed devices even if they also have devices that Axon excludes.
