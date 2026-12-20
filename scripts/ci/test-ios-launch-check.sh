@@ -30,11 +30,14 @@ functions="$work/functions.sh"
 printf 'note() { :; }\n' >"$functions"
 for name in with_timeout remove_created_sim keep_simulator_diagnostics \
   retryable_simulator_error retryable_simulator_status simulator_failure_retryable \
-  simulator_is_ready wait_until_simulator_ready read_app_pid; do
+  simulator_is_ready downloaded_runtime_installed simulator_device_usable \
+  log_simulator_probe wait_until_simulator_ready wait_for_downloaded_runtime \
+  ensure_downloaded_runtime_ready restore_downloaded_runtime read_app_pid; do
   sed -n "/^$name() {/,/^}/p" "$script" >>"$functions"
 done
 grep -q '^keep_simulator_diagnostics() {' "$functions" || { echo "could not cut the functions out of $script" >&2; exit 2; }
 grep -q '^wait_until_simulator_ready() {' "$functions" || { echo "could not cut the ready-wait functions out of $script" >&2; exit 2; }
+grep -q '^ensure_downloaded_runtime_ready() {' "$functions" || { echo "could not cut the ready-recovery functions out of $script" >&2; exit 2; }
 grep -q '^read_app_pid() {' "$functions" || { echo "could not cut read_app_pid out of $script" >&2; exit 2; }
 
 # Stubs: xcrun records what it was asked and, when told to, fails; log always fails.
@@ -47,7 +50,19 @@ cat >"$stubs/xcrun" <<'STUB'
 echo "$*" >>"$STUB_CALLS"
 [ -z "${STUB_XCRUN_FAILS:-}" ] || exit 1
 if [ "$1" = simctl ] && [ "$2" = list ] && [ "$3" = devices ] && [ -n "${STUB_DEVICE_STATE:-}" ]; then
-  echo "    Test Phone (${STUB_UDID:-U}) (${STUB_DEVICE_STATE})"
+  if [ -n "${STUB_DEVICE_UNAVAILABLE:-}" ]; then
+    echo "    Test Phone (${STUB_UDID:-U}) (${STUB_DEVICE_STATE}) (unavailable, runtime profile not found)"
+  else
+    echo "    Test Phone (${STUB_UDID:-U}) (${STUB_DEVICE_STATE})"
+  fi
+  exit 0
+fi
+if [ "$1" = simctl ] && [ "$2" = list ] && [ "$3" = runtimes ]; then
+  echo "== Runtimes =="
+  if [ -n "${STUB_RUNTIME_INSTALLED:-}" ]; then
+    echo "iOS 26.0 (26.0 - 23A343) - com.apple.CoreSimulator.SimRuntime.iOS-26-0"
+  fi
+  echo "iOS 27.2 (27.2 - 24B8117) - com.apple.CoreSimulator.SimRuntime.iOS-27-2"
   exit 0
 fi
 if [ "$1" = simctl ] && [ "$2" = spawn ]; then
@@ -158,7 +173,7 @@ fi
 
 # --- downloaded-runtime readiness ---------------------------------------------------
 case_home="$work/home"; mkdir -p "$case_home"
-ready_setup='udid="U"; ready_seconds=5; ready_poll_seconds=1; ready_probe_seconds=1'
+ready_setup='udid="U"; target_ios="26.0"; ready_seconds=5; ready_poll_seconds=1; ready_probe_seconds=1'
 
 CASE_CODE='retryable_simulator_error "Error returned in reply from CoreSimulatorService: Connection interrupted"'
 out=$(run_case x)
@@ -261,6 +276,120 @@ if [ "$out" = survived ]; then
   pass "the ready wait gives up when launchd never answers"
 else
   fail "the ready wait did not give up" "output: [$out]"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; downloaded_runtime_installed"
+out=$(run_case x STUB_RUNTIME_INSTALLED=1)
+if [ "$out" = survived ]; then
+  pass "iOS 26.0 is treated as installed when simctl lists it"
+else
+  fail "a listed iOS 26.0 runtime was treated as missing" "output: [$out]"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; if downloaded_runtime_installed; then exit 1; fi"
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "iOS 26.0 is treated as missing when simctl does not list it"
+else
+  fail "a missing iOS 26.0 runtime was treated as installed" "output: [$out]"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; simulator_device_usable"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Shutdown)
+if [ "$out" = survived ]; then
+  pass "a listed Shutdown simulator is still usable"
+else
+  fail "a listed Shutdown simulator was treated as gone" "output: [$out]"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; if simulator_device_usable; then exit 1; fi"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Shutdown STUB_DEVICE_UNAVAILABLE=1)
+if [ "$out" = survived ]; then
+  pass "an Unavailable simulator is not usable"
+else
+  fail "an Unavailable simulator was treated as usable" "output: [$out]"
+fi
+
+# Failed probes write the device state to stderr, which run_case discards.
+: >"$work/calls"
+probe_log="$work/probe.log"
+CASE_CODE="$ready_setup; ready_seconds=1; wait_until_simulator_ready || true"
+env -i PATH="$stubs:$PATH" HOME="$case_home" STUB_CALLS="$work/calls" \
+  STUB_UDID=U STUB_DEVICE_STATE=Shutdown STUB_DEVICE_UNAVAILABLE=1 \
+  "$test_bash" -c "set -euo pipefail; . '$functions'; $CASE_CODE" >/dev/null 2>"$probe_log" || true
+if grep -q 'unavailable, runtime profile not found' "$probe_log" && grep -q 'iOS 26.0 runtime missing' "$probe_log"; then
+  pass "a failed ready probe logs the device state and whether the runtime is installed"
+else
+  fail "a failed ready probe did not log the device state" "log: $(cat "$probe_log")"
+fi
+
+# Recovery after the post-reboot wait: restore when the runtime is gone, otherwise
+# reboot once more. The waits, reboot and restore are stubbed so this stays local.
+ensure_setup="LAUNCH_CHECK_IOS=26.0; target_ios=26.0; sim_name=\"iPhone 17 Pro\"; ready_seconds=1; udid=\"U\"
+keep_simulator_diagnostics() { :; }
+die() { echo \"died: \$1\" >&2; exit \"\${2:-2}\"; }
+reboot_simulator() { echo reboot >>\"$work/ensure-log\"; }
+restore_downloaded_runtime() { echo restore >>\"$work/ensure-log\"; }
+wait_until_simulator_ready() {
+  n=0
+  if [ -f \"$work/wait-count\" ]; then n=\$(cat \"$work/wait-count\"); fi
+  n=\$((n + 1))
+  echo \"\$n\" >\"$work/wait-count\"
+  echo \"wait \$n\" >>\"$work/ensure-log\"
+  [ \"\$n\" -ge \"\${STUB_WAIT_OK_ON:-99}\" ]
+}"
+
+: >"$work/ensure-log"; rm -f "$work/wait-count"
+CASE_CODE="$ensure_setup; STUB_WAIT_OK_ON=1; ensure_downloaded_runtime_ready"
+out=$(run_case x)
+if [ "$out" = survived ] && [ "$(cat "$work/ensure-log")" = "wait 1" ]; then
+  pass "the ready recovery does nothing more when the first wait succeeds"
+else
+  fail "the ready recovery rebooted after a successful first wait" "output: [$out]" "log: $(cat "$work/ensure-log")"
+fi
+
+: >"$work/ensure-log"; rm -f "$work/wait-count"
+CASE_CODE="$ensure_setup; STUB_WAIT_OK_ON=2; ensure_downloaded_runtime_ready"
+out=$(run_case x)
+expected=$(printf 'wait 1\nreboot\nwait 2')
+if [ "$out" = survived ] && [ "$(cat "$work/ensure-log")" = "$expected" ]; then
+  pass "the ready recovery reboots once when the first wait fails"
+else
+  fail "the ready recovery did not reboot after the first failed wait" "output: [$out]" "log: $(cat "$work/ensure-log")"
+fi
+
+: >"$work/ensure-log"; rm -f "$work/wait-count"
+CASE_CODE="$ensure_setup; STUB_WAIT_OK_ON=3; ensure_downloaded_runtime_ready"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Shutdown STUB_DEVICE_UNAVAILABLE=1)
+expected=$(printf 'wait 1\nreboot\nwait 2\nrestore\nwait 3')
+if [ "$out" = survived ] && [ "$(cat "$work/ensure-log")" = "$expected" ]; then
+  pass "the ready recovery restores the runtime when the device is Unavailable"
+else
+  fail "the ready recovery did not restore an Unavailable simulator" "output: [$out]" "log: $(cat "$work/ensure-log")"
+fi
+
+: >"$work/ensure-log"; rm -f "$work/wait-count"
+CASE_CODE="$ensure_setup; STUB_WAIT_OK_ON=3; ensure_downloaded_runtime_ready"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_RUNTIME_INSTALLED=1)
+expected=$(printf 'wait 1\nreboot\nwait 2\nreboot\nwait 3')
+if [ "$out" = survived ] && [ "$(cat "$work/ensure-log")" = "$expected" ]; then
+  pass "the ready recovery reboots once more when the runtime is still installed"
+else
+  fail "the ready recovery did not reboot a still-installed runtime" "output: [$out]" "log: $(cat "$work/ensure-log")"
+fi
+
+: >"$work/ensure-log"; rm -f "$work/wait-count"
+CASE_CODE="$ensure_setup; STUB_WAIT_OK_ON=4; ensure_downloaded_runtime_ready"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Shutdown)
+expected=$(printf 'wait 1\nreboot\nwait 2\nrestore\nwait 3\nreboot\nwait 4')
+if [ "$out" = survived ] && [ "$(cat "$work/ensure-log")" = "$expected" ]; then
+  pass "after restoring, the new simulator still gets one reboot if launchd is silent"
+else
+  fail "a restored simulator was not given the first-boot reboot" "output: [$out]" "log: $(cat "$work/ensure-log")"
 fi
 
 # --- post-launch pid probe ----------------------------------------------------------
