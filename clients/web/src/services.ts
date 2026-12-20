@@ -21,6 +21,7 @@ import {
   ephemeralPassthrough,
   inviteAdded,
   inviteRemoved,
+  notificationSettingsChanged,
   roomDisplayNameChange,
   timelineEvent,
   unreadCountsChange,
@@ -1333,8 +1334,10 @@ export function connectThreadReadMarkers(
  * the default "recent" sort and optional preview stay recent through a
  * session; an unknown room triggers a list re-read — how a newly joined room
  * appears), every `room_display_name.changed` frame retitles its unnamed room
- * (ADR 0118), and reconnects and mobile resumes re-read the list — the bus is lossy,
- * and joins/renames missed while disconnected have no other repair path.
+ * (ADR 0118), every `notification_settings.changed` frame re-reads the list,
+ * whose rows carry each room's notification mode (ADR 0145 § 5), and
+ * reconnects and mobile resumes re-read the list — the bus is lossy, and
+ * joins/renames missed while disconnected have no other repair path.
  * Returns the unsubscribe; the app graph keeps the subscription for its life.
  */
 export function connectLiveRooms(
@@ -1350,6 +1353,13 @@ export function connectLiveRooms(
     const name = roomDisplayNameChange(frame)
     if (name !== null) {
       rooms.noteDisplayName(frame.accountId, name.roomId, name.displayName)
+      return
+    }
+    // The server sends the frame once the rows hold the new modes, so a
+    // delta read after it carries them. A burst of frames costs at most the
+    // read in flight and one after it.
+    if (notificationSettingsChanged(frame)) {
+      void rooms.refreshAfterChange()
     }
   })
   const dispose = live.onRecovery((recovery) => {

@@ -109,6 +109,7 @@ import {
 } from '../slash-commands'
 import type { MembersStore } from '../stores/members'
 import {
+  isLikelyDm,
   roomKey,
   roomPlacement,
   roomTitle,
@@ -1933,6 +1934,9 @@ export function RoomPage() {
     if (command.kind === 'notify' || command.kind === 'unmute') {
       return handleNotificationCommand(command)
     }
+    if (command.kind === 'direct') {
+      return handleDirectCommand(command.value, commandTimeline.error)
+    }
     if (command.kind === 'lowpriority') {
       if (room === undefined) {
         commandTimeline.error.value = 'room is not in the room list'
@@ -2263,6 +2267,39 @@ export function RoomPage() {
     }
     if (!result.ok) {
       timeline.error.value = result.message
+      return false
+    }
+    return true
+  }
+
+  /**
+   * `/direct [on|off]` (ADR 0103): list this room in the account's
+   * `m.direct`, or take it out. Bare `/direct` toggles, as `/lowpriority`
+   * does.
+   */
+  const handleDirectCommand = async (
+    value: boolean | null,
+    error: { value: string | null },
+  ): Promise<boolean> => {
+    error.value = null
+    if (room === undefined) {
+      error.value = 'Join this room to change whether it is a direct message.'
+      return false
+    }
+    const direct = value ?? !isLikelyDm(room)
+    setRoomEntryStatus(
+      direct
+        ? 'Marking this room as a direct message…'
+        : 'Unmarking this room as a direct message…',
+    )
+    let result: Awaited<ReturnType<typeof rooms.setDirect>>
+    try {
+      result = await rooms.setDirect(accountId, roomId, direct)
+    } finally {
+      setRoomEntryStatus(null)
+    }
+    if (!result.ok) {
+      error.value = result.message
       return false
     }
     return true
@@ -4262,6 +4299,7 @@ type ComposerCommand =
   | { kind: 'jump'; date: string | null }
   | { kind: 'knock'; target: string; reason: string | null }
   | { kind: 'leave' }
+  | { kind: 'direct'; value: boolean | null }
   | { kind: 'lowpriority'; value: boolean | null }
   | { kind: 'notify'; setting: RoomNotificationSetting }
   | { kind: 'pin'; target: string | null }
@@ -4385,6 +4423,21 @@ function parseComposerCommand(body: string): ComposerCommand | null {
   if (commandName === SLASH_COMMAND.forget) {
     return args === ''
       ? { kind: 'forget' }
+      : { kind: 'usage', name: commandName }
+  }
+  if (commandName === SLASH_COMMAND.direct) {
+    const value = ON_OFF_ARGUMENTS.get(args.toLowerCase())
+    return value === undefined
+      ? { kind: 'usage', name: commandName }
+      : { kind: 'direct', value }
+  }
+  // gomuks's names for /direct on and /direct off.
+  if (
+    commandName === SLASH_COMMAND.converttodm ||
+    commandName === SLASH_COMMAND.converttoroom
+  ) {
+    return args === ''
+      ? { kind: 'direct', value: commandName === SLASH_COMMAND.converttodm }
       : { kind: 'usage', name: commandName }
   }
   if (commandName === SLASH_COMMAND.lowpriority) {

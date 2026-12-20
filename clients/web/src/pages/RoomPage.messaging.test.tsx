@@ -3383,6 +3383,111 @@ describe('room command', () => {
     expect(await findByText('usage: /lowpriority [on|off]')).toBeTruthy()
   })
 
+  it('/direct toggles, and on/off set, whether the room is a direct message', async () => {
+    const directPath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}/direct`
+    const writes: string[] = []
+    server.use(
+      http.put(directPath, () => {
+        writes.push('on')
+        return HttpResponse.json({ data: {} })
+      }),
+      http.delete(directPath, () => {
+        writes.push('off')
+        return HttpResponse.json({ data: {} })
+      }),
+    )
+    const { services, findByLabelText, findByText } = renderRoom([
+      event('$root', 100),
+    ])
+    const textarea = (await findByLabelText(
+      'Message Ops',
+    )) as HTMLTextAreaElement
+    const key = `${ACCOUNT}/${ROOM}`
+    const direct = () =>
+      services.rooms.rooms.value.find((room) => roomKey(room) === key)
+        ?.is_direct === true
+    await waitFor(() =>
+      expect(
+        services.rooms.rooms.value.some((room) => roomKey(room) === key),
+      ).toBe(true),
+    )
+    const send = (body: string) => {
+      fireEvent.input(textarea, { target: { value: body } })
+      fireEvent.keyDown(textarea, { key: 'Enter' })
+    }
+
+    send('/direct')
+    await waitFor(() => expect(direct()).toBe(true))
+    send('/direct on')
+    await waitFor(() => expect(writes).toHaveLength(2))
+    expect(direct()).toBe(true)
+    send('/direct')
+    await waitFor(() => expect(direct()).toBe(false))
+    send('/direct off')
+    await waitFor(() => expect(writes).toHaveLength(4))
+    expect(direct()).toBe(false)
+    expect(writes).toEqual(['on', 'on', 'off', 'off'])
+
+    send('/direct maybe')
+    expect(await findByText('usage: /direct [on|off]')).toBeTruthy()
+    expect(writes).toHaveLength(4)
+
+    // gomuks's names set, never toggle.
+    send('/converttodm')
+    await waitFor(() => expect(writes).toHaveLength(5))
+    expect(direct()).toBe(true)
+    send('/converttodm')
+    await waitFor(() => expect(writes).toHaveLength(6))
+    expect(direct()).toBe(true)
+    send('/converttoroom')
+    await waitFor(() => expect(writes).toHaveLength(7))
+    expect(direct()).toBe(false)
+    expect(writes.slice(4)).toEqual(['on', 'on', 'off'])
+    send('/converttoroom now')
+    expect(await findByText('usage: /converttoroom')).toBeTruthy()
+    expect(writes).toHaveLength(7)
+  })
+
+  it('/direct reports a refused write and leaves the room as it was', async () => {
+    const directPath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}/direct`
+    server.use(
+      http.put(directPath, () =>
+        HttpResponse.json(
+          {
+            error: {
+              code: 'invalid_request',
+              message: 'this room has more than 100 other members',
+            },
+          },
+          { status: 400 },
+        ),
+      ),
+    )
+    const { services, findByLabelText, findByText } = renderRoom([
+      event('$root', 100),
+    ])
+    const textarea = (await findByLabelText(
+      'Message Ops',
+    )) as HTMLTextAreaElement
+    const key = `${ACCOUNT}/${ROOM}`
+    await waitFor(() =>
+      expect(
+        services.rooms.rooms.value.some((room) => roomKey(room) === key),
+      ).toBe(true),
+    )
+    fireEvent.input(textarea, { target: { value: '/direct on' } })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    expect(
+      await findByText(
+        'Could not change direct message: this room has more than 100 other members',
+      ),
+    ).toBeTruthy()
+    expect(
+      services.rooms.rooms.value.find((room) => roomKey(room) === key)
+        ?.is_direct === true,
+    ).toBe(false)
+  })
+
   describe('notification commands (ADR 0145 § 5)', () => {
     const modePath = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}/notification-mode`
 

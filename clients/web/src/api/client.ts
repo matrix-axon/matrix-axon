@@ -771,3 +771,13 @@ export function apiErrorMessage(error: unknown): string {
     ? error.error.message
     : 'unexpected server response'
 }
+
+/**
+ * Whether a failed request is the server's answer for a route it does not
+ * have: Axon's `/v1` fallback, which is the only `404` that says "route not
+ * found". A room or account that is not found answers differently, so this
+ * tells "update the server" apart from "no such room".
+ */
+export function isMissingRoute(status: number, error: unknown): boolean {
+  return status === 404 && apiErrorMessage(error) === 'route not found'
+}

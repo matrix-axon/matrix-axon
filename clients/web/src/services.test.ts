@@ -4,6 +4,7 @@ import { createApiClient } from './api/client'
 import { createAttachmentStaging } from './media/attachment-staging'
 import { createMediaService } from './media/media-service'
 import {
+  NOTIFICATION_SETTINGS_CHANGED,
   ROOM_DISPLAY_NAME_CHANGED,
   TIMELINE_EVENT,
   UNREAD_COUNTS_CHANGED,
@@ -150,6 +151,7 @@ function roomsStub() {
   const displayNames: [string, string, string][] = []
   const liveEvents: unknown[] = []
   let refreshes = 0
+  let changeRefreshes = 0
   const empty = signal<never[]>([])
   const stub = {
     rooms: computed(() => empty.value),
@@ -167,6 +169,10 @@ function roomsStub() {
       refreshes += 1
       return Promise.resolve()
     },
+    refreshAfterChange: () => {
+      changeRefreshes += 1
+      return Promise.resolve()
+    },
     ensureLoaded: () => {
       refreshes += 1
       return Promise.resolve()
@@ -179,6 +185,7 @@ function roomsStub() {
     setRoomTopic: () => Promise.resolve({ ok: true as const }),
     setRoomAvatar: () => Promise.resolve({ ok: true as const }),
     removeRoomAvatar: () => Promise.resolve({ ok: true as const }),
+    setDirect: () => Promise.resolve({ ok: true as const }),
     joinRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     knockRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     createRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
@@ -244,6 +251,7 @@ function roomsStub() {
     displayNames,
     liveEvents,
     refreshCount: () => refreshes,
+    changeRefreshCount: () => changeRefreshes,
   }
 }
 
@@ -375,6 +383,32 @@ describe('connectLiveRooms', () => {
       )
     }
     expect(displayNames).toHaveLength(1)
+  })
+
+  it('re-reads the list on notification_settings.changed (ADR 0145 § 5)', () => {
+    let socket: FakeWebSocket | undefined
+    const live = createLiveConnection({
+      socketFactory: () => {
+        socket = new FakeWebSocket()
+        return socket.asWebSocket()
+      },
+    })
+    const { stub, changeRefreshCount, refreshCount, liveEvents } = roomsStub()
+    connectLiveRooms(live, stub)
+    live.start()
+
+    socket!.emitMessage(
+      JSON.stringify({
+        type: NOTIFICATION_SETTINGS_CHANGED,
+        account_id: ACCT,
+        payload: {},
+      }),
+    )
+    // A read that starts after the frame, never the plain refresh that could
+    // settle for a read already in flight.
+    expect(changeRefreshCount()).toBe(1)
+    expect(refreshCount()).toBe(0)
+    expect(liveEvents).toHaveLength(0)
   })
 
   it('re-reads the list on reconnect, not on the first connect (WCR-08)', () => {

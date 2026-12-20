@@ -2404,6 +2404,19 @@ select option {
   color: var(--fg);
 }
 
+/* A muted or mentions-only room (ADR 0145 § 5). Muted, like the activity dot:
+   it describes the room, it does not ask for attention. */
+.room-notification-glyph {
+  flex: none;
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.room-notification-glyph svg {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
 /* New messages with nothing to badge, such as in a muted room. Neutral, not
    the accent: the accent badge means "this wants you", and this does not. */
 .room-activity-dot {
