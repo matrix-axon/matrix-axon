@@ -166,6 +166,8 @@ impl WalkError {
     }
 }
 
+// Keep these messages in sync with crates/axon-api/src/routes/member_page.rs.
+// The API currently uses the same bad_request code for cursor and filter errors.
 fn rejected_cursor(err: &ApiError) -> bool {
     matches!(
         err,
