@@ -21,13 +21,15 @@ That is tolerable at 100 MiB on a fast link and not at the 1 GiB that ADR 0143 �
 
 The server side is ready.
 Staging bounds a body that stops making progress on disk with `media.upload_stall_timeout_secs` instead of a total deadline ([issue 1462](https://github.com/matrix-axon/matrix-axon/issues/1462)).
-Its bounds run in sequence, with these defaults:
+After an account lookup and a check of the staging budget, its bounds run in sequence (`stage` in `crates/axon-server/src/uploads.rs`), with these defaults:
 
 1. Up to 60 s waiting for a staging writer (`media.upload_request_timeout_secs`), before any of the body is read.
 2. The body, with no bound on its length, only 60 s without progress (`media.upload_stall_timeout_secs`).
-3. Up to 60 s to finalise the file (`media.upload_request_timeout_secs` again), plus the preview decoder's wait for a preview image.
+3. Up to 60 s to flush the file and record it (`media.upload_request_timeout_secs` again).
 
 Each ends with a `503` the client can show.
+Staging decodes nothing.
+A preview image or a send thumbnail waits for the decoder later, when a send claims it (`check_claimed_preview`, `claim_preview_upload`), under that request's own deadline.
 What the server cannot report is a connection that died: a WiFi to cellular handover, a phone that lost signal, a proxy that stopped forwarding.
 That is what the client's bound is for, and why a total deadline was added in PR 421: a transfer that never settles holds its slot until the page reloads.
 
@@ -49,15 +51,20 @@ Add one member to `Platform` (`platform/index.ts`):
 ```ts
 upload(
   url: string,
-  init: { headers: Headers; body: Blob; signal: AbortSignal },
+  init: { headers: Headers; body: Blob; signal?: AbortSignal },
   onProgress: (sent: number, total: number) => void,
 ): Promise<Response>
 ```
 
 It keeps `fetch`'s contract where `media-service.ts` relies on it.
-It resolves with a `Response` whose status, headers and body are the server's, rejects with a `TypeError` on a network failure, and rejects with the signal's reason on an abort.
+It resolves with a `Response` whose status, headers and body are the server's, rejects with a `TypeError` on a network failure, and rejects with the signal's reason when the caller aborts.
 `onProgress` reports bytes the transport has taken from the body, which can lead what the server has received by the size of the socket and transport buffers.
 It may be called many times, never reports more than `total`, and is never called after the promise settles.
+
+It is always bounded, whatever the caller passes: § 4's watchdog is part of the member, not something a caller has to remember.
+Each platform builds its `upload` by wrapping its raw transport (§§ 2–3) in the one watchdog (`platform/upload-watchdog.ts`), and exports only the wrapped function.
+On expiry it rejects with a `TimeoutError` `DOMException`.
+The caller's `signal` is only for the caller's own reasons to stop, such as a session ending.
 
 Only media staging uses it.
 Everything else, the media downloads included, keeps `fetch`.
@@ -66,7 +73,7 @@ Everything else, the media downloads included, keeps `fetch`.
 
 `browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'blob'`.
 `load` resolves with a `Response` built from the status, `getAllResponseHeaders()` and the body; `error` rejects with a `TypeError`; the signal calls `abort()` and rejects with its reason.
-`xhr.timeout` stays 0, because § 4's bounds live in the media service.
+`xhr.timeout` stays 0, because § 4's watchdog bounds the request.
 Registering an upload listener makes a cross-origin request preflighted, which it already is for its `Authorization` header.
 
 That brings one `XMLHttpRequest` into an otherwise `fetch`-based layer.
@@ -81,21 +88,32 @@ The plugin resends a chunked request only while none of its body has been taken 
 
 `upload` does not go through `boundedSignal`, so the 120 s backstop no longer cuts a progressing upload off.
 ADR 0149 § 6 relies on that backstop to end a body the page stopped writing, because the plugin has no timer of its own.
-That still holds: `media-service.ts` is the only caller, and it always passes a signal that § 4's watchdog aborts.
+The watchdog takes its place, and by construction rather than by convention: the raw chunk-progress transport is private to the Tauri platform, and the only `upload` it exposes is the wrapped one (§ 1).
+So no caller, present or future, can start a shell upload that nothing will end.
 The plugin needs no change.
 
 ### 4. Bounds: a stall bound while the body moves, a response bound after it
 
-The media service owns the deadlines, for both platforms, with one watchdog per upload:
+One watchdog, shared by both platforms (§ 1), bounds every upload:
 
 - **Stall: 75 s without progress, while the body is being sent.**
   The clock starts at the request and restarts at every progress report that moved.
   75 s is longer than the server's own 60 s waits that stop the body (a busy staging writer, or a body that stopped), so in those cases the server's `503` arrives first and is shown as it is.
   The client's bound catches only what the server cannot report.
-- **Response: 135 s after the last byte, for the response headers and the error or success body.**
-  A small body fits in the socket buffers and is fully sent at once, before the server has even taken a writer.
-  The server can then spend up to 60 s waiting for a writer and up to 60 s finalising, so the bound covers both with a margin.
-- On expiry the watchdog aborts with a `TimeoutError`, and the upload fails with a new failure kind, `stalled`, which § 5 shows.
+- **Response: 180 s after the transport has taken the last byte, for the response headers and the error or success body.**
+  After that point the client sees nothing until the server answers, and the server may still have most of its work ahead:
+  - **Up to 60 s waiting for a writer.** A body that fits in the socket and HTTP/2 buffers is taken at once, before the server has even taken a writer.
+  - **Reading the bytes still in those buffers,** at the link's speed, since § 1's progress counts bytes the transport has taken, not bytes the server has read.
+    That is a few MiB at most, but it takes time on a slow link: 4 MiB at 1 Mbit/s is about 34 s.
+  - **Up to 60 s to finalise.**
+  - **The account lookup and budget check** before the writer wait, which are quick.
+
+  The two fixed waits come to 120 s.
+  The other 60 s covers the buffered bytes, the request's own steps and the network: 4 MiB of buffers drains within it on a link of about 0.6 Mbit/s or faster.
+  Staging decodes nothing (Context), so no decoder wait belongs here.
+  The cost of a longer bound is small: it only applies once the whole body is out, so a connection that dies mid-body is still reported by the 75 s stall bound.
+
+- On expiry the watchdog aborts the transport and rejects with a `TimeoutError`, which the media service reports as a new failure kind, `stalled`, shown as § 5 describes.
 
 The watchdog compares timestamps when it fires, and does not count timer callbacks.
 Browsers delay timers in hidden tabs, up to a minute under Chrome's intensive throttling, so a late callback must not count as a stall when progress arrived meanwhile.
@@ -103,11 +121,12 @@ A page that iOS suspended resumes with old timestamps and aborts at once, which 
 
 The defaults are the server's defaults, and the client cannot read an operator's settings.
 An operator who raises the staging bounds above 60 s gets the server's answer late or not at all, as a `stalled` upload.
-That case is rare enough not to need the bounds advertised.
+That case is rare, so the first version uses fixed numbers.
+Advertising the effective bounds, so the client can size its watchdog from them, is [issue 1573](https://github.com/matrix-axon/matrix-axon/issues/1573).
 
 `uploadTimeoutMs` and `UPLOAD_MIN_BYTES_PER_MS` go.
 `MEDIA_TRANSFER_TIMEOUT_MS` stays for downloads until [issue 1564](https://github.com/matrix-axon/matrix-axon/issues/1564).
-The media service's `transferTimeoutMs` test seam gains a sibling for these two bounds.
+The watchdog takes its two bounds as parameters, so tests drive it with short ones.
 
 ### 5. The echo shows progress while the original uploads
 
@@ -141,7 +160,12 @@ The status text is not a live region, so a screen reader is not interrupted by e
 - **Progress reported by the server,** from the bytes staging has written to disk, over the live socket.
   It is exact, but it needs a new event and its own rate limit, and it says nothing when the client's connection is the one that died, which is the case the client's bound exists for.
 - **A single idle bound** covering the body and the response alike.
-  A small body is fully sent before the server takes a writer, so one bound would have to be 135 s for the stall as well, and a dead connection would take more than two minutes to report.
+  A small body is fully sent before the server takes a writer, so one bound would have to be 180 s for the stall as well, and a dead connection would take three minutes to report.
+- **An absolute ceiling on the shell's `upload`,** as a last resort under the watchdog, in place of the 120 s backstop.
+  It would have to sit above the slowest upload of the largest file Axon allows, which at 1 GiB is hours, so it would add a total deadline back for almost no protection.
+  Making the watchdog part of `upload` (§ 1) gives the guarantee without one.
+- **Leaving the watchdog in the media service,** with the platform's `upload` unbounded and every caller trusted to pass a signal the watchdog aborts.
+  That was this ADR's first draft. It turns ADR 0149 § 6's guarantee into a convention, which a second caller could break without noticing.
 - **Exposing progress through `fetch` in the shell,** as a non-standard `init` field read by `shellFetch`.
   It keeps the `Platform` surface unchanged but hides a different contract behind `fetch`'s type, and the browser would still need § 2.
 
@@ -152,24 +176,28 @@ The status text is not a live region, so a screen reader is not interrupted by e
 - The packaged app no longer caps uploads at 120 s, which is the deadline ADR 0149 left for this issue.
 - Users see how far a large upload has got.
 - One `XMLHttpRequest` adapter joins the browser platform, and `Platform` gains one member, which every platform and test fake implements or inherits from `browserPlatform()`.
+  A fake that supplies its own `upload` wraps it in the same watchdog, so tests exercise the bound that production has.
 - msw intercepts `XMLHttpRequest` as well as `fetch`, so the existing upload tests should keep working through the new transport. Delivery confirms it.
-- The client's bounds assume the server's default staging bounds.
+- The client's bounds assume the server's default staging bounds, until issue 1573.
+- A connection that dies after the whole body is out takes up to 180 s to report, against 75 s mid-body.
 
 ## Delivery
 
 1. This ADR (docs only).
-2. One pull request in the web silo (`clients/web`, including the binding in `platform/shell-http.ts`): the `Platform` member, both transports, the watchdog, the echo's progress and their tests.
+2. One pull request in the web silo (`clients/web`, including the binding in `platform/shell-http.ts`): the `Platform` member, the watchdog, both transports, the echo's progress and their tests.
    ADR 0149 § 6 and ADR 0143 delivery step 5 get a pointer here, and `docs/client-parity.md` an entry.
 3. The device checks below, recorded on issue 422.
 
 ## Verification
 
 - **Unit tests** (vitest):
-  - The watchdog, with fake timers and a fake transport: progress restarts the stall clock, 75 s without progress aborts as `stalled`, the response bound starts at the last byte, and an upload that keeps progressing outlives both the old size-scaled deadline and 120 s.
+  - The watchdog, with fake timers and a fake transport: progress restarts the stall clock, 75 s without progress rejects with a `TimeoutError` and aborts the transport, the 180 s response bound starts when the last byte is taken, and an upload that keeps progressing outlives both the old size-scaled deadline and 120 s.
     A timer callback that fires late after progress has arrived does not abort.
+  - The bound cannot be skipped: each platform's exported `upload`, called with no `signal` over a transport that never progresses, rejects with a `TimeoutError` at the stall bound, and in the shell calls the plugin's `cancel`.
+    This is the case ADR 0149 § 6 guards against, and it fails if a platform exposes its raw transport.
   - The `XMLHttpRequest` adapter, with a fake `XMLHttpRequest`: progress is forwarded, `load` builds a `Response` with the server's status, headers and body, `error` rejects with a `TypeError`, and an abort calls `abort()` and rejects with the signal's reason.
   - The shell binding: progress after each accepted chunk, none after `write_body` resolves `false`, a small body reported fully sent, and no backstop on `upload` while `fetch` keeps it.
-  - `upload()`'s outcomes keep their kinds (`too_large`, `auth`, `rejected`, `network`), plus `stalled`.
+  - `upload()`'s outcomes keep their kinds (`too_large`, `auth`, `rejected`, `network`), plus `stalled` for a `TimeoutError`.
   - The echo: "Uploading 42%" while the original uploads, "Sending…" for `send-media`, the stalled message with Retry, and no progress for posters and previews.
 - **Playwright**, in all three engines against the mock server: a file sends through the new transport, its staged bytes are unchanged (`/__e2e/upload-bytes`), and the echo shows progress.
 - **Desktop browser and iPhone Safari,** with a throttled link to a dev server: an upload near 100 MiB that keeps moving shows progress and completes after more than 120 s, and one whose link is cut is reported stalled within about 75 s and sends on Retry.
