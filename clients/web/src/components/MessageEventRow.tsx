@@ -1341,10 +1341,12 @@ function ReplyContext({
           onOpenUser={onOpenUser}
         />{' '}
         <SenderMismatchWarning
+          accountId={accountId}
           event={target}
           slot={{ groupId: mismatchWarningId, style: 'icon' }}
         />
         <SenderMismatchWarning
+          accountId={accountId}
           event={target}
           slot={{ groupId: mismatchWarningId, style: 'text' }}
         />

@@ -3401,6 +3401,26 @@ describe('RoomPage', () => {
     )
   })
 
+  it('masks a redacted reply target even when its payload still has text', async () => {
+    const { findByText, container } = renderRoom([
+      event('$target', T0, {
+        body: 'stale target text',
+        redacted: true,
+        sender_trust: 'mismatched_sender',
+      }),
+      event('$reply', T0 + 1, {
+        relates_to: { 'm.in_reply_to': { event_id: '$target' } },
+      }),
+    ])
+
+    await findByText('body of $reply')
+    const quote = container.querySelector('.reply-context')!
+    expect(quote.querySelector('.reply-context-body')?.textContent).toBe(
+      'message deleted',
+    )
+    expect(quote.querySelector('[role="note"]')).toBeNull()
+  })
+
   it('renders formatted markdown in reply context anchors', async () => {
     const { findByText, container } = renderRoom([
       event('$target', T0, {

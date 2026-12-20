@@ -173,6 +173,7 @@ The same happens after a restart.
   This preserves the warning when an edit has its own trust verdict and supports older servers that provide only `sender_trust`.
   The card uses the warning style selected for the timeline, either the sentence “Encrypted by another user's device, such as a bridge.” or the warning icon.
   Both open Encryption details (ADR 0147).
+  Redacted cards and cards without decrypted content show only their placeholder in place of the message and omit all sender trust notices.
 - The card is a link to the event in its room, like the pill: in its thread when the event is a thread reply, and to the room's join flow when the account has not joined it.
 - A read that answers 404 leaves no card.
   A transient failure leaves no card either, and the read is tried again when the message is rendered again.

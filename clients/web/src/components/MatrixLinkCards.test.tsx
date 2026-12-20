@@ -142,22 +142,29 @@ describe('Matrix-link cards (ADR 0138)', () => {
     },
   )
 
-  it('reads a deleted and an undecryptable message as such', async () => {
-    serve(() =>
-      HttpResponse.json({
-        data: linked({
-          redacted: true,
-          content: null,
-          body: null,
-          sender_mismatch: true,
-          sender_trust: 'mismatched_sender',
+  it.each([
+    [true, 'mismatched_sender', 'Message deleted'],
+    [true, 'verification_violation', 'Message deleted'],
+    [false, 'unknown', 'Message could not be decrypted'],
+  ])(
+    'omits trust notices when redacted is %s and the verdict is %s',
+    async (redacted, verdict, placeholder) => {
+      serve(() =>
+        HttpResponse.json({
+          data: linked({
+            redacted,
+            content: null,
+            body: null,
+            sender_mismatch: true,
+            sender_trust: verdict,
+          }),
         }),
-      }),
-    )
-    view()
-    expect(await screen.findByText('Message deleted')).toBeTruthy()
-    expect(screen.queryByRole('note')).toBeNull()
-  })
+      )
+      view()
+      expect(await screen.findByText(placeholder)).toBeTruthy()
+      expect(screen.queryByRole('note')).toBeNull()
+    },
+  )
 
   it('leaves no card for a 404 and keeps it for the session', async () => {
     const seen = serve(() =>

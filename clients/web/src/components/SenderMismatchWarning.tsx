@@ -139,6 +139,7 @@ export function EncryptionDetails({
     {
       Escape: (event) => {
         event.preventDefault()
+        event.stopImmediatePropagation()
         onClose()
       },
     },
