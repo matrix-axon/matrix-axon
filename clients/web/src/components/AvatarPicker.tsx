@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { useFileDrop } from '../media/use-file-drop'
 import { RoomAvatar } from './RoomAvatar'
+import { ViewableAvatar } from './ViewableAvatar'
 
 /**
  * An avatar ceiling well below `MAX_UPLOAD_BYTES` (100 MiB). That cap is sized
@@ -179,6 +180,7 @@ export function AvatarPicker({
   title,
   color,
   disabled,
+  opensLightbox = false,
 }: {
   picker: ReturnType<typeof useAvatarPicker>
   accountId: string
@@ -186,11 +188,13 @@ export function AvatarPicker({
   title: string
   color: number
   disabled: boolean
+  opensLightbox?: boolean
 }) {
+  const Avatar = opensLightbox ? ViewableAvatar : RoomAvatar
   const unavailable = disabled || picker.checking
   return (
     <div class="avatar-picker">
-      <RoomAvatar
+      <Avatar
         accountId={accountId}
         mxcUrl={picker.avatar === null ? null : mxcUrl}
         previewUrl={picker.preview}

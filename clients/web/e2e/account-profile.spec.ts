@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { expect, test } from '@playwright/test'
-import { ACCOUNT_ID, appUrl, signIn } from './helpers'
+import { expect, test, type Locator } from '@playwright/test'
+import { ACCOUNT_ID, ACCOUNT_ID_2, appUrl, signIn } from './helpers'
 
 const AVATAR = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -62,6 +62,20 @@ test('edits, retries, and clears the global Matrix profile', async ({
     if (avatarReads === 1) return route.fulfill({ status: 404 })
     return route.fulfill({ contentType: 'image/png', body: AVATAR })
   })
+  await page.route(`**/v1/accounts/${ACCOUNT_ID_2}/users/*/profile`, (route) =>
+    route.fulfill({
+      json: {
+        data: {
+          user_id: '@other:hs',
+          display_name: 'Second account',
+          avatar_url: 'mxc://hs/other-avatar',
+        },
+      },
+    }),
+  )
+  await page.route(`**/v1/media/${ACCOUNT_ID_2}/hs/other-avatar**`, (route) =>
+    route.fulfill({ contentType: 'image/png', body: AVATAR }),
+  )
   await page.goto(appUrl('/settings/accounts'))
 
   const card = page.locator('li.card').filter({ hasText: profile.user_id })
@@ -102,6 +116,25 @@ test('edits, retries, and clears the global Matrix profile', async ({
   await expect(preview).toHaveAttribute('src', /^blob:/)
   expect(await staged()).toHaveLength(before)
 
+  const touch = await page.evaluate(
+    () => matchMedia('(pointer: coarse)').matches,
+  )
+  const openAvatar = (avatar: Locator) =>
+    touch ? avatar.tap() : avatar.click()
+  const previewButton = editor.getByRole('button', {
+    name: 'View the New global name avatar at full size',
+  })
+  await openAvatar(previewButton)
+  const viewer = page.getByRole('dialog', { name: 'New global name avatar' })
+  await expect(viewer.getByRole('img')).toHaveAttribute(
+    'src',
+    (await preview.getAttribute('src'))!,
+  )
+  await viewer.getByRole('button', { name: 'Close' }).click()
+  await expect(viewer).toHaveCount(0)
+  await expect(previewButton).toBeFocused()
+  expect(await staged()).toHaveLength(before)
+
   const firstUpload = await saveWithUpload()
   await expect(editor.getByRole('alert')).toContainText(
     'Display name saved. Could not save avatar.',
@@ -118,6 +151,32 @@ test('edits, retries, and clears the global Matrix profile', async ({
   await expect(card.locator('.card-head img')).toBeVisible()
   expect(avatarReads).toBeGreaterThanOrEqual(2)
   expect(names).toEqual(['New global name'])
+
+  const avatarButton = card.getByRole('button', {
+    name: 'View the New global name avatar at full size',
+  })
+  await openAvatar(avatarButton)
+  const savedAvatar = viewer.getByRole('img')
+  await expect(savedAvatar).toBeVisible()
+  const savedSrc = await savedAvatar.getAttribute('src')
+  await expect(viewer.getByRole('button', { name: 'Close' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(viewer).toHaveCount(0)
+  await expect(avatarButton).toBeFocused()
+
+  const otherAvatar = page.getByRole('button', {
+    name: 'View the Second account avatar at full size',
+  })
+  await openAvatar(otherAvatar)
+  const otherViewer = page.getByRole('dialog', {
+    name: 'Second account avatar',
+  })
+  await expect(otherViewer.getByRole('img')).toBeVisible()
+  expect(await otherViewer.getByRole('img').getAttribute('src')).not.toBe(
+    savedSrc,
+  )
+  await otherViewer.getByRole('button', { name: 'Close' }).click()
+  await expect(otherAvatar).toBeFocused()
 
   const uploads = (await staged()).slice(before)
   expect(uploads).toHaveLength(2)
@@ -140,6 +199,7 @@ test('edits, retries, and clears the global Matrix profile', async ({
   await expect(editor).toHaveCount(0)
   await expect(card.locator('.account-display-name')).toHaveCount(0)
   await expect(card.locator('.card-head img')).toHaveCount(0)
+  await expect(avatarButton).toHaveCount(0)
   expect(names).toEqual(['New global name', ''])
   expect(removals).toBe(1)
 })

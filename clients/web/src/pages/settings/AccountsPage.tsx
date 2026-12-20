@@ -22,7 +22,8 @@ import { InsecureDevicesButton } from '../../components/InsecureDevicesSetting'
 import { CopyableText } from '../../components/CopyableText'
 import { ErrorBanner } from '../../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../../components/NoticeBanner'
-import { RoomAvatar, roomAvatarColor } from '../../components/RoomAvatar'
+import { roomAvatarColor } from '../../components/RoomAvatar'
+import { ViewableAvatar } from '../../components/ViewableAvatar'
 import { SettingStatusBadge } from '../../components/SettingStatusBadge'
 import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
@@ -480,7 +481,7 @@ function AccountCard({
   const active = account.state === 'active'
   const editing = editingProfile && active
   const avatar = (
-    <RoomAvatar
+    <ViewableAvatar
       accountId={id}
       mxcUrl={avatarUrl}
       title={displayName || account.user_id.replace(/^@/, '')}

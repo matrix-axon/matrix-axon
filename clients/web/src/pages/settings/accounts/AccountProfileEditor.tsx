@@ -242,6 +242,7 @@ function ProfileForm({
         />
       </label>
       <AvatarPicker
+        opensLightbox
         picker={picker}
         accountId={accountId}
         mxcUrl={mxcUrl}

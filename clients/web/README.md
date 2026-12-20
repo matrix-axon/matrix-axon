@@ -285,6 +285,7 @@ The shortcut is listed under **Messages** in keyboard help, and Undo reverses th
 On **Settings → Accounts**, choose **Edit profile** on a signed-in account to change its global Matrix display name or avatar.
 Clear the display name field or choose **Remove avatar**, then select **Save profile** to remove that value.
 Choose, drop, or paste a single image up to 8 MB to preview a new avatar before saving.
+Tap an account's avatar or an avatar preview in the editor to open it full size.
 
 On a phone, expand **Security & recovery** for verification, megolm backup, Matrix Server-Side Secret Storage (4S), and the insecure-device policy.
 **Account details** holds the copyable account and device identifiers and the homeserver URL.

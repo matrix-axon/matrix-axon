@@ -792,6 +792,37 @@ export function Lightbox({
  */
 export type LightboxImageOutcome = 'pending' | 'displayed' | 'failed'
 
+/** Draw an already resolved image and register it for lightbox zoom. */
+export function LightboxPicture({
+  url,
+  alt,
+  onLoad,
+  onError,
+}: {
+  /** A blob URL owned by the caller. */
+  url: string
+  alt: string
+  onLoad?: () => void
+  onError?: () => void
+}) {
+  const zoom = useContext(LightboxZoomContext)
+  return (
+    <img
+      ref={zoom?.register}
+      src={url}
+      alt={alt}
+      draggable={false}
+      style={
+        zoom?.transform === undefined
+          ? undefined
+          : { transform: zoom.transform }
+      }
+      onLoad={onLoad}
+      onError={onError}
+    />
+  )
+}
+
 export function LightboxImage({
   accountId,
   media,
@@ -929,17 +960,9 @@ export function LightboxImage({
           </button>
         </div>
       ) : state.status === 'ready' && state.url !== undefined ? (
-        <img
-          // Registering is what offers zoom: only a displayed image gets it.
-          ref={zoom?.register}
-          src={state.url}
+        <LightboxPicture
+          url={state.url}
           alt={alt}
-          draggable={false}
-          style={
-            zoom?.transform === undefined
-              ? undefined
-              : { transform: zoom.transform }
-          }
           onLoad={() => onOutcomeRef.current?.('displayed')}
           onError={() => {
             // Drop the failed bytes from the cache first — see `MediaImage`,
