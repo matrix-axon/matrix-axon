@@ -28,6 +28,10 @@ export interface BackupBadge {
  * Megolm line for `AccountDto.backup` (ADR 0098), matching TUI `/status`.
  */
 export function megolmBackupStatus(backup: BackupSnapshot): string {
+  return `Megolm backup: ${megolmBackupDetails(backup)}`
+}
+
+export function megolmBackupDetails(backup: BackupSnapshot): string {
   const exists =
     backup.exists_on_server === true
       ? 'on homeserver'
@@ -37,7 +41,7 @@ export function megolmBackupStatus(backup: BackupSnapshot): string {
   const uploading = backup.this_device_uploading
     ? 'this device uploading'
     : 'this device not uploading'
-  return `Megolm backup: ${exists}; ${uploading}; state ${backup.backup_state}`
+  return `${exists}; ${uploading}; state ${backup.backup_state}`
 }
 
 /**

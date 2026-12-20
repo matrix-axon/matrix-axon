@@ -480,6 +480,107 @@ describe('AccountsPage', () => {
     expect(getByText(ALICE.account_id)).toBeTruthy()
   })
 
+  it('keeps the display name draft after a rejected account profile update', async () => {
+    const { findByRole, findByText, getByText } = renderPage()
+    const calls: { accountId: string; body: unknown }[] = []
+    server.use(
+      http.put(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/profile/display_name`,
+        async ({ params, request }) => {
+          calls.push({
+            accountId: String(params.accountId),
+            body: await request.json(),
+          })
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'upstream_error',
+                message: 'Homeserver rejected the change',
+              },
+            },
+            { status: 502 },
+          )
+        },
+      ),
+    )
+
+    fireEvent.click(await findByRole('button', { name: 'Edit profile' }))
+    const editor = within(
+      await findByRole('form', { name: `Edit profile for ${ALICE.user_id}` }),
+    )
+    const name = editor.getByRole('textbox', {
+      name: 'Display name',
+    }) as HTMLInputElement
+    fireEvent.input(name, { target: { value: 'Alice Updated' } })
+    fireEvent.click(editor.getByRole('button', { name: 'Save profile' }))
+
+    expect(await findByText(/Homeserver rejected the change/)).toBeTruthy()
+    expect(name.value).toBe('Alice Updated')
+    expect(getByText('Alice Example')).toBeTruthy()
+    expect(calls).toEqual([
+      { accountId: ALICE.account_id, body: { display_name: 'Alice Updated' } },
+    ])
+  })
+
+  it('refreshes the card when a profile save outlives the editor', async () => {
+    let state = 'active'
+    let displayName = 'Alice Example'
+    const writeStarted = vi.fn()
+    let finishWrite!: () => void
+    const writeBlocked = new Promise<void>((resolve) => {
+      finishWrite = resolve
+    })
+    server.use(
+      http.put(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/profile/display_name`,
+        async () => {
+          writeStarted()
+          await writeBlocked
+          displayName = 'Alice Updated'
+          return HttpResponse.json({ data: {} })
+        },
+      ),
+    )
+    const { services, findByRole, findByText, queryByRole, queryByText } =
+      renderPage(() => [{ ...ALICE, state }])
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/users/:userId/profile`,
+        () =>
+          HttpResponse.json({
+            data: { user_id: ALICE.user_id, display_name: displayName },
+          }),
+      ),
+    )
+
+    try {
+      fireEvent.click(await findByRole('button', { name: 'Edit profile' }))
+      const form = { name: `Edit profile for ${ALICE.user_id}` }
+      const editor = within(await findByRole('form', form))
+      fireEvent.input(editor.getByRole('textbox', { name: 'Display name' }), {
+        target: { value: 'Alice Updated' },
+      })
+      fireEvent.click(editor.getByRole('button', { name: 'Save profile' }))
+      await waitFor(() => expect(writeStarted).toHaveBeenCalledOnce())
+
+      state = 'deactivated'
+      await services.accounts.refresh()
+      await waitFor(() => expect(queryByRole('form', form)).toBeNull())
+      await findByRole('button', { name: 'Sign in again' })
+
+      state = 'active'
+      await services.accounts.refresh()
+      await findByText('Alice Example')
+      finishWrite()
+
+      expect(await findByText('Alice Updated')).toBeTruthy()
+      expect(queryByRole('form', form)).toBeNull()
+      expect(queryByText('Profile saved.')).toBeNull()
+    } finally {
+      finishWrite()
+    }
+  })
+
   it("shows this session's Matrix device id and display name", async () => {
     const { findByLabelText, findByText } = renderPage()
 

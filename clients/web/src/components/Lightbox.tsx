@@ -792,11 +792,43 @@ export function Lightbox({
  */
 export type LightboxImageOutcome = 'pending' | 'displayed' | 'failed'
 
+/** Draw an already resolved image and register it for lightbox zoom. */
+export function LightboxPicture({
+  url,
+  alt,
+  onLoad,
+  onError,
+}: {
+  /** A blob URL owned by the caller. */
+  url: string
+  alt: string
+  onLoad?: () => void
+  onError?: () => void
+}) {
+  const zoom = useContext(LightboxZoomContext)
+  return (
+    <img
+      ref={zoom?.register}
+      src={url}
+      alt={alt}
+      draggable={false}
+      style={
+        zoom?.transform === undefined
+          ? undefined
+          : { transform: zoom.transform }
+      }
+      onLoad={onLoad}
+      onError={onError}
+    />
+  )
+}
+
 export function LightboxImage({
   accountId,
   media,
   onOutcome,
   downloadable = false,
+  retryNotFound = false,
 }: {
   accountId: string
   /**
@@ -816,6 +848,7 @@ export function LightboxImage({
    * for an undisplayable original can point at it.
    */
   downloadable?: boolean
+  retryNotFound?: boolean
 }) {
   // Retry generation — see `MediaRequestOptions.attempt`. Bumping it re-fetches
   // under a fresh object URL, which is what recovers the transient WebKit
@@ -824,6 +857,7 @@ export function LightboxImage({
   const autoRetried = useRef(false)
   const { state, invalidate } = useMediaBlob(accountId, media.url, {
     eager: true,
+    retryNotFound,
     attempt,
   })
   // Bound to the object url the verdict was reached on — see `MediaImage`,
@@ -929,17 +963,9 @@ export function LightboxImage({
           </button>
         </div>
       ) : state.status === 'ready' && state.url !== undefined ? (
-        <img
-          // Registering is what offers zoom: only a displayed image gets it.
-          ref={zoom?.register}
-          src={state.url}
+        <LightboxPicture
+          url={state.url}
           alt={alt}
-          draggable={false}
-          style={
-            zoom?.transform === undefined
-              ? undefined
-              : { transform: zoom.transform }
-          }
           onLoad={() => onOutcomeRef.current?.('displayed')}
           onError={() => {
             // Drop the failed bytes from the cache first — see `MediaImage`,

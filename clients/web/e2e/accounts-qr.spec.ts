@@ -317,6 +317,9 @@ test('QR stays selected when chosen immediately after logout and reactivation', 
 
   await signIn(page)
   await page.goto('/settings/accounts')
+  await expect(page.getByRole('button', { name: 'Copy user ID' })).toBeVisible()
+  const actions = page.getByRole('button', { name: 'Account actions' })
+  if (await actions.isVisible()) await actions.click()
   await page.getByRole('button', { name: 'Log out' }).click()
 
   await page

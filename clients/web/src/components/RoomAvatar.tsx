@@ -19,6 +19,7 @@ export function RoomAvatar({
   title,
   color,
   previewUrl = null,
+  retryNotFound = false,
 }: {
   accountId: string
   mxcUrl: string | null
@@ -30,10 +31,12 @@ export function RoomAvatar({
    * When set, no media fetch is started; the caller owns revoking the URL.
    */
   previewUrl?: string | null
+  retryNotFound?: boolean
 }) {
   const { ref, state } = useMediaBlob<HTMLSpanElement>(
     accountId,
     previewUrl === null ? mxcUrl : null,
+    { eager: retryNotFound, retryNotFound },
   )
   const label = roomAvatarLabel(title)
   const shown =
