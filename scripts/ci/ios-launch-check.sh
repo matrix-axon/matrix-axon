@@ -41,7 +41,10 @@
 #                             If that wait fails after a reboot, the runtime is
 #                             downloaded again and a new device is made when iOS
 #                             is no longer installed; otherwise the device is
-#                             rebooted once more.
+#                             rebooted once more. The same restore runs if install,
+#                             launch, or the post-launch pid probe fails because
+#                             the runtime or device has gone. After launch on that
+#                             runtime, the pid probe waits until launchd answers.
 #
 # Exit status: 0 if the app was running after it settled and no crash report was
 # written; 1 if it was not, or crashed; 2 for a problem with the setup.
@@ -471,6 +474,31 @@ ensure_downloaded_runtime_ready() {
   die "the $sim_name simulator on iOS $target_ios did not answer launchctl after booting" 1
 }
 
+# True when simctl's reply says the downloaded runtime itself is gone, even if
+# `simctl list runtimes` has not caught up yet.
+runtime_gone_error() {
+  printf '%s\n' "$1" | grep -Eq \
+    'runtime is not available|runtime profile not found|cannot determine the runtime bundle'
+}
+
+# Bring a downloaded simulator back after install, launch, or the pid probe
+# failed because CoreSimulator dropped the device. A reboot cannot help when
+# the runtime bundle is gone: restore downloads it again and makes a new
+# device. Otherwise reboot the same device, then wait until launchd answers.
+# $1 is the failed simctl output, when there is one.
+recover_downloaded_simulator() {
+  local failure=${1:-}
+  [ -n "${LAUNCH_CHECK_IOS:-}" ] || return 0
+  log_simulator_probe
+  if ! downloaded_runtime_installed || ! simulator_device_usable || runtime_gone_error "$failure"; then
+    echo "    the iOS $target_ios runtime or its simulator is gone; restoring it" >&2
+    restore_downloaded_runtime
+  else
+    reboot_simulator
+  fi
+  ensure_downloaded_runtime_ready
+}
+
 boot_simulator
 ensure_downloaded_runtime_ready
 
@@ -490,9 +518,8 @@ install_app() {
 
 if ! install_app; then
   if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$install_status" "$install_out"; then
-    echo "    install failed because the simulator was not ready; rebooting and trying once more" >&2
-    reboot_simulator
-    ensure_downloaded_runtime_ready
+    echo "    install failed because the simulator was not ready; recovering it and trying once more" >&2
+    recover_downloaded_simulator "$install_out"
     if ! install_app; then
       keep_simulator_diagnostics
       die "the simulator would not install the app" 1
@@ -514,9 +541,12 @@ launch_app() {
 }
 if ! launch_app; then
   if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$launch_status" "$launch"; then
-    echo "    launch failed because the simulator was not ready; rebooting and trying once more" >&2
-    reboot_simulator
-    ensure_downloaded_runtime_ready
+    echo "    launch failed because the simulator was not ready; recovering it and trying once more" >&2
+    recover_downloaded_simulator "$launch"
+    if ! install_app; then
+      keep_simulator_diagnostics
+      die "the simulator would not install the app" 1
+    fi
     note "launching $bundle_id"
     if ! launch_app; then
       keep_simulator_diagnostics
@@ -553,16 +583,26 @@ settle_and_read_pid() {
   local status=0
   sleep "$settle"
   pid=""
+  # A single 10s spawn is not enough on a downloaded runtime that has just
+  # launched the app: the same spawn can hang, or the runtime can vanish.
+  # Wait until launchd answers, then read the pid from that list.
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ]; then
+    if ! wait_until_simulator_ready; then
+      app_pid_listed="the simulator did not answer launchctl after launch"
+      app_pid_status=124
+      echo "    $app_pid_listed" >&2
+      return 124
+    fi
+  fi
   read_app_pid || status=$?
   return "$status"
 }
 
 if ! settle_and_read_pid; then
   if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$app_pid_status" "$app_pid_listed"; then
-    echo "    could not ask the simulator whether the app was still running; rebooting and trying once more" >&2
+    echo "    could not ask the simulator whether the app was still running; recovering it and trying once more" >&2
     keep_simulator_diagnostics
-    reboot_simulator
-    ensure_downloaded_runtime_ready
+    recover_downloaded_simulator "$app_pid_listed"
     if ! install_app; then
       keep_simulator_diagnostics
       die "the simulator would not install the app" 1

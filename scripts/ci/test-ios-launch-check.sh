@@ -30,15 +30,20 @@ functions="$work/functions.sh"
 printf 'note() { :; }\n' >"$functions"
 for name in with_timeout remove_created_sim keep_simulator_diagnostics \
   retryable_simulator_error retryable_simulator_status simulator_failure_retryable \
+  runtime_gone_error \
   simulator_is_ready downloaded_runtime_installed simulator_device_usable \
   log_simulator_probe wait_until_simulator_ready wait_for_downloaded_runtime \
-  ensure_downloaded_runtime_ready restore_downloaded_runtime read_app_pid; do
+  ensure_downloaded_runtime_ready restore_downloaded_runtime \
+  recover_downloaded_simulator read_app_pid settle_and_read_pid; do
   sed -n "/^$name() {/,/^}/p" "$script" >>"$functions"
 done
 grep -q '^keep_simulator_diagnostics() {' "$functions" || { echo "could not cut the functions out of $script" >&2; exit 2; }
 grep -q '^wait_until_simulator_ready() {' "$functions" || { echo "could not cut the ready-wait functions out of $script" >&2; exit 2; }
 grep -q '^ensure_downloaded_runtime_ready() {' "$functions" || { echo "could not cut the ready-recovery functions out of $script" >&2; exit 2; }
 grep -q '^read_app_pid() {' "$functions" || { echo "could not cut read_app_pid out of $script" >&2; exit 2; }
+grep -q '^recover_downloaded_simulator() {' "$functions" || { echo "could not cut recover_downloaded_simulator out of $script" >&2; exit 2; }
+grep -q '^runtime_gone_error() {' "$functions" || { echo "could not cut runtime_gone_error out of $script" >&2; exit 2; }
+grep -q '^settle_and_read_pid() {' "$functions" || { echo "could not cut settle_and_read_pid out of $script" >&2; exit 2; }
 
 # Stubs: xcrun records what it was asked and, when told to, fails; log always fails.
 # Ready-wait tests set STUB_DEVICE_STATE and the spawn controls; the older cases
@@ -392,6 +397,86 @@ else
   fail "a restored simulator was not given the first-boot reboot" "output: [$out]" "log: $(cat "$work/ensure-log")"
 fi
 
+# After install, launch, or the pid probe fails: restore when the runtime or
+# device is gone, otherwise reboot, then wait until the simulator is ready.
+recover_setup="LAUNCH_CHECK_IOS=26.0; target_ios=26.0; udid=\"U\"
+log_simulator_probe() { :; }
+reboot_simulator() { echo reboot >>\"$work/recover-log\"; }
+restore_downloaded_runtime() { echo restore >>\"$work/recover-log\"; }
+ensure_downloaded_runtime_ready() { echo ready >>\"$work/recover-log\"; }"
+
+: >"$work/recover-log"
+CASE_CODE="$recover_setup; recover_downloaded_simulator"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_RUNTIME_INSTALLED=1)
+expected=$(printf 'reboot\nready')
+if [ "$out" = survived ] && [ "$(cat "$work/recover-log")" = "$expected" ]; then
+  pass "recovery reboots when the downloaded runtime and device are still usable"
+else
+  fail "recovery did not reboot a still-usable downloaded simulator" "output: [$out]" "log: $(cat "$work/recover-log")"
+fi
+
+: >"$work/recover-log"
+CASE_CODE="$recover_setup; recover_downloaded_simulator"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted)
+expected=$(printf 'restore\nready')
+if [ "$out" = survived ] && [ "$(cat "$work/recover-log")" = "$expected" ]; then
+  pass "recovery restores when the downloaded runtime is missing"
+else
+  fail "recovery did not restore a missing downloaded runtime" "output: [$out]" "log: $(cat "$work/recover-log")"
+fi
+
+: >"$work/recover-log"
+CASE_CODE="$recover_setup; recover_downloaded_simulator"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Shutdown STUB_DEVICE_UNAVAILABLE=1 STUB_RUNTIME_INSTALLED=1)
+expected=$(printf 'restore\nready')
+if [ "$out" = survived ] && [ "$(cat "$work/recover-log")" = "$expected" ]; then
+  pass "recovery restores when the simulator is Unavailable"
+else
+  fail "recovery did not restore an Unavailable simulator" "output: [$out]" "log: $(cat "$work/recover-log")"
+fi
+
+: >"$work/recover-log"
+CASE_CODE="$recover_setup; recover_downloaded_simulator \"Invalid device: The specified device is not available for spawning processes.
+The com.apple.CoreSimulator.SimRuntime.iOS-26-0 simulator runtime is not available.
+runtime profile not found using System match policy\""
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_RUNTIME_INSTALLED=1)
+expected=$(printf 'restore\nready')
+if [ "$out" = survived ] && [ "$(cat "$work/recover-log")" = "$expected" ]; then
+  pass "recovery restores when simctl says the runtime is not available"
+else
+  fail "recovery rebooted after simctl said the runtime was gone" "output: [$out]" "log: $(cat "$work/recover-log")"
+fi
+
+: >"$work/recover-log"
+CASE_CODE="target_ios=26.0; udid=\"U\"
+log_simulator_probe() { echo probe >>\"$work/recover-log\"; }
+reboot_simulator() { echo reboot >>\"$work/recover-log\"; }
+restore_downloaded_runtime() { echo restore >>\"$work/recover-log\"; }
+ensure_downloaded_runtime_ready() { echo ready >>\"$work/recover-log\"; }
+recover_downloaded_simulator"
+out=$(run_case x)
+if [ "$out" = survived ] && [ ! -s "$work/recover-log" ]; then
+  pass "recovery does nothing on the SDK lane"
+else
+  fail "recovery ran without LAUNCH_CHECK_IOS" "output: [$out]" "log: $(cat "$work/recover-log")"
+fi
+
+CASE_CODE='runtime_gone_error "Invalid device: The com.apple.CoreSimulator.SimRuntime.iOS-26-0 simulator runtime is not available."'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "a missing simulator runtime is treated as gone"
+else
+  fail "a missing simulator runtime was not treated as gone" "output: [$out]"
+fi
+
+CASE_CODE='if runtime_gone_error "Connection interrupted"; then exit 1; fi'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "Connection interrupted is not treated as a missing runtime"
+else
+  fail "Connection interrupted was treated as a missing runtime" "output: [$out]"
+fi
+
 # --- post-launch pid probe ----------------------------------------------------------
 pid_setup='udid="U"; bundle_id="org.matrixaxon.axon"; ready_probe_seconds=1'
 
@@ -409,6 +494,34 @@ if [ "$out" = survived ]; then
   pass "the pid probe reports simctl 148 instead of ending the script"
 else
   fail "the pid probe did not survive simctl 148" "output: [$out]"
+fi
+
+settle_setup="$pid_setup; settle=0; ready_seconds=5; ready_poll_seconds=1; target_ios=26.0"
+
+: >"$work/calls"
+rm -f "$work/spawn-count"
+CASE_CODE="$settle_setup; LAUNCH_CHECK_IOS=26.0; settle_and_read_pid; [ \"\$pid\" = 46684 ]"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_APP_PID=46684 STUB_BUNDLE_ID=org.matrixaxon.axon STUB_SPAWN_FAILS_UNTIL=3 STUB_SPAWN_COUNT="$work/spawn-count")
+if [ "$out" = survived ] && [ "$(cat "$work/spawn-count")" -ge 3 ]; then
+  pass "after launch the pid probe waits until launchd answers"
+else
+  fail "the post-launch pid probe did not wait for launchd" "output: [$out]" "count: $(cat "$work/spawn-count" 2>/dev/null || echo none)"
+fi
+
+CASE_CODE="$settle_setup; LAUNCH_CHECK_IOS=26.0; ready_seconds=1; if settle_and_read_pid; then exit 1; fi; [ \"\$app_pid_status\" -eq 124 ]"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_SPAWN_ALWAYS_FAIL=1)
+if [ "$out" = survived ]; then
+  pass "after launch the pid probe fails when launchd never answers"
+else
+  fail "the post-launch pid probe did not fail a silent launchd" "output: [$out]"
+fi
+
+CASE_CODE="$settle_setup; settle_and_read_pid; [ \"\$pid\" = 99 ]"
+out=$(run_case x STUB_UDID=U STUB_APP_PID=99 STUB_BUNDLE_ID=org.matrixaxon.axon)
+if [ "$out" = survived ]; then
+  pass "the SDK lane still reads the pid without the downloaded-runtime wait"
+else
+  fail "the SDK lane pid probe changed" "output: [$out]"
 fi
 
 # --- what the script does not do ----------------------------------------------------
