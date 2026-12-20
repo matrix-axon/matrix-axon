@@ -124,14 +124,14 @@ jobs:
 
       # Whether this pull request changes anything the Rust gate below reads.
       # Everything above and `check-bundle-version` stays unconditional; only
-      # the cache restore, rustfmt, clippy and the test suite -- the 20-30
-      # minutes -- are skipped, and only on a pull request that touches none of
-      # `*rust_files` in .pre-commit-config.yaml, the same filter the pre-push
-      # hooks use. The job itself must still run and pass: it is a required
-      # check, and a required check that never reports blocks the merge, which
-      # is why this is a step condition and not a `paths:` filter on the
-      # workflow. Pushes to main and manual runs get no `--base`, so they run
-      # the full gate. See scripts/ci/changed-by-hook.py for the fail-safes.
+      # the cache restore, rustfmt, clippy, rustdoc and the test suite -- the
+      # 20-30 minutes -- are skipped, and only on a pull request that touches
+      # none of `*rust_files` in .pre-commit-config.yaml, the same filter the
+      # pre-push hooks use. The job itself must still run and pass: it is a
+      # required check, and a required check that never reports blocks the
+      # merge, which is why this is a step condition and not a `paths:` filter
+      # on the workflow. Pushes to main and manual runs get no `--base`, so they
+      # run the full gate. See scripts/ci/changed-by-hook.py for the fail-safes.
       # The decision logic gates a required check, so it is tested: a filter or
       # `--also` edit that silently changed what gets skipped would otherwise be
       # found only by a skipped test that should have run.
@@ -204,8 +204,8 @@ jobs:
         shell: bash
         run: pre-commit run tauri-versions --all-files --hook-stage pre-push
 
-      # The rustfmt, rust-clippy, and cargo-test hook entries. The runner
-      # reads them from .pre-commit-config.yaml, including clippy's env prefix.
+      # The rustfmt, rust-clippy, rustdoc, and cargo-test hook entries. The
+      # runner reads them from .pre-commit-config.yaml, env prefixes included.
       - name: Check formatting
         if: steps.rust-changed.outputs.changed == 'true'
         run: python3 scripts/ci/run-hook-entry.py rustfmt
@@ -213,6 +213,10 @@ jobs:
       - name: Clippy
         if: steps.rust-changed.outputs.changed == 'true'
         run: python3 scripts/ci/run-hook-entry.py rust-clippy
+
+      - name: Rustdoc
+        if: steps.rust-changed.outputs.changed == 'true'
+        run: python3 scripts/ci/run-hook-entry.py rustdoc
 
       - name: Test
         if: steps.rust-changed.outputs.changed == 'true'

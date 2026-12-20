@@ -304,10 +304,10 @@ repos:
         name: rustfmt (check)
         language: system
         entry: cargo fmt --all -- --check
-        # Gates the two expensive rust hooks below: a formatting violation
-        # already rejects the push, so paying for a full clippy build and the
-        # test suite behind it buys nothing. Requires rustfmt to stay ordered
-        # first among the rust hooks.
+        # Gates the three expensive rust hooks below: a formatting violation
+        # already rejects the push, so paying for a full clippy build, the docs
+        # and the test suite behind it buys nothing. Requires rustfmt to stay
+        # ordered first among the rust hooks.
         fail_fast: true
         # CI execs these entries through scripts/ci/run-hook-entry.py, and
         # cross-build.yml repeats them. rust-changed reads this same filter,
@@ -331,6 +331,23 @@ repos:
         files: *rust_files
         pass_filenames: false
         stages: [pre-push]
+      # Broken intra-doc links and unclosed HTML tags in doc comments compile
+      # cleanly and pass clippy, so only rustdoc sees them (#1550). After clippy,
+      # which leaves the dependency metadata rustdoc reads.
+      #
+      # private_intra_doc_links is allowed because Axon is an application: a
+      # public item's link to a private one resolves in an editor, and
+      # --document-private-items alone does not silence the lint.
+      #
+      # Code compiled only for another platform is not documented here, so its
+      # links are unchecked. AXON_WEB_AUTOBUILD=0 for the reason above.
+      - id: rustdoc
+        name: rustdoc
+        language: system
+        entry: env AXON_WEB_AUTOBUILD=0 RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --workspace --no-deps --all-features --document-private-items
+        files: *rust_files
+        pass_filenames: false
+        stages: [pre-push]
       # The expensive gate. The required lint job runs this entry; keeping it
       # here catches failures before review begins.
       # `SKIP=cargo-test` skips only the local copy deliberately.
@@ -342,7 +359,7 @@ repos:
         pass_filenames: false
         stages: [pre-push]
       # The Tauri shell (ADR 0102, M-W12) is its own cargo workspace, so none of
-      # the three hooks above reach it -- *rust_files covers crates/, clients/tui
+      # the four hooks above reach it -- *rust_files covers crates/, clients/tui
       # and smoke/ only, and it is excluded from the root workspace on purpose so
       # `cargo build --workspace` never has to find webkit2gtk. It therefore
       # needs its own gate, filtered so that a contributor who never touches
@@ -379,6 +396,16 @@ repos:
         # root package, and the in-repo plugins are members of their own.
         # rustfmt already walks every member.
         entry: cargo clippy --manifest-path clients/web/src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
+        files: *shell_files
+        pass_filenames: false
+        stages: [pre-push]
+      # The `rustdoc` hook for the shell's workspace. Like shell-clippy it needs
+      # clients/web/dist, which `generate_context!` checks for. CI runs it on
+      # macOS too, which covers the doc comments on macOS-only code.
+      - id: shell-rustdoc
+        name: rustdoc (tauri shell)
+        language: system
+        entry: env RUSTDOCFLAGS="-D warnings -A rustdoc::private_intra_doc_links" cargo doc --manifest-path clients/web/src-tauri/Cargo.toml --workspace --no-deps --document-private-items
         files: *shell_files
         pass_filenames: false
         stages: [pre-push]

@@ -177,6 +177,7 @@ VIA_PRE_COMMIT: dict[str, Step] = {
 RUNNER: dict[str, Run] = {
     "rustfmt": Run(_rust("Check formatting")),
     "rust-clippy": Run(_rust("Clippy")),
+    "rustdoc": Run(_rust("Rustdoc")),
     "cargo-test": Run(_rust("Test")),
     "web-install": Run((Step(WEB, WEB_JOB, "Install dependencies"),)),
     "web-peers": Run((Step(WEB, WEB_JOB, "Check peer dependencies"),)),
@@ -194,6 +195,7 @@ RUNNER: dict[str, Run] = {
     "web-build": Run((Step(WEB, WEB_JOB, "Build"),)),
     "shell-fmt": Run((Step(DESKTOP, DESKTOP_JOB, "rustfmt"),)),
     "shell-clippy": Run((Step(DESKTOP, DESKTOP_JOB, "clippy"),)),
+    "shell-rustdoc": Run((Step(DESKTOP, DESKTOP_JOB, "rustdoc"),)),
     "shell-test": Run((Step(DESKTOP, DESKTOP_JOB, "test"),)),
     "migrations-immutable": Run(
         (
@@ -287,8 +289,10 @@ STEP_IF = {
     # The dispatch and cross-build copies have no `rust-changed` step.
     Step(LINT, LINT_JOB, "Check formatting"): RUST_STEP_IF,
     Step(LINT, LINT_JOB, "Clippy"): RUST_STEP_IF,
+    Step(LINT, LINT_JOB, "Rustdoc"): RUST_STEP_IF,
     Step(LINT, LINT_JOB, "Test"): RUST_STEP_IF,
-    # Shell Clippy runs on both legs. Formatting and tests stay on Linux.
+    # Shell Clippy and rustdoc run on both legs. Formatting and tests stay on
+    # Linux.
     Step(DESKTOP, DESKTOP_JOB, "rustfmt"): "runner.os == 'Linux'",
     Step(DESKTOP, DESKTOP_JOB, "test"): "runner.os == 'Linux'",
     Step(DESKTOP, DESKTOP_JOB, "Test the Debian desktop launcher"): "runner.os == 'Linux'",
