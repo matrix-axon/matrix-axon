@@ -12,6 +12,10 @@ import type {
   ThumbnailRequest,
 } from './media-service'
 
+// A new account avatar can become readable only after Axon syncs the
+// membership referencing it. Bound retries for accounts with no such room.
+const MISSING_MEDIA_RETRY_DELAYS_MS = [300, 1_000, 2_500, 5_000, 10_000]
+
 export interface MediaBlobState {
   status: 'idle' | 'loading' | 'ready' | 'error'
   url?: string
@@ -73,6 +77,8 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
   mxcUrl: string | null,
   options: {
     eager?: boolean
+    /** Retry a missing image while a newly written reference syncs. */
+    retryNotFound?: boolean
     thumbnail?: ThumbnailRequest
     /** See `MediaRequestOptions.contentType` — allowlisted types only. */
     contentType?: string
@@ -102,7 +108,14 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
   const { media } = useServices()
   const ref = useRef<T>(null)
   const [state, setState] = useState<MediaBlobState>({ status: 'idle' })
-  const { eager = false, thumbnail, contentType, maxBytes, attempt } = options
+  const {
+    eager = false,
+    retryNotFound = false,
+    thumbnail,
+    contentType,
+    maxBytes,
+    attempt,
+  } = options
   const roomId = options.event?.roomId
   const eventId = options.event?.eventId
   const thumbnailWidth = thumbnail?.width
@@ -118,12 +131,10 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
     let cancelled = false
     let started = false
     let handle: MediaHandle | null = null
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    let retries = 0
 
-    const start = () => {
-      if (started) {
-        return
-      }
-      started = true
+    const load = () => {
       perfMark('media-blob:start', {
         accountId,
         mxcUrl,
@@ -165,6 +176,19 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
                 thumbnailWidth !== undefined && thumbnailHeight !== undefined,
             },
           )
+          const delay = MISSING_MEDIA_RETRY_DELAYS_MS[retries]
+          if (
+            retryNotFound &&
+            !acquired.result.ok &&
+            acquired.result.error.kind === 'not_found' &&
+            delay !== undefined
+          ) {
+            retries += 1
+            handle.release()
+            handle = null
+            retryTimer = setTimeout(load, delay)
+            return
+          }
           setState(
             acquired.result.ok
               ? {
@@ -175,6 +199,12 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
               : { status: 'error', error: acquired.result.error },
           )
         })
+    }
+
+    const start = () => {
+      if (started) return
+      started = true
+      load()
     }
 
     let stopObserving: (() => void) | null = null
@@ -191,6 +221,7 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
     return () => {
       cancelled = true
       stopObserving?.()
+      clearTimeout(retryTimer)
       handle?.release()
     }
   }, [
@@ -198,6 +229,7 @@ export function useMediaBlob<T extends HTMLElement = HTMLElement>(
     accountId,
     mxcUrl,
     eager,
+    retryNotFound,
     thumbnailWidth,
     thumbnailHeight,
     thumbnailMethod,

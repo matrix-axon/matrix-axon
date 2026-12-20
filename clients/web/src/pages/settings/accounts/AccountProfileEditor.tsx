@@ -33,7 +33,7 @@ interface EditorProps {
   userId: string
   disabled: boolean
   onCancel: () => void
-  onSaved: () => void
+  onSaved: (avatarUploaded: boolean) => void
   onRefresh: () => void
   onSavingChange: (saving: boolean) => void
 }
@@ -193,7 +193,7 @@ function ProfileForm({
         }
       }
 
-      if (visible.current) onSaved()
+      if (visible.current) onSaved(avatarChanged && picker.avatar !== null)
     } catch (error: unknown) {
       if (visible.current) {
         // A write can still land after an upstream timeout. Refresh the card

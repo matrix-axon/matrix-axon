@@ -298,15 +298,25 @@ function AccountCard({
   useEffect(() => {
     if (secretForm === 'recover') recoveryInput.current?.focus()
   }, [secretForm])
-  const [profile, setProfile] = useState<Awaited<
-    ReturnType<typeof readAccountProfile>
-  > | null>(null)
-  const [profileRevision, setProfileRevision] = useState(0)
+  const [profile, setProfile] = useState<
+    | (Awaited<ReturnType<typeof readAccountProfile>> & {
+        retryAvatar: boolean
+      })
+    | null
+  >(null)
+  const [profileRefresh, setProfileRefresh] = useState({
+    revision: 0,
+    retryAvatar: false,
+  })
   const [editingProfile, setEditingProfile] = useState(false)
   const [savingProfile, setSavingProfile] = useState(false)
   const editProfileButton = useRef<HTMLButtonElement>(null)
   const restoreProfileFocus = useRef(false)
-  const refreshProfile = () => setProfileRevision((current) => current + 1)
+  const refreshProfile = (retryAvatar = false) =>
+    setProfileRefresh(({ revision }) => ({
+      revision: revision + 1,
+      retryAvatar,
+    }))
   const closeProfile = () => {
     restoreProfileFocus.current = true
     setEditingProfile(false)
@@ -361,14 +371,21 @@ function AccountCard({
     const controller = new AbortController()
     void readAccountProfile(api, id, account.user_id, controller.signal).then(
       (current) => {
-        if (!controller.signal.aborted) setProfile(current)
+        if (controller.signal.aborted) return
+        setProfile((previous) => ({
+          ...current,
+          retryAvatar:
+            profileRefresh.retryAvatar ||
+            (previous?.retryAvatar === true &&
+              previous.avatar_url === current.avatar_url),
+        }))
       },
       () => {
         // The MXID is already on the card. Opening the editor retries the read.
       },
     )
     return () => controller.abort()
-  }, [api, id, account.user_id, account.state, profileRevision])
+  }, [api, id, account.user_id, account.state, profileRefresh])
 
   useEffect(() => {
     if (account.state !== 'active') {
@@ -402,6 +419,7 @@ function AccountCard({
             mxcUrl={avatarUrl}
             title={displayName || account.user_id}
             color={roomAvatarColor(id)}
+            retryNotFound={profile?.retryAvatar}
           />
         )}
         <CopyableText text={account.user_id} label="user ID">
@@ -459,8 +477,8 @@ function AccountCard({
           onCancel={closeProfile}
           onRefresh={refreshProfile}
           onSavingChange={setSavingProfile}
-          onSaved={() => {
-            refreshProfile()
+          onSaved={(avatarUploaded) => {
+            refreshProfile(avatarUploaded)
             closeProfile()
             notice.value = { tone: 'success', message: 'Profile saved.' }
           }}

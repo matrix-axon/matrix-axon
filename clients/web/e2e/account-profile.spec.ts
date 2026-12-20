@@ -20,6 +20,7 @@ test('edits, retries, and clears the global Matrix profile', async ({
   const names: string[] = []
   const appliedUploads: string[] = []
   let removals = 0
+  let avatarReads = 0
   const staged = async () =>
     (await (await page.request.get('/__e2e/uploads')).json()).data
   const before = (await staged()).length
@@ -54,9 +55,13 @@ test('edits, retries, and clears the global Matrix profile', async ({
     }
     await route.fulfill({ json: { data: {} } })
   })
-  await page.route(`**/v1/media/${ACCOUNT_ID}/hs/account-avatar**`, (route) =>
-    route.fulfill({ contentType: 'image/png', body: AVATAR }),
-  )
+  await page.route(`**/v1/media/${ACCOUNT_ID}/hs/account-avatar**`, (route) => {
+    avatarReads += 1
+    // The profile write returns before Axon has synced a room membership
+    // referencing the avatar. The first fetch can fail even with the new MXC.
+    if (avatarReads === 1) return route.fulfill({ status: 404 })
+    return route.fulfill({ contentType: 'image/png', body: AVATAR })
+  })
   await page.goto(appUrl('/settings/accounts'))
 
   const card = page.locator('li.card').filter({ hasText: profile.user_id })
@@ -110,8 +115,8 @@ test('edits, retries, and clears the global Matrix profile', async ({
   const secondUpload = await saveWithUpload()
   await expect(editor).toHaveCount(0)
   await expect(edit).toBeFocused()
-  await card.locator('.card-head .room-avatar').scrollIntoViewIfNeeded()
   await expect(card.locator('.card-head img')).toBeVisible()
+  expect(avatarReads).toBeGreaterThanOrEqual(2)
   expect(names).toEqual(['New global name'])
 
   const uploads = (await staged()).slice(before)
