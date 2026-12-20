@@ -20,11 +20,13 @@ type Impact = components['schemas']['InsecureDeviceImpactDto']
 export function InsecureDevicesButton({
   account,
   disabled,
+  label = 'Exclude insecure devices',
   onRecover,
   recoveryTarget,
 }: {
   account: Account
   disabled: boolean
+  label?: string
   onRecover: () => void
   recoveryTarget: () => HTMLInputElement | null
 }) {
@@ -51,7 +53,7 @@ export function InsecureDevicesButton({
           setOpen(true)
         }}
       >
-        Exclude insecure devices
+        {label}
       </button>
       {open && (
         <InsecureDevicesDialog

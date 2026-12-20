@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact'
 import { signal } from '@preact/signals'
 import {
   useCallback,
@@ -12,6 +13,7 @@ import {
   BACKUP_ALREADY_UPLOADING_HINT,
   backupBadge,
   enableBackupNotice,
+  megolmBackupDetails,
   megolmBackupStatus,
   recoverHonestyNotice,
 } from '../../backup'
@@ -24,6 +26,7 @@ import { RoomAvatar, roomAvatarColor } from '../../components/RoomAvatar'
 import { SettingStatusBadge } from '../../components/SettingStatusBadge'
 import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
+import { SINGLE_PANE_QUERY, useMediaQuery } from '../../layout'
 import { disconnectFromServer } from '../../server-url'
 import { resolveApiBaseUrl, useServices } from '../../services'
 import {
@@ -57,6 +60,9 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
  */
 export function AccountsPage() {
   const { query } = useLocation()
+  const compact = useMediaQuery(
+    `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
+  )
   const { accounts, matrixOAuthQr, matrixOAuthBrowser } = useServices()
   const [acquisition, setAcquisition] = useState<{
     reactivation: Account | null
@@ -140,6 +146,7 @@ export function AccountsPage() {
               <AccountCard
                 key={account.account_id}
                 account={account}
+                compact={compact}
                 openRecovery={query.recover === account.account_id}
                 onReactivate={beginReactivation}
               />
@@ -273,17 +280,76 @@ function SyncBadge({ account }: { account: Account }) {
   )
 }
 
+function AccountSection({
+  title,
+  expanded,
+  onToggle,
+  children,
+}: {
+  title: string
+  expanded: boolean
+  onToggle: () => void
+  children: ComponentChildren
+}) {
+  const id = useId()
+  return (
+    <section class="account-section">
+      <button
+        type="button"
+        class="account-section-toggle"
+        aria-expanded={expanded}
+        aria-controls={id}
+        onClick={onToggle}
+      >
+        {title}
+        <span aria-hidden="true" />
+      </button>
+      <div class="account-section-content" id={id} hidden={!expanded}>
+        {children}
+      </div>
+    </section>
+  )
+}
+
+function AccountSettingRow({
+  label,
+  status,
+  description,
+  action,
+}: {
+  label: string
+  status: ComponentChildren
+  description?: string
+  action?: ComponentChildren
+}) {
+  return (
+    <div class="account-setting-row">
+      <div class="account-setting-heading">
+        <span>{label}</span>
+        {status}
+      </div>
+      {description !== undefined && <p class="muted">{description}</p>}
+      {action}
+    </div>
+  )
+}
+
 function AccountCard({
   account,
+  compact,
   openRecovery,
   onReactivate,
 }: {
   account: Account
+  compact: boolean
   openRecovery: boolean
   onReactivate: (account: Account) => void
 }) {
   const { accounts, api, verification } = useServices()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [securityOpen, setSecurityOpen] = useState(openRecovery)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [actionsOpen, setActionsOpen] = useState(false)
   const [secretForm, setSecretForm] = useState<'recover' | 'enable' | null>(
     null,
   )
@@ -291,13 +357,16 @@ function AccountCard({
   const recoveryInput = useRef<HTMLInputElement>(null)
   useEffect(() => {
     if (openRecovery) {
+      setSecurityOpen(true)
       setSecretForm('recover')
       setSecretKey('')
     }
   }, [openRecovery])
   useEffect(() => {
-    if (secretForm === 'recover') recoveryInput.current?.focus()
-  }, [secretForm])
+    if (secretForm === 'recover' && (!compact || securityOpen)) {
+      recoveryInput.current?.focus()
+    }
+  }, [compact, secretForm, securityOpen])
   const [profile, setProfile] = useState<
     | (Awaited<ReturnType<typeof readAccountProfile>> & {
         retryAvatar: boolean
@@ -353,6 +422,7 @@ function AccountCard({
       setSecretKey('')
       return
     }
+    setSecurityOpen(true)
     setSecretForm(kind)
     setSecretKey('')
   }
@@ -407,69 +477,359 @@ function AccountCard({
   const displayName = profile?.display_name?.trim() ?? ''
   const avatarUrl = profile?.avatar_url ?? null
 
-  return (
-    <li
-      class={`card account-${account.state}`}
-      aria-busy={recovering || enabling || savingProfile}
+  const active = account.state === 'active'
+  const editing = editingProfile && active
+  const avatar = (
+    <RoomAvatar
+      accountId={id}
+      mxcUrl={avatarUrl}
+      title={displayName || account.user_id.replace(/^@/, '')}
+      color={roomAvatarColor(id)}
+      retryNotFound={profile?.retryAvatar}
+    />
+  )
+  const userId = (
+    <CopyableText text={account.user_id} label="user ID">
+      {compact && displayName !== '' && displayName !== account.user_id ? (
+        account.user_id
+      ) : (
+        <strong>{account.user_id}</strong>
+      )}
+    </CopyableText>
+  )
+  const editProfile = active && (
+    <button
+      ref={editProfileButton}
+      type="button"
+      disabled={busy}
+      aria-expanded={editing}
+      onClick={() => {
+        if (editing) {
+          closeProfile()
+        } else {
+          notice.value = null
+          setEditingProfile(true)
+        }
+      }}
     >
-      <div class="card-head">
-        {avatarUrl !== null && (
-          <RoomAvatar
-            accountId={id}
-            mxcUrl={avatarUrl}
-            title={displayName || account.user_id}
-            color={roomAvatarColor(id)}
-            retryNotFound={profile?.retryAvatar}
-          />
-        )}
-        <CopyableText text={account.user_id} label="user ID">
-          <strong>{account.user_id}</strong>
+      Edit profile
+    </button>
+  )
+  const signInAgain = account.state === 'deactivated' && (
+    <button type="button" disabled={busy} onClick={() => onReactivate(account)}>
+      Sign in again
+    </button>
+  )
+  const accountDetails = (
+    <>
+      <div class="card-meta">
+        {compact && <span class="account-detail-label">Axon account ID</span>}
+        <CopyableText text={id} label="account ID">
+          <code>{id}</code>
         </CopyableText>
-        <Badge
-          className={`state-${account.state}`}
-          title={accountStateTitle(account.state)}
-        >
-          {account.state}
-        </Badge>
-        {account.verified === true && (
-          <Badge
-            className="verified"
-            title="Axon's Matrix device is cross-signed. This is independent of megolm key backup."
-          >
-            verified
-          </Badge>
-        )}
-        {badge !== null && (
-          <Badge className={badge.className} title={badge.title}>
-            {badge.label}
-          </Badge>
-        )}
-        {account.state === 'active' && <SyncBadge account={account} />}
       </div>
-      {account.state === 'active' && (
-        <div class="card-meta account-profile-summary">
-          {displayName !== '' && displayName !== account.user_id && (
-            <span class="account-display-name">{displayName}</span>
-          )}
-          <button
-            ref={editProfileButton}
-            type="button"
-            disabled={busy}
-            aria-expanded={editingProfile}
-            onClick={() => {
-              if (editingProfile) {
-                closeProfile()
-              } else {
-                notice.value = null
-                setEditingProfile(true)
-              }
-            }}
-          >
-            Edit profile
-          </button>
+      {account.homeserver_url !== '' && (
+        <div class="card-meta">
+          {compact && <span class="account-detail-label">Homeserver</span>}
+          <CopyableText text={account.homeserver_url} label="homeserver URL">
+            {account.homeserver_url}
+          </CopyableText>
         </div>
       )}
-      {editingProfile && account.state === 'active' && (
+      {active && ownDeviceId !== null && (
+        <div class="card-meta account-device">
+          {compact && (
+            <span class="account-detail-label">Matrix device ID</span>
+          )}
+          {deviceName !== '' ? `${deviceName} · ` : null}
+          <CopyableText text={ownDeviceId} label="device ID">
+            <code>{ownDeviceId}</code>
+          </CopyableText>
+        </div>
+      )}
+    </>
+  )
+  const identityWarning = active && account.own_identity_changed === true && (
+    <p class="trust-warning" role="status">
+      {OWN_IDENTITY_WARNING}
+    </p>
+  )
+  const verifyDevice = active && (
+    <button
+      type="button"
+      disabled={busy}
+      title={VERIFY_DEVICE_HINT}
+      onClick={() => verification.openPicker({ accountId: id, ownDeviceId })}
+    >
+      Verify device
+    </button>
+  )
+  const resumeVerification = active && accountFlows.length > 0 && (
+    <button
+      type="button"
+      disabled={busy}
+      onClick={() => {
+        const live = accountFlows.filter((flow) => flow.stage !== 'done')
+        const target = live[0] ?? accountFlows[0]
+        verification.open(flowKey(target))
+      }}
+    >
+      Resume verification
+    </button>
+  )
+  const recoverKeys = active && (
+    <button
+      type="button"
+      disabled={busy}
+      title={RECOVER_KEYS_HINT}
+      onClick={() => openSecretForm('recover')}
+    >
+      Recover keys
+    </button>
+  )
+  const enableBackup = active && account.verified === true && (
+    <button
+      type="button"
+      class={alreadyUploading ? 'quiet' : undefined}
+      disabled={busy}
+      title={alreadyUploading ? BACKUP_ALREADY_UPLOADING_HINT : undefined}
+      onClick={() => openSecretForm('enable')}
+    >
+      Enable backup
+    </button>
+  )
+  const insecureDevices = (
+    <InsecureDevicesButton
+      key={account.state}
+      account={account}
+      disabled={busy}
+      label={compact ? 'Manage device policy' : undefined}
+      recoveryTarget={() => recoveryInput.current}
+      onRecover={() => {
+        setSecurityOpen(true)
+        setSecretForm('recover')
+        setSecretKey('')
+      }}
+    />
+  )
+  const secretStorage = snapshot !== undefined && (
+    <SettingStatusBadge
+      label="4S status"
+      status={secretStorageStatus[snapshot.recovery_state] ?? 'Unknown'}
+    />
+  )
+  const insecureDevicesStatus = account.exclude_insecure_devices !==
+    undefined && (
+    <SettingStatusBadge
+      label="Exclude insecure devices status"
+      status={account.exclude_insecure_devices ? 'On' : 'Off'}
+    />
+  )
+  const logOut = active && (
+    <button
+      type="button"
+      disabled={busy}
+      title={LOG_OUT_HINT}
+      onClick={() => void accounts.logout(id)}
+    >
+      Log out
+    </button>
+  )
+  const deleteAccount =
+    account.state !== 'deleting' &&
+    (confirmingDelete ? (
+      <div class="confirm account-delete-confirm">
+        <span>Delete {account.user_id} from axon permanently?</span>
+        <button
+          type="button"
+          class="danger"
+          disabled={busy}
+          onClick={() =>
+            void accounts.remove(id).then(() => setConfirmingDelete(false))
+          }
+        >
+          Confirm delete
+        </button>
+        <button type="button" onClick={() => setConfirmingDelete(false)}>
+          Cancel
+        </button>
+      </div>
+    ) : (
+      <button
+        type="button"
+        class="danger"
+        disabled={busy}
+        title={DELETE_HINT}
+        onClick={() => setConfirmingDelete(true)}
+      >
+        Delete
+      </button>
+    ))
+  const recoverForm = secretForm === 'recover' && active && (
+    <>
+      <form
+        class="inline-form"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void accounts.recover(id, secretKey).then((result) => {
+            if (!result.ok) {
+              return
+            }
+            closeSecretForm()
+            notice.value = recoverHonestyNotice(
+              result.verified,
+              result.backupAction,
+            )
+          })
+        }}
+      >
+        <label>
+          Recovery key
+          <input
+            ref={recoveryInput}
+            type="password"
+            value={secretKey}
+            placeholder="EsTc …"
+            disabled={recovering}
+            onInput={(event) => setSecretKey(event.currentTarget.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy || !keyValid}>
+          {recovering ? 'Recovering…' : 'Recover'}
+        </button>
+      </form>
+      {recovering && (
+        <p class="field-hint" role="status" aria-live="polite">
+          Importing Matrix Server-Side Secret Storage (4S) — this can take a
+          while.
+        </p>
+      )}
+      {secretKey.trim() !== '' && !keyValid && (
+        <p class="field-hint error">
+          That doesn&rsquo;t look like a valid recovery key — check for a
+          missing or extra character.
+        </p>
+      )}
+    </>
+  )
+  const enableForm = secretForm === 'enable' && active && (
+    <>
+      <form
+        class="inline-form"
+        onSubmit={(event) => {
+          event.preventDefault()
+          void accounts.enableBackup(id, secretKey).then((result) => {
+            if (!result.ok || result.backupAction === undefined) {
+              return
+            }
+            closeSecretForm()
+            notice.value = enableBackupNotice(result.backupAction)
+          })
+        }}
+      >
+        <label>
+          Recovery key
+          <input
+            type="password"
+            value={secretKey}
+            placeholder="EsTc …"
+            disabled={enabling}
+            onInput={(event) => setSecretKey(event.currentTarget.value)}
+          />
+        </label>
+        <button type="submit" disabled={busy || !enableKeyOk}>
+          {enabling ? 'Enabling…' : 'Enable'}
+        </button>
+        <button type="button" disabled={enabling} onClick={closeSecretForm}>
+          Cancel
+        </button>
+      </form>
+      {enabling ? (
+        <p class="field-hint" role="status" aria-live="polite">
+          Enabling megolm backup — this can take a while.
+        </p>
+      ) : (
+        <p class="field-hint">
+          Leave blank to retry an already-enabled upload.
+        </p>
+      )}
+      {secretKey.trim() !== '' && !keyValid && (
+        <p class="field-hint error">
+          That doesn&rsquo;t look like a valid recovery key — check for a
+          missing or extra character.
+        </p>
+      )}
+    </>
+  )
+  const showDisplayName = displayName !== '' && displayName !== account.user_id
+  const syncState = active && <SyncBadge account={account} />
+
+  return (
+    <li
+      class={`card account-${account.state}${compact ? ' account-card-mobile' : ''}`}
+      aria-busy={recovering || enabling || savingProfile}
+    >
+      {compact ? (
+        <>
+          <div class="card-head account-identity">
+            {!editing && avatar}
+            <div class="account-identity-text">
+              {!editing && showDisplayName && (
+                <strong class="account-display-name">{displayName}</strong>
+              )}
+              <div class="account-mxid">{userId}</div>
+            </div>
+          </div>
+          {!editing && (
+            <div class="account-profile-summary">
+              <div class="account-lifecycle">
+                <span title={accountStateTitle(account.state)}>
+                  {account.state}
+                </span>
+                {syncState}
+              </div>
+              {editProfile}
+              {signInAgain}
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div class="card-head">
+            {avatarUrl !== null && avatar}
+            {userId}
+            <Badge
+              className={`state-${account.state}`}
+              title={accountStateTitle(account.state)}
+            >
+              {account.state}
+            </Badge>
+            {account.verified === true && (
+              <Badge
+                className="verified"
+                title="Axon's Matrix device is cross-signed. This is independent of megolm key backup."
+              >
+                verified
+              </Badge>
+            )}
+            {badge !== null && (
+              <Badge className={badge.className} title={badge.title}>
+                {badge.label}
+              </Badge>
+            )}
+            {syncState}
+          </div>
+          {active && (
+            <div class="card-meta account-profile-summary">
+              {showDisplayName && (
+                <span class="account-display-name">{displayName}</span>
+              )}
+              {editProfile}
+            </div>
+          )}
+        </>
+      )}
+      {editing && (
         <AccountProfileEditor
           accountId={id}
           userId={account.user_id}
@@ -484,264 +844,124 @@ function AccountCard({
           }}
         />
       )}
-      <div class="card-meta">
-        <CopyableText text={id} label="account ID">
-          <code>{id}</code>
-        </CopyableText>
-      </div>
-      {account.homeserver_url !== '' && (
-        <div class="card-meta">
-          <CopyableText text={account.homeserver_url} label="homeserver URL">
-            {account.homeserver_url}
-          </CopyableText>
-        </div>
-      )}
-      {account.state === 'active' && ownDeviceId !== null && (
-        <div class="card-meta account-device">
-          {deviceName !== '' ? `${deviceName} · ` : null}
-          <CopyableText text={ownDeviceId} label="device ID">
-            <code>{ownDeviceId}</code>
-          </CopyableText>
-        </div>
-      )}
-      {snapshot !== undefined && (
-        <div class="card-meta backup-snapshot">
-          <div>{megolmBackupStatus(snapshot)}</div>
-          <div>
-            Matrix Server-Side Secret Storage (4S){' '}
-            <SettingStatusBadge
-              label="4S status"
-              status={secretStorageStatus[snapshot.recovery_state] ?? 'Unknown'}
-            />
+      {compact ? (
+        <>
+          {identityWarning}
+          {resumeVerification}
+          <div class="account-sections">
+            {(active || snapshot !== undefined || insecureDevicesStatus) && (
+              <AccountSection
+                title="Security & recovery"
+                expanded={securityOpen}
+                onToggle={() => setSecurityOpen((open) => !open)}
+              >
+                {active && (
+                  <AccountSettingRow
+                    label="Device verification"
+                    status={
+                      <span class="muted">
+                        {account.verified === true
+                          ? 'Verified'
+                          : account.verified === false
+                            ? 'Unverified'
+                            : 'Unknown'}
+                      </span>
+                    }
+                    action={verifyDevice}
+                  />
+                )}
+                {(active || snapshot !== undefined) && (
+                  <>
+                    <AccountSettingRow
+                      label="Megolm backup"
+                      status={
+                        <span class="muted" title={badge?.title}>
+                          {alreadyUploading
+                            ? 'Uploading'
+                            : (badge?.label ?? 'Unknown')}
+                        </span>
+                      }
+                      description={
+                        snapshot !== undefined
+                          ? megolmBackupDetails(snapshot)
+                          : undefined
+                      }
+                      action={
+                        <>
+                          {enableBackup}
+                          {enableForm}
+                        </>
+                      }
+                    />
+                    <AccountSettingRow
+                      label="Matrix Server-Side Secret Storage (4S)"
+                      status={
+                        secretStorage || <span class="muted">Unknown</span>
+                      }
+                      action={
+                        <>
+                          {recoverKeys}
+                          {recoverForm}
+                        </>
+                      }
+                    />
+                  </>
+                )}
+                {insecureDevicesStatus && (
+                  <AccountSettingRow
+                    label="Exclude insecure devices"
+                    status={insecureDevicesStatus}
+                    action={insecureDevices}
+                  />
+                )}
+              </AccountSection>
+            )}
+            <AccountSection
+              title="Account details"
+              expanded={detailsOpen}
+              onToggle={() => setDetailsOpen((open) => !open)}
+            >
+              {accountDetails}
+            </AccountSection>
+            {account.state !== 'deleting' && (
+              <AccountSection
+                title="Account actions"
+                expanded={actionsOpen}
+                onToggle={() => setActionsOpen((open) => !open)}
+              >
+                {logOut}
+                {deleteAccount}
+              </AccountSection>
+            )}
           </div>
-        </div>
-      )}
-      {account.exclude_insecure_devices !== undefined && (
-        <div class="card-meta">
-          Exclude insecure devices{' '}
-          <SettingStatusBadge
-            label="Exclude insecure devices status"
-            status={account.exclude_insecure_devices ? 'On' : 'Off'}
-          />
-        </div>
-      )}
-
-      {account.state === 'active' && account.own_identity_changed === true && (
-        <p class="trust-warning" role="status">
-          {OWN_IDENTITY_WARNING}
-        </p>
-      )}
-
-      <div class="card-actions account-card-actions">
-        {account.state === 'deactivated' && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => onReactivate(account)}
-          >
-            Sign in again
-          </button>
-        )}
-        {account.state === 'active' && (
-          <>
-            <button
-              type="button"
-              disabled={busy}
-              title={VERIFY_DEVICE_HINT}
-              onClick={() =>
-                verification.openPicker({
-                  accountId: id,
-                  ownDeviceId,
-                })
-              }
-            >
-              Verify device
-            </button>
-            {accountFlows.length > 0 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  const live = accountFlows.filter(
-                    (flow) => flow.stage !== 'done',
-                  )
-                  const target = live[0] ?? accountFlows[0]
-                  verification.open(flowKey(target))
-                }}
-              >
-                Resume verification
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              title={RECOVER_KEYS_HINT}
-              onClick={() => openSecretForm('recover')}
-            >
-              Recover keys
-            </button>
-            {account.verified === true && (
-              <button
-                type="button"
-                class={alreadyUploading ? 'quiet' : undefined}
-                disabled={busy}
-                title={
-                  alreadyUploading ? BACKUP_ALREADY_UPLOADING_HINT : undefined
-                }
-                onClick={() => openSecretForm('enable')}
-              >
-                Enable backup
-              </button>
-            )}
-          </>
-        )}
-        <InsecureDevicesButton
-          key={account.state}
-          account={account}
-          disabled={busy}
-          recoveryTarget={() => recoveryInput.current}
-          onRecover={() => {
-            setSecretForm('recover')
-            setSecretKey('')
-          }}
-        />
-        {account.state === 'active' && (
-          <button
-            type="button"
-            disabled={busy}
-            title={LOG_OUT_HINT}
-            onClick={() => void accounts.logout(id)}
-          >
-            Log out
-          </button>
-        )}
-        {account.state !== 'deleting' &&
-          (confirmingDelete ? (
-            <span class="confirm">
-              Delete {account.user_id} from axon permanently?
-              <button
-                type="button"
-                class="danger"
-                disabled={busy}
-                onClick={() => {
-                  void accounts
-                    .remove(id)
-                    .then(() => setConfirmingDelete(false))
-                }}
-              >
-                Confirm delete
-              </button>
-              <button type="button" onClick={() => setConfirmingDelete(false)}>
-                Cancel
-              </button>
-            </span>
-          ) : (
-            <button
-              type="button"
-              class="danger"
-              disabled={busy}
-              title={DELETE_HINT}
-              onClick={() => setConfirmingDelete(true)}
-            >
-              Delete
-            </button>
-          ))}
-      </div>
-
-      {secretForm === 'recover' && account.state === 'active' && (
-        <>
-          <form
-            class="inline-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void accounts.recover(id, secretKey).then((result) => {
-                if (!result.ok) {
-                  return
-                }
-                closeSecretForm()
-                notice.value = recoverHonestyNotice(
-                  result.verified,
-                  result.backupAction,
-                )
-              })
-            }}
-          >
-            <label>
-              Recovery key
-              <input
-                ref={recoveryInput}
-                type="password"
-                value={secretKey}
-                placeholder="EsTc …"
-                disabled={recovering}
-                onInput={(event) => setSecretKey(event.currentTarget.value)}
-              />
-            </label>
-            <button type="submit" disabled={busy || !keyValid}>
-              {recovering ? 'Recovering…' : 'Recover'}
-            </button>
-          </form>
-          {recovering && (
-            <p class="field-hint" role="status" aria-live="polite">
-              Importing Matrix Server-Side Secret Storage (4S) — this can take a
-              while.
-            </p>
-          )}
-          {secretKey.trim() !== '' && !keyValid && (
-            <p class="field-hint error">
-              That doesn&rsquo;t look like a valid recovery key — check for a
-              missing or extra character.
-            </p>
-          )}
         </>
-      )}
-      {secretForm === 'enable' && account.state === 'active' && (
+      ) : (
         <>
-          <form
-            class="inline-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void accounts.enableBackup(id, secretKey).then((result) => {
-                if (!result.ok || result.backupAction === undefined) {
-                  return
-                }
-                closeSecretForm()
-                notice.value = enableBackupNotice(result.backupAction)
-              })
-            }}
-          >
-            <label>
-              Recovery key
-              <input
-                type="password"
-                value={secretKey}
-                placeholder="EsTc …"
-                disabled={enabling}
-                onInput={(event) => setSecretKey(event.currentTarget.value)}
-              />
-            </label>
-            <button type="submit" disabled={busy || !enableKeyOk}>
-              {enabling ? 'Enabling…' : 'Enable'}
-            </button>
-            <button type="button" disabled={enabling} onClick={closeSecretForm}>
-              Cancel
-            </button>
-          </form>
-          {enabling ? (
-            <p class="field-hint" role="status" aria-live="polite">
-              Enabling megolm backup — this can take a while.
-            </p>
-          ) : (
-            <p class="field-hint">
-              Leave blank to retry an already-enabled upload.
-            </p>
+          {accountDetails}
+          {snapshot !== undefined && (
+            <div class="card-meta backup-snapshot">
+              <div>{megolmBackupStatus(snapshot)}</div>
+              <div>Matrix Server-Side Secret Storage (4S) {secretStorage}</div>
+            </div>
           )}
-          {secretKey.trim() !== '' && !keyValid && (
-            <p class="field-hint error">
-              That doesn&rsquo;t look like a valid recovery key — check for a
-              missing or extra character.
-            </p>
+          {insecureDevicesStatus && (
+            <div class="card-meta">
+              Exclude insecure devices {insecureDevicesStatus}
+            </div>
           )}
+          {identityWarning}
+          <div class="card-actions account-card-actions">
+            {signInAgain}
+            {verifyDevice}
+            {resumeVerification}
+            {recoverKeys}
+            {enableBackup}
+            {insecureDevices}
+            {logOut}
+            {deleteAccount}
+          </div>
+          {recoverForm}
+          {enableForm}
         </>
       )}
       <NoticeBanner notice={notice} />

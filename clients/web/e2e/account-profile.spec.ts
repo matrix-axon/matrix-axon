@@ -108,13 +108,13 @@ test('edits, retries, and clears the global Matrix profile', async ({
   )
   await expect(name).toHaveValue('New global name')
   await expect(preview).toHaveAttribute('src', /^blob:/)
-  await expect(card.locator('.account-display-name')).toHaveText(
-    'New global name',
-  )
 
   const secondUpload = await saveWithUpload()
   await expect(editor).toHaveCount(0)
   await expect(edit).toBeFocused()
+  await expect(card.locator('.account-display-name')).toHaveText(
+    'New global name',
+  )
   await expect(card.locator('.card-head img')).toBeVisible()
   expect(avatarReads).toBeGreaterThanOrEqual(2)
   expect(names).toEqual(['New global name'])
@@ -142,4 +142,127 @@ test('edits, retries, and clears the global Matrix profile', async ({
   await expect(card.locator('.card-head img')).toHaveCount(0)
   expect(names).toEqual(['New global name', ''])
   expect(removals).toBe(1)
+})
+
+test('phone account card groups controls and keeps long names contained', async ({
+  page,
+}) => {
+  const userId = `@${'longname'.repeat(12)}:hs`
+  const displayName = 'LongDisplayName'.repeat(9)
+  await signIn(page)
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.route('**/v1/accounts', async (route) => {
+    const response = await route.fetch()
+    const { data } = await response.json()
+    await route.fulfill({
+      json: {
+        data: [
+          {
+            ...data[0],
+            user_id: userId,
+            verified: true,
+            device_id: 'DEVICE',
+            own_identity_changed: true,
+            exclude_insecure_devices: false,
+            backup: {
+              exists_on_server: true,
+              this_device_uploading: true,
+              backup_state: 'enabled',
+              recovery_state: 'enabled',
+            },
+          },
+        ],
+      },
+    })
+  })
+  await page.route(`**/v1/accounts/${ACCOUNT_ID}/users/*/profile`, (route) =>
+    route.fulfill({
+      json: {
+        data: { user_id: userId, display_name: displayName, avatar_url: null },
+      },
+    }),
+  )
+  await page.goto(appUrl('/settings/accounts'))
+
+  const card = page.locator('li.card').filter({ hasText: userId })
+  const security = card.getByRole('button', { name: 'Security & recovery' })
+  const details = card.getByRole('button', { name: 'Account details' })
+  const actions = card.getByRole('button', { name: 'Account actions' })
+  for (const toggle of [security, details, actions]) {
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  }
+  await expect(card.locator('.trust-warning')).toBeVisible()
+  await expect(card.locator('.account-display-name')).toHaveText(displayName)
+  await expect(card.getByRole('button', { name: 'Verify device' })).toHaveCount(
+    0,
+  )
+  await expect(card.getByRole('button', { name: 'Log out' })).toHaveCount(0)
+
+  const edit = card.getByRole('button', { name: 'Edit profile' })
+  await edit.click()
+  const editor = card.getByRole('form', { name: /Edit profile/ })
+  await expect(
+    editor.getByRole('textbox', { name: 'Display name' }),
+  ).toBeFocused()
+  await expect(card.locator('.room-avatar')).toHaveCount(1)
+  const pickerActions = editor.locator('.avatar-picker-actions')
+  const heights = await pickerActions.evaluate((actions) =>
+    [...actions.children].map((el) => el.getBoundingClientRect().height),
+  )
+  expect(heights[0]).toBeGreaterThanOrEqual(44)
+  expect(heights[0]).toBe(heights[1])
+  await editor.getByRole('button', { name: 'Cancel' }).click()
+  await expect(edit).toBeFocused()
+
+  await security.click()
+  await expect(
+    card.getByRole('button', { name: 'Verify device' }),
+  ).toBeVisible()
+  await expect(
+    card.getByRole('button', { name: 'Enable backup' }),
+  ).toBeVisible()
+  await expect(card.getByRole('status', { name: '4S status' })).toHaveText('On')
+  await expect(
+    card.getByRole('status', { name: 'Exclude insecure devices status' }),
+  ).toHaveText('Off')
+  await card.getByRole('button', { name: 'Recover keys' }).click()
+  await expect(card.getByLabel('Recovery key')).toBeFocused()
+  await card.getByRole('button', { name: 'Recover keys' }).click()
+  await expect(card.getByLabel('Recovery key')).toHaveCount(0)
+
+  await details.click()
+  await expect(
+    card.getByRole('button', { name: 'Copy account ID' }),
+  ).toBeVisible()
+  await expect(
+    card.getByRole('button', { name: 'Copy homeserver URL' }),
+  ).toBeVisible()
+  await expect(
+    card.getByRole('button', { name: 'Copy device ID' }),
+  ).toBeVisible()
+
+  await actions.click()
+  await expect(card.getByRole('button', { name: 'Log out' })).toBeVisible()
+  await card.getByRole('button', { name: 'Delete', exact: true }).click()
+  await expect(
+    card.getByRole('button', { name: 'Confirm delete' }),
+  ).toBeVisible()
+  await expect(
+    card.getByText(`Delete ${userId} from axon permanently?`),
+  ).toBeVisible()
+  expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  await card.getByRole('button', { name: 'Cancel' }).click()
+  await expect(
+    card.getByRole('button', { name: 'Confirm delete' }),
+  ).toHaveCount(0)
+
+  if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+    await page.setViewportSize({ width: 932, height: 430 })
+    await expect(security).toBeVisible()
+    expect(await card.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+  }
+
+  await page.goto(appUrl(`/settings/accounts?recover=${ACCOUNT_ID}`))
+  await expect(security).toHaveAttribute('aria-expanded', 'true')
+  await expect(card.getByLabel('Recovery key')).toBeFocused()
 })
