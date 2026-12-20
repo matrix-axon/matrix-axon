@@ -42,6 +42,7 @@
   Homeserver details retain stale values beside refresh progress, failures, and the next retry time; a conclusive denial removes the old value.
   The member section reads `/members/page` in server order, grouped by current membership.
   It requests one page at a time as the user scrolls toward the loaded tail.
+  If the first page already fits, the initial layout requests one more page.
   Show the count of loaded rows and the server's available total alongside snapshot coverage and any homeserver retry deadline.
   Each row shows the resolved numeric or infinite power level, or says when that level is unavailable.
   Timeline display-name seeding and space timeline reads use the uncapped legacy `/members`.

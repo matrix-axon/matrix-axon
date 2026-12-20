@@ -146,6 +146,7 @@ pub(crate) struct RoomInfoState {
     /// The server's retry timestamp and the local deadline it has armed.
     member_retry: Option<MemberRetry>,
     member_appending: bool,
+    member_initial_page_laid_out: bool,
     member_time_format: TimeFormat,
     /// Member section rendered when a read settles or the filter changes.
     /// Frames do not sort or format the roster again. Private so that only
@@ -256,9 +257,9 @@ impl RoomInfoState {
         scroll: usize,
         section_start: usize,
         height: usize,
-    ) -> bool {
+    ) -> Option<usize> {
         let mut anchor = None;
-        let mut near_end = false;
+        let mut rows_to_tail = None;
         if let (Some(list), Some(cache)) = (&self.members.value, &self.member_rows) {
             // Keep the first visible member at the top of the refreshed slice
             // even when the rows above it changed height or moved.
@@ -278,15 +279,17 @@ impl RoomInfoState {
                     });
                 }
             }
-            if let Some(last) = cache.member_ranges.last() {
-                let viewport_end = scroll.saturating_add(height);
-                near_end = viewport_end > section_start
-                    && viewport_end.saturating_add(MEMBER_PREFETCH_ROWS)
-                        >= section_start + last.end;
+            let viewport_end = scroll.saturating_add(height);
+            if let Some(last) = cache
+                .member_ranges
+                .last()
+                .filter(|_| viewport_end > section_start)
+            {
+                rows_to_tail = Some((section_start + last.end).saturating_sub(viewport_end));
             }
         }
         self.member_viewport = MemberViewport { scroll, anchor };
-        near_end
+        rows_to_tail
     }
 
     fn arm_member_retry(&mut self, now: Instant, now_ms: i64) {
@@ -469,6 +472,7 @@ impl App {
                 member_search_at: None,
                 member_retry: None,
                 member_appending: false,
+                member_initial_page_laid_out: false,
                 member_time_format: self.display.time_format,
                 member_lines: Vec::new(),
                 member_line_starts: Vec::new(),
@@ -1156,6 +1160,7 @@ impl App {
         state.members = Part::default();
         state.members.refresh.invalidate();
         state.member_appending = false;
+        state.member_initial_page_laid_out = false;
         state.member_search_at = Some(Instant::now() + MEMBER_SEARCH_DEBOUNCE);
         state.member_retry = None;
         state.member_viewport.anchor = None;
@@ -1196,15 +1201,19 @@ impl App {
             desired
         }
         .min(max_scroll);
-        let near_end = state.remember_member_scroll(scroll, section_start, height);
-        // A forward scroll into the loaded tail asks for one page. Drawing or
-        // refreshing alone cannot drain the entire cursor chain.
-        let start_next = moved_down
-            && near_end
-            && state.member_search_at.is_none()
+        let rows_to_tail = state.remember_member_scroll(scroll, section_start, height);
+        // A viewport that already fits the first page can ask for one more
+        // without a keystroke. Subsequent requests require forward navigation.
+        let ready = state.member_search_at.is_none()
             && !state.members.refresh.dirty
             && state.members.refresh.request.is_none()
-            && state.members.failure.is_none()
+            && state.members.failure.is_none();
+        let first_layout = !state.member_initial_page_laid_out;
+        state.member_initial_page_laid_out |= ready && state.members.value.is_some();
+        let start_next = ready
+            && rows_to_tail.is_some_and(|rows| {
+                (first_layout && rows == 0) || (moved_down && rows <= MEMBER_PREFETCH_ROWS)
+            })
             && state
                 .members
                 .value
@@ -2312,6 +2321,7 @@ mod tests {
             member_search_at: None,
             member_retry: None,
             member_appending: false,
+            member_initial_page_laid_out: false,
             member_time_format: TimeFormat::H24,
             member_lines: Vec::new(),
             member_line_starts: Vec::new(),
@@ -3019,6 +3029,60 @@ mod tests {
         assert_eq!(server.await.unwrap().len(), 3);
     }
 
+    #[tokio::test]
+    async fn a_tall_popup_with_the_first_page_visible_fetches_one_more_without_scrolling() {
+        let (client, server) = stub_axon(3, |endpoint| {
+            let (start, end, next) = match endpoint {
+                "page?limit=50" => (0, 50, Some("second")),
+                "page?limit=50&cursor=second" => (50, 100, Some("third")),
+                "page?limit=50&cursor=third" => (100, 120, None),
+                other => panic!("unexpected endpoint {other}"),
+            };
+            let members = (start..end)
+                .map(|n| {
+                    page_member_json(&format!("@member{n:03}:example.com"), "Member", json!(0))
+                })
+                .collect();
+            member_page_json(members, next, 120).to_string()
+        })
+        .await;
+        let mut app = app();
+        app.client = client;
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let mut state = loaded(None, None, None);
+        state.members.refresh.invalidate();
+        app.room_info.state = Some(state);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.room_info.tx = Some(tx);
+
+        app.poll_room_info(Instant::now());
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        let area = Rect::new(0, 0, 120, 200);
+        crate::ui::prepare(&mut app, area);
+        assert_eq!(app.popup_scroll, 0);
+        let popup = app.frame.popup.as_ref().unwrap();
+        assert!(popup.lines.len() <= popup.page_size);
+        let first_layout = app.room_info.generation;
+        assert!(app.room_info.reads.contains_key(&Source::Members));
+        crate::ui::prepare(&mut app, area);
+        assert_eq!(app.room_info.generation, first_layout);
+
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        crate::ui::prepare(&mut app, area);
+        assert!(crate::ui::popup_room_info_lines(&app)
+            .contains(&"Members (100 of 120 members shown)".to_owned()));
+        assert!(app.room_info.reads.is_empty());
+        assert_eq!(app.room_info.generation, first_layout);
+        app.handle_key(KeyEvent::from(KeyCode::Down)).await;
+        crate::ui::prepare(&mut app, area);
+        assert_eq!(app.popup_scroll, 0);
+        assert!(app.room_info.reads.contains_key(&Source::Members));
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        assert!(crate::ui::popup_room_info_lines(&app)
+            .contains(&"Members (120 of 120 members shown)".to_owned()));
+        assert_eq!(server.await.unwrap().len(), 3);
+    }
+
     async fn apply_http_member_outcome(
         app: &mut App,
         rx: &mut mpsc::UnboundedReceiver<RoomInfoOutcome>,
@@ -3111,7 +3175,7 @@ mod tests {
         let (client, server) = stub_axon_with_status(2, |endpoint| match endpoint {
             "page?limit=50&cursor=expired" => (
                 "400 Bad Request",
-                json!({ "error": { "message": "member cursor expired, restart paging" } })
+                json!({ "error": { "code": "bad_request", "message": "member cursor expired, restart paging" } })
                     .to_string(),
             ),
             "page?limit=50" => (
@@ -3137,6 +3201,28 @@ mod tests {
         };
         assert_eq!(new.page.members[0].user_id, "@new:example.com");
         assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_non_cursor_bad_request_does_not_restart_member_paging() {
+        let (client, server) = stub_axon_with_status(1, |endpoint| {
+            assert_eq!(endpoint, "page?limit=50&cursor=next");
+            (
+                "400 Bad Request",
+                json!({ "error": { "code": "bad_request", "message": "invalid room ID" } })
+                    .to_string(),
+            )
+        })
+        .await;
+        let mut list = member_list(vec![listed_member("join", "@old:example.com", Some("Old"))]);
+        list.page.next_cursor = Some("next".to_owned());
+
+        let result = MemberRead::new(Some(&list), true)
+            .run(&client, &key(), "")
+            .await;
+
+        assert!(matches!(result, Err(ReadFailure::Failed)));
+        assert_eq!(server.await.unwrap().len(), 1);
     }
 
     #[tokio::test]

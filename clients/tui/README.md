@@ -58,9 +58,6 @@ The server URL is read from `--base-url`, then `AXON_BASE_URL`, then
 
 These are client-side gaps, not API gaps — the Axon API already supports them (e.g. `POST .../rooms/knock` and `POST .../rooms`); the TUI just doesn't drive them yet. See `docs/client-parity.md` for the full cross-client picture.
 
-The popup lists everyone Axon has loaded from `GET …/members`, grouped by membership, with each person's configured power level, and it says when that list is shorter than the joined count.
-Axon cannot yet supply every member of a large room or their resolved roles (#659).
-
 ## Commands
 
 Type `/help` or `/?` in the entry line to show a popup with available commands. Type `/shortcuts` to see all keyboard shortcuts. To send a message beginning with `/` instead of running a command, type an extra leading slash; for example, `//help` sends `/help`. Slash-command responses that do not fit in the entry box open in a scrollable popup instead. Popups are dismissed with `Esc`.

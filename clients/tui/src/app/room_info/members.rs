@@ -136,7 +136,7 @@ impl MemberRead {
                 }
                 // An expired cursor or a changed snapshot needs a fresh walk.
                 Ok(_) => {}
-                Err(err) if expired_cursor(&err) => {}
+                Err(err) if rejected_cursor(&err) => {}
                 Err(err) => return Err(err.into()),
             }
         }
@@ -166,13 +166,17 @@ impl WalkError {
     }
 }
 
-fn expired_cursor(err: &ApiError) -> bool {
+fn rejected_cursor(err: &ApiError) -> bool {
     matches!(
         err,
         ApiError::Status {
             status: StatusCode::BAD_REQUEST,
-            ..
-        }
+            message,
+        } if matches!(
+            message.as_str(),
+            "bad_request: invalid member cursor for this room or filter"
+                | "bad_request: member cursor expired, restart paging"
+        )
     )
 }
 
@@ -192,7 +196,7 @@ async fn replay(
             .room_member_page(key.account_id, &key.room_id, query, cursor, limit)
             .await
             .map_err(|err| {
-                if cursor.is_some() && expired_cursor(&err) {
+                if cursor.is_some() && rejected_cursor(&err) {
                     WalkError::Restart
                 } else {
                     WalkError::Read(err.into())
