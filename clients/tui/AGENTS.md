@@ -33,36 +33,36 @@
   Device names drop control characters and bidi overrides before they are drawn.
 - Bracketed paste (`crossterm::EnableBracketedPaste`, pushed alongside raw mode in `TerminalGuard`) delivers a terminal drag-and-drop or clipboard paste as one atomic `Event::Paste(String)` rather than a burst of key events; `App::handle_paste` bulk-inserts it via `insert_str` in the modes that accept free text (the same set `insert_char`'s callers gate on), so dropping a file onto the terminal window fills in its path directly. Never unquote a paste generically — only `/send`'s path-token parsing strips quotes/backslash-escapes, since a plain pasted message may contain intentional quote characters.
 - Login credentials are transient. Normalize `user:domain` and `user@domain` to canonical `@user:domain`, validate with `ruma`, mask prompted and inline passwords, and clear password state on submission, failure, cancellation, or focus changes. Use the same normalization for logout targeting. Never send the password anywhere except Axon's login endpoint, and never talk to a homeserver directly: homeserver discovery is Axon's job (ADR 0023) — login forwards the Matrix ID and password, and `homeserver_url` only when the user supplies the optional `/login` third argument to override resolution (a bare host is given `https://`; an explicit scheme is preserved for loopback). A space-bearing password can't be given inline (the inline password is a single token); such users reach the hidden prompt via `/login` or `/login <user> [homeserver]`, where the username step also accepts an optional homeserver. Axon rejects an MXID written with the homeserver's hostname (`@user:matrix.domain`) with a 400 whose message suggests the canonical Matrix ID; the TUI shows API error messages verbatim, so no client-side handling is needed.
-- `/whereami` paints the room summary immediately, then fills in Axon's cached `/metadata`, `/homeserver_details`, `/info` member counts, `/upgrade`, and `/members` reads off the event loop (ADR 0114, `app/room_info.rs`).
-  Keep the wording honest: an unknown snapshot without `absence_confirmed_at` is never rendered as unset or unencrypted, null counts are never zero, and power levels are labeled as configured values (not permissions).
+- `/whereami` paints the room summary immediately, then fills in Axon's cached `/metadata`, `/homeserver_details`, `/info` member counts, `/upgrade`, and `/members/page` reads off the event loop (ADR 0114, `app/room_info.rs`).
+  Keep the wording honest: an unknown snapshot without `absence_confirmed_at` is never rendered as unset or unencrypted, null counts are never zero, and the separate power-level settings are labeled as configured values.
   A confirmed absence overrides a stale canonical-alias summary; redacted or invalid state never acquires an absence default.
   Keep "Advertised aliases" separate from "Aliases on your homeserver" and "Directory publication on your homeserver".
   Restricted join-rule membership conditions use the referenced room's canonical alias from the same account's room list when nonblank, falling back to its room ID.
   Resolve against all known rooms for that account, including ones hidden by the current filter; do not use another account's alias or issue extra discovery reads.
   Homeserver details retain stale values beside refresh progress, failures, and the next retry time; a conclusive denial removes the old value.
-  The member list comes from the loaded `/members` projection, grouped by membership, with each person's configured power level rather than a resolved role.
-  Say when the joined count exceeds that list, and never present the list as complete (#659).
-  Cap only that popup read. Timeline display-name seeding and space timeline reads of `/members` stay uncapped, so a large roster can still resolve sender names.
-  Cache the rendered member lines when a read settles. A frame only wraps those lines to the terminal width.
-  `shortcuts.find` (Ctrl-F by default) filters that loaded list inside the popup.
-  The match is a case-insensitive substring of the display name or Matrix ID, with Latin accents folded to their base letter, and the section reports how many loaded members match.
-  Say that the room has more members than are loaded only when the joined count is larger than the loaded list.
+  The member section reads `/members/page` in server order, grouped by current membership.
+  It requests one page at a time as the user scrolls toward the loaded tail.
+  Show the count of loaded rows and the server's available total alongside snapshot coverage and any homeserver retry deadline.
+  Each row shows the resolved numeric or infinite power level, or says when that level is unavailable.
+  Timeline display-name seeding and space timeline reads use the uncapped legacy `/members`.
+  Cache member lines and their wrapped rows until their inputs change.
+  `shortcuts.find` (Ctrl-F by default) sends a debounced query to Axon for case- and accent-insensitive substring search of display names and Matrix IDs.
   Typing brings the member heading into view. Configured page up and page down still scroll while the prompt is open.
   Esc clears an active filter before it closes the popup.
-  Opening `/whereami` again starts from the full loaded list, including when the previous close was not Esc.
   The prompt ends when the popup closes or the selected room changes, so a later paste reaches the composer.
   Alt and Ctrl-Alt characters are typed into the prompt. Plain Ctrl stays a shortcut.
-  A later refresh of the same room must keep the filter text and must not jump the scroll on its own.
-  While the popup is open, `room_details.changed` for its account and room re-reads only the named source: `metadata`, `member_counts` (`/info`), or `homeserver_details`.
+  Same-room refreshes and reopening keep the filter and scroll position, anchored by Matrix ID when the visible member is still present.
+  While the popup is open, `room_details.changed` for its account and room re-reads the named sources among `metadata`, `member_counts` (`/info`), `homeserver_details`, and `members`.
   Ignore unknown sources.
-  Reopen, reconnect, and explicit refresh re-read all five sources; successful reads do not poll.
+  Reopen, reconnect, and explicit refresh re-read all five sources.
+  Member refreshes replay from page one through the loaded depth and publish the replacement together.
+  An incomplete idle snapshot with a server retry deadline schedules one re-read for that deadline while the popup is visible.
   Each source has at most one request in flight and one pending invalidation.
   A slow member list must not block metadata.
   Failed HTTP reads retry after 30, 60, 120, then 240 seconds while visible; notifications respect that source's backoff and a 404 does not schedule retries.
   Each source allows one reconnect to bypass its backoff until the scheduled retry; explicit refresh and reopening retry immediately.
-  Membership changes re-read only `/members` after a two-second pause, no later than ten seconds into a burst.
-  Tombstones and creation events re-read `/upgrade`; redactions re-read `/upgrade` and debounce `/members`.
-  Metadata timeline events do not duplicate the persisted metadata notification.
+  Coalesce `members` frames after a two-second pause, no later than ten seconds into a burst.
+  Tombstones, creation events, and redactions re-read `/upgrade`.
   A refresh leaves each source's last value and error in place until its own new result arrives.
   Closing the popup cancels the popup-only sources and their retry intents.
   The selected room keeps its `/info` read and retry intent for identity warnings.

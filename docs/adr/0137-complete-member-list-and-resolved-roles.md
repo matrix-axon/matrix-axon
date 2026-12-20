@@ -1,6 +1,6 @@
 # ADR 0137 — Complete member list and resolved member roles
 
-**Status:** Steps 1–3 and 5 implemented.
+**Status:** Steps 1–5 implemented.
 The production-host benchmark passed.
 The post-deployment count check remains open.
 [Issue 1467](https://github.com/matrix-axon/matrix-axon/issues/1467) tracks delivery across the server and clients.
@@ -158,7 +158,8 @@ It returns:
   Roles do not take part in the order; a client shows privileged members with `min_level`, for example as a separate section above the list.
 - **Folding:** Unicode lowercase with Latin accents folded to their base letters and combining marks dropped, the rule the TUI's `/whereami` filter already applies (`fold_match_key` in `clients/tui/src/app/room_info.rs`), so the server's search agrees with what TUI users have.
   The server tests the `axon-core` implementation against `tests/fixtures/member-search.json`.
-  Running the same vectors against the TUI filter belongs to [issue 1084](https://github.com/matrix-axon/matrix-axon/issues/1084).
+  The TUI runs the same vectors against the local `/space` filter.
+  `/whereami` sends the query to Axon.
   Keys are computed on every read and never stored, so a change to the rule cannot leave old and new keys side by side within one listing.
 - **`total`:** members matching the filters across all pages, so a client can say "12 of 340".
 - **`complete`:** `true` while the room has an `available` snapshot in the current epoch and either it has not expired or its refresh has not failed since; `false` otherwise.

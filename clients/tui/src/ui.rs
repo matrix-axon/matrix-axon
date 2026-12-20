@@ -632,6 +632,7 @@ fn prepare_popup(app: &mut App, screen: Rect) {
     }
     let area = blocking_popup_area(app, screen).unwrap_or(screen);
     let page_size = usize::from(area.height.saturating_sub(2)).max(1);
+    let mut member_start = None;
     let (title, lines) = match kind {
         PopupKind::Help => {
             let lines = popup_help_lines(app);
@@ -707,10 +708,9 @@ fn prepare_popup(app: &mut App, screen: Rect) {
         }
         PopupKind::RoomInfo => {
             let width = usize::from(area.width.saturating_sub(2));
-            (
-                room_info_popup_title(app, width),
-                popup_room_info_rows(app, width),
-            )
+            let (rows, start) = popup_room_info_rows(app, width);
+            member_start = start;
+            (room_info_popup_title(app, width), rows)
         }
         PopupKind::Status => (
             "Status  (Esc to close)".to_owned(),
@@ -762,25 +762,13 @@ fn prepare_popup(app: &mut App, screen: Rect) {
             (title, lines)
         }
     };
-    if kind == PopupKind::RoomInfo && app.reveal_room_info_members {
-        app.reveal_room_info_members = false;
-        if let Some(index) = lines.iter().position(|line| {
-            let text: String = line
-                .spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect();
-            text.starts_with("Members (") || text.starts_with("Member list:")
-        }) {
-            // The heading is the first row of the member section, so the match
-            // count and the first hits sit at the top of the popup.
-            app.popup_scroll = index;
-        }
-    } else if kind != PopupKind::RoomInfo {
-        app.reveal_room_info_members = false;
-    }
     let max_scroll = lines.len().saturating_sub(page_size);
-    app.popup_scroll = app.popup_scroll.min(max_scroll);
+    if let Some(start) = member_start {
+        app.layout_room_info_members(start, page_size, max_scroll);
+    } else {
+        app.reveal_room_info_members = false;
+        app.popup_scroll = app.popup_scroll.min(max_scroll);
+    }
     app.frame.popup = Some(PopupView {
         title,
         area,
@@ -3016,7 +3004,7 @@ const NO_ROOM_SELECTED: &str = "No room selected.";
 /// that wraps must already be the rows it will occupy. The member section
 /// comes from the room-info cache, so only the details above and below it are
 /// styled and wrapped on each frame (#1444).
-fn popup_room_info_rows(app: &mut App, width: usize) -> Vec<Line<'static>> {
+fn popup_room_info_rows(app: &mut App, width: usize) -> (Vec<Line<'static>>, Option<usize>) {
     let wrap = |lines: Vec<String>, colors: &ColorScheme| -> Vec<Line<'static>> {
         lines
             .into_iter()
@@ -3029,20 +3017,22 @@ fn popup_room_info_rows(app: &mut App, width: usize) -> Vec<Line<'static>> {
             .collect()
     };
     let Some((head, tail)) = room_info_sections(app) else {
-        return wrap(vec![NO_ROOM_SELECTED.to_owned()], &app.colors);
+        return (wrap(vec![NO_ROOM_SELECTED.to_owned()], &app.colors), None);
     };
     // Cloned so the room-info cache can be borrowed mutably below.
     let colors = app.colors.clone();
     let mut rows = wrap(head, &colors);
+    let section_start = rows.len();
+    let time_format = app.display.time_format;
     match app.room_info_for_selected_mut() {
-        Some(state) => rows.extend_from_slice(state.member_rows(width, &colors)),
+        Some(state) => rows.extend_from_slice(state.member_rows(width, &colors, time_format)),
         None => rows.extend(wrap(
             vec![crate::app::room_info::MEMBER_LIST_NOT_LOADED.to_owned()],
             &colors,
         )),
     }
     rows.extend(wrap(tail, &colors));
-    rows
+    (rows, Some(section_start))
 }
 
 /// The popup's text before styling and wrapping, as the tests read it.

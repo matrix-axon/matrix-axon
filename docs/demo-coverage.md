@@ -229,7 +229,7 @@ shows it.
 - **Paginated members in web Room Information (ADR 0137).**
   The desktop `rooms` and mobile `timeline` scenes open the panel.
   Neither scene scrolls to the member section or demonstrates searching, loading another page, loading all results, snapshot coverage, or resolved power levels.
-- **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the loaded `/members` projection, and separately scoped homeserver aliases and directory publication (ADRs 0114 and 0135).
+- **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the paginated member roster with coverage and resolved power levels, and separately scoped homeserver aliases and directory publication (ADRs 0114, 0135, and 0137).
   The popup can filter that loaded list from the keyboard (#656).
   An open popup refreshes each metadata/count/homeserver source on its `room_details.changed` notification, and all five reads on reconnect or explicit refresh.
   Membership and upgrade reads retain timeline triggers; successful sources no longer poll.
