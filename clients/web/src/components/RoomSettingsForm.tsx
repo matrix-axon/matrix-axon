@@ -1,27 +1,9 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { inBackground } from '../api/client'
-import { useFileDrop } from '../media/use-file-drop'
 import { useServices } from '../services'
 import type { RoomDto } from '../stores/room-list'
 import type { RoomSettingsResult } from '../stores/rooms'
-import { RoomAvatar } from './RoomAvatar'
-
-/**
- * An avatar ceiling well below `MAX_UPLOAD_BYTES` (100 MiB). That cap is sized
- * for arbitrary media sends; a room avatar is displayed at ~56px and every
- * member downloads it, so a multi-megabyte original is nobody's intent. The
- * bytes are sent unresized (matching media-send) — this only refuses the
- * absurd, it does not silently re-encode what the user chose.
- */
-const MAX_AVATAR_BYTES = 8 * 1024 * 1024
-
-/** What the user changed, so only genuinely dirty fields are written. */
-interface Draft {
-  name: string
-  topic: string
-  /** `undefined` = leave the avatar alone; `null` = remove it. */
-  avatar: File | null | undefined
-}
+import { AvatarPicker, useAvatarPicker } from './AvatarPicker'
 
 export interface RoomSettingsFormProps {
   accountId: string
@@ -63,80 +45,6 @@ export function currentTopic(room: RoomDto | undefined): string {
   return room?.topic ?? ''
 }
 
-/**
- * Validate a picked avatar before anything reaches the network. Both refusals
- * mirror a real server `400` observed against a live homeserver — "image
- * uploads must have an image/* content type" and "avatar upload must declare a
- * content type" — so this turns two round trips into an immediate message. A
- * file with no detectable type fails the same test, which is what makes the
- * second case unreachable from this client.
- */
-export function avatarFileError(file: File): string | null {
-  if (!file.type.startsWith('image/')) {
-    return file.type === ''
-      ? 'That file has no detectable type. Choose an image file.'
-      : `A room avatar must be an image. That file is ${file.type}.`
-  }
-  if (file.size > MAX_AVATAR_BYTES) {
-    return `That image is ${Math.round(file.size / (1024 * 1024))} MB. Choose one under 8 MB.`
-  }
-  return null
-}
-
-/**
- * The image on the clipboard, if there is one.
- *
- * `clipboardData.files` covers a file copied from a file manager; a
- * screenshot or an image copied from a web page arrives only as an *item*
- * with no entry in `files` on some engines, so both are checked. Returns
- * `null` for a text paste, which must be left alone to reach the field the
- * user was typing in.
- */
-export function imageFromClipboard(event: ClipboardEvent): File | null {
-  const data = event.clipboardData
-  if (data === null) {
-    return null
-  }
-  for (const file of Array.from(data.files)) {
-    if (file.type.startsWith('image/')) {
-      return file
-    }
-  }
-  for (const item of Array.from(data.items)) {
-    if (item.kind === 'file' && item.type.startsWith('image/')) {
-      const file = item.getAsFile()
-      if (file !== null) {
-        return file
-      }
-    }
-  }
-  return null
-}
-
-/**
- * Whether these bytes actually decode as an image.
- *
- * `file.type` is derived from the file's *extension*, not its content, so a
- * text file renamed to `.jpg` arrives as `image/jpeg` and passes every cheap
- * check — including the server's, which also only inspects the declared type
- * (verified against a live Axon: a 30-byte ASCII file uploads fine). Without
- * this the avatar is set to bytes no client can render, and every member sees
- * a broken image with nothing having reported an error.
- *
- * Decoding is the only check that looks at the bytes, and it covers every
- * format the browser itself can display — no per-format magic-number table to
- * keep in step with what `accept="image/*"` lets through.
- */
-export function decodeImage(url: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const image = new Image()
-    image.onload = () =>
-      resolve(image.naturalWidth > 0 && image.naturalHeight > 0)
-    image.onerror = () => resolve(false)
-    image.src = url
-  })
-}
-
 export function RoomSettingsForm({
   accountId,
   roomId,
@@ -153,7 +61,6 @@ export function RoomSettingsForm({
   peerAvatarShown = false,
 }: RoomSettingsFormProps) {
   const { rooms, media } = useServices()
-  const fileInput = useRef<HTMLInputElement>(null)
   /**
    * The room's name and topic as they were when this editor opened.
    *
@@ -168,15 +75,10 @@ export function RoomSettingsForm({
     name: currentName(room),
     topic: currentTopic(room),
   }))
-  const [draft, setDraft] = useState<Draft>({
-    name: baseline.name,
-    topic: baseline.topic,
-    avatar: undefined,
-  })
-  const [preview, setPreview] = useState<string | null>(null)
+  const [draft, setDraft] = useState(baseline)
   const [busy, setBusy] = useState(false)
-  const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const picker = useAvatarPicker(busy, setError)
 
   /**
    * False once this form has gone away. A save is several awaits long, and
@@ -193,21 +95,9 @@ export function RoomSettingsForm({
     [],
   )
 
-  // Revoking is tied to the URL's own lifetime rather than to any code path:
-  // this cleanup runs both when `preview` is replaced and when the form
-  // unmounts, and the panel can drop the form without going through
-  // `cancel()` (a room switch, or a discarded edit). An object URL that
-  // outlives its <img> is a leak nothing else cleans up.
-  useEffect(() => {
-    if (preview === null) {
-      return
-    }
-    return () => URL.revokeObjectURL(preview)
-  }, [preview])
-
   const nameDirty = draft.name !== baseline.name
   const topicDirty = draft.topic !== baseline.topic
-  const avatarDirty = draft.avatar !== undefined
+  const avatarDirty = picker.avatar !== undefined
   const dirty = nameDirty || topicDirty || avatarDirty
 
   // Derived from the draft rather than pushed from each edit site: the avatar
@@ -217,81 +107,9 @@ export function RoomSettingsForm({
     onDirtyChange(dirty)
   }, [dirty, onDirtyChange])
 
-  const update = (patch: Partial<Draft>, nextPreview?: string | null) => {
+  const update = (patch: Partial<typeof draft>) => {
     setDraft((current) => ({ ...current, ...patch }))
     setError(null)
-    if (nextPreview !== undefined) {
-      setPreview(nextPreview)
-    }
-  }
-
-  /** Let the same file be re-picked after the user swaps it out. */
-  const resetPicker = () => {
-    if (fileInput.current !== null) fileInput.current.value = ''
-  }
-
-  /**
-   * The one path a candidate avatar takes, whichever way it arrived — the
-   * picker, a drop, or a paste. Keeping the validation here rather than at
-   * each entry point is what stops drag-and-drop quietly skipping the decode
-   * check the picker does.
-   */
-  const acceptFile = async (file: File) => {
-    const invalid = avatarFileError(file)
-    if (invalid !== null) {
-      setError(invalid)
-      resetPicker()
-      return
-    }
-    setError(null)
-    setChecking(true)
-    const url = URL.createObjectURL(file)
-    const readable = await decodeImage(url)
-    if (!alive.current) {
-      URL.revokeObjectURL(url)
-      return
-    }
-    setChecking(false)
-    if (!readable) {
-      URL.revokeObjectURL(url)
-      setError(
-        `${file.name} is named like an image but its contents could not be ` +
-          `read as one. It may be corrupt, or renamed from another format.`,
-      )
-      resetPicker()
-      return
-    }
-    update({ avatar: file }, url)
-  }
-
-  const pickAvatar = (event: Event) => {
-    // Read the file synchronously: `currentTarget` is null after an await.
-    const file = (event.currentTarget as HTMLInputElement).files?.[0]
-    if (file !== undefined) {
-      void acceptFile(file)
-    }
-  }
-
-  const { dragging, handlers: dropHandlers } = useFileDrop((files) => {
-    // An avatar is one image; the first dropped file is the least surprising
-    // reading of a multi-file drop onto a single-value field.
-    const file = files[0]
-    if (file !== undefined && !busy && !checking) {
-      void acceptFile(file)
-    }
-  })
-
-  const pasteAvatar = (event: ClipboardEvent) => {
-    if (busy || checking) {
-      return
-    }
-    const file = imageFromClipboard(event)
-    if (file === null) {
-      // Not an image — let the paste reach the name/topic field normally.
-      return
-    }
-    event.preventDefault()
-    void acceptFile(file)
   }
 
   // A file picked in the avatar viewer arrives here rather than being written
@@ -304,8 +122,8 @@ export function RoomSettingsForm({
       return
     }
     taken.current = true
-    void acceptFile(initialAvatar).then(() => onAvatarTaken?.())
-    // `acceptFile` is recreated every render; this must run once per handoff.
+    void picker.acceptFile(initialAvatar).then(() => onAvatarTaken?.())
+    // `picker.acceptFile` is recreated every render; this must run once per handoff.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialAvatar])
 
@@ -320,6 +138,9 @@ export function RoomSettingsForm({
 
   const save = async (event: Event) => {
     event.preventDefault()
+    if (busy || picker.checking) {
+      return
+    }
     if (!dirty) {
       cancel()
       return
@@ -347,10 +168,10 @@ export function RoomSettingsForm({
     if (topicDirty) {
       note('topic', await rooms.setRoomTopic(accountId, roomId, draft.topic))
     }
-    if (draft.avatar === null) {
+    if (picker.avatar === null) {
       note('avatar', await rooms.removeRoomAvatar(accountId, roomId))
-    } else if (draft.avatar !== undefined) {
-      const staged = await media.upload(accountId, draft.avatar)
+    } else if (picker.avatar !== undefined) {
+      const staged = await media.upload(accountId, picker.avatar)
       if (staged.ok) {
         note(
           'avatar',
@@ -404,51 +225,22 @@ export function RoomSettingsForm({
     <form
       class="room-settings-form"
       onSubmit={(event) => void save(event)}
-      onPaste={pasteAvatar}
-      {...dropHandlers}
+      onPaste={picker.pasteAvatar}
+      {...picker.dropHandlers}
     >
-      {dragging && (
+      {picker.dragging && (
         <div class="drop-overlay" aria-hidden="true">
           <p>Drop to set the avatar</p>
         </div>
       )}
-      <div class="room-settings-avatar">
-        <RoomAvatar
-          accountId={accountId}
-          mxcUrl={draft.avatar === null ? null : avatarMxc}
-          previewUrl={preview}
-          title={displayTitle}
-          color={avatarColor}
-        />
-        <div class="room-settings-avatar-actions">
-          {/* The repo's existing file-picker shape (see the QR image picker):
-              a styled <label> wrapping a visually hidden input, so the label
-              itself opens the picker with no click plumbing. Deliberately not
-              the `hidden` attribute — that removes the control from the
-              accessibility tree entirely. */}
-          <label class="button-like room-settings-file">
-            {checking ? 'Checking image…' : 'Change avatar…'}
-            <input
-              ref={fileInput}
-              class="visually-hidden"
-              type="file"
-              accept="image/*"
-              disabled={busy || checking}
-              onChange={(event) => void pickAvatar(event)}
-            />
-          </label>
-          <button
-            type="button"
-            class="ghost"
-            disabled={
-              busy || checking || (avatarMxc === null && draft.avatar == null)
-            }
-            onClick={() => update({ avatar: null }, null)}
-          >
-            Remove avatar
-          </button>
-        </div>
-      </div>
+      <AvatarPicker
+        picker={picker}
+        accountId={accountId}
+        mxcUrl={avatarMxc}
+        title={displayTitle}
+        color={avatarColor}
+        disabled={busy}
+      />
 
       <label>
         Name
@@ -494,12 +286,12 @@ export function RoomSettingsForm({
         <button
           type="button"
           class="ghost"
-          disabled={busy || checking}
+          disabled={busy || picker.checking}
           onClick={cancel}
         >
           Cancel
         </button>
-        <button type="submit" disabled={busy || checking || !dirty}>
+        <button type="submit" disabled={busy || picker.checking || !dirty}>
           {busy ? 'Saving…' : 'Save'}
         </button>
       </div>

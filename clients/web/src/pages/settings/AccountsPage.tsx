@@ -20,6 +20,7 @@ import { InsecureDevicesButton } from '../../components/InsecureDevicesSetting'
 import { CopyableText } from '../../components/CopyableText'
 import { ErrorBanner } from '../../components/ErrorBanner'
 import { NoticeBanner, type Notice } from '../../components/NoticeBanner'
+import { RoomAvatar, roomAvatarColor } from '../../components/RoomAvatar'
 import { SettingStatusBadge } from '../../components/SettingStatusBadge'
 import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
@@ -34,6 +35,10 @@ import { isTerminalMatrixOAuthBrowserFlow } from '../../stores/matrix-oauth-brow
 import { isTerminalMatrixOAuthQrFlow } from '../../stores/matrix-oauth-qr'
 import { flowKey } from '../../stores/verification'
 import { LinkedSignIns } from './LinkedSignIns'
+import {
+  AccountProfileEditor,
+  readAccountProfile,
+} from './accounts/AccountProfileEditor'
 import { MatrixOAuthBrowserAcquisition } from './accounts/MatrixOAuthBrowserAcquisition'
 import { MatrixOAuthQrAcquisition } from './accounts/MatrixOAuthQrAcquisition'
 import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
@@ -293,7 +298,19 @@ function AccountCard({
   useEffect(() => {
     if (secretForm === 'recover') recoveryInput.current?.focus()
   }, [secretForm])
-  const [displayName, setDisplayName] = useState<string | null>(null)
+  const [profile, setProfile] = useState<Awaited<
+    ReturnType<typeof readAccountProfile>
+  > | null>(null)
+  const [profileRevision, setProfileRevision] = useState(0)
+  const [editingProfile, setEditingProfile] = useState(false)
+  const [savingProfile, setSavingProfile] = useState(false)
+  const editProfileButton = useRef<HTMLButtonElement>(null)
+  const restoreProfileFocus = useRef(false)
+  const refreshProfile = () => setProfileRevision((current) => current + 1)
+  const closeProfile = () => {
+    restoreProfileFocus.current = true
+    setEditingProfile(false)
+  }
   // Per-card recover / enable outcome, held in a signal so it survives the
   // form closing on success; `NoticeBanner` reads and dismisses it (same idiom
   // as the store error signals feeding `ErrorBanner`).
@@ -304,7 +321,13 @@ function AccountCard({
     (flow) => flow.accountId === id,
   )
   const pending = accounts.pending.value
-  const busy = pending !== null
+  const busy = pending !== null || savingProfile
+  useEffect(() => {
+    if (restoreProfileFocus.current && !editingProfile && !busy) {
+      restoreProfileFocus.current = false
+      editProfileButton.current?.focus()
+    }
+  }, [editingProfile, busy])
   const recovering = pending?.kind === 'recover' && pending.accountId === id
   const enabling = pending?.kind === 'enable-backup' && pending.accountId === id
   const keyValid = isValidRecoveryKey(secretKey)
@@ -330,41 +353,22 @@ function AccountCard({
   }
 
   useEffect(() => {
-    // Deactivated/deleting accounts have no live homeserver session;
-    // GET profile always 503s (`Account not reachable`).
     if (account.state !== 'active') {
-      setDisplayName(null)
+      setProfile(null)
+      setEditingProfile(false)
       return
     }
-    let cancelled = false
-    void (async () => {
-      try {
-        const { data, error } = await api.GET(
-          '/v1/accounts/{account_id}/users/{user_id}/profile',
-          {
-            params: {
-              path: {
-                account_id: account.account_id,
-                user_id: account.user_id,
-              },
-            },
-          },
-        )
-        if (cancelled || error !== undefined) {
-          return
-        }
-        const name = data.data.display_name?.trim() ?? ''
-        if (name !== '' && name !== account.user_id) {
-          setDisplayName(name)
-        }
-      } catch {
-        // Best-effort: the MXID is already on the card.
-      }
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [api, account.account_id, account.user_id, account.state])
+    const controller = new AbortController()
+    void readAccountProfile(api, id, account.user_id, controller.signal).then(
+      (current) => {
+        if (!controller.signal.aborted) setProfile(current)
+      },
+      () => {
+        // The MXID is already on the card. Opening the editor retries the read.
+      },
+    )
+    return () => controller.abort()
+  }, [api, id, account.user_id, account.state, profileRevision])
 
   useEffect(() => {
     if (account.state !== 'active') {
@@ -383,13 +387,23 @@ function AccountCard({
     (device) => ownDeviceId !== null && device.device_id === ownDeviceId,
   )
   const deviceName = ownDevice?.display_name?.trim() ?? ''
+  const displayName = profile?.display_name?.trim() ?? ''
+  const avatarUrl = profile?.avatar_url ?? null
 
   return (
     <li
       class={`card account-${account.state}`}
-      aria-busy={recovering || enabling}
+      aria-busy={recovering || enabling || savingProfile}
     >
       <div class="card-head">
+        {avatarUrl !== null && (
+          <RoomAvatar
+            accountId={id}
+            mxcUrl={avatarUrl}
+            title={displayName || account.user_id}
+            color={roomAvatarColor(id)}
+          />
+        )}
         <CopyableText text={account.user_id} label="user ID">
           <strong>{account.user_id}</strong>
         </CopyableText>
@@ -414,8 +428,43 @@ function AccountCard({
         )}
         {account.state === 'active' && <SyncBadge account={account} />}
       </div>
-      {displayName !== null && (
-        <div class="card-meta account-display-name">{displayName}</div>
+      {account.state === 'active' && (
+        <div class="card-meta account-profile-summary">
+          {displayName !== '' && displayName !== account.user_id && (
+            <span class="account-display-name">{displayName}</span>
+          )}
+          <button
+            ref={editProfileButton}
+            type="button"
+            disabled={busy}
+            aria-expanded={editingProfile}
+            onClick={() => {
+              if (editingProfile) {
+                closeProfile()
+              } else {
+                notice.value = null
+                setEditingProfile(true)
+              }
+            }}
+          >
+            Edit profile
+          </button>
+        </div>
+      )}
+      {editingProfile && account.state === 'active' && (
+        <AccountProfileEditor
+          accountId={id}
+          userId={account.user_id}
+          disabled={pending !== null}
+          onCancel={closeProfile}
+          onRefresh={refreshProfile}
+          onSavingChange={setSavingProfile}
+          onSaved={() => {
+            refreshProfile()
+            closeProfile()
+            notice.value = { tone: 'success', message: 'Profile saved.' }
+          }}
+        />
       )}
       <div class="card-meta">
         <CopyableText text={id} label="account ID">

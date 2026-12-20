@@ -480,6 +480,48 @@ describe('AccountsPage', () => {
     expect(getByText(ALICE.account_id)).toBeTruthy()
   })
 
+  it('keeps the display name draft after a rejected account profile update', async () => {
+    const { findByRole, findByText, getByText } = renderPage()
+    const calls: { accountId: string; body: unknown }[] = []
+    server.use(
+      http.put(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/profile/display_name`,
+        async ({ params, request }) => {
+          calls.push({
+            accountId: String(params.accountId),
+            body: await request.json(),
+          })
+          return HttpResponse.json(
+            {
+              error: {
+                code: 'upstream_error',
+                message: 'Homeserver rejected the change',
+              },
+            },
+            { status: 502 },
+          )
+        },
+      ),
+    )
+
+    fireEvent.click(await findByRole('button', { name: 'Edit profile' }))
+    const editor = within(
+      await findByRole('form', { name: `Edit profile for ${ALICE.user_id}` }),
+    )
+    const name = editor.getByRole('textbox', {
+      name: 'Display name',
+    }) as HTMLInputElement
+    fireEvent.input(name, { target: { value: 'Alice Updated' } })
+    fireEvent.click(editor.getByRole('button', { name: 'Save profile' }))
+
+    expect(await findByText(/Homeserver rejected the change/)).toBeTruthy()
+    expect(name.value).toBe('Alice Updated')
+    expect(getByText('Alice Example')).toBeTruthy()
+    expect(calls).toEqual([
+      { accountId: ALICE.account_id, body: { display_name: 'Alice Updated' } },
+    ])
+  })
+
   it("shows this session's Matrix device id and display name", async () => {
     const { findByLabelText, findByText } = renderPage()
 

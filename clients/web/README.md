@@ -282,6 +282,10 @@ The shortcut is listed under **Messages** in keyboard help, and Undo reverses th
 
 ### Default Matrix account
 
+On **Settings → Accounts**, choose **Edit profile** on a signed-in account to change its global Matrix display name or avatar.
+Clear the display name field or choose **Remove avatar**, then select **Save profile** to remove that value.
+Choose, drop, or paste a single image up to 8 MB to preview a new avatar before saving.
+
 When several Matrix accounts are signed in, **Default account** on Settings → Accounts sets the initial account for room discovery and the account Axon uses for Matrix room links opened from outside a room.
 **Automatic** uses the first signed-in account.
 

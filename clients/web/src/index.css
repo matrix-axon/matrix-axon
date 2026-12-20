@@ -1536,7 +1536,28 @@ h2 {
   margin-top: 0;
 }
 
+.account-profile-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  position: relative;
+  margin-top: 0.75rem;
+  max-width: 28rem;
+}
+
+.account-profile-editor > p {
+  margin: 0;
+}
+
+.account-profile-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
 .account-display-name {
+  overflow-wrap: anywhere;
   color: var(--fg);
   font-weight: 600;
 }
@@ -5420,14 +5441,14 @@ span.composer-attachment-thumb {
   resize: vertical;
 }
 
-.room-settings-avatar {
+.avatar-picker {
   display: flex;
   align-items: center;
   gap: 0.85rem;
   min-width: 0;
 }
 
-.room-settings-avatar .room-avatar {
+.avatar-picker .room-avatar {
   width: 3.5rem;
   height: 3.5rem;
   border-radius: 12px;
@@ -5435,7 +5456,7 @@ span.composer-attachment-thumb {
   flex: 0 0 auto;
 }
 
-.room-settings-avatar-actions {
+.avatar-picker-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
@@ -5538,7 +5559,7 @@ span.composer-attachment-thumb {
   border: 0;
 }
 
-.room-settings-file {
+.avatar-picker-file {
   font-size: 0.9rem;
 }
 
