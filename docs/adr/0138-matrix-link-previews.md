@@ -167,14 +167,13 @@ The same happens after a restart.
   A file or audio message shows its name.
 - A redacted event reads "Message deleted"; an undecryptable one reads "Message could not be decrypted".
   Any other event type gets a one-line description, as the timeline gives it.
-- **Sender trust.** The card is shown away from the room the message came from, so it says plainly when its `sender_trust` does not support the sender's name:
-  - `verification_violation`: "The sender's identity has changed since you verified it."
-  - `unknown`: "Sent from a device that can no longer be identified."
-  - `mismatched_sender`: "Encrypted by another user's device, such as a bridge."
-    This is how every message in an encrypted bridged room arrives, so the text is shown, not hidden as a UTD would be, and the card names the sender as the event does.
-  - `verified`, `unverified`, and `null` add nothing.
-    `unverified` is the common case for a sender this account never verified, and the timeline does not mark it either.
-  The timeline shows the same verdicts in the event inspector and nowhere else today; a timeline badge, when one is added, should use the same words.
+- **Sender trust.** On a readable card, `verification_violation` shows “The sender's identity has changed since you verified it.”
+  The `unknown` verdict shows “Sent from a device that can no longer be identified.”
+  The card also shows the shared sender-mismatch warning when `sender_mismatch` is true or `sender_trust` is `mismatched_sender`.
+  This preserves the warning when an edit has its own trust verdict and supports older servers that provide only `sender_trust`.
+  The card uses the warning style selected for the timeline, either the sentence “Encrypted by another user's device, such as a bridge.” or the warning icon.
+  Both open Encryption details (ADR 0147).
+  Redacted cards and cards without decrypted content show only their placeholder in place of the message and omit all sender trust notices.
 - The card is a link to the event in its room, like the pill: in its thread when the event is a thread reply, and to the room's join flow when the account has not joined it.
 - A read that answers 404 leaves no card.
   A transient failure leaves no card either, and the read is tried again when the message is rendered again.

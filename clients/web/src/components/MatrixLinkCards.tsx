@@ -23,6 +23,7 @@ import type { EventDto, TimelineEvent } from '../stores/timeline'
 import { formatEventTime } from './EventStatus'
 import { routeRoomPillClick } from './FormattedBody'
 import { appUrl } from '../app-base'
+import { SenderMismatchWarning } from './SenderMismatchWarning'
 
 /**
  * What a card says when its `sender_trust` does not support the sender's
@@ -30,11 +31,10 @@ import { appUrl } from '../app-base'
  * from, so it says so in plain words; `verified`, `unverified` and `null` add
  * nothing.
  */
-export const TRUST_NOTICES: Readonly<Record<string, string>> = {
+const TRUST_NOTICES: Readonly<Record<string, string>> = {
   verification_violation:
     "The sender's identity has changed since you verified it.",
   unknown: 'Sent from a device that can no longer be identified.',
-  mismatched_sender: "Encrypted by another user's device, such as a bridge.",
 }
 
 /**
@@ -201,9 +201,12 @@ function CardBody({
   )}`
   const href = cardHref(accountId, event, room !== undefined, via)
   const notice =
-    event.sender_trust === null || event.sender_trust === undefined
-      ? undefined
-      : TRUST_NOTICES[event.sender_trust]
+    !event.redacted &&
+    event.content != null &&
+    event.sender_trust != null &&
+    Object.hasOwn(TRUST_NOTICES, event.sender_trust)
+      ? TRUST_NOTICES[event.sender_trust]
+      : undefined
   const media = useMemo(
     () =>
       event.redacted || event.content === null
@@ -217,42 +220,45 @@ function CardBody({
   )
   return (
     <>
-      <a
-        class="matrix-link-card"
-        href={href}
-        onClick={(click) => {
-          setJoinError(null)
-          routeRoomPillClick(
-            click,
-            accountId,
-            rooms,
-            setJoinError,
-            'a.matrix-link-card',
-          )
-        }}
-      >
-        <span class="matrix-link-card-head">
-          <strong class="matrix-link-card-sender">{sender}</strong>
-          <span class="muted">
-            {' '}
-            in {roomName} · {time}
+      <div class="matrix-link-card-frame">
+        <a
+          class="matrix-link-card"
+          href={href}
+          onClick={(click) => {
+            setJoinError(null)
+            routeRoomPillClick(
+              click,
+              accountId,
+              rooms,
+              setJoinError,
+              'a.matrix-link-card',
+            )
+          }}
+        >
+          <span class="matrix-link-card-head">
+            <strong class="matrix-link-card-sender">{sender}</strong>
+            <span class="muted">
+              {' '}
+              in {roomName} · {time}
+            </span>
           </span>
-        </span>
-        {notice !== undefined && (
-          <span class="matrix-link-card-trust" role="note">
-            {notice}
-          </span>
-        )}
-        {media !== null && (
-          <CardMedia
-            accountId={accountId}
-            event={event}
-            media={media}
-            retry={imageRetry}
-          />
-        )}
-        <span class="matrix-link-card-text">{text}</span>
-      </a>
+          {notice !== undefined && (
+            <span class="matrix-link-card-trust" role="note">
+              {notice}
+            </span>
+          )}
+          {media !== null && (
+            <CardMedia
+              accountId={accountId}
+              event={event}
+              media={media}
+              retry={imageRetry}
+            />
+          )}
+          <span class="matrix-link-card-text">{text}</span>
+        </a>
+        <SenderMismatchWarning event={event} accountId={accountId} />
+      </div>
       {joinError !== null && (
         <span class="event-copy-status error" role="alert">
           {joinError}

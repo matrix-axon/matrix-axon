@@ -36,7 +36,7 @@ function settingsPageSummary(
         ? 'Message alerts'
         : 'Message alerts, app icon badge'
     case 'advanced':
-      return 'Debugging, server status'
+      return 'Encryption warnings, server status, debugging'
   }
 }
 

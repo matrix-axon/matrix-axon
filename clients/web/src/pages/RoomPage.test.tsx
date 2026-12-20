@@ -1946,7 +1946,12 @@ describe('RoomPage', () => {
                       body: null,
                     }),
                   ]
-                : [event('$utd', T0, { body: 'decrypted body' })],
+                : [
+                    event('$utd', T0, {
+                      body: 'decrypted body',
+                      sender_trust: 'mismatched_sender',
+                    }),
+                  ],
             next_cursor: null,
           },
         })
@@ -1988,9 +1993,12 @@ describe('RoomPage', () => {
       '',
       `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
     )
-    const { findByText } = render(routedRoomPage(testServices()))
+    const { findByText, getByRole } = render(routedRoomPage(testServices()))
 
     expect(await findByText('decrypted body')).toBeTruthy()
+    expect(getByRole('note').textContent).toBe(
+      "Encrypted by another user's device, such as a bridge.",
+    )
     expect(redecryptCalls).toBe(1)
     expect(timelineCalls).toBe(2)
   })
@@ -3369,7 +3377,10 @@ describe('RoomPage', () => {
 
   it('renders reply context from the loaded slice', async () => {
     const { findByText, container } = renderRoom([
-      event('$target', T0, { body: 'original message' }),
+      event('$target', T0, {
+        body: 'original message',
+        sender_trust: 'mismatched_sender',
+      }),
       event('$reply', T0 + 1, {
         relates_to: { 'm.in_reply_to': { event_id: '$target' } },
       }),
@@ -3378,6 +3389,9 @@ describe('RoomPage', () => {
     await findByText('body of $reply')
     const quote = container.querySelector('.reply-context')!
     expect(quote.textContent).toContain('original message')
+    expect(quote.querySelector('[role="note"]')?.textContent).toBe(
+      "Encrypted by another user's device, such as a bridge.",
+    )
     const link = quote.querySelector<HTMLAnchorElement>('.reply-context-link')
     expect(link?.getAttribute('href')).toBe(
       `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}?event=%24target`,
@@ -3385,6 +3399,26 @@ describe('RoomPage', () => {
     expect(link?.getAttribute('aria-label')).toBe(
       'Jump to original message from @alice:hs',
     )
+  })
+
+  it('masks a redacted reply target even when its payload still has text', async () => {
+    const { findByText, container } = renderRoom([
+      event('$target', T0, {
+        body: 'stale target text',
+        redacted: true,
+        sender_trust: 'mismatched_sender',
+      }),
+      event('$reply', T0 + 1, {
+        relates_to: { 'm.in_reply_to': { event_id: '$target' } },
+      }),
+    ])
+
+    await findByText('body of $reply')
+    const quote = container.querySelector('.reply-context')!
+    expect(quote.querySelector('.reply-context-body')?.textContent).toBe(
+      'message deleted',
+    )
+    expect(quote.querySelector('[role="note"]')).toBeNull()
   })
 
   it('renders formatted markdown in reply context anchors', async () => {

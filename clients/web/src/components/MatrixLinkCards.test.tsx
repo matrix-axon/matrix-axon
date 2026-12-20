@@ -14,7 +14,6 @@ import { ServicesContext } from '../services'
 import type { TimelineEvent } from '../stores/timeline'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { EventBody } from './EventBody'
-import { TRUST_NOTICES } from './MatrixLinkCards'
 
 const ACCOUNT = '11111111-1111-4111-8111-111111111111'
 const LINKED = `${TEST_BASE_URL}/v1/accounts/:account/rooms/:room/events/:event`
@@ -90,17 +89,22 @@ describe('Matrix-link cards (ADR 0138)', () => {
     expect(card.href).toContain('https://matrix.to/#/')
   })
 
-  it.each(Object.entries(TRUST_NOTICES))(
-    'says plainly when the sender trust is %s',
-    async (verdict, notice) => {
-      serve(() =>
-        HttpResponse.json({ data: linked({ sender_trust: verdict }) }),
-      )
-      view()
-      expect(await screen.findByText(notice)).toBeTruthy()
-      expect(screen.getByText('The linked message')).toBeTruthy()
-    },
-  )
+  it.each([
+    [
+      'verification_violation',
+      "The sender's identity has changed since you verified it.",
+    ],
+    ['unknown', 'Sent from a device that can no longer be identified.'],
+    [
+      'mismatched_sender',
+      "Encrypted by another user's device, such as a bridge.",
+    ],
+  ])('says plainly when the sender trust is %s', async (verdict, notice) => {
+    serve(() => HttpResponse.json({ data: linked({ sender_trust: verdict }) }))
+    view()
+    expect(await screen.findByText(notice)).toBeTruthy()
+    expect(screen.getByText('The linked message')).toBeTruthy()
+  })
 
   it('adds nothing for a verified or unverified sender', async () => {
     serve(() =>
@@ -111,15 +115,56 @@ describe('Matrix-link cards (ADR 0138)', () => {
     expect(document.querySelector('.matrix-link-card-trust')).toBeNull()
   })
 
-  it('reads a deleted and an undecryptable message as such', async () => {
-    serve(() =>
-      HttpResponse.json({
-        data: linked({ redacted: true, content: null, body: null }),
-      }),
-    )
-    view()
-    expect(await screen.findByText('Message deleted')).toBeTruthy()
-  })
+  it.each([
+    ['unverified', 1],
+    ['mismatched_sender', 1],
+    ['verification_violation', 2],
+  ])(
+    'keeps the original mismatch beside an edit with trust %s',
+    async (senderTrust, noticeCount) => {
+      serve(() =>
+        HttpResponse.json({
+          data: linked({
+            edited: true,
+            sender_trust: senderTrust,
+            sender_mismatch: true,
+          }),
+        }),
+      )
+      view()
+      await screen.findByText('The linked message')
+      expect(
+        screen.getByText(
+          "Encrypted by another user's device, such as a bridge.",
+        ),
+      ).toBeTruthy()
+      expect(screen.getAllByRole('note')).toHaveLength(noticeCount)
+    },
+  )
+
+  it.each([
+    [true, 'mismatched_sender', 'Message deleted'],
+    [true, 'verification_violation', 'Message deleted'],
+    [false, 'unknown', 'Message could not be decrypted'],
+  ])(
+    'omits trust notices when redacted is %s and the verdict is %s',
+    async (redacted, verdict, placeholder) => {
+      serve(() =>
+        HttpResponse.json({
+          data: linked({
+            redacted,
+            content: null,
+            body: null,
+            sender_mismatch: true,
+            sender_trust: verdict,
+          }),
+        }),
+      )
+      view()
+      expect(await screen.findByText(placeholder)).toBeTruthy()
+      expect(screen.queryByRole('note')).toBeNull()
+    },
+  )
 
   it('leaves no card for a 404 and keeps it for the session', async () => {
     const seen = serve(() =>
