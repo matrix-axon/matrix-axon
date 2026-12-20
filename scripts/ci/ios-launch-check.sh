@@ -35,6 +35,18 @@
 #                             oldest iOS it claims to support
 #                             (bundle.iOS.minimumSystemVersion). A runtime that is not
 #                             installed is downloaded.
+#   LAUNCH_CHECK_READY_SECONDS    how long to wait, after bootstatus, for a downloaded
+#                             runtime to answer `simctl spawn … launchctl list`
+#                             (default 300). Only used when LAUNCH_CHECK_IOS is set.
+#                             If that wait fails after a reboot, the runtime is
+#                             downloaded again and a new device is made when iOS
+#                             is no longer installed; otherwise the device is
+#                             rebooted once more. The same restore runs if install,
+#                             launch, or the post-launch pid probe fails because
+#                             the runtime or device has gone. After launch on that
+#                             runtime, the pid probe waits until launchd answers.
+#                             The SDK lanes keep an unbounded pid probe: a 10s
+#                             spawn timeout failed a successful xcode-27 launch.
 #
 # Exit status: 0 if the app was running after it settled and no crash report was
 # written; 1 if it was not, or crashed; 2 for a problem with the setup.
@@ -195,30 +207,41 @@ xcrun simctl list runtimes | sed 's/^/    /'
 # new one is deleted when the script ends.
 pick_simulator() { node "$web_dir/scripts/sharing-simulator-device.mjs" pick "$target_ios" --new; }
 
-choice=$(pick_simulator)
-if [ "${choice%% *}" = none ] && [ -n "${LAUNCH_CHECK_IOS:-}" ]; then
-  note "no iOS $target_ios simulator runtime is installed; downloading it"
-  # Apple's download is a network call to its catalog and then 8 GB; it has failed once
-  # with "a general networking error" and succeeded on the next run, so try it again
-  # before giving up rather than losing the whole build to one bad request.
+# Apple's download is a network call to its catalog and then 8 GB; it has failed once
+# with "a general networking error" and succeeded on the next run, so try it again
+# before giving up rather than losing the whole build to one bad request.
+download_ios_runtime() {
+  local attempt
   for attempt in 1 2 3; do
-    if xcodebuild -downloadPlatform iOS -buildVersion "$target_ios"; then break; fi
+    if xcodebuild -downloadPlatform iOS -buildVersion "$target_ios"; then return 0; fi
     echo "    download attempt $attempt of 3 failed" >&2
     if [ "$attempt" -lt 3 ]; then sleep $((attempt * 30)); fi
   done
+  return 1
+}
+
+create_launch_simulator() {
+  local choice kind first second rest
   choice=$(pick_simulator)
-fi
-read -r kind first second rest <<EOF
+  if [ "${choice%% *}" = none ] && [ -n "${LAUNCH_CHECK_IOS:-}" ]; then
+    note "no iOS $target_ios simulator runtime is installed; downloading it"
+    download_ios_runtime || true
+    choice=$(pick_simulator)
+  fi
+  read -r kind first second rest <<EOF
 $choice
 EOF
-case "$kind" in
-  create)
-    sim_name=$rest
-    udid=$(xcrun simctl create "Axon launch check" "$first" "$second") || die "could not create a $sim_name simulator on $second"
-    created_sim=$udid
-    ;;
-  *) die "no iPhone simulator can be made for iOS $target_ios (the SDK is $sdk)" ;;
-esac
+  case "$kind" in
+    create)
+      sim_name=$rest
+      udid=$(xcrun simctl create "Axon launch check" "$first" "$second") || die "could not create a $sim_name simulator on $second"
+      created_sim=$udid
+      ;;
+    *) die "no iPhone simulator can be made for iOS $target_ios (the SDK is $sdk)" ;;
+  esac
+}
+
+create_launch_simulator
 note "simulator $sim_name $udid (iOS $target_ios, SDK $sdk)"
 
 # Keeps what is known when the simulator itself fails (it never finishes booting, or
@@ -276,57 +299,340 @@ boot_seconds=${LAUNCH_CHECK_BOOT_SECONDS:-900}
 boot_attempts=3
 bootstatus_log="$noop_bin/bootstatus.log"
 touch "$started_marker"
-booted=""
-attempt=1
-while [ "$attempt" -le "$boot_attempts" ]; do
-  # `bootstatus -b` boots the device if it is not booted, so there is no separate
-  # `simctl boot`: that call blocks until the device is up, and on the iOS 26.0 runtime
-  # it took 12 and a half minutes with no limit on it and nothing in the log.
-  # bootstatus says which stage it is waiting for, but it buffers its output unless it
-  # has a terminal, and a killed process loses the buffer: so it runs under script(1),
-  # which gives it one, and what it says is logged and kept.
-  if with_timeout "$boot_seconds" script -q /dev/null xcrun simctl bootstatus "$udid" -b 2>&1 | tr -d '\004\r' | tee -a "$bootstatus_log" | boot_stage_changes; then
-    booted=yes
-    break
+
+# Boots the created device, retrying a stalled first boot. Used for the first boot
+# and again after a shutdown when a downloaded runtime is not ready to install.
+boot_simulator() {
+  local booted="" attempt=1
+  while [ "$attempt" -le "$boot_attempts" ]; do
+    # `bootstatus -b` boots the device if it is not booted, so there is no separate
+    # `simctl boot`: that call blocks until the device is up, and on the iOS 26.0 runtime
+    # it took 12 and a half minutes with no limit on it and nothing in the log.
+    # bootstatus says which stage it is waiting for, but it buffers its output unless it
+    # has a terminal, and a killed process loses the buffer: so it runs under script(1),
+    # which gives it one, and what it says is logged and kept.
+    if with_timeout "$boot_seconds" script -q /dev/null xcrun simctl bootstatus "$udid" -b 2>&1 | tr -d '\004\r' | tee -a "$bootstatus_log" | boot_stage_changes; then
+      booted=yes
+      break
+    fi
+    echo "    boot attempt $attempt of $boot_attempts did not finish in ${boot_seconds}s" >&2
+    # The first stall is the evidence; later ones add nothing but time.
+    if [ "$attempt" -eq 1 ]; then keep_simulator_diagnostics; fi
+    xcrun simctl shutdown "$udid" 2>/dev/null || true
+    attempt=$((attempt + 1))
+  done
+  if [ -z "$booted" ]; then
+    keep_simulator_diagnostics
+    die "the $sim_name simulator on iOS $target_ios did not finish booting in $boot_attempts attempts of ${boot_seconds}s" 1
   fi
-  echo "    boot attempt $attempt of $boot_attempts did not finish in ${boot_seconds}s" >&2
-  # The first stall is the evidence; later ones add nothing but time.
-  if [ "$attempt" -eq 1 ]; then keep_simulator_diagnostics; fi
-  xcrun simctl shutdown "$udid" 2>/dev/null || true
-  attempt=$((attempt + 1))
-done
-if [ -z "$booted" ]; then
+  note "the simulator has booted"
+}
+
+# True when simctl's reply is CoreSimulator dropping the device, which a downloaded
+# runtime has done in the seconds after bootstatus reported it finished (#1541).
+# simctl also exits 148 for "Invalid device" and "No devices are booted."
+retryable_simulator_error() {
+  printf '%s\n' "$1" | grep -Eq \
+    'Connection interrupted|Invalid device|Mach error -308|\(ipc/mig\) server died|No devices are booted|device is not booted'
+}
+
+# 148 is simctl's invalid-or-unbooted device status; 124 is with_timeout giving up.
+retryable_simulator_status() {
+  [ "$1" -eq 148 ] || [ "$1" -eq 124 ]
+}
+
+simulator_failure_retryable() {
+  retryable_simulator_status "$1" && return 0
+  retryable_simulator_error "$2"
+}
+
+# bootstatus finishing is not enough on a runtime that has just been downloaded: on
+# the 20261216 xcode-27 image the iOS 26.0 simulator then refused simctl install,
+# and the device was already Shutdown. Ready means the device is Booted and
+# launchd inside it answers.
+ready_seconds=${LAUNCH_CHECK_READY_SECONDS:-300}
+ready_poll_seconds=${LAUNCH_CHECK_READY_POLL_SECONDS:-5}
+ready_probe_seconds=${LAUNCH_CHECK_READY_PROBE_SECONDS:-10}
+simulator_is_ready() {
+  local listed=""
+  listed=$(xcrun simctl list devices 2>/dev/null) || return 1
+  printf '%s\n' "$listed" | grep -F -- "$udid" | grep -q '(Booted)' || return 1
+  with_timeout "$ready_probe_seconds" xcrun simctl spawn "$udid" launchctl list >/dev/null 2>&1
+}
+
+# True when simctl still lists the downloaded iOS. A floor-lane run has finished
+# bootstatus and then lost the runtime: the device was Unavailable and iOS 26.0
+# was gone from the Runtimes list.
+downloaded_runtime_installed() {
+  local listed=""
+  listed=$(xcrun simctl list runtimes 2>/dev/null) || return 1
+  printf '%s\n' "$listed" | grep -F -- "iOS $target_ios " >/dev/null
+}
+
+# True when this device is still listed and CoreSimulator has not marked it
+# Unavailable. An Unavailable device cannot be rebooted usefully.
+simulator_device_usable() {
+  local listed="" line=""
+  listed=$(xcrun simctl list devices 2>/dev/null) || return 1
+  line=$(printf '%s\n' "$listed" | grep -F -- "$udid" || true)
+  [ -n "$line" ] || return 1
+  printf '%s\n' "$line" | grep -q 'unavailable' && return 1
+  return 0
+}
+
+# One line for a failed ready probe: the device's simctl state, and whether the
+# downloaded runtime is still installed. Logging must not end the wait.
+log_simulator_probe() {
+  local devices="" runtimes="" device_line="" runtime_state="missing"
+  devices=$(xcrun simctl list devices 2>/dev/null) || devices=""
+  device_line=$(printf '%s\n' "$devices" | grep -F -- "$udid" | head -n 1 || true)
+  if [ -z "$device_line" ]; then
+    device_line="device $udid is not listed"
+  else
+    device_line=$(printf '%s' "$device_line" | sed 's/^[[:space:]]*//')
+  fi
+  runtimes=$(xcrun simctl list runtimes 2>/dev/null) || runtimes=""
+  if printf '%s\n' "$runtimes" | grep -F -- "iOS $target_ios " >/dev/null; then
+    runtime_state="installed"
+  fi
+  echo "    $device_line; iOS $target_ios runtime $runtime_state" >&2
+}
+
+wait_until_simulator_ready() {
+  local deadline remaining
+  deadline=$(( $(date +%s) + ready_seconds ))
+  while :; do
+    if simulator_is_ready; then
+      note "the simulator answers launchctl"
+      return 0
+    fi
+    remaining=$(( deadline - $(date +%s) ))
+    if [ "$remaining" -le 0 ]; then
+      log_simulator_probe
+      return 1
+    fi
+    echo "    simulator is not ready yet (${remaining}s left)" >&2
+    log_simulator_probe
+    sleep "$ready_poll_seconds"
+  done
+}
+
+reboot_simulator() {
+  note "rebooting the simulator"
+  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+  boot_simulator
+}
+
+# The downloaded runtime or this device is gone. Download the runtime if needed,
+# make a new device, and boot it. The previous device is deleted when simctl
+# still allows that; an Unavailable leftover is ignored.
+restore_downloaded_runtime() {
+  note "restoring the iOS $target_ios simulator"
+  if [ -n "${created_sim:-}" ]; then
+    xcrun simctl shutdown "$created_sim" >/dev/null 2>&1 || true
+    xcrun simctl delete "$created_sim" >/dev/null 2>&1 || true
+    created_sim=""
+  fi
+  create_launch_simulator
+  note "simulator $sim_name $udid (iOS $target_ios, SDK $sdk)"
+  boot_simulator
+}
+
+# Wait until launchd answers, then reboot once if the first boot never does.
+# Used for a newly booted downloaded runtime, including one just restored.
+wait_for_downloaded_runtime() {
+  if wait_until_simulator_ready; then
+    return 0
+  fi
+  echo "    the simulator did not answer launchctl in ${ready_seconds}s; rebooting it" >&2
+  reboot_simulator
+  wait_until_simulator_ready
+}
+
+# After bootstatus, a downloaded runtime can still be too busy to install. Wait
+# until launchd answers; if it never does, reboot once (the first boot has already
+# migrated the runtime) and wait again. If that second wait fails, restore the
+# runtime and a new device when iOS is gone or the device is Unavailable;
+# otherwise reboot once more.
+ensure_downloaded_runtime_ready() {
+  [ -n "${LAUNCH_CHECK_IOS:-}" ] || return 0
+  if wait_for_downloaded_runtime; then
+    return 0
+  fi
+  if ! downloaded_runtime_installed || ! simulator_device_usable; then
+    echo "    the iOS $target_ios runtime or its simulator is gone; restoring it" >&2
+    restore_downloaded_runtime
+    if wait_for_downloaded_runtime; then
+      return 0
+    fi
+  else
+    echo "    the simulator still did not answer launchctl; rebooting it once more" >&2
+    reboot_simulator
+    if wait_until_simulator_ready; then
+      return 0
+    fi
+  fi
   keep_simulator_diagnostics
-  die "the $sim_name simulator on iOS $target_ios did not finish booting in $boot_attempts attempts of ${boot_seconds}s" 1
-fi
-note "the simulator has booted"
+  die "the $sim_name simulator on iOS $target_ios did not answer launchctl after booting" 1
+}
+
+# True when simctl's reply says the downloaded runtime itself is gone, even if
+# `simctl list runtimes` has not caught up yet.
+runtime_gone_error() {
+  printf '%s\n' "$1" | grep -Eq \
+    'runtime is not available|runtime profile not found|cannot determine the runtime bundle'
+}
+
+# Bring a downloaded simulator back after install, launch, or the pid probe
+# failed because CoreSimulator dropped the device. A reboot cannot help when
+# the runtime bundle is gone: restore downloads it again and makes a new
+# device. Otherwise reboot the same device, then wait until launchd answers.
+# $1 is the failed simctl output, when there is one.
+recover_downloaded_simulator() {
+  local failure=${1:-}
+  [ -n "${LAUNCH_CHECK_IOS:-}" ] || return 0
+  log_simulator_probe
+  if ! downloaded_runtime_installed || ! simulator_device_usable || runtime_gone_error "$failure"; then
+    echo "    the iOS $target_ios runtime or its simulator is gone; restoring it" >&2
+    restore_downloaded_runtime
+  else
+    reboot_simulator
+  fi
+  ensure_downloaded_runtime_ready
+}
+
+boot_simulator
+ensure_downloaded_runtime_ready
 
 # A runtime that has only just been downloaded is slow at everything once it is up: on
 # iOS 26.0 the install took 4 minutes 43 seconds and the launch 1 minute 54 against
 # limits of 5 and 3, one slow run from failing. Allow it three times as long.
 op_scale=1
 if [ -n "${LAUNCH_CHECK_IOS:-}" ]; then op_scale=3; fi
-if ! with_timeout $((300 * op_scale)) xcrun simctl install "$udid" "$app"; then
-  keep_simulator_diagnostics
-  die "the simulator would not install the app" 1
+
+install_app() {
+  local status=0
+  install_out=$(with_timeout $((300 * op_scale)) xcrun simctl install "$udid" "$app" 2>&1) || status=$?
+  install_status=$status
+  if [ -n "$install_out" ]; then printf '%s\n' "$install_out"; fi
+  return "$status"
+}
+
+if ! install_app; then
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$install_status" "$install_out"; then
+    echo "    install failed because the simulator was not ready; recovering it and trying once more" >&2
+    recover_downloaded_simulator "$install_out"
+    if ! install_app; then
+      keep_simulator_diagnostics
+      die "the simulator would not install the app" 1
+    fi
+  else
+    keep_simulator_diagnostics
+    die "the simulator would not install the app" 1
+  fi
 fi
 
 # Crash reports newer than this marker are this launch's.
 touch "$started_marker"
 note "launching $bundle_id"
-if ! launch=$(with_timeout $((180 * op_scale)) xcrun simctl launch "$udid" "$bundle_id" 2>&1); then
-  keep_simulator_diagnostics
-  die "simctl could not launch it: $launch" 1
+launch_app() {
+  local status=0
+  launch=$(with_timeout $((180 * op_scale)) xcrun simctl launch "$udid" "$bundle_id" 2>&1) || status=$?
+  launch_status=$status
+  return "$status"
+}
+if ! launch_app; then
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$launch_status" "$launch"; then
+    echo "    launch failed because the simulator was not ready; recovering it and trying once more" >&2
+    recover_downloaded_simulator "$launch"
+    if ! install_app; then
+      keep_simulator_diagnostics
+      die "the simulator would not install the app" 1
+    fi
+    note "launching $bundle_id"
+    if ! launch_app; then
+      keep_simulator_diagnostics
+      die "simctl could not launch it: $launch" 1
+    fi
+  else
+    keep_simulator_diagnostics
+    die "simctl could not launch it: $launch" 1
+  fi
 fi
 echo "    $launch"
-sleep "$settle"
 
 # The app's process id from the simulator's launchd: a number while it runs, "-" once
-# it has exited.
-pid=$(
-  xcrun simctl spawn "$udid" launchctl list 2>/dev/null \
-    | awk -v id="UIKitApplication:$bundle_id" 'index($3, id) == 1 { print $1; exit }'
-)
+# it has exited. The spawn is the same probe as the ready wait: after launch on a
+# downloaded runtime it has returned simctl 148 with the device already gone, and
+# discarding that status under pipefail ended the script with no diagnostics.
+read_app_pid() {
+  local listed="" status=0 parsed=""
+  # The 10s spawn bound belongs to the downloaded-runtime ready wait. On the SDK
+  # lanes that same bound ended a successful launch: xcode-27 spawned launchctl
+  # for more than 10s after the app was already running.
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ]; then
+    listed=$(with_timeout "$ready_probe_seconds" xcrun simctl spawn "$udid" launchctl list 2>&1) || status=$?
+  else
+    listed=$(xcrun simctl spawn "$udid" launchctl list 2>&1) || status=$?
+  fi
+  app_pid_listed=$listed
+  app_pid_status=$status
+  if [ "$status" -ne 0 ]; then
+    printf '%s\n' "$listed" >&2
+    return "$status"
+  fi
+  parsed=$(
+    printf '%s\n' "$listed" \
+      | awk -v id="UIKitApplication:$bundle_id" 'index($3, id) == 1 { print $1; exit }'
+  )
+  pid=$parsed
+}
+
+settle_and_read_pid() {
+  local status=0
+  sleep "$settle"
+  pid=""
+  # A single 10s spawn is not enough on a downloaded runtime that has just
+  # launched the app: the same spawn can hang, or the runtime can vanish.
+  # Wait until launchd answers, then read the pid from that list.
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ]; then
+    if ! wait_until_simulator_ready; then
+      app_pid_listed="the simulator did not answer launchctl after launch"
+      app_pid_status=124
+      echo "    $app_pid_listed" >&2
+      return 124
+    fi
+  fi
+  read_app_pid || status=$?
+  return "$status"
+}
+
+if ! settle_and_read_pid; then
+  if [ -n "${LAUNCH_CHECK_IOS:-}" ] && simulator_failure_retryable "$app_pid_status" "$app_pid_listed"; then
+    echo "    could not ask the simulator whether the app was still running; recovering it and trying once more" >&2
+    keep_simulator_diagnostics
+    recover_downloaded_simulator "$app_pid_listed"
+    if ! install_app; then
+      keep_simulator_diagnostics
+      die "the simulator would not install the app" 1
+    fi
+    # Crash reports newer than this marker are this second launch's.
+    touch "$started_marker"
+    note "launching $bundle_id"
+    if ! launch_app; then
+      keep_simulator_diagnostics
+      die "simctl could not launch it: $launch" 1
+    fi
+    echo "    $launch"
+    if ! settle_and_read_pid; then
+      keep_simulator_diagnostics
+      die "could not ask the simulator whether the app was still running: $app_pid_listed" 1
+    fi
+  else
+    keep_simulator_diagnostics
+    die "could not ask the simulator whether the app was still running: $app_pid_listed" 1
+  fi
+fi
 reports_dir="$HOME/Library/Logs/DiagnosticReports"
 crashes=$(find "$reports_dir" -maxdepth 1 -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$started_marker" 2>/dev/null \
   | grep -i -e "/axon" -e "$bundle_id" || true)
