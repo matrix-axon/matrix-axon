@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Tests for the parts of ios-launch-check.sh that can be tried without building the app:
-# that evidence-gathering cannot end the script, and that it cleans up only the
-# simulator it made. They run the script's own functions, cut out of it, under its own
+# that evidence-gathering cannot end the script, that it cleans up only the
+# simulator it made, and that a downloaded runtime is treated as ready only when
+# launchd answers. They run the script's own functions, cut out of it, under its own
 # strict mode, with `xcrun` and `log` stubbed so that nothing touches a real simulator.
 #
 #   scripts/ci/test-ios-launch-check.sh
@@ -26,18 +27,39 @@ pass() { echo "ok:   $1"; }
 
 # The functions under test, as they are in the script.
 functions="$work/functions.sh"
-for name in with_timeout remove_created_sim keep_simulator_diagnostics; do
+printf 'note() { :; }\n' >"$functions"
+for name in with_timeout remove_created_sim keep_simulator_diagnostics \
+  retryable_simulator_error simulator_is_ready wait_until_simulator_ready; do
   sed -n "/^$name() {/,/^}/p" "$script" >>"$functions"
 done
 grep -q '^keep_simulator_diagnostics() {' "$functions" || { echo "could not cut the functions out of $script" >&2; exit 2; }
+grep -q '^wait_until_simulator_ready() {' "$functions" || { echo "could not cut the ready-wait functions out of $script" >&2; exit 2; }
 
 # Stubs: xcrun records what it was asked and, when told to, fails; log always fails.
+# Ready-wait tests set STUB_DEVICE_STATE and the spawn controls; the older cases
+# leave those unset and still get a generic success line.
 stubs="$work/stubs"
 mkdir -p "$stubs"
 cat >"$stubs/xcrun" <<'STUB'
 #!/bin/sh
 echo "$*" >>"$STUB_CALLS"
 [ -z "${STUB_XCRUN_FAILS:-}" ] || exit 1
+if [ "$1" = simctl ] && [ "$2" = list ] && [ "$3" = devices ] && [ -n "${STUB_DEVICE_STATE:-}" ]; then
+  echo "    Test Phone (${STUB_UDID:-U}) (${STUB_DEVICE_STATE})"
+  exit 0
+fi
+if [ "$1" = simctl ] && [ "$2" = spawn ]; then
+  if [ -n "${STUB_SPAWN_ALWAYS_FAIL:-}" ]; then exit 1; fi
+  if [ -n "${STUB_SPAWN_FAILS_UNTIL:-}" ]; then
+    n=0
+    [ -f "${STUB_SPAWN_COUNT:-}" ] && n=$(cat "$STUB_SPAWN_COUNT")
+    n=$((n + 1))
+    echo "$n" >"$STUB_SPAWN_COUNT"
+    [ "$n" -ge "$STUB_SPAWN_FAILS_UNTIL" ] || exit 1
+  fi
+  echo "PID Status Label"
+  exit 0
+fi
 echo "simctl output for: $*"
 STUB
 printf '#!/bin/sh\nexit 1\n' >"$stubs/log"
@@ -125,6 +147,81 @@ if [ "$out" = survived ] && [ -s "$work/out5/app-facts.txt" ] && [ -s "$work/out
   pass "the device and runtime lists and the facts are kept"
 else
   fail "the working case kept too little" "output: [$out]" "files: $(ls "$work/out5" 2>&1 | tr '\n' ' ')"
+fi
+
+# --- downloaded-runtime readiness ---------------------------------------------------
+case_home="$work/home"; mkdir -p "$case_home"
+ready_setup='udid="U"; ready_seconds=5; ready_poll_seconds=1; ready_probe_seconds=1'
+
+CASE_CODE='retryable_simulator_error "Error returned in reply from CoreSimulatorService: Connection interrupted"'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "Connection interrupted is a retryable simulator error"
+else
+  fail "Connection interrupted was not treated as retryable" "output: [$out]"
+fi
+
+CASE_CODE='retryable_simulator_error "Invalid device state
+The operation could not be completed. (Mach error -308 - (ipc/mig) server died)"'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "Invalid device state and a dead simulator server are retryable"
+else
+  fail "Invalid device state was not treated as retryable" "output: [$out]"
+fi
+
+CASE_CODE='if retryable_simulator_error "the app is missing from the bundle"; then exit 1; fi'
+out=$(run_case x)
+if [ "$out" = survived ]; then
+  pass "an ordinary install failure is not retryable"
+else
+  fail "an ordinary install failure was treated as retryable" "output: [$out]"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; simulator_is_ready"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted)
+if [ "$out" = survived ]; then
+  pass "a Booted simulator whose launchd answers is ready"
+else
+  fail "a Booted simulator whose launchd answers was not ready" "output: [$out]" "calls: $(cat "$work/calls")"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; if simulator_is_ready; then exit 1; fi"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Shutdown)
+if [ "$out" = survived ]; then
+  pass "a Shutdown simulator is not ready"
+else
+  fail "a Shutdown simulator was treated as ready" "output: [$out]"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; if simulator_is_ready; then exit 1; fi"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_SPAWN_ALWAYS_FAIL=1)
+if [ "$out" = survived ]; then
+  pass "a Booted simulator whose launchd does not answer is not ready"
+else
+  fail "a simulator whose launchd failed was treated as ready" "output: [$out]"
+fi
+
+: >"$work/calls"
+rm -f "$work/spawn-count"
+CASE_CODE="$ready_setup; wait_until_simulator_ready"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_SPAWN_FAILS_UNTIL=3 STUB_SPAWN_COUNT="$work/spawn-count")
+if [ "$out" = survived ] && [ "$(cat "$work/spawn-count")" -ge 3 ]; then
+  pass "the ready wait keeps probing until launchd answers"
+else
+  fail "the ready wait did not keep probing until launchd answered" "output: [$out]" "count: $(cat "$work/spawn-count" 2>/dev/null || echo none)"
+fi
+
+: >"$work/calls"
+CASE_CODE="$ready_setup; ready_seconds=1; if wait_until_simulator_ready; then exit 1; fi"
+out=$(run_case x STUB_UDID=U STUB_DEVICE_STATE=Booted STUB_SPAWN_ALWAYS_FAIL=1)
+if [ "$out" = survived ]; then
+  pass "the ready wait gives up when launchd never answers"
+else
+  fail "the ready wait did not give up" "output: [$out]"
 fi
 
 # --- what the script does not do ----------------------------------------------------
