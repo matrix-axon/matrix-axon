@@ -33,7 +33,7 @@ interface EditorProps {
   userId: string
   disabled: boolean
   onCancel: () => void
-  onSaved: (avatarUploaded: boolean) => void
+  onSaved: () => void
   onRefresh: (avatarPutStarted: boolean) => void
   retryAvatarMxc: string | null
   onSavingChange: (saving: boolean) => void
@@ -197,12 +197,9 @@ function ProfileForm({
         }
       }
 
-      if (visible.current) onSaved(avatarPutStarted)
+      if (visible.current) onSaved()
     } catch (error: unknown) {
       if (visible.current) {
-        // A write can still land after an upstream timeout. Refresh the card
-        // while preserving the draft. A new avatar may still be syncing.
-        onRefresh(avatarPutStarted)
         const message =
           error instanceof Error ? error.message : 'request failed'
         setError(
@@ -210,6 +207,8 @@ function ProfileForm({
         )
       }
     } finally {
+      // The card can outlive this form, and a timed-out write can still land.
+      onRefresh(avatarPutStarted)
       saveInFlight.current = false
       onSavingChange(false)
       if (visible.current) setSaving(false)

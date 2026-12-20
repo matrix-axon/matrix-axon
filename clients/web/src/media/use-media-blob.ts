@@ -13,7 +13,8 @@ import type {
 } from './media-service'
 
 // A new account avatar can become readable only after Axon syncs the
-// membership referencing it. Bound retries for accounts with no such room.
+// membership referencing it. The loading state spans up to 18.8 seconds of
+// retry delays, plus the time spent on the requests.
 const MISSING_MEDIA_RETRY_DELAYS_MS = [300, 1_000, 2_500, 5_000, 10_000]
 
 export interface MediaBlobState {

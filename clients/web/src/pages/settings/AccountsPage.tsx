@@ -382,7 +382,7 @@ function AccountCard({
   const [savingProfile, setSavingProfile] = useState(false)
   const editProfileButton = useRef<HTMLButtonElement>(null)
   const restoreProfileFocus = useRef(false)
-  const refreshProfile = (retryAvatar = false) =>
+  const refreshProfile = (retryAvatar: boolean) =>
     setProfileRefresh(({ revision }) => ({
       revision: revision + 1,
       retryAvatar,
@@ -839,8 +839,7 @@ function AccountCard({
           onRefresh={refreshProfile}
           retryAvatarMxc={profile?.retryAvatar ? avatarUrl : null}
           onSavingChange={setSavingProfile}
-          onSaved={(avatarUploaded) => {
-            refreshProfile(avatarUploaded)
+          onSaved={() => {
             closeProfile()
             notice.value = { tone: 'success', message: 'Profile saved.' }
           }}
