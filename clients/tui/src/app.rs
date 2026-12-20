@@ -2354,12 +2354,11 @@ impl App {
             self.status = Status::Info("select a room before using /whereami".to_owned());
             return;
         };
-        // A fresh open is the full loaded list, even when the last close was
-        // not Esc and the previous query was still committed.
-        self.discard_member_filter();
+        self.end_member_filter_prompt();
         self.reveal_room_info_members = false;
         self.open_room_info(key);
         self.open_popup(PopupKind::RoomInfo);
+        self.popup_scroll = self.saved_room_info_scroll();
     }
 
     /// `/whoami` is local except for the optional homeserver display name.

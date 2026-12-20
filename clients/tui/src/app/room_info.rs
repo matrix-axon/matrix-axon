@@ -3,6 +3,7 @@
 //! turning "Axon does not know" into "the room does not have one".
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use chrono::{Local, TimeZone};
@@ -16,20 +17,26 @@ use super::render::format_time;
 use super::{App, Mode, PopupKind, RoomKey};
 use crate::api::{
     ApiError, DetailRefreshDto, DetailRefreshState, DirectoryVisibility, HomeserverDetailDto,
-    HomeserverDetailStatus, MemberDto, MetadataSnapshot, RoomCreationContent, RoomDetailSource,
-    RoomDto, RoomHomeserverDetailsDto, RoomIdentityChange, RoomInfoDto, RoomJoinRulesContent,
+    HomeserverDetailStatus, MetadataSnapshot, RoomCreationContent, RoomDetailSource, RoomDto,
+    RoomHomeserverDetailsDto, RoomIdentityChange, RoomInfoDto, RoomJoinRulesContent,
     RoomMetadataDto, RoomPowerLevelsContent, RoomUpgradeDto, SnapshotStatus,
 };
 use crate::config::{ColorScheme, TimeFormat};
+
+mod members;
+
+use members::{render_member_section, MemberList, MemberRead, MemberUpdate};
 
 /// Retry failed HTTP reads after 30 seconds, doubling up to four minutes.
 /// Successful reads have no periodic refresh; frames and reconnects invalidate them.
 const ROOM_INFO_RETRY_INTERVAL: Duration = Duration::from_secs(30);
 const ROOM_INFO_MAX_FAILURES: u8 = 4;
 
-/// Debounce the loaded member projection, independently of the count snapshot.
+/// Coalesce membership snapshot invalidations independently of member counts.
 const ROOM_INFO_MEMBER_DEBOUNCE: Duration = Duration::from_secs(2);
 const ROOM_INFO_MEMBER_DEBOUNCE_CAP: Duration = Duration::from_secs(10);
+const MEMBER_SEARCH_DEBOUNCE: Duration = Duration::from_millis(250);
+const MEMBER_PREFETCH_ROWS: usize = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Source {
@@ -134,20 +141,46 @@ pub(crate) struct RoomInfoState {
     pub(crate) info: Part<RoomInfoDto>,
     pub(crate) homeserver: Part<RoomHomeserverDetailsDto>,
     pub(crate) upgrade: Part<RoomUpgradeDto>,
-    pub(crate) members: Part<Vec<MemberDto>>,
+    members: Part<MemberList>,
+    member_search_at: Option<Instant>,
+    /// The server's retry timestamp and the local deadline it has armed.
+    member_retry: Option<MemberRetry>,
+    member_appending: bool,
+    member_initial_page_laid_out: bool,
+    member_time_format: TimeFormat,
     /// Member section rendered when a read settles or the filter changes.
     /// Frames do not sort or format the roster again. Private so that only
     /// `store_member_lines` writes it, which also clears `member_rows`.
     member_lines: Vec<String>,
+    member_line_starts: Vec<usize>,
     /// `member_lines` as popup rows, styled and wrapped for one width and
     /// colour scheme. A roster of thousands is wrapped once, not every frame
     /// (#1444). Cleared whenever `member_lines` is rebuilt.
     member_rows: Option<MemberRows>,
-    /// Local substring filter over loaded members. Empty shows the full list.
-    /// Kept across a same-room refresh so live updates do not drop it.
+    /// Server-side substring search. An empty query requests the roster.
+    /// Kept across same-room refreshes and reopening.
     pub(crate) member_filter: String,
     /// The filter prompt is taking keystrokes. Scroll keys still move the popup.
     pub(crate) member_filter_editing: bool,
+    member_viewport: MemberViewport,
+}
+
+#[derive(Debug)]
+struct MemberRetry {
+    server_at: i64,
+    local_at: Option<Instant>,
+}
+
+#[derive(Debug, Default)]
+struct MemberViewport {
+    scroll: usize,
+    anchor: Option<MemberAnchor>,
+}
+
+#[derive(Debug)]
+struct MemberAnchor {
+    user_id: String,
+    row_in_member: usize,
 }
 
 #[derive(Debug)]
@@ -155,6 +188,7 @@ struct MemberRows {
     width: usize,
     colors: ColorScheme,
     rows: Vec<Line<'static>>,
+    member_ranges: Vec<Range<usize>>,
 }
 
 /// The member section when the cached room information is for another room.
@@ -169,26 +203,121 @@ impl RoomInfoState {
 
     /// The member section as popup rows for `width` columns, rebuilt only when
     /// the section, the width, or the colours have changed since last time.
-    pub(crate) fn member_rows(&mut self, width: usize, colors: &ColorScheme) -> &[Line<'static>] {
+    pub(crate) fn member_rows(
+        &mut self,
+        width: usize,
+        colors: &ColorScheme,
+        time_format: TimeFormat,
+    ) -> &[Line<'static>] {
+        if self.member_time_format != time_format {
+            self.member_time_format = time_format;
+            store_member_lines(self);
+        }
         let current = self
             .member_rows
             .as_ref()
             .is_some_and(|cached| cached.width == width && cached.colors == *colors);
         if !current {
-            let rows = self
-                .member_lines
-                .iter()
-                .flat_map(|line| wrap_styled_line(styled_line(line.clone(), colors), width))
-                .collect();
+            let mut rows = Vec::new();
+            let mut member_ranges = Vec::new();
+            let mut starts = self.member_line_starts.iter().copied().peekable();
+            for (index, line) in self.member_lines.iter().enumerate() {
+                let start = rows.len();
+                rows.extend(wrap_styled_line(styled_line(line.clone(), colors), width));
+                if starts.next_if_eq(&index).is_some() {
+                    member_ranges.push(start..rows.len());
+                }
+            }
             self.member_rows = Some(MemberRows {
                 width,
                 colors: colors.clone(),
                 rows,
+                member_ranges,
             });
         }
         self.member_rows
             .as_ref()
             .map_or(&[], |cached| cached.rows.as_slice())
+    }
+
+    fn restore_member_scroll(&self, section_start: usize) -> Option<usize> {
+        let anchor = self.member_viewport.anchor.as_ref()?;
+        let index = *self
+            .members
+            .value
+            .as_ref()?
+            .positions
+            .get(&anchor.user_id)?;
+        let range = self.member_rows.as_ref()?.member_ranges.get(index)?;
+        Some(section_start + range.start + anchor.row_in_member.min(range.len().saturating_sub(1)))
+    }
+
+    fn remember_member_scroll(
+        &mut self,
+        scroll: usize,
+        section_start: usize,
+        height: usize,
+    ) -> Option<usize> {
+        let mut anchor = None;
+        let mut rows_to_tail = None;
+        if let (Some(list), Some(cache)) = (&self.members.value, &self.member_rows) {
+            // Keep the first visible member at the top of the refreshed slice
+            // even when the rows above it changed height or moved.
+            if let Some(relative) = scroll.checked_sub(section_start) {
+                let index = cache
+                    .member_ranges
+                    .partition_point(|range| range.end <= relative);
+                if let Some((member, range)) = list.page.members.get(index).zip(
+                    cache
+                        .member_ranges
+                        .get(index)
+                        .filter(|range| range.contains(&relative)),
+                ) {
+                    anchor = Some(MemberAnchor {
+                        user_id: member.user_id.clone(),
+                        row_in_member: relative.saturating_sub(range.start),
+                    });
+                }
+            }
+            let viewport_end = scroll.saturating_add(height);
+            if let Some(last) = cache
+                .member_ranges
+                .last()
+                .filter(|_| viewport_end > section_start)
+            {
+                rows_to_tail = Some((section_start + last.end).saturating_sub(viewport_end));
+            }
+        }
+        self.member_viewport = MemberViewport { scroll, anchor };
+        rows_to_tail
+    }
+
+    fn arm_member_retry(&mut self, now: Instant, now_ms: i64) {
+        let refresh = self
+            .members
+            .value
+            .as_ref()
+            .filter(|list| !list.page.complete)
+            .map(|list| &list.page.snapshot.refresh);
+        let Some(server_at) = refresh
+            .filter(|refresh| refresh.state == DetailRefreshState::Idle)
+            .and_then(|refresh| refresh.next_attempt_at)
+        else {
+            self.member_retry = None;
+            return;
+        };
+        if self
+            .member_retry
+            .as_ref()
+            .is_none_or(|retry| retry.server_at != server_at)
+        {
+            let wait =
+                Duration::from_millis(server_at.saturating_sub(now_ms).max(0).unsigned_abs());
+            self.member_retry = Some(MemberRetry {
+                server_at,
+                local_at: now.checked_add(wait.max(Duration::from_secs(5))),
+            });
+        }
     }
 }
 
@@ -217,7 +346,7 @@ pub(crate) struct RoomInfoCache {
     /// `None` until the main loop wires the channel (and in unit tests).
     pub(crate) tx: Option<mpsc::UnboundedSender<RoomInfoOutcome>>,
     /// When a paused membership burst may refresh the popup.
-    /// Each new member event pushes this forward, but not past
+    /// Each new members frame pushes this forward, but not past
     /// `member_refresh_not_after`.
     member_refresh_at: Option<Instant>,
     /// The membership burst cannot defer its refresh past this instant.
@@ -247,8 +376,8 @@ impl RoomInfoCache {
             }
         });
         if let Some(state) = self.state.as_mut() {
-            let members_loading =
-                state.members.value.is_none() && state.members.refresh.request.is_some();
+            let members_loading = state.member_search_at.is_some()
+                || (state.members.value.is_none() && state.members.refresh.request.is_some());
             for source in Source::ALL {
                 if keep_info && source == Source::Info {
                     continue;
@@ -257,7 +386,10 @@ impl RoomInfoCache {
                 read.request = None;
                 read.dirty = false;
             }
-            if members_loading {
+            state.member_search_at = None;
+            state.member_retry = None;
+            if members_loading || state.member_appending {
+                state.member_appending = false;
                 store_member_lines(state);
             }
         }
@@ -271,7 +403,7 @@ pub(crate) enum RoomInfoPart {
     Info(Result<RoomInfoDto, ReadFailure>),
     Homeserver(Result<RoomHomeserverDetailsDto, ReadFailure>),
     Upgrade(Result<RoomUpgradeDto, ReadFailure>),
-    Members(Result<Vec<MemberDto>, ReadFailure>),
+    Members(Result<MemberUpdate, ReadFailure>),
 }
 
 impl RoomInfoPart {
@@ -337,10 +469,17 @@ impl App {
                 homeserver: Part::default(),
                 upgrade: Part::default(),
                 members: Part::default(),
+                member_search_at: None,
+                member_retry: None,
+                member_appending: false,
+                member_initial_page_laid_out: false,
+                member_time_format: self.display.time_format,
                 member_lines: Vec::new(),
+                member_line_starts: Vec::new(),
                 member_rows: None,
                 member_filter: String::new(),
                 member_filter_editing: false,
+                member_viewport: MemberViewport::default(),
             });
             if let Some(state) = self.room_info.state.as_mut() {
                 state.info.refresh.invalidate();
@@ -357,7 +496,9 @@ impl App {
         };
         let mut members_started = false;
         for source in Source::ALL {
-            if !state.refresh(source).ready(now) {
+            if (source == Source::Members && state.member_search_at.is_some())
+                || !state.refresh(source).ready(now)
+            {
                 continue;
             }
             self.room_info.generation += 1;
@@ -370,6 +511,12 @@ impl App {
             read.dirty = false;
             read.retry_at = None;
             let (client, tx, key) = (self.client.clone(), tx.clone(), state.key.clone());
+            let members = (source == Source::Members).then(|| {
+                (
+                    MemberRead::new(state.members.value.as_ref(), state.member_appending),
+                    state.member_filter.trim().to_owned(),
+                )
+            });
             let task = tokio::spawn(async move {
                 let part = match source {
                     Source::Metadata => RoomInfoPart::Metadata(
@@ -397,12 +544,11 @@ impl App {
                             .await
                             .map_err(ReadFailure::from),
                     ),
-                    Source::Members => RoomInfoPart::Members(
-                        client
-                            .room_members_bounded(key.account_id, &key.room_id)
-                            .await
-                            .map_err(ReadFailure::from),
-                    ),
+                    Source::Members => {
+                        let (read, query) =
+                            members.expect("member read has a query and paging plan");
+                        RoomInfoPart::Members(read.run(&client, &key, &query).await)
+                    }
                 };
                 let _ = tx.send(RoomInfoOutcome {
                     key,
@@ -413,10 +559,7 @@ impl App {
             self.room_info.reads.insert(source, task.abort_handle());
             members_started |= source == Source::Members;
         }
-        // Starting a member read changes an empty projection's visible state,
-        // even if its cached lines already say "not loaded". Loaded rosters
-        // stay visible and need no sorting until their data changes.
-        if members_started && state.members.value.is_none() {
+        if members_started && (state.members.value.is_none() || state.member_appending) {
             store_member_lines(state);
         }
     }
@@ -466,6 +609,19 @@ impl App {
         if self.room_info.member_refresh_at.is_some_and(|at| now >= at) {
             self.clear_member_refresh();
             if let Some(state) = self.room_info.state.as_mut() {
+                state.members.refresh.invalidate();
+            }
+        }
+        if let Some(state) = self.room_info.state.as_mut() {
+            if state.member_search_at.is_some_and(|at| now >= at) {
+                state.member_search_at = None;
+            }
+            if let Some(retry) = state
+                .member_retry
+                .as_mut()
+                .filter(|retry| retry.local_at.is_some_and(|at| now >= at))
+            {
+                retry.local_at = None;
                 state.members.refresh.invalidate();
             }
         }
@@ -527,6 +683,9 @@ impl App {
         }
         let popup_open = self.room_info_popup_is_open();
         self.track_room_info(key.clone());
+        if popup_open && sources.contains(&RoomDetailSource::Members) {
+            self.schedule_member_refresh(now);
+        }
         if let Some(state) = self
             .room_info
             .state
@@ -547,9 +706,8 @@ impl App {
         self.poll_room_info(now);
     }
 
-    /// Metadata and counts use their persisted-state notifications. The two
-    /// older reads still need timeline hints: members debounce; tombstones and
-    /// redactions refresh the upgrade chain (redactions also refresh members).
+    /// The upgrade chain still needs timeline hints. The other sources use
+    /// their persisted-state notifications.
     pub(crate) fn note_room_info_timeline_event(
         &mut self,
         key: &RoomKey,
@@ -558,9 +716,6 @@ impl App {
     ) {
         if !self.room_info_popup_is_open() || self.selected_room_key().as_ref() != Some(key) {
             return;
-        }
-        if event_type == "m.room.member" || event_type == "m.room.redaction" {
-            self.schedule_member_refresh(now);
         }
         if matches!(
             event_type,
@@ -629,10 +784,15 @@ impl App {
             RoomInfoPart::Info(result) => state.info.settle(result),
             RoomInfoPart::Homeserver(result) => state.homeserver.settle(result),
             RoomInfoPart::Upgrade(result) => state.upgrade.settle(result),
-            RoomInfoPart::Members(result) => state.members.settle(result),
-        }
-        if matches!(source, Source::Metadata | Source::Info | Source::Members) {
-            store_member_lines(state);
+            RoomInfoPart::Members(result) => {
+                state.member_appending = false;
+                state.members.failure = failure;
+                if let Ok(update) = result {
+                    update.apply(&mut state.members.value);
+                    state.arm_member_retry(now, chrono::Utc::now().timestamp_millis());
+                }
+                store_member_lines(state);
+            }
         }
         // Follow up after all hints received during this source's request. A
         // different source need not settle first. Failed reads wait for retry_at.
@@ -978,28 +1138,6 @@ impl App {
         self.room_info_popup_is_open() && self.member_filter_is_editing()
     }
 
-    /// Drop a committed filter and its prompt before `/whereami` opens again.
-    /// Does not scroll the member section into view.
-    pub(crate) fn discard_member_filter(&mut self) {
-        let Some(key) = self.selected_room_key() else {
-            return;
-        };
-        let Some(state) = self
-            .room_info
-            .state
-            .as_mut()
-            .filter(|state| state.key == key)
-        else {
-            return;
-        };
-        if state.member_filter.is_empty() && !state.member_filter_editing {
-            return;
-        }
-        state.member_filter.clear();
-        state.member_filter_editing = false;
-        store_member_lines(state);
-    }
-
     /// Stop taking keystrokes. The query stays, so the list stays narrowed.
     pub(crate) fn end_member_filter_prompt(&mut self) {
         if let Some(state) = self.room_info.state.as_mut() {
@@ -1007,15 +1145,88 @@ impl App {
         }
     }
 
-    /// Run `f` only while the prompt is on screen for the selected room.
-    /// Any other situation clears a leftover editing flag and returns `None`.
-    fn with_live_member_filter<T>(&mut self, f: impl FnOnce(&mut RoomInfoState) -> T) -> Option<T> {
-        if !self.member_filter_prompt_is_live() {
-            self.end_member_filter_prompt();
-            return None;
+    fn edit_member_filter(&mut self, edit: impl FnOnce(&mut String)) {
+        let Some(state) = self.room_info_for_selected_mut() else {
+            return;
+        };
+        let previous = state.member_filter.trim().to_owned();
+        edit(&mut state.member_filter);
+        if state.member_filter.trim() == previous {
+            return;
         }
-        let state = self.room_info_for_selected_mut()?;
-        Some(f(state))
+
+        // Disown the old query before its result can reach the event loop.
+        // A new query gets its own first page, failure history and deadlines.
+        state.members = Part::default();
+        state.members.refresh.invalidate();
+        state.member_appending = false;
+        state.member_initial_page_laid_out = false;
+        state.member_search_at = Some(Instant::now() + MEMBER_SEARCH_DEBOUNCE);
+        state.member_retry = None;
+        state.member_viewport.anchor = None;
+        store_member_lines(state);
+        if let Some(read) = self.room_info.reads.remove(&Source::Members) {
+            read.abort();
+        }
+        self.clear_member_refresh();
+        self.reveal_room_info_members = true;
+    }
+
+    pub(crate) fn saved_room_info_scroll(&self) -> usize {
+        self.room_info_for_selected()
+            .map_or(0, |state| state.member_viewport.scroll)
+    }
+
+    pub(crate) fn layout_room_info_members(
+        &mut self,
+        section_start: usize,
+        height: usize,
+        max_scroll: usize,
+    ) {
+        let desired = self.popup_scroll;
+        let reveal = std::mem::take(&mut self.reveal_room_info_members);
+        let Some(state) = self.room_info_for_selected_mut() else {
+            self.popup_scroll = desired.min(max_scroll);
+            return;
+        };
+
+        let moved_down = desired > state.member_viewport.scroll && !reveal;
+        let scroll = if reveal {
+            section_start
+        } else if desired == state.member_viewport.scroll {
+            state
+                .restore_member_scroll(section_start)
+                .unwrap_or(desired)
+        } else {
+            desired
+        }
+        .min(max_scroll);
+        let rows_to_tail = state.remember_member_scroll(scroll, section_start, height);
+        // A viewport that already fits the first page can ask for one more
+        // without a keystroke. Subsequent requests require forward navigation.
+        let ready = state.member_search_at.is_none()
+            && !state.members.refresh.dirty
+            && state.members.refresh.request.is_none()
+            && state.members.failure.is_none();
+        let first_layout = !state.member_initial_page_laid_out;
+        state.member_initial_page_laid_out |= ready && state.members.value.is_some();
+        let start_next = ready
+            && rows_to_tail.is_some_and(|rows| {
+                (first_layout && rows == 0) || (moved_down && rows <= MEMBER_PREFETCH_ROWS)
+            })
+            && state
+                .members
+                .value
+                .as_ref()
+                .is_some_and(|list| list.page.next_cursor.is_some());
+        if start_next {
+            state.member_appending = true;
+            state.members.refresh.invalidate();
+        }
+        self.popup_scroll = scroll;
+        if start_next {
+            self.start_room_info_reads(Instant::now());
+        }
     }
 
     /// Open the member filter prompt. Returns false when this popup is not
@@ -1038,87 +1249,44 @@ impl App {
     }
 
     pub(crate) fn push_member_filter_char(&mut self, ch: char) {
-        let changed = self.with_live_member_filter(|state| {
-            let before = state.member_filter.len();
-            append_member_filter(state, std::iter::once(ch));
-            state.member_filter.len() != before
-        });
-        if changed == Some(true) {
-            self.reveal_room_info_members = true;
+        if self.member_filter_prompt_is_live() {
+            self.edit_member_filter(|query| append_member_filter(query, std::iter::once(ch)));
         }
     }
 
     pub(crate) fn pop_member_filter_char(&mut self) {
-        let changed = self.with_live_member_filter(|state| {
-            let before = state.member_filter.len();
-            state.member_filter.pop();
-            if state.member_filter.len() != before {
-                store_member_lines(state);
-                true
-            } else {
-                false
-            }
-        });
-        if changed == Some(true) {
-            self.reveal_room_info_members = true;
+        if self.member_filter_prompt_is_live() {
+            self.edit_member_filter(|query| {
+                query.pop();
+            });
         }
     }
 
     /// Append pasted text while the room-info prompt is open.
     /// Returns false when it is not, so the caller can try another buffer.
     pub(crate) fn paste_member_filter(&mut self, text: &str) -> bool {
-        let changed = self.with_live_member_filter(|state| {
-            let before = state.member_filter.len();
-            append_member_filter(state, text.chars());
-            state.member_filter.len() != before
-        });
-        if changed == Some(true) {
-            self.reveal_room_info_members = true;
+        if !self.member_filter_prompt_is_live() {
+            self.end_member_filter_prompt();
+            return false;
         }
-        changed.is_some()
+        self.edit_member_filter(|query| append_member_filter(query, text.chars()));
+        true
     }
 
-    /// Leave the prompt. A query that is only whitespace is cleared.
-    /// A real query stays, including its surrounding spaces.
+    /// Leave the prompt and keep the current query.
     pub(crate) fn finish_member_filter_edit(&mut self) {
-        let reveal = {
-            let Some(state) = self.room_info_for_selected_mut() else {
-                return;
-            };
-            if !state.member_filter_editing {
-                return;
-            }
+        if let Some(state) = self.room_info_for_selected_mut() {
             state.member_filter_editing = false;
             if state.member_filter.trim().is_empty() {
                 state.member_filter.clear();
-                store_member_lines(state);
-                true
-            } else {
-                false
             }
-        };
-        if reveal {
-            self.reveal_room_info_members = true;
         }
     }
 
-    /// Drop the filter and show every loaded member again.
+    /// Drop the query and re-read the unfiltered roster.
     pub(crate) fn clear_member_filter(&mut self) {
-        let cleared = {
-            let Some(state) = self.room_info_for_selected_mut() else {
-                return;
-            };
-            if state.member_filter.is_empty() && !state.member_filter_editing {
-                return;
-            }
-            state.member_filter.clear();
-            state.member_filter_editing = false;
-            store_member_lines(state);
-            true
-        };
-        if cleared {
-            self.reveal_room_info_members = true;
-        }
+        self.end_member_filter_prompt();
+        self.edit_member_filter(String::clear);
     }
 
     pub(crate) fn prune_room_info(&mut self, key: &RoomKey) {
@@ -1855,113 +2023,19 @@ pub(crate) fn refresh_failed_with_stale_data(state: Option<&RoomInfoState>) -> b
 }
 
 fn store_member_lines(state: &mut RoomInfoState) {
-    let lines = render_member_section(state);
-    state.member_lines = lines;
+    (state.member_lines, state.member_line_starts) = render_member_section(state);
     state.member_rows = None;
 }
 
 /// Keep control characters out of the prompt and stop at the cap.
-fn append_member_filter(state: &mut RoomInfoState, chars: impl IntoIterator<Item = char>) {
-    let mut count = state.member_filter.chars().count();
-    for ch in chars {
-        if ch.is_control() {
-            continue;
-        }
-        if count >= MEMBER_FILTER_MAX_CHARS {
-            break;
-        }
-        state.member_filter.push(ch);
-        count += 1;
-    }
-    store_member_lines(state);
-}
-
-#[cfg(test)]
-fn member_list_lines(room: &RoomDto, state: Option<&RoomInfoState>) -> Vec<String> {
-    let Some(state) = state.filter(|state| state.key == RoomKey::from(room)) else {
-        return vec![MEMBER_LIST_NOT_LOADED.to_owned()];
-    };
-    render_member_section(state)
-}
-
-/// The `/members` section. Every loaded row is rendered; the popup scrolls.
-/// The heading never calls the list complete: the projection is lazy, and a
-/// joined count larger than the list is the only proof of a gap.
-fn render_member_section(state: &RoomInfoState) -> Vec<String> {
-    let query = state.member_filter.trim();
-    let filtering = !query.is_empty();
-    // Fold once for the whole list, not once per member.
-    let folded_query = fold_match_key(query);
-    let state = Some(state);
-    let members = view(state, |state| &state.members);
-    let View::Loaded(members) = members else {
-        return vec![format!("Member list: {}", members.pending_phrase())];
-    };
-    let joined = match view(state, |state| &state.info) {
-        View::Loaded(info) => match &info.member_counts {
-            Some(Some(counts)) => Some(counts.joined),
-            Some(None) | None => None,
-        },
-        _ => None,
-    };
-    let metadata = match view(state, |state| &state.metadata) {
-        View::Loaded(metadata) => Some(metadata),
-        _ => None,
-    };
-    let matched: Vec<&MemberDto> = if filtering {
-        members
-            .iter()
-            .filter(|member| member_matches(member, &folded_query))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let mut lines = vec![member_heading(joined, members.len())];
-    // An empty projection has nobody to match. "none loaded" is the whole story.
-    if members.is_empty() {
-        lines.push("  none loaded".to_owned());
-        return lines;
-    }
-    if filtering {
-        lines.push(member_match_line(matched.len(), members.len(), joined));
-    }
-    if filtering {
-        if matched.is_empty() {
-            lines.push("  none match".to_owned());
-            return lines;
-        }
-        lines.extend(grouped_member_lines(matched, metadata));
-        return lines;
-    }
-    lines.extend(grouped_member_lines(members.iter(), metadata));
-    lines
-}
-
-/// `K of N loaded members match`, plus the partial-list warning only when the
-/// joined count proves the loaded roster is short.
-fn member_match_line(matches: usize, loaded: usize, joined: Option<i64>) -> String {
-    let loaded_count = i64::try_from(loaded).unwrap_or(i64::MAX);
-    match joined {
-        Some(joined) if joined > loaded_count => format!(
-            "{matches} of {loaded} loaded members match (room has more members than are loaded)"
-        ),
-        _ => format!("{matches} of {loaded} loaded members match"),
-    }
-}
-
-/// Case-insensitive substring of the display name or Matrix ID.
-/// A blank name is not the on-screen word "unknown", and power text is not a field.
-fn member_matches(member: &MemberDto, folded_query: &str) -> bool {
-    if folded_query.is_empty() {
-        return false;
-    }
-    let name_matches = member
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .is_some_and(|name| fold_match_key(name).contains(folded_query));
-    name_matches || fold_match_key(&member.user_id).contains(folded_query)
+fn append_member_filter(query: &mut String, chars: impl IntoIterator<Item = char>) {
+    let remaining = MEMBER_FILTER_MAX_CHARS.saturating_sub(query.chars().count());
+    query.extend(
+        chars
+            .into_iter()
+            .filter(|ch| !ch.is_control())
+            .take(remaining),
+    );
 }
 
 /// Unicode lowercase, then Latin accents folded to their base letter, so
@@ -2016,167 +2090,6 @@ fn push_folded_letter(out: &mut String, ch: char) {
         'ź' | 'ż' | 'ž' => out.push('z'),
         other => out.push(other),
     }
-}
-
-fn member_heading(joined: Option<i64>, loaded: usize) -> String {
-    let loaded_count = i64::try_from(loaded).unwrap_or(i64::MAX);
-    match joined {
-        Some(joined) if joined > loaded_count => {
-            format!("Members ({loaded} loaded of {joined} joined)")
-        }
-        Some(_) => format!("Members ({loaded} loaded)"),
-        None => format!("Members ({loaded} loaded; joined count unknown)"),
-    }
-}
-
-/// Membership values the server documents, in the order the popup shows them.
-const MEMBER_GROUPS: [(&str, &str); 4] = [
-    ("join", "Joined"),
-    ("invite", "Invited"),
-    ("ban", "Banned"),
-    ("leave", "Left"),
-];
-
-fn grouped_member_lines<'a>(
-    members: impl IntoIterator<Item = &'a MemberDto>,
-    metadata: Option<&RoomMetadataDto>,
-) -> Vec<String> {
-    let mut ordered: Vec<&MemberDto> = members.into_iter().collect();
-    ordered.sort_by_cached_key(|member| (member_sort_name(member), member.user_id.clone()));
-
-    let mut lines = Vec::new();
-    for (membership, label) in MEMBER_GROUPS {
-        push_member_group(
-            &mut lines,
-            label,
-            ordered
-                .iter()
-                .copied()
-                .filter(|member| member.membership == membership),
-            metadata,
-        );
-    }
-    let mut extras: std::collections::BTreeMap<&str, Vec<&MemberDto>> =
-        std::collections::BTreeMap::new();
-    for member in ordered {
-        if !MEMBER_GROUPS
-            .iter()
-            .any(|(membership, _)| member.membership == *membership)
-        {
-            extras
-                .entry(member.membership.as_str())
-                .or_default()
-                .push(member);
-        }
-    }
-    for (membership, group) in extras {
-        // An empty string would be a blank header. Name it instead of calling
-        // the row `leave`.
-        let label = if membership.is_empty() {
-            "(unset membership)"
-        } else {
-            membership
-        };
-        push_member_group(&mut lines, label, group.into_iter(), metadata);
-    }
-    lines
-}
-
-fn push_member_group<'a>(
-    lines: &mut Vec<String>,
-    label: &str,
-    members: impl Iterator<Item = &'a MemberDto>,
-    metadata: Option<&RoomMetadataDto>,
-) {
-    let group: Vec<&MemberDto> = members.collect();
-    if group.is_empty() {
-        return;
-    }
-    lines.push(format!("  {label}"));
-    for member in group {
-        lines.push(format!(
-            "    {}  {}  {}",
-            shown_member_name(member),
-            member.user_id,
-            power_phrase(metadata, &member.user_id)
-        ));
-    }
-}
-
-/// Blank names sort by Matrix ID. They still render as `unknown`.
-fn member_sort_name(member: &MemberDto) -> String {
-    member
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(member.user_id.as_str())
-        .to_ascii_lowercase()
-}
-
-fn shown_member_name(member: &MemberDto) -> &str {
-    member
-        .display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("unknown")
-}
-
-/// A number only when this user has an entry in the stored `users` map.
-/// `users_default` is not applied: a missing entry is "no per-user power
-/// level", even when the room default is non-zero. A room-v12 creator is
-/// not given a level.
-fn power_phrase(metadata: Option<&RoomMetadataDto>, user_id: &str) -> String {
-    let Some(metadata) = metadata else {
-        return "configured power unknown".to_owned();
-    };
-    if is_privileged_creator(metadata, user_id) {
-        return "creator (power not represented)".to_owned();
-    }
-    let snapshot = &metadata.power_levels;
-    if !matches!(
-        snapshot.status,
-        SnapshotStatus::Available | SnapshotStatus::Partial
-    ) {
-        return "configured power unknown".to_owned();
-    }
-    if withheld(snapshot, "users") || withheld(snapshot, "users.*") {
-        return "configured power unknown".to_owned();
-    }
-    let Some(content) = snapshot.content.as_ref() else {
-        return "configured power unknown".to_owned();
-    };
-    match content.users.as_ref().and_then(|users| users.get(user_id)) {
-        Some(level) => format!("configured power {level}"),
-        None => "no per-user power level".to_owned(),
-    }
-}
-
-fn is_privileged_creator(metadata: &RoomMetadataDto, user_id: &str) -> bool {
-    let snapshot = &metadata.creation;
-    if !matches!(
-        snapshot.status,
-        SnapshotStatus::Available | SnapshotStatus::Partial
-    ) {
-        return false;
-    }
-    let Some(content) = snapshot.content.as_ref() else {
-        return false;
-    };
-    let Some(version) = content.room_version.as_deref() else {
-        return false;
-    };
-    match version.parse::<u32>() {
-        Ok(version) if version >= 12 => {}
-        _ => return false,
-    }
-    let creator = content.creator.as_deref().or(snapshot.sender.as_deref());
-    creator == Some(user_id)
-        || content
-            .additional_creators
-            .as_ref()
-            .is_some_and(|ids| ids.iter().any(|id| id == user_id))
 }
 
 /// Values that report a gap in what Axon knows rather than room data.
@@ -2332,7 +2245,8 @@ mod tests {
 
     use super::*;
     use crate::api::{
-        LiveFrame, RoomInfoDto, RoomMemberCountsDto, RoomMetadataDto, RoomPredecessorContent,
+        LiveFrame, MemberPower, MemberRoles, RoomInfoDto, RoomMemberCountsDto, RoomMemberPage,
+        RoomMemberSnapshot, RoomMetadataDto, RoomPageMember, RoomPredecessorContent,
         RoomUpgradeDto,
     };
     use crate::app::{Mode, PopupKind, RoomFilter};
@@ -2404,10 +2318,17 @@ mod tests {
             },
             members: Part::default(),
             homeserver: Part::default(),
+            member_search_at: None,
+            member_retry: None,
+            member_appending: false,
+            member_initial_page_laid_out: false,
+            member_time_format: TimeFormat::H24,
             member_lines: Vec::new(),
+            member_line_starts: Vec::new(),
             member_rows: None,
             member_filter: String::new(),
             member_filter_editing: false,
+            member_viewport: MemberViewport::default(),
         }
     }
 
@@ -2892,7 +2813,14 @@ mod tests {
     /// and return the request targets seen.
     async fn stub_axon(
         connections: usize,
-        respond: fn(&str) -> String,
+        respond: impl Fn(&str) -> String + Send + 'static,
+    ) -> (AxonClient, tokio::task::JoinHandle<Vec<String>>) {
+        stub_axon_with_status(connections, move |endpoint| ("200 OK", respond(endpoint))).await
+    }
+
+    async fn stub_axon_with_status(
+        connections: usize,
+        respond: impl Fn(&str) -> (&'static str, String) + Send + 'static,
     ) -> (AxonClient, tokio::task::JoinHandle<Vec<String>>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2910,9 +2838,9 @@ mod tests {
                 }
                 let request = String::from_utf8(bytes).unwrap();
                 let target = request.split_whitespace().nth(1).unwrap().to_owned();
-                let body = respond(target.rsplit('/').next().unwrap());
+                let (status, body) = respond(target.rsplit('/').next().unwrap());
                 let head = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
                 );
                 socket.write_all(head.as_bytes()).await.unwrap();
@@ -2943,11 +2871,11 @@ mod tests {
                     "local_aliases": { "status": "available", "aliases": ["#local:example.com"] },
                     "directory_visibility": { "status": "available", "visibility": "private" }
                 }}),
-                "members" => json!({ "data": [{
-                    "user_id": "@ada:example.com",
-                    "membership": "join",
-                    "display_name": "Ada",
-                }]}),
+                "page?limit=50" => member_page_json(
+                    vec![page_member_json("@ada:example.com", "Ada", json!(0))],
+                    None,
+                    1,
+                ),
                 other => panic!("unexpected endpoint {other}"),
             }
             .to_string()
@@ -2972,7 +2900,7 @@ mod tests {
             [
                 "homeserver_details",
                 "info",
-                "members",
+                "members/page?limit=50",
                 "metadata",
                 "upgrade"
             ]
@@ -2993,10 +2921,7 @@ mod tests {
             "Directory publication on your homeserver: private"
         );
         assert!(line(&lines, "Members:").starts_with("Members: 412 joined, 3 invited"));
-        assert_eq!(
-            line(&lines, "Members ("),
-            "Members (1 loaded of 412 joined)"
-        );
+        assert_eq!(line(&lines, "Members ("), "Members (1 of 1 members shown)");
         assert!(lines.iter().any(|line| line.contains("@ada:example.com")));
         assert_eq!(line(&lines, "Replaced by:"), "Replaced by: none known");
         // Snapshots the stub left out are unknown, not unset.
@@ -3004,6 +2929,300 @@ mod tests {
             line(&lines, "Join rule:"),
             "Join rule: unknown (not cached)"
         );
+    }
+
+    #[tokio::test]
+    async fn scrolling_pages_the_roster_and_search_queries_axons_full_list() {
+        let first = || {
+            (0..50)
+                .map(|n| {
+                    page_member_json(&format!("@member{n:02}:example.com"), "Member", json!(0))
+                })
+                .collect()
+        };
+        let (client, server) = stub_axon(3, move |endpoint| {
+            match endpoint {
+                "page?limit=50" => member_page_json(first(), Some("next?+"), 52),
+                "page?limit=50&cursor=next%3F%2B" => member_page_json(
+                    vec![
+                        page_member_json("@member49:example.com", "Member", json!(0)),
+                        page_member_json("@member50:example.com", "Member", json!(0)),
+                    ],
+                    None,
+                    51,
+                ),
+                "page?limit=50&q=Jos%C3%A9+%26+Co" => member_page_json(
+                    vec![page_member_json(
+                        "@jose:example.com",
+                        "José & Co",
+                        json!("infinite"),
+                    )],
+                    None,
+                    1,
+                ),
+                other => panic!("unexpected endpoint {other}"),
+            }
+            .to_string()
+        })
+        .await;
+        let mut app = app();
+        app.client = client;
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let mut state = loaded(None, None, None);
+        state.members.refresh.invalidate();
+        app.room_info.state = Some(state);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.room_info.tx = Some(tx);
+
+        app.poll_room_info(Instant::now());
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        let area = Rect::new(0, 0, 120, 30);
+        crate::ui::prepare(&mut app, area);
+        assert!(app.room_info.reads.is_empty());
+        for _ in 0..25 {
+            app.handle_key(KeyEvent::from(KeyCode::PageDown)).await;
+            crate::ui::prepare(&mut app, area);
+            if app.room_info.reads.contains_key(&Source::Members) {
+                break;
+            }
+        }
+        assert!(app.room_info.reads.contains_key(&Source::Members));
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        let page = &app
+            .room_info
+            .state
+            .as_ref()
+            .unwrap()
+            .members
+            .value
+            .as_ref()
+            .unwrap()
+            .page;
+        assert_eq!(page.members.len(), 51);
+        assert_eq!(
+            page.members.last().unwrap().user_id,
+            "@member50:example.com"
+        );
+        assert!(page.next_cursor.is_none());
+
+        app.handle_key(ctrl('f')).await;
+        app.handle_paste("Jos".to_owned());
+        app.handle_paste("é & Co ".to_owned());
+        let deadline = app
+            .room_info
+            .state
+            .as_ref()
+            .unwrap()
+            .member_search_at
+            .unwrap();
+        app.poll_room_info(deadline - Duration::from_millis(1));
+        assert!(app.room_info.reads.is_empty());
+        app.poll_room_info(deadline);
+        apply_http_member_outcome(&mut app, &mut rx).await;
+
+        let lines = &app.room_info.state.as_ref().unwrap().member_lines;
+        assert_eq!(lines[0], "Members (1 of 1 matches shown)");
+        assert!(lines
+            .iter()
+            .any(|line| line.contains("@jose:example.com  Creator · Power level ∞")));
+        assert!(!lines.iter().any(|line| line.contains("@member")));
+        assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_tall_popup_with_the_first_page_visible_fetches_one_more_without_scrolling() {
+        let (client, server) = stub_axon(3, |endpoint| {
+            let (start, end, next) = match endpoint {
+                "page?limit=50" => (0, 50, Some("second")),
+                "page?limit=50&cursor=second" => (50, 100, Some("third")),
+                "page?limit=50&cursor=third" => (100, 120, None),
+                other => panic!("unexpected endpoint {other}"),
+            };
+            let members = (start..end)
+                .map(|n| {
+                    page_member_json(&format!("@member{n:03}:example.com"), "Member", json!(0))
+                })
+                .collect();
+            member_page_json(members, next, 120).to_string()
+        })
+        .await;
+        let mut app = app();
+        app.client = client;
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let mut state = loaded(None, None, None);
+        state.members.refresh.invalidate();
+        app.room_info.state = Some(state);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.room_info.tx = Some(tx);
+
+        app.poll_room_info(Instant::now());
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        let area = Rect::new(0, 0, 120, 200);
+        crate::ui::prepare(&mut app, area);
+        assert_eq!(app.popup_scroll, 0);
+        let popup = app.frame.popup.as_ref().unwrap();
+        assert!(popup.lines.len() <= popup.page_size);
+        let first_layout = app.room_info.generation;
+        assert!(app.room_info.reads.contains_key(&Source::Members));
+        crate::ui::prepare(&mut app, area);
+        assert_eq!(app.room_info.generation, first_layout);
+
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        crate::ui::prepare(&mut app, area);
+        assert!(crate::ui::popup_room_info_lines(&app)
+            .contains(&"Members (100 of 120 members shown)".to_owned()));
+        assert!(app.room_info.reads.is_empty());
+        assert_eq!(app.room_info.generation, first_layout);
+        app.handle_key(KeyEvent::from(KeyCode::Down)).await;
+        crate::ui::prepare(&mut app, area);
+        assert_eq!(app.popup_scroll, 0);
+        assert!(app.room_info.reads.contains_key(&Source::Members));
+        apply_http_member_outcome(&mut app, &mut rx).await;
+        assert!(crate::ui::popup_room_info_lines(&app)
+            .contains(&"Members (120 of 120 members shown)".to_owned()));
+        assert_eq!(server.await.unwrap().len(), 3);
+    }
+
+    async fn apply_http_member_outcome(
+        app: &mut App,
+        rx: &mut mpsc::UnboundedReceiver<RoomInfoOutcome>,
+    ) {
+        let outcome = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("member read finished")
+            .expect("member outcome");
+        assert!(
+            matches!(outcome.part, RoomInfoPart::Members(Ok(_))),
+            "{:?}",
+            outcome.part
+        );
+        app.apply_room_info_outcome(outcome);
+    }
+
+    #[test]
+    fn editing_the_query_rejects_an_already_queued_result() {
+        let mut app = app();
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let mut state = loaded(None, None, None);
+        state.members.refresh.request = Some(1);
+        app.room_info.state = Some(state);
+        assert!(app.begin_member_filter());
+        app.push_member_filter_char('n');
+
+        app.apply_room_info_outcome(RoomInfoOutcome {
+            key: key(),
+            generation: 1,
+            part: RoomInfoPart::Members(Ok(member_update(vec![listed_member(
+                "join",
+                "@old:example.com",
+                Some("Old"),
+            )]))),
+        });
+
+        let state = app.room_info.state.as_ref().unwrap();
+        assert!(state.members.value.is_none());
+        assert_eq!(state.member_filter, "n");
+        assert_eq!(state.member_lines, ["Member list: searching…"]);
+    }
+
+    #[tokio::test]
+    async fn replay_replaces_the_loaded_slice_from_page_one() {
+        let entries = |from, to| {
+            (from..to)
+                .map(|n| {
+                    page_member_json(&format!("@member{n:02}:example.com"), "Member", json!(0))
+                })
+                .collect::<Vec<_>>()
+        };
+        let (client, server) = stub_axon(2, move |endpoint| {
+            match endpoint {
+                "page?limit=51&q=member" => member_page_json(entries(1, 51), Some("fresh"), 52),
+                "page?limit=1&q=member&cursor=fresh" => {
+                    member_page_json(entries(51, 52), Some("more"), 52)
+                }
+                other => panic!("unexpected endpoint {other}"),
+            }
+            .to_string()
+        })
+        .await;
+        let list = member_list(
+            (0..51)
+                .map(|n| {
+                    listed_member(
+                        "join",
+                        &format!("@member{n:02}:example.com"),
+                        Some("Member"),
+                    )
+                })
+                .collect(),
+        );
+        let update = MemberRead::new(Some(&list), false)
+            .run(&client, &key(), "member")
+            .await
+            .unwrap();
+        let MemberUpdate::Replace(new) = update else {
+            panic!("expected one replacement");
+        };
+        assert_eq!(new.page.members.len(), 51);
+        assert_eq!(new.page.members[0].user_id, "@member01:example.com");
+        assert_eq!(new.page.members[50].user_id, "@member51:example.com");
+        assert_eq!(new.page.next_cursor.as_deref(), Some("more"));
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_expired_append_cursor_restarts_from_page_one() {
+        let (client, server) = stub_axon_with_status(2, |endpoint| match endpoint {
+            "page?limit=50&cursor=expired" => (
+                "400 Bad Request",
+                json!({ "error": { "code": "bad_request", "message": "member cursor expired, restart paging" } })
+                    .to_string(),
+            ),
+            "page?limit=50" => (
+                "200 OK",
+                member_page_json(
+                    vec![page_member_json("@new:example.com", "New", json!(15))],
+                    None,
+                    1,
+                )
+                .to_string(),
+            ),
+            other => panic!("unexpected endpoint {other}"),
+        })
+        .await;
+        let mut old = member_list(vec![listed_member("join", "@old:example.com", Some("Old"))]);
+        old.page.next_cursor = Some("expired".to_owned());
+        let update = MemberRead::new(Some(&old), true)
+            .run(&client, &key(), "")
+            .await
+            .unwrap();
+        let MemberUpdate::Replace(new) = update else {
+            panic!("expected a replacement");
+        };
+        assert_eq!(new.page.members[0].user_id, "@new:example.com");
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_non_cursor_bad_request_does_not_restart_member_paging() {
+        let (client, server) = stub_axon_with_status(1, |endpoint| {
+            assert_eq!(endpoint, "page?limit=50&cursor=next");
+            (
+                "400 Bad Request",
+                json!({ "error": { "code": "bad_request", "message": "invalid room ID" } })
+                    .to_string(),
+            )
+        })
+        .await;
+        let mut list = member_list(vec![listed_member("join", "@old:example.com", Some("Old"))]);
+        list.page.next_cursor = Some("next".to_owned());
+
+        let result = MemberRead::new(Some(&list), true)
+            .run(&client, &key(), "")
+            .await;
+
+        assert!(matches!(result, Err(ReadFailure::Failed)));
+        assert_eq!(server.await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -3029,13 +3248,13 @@ mod tests {
         let (client, _server) = stub_axon(1, |_| {
             format!(
                 r#"{{"data":[{{"user_id":"@a:example.com","membership":"join","display_name":"{}"}}]}}"#,
-                "x".repeat(crate::api::ROOM_MEMBERS_LIMIT)
+                "x".repeat(crate::api::ROOM_MEMBER_PAGE_LIMIT)
             )
         })
         .await;
 
         let result = client
-            .room_members_bounded(Uuid::nil(), "!room:example.com")
+            .room_member_page(Uuid::nil(), "!room:example.com", "", None, 50)
             .await;
 
         assert!(
@@ -3049,7 +3268,7 @@ mod tests {
         let (client, _server) = stub_axon(1, |_| {
             format!(
                 r#"{{"data":[{{"user_id":"@a:example.com","membership":"join","display_name":"{}"}}]}}"#,
-                "x".repeat(crate::api::ROOM_MEMBERS_LIMIT)
+                "x".repeat(crate::api::ROOM_MEMBER_PAGE_LIMIT)
             )
         })
         .await;
@@ -3533,11 +3752,11 @@ mod tests {
         app.apply_room_info_outcome(RoomInfoOutcome {
             key: other,
             generation: 2,
-            part: RoomInfoPart::Members(Ok(vec![listed_member(
+            part: RoomInfoPart::Members(Ok(member_update(vec![listed_member(
                 "join",
                 "@other:example.com",
                 Some("Other"),
-            )])),
+            )]))),
         });
         app.apply_room_info_outcome(RoomInfoOutcome {
             key: key(),
@@ -3577,24 +3796,68 @@ mod tests {
             .any(|line| line.starts_with("Latest refresh failed")));
     }
 
-    fn listed_member(membership: &str, user_id: &str, name: Option<&str>) -> MemberDto {
-        MemberDto {
+    fn listed_member(membership: &str, user_id: &str, name: Option<&str>) -> RoomPageMember {
+        RoomPageMember {
             user_id: user_id.to_owned(),
             membership: membership.to_owned(),
             display_name: name.map(str::to_owned),
+            power_level: Some(MemberPower::Numeric(0)),
+            is_creator: Some(false),
         }
     }
 
-    fn room_info_with(members: Vec<MemberDto>, info: Option<RoomInfoDto>) -> RoomInfoState {
+    fn member_list(members: Vec<RoomPageMember>) -> MemberList {
+        let mut list = MemberList::default();
+        list.add_page(RoomMemberPage {
+            total: members.len(),
+            members,
+            complete: true,
+            roles: MemberRoles::Resolved,
+            ..RoomMemberPage::default()
+        });
+        list
+    }
+
+    fn member_update(members: Vec<RoomPageMember>) -> MemberUpdate {
+        MemberUpdate::Replace(member_list(members))
+    }
+
+    fn member_list_lines(room: &RoomDto, state: Option<&RoomInfoState>) -> Vec<String> {
+        state
+            .filter(|state| state.key == RoomKey::from(room))
+            .map_or_else(
+                || vec![MEMBER_LIST_NOT_LOADED.to_owned()],
+                |state| state.member_lines.clone(),
+            )
+    }
+
+    fn page_member_json(user_id: &str, name: &str, power: serde_json::Value) -> serde_json::Value {
+        json!({ "user_id": user_id, "display_name": name, "membership": "join",
+            "power_level": power, "is_creator": power == "infinite" })
+    }
+
+    fn member_page_json(
+        members: Vec<serde_json::Value>,
+        cursor: Option<&str>,
+        total: usize,
+    ) -> serde_json::Value {
+        json!({ "data": {
+            "members": members, "next_cursor": cursor, "total": total, "complete": true,
+            "snapshot": { "status": "available", "fetched_at": 42, "refresh": { "state": "idle" } },
+            "roles": "resolved",
+        }})
+    }
+
+    fn room_info_with(members: Vec<RoomPageMember>, info: Option<RoomInfoDto>) -> RoomInfoState {
         let mut state = with_members(members, info);
         state.metadata.value = Some(full_metadata());
         store_member_lines(&mut state);
         state
     }
 
-    fn with_members(members: Vec<MemberDto>, info: Option<RoomInfoDto>) -> RoomInfoState {
+    fn with_members(members: Vec<RoomPageMember>, info: Option<RoomInfoDto>) -> RoomInfoState {
         let mut state = loaded(None, info, None);
-        state.members.value = Some(members);
+        state.members.value = Some(member_list(members));
         store_member_lines(&mut state);
         state
     }
@@ -3677,7 +3940,11 @@ mod tests {
         // So does a new roster.
         app.clear_member_filter();
         let state = app.room_info.state.as_mut().expect("room info");
-        state.members.value = Some(vec![listed_member("join", "@dee:example.com", Some("Dee"))]);
+        state.members.value = Some(member_list(vec![listed_member(
+            "join",
+            "@dee:example.com",
+            Some("Dee"),
+        )]));
         store_member_lines(state);
         check(&mut app, Rect::new(0, 0, 40, 30));
         assert!(popup_rows(&mut app, Rect::new(0, 0, 40, 30))
@@ -3722,176 +3989,107 @@ mod tests {
     }
 
     #[test]
-    fn member_list_says_when_the_joined_count_exceeds_it() {
-        let state = with_members(
+    fn member_coverage_and_role_wording_follow_the_page() {
+        use crate::api::PrivilegedMemberPower;
+        let mut founder = listed_member("join", "@founder:example.com", Some("Founder"));
+        founder.power_level = Some(MemberPower::Privileged(PrivilegedMemberPower::Infinite));
+        founder.is_creator = Some(true);
+        let mut state = with_members(
             vec![
-                listed_member("join", "@ada:example.com", Some("Ada")),
-                listed_member("leave", "@old:example.com", Some("Old")),
+                founder,
+                listed_member("join", "@peer:example.com", Some("Peer")),
             ],
             Some(counts(412)),
         );
+        assert_eq!(state.member_lines[0], "Members (2 of 2 members shown)");
+        assert_eq!(state.member_lines[1], "Full member list available.");
+        assert!(state.member_lines[3].contains("Creator · Power level ∞"));
+        assert!(state.member_lines[4].contains("@peer:example.com  Power level 0"));
 
-        let lines = member_list_lines(&room(), Some(&state));
-
-        assert_eq!(lines[0], "Members (2 loaded of 412 joined)");
-        assert!(lines.iter().any(|line| line.contains("@ada:example.com")));
-        assert!(lines.iter().any(|line| line.contains("@old:example.com")));
-        assert!(!lines.iter().any(|line| {
-            let lower = line.to_ascii_lowercase();
-            lower.contains("complete") || lower.contains("all members")
-        }));
-    }
-
-    #[test]
-    fn member_list_does_not_invent_a_joined_count() {
-        let members = vec![listed_member("join", "@ada:example.com", Some("Ada"))];
-        let absent = RoomInfoDto {
-            identity_changes: None,
-            member_counts: None,
-        };
-        let unknown = RoomInfoDto {
-            identity_changes: None,
-            member_counts: Some(None),
-        };
-        for info in [Some(absent), Some(unknown), None] {
-            let lines = member_list_lines(&room(), Some(&with_members(members.clone(), info)));
-            assert_eq!(lines[0], "Members (1 loaded; joined count unknown)");
-            assert!(!lines[0].contains(" of "));
+        for (status, refresh_state, failure, expected) in [
+            (
+                HomeserverDetailStatus::Unknown,
+                DetailRefreshState::Queued,
+                None,
+                "Fetching the full member list…",
+            ),
+            (
+                HomeserverDetailStatus::TooLarge,
+                DetailRefreshState::Idle,
+                None,
+                "room too large",
+            ),
+            (
+                HomeserverDetailStatus::Forbidden,
+                DetailRefreshState::Idle,
+                None,
+                "homeserver denied access",
+            ),
+            (
+                HomeserverDetailStatus::Available,
+                DetailRefreshState::Idle,
+                Some("timeout"),
+                "timed out",
+            ),
+        ] {
+            let page = &mut state.members.value.as_mut().unwrap().page;
+            page.complete = false;
+            page.roles = MemberRoles::Unavailable;
+            page.snapshot = RoomMemberSnapshot {
+                status,
+                fetched_at: None,
+                refresh: DetailRefreshDto {
+                    state: refresh_state,
+                    failure: failure.map(str::to_owned),
+                    next_attempt_at: failure.map(|_| 1_700_000_000_000),
+                },
+            };
+            store_member_lines(&mut state);
+            assert!(
+                state.member_lines[1].contains(expected),
+                "{:?}",
+                state.member_lines
+            );
+            assert!(state
+                .member_lines
+                .iter()
+                .any(|line| line.contains("Power level unavailable")));
+            assert_eq!(
+                state
+                    .member_lines
+                    .iter()
+                    .any(|line| line.starts_with("Next homeserver retry:")),
+                failure.is_some()
+            );
         }
-
-        let equal = with_members(
-            vec![listed_member("join", "@ada:example.com", Some("Ada"))],
-            Some(counts(1)),
-        );
-        let lines = member_list_lines(&room(), Some(&equal));
-        assert_eq!(lines[0], "Members (1 loaded)");
-
-        let empty = with_members(Vec::new(), Some(counts(0)));
-        assert_eq!(
-            member_list_lines(&room(), Some(&empty)),
-            vec!["Members (0 loaded)".to_owned(), "  none loaded".to_owned()]
-        );
     }
 
     #[test]
-    fn member_list_groups_and_orders_every_loaded_row() {
+    fn member_section_uses_server_order_and_groups_current_members() {
         let state = with_members(
             vec![
-                listed_member("leave", "@dan:example.com", Some("Dan")),
-                listed_member("knock", "@erin:example.com", Some("Erin")),
-                listed_member("join", "@zoe:example.com", Some("Zoe")),
-                listed_member("join", "@amz:example.com", Some("amy")),
-                listed_member("join", "@amy:example.com", Some("Amy")),
-                listed_member("join", "@aaron:example.com", Some("   ")),
-                listed_member("ban", "@cara:example.com", Some("Cara")),
-                listed_member("invite", "@bob:example.com", Some("Bob")),
-                listed_member("", "@fay:example.com", Some("Fay")),
+                listed_member("join", "@jose:example.com", Some("José")),
+                listed_member("join", "@zoe:example.com", Some("Zoë")),
+                listed_member("invite", "@ada:example.com", None),
+                listed_member("knock", "@knock:example.com", None),
+                listed_member("ban", "@ban:example.com", Some("Ban")),
             ],
-            Some(counts(9)),
+            None,
         );
-
         assert_eq!(
-            member_list_lines(&room(), Some(&state)),
-            vec![
-                "Members (9 loaded)".to_owned(),
-                "  Joined".to_owned(),
-                "    unknown  @aaron:example.com  configured power unknown".to_owned(),
-                "    Amy  @amy:example.com  configured power unknown".to_owned(),
-                "    amy  @amz:example.com  configured power unknown".to_owned(),
-                "    Zoe  @zoe:example.com  configured power unknown".to_owned(),
-                "  Invited".to_owned(),
-                "    Bob  @bob:example.com  configured power unknown".to_owned(),
-                "  Banned".to_owned(),
-                "    Cara  @cara:example.com  configured power unknown".to_owned(),
-                "  Left".to_owned(),
-                "    Dan  @dan:example.com  configured power unknown".to_owned(),
-                "  (unset membership)".to_owned(),
-                "    Fay  @fay:example.com  configured power unknown".to_owned(),
-                "  knock".to_owned(),
-                "    Erin  @erin:example.com  configured power unknown".to_owned(),
+            &state.member_lines[2..],
+            [
+                "  Joined",
+                "    José  @jose:example.com  Power level 0",
+                "    Zoë  @zoe:example.com  Power level 0",
+                "  Invited",
+                "    unknown  @ada:example.com  Power level 0",
+                "  Knocking",
+                "    unknown  @knock:example.com  Power level 0",
+                "  Banned",
+                "    Ban  @ban:example.com  Power level 0",
             ]
         );
-    }
-
-    #[test]
-    fn member_power_is_the_configured_users_entry_only() {
-        let mut state = with_members(
-            vec![
-                listed_member("join", "@admin:example.com", Some("Admin")),
-                listed_member("join", "@plain:example.com", Some("Plain")),
-            ],
-            Some(counts(2)),
-        );
-        state.metadata.value = Some(full_metadata());
-
-        let lines = member_list_lines(&room(), Some(&state));
-        assert!(lines.contains(&"    Admin  @admin:example.com  configured power 100".to_owned()));
-        assert!(
-            lines.contains(&"    Plain  @plain:example.com  no per-user power level".to_owned())
-        );
-        assert!(!lines.iter().any(|line| line.contains("configured power 0")));
-
-        state.metadata.value.as_mut().unwrap().power_levels = serde_json::from_value(json!({
-            "status": "partial",
-            "invalid_fields": ["users.*"],
-            "content": { "users": { "@admin:example.com": 100 }, "users_default": 0 },
-        }))
-        .unwrap();
-        let withheld = member_list_lines(&room(), Some(&state));
-        assert!(withheld
-            .iter()
-            .filter(
-                |line| line.contains("@admin:example.com") || line.contains("@plain:example.com")
-            )
-            .all(|line| line.contains("configured power unknown")));
-
-        state.metadata.value = Some(all_unknown());
-        let unknown = member_list_lines(&room(), Some(&state));
-        assert!(unknown
-            .iter()
-            .any(|line| line.contains("@admin:example.com  configured power unknown")));
-    }
-
-    #[test]
-    fn v12_creators_are_not_given_a_numeric_power_level() {
-        let mut metadata = full_metadata();
-        metadata.creation.content = Some(RoomCreationContent {
-            room_version: Some("12".to_owned()),
-            additional_creators: Some(vec!["@cofounder:example.com".to_owned()]),
-            ..RoomCreationContent::default()
-        });
-        metadata.creation.sender = Some("@founder:example.com".to_owned());
-        metadata.power_levels.content.as_mut().unwrap().users = Some(
-            [("@founder:example.com", 100), ("@admin:example.com", 50)]
-                .into_iter()
-                .map(|(id, level)| (id.to_owned(), level))
-                .collect(),
-        );
-        let mut state = with_members(
-            vec![
-                listed_member("join", "@founder:example.com", Some("Founder")),
-                listed_member("join", "@cofounder:example.com", Some("Cofounder")),
-                listed_member("join", "@admin:example.com", Some("Admin")),
-                listed_member("join", "@plain:example.com", Some("Plain")),
-            ],
-            Some(counts(4)),
-        );
-        state.metadata.value = Some(metadata);
-
-        let lines = member_list_lines(&room(), Some(&state));
-        assert!(lines.contains(
-            &"    Founder  @founder:example.com  creator (power not represented)".to_owned()
-        ));
-        assert!(lines.contains(
-            &"    Cofounder  @cofounder:example.com  creator (power not represented)".to_owned()
-        ));
-        assert!(lines.contains(&"    Admin  @admin:example.com  configured power 50".to_owned()));
-        assert!(
-            lines.contains(&"    Plain  @plain:example.com  no per-user power level".to_owned())
-        );
-        assert!(!lines.iter().any(|line| {
-            line.contains("@founder:example.com") && line.contains("configured power")
-        }));
     }
 
     #[test]
@@ -4000,29 +4198,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_membership_decodes_as_unset() {
-        let missing = serde_json::from_value::<MemberDto>(json!({
-            "user_id": "@ada:example.com",
-            "display_name": "Ada",
-        }))
-        .unwrap();
-        assert_eq!(missing.membership, "");
-        let null_membership = serde_json::from_value::<MemberDto>(json!({
-            "user_id": "@ada:example.com",
-            "membership": null,
-        }));
-        assert!(null_membership.is_err());
-        let present = serde_json::from_value::<MemberDto>(json!({
-            "user_id": "@ada:example.com",
-            "membership": "join",
-            "display_name": "Ada",
-            "avatar_url": "mxc://example/ada",
-        }))
-        .unwrap();
-        assert_eq!(present.membership, "join");
-    }
-
-    #[test]
     fn pruning_the_room_drops_its_information() {
         let mut app = app();
         app.room_info.state = Some(loaded(Some(full_metadata()), None, None));
@@ -4035,146 +4210,19 @@ mod tests {
         assert!(app.room_info.state.is_none());
     }
 
-    fn filtered_lines(
-        members: Vec<MemberDto>,
-        info: Option<RoomInfoDto>,
-        query: &str,
-    ) -> Vec<String> {
-        let mut state = room_info_with(members, info);
-        state.member_filter = query.to_owned();
-        store_member_lines(&mut state);
-        member_list_lines(&room(), Some(&state))
+    #[test]
+    fn space_filter_matches_the_shared_member_search_vectors() {
+        let cases: Vec<(String, String)> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/member-search.json"
+        ))
+        .unwrap();
+        for (input, expected) in cases {
+            assert_eq!(fold_match_key(&input), expected, "{input}");
+        }
     }
 
     #[test]
-    fn member_filter_matches_display_name_or_matrix_id() {
-        let members = vec![
-            listed_member("join", "@ada:example.com", Some("Ada Lovelace")),
-            listed_member("invite", "@bob:example.com", Some("Robert")),
-        ];
-        let by_name = filtered_lines(members.clone(), Some(counts(2)), "ada");
-        assert!(by_name.iter().any(|line| line.contains("Ada Lovelace")));
-        assert!(!by_name.iter().any(|line| line.contains("@bob")));
-        assert!(by_name.contains(&"1 of 2 loaded members match".to_owned()));
-        assert!(!by_name.iter().any(|line| line.contains("Invited")));
-
-        let by_id = filtered_lines(members, Some(counts(2)), "bob:example");
-        assert!(by_id.iter().any(|line| line.contains("@bob:example.com")));
-        assert!(!by_id.iter().any(|line| line.contains("Ada Lovelace")));
-    }
-
-    #[test]
-    fn member_filter_ignores_the_unknown_placeholder_and_power_text() {
-        let mut state = room_info_with(
-            vec![
-                listed_member("join", "@aaron:example.com", Some("   ")),
-                listed_member("join", "@admin:example.com", Some("Admin")),
-                listed_member("join", "@ada:example.com", Some("Ärger")),
-                listed_member("join", "@jose:example.com", Some("José")),
-            ],
-            Some(counts(4)),
-        );
-
-        state.member_filter = "unknown".to_owned();
-        store_member_lines(&mut state);
-        let unknown = member_list_lines(&room(), Some(&state));
-        assert!(!unknown.iter().any(|line| line.contains("@aaron")));
-        assert!(unknown
-            .iter()
-            .any(|line| line.contains("0 of 4 loaded members match")));
-
-        state.member_filter = "aaron".to_owned();
-        store_member_lines(&mut state);
-        assert!(member_list_lines(&room(), Some(&state))
-            .iter()
-            .any(|line| line.contains("@aaron:example.com")));
-
-        state.member_filter = "100".to_owned();
-        store_member_lines(&mut state);
-        let power = member_list_lines(&room(), Some(&state));
-        assert!(!power.iter().any(|line| line.contains("@admin")));
-        assert!(power.iter().any(|line| line.contains("none match")));
-
-        state.member_filter = "ärger".to_owned();
-        store_member_lines(&mut state);
-        assert!(member_list_lines(&room(), Some(&state))
-            .iter()
-            .any(|line| line.contains("@ada:example.com")));
-
-        state.member_filter = "jose".to_owned();
-        store_member_lines(&mut state);
-        let jose = member_list_lines(&room(), Some(&state));
-        assert!(jose.iter().any(|line| line.contains("@jose:example.com")));
-        assert!(!jose.iter().any(|line| line.contains("@ada")));
-
-        state.member_filter = "strasse".to_owned();
-        state.members.value = Some(vec![listed_member(
-            "join",
-            "@s:example.com",
-            Some("Straße"),
-        )]);
-        store_member_lines(&mut state);
-        assert!(member_list_lines(&room(), Some(&state))
-            .iter()
-            .any(|line| line.contains("@s:example.com")));
-    }
-
-    #[test]
-    fn member_filter_with_no_matches_leaves_the_rest_of_the_popup() {
-        let mut app = app();
-        let mut state = room_info_with(
-            vec![listed_member("join", "@ada:example.com", Some("Ada"))],
-            Some(counts(1)),
-        );
-        state.member_filter = "zzz".to_owned();
-        store_member_lines(&mut state);
-        app.room_info.state = Some(state);
-
-        let lines = crate::ui::popup_room_info_lines(&app);
-        assert!(lines.iter().any(|line| line == "Name: Ops"));
-        assert!(lines.iter().any(|line| line == "Room version: 11"));
-        assert!(lines.contains(&"0 of 1 loaded members match".to_owned()));
-        assert!(lines.contains(&"  none match".to_owned()));
-        assert!(!lines
-            .iter()
-            .any(|line| line.contains("@ada:example.com") && line.starts_with("    ")));
-    }
-
-    #[test]
-    fn member_filter_names_a_partial_roster_and_stays_quiet_without_a_joined_count() {
-        let members = vec![
-            listed_member("join", "@ada:example.com", Some("Ada")),
-            listed_member("join", "@bob:example.com", Some("Bob")),
-        ];
-        let partial = filtered_lines(members.clone(), Some(counts(412)), "ada");
-        assert_eq!(partial[0], "Members (2 loaded of 412 joined)");
-        assert_eq!(
-            partial[1],
-            "1 of 2 loaded members match (room has more members than are loaded)"
-        );
-
-        let unknown = filtered_lines(members, None, "ada");
-        assert_eq!(unknown[0], "Members (2 loaded; joined count unknown)");
-        assert_eq!(unknown[1], "1 of 2 loaded members match");
-        assert!(!unknown[1].contains("more members"));
-    }
-
-    #[test]
-    fn a_blank_member_filter_shows_the_full_list() {
-        let lines = filtered_lines(
-            vec![listed_member("join", "@ada:example.com", Some("Ada"))],
-            Some(counts(1)),
-            "   ",
-        );
-        assert_eq!(lines[0], "Members (1 loaded)");
-        assert!(lines.iter().any(|line| line.contains("@ada")));
-        assert!(!lines
-            .iter()
-            .any(|line| line.contains("loaded members match")));
-    }
-
-    #[test]
-    fn same_room_member_refresh_keeps_and_reapplies_the_filter() {
+    fn same_room_member_refresh_keeps_the_query_and_shows_server_matches() {
         let mut app = app();
         let mut state = room_info_with(
             vec![listed_member("join", "@ada:example.com", Some("Ada"))],
@@ -4189,17 +4237,18 @@ mod tests {
         app.apply_room_info_outcome(RoomInfoOutcome {
             key: key(),
             generation: 1,
-            part: RoomInfoPart::Members(Ok(vec![
-                listed_member("join", "@ada:example.com", Some("Ada")),
-                listed_member("join", "@zoe:example.com", Some("Zoe")),
-            ])),
+            part: RoomInfoPart::Members(Ok(member_update(vec![listed_member(
+                "join",
+                "@ada:example.com",
+                Some("Ada"),
+            )]))),
         });
 
         let state = app.room_info.state.as_ref().unwrap();
         assert_eq!(state.member_filter, "ada");
         assert!(state.member_filter_editing);
         let lines = member_list_lines(&room(), Some(state));
-        assert!(lines.contains(&"1 of 2 loaded members match".to_owned()));
+        assert!(lines.contains(&"Members (1 of 1 matches shown)".to_owned()));
         assert!(lines.iter().any(|line| line.contains("@ada")));
         assert!(!lines.iter().any(|line| line.contains("@zoe")));
     }
@@ -4221,11 +4270,11 @@ mod tests {
         app.apply_room_info_outcome(RoomInfoOutcome {
             key: other,
             generation: 1,
-            part: RoomInfoPart::Members(Ok(vec![listed_member(
+            part: RoomInfoPart::Members(Ok(member_update(vec![listed_member(
                 "join",
                 "@zoe:example.com",
                 Some("Zoe"),
-            )])),
+            )]))),
         });
 
         let state = app.room_info.state.as_ref().unwrap();
@@ -4287,8 +4336,7 @@ mod tests {
                 .await;
         }
         let lines = member_list_lines(&room(), app.room_info.state.as_ref());
-        assert!(lines.iter().any(|line| line.contains("@ada")));
-        assert!(!lines.iter().any(|line| line.contains("@bob")));
+        assert_eq!(lines, ["Member list: searching…"]);
         crate::ui::prepare(&mut app, Rect::new(0, 0, 120, 30));
         let popup = app.frame.popup.as_ref().expect("room info popup");
         let heading = popup
@@ -4299,7 +4347,7 @@ mod tests {
                     .iter()
                     .map(|span| span.content.as_ref())
                     .collect::<String>()
-                    .starts_with("Members (")
+                    .starts_with("Member list:")
             })
             .expect("member heading");
         assert!(
@@ -4324,10 +4372,7 @@ mod tests {
         app.handle_key(KeyEvent::from(KeyCode::Esc)).await;
         assert_eq!(app.mode, Mode::Popup(PopupKind::RoomInfo));
         let lines = member_list_lines(&room(), app.room_info.state.as_ref());
-        assert!(lines.iter().any(|line| line.contains("@bob")));
-        assert!(!lines
-            .iter()
-            .any(|line| line.contains("loaded members match")));
+        assert_eq!(lines, ["Member list: searching…"]);
 
         app.handle_key(KeyEvent::from(KeyCode::Esc)).await;
         assert_eq!(app.mode, Mode::Compose);
@@ -4423,9 +4468,10 @@ mod tests {
         app.handle_paste("Bo\nb".to_owned());
         assert_eq!(app.room_info.state.as_ref().unwrap().member_filter, "Bob");
         assert_eq!(app.input.buffer, "keep");
-        assert!(member_list_lines(&room(), app.room_info.state.as_ref())
-            .iter()
-            .any(|line| line.contains("@bob")));
+        assert_eq!(
+            member_list_lines(&room(), app.room_info.state.as_ref()),
+            ["Member list: searching…"]
+        );
 
         app.handle_paste("y".repeat(2_000));
         assert_eq!(
@@ -4456,7 +4502,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn whitespace_around_a_member_filter_still_matches() {
+    async fn committing_a_member_filter_keeps_the_typed_query() {
         let mut app = app();
         app.room_info.state = Some(room_info_with(
             vec![listed_member("join", "@ada:example.com", Some("Ada"))],
@@ -4468,9 +4514,10 @@ mod tests {
             app.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::empty()))
                 .await;
         }
-        assert!(member_list_lines(&room(), app.room_info.state.as_ref())
-            .iter()
-            .any(|line| line.contains("1 of 1 loaded members match")));
+        assert_eq!(
+            member_list_lines(&room(), app.room_info.state.as_ref()),
+            ["Member list: searching…"]
+        );
 
         app.handle_key(KeyEvent::from(KeyCode::Enter)).await;
         assert_eq!(app.room_info.state.as_ref().unwrap().member_filter, " ada");
@@ -4502,8 +4549,7 @@ mod tests {
         );
 
         app.popup_scroll = 10_000;
-        app.room_info.state.as_mut().unwrap().member_filter = "Person0".to_owned();
-        store_member_lines(app.room_info.state.as_mut().unwrap());
+        app.edit_member_filter(|query| query.push_str("Person0"));
         crate::ui::prepare(&mut app, area);
         let filtered_max = app.popup_scroll;
         assert!(filtered_max < full_max);
@@ -4539,15 +4585,14 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_roster_does_not_claim_zero_matches() {
-        let mut state = room_info_with(Vec::new(), Some(counts(0)));
+    fn a_partial_search_reports_no_matches_in_available_data() {
+        let mut state = room_info_with(Vec::new(), Some(counts(412)));
         state.member_filter = "ada".to_owned();
+        state.members.value.as_mut().unwrap().page.complete = false;
         store_member_lines(&mut state);
-        let lines = member_list_lines(&room(), Some(&state));
-        assert!(lines.iter().any(|line| line.contains("none loaded")));
-        assert!(!lines
-            .iter()
-            .any(|line| line.contains("loaded members match")));
+        assert!(state
+            .member_lines
+            .contains(&"  No matches in the available member list.".to_owned()));
     }
 
     #[test]
@@ -4613,19 +4658,15 @@ mod tests {
         );
         state.member_filter = "ada".to_owned();
         state.member_filter_editing = true;
+        state.member_viewport.scroll = 12;
         app.room_info.state = Some(state);
 
         app.handle_command(crate::command::Command::Whereami).await;
 
         assert_eq!(app.mode, Mode::Popup(PopupKind::RoomInfo));
         assert!(!app.member_filter_is_editing());
-        assert!(app
-            .room_info
-            .state
-            .as_ref()
-            .unwrap()
-            .member_filter
-            .is_empty());
+        assert_eq!(app.room_info.state.as_ref().unwrap().member_filter, "ada");
+        assert_eq!(app.popup_scroll, 12);
         assert!(member_list_lines(&room(), app.room_info.state.as_ref())
             .iter()
             .any(|line| line.contains("@ada:example.com")));
@@ -5039,7 +5080,7 @@ mod tests {
             Source::Info => RoomInfoPart::Info(Ok(RoomInfoDto::default())),
             Source::Homeserver => RoomInfoPart::Homeserver(Ok(RoomHomeserverDetailsDto::default())),
             Source::Upgrade => RoomInfoPart::Upgrade(Ok(RoomUpgradeDto::default())),
-            Source::Members => RoomInfoPart::Members(Ok(Vec::new())),
+            Source::Members => RoomInfoPart::Members(Ok(member_update(Vec::new()))),
         }
     }
 
@@ -5541,6 +5582,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn member_snapshot_retry_reads_once_per_deadline_while_open() {
+        let mut app = opened();
+        let now = Instant::now();
+        let server_at = chrono::Utc::now().timestamp_millis() + 10_000;
+        let failure = || {
+            let mut list = member_list(Vec::new());
+            list.page.complete = false;
+            list.page.snapshot.refresh = DetailRefreshDto {
+                state: DetailRefreshState::Idle,
+                failure: Some("timeout".into()),
+                next_attempt_at: Some(server_at),
+            };
+            RoomInfoPart::Members(Ok(MemberUpdate::Replace(list)))
+        };
+        settle(&mut app, failure(), now);
+        let deadline = app
+            .room_info
+            .state
+            .as_ref()
+            .unwrap()
+            .member_retry
+            .as_ref()
+            .unwrap()
+            .local_at
+            .unwrap();
+        app.poll_room_info(deadline - Duration::from_millis(1));
+        assert!(!app.room_info.reads.contains_key(&Source::Members));
+        app.poll_room_info(deadline);
+        assert!(app.room_info.reads.contains_key(&Source::Members));
+        settle(&mut app, failure(), deadline);
+        app.poll_room_info(deadline + Duration::from_secs(90));
+        assert!(!app.room_info.reads.contains_key(&Source::Members));
+    }
+
+    #[test]
+    fn refresh_keeps_the_visible_member_when_rows_above_it_change() {
+        let mut app = app();
+        app.mode = Mode::Popup(PopupKind::RoomInfo);
+        let roster = |first| {
+            (first..60)
+                .map(|n| {
+                    listed_member(
+                        "join",
+                        &format!("@member{n:02}:example.com"),
+                        Some("Member"),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        app.room_info.state = Some(with_members(roster(0), None));
+        let area = Rect::new(0, 0, 120, 30);
+        let rows = popup_rows(&mut app, area);
+        app.popup_scroll = rows
+            .iter()
+            .position(|line| line.contains("@member20:"))
+            .unwrap();
+        crate::ui::prepare(&mut app, area);
+        let previous_scroll = app.popup_scroll;
+
+        let state = app.room_info.state.as_mut().unwrap();
+        state.members.refresh.request = Some(1);
+        app.apply_room_info_outcome(RoomInfoOutcome {
+            key: key(),
+            generation: 1,
+            part: RoomInfoPart::Members(Ok(member_update(roster(4)))),
+        });
+
+        let rows = popup_rows(&mut app, area);
+        assert!(rows[app.popup_scroll].contains("@member20:"));
+        assert_eq!(app.popup_scroll, previous_scroll - 4);
+    }
+
+    #[tokio::test]
     async fn starting_members_updates_cached_not_loaded_lines() {
         let mut app = app();
         wire_room_info(&mut app);
@@ -5871,8 +5985,12 @@ mod tests {
         let mut app = opened();
         let now = Instant::now();
         settle_all(&mut app, now);
-        app.note_room_info_timeline_event(&key(), "m.room.member", now);
-        app.note_room_info_timeline_event(&key(), "m.room.member", now + Duration::from_secs(1));
+        app.note_room_details_changed(&key(), &[RoomDetailSource::Members], now);
+        app.note_room_details_changed(
+            &key(),
+            &[RoomDetailSource::Members],
+            now + Duration::from_secs(1),
+        );
         app.poll_room_info(now + Duration::from_secs(2));
         assert!(app.room_info.reads.is_empty());
         app.poll_room_info(now + Duration::from_secs(3));
@@ -5886,9 +6004,9 @@ mod tests {
         let now = Instant::now();
         settle_all(&mut app, now);
         for second in 0..10 {
-            app.note_room_info_timeline_event(
+            app.note_room_details_changed(
                 &key(),
-                "m.room.member",
+                &[RoomDetailSource::Members],
                 now + Duration::from_secs(second),
             );
         }
@@ -5904,6 +6022,7 @@ mod tests {
         for event in [
             "m.room.encryption",
             "m.room.power_levels",
+            "m.room.member",
             "m.room.canonical_alias",
             "m.room.message",
         ] {
@@ -5915,7 +6034,7 @@ mod tests {
         assert!(app.room_info.reads.contains_key(&Source::Upgrade));
         app.note_room_info_timeline_event(&key(), "m.room.redaction", now);
         app.poll_room_info(now + Duration::from_secs(2));
-        assert!(app.room_info.reads.contains_key(&Source::Members));
+        assert!(!app.room_info.reads.contains_key(&Source::Members));
         assert!(!app.room_info.reads.contains_key(&Source::Metadata));
     }
 }

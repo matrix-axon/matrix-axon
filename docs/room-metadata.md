@@ -224,6 +224,11 @@ Choose **Show more** for the next page or **Show all** to load all available mat
 **Refresh** also updates the projection used for sender names and mentions.
 The panel shows whether the full list is available, being fetched, or unavailable, alongside each member's resolved power level when the server can supply it.
 
+In the TUI, run `/whereami` and scroll toward the last member to load another page.
+Use the find shortcut to search available members by name or Matrix ID.
+The roster shows snapshot coverage, homeserver retry deadlines, and each member's resolved power level.
+Reopening the popup for the same room restores its query and scroll position.
+
 - `membership` accepts any comma-separated subset of `join`, `invite`, `knock` and `ban`, in any order.
   Omit it for all four.
   An empty value, `leave` or any other group returns 400.

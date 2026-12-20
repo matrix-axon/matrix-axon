@@ -230,13 +230,13 @@ shows it.
 - **Paginated members in web Room Information (ADR 0137).**
   The desktop `rooms` and mobile `timeline` scenes open the panel.
   Neither scene scrolls to the member section or demonstrates searching, loading another page, loading all results, snapshot coverage, or resolved power levels.
-- **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the loaded `/members` projection, and separately scoped homeserver aliases and directory publication (ADRs 0114 and 0135).
-  The popup can filter that loaded list from the keyboard (#656).
-  An open popup refreshes each metadata/count/homeserver source on its `room_details.changed` notification, and all five reads on reconnect or explicit refresh.
-  Membership and upgrade reads retain timeline triggers; successful sources no longer poll.
+- **Room information in the TUI.** `/whereami` renders cached room metadata, authoritative member counts, the paginated member roster with coverage and resolved power levels, and separately scoped homeserver aliases and directory publication (ADRs 0114, 0135, and 0137).
+  The find shortcut searches the roster on Axon, and scrolling toward the last loaded member fetches another page.
+  An open popup refreshes the named metadata, count, homeserver, or member source on `room_details.changed` and re-reads all five sources on reconnect or explicit refresh.
+  Upgrade reads use timeline triggers.
   Homeserver refresh failures retain stale answers, and known-absence confirmations are distinguished from unknown state.
   Restricted join conditions prefer the same account's known canonical aliases over room IDs.
-  The list is not a complete roster (#659), and no pilot scene opens the popup, so the row, the filter, and the refresh stay not covered.
+  No pilot scene opens the popup to show the member roster, server-side search, or live refresh.
 - **User information on the web.** Selecting a timeline sender or a member in Room Information opens the panel.
   No demo scene does that, so both web columns stay not covered.
   The TUI has no such panel.

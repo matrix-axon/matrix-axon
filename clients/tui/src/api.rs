@@ -71,10 +71,9 @@ const ROOM_METADATA_LIMIT: usize = 2 * 1024 * 1024;
 const ROOM_INFO_LIMIT: usize = 2 * 1024 * 1024;
 /// `/upgrade` carries only a pair of optional room IDs.
 const ROOM_UPGRADE_LIMIT: usize = 64 * 1024;
-/// `/members` is uncapped on the server. This is the allocation ceiling for
-/// the lazily loaded projection, the same size as `/metadata`. A larger body
-/// fails the read instead of being decoded.
-pub(crate) const ROOM_MEMBERS_LIMIT: usize = 2 * 1024 * 1024;
+/// Bound each `/members/page` response before decoding to support even
+/// the larger batches used when refreshing several loaded pages.
+pub(crate) const ROOM_MEMBER_PAGE_LIMIT: usize = 2 * 1024 * 1024;
 /// `GET /v1/invites` is one row per pending invite. Larger bodies fail
 /// instead of allocating from a peer-chosen length.
 const INVITE_LIST_LIMIT: usize = 1024 * 1024;
@@ -660,8 +659,7 @@ impl AxonClient {
     }
 
     /// `GET …/members` for display-name seeding and space timelines.
-    /// Uncapped: a large roster must still resolve sender names. `/whereami`
-    /// uses [`Self::room_members_bounded`].
+    /// Uncapped: a large roster must still resolve sender names.
     pub async fn room_members(
         &self,
         account_id: Uuid,
@@ -671,19 +669,42 @@ impl AxonClient {
             .await
     }
 
-    /// `/whereami`'s `GET …/members`. The body is capped before decoding so one
-    /// popup cannot allocate an unbounded response. Other callers stay on
-    /// [`Self::room_members`].
-    pub async fn room_members_bounded(
+    /// The paginated roster for `/whereami`. The cursor is opaque and scoped
+    /// to the room, account and query. An empty query requests the roster.
+    pub(crate) async fn room_member_page(
         &self,
         account_id: Uuid,
         room_id: &str,
-    ) -> Result<Vec<MemberDto>, ApiError> {
-        self.send_bounded(
-            read_request(self.members_request(account_id, room_id)),
-            ROOM_MEMBERS_LIMIT,
-        )
-        .await
+        query: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<RoomMemberPage, ApiError> {
+        let mut request = self
+            .http
+            .get(format!(
+                "{}/v1/accounts/{}/rooms/{}/members/page",
+                self.base_url,
+                account_id,
+                path_segment(room_id)
+            ))
+            .query(&[("limit", limit)]);
+        if !query.is_empty() {
+            request = request.query(&[("q", query)]);
+        }
+        if let Some(cursor) = cursor {
+            request = request.query(&[("cursor", cursor)]);
+        }
+        let page: RoomMemberPage = self
+            .send_bounded(read_request(request), ROOM_MEMBER_PAGE_LIMIT)
+            .await?;
+        if page.members.len() > limit
+            || page.next_cursor.as_ref().is_some_and(|cursor| {
+                cursor.is_empty() || cursor.len() > 4096 || page.members.is_empty()
+            })
+        {
+            return Err(ApiError::Request("invalid member page".into()));
+        }
+        Ok(page)
     }
 
     fn members_request(&self, account_id: Uuid, room_id: &str) -> reqwest::RequestBuilder {
@@ -1873,6 +1894,7 @@ pub struct RoomDetailsChangedDto {
 pub enum RoomDetailSource {
     Metadata,
     MemberCounts,
+    Members,
     IdentityChanges,
     HomeserverDetails,
     /// A crawl of this space committed a changed page or ended.
@@ -2384,14 +2406,58 @@ pub enum AccountState {
 #[derive(Debug, Clone, Deserialize)]
 pub struct MemberDto {
     pub user_id: String,
-    /// `join`, `invite`, `leave`, or `ban`, as stored on the membership event.
-    /// Absent becomes empty, which the popup groups as unset. One omitted
-    /// field must not fail the whole list: display-name seeding shares this
-    /// struct.
-    #[serde(default)]
-    pub membership: String,
     #[serde(default)]
     pub display_name: Option<String>,
+}
+
+/// The available portion of a room roster and its coverage (ADR 0137).
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RoomMemberPage {
+    pub members: Vec<RoomPageMember>,
+    pub next_cursor: Option<String>,
+    pub total: usize,
+    pub complete: bool,
+    pub snapshot: RoomMemberSnapshot,
+    pub roles: MemberRoles,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RoomPageMember {
+    pub user_id: String,
+    pub membership: String,
+    pub display_name: Option<String>,
+    pub power_level: Option<MemberPower>,
+    pub is_creator: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum MemberPower {
+    Numeric(i64),
+    Privileged(PrivilegedMemberPower),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum PrivilegedMemberPower {
+    Infinite,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MemberRoles {
+    Resolved,
+    #[default]
+    Unavailable,
+    #[serde(other)]
+    Unrecognized,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct RoomMemberSnapshot {
+    pub status: HomeserverDetailStatus,
+    pub fetched_at: Option<i64>,
+    pub refresh: DetailRefreshDto,
 }
 
 /// Availability of one cached state snapshot from `GET …/metadata` (ADR 0111).
@@ -3495,7 +3561,7 @@ mod tests {
             "type": "room_details.changed", "account_id": account_id,
             "payload": {
                 "room_id": "!room:example.com", "account_id": Uuid::new_v4(),
-                "sources": ["metadata", "member_counts", "homeserver_details", "identity_changes", "space_hierarchy", "discovery", "future_source"]
+                "sources": ["metadata", "member_counts", "homeserver_details", "identity_changes", "space_hierarchy", "discovery", "members", "future_source"]
             }
         });
         let Some(LiveFrame::RoomDetails {
@@ -3516,6 +3582,7 @@ mod tests {
                 RoomDetailSource::IdentityChanges,
                 RoomDetailSource::SpaceHierarchy,
                 RoomDetailSource::Discovery,
+                RoomDetailSource::Members,
                 RoomDetailSource::Unrecognized
             ]
         );
