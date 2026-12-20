@@ -44,6 +44,7 @@ export function ViewableAvatar(props: ComponentProps<typeof RoomAvatar>) {
           ) : (
             <LightboxImage
               accountId={accountId}
+              retryNotFound={props.retryNotFound}
               media={{
                 kind: 'image',
                 url: source,

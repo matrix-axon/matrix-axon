@@ -181,6 +181,7 @@ export function AvatarPicker({
   color,
   disabled,
   opensLightbox = false,
+  retryNotFound = false,
 }: {
   picker: ReturnType<typeof useAvatarPicker>
   accountId: string
@@ -189,6 +190,7 @@ export function AvatarPicker({
   color: number
   disabled: boolean
   opensLightbox?: boolean
+  retryNotFound?: boolean
 }) {
   const Avatar = opensLightbox ? ViewableAvatar : RoomAvatar
   const unavailable = disabled || picker.checking
@@ -198,6 +200,7 @@ export function AvatarPicker({
         accountId={accountId}
         mxcUrl={picker.avatar === null ? null : mxcUrl}
         previewUrl={picker.preview}
+        retryNotFound={retryNotFound}
         title={title}
         color={color}
       />

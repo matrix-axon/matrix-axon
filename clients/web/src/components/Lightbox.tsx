@@ -828,6 +828,7 @@ export function LightboxImage({
   media,
   onOutcome,
   downloadable = false,
+  retryNotFound = false,
 }: {
   accountId: string
   /**
@@ -847,6 +848,7 @@ export function LightboxImage({
    * for an undisplayable original can point at it.
    */
   downloadable?: boolean
+  retryNotFound?: boolean
 }) {
   // Retry generation — see `MediaRequestOptions.attempt`. Bumping it re-fetches
   // under a fresh object URL, which is what recovers the transient WebKit
@@ -855,6 +857,7 @@ export function LightboxImage({
   const autoRetried = useRef(false)
   const { state, invalidate } = useMediaBlob(accountId, media.url, {
     eager: true,
+    retryNotFound,
     attempt,
   })
   // Bound to the object url the verdict was reached on — see `MediaImage`,

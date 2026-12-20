@@ -837,6 +837,7 @@ function AccountCard({
           disabled={pending !== null}
           onCancel={closeProfile}
           onRefresh={refreshProfile}
+          retryAvatarMxc={profile?.retryAvatar ? avatarUrl : null}
           onSavingChange={setSavingProfile}
           onSaved={(avatarUploaded) => {
             refreshProfile(avatarUploaded)

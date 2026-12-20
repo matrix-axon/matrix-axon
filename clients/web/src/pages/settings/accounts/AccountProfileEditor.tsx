@@ -34,7 +34,8 @@ interface EditorProps {
   disabled: boolean
   onCancel: () => void
   onSaved: (avatarUploaded: boolean) => void
-  onRefresh: () => void
+  onRefresh: (avatarPutStarted: boolean) => void
+  retryAvatarMxc: string | null
   onSavingChange: (saving: boolean) => void
 }
 
@@ -106,6 +107,7 @@ function ProfileForm({
   onCancel,
   onSaved,
   onRefresh,
+  retryAvatarMxc,
   onSavingChange,
 }: EditorProps & { profile: Profile }) {
   const { api, media } = useServices()
@@ -147,6 +149,7 @@ function ProfileForm({
     const params = { path: { account_id: accountId } }
     let field = 'display name'
     let nameSaved = false
+    let avatarPutStarted = false
     try {
       // The homeserver can propagate both values to room memberships. Keep
       // the writes in order and advance the baseline as each one succeeds.
@@ -171,6 +174,7 @@ function ProfileForm({
         if (!staged.ok) throw new Error(uploadFailureMessage(staged.error))
         let consumed = false
         try {
+          avatarPutStarted = true
           const { error } = await api.PUT(
             '/v1/accounts/{account_id}/profile/avatar',
             { params, body: { upload_id: staged.uploadId } },
@@ -193,12 +197,12 @@ function ProfileForm({
         }
       }
 
-      if (visible.current) onSaved(avatarChanged && picker.avatar !== null)
+      if (visible.current) onSaved(avatarPutStarted)
     } catch (error: unknown) {
       if (visible.current) {
         // A write can still land after an upstream timeout. Refresh the card
-        // while preserving the input and preview in the open form.
-        onRefresh()
+        // while preserving the draft. A new avatar may still be syncing.
+        onRefresh(avatarPutStarted)
         const message =
           error instanceof Error ? error.message : 'request failed'
         setError(
@@ -246,6 +250,7 @@ function ProfileForm({
         picker={picker}
         accountId={accountId}
         mxcUrl={mxcUrl}
+        retryNotFound={mxcUrl !== null && mxcUrl === retryAvatarMxc}
         title={name || userId}
         color={roomAvatarColor(accountId)}
         disabled={unavailable}

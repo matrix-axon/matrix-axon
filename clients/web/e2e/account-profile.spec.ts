@@ -204,6 +204,82 @@ test('edits, retries, and clears the global Matrix profile', async ({
   expect(removals).toBe(1)
 })
 
+test('shows an avatar that took effect despite a save timeout', async ({
+  page,
+}) => {
+  await signIn(page)
+  const account = `**/v1/accounts/${ACCOUNT_ID}`
+  const profile = {
+    user_id: '@me:hs',
+    display_name: 'Original name',
+    avatar_url: null as string | null,
+  }
+  const firstMediaRead = Promise.withResolvers<void>()
+  let mediaReads = 0
+
+  await page.route(`${account}/users/*/profile`, (route) =>
+    route.fulfill({ json: { data: profile } }),
+  )
+  await page.route(`${account}/media/uploads/*`, (route) =>
+    route.fulfill({ status: 204 }),
+  )
+  await page.route(`${account}/profile/avatar`, (route) => {
+    expect(route.request().method()).toBe('PUT')
+    profile.avatar_url = 'mxc://hs/timed-out-avatar'
+    return route.fulfill({
+      status: 504,
+      json: {
+        error: { code: 'gateway_timeout', message: 'Homeserver timed out' },
+      },
+    })
+  })
+  await page.route(
+    `**/v1/media/${ACCOUNT_ID}/hs/timed-out-avatar**`,
+    async (route) => {
+      mediaReads += 1
+      if (mediaReads === 1) {
+        // Let both the card and viewer ask for the image before sync catches up.
+        await firstMediaRead.promise
+        return route.fulfill({ status: 404 })
+      }
+      return route.fulfill({ contentType: 'image/png', body: AVATAR })
+    },
+  )
+  try {
+    await page.goto(appUrl('/settings/accounts'))
+    const card = page.locator('li.card').filter({ hasText: profile.user_id })
+    await card.getByRole('button', { name: 'Edit profile' }).click()
+    const editor = card.getByRole('form', { name: /Edit profile/ })
+    await editor.getByLabel('Change avatar…').setInputFiles({
+      name: 'timed-out-avatar.png',
+      mimeType: 'image/png',
+      buffer: AVATAR,
+    })
+    await editor.getByRole('button', { name: 'Save profile' }).click()
+    await expect(editor.getByRole('alert')).toContainText(
+      'Homeserver timed out',
+    )
+    await expect(editor.locator('img')).toBeVisible()
+    await editor.getByRole('button', { name: 'Cancel' }).click()
+
+    const avatar = card.getByRole('button', {
+      name: 'View the Original name avatar at full size',
+    })
+    await avatar.click()
+    const viewer = page.getByRole('dialog', { name: 'Original name avatar' })
+    const close = viewer.getByRole('button', { name: 'Close' })
+    await expect(close).toBeFocused()
+    firstMediaRead.resolve()
+
+    await expect(viewer.getByRole('img')).toBeVisible()
+    await close.click()
+    await expect(avatar.locator('img')).toBeVisible()
+    expect(mediaReads).toBeGreaterThanOrEqual(2)
+  } finally {
+    firstMediaRead.resolve()
+  }
+})
+
 test('phone account card groups controls and keeps long names contained', async ({
   page,
 }) => {
