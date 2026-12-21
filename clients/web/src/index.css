@@ -2726,7 +2726,11 @@ button.ghost.room-menu-button {
   background: var(--bg);
   line-height: 1;
   opacity: 0;
-  clip-path: inset(50%);
+  /* Hidden, but a 2px spot at its center still takes a tap. VoiceOver
+     activates by tapping an element's center when the page listens for
+     touches, and with nothing there to hit, its tap opened the room under
+     the button. A finger tap anywhere else on the row opens the room. */
+  clip-path: inset(calc(50% - 1px));
 }
 
 button.ghost.room-menu-button:focus-visible {

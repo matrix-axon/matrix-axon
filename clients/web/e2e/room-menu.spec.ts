@@ -156,7 +156,7 @@ test.describe('with a dispatched touch', () => {
 test.describe('with a screen reader on touch', () => {
   test.use({ viewport: { width: 390, height: 780 }, hasTouch: true })
 
-  test('the row’s button is there to activate, and taps pass through it', async ({
+  test('the row’s button activates at its center, and other taps pass through it', async ({
     page,
   }) => {
     await signIn(page)
@@ -183,10 +183,28 @@ test.describe('with a screen reader on touch', () => {
     await expect(menu(page)).toHaveCount(0)
     await expect(button).toBeFocused()
 
-    // Focused from a keyboard it shows, and takes taps like any button.
+    // VoiceOver activates it by tapping its center, so that spot must hit it.
     await button.blur()
     const box = (await button.boundingBox())!
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    expect(
+      await page.evaluate(
+        ({ x, y }) =>
+          document.elementFromPoint(x, y)?.closest('.room-menu-button') !==
+          null,
+        center,
+      ),
+    ).toBe(true)
+    await page.touchscreen.tap(center.x, center.y)
+    await expect(
+      menu(page).getByRole('menuitemcheckbox', { name: 'Mute' }),
+    ).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu(page)).toHaveCount(0)
+
+    // A finger tap a little off its center passes through to the room.
+    await button.blur()
+    await page.touchscreen.tap(center.x - 4, center.y)
     await expect(page).toHaveURL(/\/rooms\//)
     await expect(menu(page)).toHaveCount(0)
   })

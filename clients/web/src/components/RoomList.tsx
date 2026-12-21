@@ -1837,8 +1837,8 @@ function RoomRow({
         </span>
       </a>
       {/* Hidden by CSS until the row is hovered or focused. On touch, where a
-          hold opens the same menu, it is for screen readers, which cannot
-          hold, and for an attached keyboard. */}
+          hold opens the same menu, it is for screen readers, which find it by
+          swiping, and for an attached keyboard. */}
       {!reordering && (
         <button
           type="button"
