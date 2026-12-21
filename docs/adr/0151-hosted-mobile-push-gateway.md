@@ -41,7 +41,7 @@ Its API can express the alert, custom routing data, iOS badge updates including 
 The prototype must check provider verdicts as well as payloads.
 Gorush v1.23.0 returns the APNs rejection reason but drops the timestamp from `Unregistered` responses.
 Axon uses that timestamp to avoid removing a registration refreshed after APNs declared an older registration invalid.
-The gateway must preserve that safety property and distinguish confirmed invalid tokens from transient failures, malformed payloads, and provider misconfiguration. [Gorush APNs response handling](https://github.com/appleboy/gorush/blob/v1.23.0/notify/notification_apns.go#L520-L542) · [Axon provider verdicts](../../crates/axon-sync/src/push/deliver.rs)
+The gateway must preserve that safety property and distinguish confirmed invalid tokens from transient failures, malformed payloads, and provider misconfiguration. [Gorush APNs response handling](https://github.com/appleboy/gorush/blob/v1.23.0/notify/notification_apns.go#L520-L542) · [Axon provider outcomes](../../crates/axon-sync/src/push/direct.rs)
 
 Wait to fork Gorush under `matrix-axon` until the prototype identifies a required patch that cannot ship from an upstream release in time.
 Prefer an upstream fix if the change is small and general-purpose, such as returning a structured provider verdict.

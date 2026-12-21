@@ -14,7 +14,8 @@
         },
         "account_id": "00000000-0000-0000-0000-000000000001",
         "room_id": "!room:example",
-        "event_id": "$event"
+        "event_id": "$event",
+        "thread_root_id": "$thread"
       }
     },
     "apns_badge_clear": {

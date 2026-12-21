@@ -750,7 +750,7 @@ mod tests {
             event_id: "$event".to_owned(),
             sender: "@sender:example".to_owned(),
             body: "private message text".to_owned(),
-            thread_root_id: None,
+            thread_root_id: Some("$thread".to_owned()),
             class: PushClass::Notify,
         };
         let mut alert = OutboundRequest {
@@ -765,12 +765,7 @@ mod tests {
             badge: Some(7),
         };
         let (apns_body, collapse) = payload::fit_outbound(&alert).unwrap();
-        let threaded = PushMessage {
-            thread_root_id: Some("$thread".to_owned()),
-            ..message.clone()
-        };
         alert.provider = "fcm";
-        alert.message = &threaded;
         let (fcm_body, _) = payload::fit_outbound(&alert).unwrap();
 
         for (name, body) in [
