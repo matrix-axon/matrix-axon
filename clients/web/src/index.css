@@ -2532,11 +2532,17 @@ select option {
   min-width: 0;
 }
 
-/* `menu-open`: a finger does not hover, so this is what says which room a
-   touch menu is for. */
-.room-link:hover,
+/* Which room an open menu is for, where nothing hovers to say so. */
 .room-link.menu-open {
   background: var(--bg-raised);
+}
+
+/* Only where the pointer really hovers: iOS leaves the last tap's hover on
+   whatever row was under it, so choosing from a room's menu shaded another. */
+@media (hover: hover) {
+  .room-link:hover {
+    background: var(--bg-raised);
+  }
 }
 
 /* The open room. `aria-current="page"` is the state; the styling just reads it,
@@ -2734,9 +2740,10 @@ button.pin[aria-pressed='true'] {
 }
 
 /* A touch hold opens the room menu, so it must not also raise the browser's
-   link preview or select the room's name. */
+   link preview or select the room's name. Not in reorder mode: iOS starts no
+   drag at all from a link styled this way. */
 @media (pointer: coarse) {
-  .room-list .room-link {
+  .room-list:not(.reordering-rooms) .room-link {
     -webkit-touch-callout: none;
     user-select: none;
   }

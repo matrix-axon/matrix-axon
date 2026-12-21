@@ -54,7 +54,8 @@ before starting a milestone.
   The picker opens its browser on touch and hold or through the space context menu.
   Touch and hold yields to reordering while **Reorder spaces** is active.
   The space rail and the room list share `components/ContextMenu.tsx` and `components/use-touch-hold.ts`.
-  A menu that a hold opens sits under a finger that is still down: it takes no focus, and it ignores any click that did not begin with a press inside it, because Android's WebView hit-tests the release's click against the page as it is then.
+  A menu that a hold opens sits under a finger that is still down: it takes no focus, and it ignores any click that did not begin with a press inside it, because Android's WebView and iOS Safari hit-test the release's click against the page as it is then.
+  Never put `-webkit-touch-callout: none` or `user-select: none` on a row in reorder mode: iOS then starts no drag at all.
   The open browse replays loaded pages from page one on matching browse and graph invalidations and on reconnect.
   Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
   The rail dialog refreshes direct children on root link changes, hierarchy invalidation, and reconnect, through local reads up to the hierarchy page limit.

@@ -134,9 +134,9 @@ export function ContextMenu({
         class="context-menu-layer"
         ref={root}
         onPointerDownCapture={() => (pressed.current = true)}
-        // Android's WebView hit-tests a click when it dispatches it, so the
-        // click that ends the hold can land on the menu that opened under
-        // the finger. Only a press that began here counts. A click with no
+        // Android's WebView and iOS Safari hit-test a click when they
+        // dispatch it, so the click that ends the hold can land on the menu
+        // that opened under the finger. Only a press that began here counts. A click with no
         // `detail` came from a keyboard or assistive technology.
         onClickCapture={(event) => {
           if (!touch || pressed.current || event.detail === 0) return

@@ -1254,7 +1254,7 @@ export function RoomList() {
         )
       ) : (
         <ul
-          class={listDragging ? 'room-list room-list-dragging' : 'room-list'}
+          class={`room-list${listDragging ? ' room-list-dragging' : ''}${reordering ? ' reordering-rooms' : ''}`}
           ref={list}
           onKeyDown={onListKeyDown}
           style={{ paddingTop: `${padTop}px`, paddingBottom: `${padBottom}px` }}

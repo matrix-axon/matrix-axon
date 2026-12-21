@@ -161,6 +161,44 @@ test.describe('with a finger', () => {
     await expect(page).toHaveURL(/\/rooms\//)
   })
 
+  test('reorder mode leaves the rows draggable', async ({ page }) => {
+    // The rule that keeps iOS's link preview away from a long press also stops
+    // it starting a drag (measured in iOS 26.5's Safari), and no engine here
+    // reproduces that. So this checks whether the rule applies. Its computed
+    // value would not do: Chromium makes any draggable element unselectable.
+    const suppressed = () =>
+      rows(page)
+        .first()
+        .evaluate((row) => {
+          const applies = (rules: CSSRuleList): boolean =>
+            [...rules].some((rule) => {
+              if (rule instanceof CSSMediaRule) {
+                return (
+                  matchMedia(rule.conditionText).matches &&
+                  applies(rule.cssRules)
+                )
+              }
+              return (
+                rule instanceof CSSStyleRule &&
+                rule.style.userSelect === 'none' &&
+                row.matches(rule.selectorText)
+              )
+            })
+          return [...document.styleSheets].some((sheet) =>
+            applies(sheet.cssRules),
+          )
+        })
+    await signIn(page)
+    await page.goto('/')
+    await expectRoomListReady(page)
+    const row = rows(page).first()
+    expect(await suppressed()).toBe(true)
+    await expect(row).toHaveAttribute('draggable', 'false')
+    await page.getByRole('button', { name: 'Reorder favorites' }).tap()
+    await expect(row).toHaveAttribute('draggable', 'true')
+    expect(await suppressed()).toBe(false)
+  })
+
   test('a press that becomes a scroll does not open it', async ({
     page,
     context,
