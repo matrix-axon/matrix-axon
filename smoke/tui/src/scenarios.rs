@@ -1321,6 +1321,9 @@ fn whereami_room_details_visible(screen: &str) -> bool {
         && room_version_visible(screen)
 }
 
+/// Smoke General has no encryption event, and Axon can confirm its absence
+/// before or after the popup paints. Either message satisfies the rendering
+/// check, which can pass even if confirmation never arrives.
 fn encryption_absence_visible(screen: &str) -> bool {
     field_value_is(screen, "Encryption: ", "no encryption state cached")
         || field_value_is(
