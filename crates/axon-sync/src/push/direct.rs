@@ -729,12 +729,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    fn delivery_fixtures() -> serde_json::Value {
-        serde_json::from_str(include_str!(
-            "../../../../tests/fixtures/mobile-push-delivery.json"
-        ))
-        .unwrap()
-    }
+    use crate::push::test_fixtures::{delivery_fixtures, response_fixtures};
 
     #[test]
     fn direct_requests_match_the_gateway_fixtures() {
@@ -802,49 +797,14 @@ mod tests {
     }
 
     #[test]
-    fn direct_response_and_cleanup_match_the_gateway_fixtures() {
-        use crate::push::deliver::should_remove_registration;
-        use chrono::DateTime;
-
-        #[derive(serde::Deserialize)]
-        struct Fixture {
-            name: String,
-            provider: String,
-            status: u16,
-            body: String,
-            outcome: String,
-            timestamp_ms: Option<i64>,
-            registration_updated_ms: Option<i64>,
-            delete_registration: bool,
-        }
-
-        let fixtures: Vec<Fixture> =
-            serde_json::from_value(delivery_fixtures()["responses"].clone()).unwrap();
-        for fixture in fixtures {
+    fn direct_response_classification_matches_the_gateway_fixtures() {
+        for fixture in response_fixtures() {
             let outcome = match fixture.provider.as_str() {
                 "apns" => apns_outcome(fixture.status, fixture.body.as_bytes()),
                 "fcm" => fcm_outcome(fixture.status, fixture.body.as_bytes()),
                 other => panic!("unknown fixture provider {other}"),
             };
-            let expected = match fixture.outcome.as_str() {
-                "sent" => ProviderOutcome::Sent,
-                "invalid_token" => ProviderOutcome::InvalidToken,
-                "apns_unregistered" => ProviderOutcome::ApnsUnregistered {
-                    timestamp_ms: fixture.timestamp_ms,
-                },
-                "failed" => ProviderOutcome::Failed,
-                other => panic!("unknown fixture outcome {other}"),
-            };
-            assert_eq!(outcome, expected, "{}", fixture.name);
-            let updated_at =
-                DateTime::from_timestamp_millis(fixture.registration_updated_ms.unwrap_or(1000))
-                    .unwrap();
-            assert_eq!(
-                should_remove_registration(outcome, updated_at),
-                fixture.delete_registration,
-                "{}",
-                fixture.name
-            );
+            assert_eq!(outcome, fixture.expected_outcome(), "{}", fixture.name);
         }
     }
 

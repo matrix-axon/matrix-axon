@@ -1,4 +1,7 @@
 //! Prepare sends from current registration state and apply provider outcomes.
+//!
+//! Follow [the transport's logging rules](super::direct) here too. Keep provider
+//! URLs, device tokens, authorization headers, and payloads out of delivery logs.
 
 use std::time::Duration;
 
@@ -254,10 +257,7 @@ impl<'a> From<&'a PushTarget> for ApnsTarget<'a> {
     }
 }
 
-pub(super) fn should_remove_registration(
-    outcome: ProviderOutcome,
-    updated_at: DateTime<Utc>,
-) -> bool {
+fn should_remove_registration(outcome: ProviderOutcome, updated_at: DateTime<Utc>) -> bool {
     match outcome {
         ProviderOutcome::InvalidToken => true,
         ProviderOutcome::ApnsUnregistered { timestamp_ms } => {
@@ -373,6 +373,22 @@ async fn banner_names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::push::test_fixtures::response_fixtures;
+
+    #[test]
+    fn registration_cleanup_matches_the_gateway_fixtures() {
+        for fixture in response_fixtures() {
+            let updated_at =
+                DateTime::from_timestamp_millis(fixture.registration_updated_ms.unwrap_or(1000))
+                    .unwrap();
+            assert_eq!(
+                should_remove_registration(fixture.expected_outcome(), updated_at),
+                fixture.delete_registration,
+                "{}",
+                fixture.name
+            );
+        }
+    }
 
     #[tokio::test]
     async fn a_failed_badge_total_is_retried_and_a_read_one_is_kept() {
