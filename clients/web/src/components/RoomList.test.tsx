@@ -1049,6 +1049,42 @@ describe('RoomList', () => {
     expect(services.favourites.reordering.value).toBe(false)
   })
 
+  it('drops the dragged room even when the drop carries the link instead of its key', async () => {
+    const favoriteOps = { ...OPS, tags: [{ name: 'm.favourite', order: 0.2 }] }
+    const favoriteWork = {
+      ...OTHER,
+      tags: [{ name: 'm.favourite', order: 0.8 }],
+    }
+    const { services, container, findByText, getByRole } = renderPage([
+      favoriteOps,
+      LOUNGE,
+      favoriteWork,
+    ])
+    await findByText('Work')
+    fireEvent.click(
+      getByRole('button', { name: 'Reorder favorites', exact: true }),
+    )
+    const link = (key: string) =>
+      [...container.querySelectorAll<HTMLAnchorElement>('.room-link')].find(
+        (node) => node.dataset.roomKey === key,
+      )!
+    const opsKey = `${ACCOUNT}/!ops:hs`
+    const workKey = `${OTHER.account_id}/${OTHER.room_id}`
+    await waitFor(() => expect(link(workKey).draggable).toBe(true))
+    const move = vi.spyOn(services.favourites, 'move')
+    fireEvent.dragStart(link(workKey), {
+      dataTransfer: { setData: () => {}, effectAllowed: 'all' },
+    })
+    // Android's WebView hands the drop the dragged link's text and URL, not
+    // the key that `dragstart` set.
+    const linkText = `Work\n${link(workKey).href}`
+    fireEvent.drop(link(opsKey).closest('li')!, {
+      dataTransfer: { getData: () => linkText },
+    })
+    expect(move).toHaveBeenCalledTimes(1)
+    expect(move.mock.calls[0]![0]).toBe(workKey)
+  })
+
   it('keeps the native drag ref stable when an unpromoted room row updates', async () => {
     const { services, findByText, getByRole, container } = renderPage()
     await findByText('Ops')

@@ -135,3 +135,70 @@ test('typing in a stale tab preserves another tab’s sort, Favs, and theme pref
   await expect(other.locator('html')).toHaveAttribute('data-theme', 'dark')
   await other.close()
 })
+
+test('Reorder mode moves a favorite by drag, even when the drop carries the link', async ({
+  page,
+}, testInfo) => {
+  await signIn(page)
+  await page.route(
+    (url) => url.pathname === '/v1/rooms',
+    async (route) => {
+      await route.fulfill({
+        json: {
+          data: [
+            { room_id: '!z:hs', name: 'Zulu', order: 0.1 },
+            { room_id: '!b:hs', name: 'Beta', order: 0.5 },
+            { room_id: '!y:hs', name: 'Yankee', order: 0.9 },
+          ].map(({ order, ...room }, index) => ({
+            account_id: ACCOUNT_ID,
+            account_user_id: '@e2e:hs',
+            last_activity_ts: index + 1,
+            notification_count: 0,
+            highlight_count: 0,
+            tags: [{ name: 'm.favourite', order }],
+            ...room,
+          })),
+        },
+      })
+    },
+  )
+  await page.goto('/')
+  const names = page.locator('.room-row .room-name')
+  await expect(names).toHaveText(['Zulu', 'Beta', 'Yankee'])
+  await page
+    .getByRole('button', { name: 'Reorder favorites', exact: true })
+    .click()
+  const link = (name: string) =>
+    page.locator('.room-link').filter({ hasText: name })
+  await expect
+    .poll(() =>
+      link('Yankee').evaluate((node) => (node as HTMLAnchorElement).draggable),
+    )
+    .toBe(true)
+
+  // Android's WebView replaces the key `dragstart` sets with the link's text
+  // and URL by the time of the drop.
+  await link('Yankee').dispatchEvent('dragstart', {
+    dataTransfer: await page.evaluateHandle(() => new DataTransfer()),
+  })
+  const dropped = await page.evaluateHandle(
+    (href) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', `Yankee\n${href}`)
+      return data
+    },
+    (await link('Yankee').getAttribute('href'))!,
+  )
+  await expect(page.locator('.room-list-dragging')).toHaveCount(1)
+  await page
+    .locator('.room-row')
+    .filter({ hasText: 'Zulu' })
+    .dispatchEvent('drop', { dataTransfer: dropped })
+  await expect(names).toHaveText(['Yankee', 'Zulu', 'Beta'])
+
+  // A real drag, where the engine has one for a mouse.
+  if (testInfo.project.name !== 'webkit-iphone') {
+    await link('Beta').dragTo(link('Yankee'))
+    await expect(names).toHaveText(['Beta', 'Yankee', 'Zulu'])
+  }
+})
