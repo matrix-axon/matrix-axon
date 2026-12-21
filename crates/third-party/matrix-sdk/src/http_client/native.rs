@@ -22,7 +22,6 @@ use std::{
 use backon::{ExponentialBuilder, Retryable};
 use bytes::Bytes;
 use bytesize::ByteSize;
-use eyeball::SharedObservable;
 use http::header::CONTENT_LENGTH;
 #[cfg(not(target_family = "wasm"))]
 use reqwest::Certificate;
@@ -31,14 +30,13 @@ use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpRespo
 use tracing::{debug, info, warn};
 
 use super::{
-    DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, guard_transmission,
+    DEFAULT_REQUEST_TIMEOUT, HttpClient, PROGRESS_GRANULARITY_BYTES, RequestObserver,
     response_to_http_response,
 };
 use crate::{
     HttpResult,
     config::RequestConfig,
     error::{HttpError, RetryKind},
-    transmit_guard::{SharedTransmitGuard, TransmitReason},
 };
 
 impl HttpClient {
@@ -46,8 +44,7 @@ impl HttpClient {
         &self,
         request: http::Request<Bytes>,
         config: RequestConfig,
-        send_progress: SharedObservable<TransmissionProgress>,
-        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
+        observer: RequestObserver,
     ) -> HttpResult<R>
     where
         R: IncomingResponse,
@@ -84,13 +81,14 @@ impl HttpClient {
             request: &http::Request<Bytes>,
             timeout: Option<Duration>,
             retry_count: &AtomicU64,
-            send_progress: SharedObservable<TransmissionProgress>,
+            observer: RequestObserver,
         ) -> HttpResult<http::Response<Bytes>> {
             let num_attempt = retry_count.fetch_add(1, Ordering::SeqCst);
+            observer.before_transmit(request, num_attempt).await?;
             debug!(num_attempt, "Sending request");
             let before = ruma::time::Instant::now();
 
-            let response = execute_request(http_client, request, timeout, send_progress).await?;
+            let response = execute_request(http_client, request, timeout, observer).await?;
 
             let request_duration = ruma::time::Instant::now().saturating_duration_since(before);
 
@@ -152,23 +150,14 @@ impl HttpClient {
         let retry_count = AtomicU64::new(1);
 
         let send_request = || {
-            let send_progress = send_progress.clone();
+            let observer = observer.clone();
             async {
-                // Ask the guard before every transmission, retries included,
-                // after the request has been serialized and as late as
-                // possible before the transport sees it.
-                guard_transmission(
-                    transmit_guard.as_ref(),
-                    &request,
-                    retry_count.load(Ordering::SeqCst),
-                )
-                .await?;
                 let response = send_request_inner(
                     &self.inner,
                     &request,
                     config.timeout,
                     &retry_count,
-                    send_progress,
+                    observer,
                 )
                 .await?;
                 let (parts, body) = response.into_parts();
@@ -204,6 +193,16 @@ impl HttpClient {
         Ok(Self::new(settings.make_client()?, request_config))
     }
 }
+
+/// Interval between two HTTP/2 PING frames sent on a connection, used to
+/// detect connections which became dead, for instance after a network change.
+#[cfg(not(target_family = "wasm"))]
+const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Time to wait for the acknowledgement of an HTTP/2 PING frame before closing
+/// the connection.
+#[cfg(not(target_family = "wasm"))]
+const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(not(target_family = "wasm"))]
 /// Settings used to build the underlying [`reqwest::Client`].
@@ -258,7 +257,17 @@ impl HttpSettings {
             .user_agent(user_agent)
             // As recommended by BCP 195. See:
             // https://datatracker.ietf.org/doc/bcp195/
-            .min_tls_version(tls::Version::TLS_1_2);
+            .min_tls_version(tls::Version::TLS_1_2)
+            // Send HTTP/2 PING frames so that a connection which became dead
+            // (e.g. after a network change) is detected and removed from the
+            // pool, instead of new requests being multiplexed on it until the
+            // OS times out the socket. Idle connections are pinged too, so the
+            // first request after a network change isn't stuck. This has no
+            // effect on HTTP/1.1 connections. See:
+            // https://github.com/matrix-org/matrix-rust-sdk/issues/7542
+            .http2_keep_alive_interval(HTTP2_KEEP_ALIVE_INTERVAL)
+            .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
+            .http2_keep_alive_while_idle(true);
 
         if let Some(timeout) = self.timeout {
             http_client = http_client.timeout(timeout);
@@ -293,7 +302,7 @@ pub(super) async fn execute_request(
     client: &reqwest::Client,
     request: &http::Request<Bytes>,
     timeout: Option<Duration>,
-    send_progress: SharedObservable<TransmissionProgress>,
+    observer: RequestObserver,
 ) -> Result<http::Response<Bytes>, HttpError> {
     use std::convert::Infallible;
 
@@ -301,7 +310,7 @@ pub(super) async fn execute_request(
 
     let request = request.clone();
     let request = {
-        let mut request = if send_progress.subscriber_count() != 0 {
+        let mut request = if let Some(send_progress) = observer.send {
             let content_length = request.body().len();
             send_progress.update(|p| p.total += content_length);
 
@@ -311,7 +320,7 @@ pub(super) async fn execute_request(
             tokio::task::yield_now().await;
 
             let mut req = reqwest::Request::try_from(request.map(|body| {
-                let chunks = stream::iter(BytesChunks::new(body, 8192).map(
+                let chunks = stream::iter(BytesChunks::new(body, PROGRESS_GRANULARITY_BYTES).map(
                     move |chunk| -> Result<_, Infallible> {
                         send_progress.update(|p| p.current += chunk.len());
                         Ok(chunk)
@@ -335,7 +344,7 @@ pub(super) async fn execute_request(
     };
 
     let response = client.execute(request).await?;
-    Ok(response_to_http_response(response).await?)
+    Ok(response_to_http_response(response, observer.recv).await?)
 }
 
 struct BytesChunks {

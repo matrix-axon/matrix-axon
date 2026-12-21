@@ -32,7 +32,10 @@ use std::{
     fmt,
     num::NonZeroUsize,
     ops::Deref,
-    sync::{Arc, OnceLock, RwLock as StdRwLock, RwLockReadGuard, RwLockWriteGuard},
+    sync::{
+        Arc, OnceLock, RwLock as StdRwLock, RwLockReadGuard, RwLockWriteGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use matrix_sdk_base::{
@@ -51,7 +54,7 @@ use tokio::sync::{
     broadcast::{Receiver, Sender, channel},
     mpsc,
 };
-use tracing::{instrument, trace};
+use tracing::{info, instrument, trace};
 
 use crate::{
     Client,
@@ -187,10 +190,10 @@ pub type Result<T> = std::result::Result<T, EventCacheError>;
 /// Hold handles to the tasks spawn by a [`EventCache`].
 pub struct EventCacheDropHandles {
     /// Task that listens to updates to the user's ignored list.
-    _ignore_user_list_update_task: BackgroundTaskHandle,
+    ignore_user_list_update_task: BackgroundTaskHandle,
 
     /// The task used to automatically shrink the linked chunks.
-    _auto_shrink_linked_chunk_task: BackgroundTaskHandle,
+    auto_shrink_linked_chunk_task: BackgroundTaskHandle,
 
     /// A background task listening to room and send queue updates, and
     /// automatically subscribing the user to threads when needed, based on the
@@ -198,7 +201,7 @@ pub struct EventCacheDropHandles {
     ///
     /// One important constraint is that there is only one such task per
     /// [`EventCache`], so it does listen to _all_ rooms at the same time.
-    _thread_subscriber_task: BackgroundTaskHandle,
+    thread_subscriber_task: BackgroundTaskHandle,
 
     /// A background task listening to room updates, and automatically handling
     /// search index operations add/remove/edit depending on the event type.
@@ -206,11 +209,15 @@ pub struct EventCacheDropHandles {
     /// One important constraint is that there is only one such task per
     /// [`EventCache`], so it does listen to _all_ rooms at the same time.
     #[cfg(feature = "experimental-search")]
-    _search_indexing_task: BackgroundTaskHandle,
+    search_indexing_task: BackgroundTaskHandle,
 
     /// The task used to automatically redecrypt UTDs.
     #[cfg(feature = "e2e-encryption")]
     redecryptor: OnceLock<redecryptor::Redecryptor>,
+
+    /// Whether [`EventCacheDropHandles::abort_all`] has been called, in which
+    /// case no task must be spawned anymore.
+    is_shut_down: AtomicBool,
 }
 
 impl EventCacheDropHandles {
@@ -287,15 +294,33 @@ impl EventCacheDropHandles {
         }
 
         Self {
-            _ignore_user_list_update_task: ignore_user_list_update_task,
-            _auto_shrink_linked_chunk_task: auto_shrink_linked_chunk_task,
-            // It is initialised with `EventCache::initialise_redecryptor`. See this method to learn
-            // more.
+            ignore_user_list_update_task,
+            auto_shrink_linked_chunk_task,
+            // It is initialised with `EventCache::initialise_redecryptor`. See
+            // this method to learn more.
             #[cfg(feature = "e2e-encryption")]
             redecryptor: OnceLock::new(),
-            _thread_subscriber_task: thread_subscriber_task,
+            thread_subscriber_task,
             #[cfg(feature = "experimental-search")]
-            _search_indexing_task: search_indexing_task,
+            search_indexing_task,
+            is_shut_down: AtomicBool::new(false),
+        }
+    }
+
+    /// Abort all the tasks, and prevent new ones from being spawned.
+    fn abort_all(&self) {
+        self.is_shut_down.store(true, Ordering::SeqCst);
+
+        self.ignore_user_list_update_task.abort();
+        self.auto_shrink_linked_chunk_task.abort();
+        self.thread_subscriber_task.abort();
+
+        #[cfg(feature = "experimental-search")]
+        self.search_indexing_task.abort();
+
+        #[cfg(feature = "e2e-encryption")]
+        if let Some(redecryptor) = self.redecryptor.get() {
+            redecryptor.abort();
         }
     }
 }
@@ -409,6 +434,11 @@ impl EventCache {
     /// It returns an error if the `Client` has been dropped.
     #[cfg(feature = "e2e-encryption")]
     pub(crate) fn initialise_redecryptor(&self) -> Result<()> {
+        if self.drop_handles.is_shut_down.load(Ordering::SeqCst) {
+            tracing::debug!("The event cache has been shut down, not starting the redecryptor");
+            return Ok(());
+        }
+
         let client = self.inner.client()?;
         let receiver =
             self.inner.redecryption_channels.decryption_request_receiver.lock().take().expect(
@@ -425,6 +455,26 @@ impl EventCache {
         });
 
         Ok(())
+    }
+
+    /// Stop all the background work of the event cache, for good.
+    ///
+    /// This is meant to be called once the session has ended, e.g. after a
+    /// logout: the automatic back-paginations, the redecryption of UTDs, the
+    /// search indexing and the other background tasks would otherwise keep
+    /// running, and keep the [`Client`] alive, for a session that can't make
+    /// any request anymore.
+    ///
+    /// The event cache can still be read, but nothing will update it in the
+    /// background anymore.
+    pub(crate) fn shut_down(&self) {
+        info!("Shutting down the event cache");
+
+        if let Some(back_pagination_queue) = self.inner.back_pagination_queue.get() {
+            back_pagination_queue.shut_down();
+        }
+
+        self.drop_handles.abort_all();
     }
 
     /// Subscribes to updates that a thread subscription has been sent.
@@ -851,29 +901,104 @@ mod tests {
         sync::{JoinedRoomUpdate, RoomUpdates, Timeline},
     };
     use matrix_sdk_test::{
-        JoinedRoomBuilder, SyncResponseBuilder, async_test, event_factory::EventFactory,
+        JoinedRoomBuilder, SyncResponseBuilder, TestRoom, User, async_test,
+        event_factory::EventFactory,
     };
-    use ruma::{event_id, room_id, user_id};
+    use ruma::event_id;
     use tokio::time::sleep;
 
     use super::{EventCacheError, RoomEventCacheGenericUpdate};
-    use crate::test_utils::{
-        assert_event_matches_msg, client::MockClientBuilder, logged_in_client,
-    };
+    use crate::test_utils::{assert_event_matches_msg, client::MockClientBuilder};
+
+    #[cfg(not(target_family = "wasm"))]
+    #[async_test]
+    async fn test_logout_shuts_down_the_event_cache() {
+        use std::ops::ControlFlow;
+
+        use matrix_sdk_common::timeout::timeout;
+
+        use super::back_pagination_queue::{
+            BackPaginationLimit, BackPaginationQueueError, BackPaginationRequest, Priority,
+        };
+        use crate::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.with_enable_automatic_back_pagination(true))
+            .build()
+            .await;
+
+        server.mock_logout().ok().mock_once().mount().await;
+
+        let event_cache = client.event_cache().unwrap();
+        let back_pagination_queue = event_cache
+            .back_pagination_queue()
+            .expect("the back-pagination queue should be enabled");
+        let drop_handles = event_cache.drop_handles.clone();
+
+        assert!(drop_handles.ignore_user_list_update_task.is_finished().not());
+
+        client.logout().await.unwrap();
+
+        // All the background tasks are aborted…
+        timeout(
+            async {
+                while !(drop_handles.ignore_user_list_update_task.is_finished()
+                    && drop_handles.auto_shrink_linked_chunk_task.is_finished()
+                    && drop_handles.thread_subscriber_task.is_finished())
+                {
+                    sleep(Duration::from_millis(10)).await;
+                }
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the event cache tasks should be aborted after a logout");
+
+        #[cfg(feature = "experimental-search")]
+        assert!(drop_handles.search_indexing_task.is_finished());
+
+        // … and the back-pagination queue doesn't accept new requests anymore.
+        timeout(
+            async {
+                loop {
+                    let request = BackPaginationRequest {
+                        room_id: TestRoom::Default.into(),
+                        priority: Priority::Normal,
+                        stop: Box::new(|_| ControlFlow::Continue(())),
+                        batch_size: 10,
+                        limit: BackPaginationLimit::Unbounded,
+                    };
+
+                    if let Err(BackPaginationQueueError::ShutDown) =
+                        back_pagination_queue.enqueue(request)
+                    {
+                        break;
+                    }
+
+                    sleep(Duration::from_millis(10)).await;
+                }
+            },
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the back-pagination queue should be shut down after a logout");
+    }
 
     #[async_test]
     async fn test_get_event_by_id() {
-        let client = logged_in_client(None).await;
-        let room_id1 = room_id!("!galette:saucisse.bzh");
-        let room_id2 = room_id!("!crepe:saucisse.bzh");
+        let client = MockClientBuilder::new(None).build().await;
+        let room_id1 = TestRoom::Default;
+        let room_id2 = TestRoom::Other;
 
-        client.base_client().get_or_create_room(room_id1, RoomState::Joined);
-        client.base_client().get_or_create_room(room_id2, RoomState::Joined);
+        client.base_client().get_or_create_room(room_id1.into(), RoomState::Joined);
+        client.base_client().get_or_create_room(room_id2.into(), RoomState::Joined);
 
         let event_cache = client.event_cache().unwrap();
 
         // Insert two rooms with a few events.
-        let f = EventFactory::new().room(room_id1).sender(user_id!("@ben:saucisse.bzh"));
+        let f = EventFactory::new().room(room_id1).sender(User::Alice);
 
         let eid1 = event_id!("$1");
         let eid2 = event_id!("$2");
@@ -899,14 +1024,14 @@ mod tests {
         };
 
         let mut updates = RoomUpdates::default();
-        updates.joined.insert(room_id1.to_owned(), joined_room_update1);
-        updates.joined.insert(room_id2.to_owned(), joined_room_update2);
+        updates.joined.insert(room_id1.into(), joined_room_update1);
+        updates.joined.insert(room_id2.into(), joined_room_update2);
 
         // Have the event cache handle them.
         event_cache.inner.handle_room_updates(updates).await.unwrap();
 
         // We can find the events in a single room.
-        let (room_event_cache, _drop_handles) = event_cache.room(room_id1).await.unwrap();
+        let (room_event_cache, _drop_handles) = event_cache.room(room_id1.into()).await.unwrap();
 
         let found1 = room_event_cache.find_event(eid1).await.unwrap().unwrap();
         assert_event_matches_msg(&found1, "hey");
@@ -922,17 +1047,17 @@ mod tests {
     #[async_test]
     async fn test_generic_update_when_loading_rooms() {
         // Create 2 rooms. One of them has data in the event cache storage.
-        let user = user_id!("@mnt_io:matrix.org");
+        let user = User::Alice;
 
-        let room_id_0 = room_id!("!raclette:patate.ch");
-        let room_id_1 = room_id!("!fondue:patate.ch");
+        let room_id_0 = TestRoom::Default;
+        let room_id_1 = TestRoom::Other;
 
         let event_factory = EventFactory::new().room(room_id_0).sender(user);
 
         let event_cache_store = MemoryStore::new();
         event_cache_store
             .handle_linked_chunk_updates(
-                LinkedChunkId::Room(room_id_0),
+                LinkedChunkId::Room(room_id_0.into()),
                 vec![
                     // Non-empty items chunk.
                     Update::NewItemsChunk {
@@ -945,7 +1070,6 @@ mod tests {
                         items: vec![
                             event_factory
                                 .text_msg("hello")
-                                .sender(user)
                                 .event_id(event_id!("$ev0"))
                                 .into_event(),
                         ],
@@ -969,14 +1093,14 @@ mod tests {
 
         let event_cache = client.event_cache().unwrap();
 
-        client.base_client().get_or_create_room(room_id_0, RoomState::Joined);
-        client.base_client().get_or_create_room(room_id_1, RoomState::Joined);
+        client.base_client().get_or_create_room(room_id_0.into(), RoomState::Joined);
+        client.base_client().get_or_create_room(room_id_1.into(), RoomState::Joined);
 
         let mut generic_stream = event_cache.subscribe_to_room_generic_updates();
 
         // Room 0 has initial data, so it must trigger a generic update.
         {
-            let _room_event_cache = event_cache.room(room_id_0).await.unwrap();
+            let _room_event_cache = event_cache.room(room_id_0.into()).await.unwrap();
 
             assert_matches!(
                 generic_stream.recv().await,
@@ -988,7 +1112,7 @@ mod tests {
 
         // Room 1 has NO initial data, so nothing should happen.
         {
-            let _room_event_cache = event_cache.room(room_id_1).await.unwrap();
+            let _room_event_cache = event_cache.room(room_id_1.into()).await.unwrap();
 
             assert!(generic_stream.recv().now_or_never().is_none());
         }
@@ -997,15 +1121,15 @@ mod tests {
     #[async_test]
     async fn test_generic_update_when_paginating_room() {
         // Create 1 room, with 4 chunks in the event cache storage.
-        let user = user_id!("@mnt_io:matrix.org");
-        let room_id = room_id!("!raclette:patate.ch");
+        let user = User::Alice;
+        let room_id = TestRoom::Default;
 
         let event_factory = EventFactory::new().room(room_id).sender(user);
 
         let event_cache_store = MemoryStore::new();
         event_cache_store
             .handle_linked_chunk_updates(
-                LinkedChunkId::Room(room_id),
+                LinkedChunkId::Room(room_id.into()),
                 vec![
                     // Empty chunk.
                     Update::NewItemsChunk {
@@ -1030,7 +1154,6 @@ mod tests {
                         items: vec![
                             event_factory
                                 .text_msg("hello")
-                                .sender(user)
                                 .event_id(event_id!("$ev0"))
                                 .into_event(),
                         ],
@@ -1046,7 +1169,6 @@ mod tests {
                         items: vec![
                             event_factory
                                 .text_msg("world")
-                                .sender(user)
                                 .event_id(event_id!("$ev1"))
                                 .into_event(),
                         ],
@@ -1070,12 +1192,12 @@ mod tests {
 
         let event_cache = client.event_cache().unwrap();
 
-        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
 
         let mut generic_stream = event_cache.subscribe_to_room_generic_updates();
 
         // Room is initialised, it gets one event in the timeline.
-        let (room_event_cache, _) = event_cache.room(room_id).await.unwrap();
+        let (room_event_cache, _) = event_cache.room(room_id.into()).await.unwrap();
 
         assert_matches!(
             generic_stream.recv().await,
@@ -1098,40 +1220,35 @@ mod tests {
             }
         );
 
-        // Paginate, it gets zero new event in the timeline.
+        // Paginate, it goes through the empty chunks, gets zero new event in
+        // the timeline, and reaches the start.
         let pagination_outcome = pagination.run_backwards_once(1).await.unwrap();
 
         assert!(pagination_outcome.events.is_empty());
-        assert!(pagination_outcome.reached_start.not());
-        assert!(generic_stream.recv().now_or_never().is_none());
-
-        // Paginate once more. Just checking our scenario is correct.
-        let pagination_outcome = pagination.run_backwards_once(1).await.unwrap();
-
         assert!(pagination_outcome.reached_start);
         assert!(generic_stream.recv().now_or_never().is_none());
     }
 
     #[async_test]
     async fn test_for_room_when_room_is_not_found() {
-        let client = logged_in_client(None).await;
-        let room_id = room_id!("!raclette:patate.ch");
+        let client = MockClientBuilder::new(None).build().await;
+        let room_id = TestRoom::Default;
 
         let event_cache = client.event_cache().unwrap();
 
         // Room doesn't exist. It returns an error.
         assert_matches!(
-            event_cache.room(room_id).await,
+            event_cache.room(room_id.into()).await,
             Err(EventCacheError::RoomNotFound { room_id: not_found_room_id }) => {
                 assert_eq!(room_id, not_found_room_id);
             }
         );
 
         // Now create the room.
-        client.base_client().get_or_create_room(room_id, RoomState::Joined);
+        client.base_client().get_or_create_room(room_id.into(), RoomState::Joined);
 
         // Room exists. Everything fine.
-        assert!(event_cache.room(room_id).await.is_ok());
+        assert!(event_cache.room(room_id.into()).await.is_ok());
     }
 
     /// Test that the event cache does not create reference cycles or tasks that
@@ -1148,7 +1265,7 @@ mod tests {
         assert_eq!(event_cache_weak.strong_count(), 2);
 
         {
-            let room_id = room_id!("!room:example.org");
+            let room_id = TestRoom::Default;
 
             // Have the client know the room.
             let response = SyncResponseBuilder::default()
@@ -1157,7 +1274,7 @@ mod tests {
             client.inner.base_client.receive_sync_response(response).await.unwrap();
 
             let (_room_event_cache, _drop_handles) =
-                client.event_cache().unwrap().room(room_id).await.unwrap();
+                client.event_cache().unwrap().room(room_id.into()).await.unwrap();
         }
 
         drop(client);
@@ -1178,22 +1295,22 @@ mod tests {
     /// state half-created, which would make every later attempt fail.
     #[async_test]
     async fn test_cancelled_caches_creation_can_be_retried() {
-        let client = logged_in_client(None).await;
-        let room_id_a = room_id!("!a:saucisse.bzh");
-        let room_id_b = room_id!("!b:saucisse.bzh");
+        let client = MockClientBuilder::new(None).build().await;
+        let room_id_a = TestRoom::Default;
+        let room_id_b = TestRoom::Other;
 
-        client.base_client().get_or_create_room(room_id_a, RoomState::Joined);
-        client.base_client().get_or_create_room(room_id_b, RoomState::Joined);
+        client.base_client().get_or_create_room(room_id_a.into(), RoomState::Joined);
+        client.base_client().get_or_create_room(room_id_b.into(), RoomState::Joined);
 
         let event_cache = client.event_cache().unwrap();
 
-        let (room_a, _drop_handles) = event_cache.room(room_id_a).await.unwrap();
+        let (room_a, _drop_handles) = event_cache.room(room_id_a.into()).await.unwrap();
 
         // Hold the state write lock so that creating room B's caches waits on
         // it.
         let guard = room_a.state().write().await.unwrap();
 
-        let mut create_b = Box::pin(event_cache.room(room_id_b));
+        let mut create_b = Box::pin(event_cache.room(room_id_b.into()));
         assert!(create_b.as_mut().now_or_never().is_none());
 
         // Queue another writer behind room B's creation.
@@ -1209,6 +1326,6 @@ mod tests {
         drop(other_writer);
 
         // Creating room B's caches again works.
-        event_cache.room(room_id_b).await.unwrap();
+        event_cache.room(room_id_b.into()).await.unwrap();
     }
 }

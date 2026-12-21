@@ -34,7 +34,8 @@ pub enum TransmitReason {
     /// The first transmission of this request.
     Initial,
     /// A resend after the homeserver rejected the previous transmission's
-    /// access token with `M_UNKNOWN_TOKEN` and the SDK refreshed the token.
+    /// access token with `M_UNKNOWN_TOKEN`. The SDK either found a newer
+    /// token or refreshed the rejected one.
     ///
     /// The previous transmission received an explicit rejection, so the
     /// homeserver did not act on that transmission. The SDK runs the

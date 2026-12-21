@@ -13,7 +13,7 @@
      EventError(#[from] EventError),
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -100,8 +100,9 @@
+@@ -101,8 +101,9 @@
      OwnUserIdentityData, UserDevices, UserIdentity, UserIdentityData,
  };
  pub use machine::{
@@ -27,7 +27,7 @@
  #[cfg(feature = "qrcode")]
 --- a/src/machine/mod.rs
 +++ b/src/machine/mod.rs
-@@ -132,6 +132,38 @@
+@@ -136,6 +136,38 @@
      pub encryption_info: EncryptionInfo,
  }
  
@@ -66,7 +66,7 @@
  /// A builder object to help creating an [`OlmMachine`] instance.
  pub struct OlmMachineBuilder {
      /// The unique id of the user that owns the machine to be built.
-@@ -143,6 +175,7 @@
+@@ -147,6 +179,7 @@
      /// `CryptoStore` implementation. If not populated, a [`MemoryStore`] will
      /// be created.
      store: Option<Arc<DynCryptoStore>>,
@@ -74,7 +74,7 @@
  
      /// Optional override for the vodozemac `Account` that will be used for this
      /// OlmMachine.
-@@ -165,6 +198,7 @@
+@@ -169,6 +202,7 @@
              user_id: user_id.to_owned(),
              device_id: device_id.to_owned(),
              store: None,
@@ -82,20 +82,20 @@
              custom_account: None,
              #[cfg(feature = "experimental-x509-identity-verification")]
              x509_verifier: None,
-@@ -182,6 +216,12 @@
-     /// [`CryptoStore`]: crate::store::CryptoStore
-     pub fn with_crypto_store(mut self, store: impl IntoCryptoStore) -> Self {
-         self.store = Some(store.into_crypto_store());
-+        self
-+    }
-+
-+    /// Install an optional account-scoped Megolm replay guard.
-+    pub fn with_replay_guard(mut self, guard: Option<Arc<dyn MegolmReplayGuard>>) -> Self {
-+        self.replay_guard = guard;
+@@ -189,6 +223,12 @@
          self
      }
  
-@@ -243,6 +283,7 @@
++    /// Install an optional account-scoped Megolm replay guard.
++    pub fn with_replay_guard(mut self, guard: Option<Arc<dyn MegolmReplayGuard>>) -> Self {
++        self.replay_guard = guard;
++        self
++    }
++
+     /// Set a custom [`vodozemac::olm::Account`] to be used for the identity and
+     /// one-time keys of this [`OlmMachine`]. If this is not set before
+     /// [`OlmMachineBuilder::build`] is called, a new default one or one from
+@@ -247,6 +287,7 @@
  }
  
  pub struct OlmMachineInner {
@@ -103,7 +103,7 @@
      /// The unique user id that owns this account.
      user_id: OwnedUserId,
      /// The unique device ID of the device that holds this account.
-@@ -338,6 +379,7 @@
+@@ -343,6 +384,7 @@
              identity_manager,
              self.store().private_identity(),
              None,
@@ -111,7 +111,7 @@
          ))
      }
  
-@@ -376,6 +418,7 @@
+@@ -381,6 +423,7 @@
          identity_manager: IdentityManager,
          user_identity: Arc<Mutex<PrivateCrossSigningIdentity>>,
          maybe_backup_key: Option<MegolmV1BackupKey>,
@@ -119,7 +119,7 @@
      ) -> Self {
          let group_session_manager = GroupSessionManager::new(store.clone());
  
-@@ -393,6 +436,7 @@
+@@ -398,6 +441,7 @@
          let backup_machine = BackupMachine::new(store.clone(), maybe_backup_key);
  
          let inner = Arc::new(OlmMachineInner {
@@ -127,7 +127,7 @@
              user_id: store.user_id().to_owned(),
              device_id: device_id.to_owned(),
              user_identity,
-@@ -414,6 +458,7 @@
+@@ -419,6 +463,7 @@
              user_id,
              device_id,
              store,
@@ -135,7 +135,7 @@
              custom_account,
              #[cfg(feature = "experimental-x509-identity-verification")]
              x509_verifier,
-@@ -534,6 +579,7 @@
+@@ -539,6 +584,7 @@
              identity_manager,
              identity,
              maybe_backup_key,
@@ -143,7 +143,7 @@
          ))
      }
  
-@@ -2275,7 +2321,7 @@
+@@ -2431,7 +2477,7 @@
          event: &EncryptedEvent,
          content: &SupportedEventEncryptionSchemes<'_>,
          decryption_settings: &DecryptionSettings,
@@ -152,7 +152,7 @@
          let session =
              self.get_inbound_group_session_or_error(room_id, content.session_id()).await?;
  
-@@ -2288,7 +2334,7 @@
+@@ -2444,7 +2490,7 @@
  
          let result = session.decrypt(event).await;
          match result {
@@ -161,7 +161,7 @@
                  let encryption_info = self.get_encryption_info(&session, &event.sender).await?;
  
                  self.check_sender_trust_requirement(
-@@ -2297,7 +2343,10 @@
+@@ -2453,7 +2499,10 @@
                      &decryption_settings.sender_device_trust_requirement,
                  )?;
  
@@ -173,7 +173,7 @@
              }
              Err(error) => Err(
                  if let MegolmError::Decryption(DecryptionError::UnknownMessageIndex(_, _)) = error {
-@@ -2533,7 +2582,37 @@
+@@ -2689,7 +2738,37 @@
              warn!("Failed to decrypt a room event: {e}");
          }
  
@@ -212,17 +212,17 @@
  
          let mut unsigned_encryption_info = None;
          if decrypt_unsigned {
-@@ -2545,9 +2624,6 @@
- 
+@@ -2702,9 +2781,6 @@
          let decrypted_event =
              serde_json::from_value::<Raw<AnyTimelineEvent>>(decrypted_event.into())?;
--
+ 
 -        #[cfg(feature = "experimental-encrypted-state-events")]
 -        self.verify_packed_state_key(&event, &decrypted_event)?;
- 
+-
          Ok(DecryptedRoomEvent { event: decrypted_event, encryption_info, unsigned_encryption_info })
      }
-@@ -3457,7 +3533,7 @@
+ 
+@@ -3614,7 +3690,7 @@
          Decryption(DecryptionError::UnknownMessageIndex(_, _)) => {
              UnableToDecryptReason::UnknownMegolmMessageIndex
          }

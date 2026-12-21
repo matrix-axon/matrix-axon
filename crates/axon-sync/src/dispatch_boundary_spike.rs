@@ -75,6 +75,8 @@ pub(crate) struct Homeserver {
     pub(crate) syncs: Mutex<VecDeque<Value>>,
     /// Replies for successive event `PUT`s; `Ok` once exhausted.
     pub(crate) puts: Mutex<VecDeque<PutReply>>,
+    /// Simulate another request refreshing the session while a PUT is in flight.
+    refresh_before_rejection: Mutex<Option<Client>>,
     /// Transaction IDs of stored events.
     pub(crate) stored: Mutex<Vec<String>>,
     /// The room's `m.room.encryption` content as the homeserver holds it,
@@ -211,6 +213,10 @@ impl Homeserver {
                     json_response(StatusCode::OK, json!({ "event_id": format!("$ev-{txn}") }))
                 }
                 PutReply::UnknownToken => {
+                    let client = self.refresh_before_rejection.lock().unwrap().take();
+                    if let Some(client) = client {
+                        client.refresh_access_token().await.unwrap();
+                    }
                     matrix_error(StatusCode::UNAUTHORIZED, "M_UNKNOWN_TOKEN", "expired")
                 }
                 PutReply::Forbidden => matrix_error(StatusCode::FORBIDDEN, "M_FORBIDDEN", "no"),
@@ -970,17 +976,28 @@ async fn ambiguous_error_without_retries_consults_the_guard_once() {
     );
 }
 
-/// `M_UNKNOWN_TOKEN` is an explicit rejection: the SDK refreshes and resends
-/// once, with the same transaction ID and the new token, and the guard is told
-/// it is an auth resend.
 #[tokio::test]
 async fn unknown_token_resends_once_with_the_same_transaction_id() {
+    check_auth_resend(false).await;
+}
+
+/// A newer token is already available when the first PUT is rejected.
+/// The SDK must consult the guard even though it skips its own refresh.
+#[tokio::test]
+async fn unknown_token_with_a_newer_token_still_guards_the_resend() {
+    check_auth_resend(true).await;
+}
+
+async fn check_auth_resend(refresh_in_flight: bool) {
     let homeserver = Arc::new(Homeserver::default());
     let client = synced_client(
         &homeserver,
         vec![joined_room_sync("s1", initial_state(false))],
     )
     .await;
+    if refresh_in_flight {
+        *homeserver.refresh_before_rejection.lock().unwrap() = Some(client.clone());
+    }
     homeserver
         .puts
         .lock()
@@ -1000,9 +1017,12 @@ async fn unknown_token_resends_once_with_the_same_transaction_id() {
     assert!(puts.iter().all(|put| put.contains(txn.as_str())));
     assert!(puts[0].ends_with("token=token-1") && puts[1].ends_with("token=token-2"));
     let log = homeserver.log();
-    let refresh = homeserver
-        .position("POST /_matrix/client/v3/refresh")
-        .unwrap();
+    let mut refreshes = log
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("POST /_matrix/client/v3/refresh"));
+    let (refresh, _) = refreshes.next().unwrap();
+    assert!(refreshes.next().is_none(), "{log:#?}");
     let resend = log
         .iter()
         .position(|line| line.starts_with("GUARD AuthResend"))

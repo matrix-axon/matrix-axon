@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.96"
 name = "matrix-sdk"
-version = "0.20.1"
+version = "0.21.0"
 authors = ["Damir Jelić <poljar@termina.org.uk>"]
 build = "build.rs"
 include = [
@@ -68,6 +68,7 @@ docsrs = [
     "sso-login",
     "qrcode",
     "federation-api",
+    "unstable-msc3814",
 ]
 e2e-encryption = [
     "matrix-sdk-base/e2e-encryption",
@@ -144,6 +145,10 @@ uniffi = [
     "dep:uniffi",
     "matrix-sdk-base/uniffi",
     "dep:matrix-sdk-ffi-macros",
+]
+unstable-msc3814 = [
+    "experimental-push-secrets",
+    "matrix-sdk-base/unstable-msc3814",
 ]
 unstable-msc4274 = [
     "ruma/unstable-msc4274",
@@ -229,7 +234,7 @@ default-features = false
 version = "0.4.3"
 
 [dependencies.http]
-version = "1.5.0"
+version = "1.6.0"
 default-features = false
 
 [dependencies.imbl]
@@ -253,31 +258,31 @@ version = "0.2.2"
 version = "0.3.2"
 
 [dependencies.matrix-sdk-base]
-version = "0.20.1"
+version = "0.21.0"
 
 [dependencies.matrix-sdk-common]
-version = "0.20.1"
+version = "0.21.0"
 
 [dependencies.matrix-sdk-ffi-macros]
 version = "0.7.0"
 optional = true
 
 [dependencies.matrix-sdk-indexeddb]
-version = "0.20.1"
+version = "0.21.0"
 optional = true
 default-features = false
 
 [dependencies.matrix-sdk-search]
-version = "0.20.1"
+version = "0.21.0"
 optional = true
 
 [dependencies.matrix-sdk-sqlite]
-version = "0.20.1"
+version = "0.21.0"
 optional = true
 default-features = false
 
 [dependencies.matrix-sdk-test]
-version = "0.20.1"
+version = "0.21.0"
 optional = true
 
 [dependencies.mime]
@@ -300,7 +305,7 @@ default-features = false
 version = "2.3.2"
 
 [dependencies.pin-project-lite]
-version = "0.2.18"
+version = "0.2.19"
 default-features = false
 
 [dependencies.rand]
@@ -314,6 +319,16 @@ features = [
     "unicode-perl",
 ]
 optional = true
+default-features = false
+
+[dependencies.reqwest]
+version = "0.13.5"
+features = [
+    "stream",
+    "gzip",
+    "http2",
+    "rustls-no-provider",
+]
 default-features = false
 
 [dependencies.ruma]
@@ -363,16 +378,16 @@ features = [
 default-features = false
 
 [dependencies.serde_html_form]
-version = "0.4.1"
+version = "0.4.2"
 default-features = false
 
 [dependencies.serde_json]
-version = "1.0.154"
+version = "1.0.157"
 features = ["std"]
 default-features = false
 
 [dependencies.sha2]
-version = "0.11.1"
+version = "0.11.3"
 
 [dependencies.strass]
 version = "0.2.2"
@@ -432,7 +447,7 @@ optional = true
 default-features = false
 
 [dependencies.vodozemac]
-version = "0.11.2"
+version = "0.12.0"
 features = [
     "insecure-pk-encryption",
     "experimental-session-config",
@@ -469,14 +484,14 @@ features = [
 ]
 
 [dev-dependencies.matrix-sdk-base]
-version = "0.20.1"
+version = "0.21.0"
 features = ["testing"]
 
 [dev-dependencies.matrix-sdk-test]
-version = "0.20.1"
+version = "0.21.0"
 
 [dev-dependencies.matrix-sdk-test-utils]
-version = "0.20.1"
+version = "0.21.0"
 
 [dev-dependencies.rand]
 version = "0.10.4"
@@ -522,17 +537,7 @@ features = [
 default-features = false
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.backon]
-version = "1.6.0"
-
-[target.'cfg(not(target_family = "wasm"))'.dependencies.reqwest]
-version = "0.13.5"
-features = [
-    "stream",
-    "gzip",
-    "http2",
-    "rustls-no-provider",
-]
-default-features = false
+version = "1.7.0"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies.tokio]
 version = "1.54.1"
@@ -573,15 +578,6 @@ default-features = false
 [target.'cfg(target_family = "wasm")'.dependencies.gloo-timers]
 version = "0.4.1"
 features = ["futures"]
-default-features = false
-
-[target.'cfg(target_family = "wasm")'.dependencies.reqwest]
-version = "0.13.5"
-features = [
-    "gzip",
-    "http2",
-    "rustls-no-provider",
-]
 default-features = false
 
 [target.'cfg(target_family = "wasm")'.dependencies.tokio]

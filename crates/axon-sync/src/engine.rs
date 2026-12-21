@@ -2015,7 +2015,7 @@ trait ReceiptEvidence {
 ///    store with an event that was never loaded. Conversely, when the event
 ///    *is* in the chunk, `select_best_receipt` always finds it (or a newer
 ///    receipt) and counts from there. So chunk membership is exactly the
-///    "anchored" condition. Checked against matrix-sdk 0.19.1 and 0.20.0.
+///    "anchored" condition. Checked against matrix-sdk 0.21.0.
 /// 2. **Every pending receipt names an event that precedes it**, so none of them
 ///    can be the real read position.
 ///

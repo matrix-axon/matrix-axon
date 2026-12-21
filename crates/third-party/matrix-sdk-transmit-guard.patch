@@ -2,21 +2,13 @@
 +++ b/src/client/futures.rs
 @@ -34,6 +34,7 @@
      error::{HttpError, HttpResult},
-     http_client::{SupportedAuthScheme, SupportedPathBuilder},
+     http_client::{RequestObserver, SupportedAuthScheme, SupportedPathBuilder},
      media::MediaError,
 +    transmit_guard::{SharedTransmitGuard, TransmitReason},
  };
  
  /// `IntoFuture` returned by [`Client::send`].
-@@ -43,6 +44,7 @@
-     pub(crate) request: R,
-     pub(crate) config: Option<RequestConfig>,
-     pub(crate) send_progress: SharedObservable<TransmissionProgress>,
-+    pub(crate) transmit_guard: Option<SharedTransmitGuard>,
- }
- 
- impl<R> SendRequest<R> {
-@@ -67,6 +69,14 @@
+@@ -97,6 +98,14 @@
          self
      }
  
@@ -24,112 +16,31 @@
 +    ///
 +    /// See [`TransmitGuard`](crate::transmit_guard::TransmitGuard).
 +    pub fn with_transmit_guard(mut self, guard: impl Into<Option<SharedTransmitGuard>>) -> Self {
-+        self.transmit_guard = guard.into();
++        self.observer.transmit_guard = guard.into().map(|guard| (guard, TransmitReason::Initial));
 +        self
 +    }
 +
      /// Get a subscriber to observe the progress of sending the request body.
-     pub fn subscribe_to_send_progress(&self) -> Subscriber<TransmissionProgress> {
-         self.send_progress.subscribe()
-@@ -145,16 +155,27 @@
+     ///
+     /// If an observable was not added with `with_send_progress_observable`, one
+@@ -194,7 +203,7 @@
              }
          }
  
--        let Self { client, request, config, send_progress } = self;
-+        let Self { client, request, config, send_progress, transmit_guard } = self;
+-        let Self { client, request, config, observer } = self;
++        let Self { client, request, config, mut observer } = self;
  
          Box::pin(async move {
--            let res =
--                Box::pin(client.send_inner(request.clone(), config, send_progress.clone())).await;
-+            let res = Box::pin(client.send_inner_guarded(
-+                request.clone(),
-+                config,
-+                send_progress.clone(),
-+                transmit_guard.clone().map(|guard| (guard, TransmitReason::Initial)),
-+            ))
-+            .await;
- 
+             let res = client.send_inner(request.clone(), config, observer.clone()).await;
+@@ -202,6 +211,9 @@
              if let Err(e) = &res
                  && let RetryRequest::Yes = handle_unknown_token_error(e, &client).await?
              {
--                return Box::pin(client.send_inner(request, config, send_progress)).await;
-+                return Box::pin(client.send_inner_guarded(
-+                    request,
-+                    config,
-+                    send_progress,
-+                    transmit_guard.map(|guard| (guard, TransmitReason::AuthResend)),
-+                ))
-+                .await;
++                if let Some((_, reason)) = &mut observer.transmit_guard {
++                    *reason = TransmitReason::AuthResend;
++                }
+                 return client.send_inner(request, config, observer).await;
              }
- 
-             res
---- a/src/client/mod.rs
-+++ b/src/client/mod.rs
-@@ -134,6 +134,7 @@
-     send_queue::{SendQueue, SendQueueData},
-     sliding_sync::Version as SlidingSyncVersion,
-     sync::{RoomUpdate, SyncResponse},
-+    transmit_guard::{SharedTransmitGuard, TransmitReason},
- };
- #[cfg(feature = "e2e-encryption")]
- use crate::{
-@@ -2415,6 +2416,7 @@
-             request,
-             config: None,
-             send_progress: Default::default(),
-+            transmit_guard: None,
-         }
-     }
- 
-@@ -2431,6 +2433,25 @@
-         for<'a> <Request::PathBuilder as PathBuilder>::Input<'a>: SendOutsideWasm + SyncOutsideWasm,
-         HttpError: From<FromHttpResponseError<Request::EndpointError>>,
-     {
-+        self.send_inner_guarded(request, config, send_progress, None).await
-+    }
-+
-+    /// [`Self::send_inner`], running `transmit_guard` before each
-+    /// transmission.
-+    pub(crate) async fn send_inner_guarded<Request>(
-+        &self,
-+        request: Request,
-+        config: Option<RequestConfig>,
-+        send_progress: SharedObservable<TransmissionProgress>,
-+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
-+    ) -> HttpResult<Request::IncomingResponse>
-+    where
-+        Request: OutgoingRequest + Debug,
-+        Request::Authentication: SupportedAuthScheme,
-+        Request::PathBuilder: SupportedPathBuilder,
-+        for<'a> <Request::PathBuilder as PathBuilder>::Input<'a>: SendOutsideWasm + SyncOutsideWasm,
-+        HttpError: From<FromHttpResponseError<Request::EndpointError>>,
-+    {
-         let homeserver = self.homeserver().to_string();
-         let access_token = self.access_token();
-         let skip_auth = config.map(|c| c.skip_auth).unwrap_or(self.request_config().skip_auth);
-@@ -2441,13 +2462,14 @@
-         let result = self
-             .inner
-             .http_client
--            .send(
-+            .send_guarded(
-                 request,
-                 config,
-                 homeserver,
-                 access_token.as_deref(),
-                 path_builder_input,
-                 send_progress,
-+                transmit_guard,
-             )
-             .await;
- 
-@@ -6191,6 +6213,7 @@
-             request: upload_request,
-             config: None,
-             send_progress: SharedObservable::new(TransmissionProgress::default()),
-+            transmit_guard: None,
-         };
-         let media_request = SendMediaUploadRequest::new(request);
  
 --- a/src/error.rs
 +++ b/src/error.rs
@@ -165,7 +76,7 @@
  #[rustfmt::skip] // stop rustfmt breaking the `<code>` in docs across multiple lines
 --- a/src/http_client/mod.rs
 +++ b/src/http_client/mod.rs
-@@ -38,7 +38,12 @@
+@@ -39,7 +39,12 @@
  use tokio::sync::{Semaphore, SemaphorePermit};
  use tracing::{Instrument, debug, error, field::debug, trace};
  
@@ -179,205 +90,85 @@
  
  #[cfg(not(target_family = "wasm"))]
  mod native;
-@@ -155,13 +160,47 @@
-         R::Authentication: SupportedAuthScheme,
-         HttpError: From<FromHttpResponseError<R::EndpointError>>,
-     {
-+        self.send_guarded(
-+            request,
-+            config,
-+            homeserver,
-+            access_token,
-+            path_builder_input,
-+            send_progress,
-+            None,
-+        )
-+    }
-+
-+    /// [`Self::send`], running `transmit_guard` before each transmission.
-+    #[allow(clippy::too_many_arguments)]
-+    pub(crate) fn send_guarded<R>(
-+        &self,
-+        request: R,
-+        config: Option<RequestConfig>,
-+        homeserver: String,
-+        access_token: Option<&str>,
-+        path_builder_input: <R::PathBuilder as path_builder::PathBuilder>::Input<'_>,
-+        send_progress: SharedObservable<TransmissionProgress>,
-+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
-+    ) -> impl Future<Output = Result<R::IncomingResponse, HttpError>>
-+    where
-+        R: OutgoingRequest + Debug,
-+        R::Authentication: SupportedAuthScheme,
-+        HttpError: From<FromHttpResponseError<R::EndpointError>>,
-+    {
-         let config = config.unwrap_or(self.request_config);
- 
-         async move {
-             let request = self
-                 .serialize_request(request, config, homeserver, access_token, path_builder_input)
-                 .map_err(HttpError::IntoHttp)?;
--            self.send_http_request::<R::IncomingResponse>(request, config, send_progress).await
-+            self.send_http_request::<R::IncomingResponse>(
-+                request,
-+                config,
-+                send_progress,
-+                transmit_guard,
-+            )
-+            .await
-         }
-         .instrument(make_span(self, &config))
-     }
-@@ -182,8 +221,9 @@
-         let config = config.unwrap_or(self.request_config);
- 
-         async move {
--            let response =
--                self.send_http_request::<RawResponse>(request, config, Default::default()).await?;
-+            let response = self
-+                .send_http_request::<RawResponse>(request, config, Default::default(), None)
-+                .await?;
-             Ok(response.0)
-         }
-         .instrument(make_span(self, &config))
-@@ -194,6 +234,7 @@
-         request: http::Request<Bytes>,
-         config: RequestConfig,
-         send_progress: SharedObservable<TransmissionProgress>,
-+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
-     ) -> Result<R, HttpError>
-     where
-         R: IncomingResponse,
-@@ -234,7 +275,12 @@
+@@ -241,7 +246,11 @@
              debug!("Got response");
          }
          fn log_error(e: &HttpError) {
 -            error!("Error while sending request: {e:?}");
-+            // A refusal is the guard working as intended, not a failure.
-+            if let HttpError::TransmitRefused { .. } = e {
-+                debug!("Transmit guard refused the request: {e}");
++            if let HttpError::TransmitRefused { reason, .. } = e {
++                debug!(?reason, "Transmit guard refused the request");
 +            } else {
 +                error!("Error while sending request: {e:?}");
 +            }
          }
  
          record_request_uri_and_size(&request);
-@@ -245,7 +291,8 @@
-         // There's a bunch of state in send_request, factor out a pinned
-         // inner future to reduce the size of futures that await this
-         // function.
--        match Box::pin(self.send_request::<R>(request, config, send_progress)).await {
-+        match Box::pin(self.send_request::<R>(request, config, send_progress, transmit_guard)).await
-+        {
-             Ok(response) => {
-                 log_got_response();
-                 Ok(response)
-@@ -274,6 +321,28 @@
-     )
+@@ -295,10 +304,7 @@
+     }
  }
  
-+/// Run `transmit_guard`, if any, for the `retry_number`th transmission of
-+/// `request` (counting from 1).
-+async fn guard_transmission(
-+    transmit_guard: Option<&(SharedTransmitGuard, TransmitReason)>,
-+    request: &http::Request<Bytes>,
-+    retry_number: u64,
-+) -> Result<(), HttpError> {
-+    let Some((guard, reason)) = transmit_guard else {
-+        return Ok(());
-+    };
-+    let reason = if retry_number > 1 { TransmitReason::Retry } else { *reason };
-+    let attempt = TransmitAttempt {
-+        reason,
-+        method: request.method().clone(),
-+        path: request.uri().path().to_owned(),
-+    };
-+    guard
-+        .before_transmit(attempt)
-+        .await
-+        .map_err(|source| HttpError::TransmitRefused { reason, source })
+-/// A way to observe an HTTP request's progress.
+-///
+-/// If a field is `Some`, periodic updates for its part of the request flow will
+-/// be emitted.
++/// Optional progress observers and a guard for each HTTP transmission.
+ #[derive(Clone, Debug, Default)]
+ pub struct RequestObserver {
+     /// An observer for the upload half of the request (sending the request body
+@@ -307,6 +313,30 @@
+     /// An observer for the download half of the request (receiving the response
+     /// body).
+     pub recv: Option<SharedObservable<TransmissionProgress>>,
++    /// The guard and reason for the first attempt in this retry loop.
++    pub(crate) transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
 +}
 +
- /// The raw body of a response to a request sent with
- /// [`HttpClient::send_raw()`].
- struct RawResponse(Vec<u8>);
++impl RequestObserver {
++    async fn before_transmit(
++        &self,
++        request: &http::Request<Bytes>,
++        num_attempt: u64,
++    ) -> Result<(), HttpError> {
++        let Some((guard, reason)) = &self.transmit_guard else {
++            return Ok(());
++        };
++        let reason = if num_attempt > 1 { TransmitReason::Retry } else { *reason };
++        let attempt = TransmitAttempt {
++            reason,
++            method: request.method().clone(),
++            path: request.uri().path().to_owned(),
++        };
++        guard
++            .before_transmit(attempt)
++            .await
++            .map_err(|source| HttpError::TransmitRefused { reason, source })
++    }
+ }
+ 
+ /// Progress of sending or receiving a payload.
 --- a/src/http_client/native.rs
 +++ b/src/http_client/native.rs
-@@ -30,11 +30,15 @@
- use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpResponseError};
- use tracing::{debug, info, warn};
+@@ -84,6 +84,7 @@
+             observer: RequestObserver,
+         ) -> HttpResult<http::Response<Bytes>> {
+             let num_attempt = retry_count.fetch_add(1, Ordering::SeqCst);
++            observer.before_transmit(request, num_attempt).await?;
+             debug!(num_attempt, "Sending request");
+             let before = ruma::time::Instant::now();
  
--use super::{DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, response_to_http_response};
-+use super::{
-+    DEFAULT_REQUEST_TIMEOUT, HttpClient, TransmissionProgress, guard_transmission,
-+    response_to_http_response,
-+};
- use crate::{
-     HttpResult,
-     config::RequestConfig,
-     error::{HttpError, RetryKind},
-+    transmit_guard::{SharedTransmitGuard, TransmitReason},
- };
- 
- impl HttpClient {
-@@ -43,6 +47,7 @@
-         request: http::Request<Bytes>,
-         config: RequestConfig,
-         send_progress: SharedObservable<TransmissionProgress>,
-+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
-     ) -> HttpResult<R>
-     where
-         R: IncomingResponse,
-@@ -149,6 +154,15 @@
-         let send_request = || {
-             let send_progress = send_progress.clone();
-             async {
-+                // Ask the guard before every transmission, retries included,
-+                // after the request has been serialized and as late as
-+                // possible before the transport sees it.
-+                guard_transmission(
-+                    transmit_guard.as_ref(),
-+                    &request,
-+                    retry_count.load(Ordering::SeqCst),
-+                )
-+                .await?;
-                 let response = send_request_inner(
-                     &self.inner,
-                     &request,
 --- a/src/http_client/wasm.rs
 +++ b/src/http_client/wasm.rs
-@@ -18,7 +18,11 @@
- use ruma::api::{IncomingResponse, IncomingResponseExt as _, error::FromHttpResponseError};
- 
- use super::{HttpClient, TransmissionProgress, response_to_http_response};
--use crate::{config::RequestConfig, error::HttpError};
-+use crate::{
-+    config::RequestConfig,
-+    error::HttpError,
-+    transmit_guard::{SharedTransmitGuard, TransmitReason},
-+};
- 
- impl HttpClient {
-     pub(super) async fn send_request<R>(
-@@ -26,11 +30,15 @@
-         request: http::Request<Bytes>,
-         _config: RequestConfig,
-         _send_progress: SharedObservable<TransmissionProgress>,
-+        transmit_guard: Option<(SharedTransmitGuard, TransmitReason)>,
-     ) -> Result<R, HttpError>
-     where
+@@ -30,6 +30,7 @@
          R: IncomingResponse,
          HttpError: From<FromHttpResponseError<R::EndpointError>>,
      {
-+        // There are no retries on wasm, so this is the only transmission.
-+        super::guard_transmission(transmit_guard.as_ref(), &request, 1).await?;
-+
++        observer.before_transmit(&request, 1).await?;
          tracing::debug!("Sending request");
  
          let request = reqwest::Request::try_from(request)?;
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -65,6 +65,7 @@
+@@ -66,6 +66,7 @@
  }
  pub mod sliding_sync;
  pub mod sync;
@@ -545,7 +336,7 @@
              info!("Sent event in room");
 --- a/src/transmit_guard.rs
 +++ b/src/transmit_guard.rs
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,93 @@
 +// Copyright 2026 The Matrix.org Foundation C.I.C.
 +//
 +// Licensed under the Apache License, Version 2.0 (the "License");
@@ -582,7 +373,8 @@
 +    /// The first transmission of this request.
 +    Initial,
 +    /// A resend after the homeserver rejected the previous transmission's
-+    /// access token with `M_UNKNOWN_TOKEN` and the SDK refreshed the token.
++    /// access token with `M_UNKNOWN_TOKEN`. The SDK either found a newer
++    /// token or refreshed the rejected one.
 +    ///
 +    /// The previous transmission received an explicit rejection, so the
 +    /// homeserver did not act on that transmission. The SDK runs the

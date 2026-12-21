@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.96"
 name = "matrix-sdk-base"
-version = "0.20.1"
+version = "0.21.0"
 authors = ["Damir Jelić <poljar@termina.org.uk>"]
 build = false
 autolib = false
@@ -86,6 +86,10 @@ uniffi = [
     "matrix-sdk-crypto?/uniffi",
     "matrix-sdk-common/uniffi",
 ]
+unstable-msc3814 = [
+    "experimental-push-secrets",
+    "matrix-sdk-crypto?/unstable-msc3814",
+]
 unstable-msc4274 = []
 unstable-msc4354 = ["ruma/unstable-msc4480"]
 unstable-msc4426 = ["ruma/unstable-msc4426"]
@@ -140,22 +144,22 @@ version = "2.1.1"
 default-features = false
 
 [dependencies.http]
-version = "1.5.0"
+version = "1.6.0"
 optional = true
 default-features = false
 
 [dependencies.matrix-sdk-common]
-version = "0.20.1"
+version = "0.21.0"
 
 [dependencies.matrix-sdk-crypto]
-version = "0.20.1"
+version = "0.21.0"
 optional = true
 
 [dependencies.matrix-sdk-store-encryption]
-version = "0.20.1"
+version = "0.21.0"
 
 [dependencies.matrix-sdk-test]
-version = "0.20.1"
+version = "0.21.0"
 optional = true
 
 [dependencies.regex]
@@ -216,7 +220,7 @@ features = ["std"]
 default-features = false
 
 [dependencies.serde_json]
-version = "1.0.154"
+version = "1.0.157"
 features = ["std"]
 default-features = false
 
@@ -268,14 +272,14 @@ features = ["std"]
 default-features = false
 
 [dev-dependencies.http]
-version = "1.5.0"
+version = "1.6.0"
 default-features = false
 
 [dev-dependencies.matrix-sdk-test]
-version = "0.20.1"
+version = "0.21.0"
 
 [dev-dependencies.matrix-sdk-test-utils]
-version = "0.20.1"
+version = "0.21.0"
 
 [dev-dependencies.proptest]
 version = "1.12.0"

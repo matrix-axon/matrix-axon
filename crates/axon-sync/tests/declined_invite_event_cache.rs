@@ -7,9 +7,8 @@
 //! asks the event cache for the room, gets `CacheStateAlreadyExists`, and
 //! fails without committing its position. The homeserver sends the same
 //! update again, and with offline mode the service loops `Offline` →
-//! `Running` for good. The vendored SDK carries the upstream fix
-//! (`crates/third-party/matrix-sdk-forget-room.patch`); this test fails
-//! without it.
+//! `Running` for good. The SDK includes the fix as of 0.21.0
+//! (matrix-org/matrix-rust-sdk#7511).
 //!
 //! The homeserver is a loopback stand-in. It answers sliding sync as Synapse
 //! does: it sends each update once, and again only to a client that asks from
