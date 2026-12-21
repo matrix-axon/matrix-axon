@@ -232,8 +232,8 @@ export interface ShortcutHelp {
   requires?: 'native' | 'zoom'
 }
 
-const SPACE_MENU_KEY = 'F10'
-const SPACE_MENU_ALTERNATE = 'ContextMenu'
+const CONTEXT_MENU_KEY = 'F10'
+const CONTEXT_MENU_ALTERNATE = 'ContextMenu'
 
 /**
  * The chords a control can advertise on itself, each with the label we print
@@ -244,12 +244,12 @@ const SPACE_MENU_ALTERNATE = 'ContextMenu'
 export const KEYS = {
   insertEmoji: { label: 'Ctrl-;', aria: 'Control+;' },
   roomActions: { label: '+', aria: '+' },
-  spaceMenu: {
-    label: `Shift-${SPACE_MENU_KEY}`,
-    aria: `Shift+${SPACE_MENU_KEY} ${SPACE_MENU_ALTERNATE}`,
+  contextMenu: {
+    label: `Shift-${CONTEXT_MENU_KEY}`,
+    aria: `Shift+${CONTEXT_MENU_KEY} ${CONTEXT_MENU_ALTERNATE}`,
     chords: [
-      `shift+${SPACE_MENU_KEY.toLowerCase()}`,
-      SPACE_MENU_ALTERNATE,
+      `shift+${CONTEXT_MENU_KEY.toLowerCase()}`,
+      CONTEXT_MENU_ALTERNATE,
     ] as readonly Chord[],
   },
   filterRooms: { label: 'Ctrl-K', aria: 'Control+K' },
@@ -522,7 +522,7 @@ export const SHORTCUTS: { group: string; rows: ShortcutHelp[] }[] = [
       { keys: KEYS.toggleSpaces, description: 'Show or hide spaces' },
       { keys: KEYS.spaceStep, description: 'Previous / next space' },
       {
-        keys: KEYS.spaceMenu,
+        keys: KEYS.contextMenu,
         description: 'Open actions for the focused space',
       },
       {

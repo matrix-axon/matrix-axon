@@ -8658,7 +8658,20 @@ button.custom-emoji-refresh {
   user-select: none;
 }
 
-.space-context-menu {
+/* Only a fixed host for the menu and its backdrop. */
+.context-menu-layer {
+  display: contents;
+}
+
+/* Under a menu a touch hold opened: a tap outside only closes the menu. */
+.context-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 104;
+  touch-action: none;
+}
+
+.context-menu {
   position: fixed;
   z-index: 105;
   max-inline-size: calc(100vw - 8px);
@@ -8669,7 +8682,7 @@ button.custom-emoji-refresh {
   box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 25%);
 }
 
-.space-context-menu button {
+.context-menu button {
   max-inline-size: 100%;
 }
 
