@@ -1,6 +1,6 @@
 {
   "git": {
-    "sha1": "055c87000efdc164df188bed3395ac65df9819f9"
+    "sha1": "4ce4c515b1787025136c77560eba33748c002984"
   },
   "path_in_vcs": "crates/matrix-sdk"
 }

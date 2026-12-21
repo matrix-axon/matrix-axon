@@ -23,8 +23,8 @@ The only QR-specific parts are the rendezvous channel and the secrets bundle.
 
 Two facts constrain how the rest is built.
 
-- **matrix-rust-sdk does not expose the grant on its own.**
-  In 0.19.1, the newest release, `OAuth::request_device_authorization` and `OAuth::exchange_device_code` are private and reachable only through `login_with_qr_code()`.
+- **The original SDK lacked a standalone device grant.**
+  In 0.19.1, the release used for this decision, `OAuth::request_device_authorization` and `OAuth::exchange_device_code` are private and reachable only through `login_with_qr_code()`.
   The public pieces are `restore_registered_client`, `restore_session`, `full_session`, and the authorization-code pair `login` / `finish_login`.
 - **ADR 0097 rejected "treat ordinary Matrix OAuth login as verification".**
   A browser sign-in authenticates a Matrix device but does not cross-sign it or deliver the user's encryption secrets.
@@ -108,7 +108,10 @@ The poll deadline is the earlier of that TTL and the server's `expires_in`, and 
 The QR presentations keep their ten-minute TTL.
 The poll is cancellable at every wait.
 
-If a later SDK release makes the grant public, the two requests can be replaced without changing the flow resource, storage, or clients.
+**SDK 0.21.0 update.**
+The public `OAuth::login_with_device_code` starts the grant, but `DeviceCodeLogin::finish` polls and loads the session in one operation.
+Dropping that future during session loading can leave the client partially signed in.
+Keep the two requests in Axon so cancellation can wait for an in-flight poll to finish and step 6 can check the refresh token before session activation.
 The scope strings are kept identical to the pinned SDK's so both acquisition methods present the same request to the authorization server, and are revisited together when the SDK moves to the stable names.
 
 ### 3. Share the acquisition engine; add sibling routes
@@ -267,7 +270,7 @@ Support for those older homeservers would be a separate feature with its own dec
 
 ### Driving the grant through the SDK's QR login
 
-The private functions are reachable only inside `login_with_qr_code()`, which cannot proceed without a second device on the rendezvous channel.
+The QR flow cannot proceed without a second device on the rendezvous channel.
 
 ### Patching or vendoring matrix-rust-sdk to make the functions public
 
@@ -285,7 +288,7 @@ Rejected because sign-in and trust are separate steps everywhere else in the API
 ## Consequences
 
 - A user on an OAuth-delegating homeserver can add their account with only a browser and no second Matrix client.
-- Axon owns two small pieces of OAuth protocol code that the SDK also contains privately, and must keep their scopes in step with the SDK until it exposes them.
+- Axon owns the device authorization and token requests and must keep their scopes in step with the SDK.
 - The acquisition engine serves three presentations, and the trust gate that was unconditional in ADR 0097 becomes a per-method property that tests must pin; ADR 0097 carries an amendment note saying so.
 - Accounts acquired this way start unverified, so the clients' verification prompts become part of the sign-in experience for these users rather than an occasional follow-up.
 - Homeservers that offer SSO without an OAuth authorization server remain unsupported except by token import.

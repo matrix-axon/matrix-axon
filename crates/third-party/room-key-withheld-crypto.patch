@@ -1,6 +1,6 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -108,7 +108,7 @@
+@@ -109,7 +109,7 @@
  pub use matrix_sdk_qrcode;
  pub use olm::{Account, CrossSigningStatus, EncryptionSettings, Session};
  use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@
      types::{CrossSigningKeyExport, TrackedUser},
 --- a/src/machine/mod.rs
 +++ b/src/machine/mod.rs
-@@ -123,6 +123,9 @@
+@@ -127,6 +127,9 @@
  #[derive(Debug, Serialize)]
  /// The result of encrypting a room event.
  pub struct RawEncryptionResult {
@@ -21,7 +21,7 @@
      /// The encrypted event content.
      pub content: Raw<RoomEncryptedEventContent>,
      /// Information about the encryption that was performed.
-@@ -1245,9 +1248,10 @@
+@@ -1250,9 +1253,10 @@
          event_type: &str,
          content: &Raw<AnyMessageLikeEventContent>,
      ) -> MegolmResult<RawEncryptionResult> {

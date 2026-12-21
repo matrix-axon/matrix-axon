@@ -125,7 +125,7 @@ The OpenAPI golden test checks schema synchronization; future native/web adapter
 ```sh
 cargo test -p axon-core link_preview
 cargo test -p axon-core edit_preview
-cargo test -p axon-sync --lib preview_encryption_refreshes
+cargo test -p axon-sync --lib fresh_encryption_rechecks
 cargo test -p axon-api --lib bundled_previews
 cargo test -p axon-api --test openapi
 # Against an isolated local test database:

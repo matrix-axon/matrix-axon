@@ -128,7 +128,7 @@ impl SdkMediaProxy {
     /// dimensions/method, bounded by the same fetch timeout as
     /// [`download`](Self::download).
     ///
-    /// **Plain media only.** `Media::get_media_content` (matrix-sdk 0.18.0)
+    /// **Plain media only.** `Media::get_media_content` (matrix-sdk 0.21.0)
     /// only honors `MediaFormat::Thumbnail` when `request.source` is
     /// `MediaSource::Plain` — the `Encrypted` arm always downloads and
     /// decrypts the full ciphertext regardless of `format`, since a
@@ -221,33 +221,13 @@ impl MediaFetcher for SdkMediaProxy {
 /// only the first is worth retrying (issue #359).
 ///
 /// `encrypted` is what makes this reliable without matching on error strings.
-/// On the encrypted path `get_media_content` (matrix-sdk 0.18) does exactly two
-/// fallible things after the HTTP fetch: it builds an `AttachmentDecryptor`,
-/// whose failures are `DecryptorError` (bad base64, missing hash, unknown `v`),
-/// and it `read_to_end`s through it, whose failures are the decryptor's own
-/// `io::Error` — the `"Hash mismatch while decrypting"` that a wrong key or
-/// corrupted ciphertext produces. Transport failures surface as HTTP variants,
-/// not `Io`. On the plain path there is no decryptor at all, so neither variant
-/// can mean decryption and both stay `Upstream`.
-///
-/// **This reads two undocumented upstream details, so name them precisely.**
-/// The workspace takes `matrix-sdk = "0.18"` (caret), meaning a patch release
-/// can change either without a compile error here — and a misclassification is
-/// silent in both directions: a network blip reported as a permanent `422`, or
-/// a real decryption failure reported as retryable. The two lines to re-read on
-/// any bump, verified against 0.18.0:
-///
-/// - `matrix-sdk-0.18.0/src/media.rs`, `Media::get_media_content` — the
-///   `#[cfg(feature = "e2e-encryption")]` block that wraps the fetched bytes in
-///   `AttachmentDecryptor::new(...)?` and then `reader.read_to_end(&mut …)?`.
-///   Those two `?`s are the entire fallible surface this function reasons about.
-/// - `matrix-sdk-crypto-0.18.0/src/file_encryption/attachments.rs`, the
-///   `impl Read for AttachmentDecryptor` — `IoError::other("Hash mismatch while
-///   decrypting")` on the final zero-length read. This is why the *common* case
-///   is `Io` and not `DecryptorError`, which is the counter-intuitive half.
-///
-/// Tracked in issue #376, which also weighs an integration test through the
-/// real decryptor — the only check that would actually fail if this changed.
+/// In matrix-sdk 0.21.0, `GetMediaContentRequest::into_future` delegates to
+/// `fetch_media_content_with_config` in `src/media.rs` for uncached remote
+/// media. Transport failures are HTTP errors. After a successful encrypted
+/// download, `AttachmentDecryptor::new` can return `DecryptorError` for a bad
+/// descriptor and `read_to_end` can return `Io` for a ciphertext hash mismatch
+/// (matrix-sdk-crypto's `src/file_encryption/attachments.rs`).
+/// Recheck these variants on SDK upgrades. The plain path has no decryptor.
 fn classify_download_error(mxc_url: &str, encrypted: bool, error: SdkError) -> GatewayError {
     if error.client_api_error_kind() == Some(&ErrorKind::NotFound) {
         return GatewayError::MediaNotFound(mxc_url.to_owned());

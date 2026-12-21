@@ -112,6 +112,7 @@ use crate::{
 };
 
 pub mod backups;
+#[cfg(feature = "unstable-msc3814")]
 pub mod dehydrated_devices;
 pub mod futures;
 pub mod identities;
@@ -217,6 +218,7 @@ pub(crate) struct EncryptionData {
 
     /// State for the dehydrated-devices manager (event channel, scheduled
     /// rotation task).
+    #[cfg(feature = "unstable-msc3814")]
     pub dehydrated_devices_state: dehydrated_devices::DehydratedDevicesState,
 }
 
@@ -228,6 +230,7 @@ impl EncryptionData {
             tasks: StdMutex::new(Default::default()),
             backup_state: Default::default(),
             recovery_state: Default::default(),
+            #[cfg(feature = "unstable-msc3814")]
             dehydrated_devices_state: Default::default(),
         }
     }
@@ -363,7 +366,11 @@ impl CrossSigningResetHandle {
     /// Continue the cross-signing reset by either waiting for the
     /// authentication to be done on the side of the OAuth 2.0 server or by
     /// providing additional [`AuthData`] the homeserver requires.
-    pub async fn auth(&self, auth: AuthData) -> Result<()> {
+    ///
+    /// Returns `true` if this call completed the reset. Returns `false` if the
+    /// reset was cancelled or if a concurrent call completed it instead, in
+    /// which case no new identity was uploaded by this call.
+    pub async fn auth(&self, auth: AuthData) -> Result<bool> {
         // Poll to see whether the reset has been authorized twice per second.
         const RETRY_EVERY: Duration = Duration::from_millis(500);
 
@@ -373,7 +380,7 @@ impl CrossSigningResetHandle {
         // If someone else has already completed the cross-signing reset before
         // we've even started, then we have nothing to do.
         if *self.is_cancelled.lock().await || self.inner.lock().await.is_none() {
-            return Ok(());
+            return Ok(false);
         }
 
         let mut upload_signing_keys_req: upload_signing_keys::v3::Request = {
@@ -381,7 +388,7 @@ impl CrossSigningResetHandle {
             // Make sure that we don't continue with the reset if someone else
             // has already completed it.
             let Some(handle) = inner.as_ref() else {
-                return Ok(());
+                return Ok(false);
             };
             handle.upload_signing_keys_req().into()
         };
@@ -435,14 +442,14 @@ impl CrossSigningResetHandle {
         // uploaded, since would leave the client and the server in an
         // inconsistent state.
         if !signing_keys_uploaded {
-            return Ok(());
+            return Ok(false);
         }
 
         // Make sure that we don't continue with the reset if someone else has
         // already completed it.
         let mut guard = self.inner.lock().await;
         let Some(handle) = mem::take(&mut *guard) else {
-            return Ok(());
+            return Ok(false);
         };
 
         let upload_signatures_req = handle.commit().await?;
@@ -465,7 +472,7 @@ impl CrossSigningResetHandle {
         // We've already replaced `guard` with `None` above, so we don't need to
         // tidy that up now.
 
-        Ok(())
+        Ok(true)
     }
 
     /// Cancel the ongoing identity reset process
@@ -779,6 +786,37 @@ impl Client {
         {
             let response = self.send(request).await?;
             self.mark_request_as_sent(&request_id, &response).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Push a secret to all of our other verified devices.
+    ///
+    /// The to-device requests go out with the next batch of outgoing requests.
+    /// A secret that can't be pushed is logged, only a failed key claim is
+    /// returned as an error.
+    #[cfg(feature = "experimental-push-secrets")]
+    pub(crate) async fn push_secret_to_verified_devices(
+        &self,
+        olm_machine: &OlmMachine,
+        secret_name: ruma::events::secret::request::SecretName,
+    ) -> Result<()> {
+        // The push only reaches devices we share an Olm session with, so
+        // claim one-time keys for any of our devices that lack one.
+        {
+            let _lock = self.locks().key_claim_lock.lock().await;
+
+            if let Some((request_id, request)) =
+                olm_machine.get_missing_sessions(iter::once(olm_machine.user_id())).await?
+            {
+                let response = self.send(request).await?;
+                olm_machine.mark_request_as_sent(&request_id, &response).await?;
+            }
+        }
+
+        if let Err(error) = olm_machine.push_secret_to_verified_devices(secret_name.clone()).await {
+            warn!(?secret_name, %error, "Failed to push a secret to our other devices");
         }
 
         Ok(())
@@ -2049,6 +2087,7 @@ impl Encryption {
     /// user's behalf and that can receive end-to-end encrypted to-device events
     /// while the user is offline. See the [`dehydrated_devices`] module for the
     /// full lifecycle and an example.
+    #[cfg(feature = "unstable-msc3814")]
     pub fn dehydrated_devices(&self) -> dehydrated_devices::DehydratedDevices {
         dehydrated_devices::DehydratedDevices { client: self.client.to_owned() }
     }

@@ -23,7 +23,7 @@
 //!
 //! # Writes
 //!
-//! One view does not make a write atomic. matrix-sdk 0.20.0 builds each write
+//! One view does not make a write atomic. matrix-sdk 0.21.0 builds each write
 //! from a snapshot of the view's rules (what to delete, and whether the write
 //! is needed at all), awaits the homeserver, and only then applies the
 //! commands to whatever the view holds. Two overlapping writes would each
