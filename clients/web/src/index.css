@@ -2532,8 +2532,17 @@ select option {
   min-width: 0;
 }
 
-.room-link:hover {
+/* Which room an open menu is for, where nothing hovers to say so. */
+.room-link.menu-open {
   background: var(--bg-raised);
+}
+
+/* Only where the pointer really hovers: iOS leaves the last tap's hover on
+   whatever row was under it, so choosing from a room's menu shaded another. */
+@media (hover: hover) {
+  .room-link:hover {
+    background: var(--bg-raised);
+  }
 }
 
 /* The open room. `aria-current="page"` is the state; the styling just reads it,
@@ -2697,6 +2706,111 @@ button.pin {
 
 button.pin[aria-pressed='true'] {
   color: var(--warn);
+}
+
+/* The room menu's button. It overlays the end of the row's second line, which
+   holds no badge, so a row keeps its layout whether it shows or not. Without a
+   hovering pointer it is clipped, not removed: a screen reader still finds it,
+   and a tap there still reaches the row. */
+button.ghost.room-menu-button {
+  z-index: 1;
+  display: grid;
+  flex: none;
+  align-self: flex-end;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.25rem;
+  margin: 0 0 0.35rem -1.75rem;
+  padding: 0;
+  border-color: var(--border);
+  background: var(--bg);
+  line-height: 1;
+  opacity: 0;
+  /* Hidden, but a 2px spot at its center still takes a tap. VoiceOver
+     activates by tapping an element's center when the page listens for
+     touches, and with nothing there to hit, its tap opened the room under
+     the button. A finger tap anywhere else on the row opens the room. */
+  clip-path: inset(calc(50% - 1px));
+}
+
+button.ghost.room-menu-button:focus-visible {
+  opacity: 1;
+  clip-path: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.ghost.room-menu-button {
+    clip-path: none;
+  }
+
+  .room-row:hover > button.ghost.room-menu-button,
+  .room-link:focus-visible + button.ghost.room-menu-button,
+  button.ghost.room-menu-button[aria-expanded='true'] {
+    opacity: 1;
+  }
+}
+
+/* A touch hold opens the room menu, so it must not also raise the browser's
+   link preview or select the room's name. Not in reorder mode: iOS starts no
+   drag at all from a link styled this way. */
+@media (pointer: coarse) {
+  .room-list:not(.reordering-rooms) .room-link {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+/* Qualified with `.ghost` to outrank the generic ghost button's border. */
+button.ghost.room-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  border-color: transparent;
+  color: var(--fg);
+  text-align: start;
+}
+
+button.ghost.room-menu-item[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@media (pointer: coarse) {
+  button.ghost.room-menu-item {
+    min-height: 2.75rem;
+  }
+}
+
+.room-menu-icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+
+.room-menu-label {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.room-menu-check {
+  flex: none;
+  width: 1rem;
+  color: var(--accent);
+}
+
+.room-menu-separator {
+  margin: 0.25rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.room-menu-error {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
 }
 
 .room-reorder-toggle {
@@ -8658,7 +8772,20 @@ button.custom-emoji-refresh {
   user-select: none;
 }
 
-.space-context-menu {
+/* Only a fixed host for the menu and its backdrop. */
+.context-menu-layer {
+  display: contents;
+}
+
+/* Under a menu a touch hold opened: a tap outside only closes the menu. */
+.context-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 104;
+  touch-action: none;
+}
+
+.context-menu {
   position: fixed;
   z-index: 105;
   max-inline-size: calc(100vw - 8px);
@@ -8669,7 +8796,7 @@ button.custom-emoji-refresh {
   box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 25%);
 }
 
-.space-context-menu button {
+.context-menu button {
   max-inline-size: 100%;
 }
 

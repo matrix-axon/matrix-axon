@@ -32,14 +32,14 @@ describe('chordOf (ADR 0078)', () => {
   })
 
   it('matches Shift-F10 and the Menu key for space actions', () => {
-    expect(KEYS.spaceMenu.chords).toContain(
+    expect(KEYS.contextMenu.chords).toContain(
       chordOf(key({ key: 'F10', shiftKey: true })),
     )
-    expect(KEYS.spaceMenu.chords).toContain(
+    expect(KEYS.contextMenu.chords).toContain(
       chordOf(key({ key: 'ContextMenu' })),
     )
-    expect(KEYS.spaceMenu.chords).not.toContain(chordOf(key({ key: 'F10' })))
-    expect(KEYS.spaceMenu.chords).not.toContain(
+    expect(KEYS.contextMenu.chords).not.toContain(chordOf(key({ key: 'F10' })))
+    expect(KEYS.contextMenu.chords).not.toContain(
       chordOf(key({ key: 'F10', shiftKey: true, ctrlKey: true })),
     )
   })
@@ -266,7 +266,7 @@ describe('SHORTCUTS', () => {
     expect(spaces?.rows.map((row) => row.keys)).toEqual([
       KEYS.toggleSpaces,
       KEYS.spaceStep,
-      KEYS.spaceMenu,
+      KEYS.contextMenu,
       KEYS.reorderSpaces,
       'Alt-↑ / Alt-↓',
     ])

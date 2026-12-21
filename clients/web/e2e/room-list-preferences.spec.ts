@@ -3,6 +3,7 @@ import { ACCOUNT_ID, ACCOUNT_ID_2, signIn } from './helpers'
 
 test('Favs combines with filters and restores every local preference after reload', async ({
   page,
+  hasTouch,
 }) => {
   await signIn(page)
   await page.route(
@@ -66,10 +67,12 @@ test('Favs combines with filters and restores every local preference after reloa
   await expect(names).toHaveText(['Alpha', 'Beta', 'Charlie', 'Other', 'Zulu'])
   await expect(page.locator('.room-separator')).toHaveCount(0)
   const link = page.locator('.room-link').first()
+  // With a mouse the link keeps its native dragging. On touch a long press opens
+  // the room's menu, so a row drags only in reorder mode, which Favs just ended.
   await expect
     .poll(() => link.evaluate((node) => (node as HTMLAnchorElement).draggable))
-    .toBe(true)
-  expect(await link.getAttribute('draggable')).toBeNull()
+    .toBe(!hasTouch)
+  expect(await link.getAttribute('draggable')).toBe(hasTouch ? 'false' : null)
 
   const account = page
     .locator('.room-controls')

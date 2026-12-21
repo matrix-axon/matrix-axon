@@ -11,12 +11,14 @@
  * `set` writes any room's mode, shown or not, so slash commands share the
  * write path with the panel. A write's answer is the mode as it stands after
  * the write, and it replaces the shown value when it is for the shown room.
+ * `read` only answers its caller: it never touches the shown state, so a menu
+ * or a command asking about the shown room cannot displace a write's answer.
  *
- * Reads and writes for one room are ordered by when they started: an answer
- * is applied only if nothing for the same room started after it. A frame
- * that arrives while a write is in flight therefore starts a read whose
- * answer wins over the write's, and the frame was sent because the rules
- * changed, so that read sees the write or something newer.
+ * The panel's own reads, and all writes, are ordered per room by when they
+ * started: an answer is applied only if nothing for the same room started
+ * after it. A frame that arrives while a write is in flight therefore starts a
+ * read whose answer wins over the write's, and the frame was sent because the
+ * rules changed, so that read sees the write or something newer.
  */
 import { effect, signal, type ReadonlySignal } from '@preact/signals'
 import {
@@ -75,7 +77,7 @@ export interface RoomNotificationModeStore {
   show(target: RoomNotificationTarget | null): void
   /** Read the shown room's mode again: the panel's Retry. */
   retry(): void
-  /** Read any room's mode without showing it. */
+  /** Read any room's mode for the caller. The shown state is untouched. */
   read(accountId: string, roomId: string): Promise<RoomNotificationResult>
   /** Write any room's setting; the shown room's state follows the answer. */
   set(
@@ -220,11 +222,9 @@ export function createRoomNotificationModeStore(
    * reconnect): its answer is newer than any failed write, so it clears that
    * write's error. Otherwise the error clears only if the write landed.
    */
-  async function readRoom(
-    accountId: string,
-    roomId: string,
-    external: boolean,
-  ): Promise<RoomNotificationResult> {
+  async function readShown(external = false): Promise<void> {
+    if (shown === null) return
+    const { accountId, roomId } = shown
     const key = roomNotificationKey(accountId, roomId)
     const ticket = begin(key)
     const result = await request(accountId, roomId, null)
@@ -244,19 +244,6 @@ export function createRoomNotificationModeStore(
         patchShown(key, { error: result.message })
       }
     }
-    return result
-  }
-
-  function read(
-    accountId: string,
-    roomId: string,
-  ): Promise<RoomNotificationResult> {
-    return readRoom(accountId, roomId, false)
-  }
-
-  function readShown(external = false): void {
-    if (shown === null) return
-    void readRoom(shown.accountId, shown.roomId, external)
   }
 
   function show(target: RoomNotificationTarget | null): void {
@@ -267,7 +254,7 @@ export function createRoomNotificationModeStore(
     if (key === shownKey()) return
     shown = target
     state.value = emptyRoomNotificationMode(key)
-    readShown()
+    void readShown()
   }
 
   async function set(
@@ -295,7 +282,7 @@ export function createRoomNotificationModeStore(
       patchShown(key, { saveError: result.message })
       // A failed write may still have landed (a `409`, `502` or `504`), so
       // the shown mode is read again rather than trusted.
-      if (key === shownKey()) readShown()
+      if (key === shownKey()) void readShown()
       return result
     }
     if (isLatest(key, ticket)) {
@@ -309,7 +296,7 @@ export function createRoomNotificationModeStore(
   const unsubscribe = live.subscribe((frame) => {
     if (!notificationSettingsChanged(frame)) return
     if (shown === null || frame.accountId !== shown.accountId) return
-    readShown(true)
+    void readShown(true)
   })
 
   let handledReconnects = live.reconnects.peek()
@@ -317,14 +304,14 @@ export function createRoomNotificationModeStore(
     const reconnects = live.reconnects.value
     if (reconnects === handledReconnects) return
     handledReconnects = reconnects
-    readShown(true)
+    void readShown(true)
   })
 
   return {
     state,
     show,
-    retry: () => readShown(),
-    read,
+    retry: () => void readShown(),
+    read: (accountId, roomId) => request(accountId, roomId, null),
     set,
     dispose() {
       unsubscribe()
