@@ -1,0 +1,209 @@
+{
+  "requests": {
+    "apns_alert": {
+      "headers": {
+        "apns-topic": "org.matrixaxon.axon",
+        "apns-push-type": "alert",
+        "apns-priority": "10",
+        "apns-collapse-id": "fc3aa0355db745558129d0b537867eed"
+      },
+      "body": {
+        "aps": {
+          "alert": { "title": "Axon", "body": "New activity" },
+          "badge": 7
+        },
+        "account_id": "00000000-0000-0000-0000-000000000001",
+        "room_id": "!room:example",
+        "event_id": "$event",
+        "thread_root_id": "$thread"
+      }
+    },
+    "apns_badge_clear": {
+      "headers": {
+        "apns-topic": "org.matrixaxon.axon",
+        "apns-push-type": "alert",
+        "apns-priority": "5"
+      },
+      "body": { "aps": { "badge": 0 } }
+    },
+    "fcm_alert": {
+      "body": {
+        "message": {
+          "token": "synthetic-device-token",
+          "notification": { "title": "Axon", "body": "New activity" },
+          "data": {
+            "account_id": "00000000-0000-0000-0000-000000000001",
+            "room_id": "!room:example",
+            "event_id": "$event",
+            "thread_root_id": "$thread"
+          },
+          "android": {
+            "priority": "HIGH",
+            "notification": {
+              "channel_id": "messages-v2",
+              "tag": "fc3aa0355db745558129d0b537867eed"
+            }
+          }
+        }
+      }
+    },
+    "fcm_room_read": {
+      "body": {
+        "message": {
+          "token": "synthetic-device-token",
+          "data": {
+            "axon_kind": "room_read",
+            "account_id": "00000000-0000-0000-0000-000000000001",
+            "room_id": "!room:example",
+            "tag": "fc3aa0355db745558129d0b537867eed"
+          },
+          "android": { "priority": "NORMAL" }
+        }
+      }
+    }
+  },
+  "responses": [
+    {
+      "name": "APNs accepted",
+      "provider": "apns",
+      "status": 200,
+      "body": "",
+      "outcome": "sent",
+      "delete_registration": false
+    },
+    {
+      "name": "APNs invalidated the current registration",
+      "provider": "apns",
+      "status": 410,
+      "body": "{\"reason\":\"Unregistered\",\"timestamp\":2000}",
+      "outcome": "apns_unregistered",
+      "timestamp_ms": 2000,
+      "registration_updated_ms": 1000,
+      "delete_registration": true
+    },
+    {
+      "name": "APNs invalidation predates a refresh",
+      "provider": "apns",
+      "status": 410,
+      "body": "{\"reason\":\"Unregistered\",\"timestamp\":2000}",
+      "outcome": "apns_unregistered",
+      "timestamp_ms": 2000,
+      "registration_updated_ms": 3000,
+      "delete_registration": false
+    },
+    {
+      "name": "APNs invalidation and refresh have the same timestamp",
+      "provider": "apns",
+      "status": 410,
+      "body": "{\"reason\":\"Unregistered\",\"timestamp\":2000}",
+      "outcome": "apns_unregistered",
+      "timestamp_ms": 2000,
+      "registration_updated_ms": 2000,
+      "delete_registration": false
+    },
+    {
+      "name": "APNs invalidation without a timestamp",
+      "provider": "apns",
+      "status": 410,
+      "body": "{\"reason\":\"Unregistered\"}",
+      "outcome": "apns_unregistered",
+      "delete_registration": false
+    },
+    {
+      "name": "APNs invalidation with an unusable timestamp",
+      "provider": "apns",
+      "status": 410,
+      "body": "{\"reason\":\"Unregistered\",\"timestamp\":\"2000\"}",
+      "outcome": "apns_unregistered",
+      "delete_registration": false
+    },
+    {
+      "name": "APNs bad device token",
+      "provider": "apns",
+      "status": 400,
+      "body": "{\"reason\":\"BadDeviceToken\"}",
+      "outcome": "invalid_token",
+      "delete_registration": true
+    },
+    {
+      "name": "APNs oversized payload",
+      "provider": "apns",
+      "status": 400,
+      "body": "{\"reason\":\"PayloadTooLarge\"}",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "APNs bad topic",
+      "provider": "apns",
+      "status": 400,
+      "body": "{\"reason\":\"BadTopic\"}",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "APNs rate limit",
+      "provider": "apns",
+      "status": 429,
+      "body": "",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "FCM accepted",
+      "provider": "fcm",
+      "status": 200,
+      "body": "{\"name\":\"projects/example/messages/1\"}",
+      "outcome": "sent",
+      "delete_registration": false
+    },
+    {
+      "name": "FCM unregistered token",
+      "provider": "fcm",
+      "status": 404,
+      "body": "{\"error\":{\"status\":\"UNREGISTERED\"}}",
+      "outcome": "invalid_token",
+      "delete_registration": true
+    },
+    {
+      "name": "FCM invalid argument",
+      "provider": "fcm",
+      "status": 400,
+      "body": "{\"error\":{\"status\":\"INVALID_ARGUMENT\"}}",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "FCM sender mismatch",
+      "provider": "fcm",
+      "status": 403,
+      "body": "{\"error\":{\"status\":\"SENDER_ID_MISMATCH\"}}",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "FCM expired provider credential",
+      "provider": "fcm",
+      "status": 401,
+      "body": "{\"error\":{\"status\":\"UNAUTHENTICATED\"}}",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "FCM quota exceeded",
+      "provider": "fcm",
+      "status": 429,
+      "body": "{\"error\":{\"status\":\"QUOTA_EXCEEDED\"}}",
+      "outcome": "failed",
+      "delete_registration": false
+    },
+    {
+      "name": "FCM unrecognized not-found response",
+      "provider": "fcm",
+      "status": 404,
+      "body": "not json",
+      "outcome": "failed",
+      "delete_registration": false
+    }
+  ]
+}

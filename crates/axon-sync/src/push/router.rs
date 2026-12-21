@@ -17,13 +17,12 @@ use axon_core::PushMaterial;
 use axon_store::{PushTarget, Store};
 use tokio::sync::{mpsc, Notify};
 
-use super::deliver::SharedBanner;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::decision::{self, RoomState};
-use super::deliver::LiveTransport;
+use super::deliver::{Delivery, SharedBanner};
 use super::message::PushMessage;
 
 /// How long a slot or an unpaired rise lives. Matches the unread resweep.
@@ -350,7 +349,7 @@ pub(crate) fn spawn(
     let control = Arc::new(Control::new());
     let snapshot = Arc::new(RwLock::new(Arc::new(Vec::new())));
     let ready = Arc::new(Notify::new());
-    let transport = Arc::new(LiveTransport::new(store.clone(), material));
+    let delivery = Arc::new(Delivery::new(store.clone(), material));
 
     let reload_cancel = cancel.clone();
     let reload_store = store.clone();
@@ -383,7 +382,7 @@ pub(crate) fn spawn(
             RouterLoop {
                 snapshot: decision_snapshot,
                 control: decision_control,
-                transport,
+                delivery,
                 shutdown: cancel,
             },
             ready,
@@ -459,7 +458,7 @@ async fn reap_loop(store: Store, changed: Arc<Notify>, cancel: CancellationToken
 struct RouterLoop {
     snapshot: Arc<RwLock<Arc<Vec<PushTarget>>>>,
     control: Arc<Control>,
-    transport: Arc<LiveTransport>,
+    delivery: Arc<Delivery>,
     shutdown: CancellationToken,
 }
 
@@ -713,8 +712,8 @@ fn start_job(
         key: job.key(),
         control: Arc::clone(&router.control),
     };
-    let transport = Arc::clone(&router.transport);
-    tokio::spawn(run_send(job, transport, cancel, finish));
+    let delivery = Arc::clone(&router.delivery);
+    tokio::spawn(run_send(job, delivery, cancel, finish));
 }
 
 /// The scheduler marks a job in flight before this runs. Dropping the guard
@@ -735,12 +734,7 @@ impl Drop for Finish {
     }
 }
 
-async fn run_send(
-    job: Job,
-    transport: Arc<LiveTransport>,
-    cancel: CancellationToken,
-    finish: Finish,
-) {
+async fn run_send(job: Job, delivery: Arc<Delivery>, cancel: CancellationToken, finish: Finish) {
     let send = async {
         match &job.work {
             Work::Alert {
@@ -749,7 +743,7 @@ async fn run_send(
                 message,
                 banner,
             } => {
-                transport
+                delivery
                     .deliver(&job.target, *account_id, room_id, message, banner, &cancel)
                     .await;
             }
@@ -757,11 +751,11 @@ async fn run_send(
                 account_id,
                 room_id,
             } => {
-                transport
+                delivery
                     .deliver_room_read(&job.target, *account_id, room_id, &cancel)
                     .await;
             }
-            Work::Badge => transport.deliver_badge(&job.target, &cancel).await,
+            Work::Badge => delivery.deliver_badge(&job.target, &cancel).await,
         }
     };
     tokio::select! {
