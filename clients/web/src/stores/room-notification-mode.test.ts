@@ -235,6 +235,24 @@ it('lets a read started after a write win over the write', async () => {
   expect(h.store.state.value.value).toEqual(modeFor('all'))
 })
 
+it("leaves a write's answer alone when the caller's own read starts after it", async () => {
+  const h = harness()
+  h.store.show({ accountId: ACCOUNT, roomId: ROOM })
+  await vi.waitFor(() => expect(h.store.state.value.value).not.toBeNull())
+  h.hold()
+  const write = h.store.set(ACCOUNT, ROOM, 'mute')
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The room menu or `/unmute` asks about the room the panel is saving.
+  const read = h.store.read(ACCOUNT, ROOM)
+  await vi.waitFor(() => expect(h.heldCount()).toBe(2))
+  h.modes.set(ROOM, 'default')
+  h.releaseOne(1)
+  expect(await read).toEqual({ ok: true, value: modeFor('default') })
+  h.release()
+  await write
+  expect(h.store.state.value.value).toEqual(modeFor('mute'))
+})
+
 it('writes a room that is not shown without touching the shown state', async () => {
   const h = harness()
   h.store.show({ accountId: ACCOUNT, roomId: ROOM })

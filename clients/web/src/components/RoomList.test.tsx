@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { spaceReadHandlers } from '../test/room-details'
@@ -14,6 +20,7 @@ import {
   onTestFinished,
   vi,
 } from 'vitest'
+import { NOTIFICATION_SETTINGS_CHANGED, type LiveFrame } from '../api/frames'
 import { SINGLE_PANE_QUERY } from '../layout'
 import { ServicesContext } from '../services'
 import { roomKey } from '../stores/room-list'
@@ -461,6 +468,7 @@ function roomPointerEvent(
     pointerType: string
     clientX: number
     clientY: number
+    isPrimary?: boolean
   },
 ): Event {
   const event = new MouseEvent(type, {
@@ -474,6 +482,7 @@ function roomPointerEvent(
     pointerType: init.pointerType,
     clientX: init.clientX,
     clientY: init.clientY,
+    isPrimary: init.isPrimary ?? true,
   })) {
     Object.defineProperty(event, key, { configurable: true, value })
   }
@@ -1295,6 +1304,549 @@ describe('RoomList', () => {
     changeSelect(getByLabelText('Account'), OTHER_ACCOUNT)
     expect(await findByText('Work')).toBeTruthy()
     expect(queryByText('Ops')).toBeNull()
+  })
+})
+
+describe('RoomList room menu (ADR 0145 § 5)', () => {
+  const MODE_ROUTE = `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/notification-mode`
+  const DIRECT_ROUTE = `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/direct`
+
+  /** Record the modes written, answering each as the server would. */
+  function recordModes(): string[] {
+    const modes: string[] = []
+    server.use(
+      http.put(MODE_ROUTE, async ({ request }) => {
+        const { mode } = (await request.json()) as { mode: string }
+        modes.push(mode)
+        return HttpResponse.json({
+          data: { mode, effective_mode: mode === 'default' ? 'all' : mode },
+        })
+      }),
+    )
+    return modes
+  }
+
+  function recordTags(): string[] {
+    const writes: string[] = []
+    const record =
+      (method: string) =>
+      ({ params }: { params: Record<string, unknown> }) => {
+        writes.push(`${method} ${String(params.roomId)} ${String(params.tag)}`)
+        return HttpResponse.json({ data: {} })
+      }
+    const route = `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/tags/:tag`
+    server.use(
+      http.put(route, record('PUT')),
+      http.delete(route, record('DELETE')),
+    )
+    return writes
+  }
+
+  const rowOf = async (view: ReturnType<typeof renderPage>, name: string) =>
+    (await view.findByText(name)).closest<HTMLAnchorElement>('a.room-link')!
+
+  async function openMenu(view: ReturnType<typeof renderPage>, name: string) {
+    const row = await rowOf(view, name)
+    row.focus()
+    fireEvent.contextMenu(row, { clientX: 30, clientY: 40 })
+    return view.findByRole('menu', { name: `Actions for ${name}` })
+  }
+
+  const item = (menu: HTMLElement, name: string) =>
+    [...menu.querySelectorAll<HTMLButtonElement>('[role^=menuitem]')].find(
+      (button) =>
+        button.querySelector('.room-menu-label')?.textContent === name,
+    )!
+
+  const checks = (menu: HTMLElement) =>
+    Object.fromEntries(
+      [
+        ...menu.querySelectorAll<HTMLButtonElement>('[role=menuitemcheckbox]'),
+      ].map((button) => [
+        button.querySelector('.room-menu-label')?.textContent,
+        button.getAttribute('aria-checked'),
+      ]),
+    )
+
+  it('opens on right-click with the room’s current settings', async () => {
+    const view = renderPage([
+      {
+        ...OPS,
+        notification_mode: 'mute',
+        tags: [{ name: 'm.lowpriority' }],
+      },
+      {
+        ...DM,
+        notification_mode: 'mentions_and_keywords',
+        tags: [{ name: 'm.favourite', order: 0.5 }],
+      },
+    ])
+    expect(checks(await openMenu(view, 'Ops'))).toEqual({
+      Mute: 'true',
+      Favorite: 'false',
+      'Low priority': 'true',
+      'Direct message': 'false',
+    })
+    // A second right-click moves the one menu to the other row.
+    expect(checks(await openMenu(view, 'Bob'))).toEqual({
+      Mute: 'false',
+      Favorite: 'true',
+      'Low priority': 'false',
+      'Direct message': 'true',
+    })
+    expect(view.getAllByRole('menu')).toHaveLength(1)
+  })
+
+  it('mutes a room, and unmutes it to the account default', async () => {
+    const modes = recordModes()
+    const view = renderPage([
+      { ...OPS, notification_mode: 'all' },
+      { ...DM, notification_mode: 'mute' },
+    ])
+    fireEvent.click(item(await openMenu(view, 'Ops'), 'Mute'))
+    await waitFor(() => expect(modes).toEqual(['mute']))
+    expect(view.queryByRole('menu')).toBeNull()
+
+    fireEvent.click(item(await openMenu(view, 'Bob'), 'Mute'))
+    await waitFor(() => expect(modes).toEqual(['mute', 'default']))
+  })
+
+  it('asks for the mode when the list does not carry it, and waits for it', async () => {
+    const modes = recordModes()
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.get(MODE_ROUTE, async () => {
+        await answered
+        return HttpResponse.json({
+          data: { mode: 'mute', effective_mode: 'mute' },
+        })
+      }),
+    )
+    const view = renderPage([OPS])
+    const menu = await openMenu(view, 'Ops')
+    const mute = item(menu, 'Mute')
+    expect(checks(menu).Mute).toBe('mixed')
+    expect(mute.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(mute)
+    // Too early to know which way to toggle.
+    fireEvent.click(mute)
+    expect(view.getByRole('menu')).toBe(menu)
+
+    answer()
+    await waitFor(() => expect(checks(menu).Mute).toBe('true'))
+    expect(mute.hasAttribute('aria-disabled')).toBe(false)
+    fireEvent.click(mute)
+    await waitFor(() => expect(modes).toEqual(['default']))
+  })
+
+  it('asks again when the mode changes elsewhere while the menu is open', async () => {
+    const modes = recordModes()
+    let current = 'mute'
+    let reads = 0
+    server.use(
+      http.get(MODE_ROUTE, () => {
+        reads += 1
+        return HttpResponse.json({
+          data: { mode: current, effective_mode: 'mute' },
+        })
+      }),
+    )
+    const listeners = new Set<(frame: LiveFrame) => void>()
+    const view = renderPage([OPS], (services) => {
+      services.live.subscribe = (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+    })
+    const menu = await openMenu(view, 'Ops')
+    await waitFor(() => expect(checks(menu).Mute).toBe('true'))
+
+    current = 'all'
+    const changed = (accountId: string) =>
+      act(() => {
+        for (const listener of [...listeners])
+          listener({
+            type: NOTIFICATION_SETTINGS_CHANGED,
+            accountId,
+            payload: {},
+          })
+      })
+    changed('another-account')
+    expect(checks(menu).Mute).toBe('true')
+    changed(String(OPS.account_id))
+    // The old answer is not trusted while the new one is on its way.
+    expect(checks(menu).Mute).toBe('mixed')
+    await waitFor(() => expect(checks(menu).Mute).toBe('false'))
+    expect(reads).toBe(2)
+    fireEvent.click(item(menu, 'Mute'))
+    await waitFor(() => expect(modes).toEqual(['mute']))
+  })
+
+  it('says why it cannot mute when the mode could not be read', async () => {
+    const modes = recordModes()
+    server.use(
+      http.get(MODE_ROUTE, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    const view = renderPage([OPS])
+    const mute = item(await openMenu(view, 'Ops'), 'Mute')
+    await waitFor(() => expect(mute.hasAttribute('aria-disabled')).toBe(false))
+    // Only a user who asked for it hears about it.
+    expect(view.queryByRole('alert')).toBeNull()
+    fireEvent.click(mute)
+    expect((await view.findByRole('alert')).textContent).toContain(
+      'Ops: homeserver said no',
+    )
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(modes).toEqual([])
+  })
+
+  it('names the room when a write is refused', async () => {
+    server.use(
+      http.put(MODE_ROUTE, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    fireEvent.click(item(await openMenu(view, 'Ops'), 'Mute'))
+    const alert = await view.findByRole('alert')
+    expect(alert.textContent).toContain(
+      'Ops: Could not change notifications: homeserver said no',
+    )
+  })
+
+  it('writes the favorite and low-priority tags', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }, DM])
+    // After `renderPage`, whose own tag handlers would otherwise come first.
+    const writes = recordTags()
+    fireEvent.click(item(await openMenu(view, 'Ops'), 'Favorite'))
+    await waitFor(() => expect(writes).toEqual(['PUT !ops:hs m.favourite']))
+    expect(checks(await openMenu(view, 'Ops')).Favorite).toBe('true')
+
+    fireEvent.click(item(view.getByRole('menu'), 'Low priority'))
+    await waitFor(() =>
+      expect(writes.slice(1).sort()).toEqual([
+        'DELETE !ops:hs m.favourite',
+        'PUT !ops:hs m.lowpriority',
+      ]),
+    )
+    expect(checks(await openMenu(view, 'Ops'))).toMatchObject({
+      Favorite: 'false',
+      'Low priority': 'true',
+    })
+  })
+
+  it('marks a room as a direct message', async () => {
+    const writes: string[] = []
+    server.use(
+      http.put(DIRECT_ROUTE, ({ params }) => {
+        writes.push(String(params.roomId))
+        return HttpResponse.json({ data: {} })
+      }),
+    )
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    fireEvent.click(item(await openMenu(view, 'Ops'), 'Direct message'))
+    await waitFor(() => expect(writes).toEqual(['!ops:hs']))
+    const row = await rowOf(view, 'Ops')
+    await waitFor(() => expect(row.querySelector('.badge.dm')).toBeTruthy())
+  })
+
+  it('copies a matrix.to link, by alias where the room has one', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    const view = renderPage([
+      { ...OPS, notification_mode: 'default' },
+      { ...LOUNGE, notification_mode: 'default' },
+      { ...DM, room_id: '!v12room', notification_mode: 'default' },
+    ])
+    const menu = await openMenu(view, 'Ops')
+    fireEvent.click(item(menu, 'Copy link'))
+    await waitFor(() => expect(item(menu, 'Link copied')).toBeTruthy())
+    const announced = () =>
+      view
+        .getAllByRole('status')
+        .filter((region) => region.textContent === 'Link copied')
+    expect(announced()).toHaveLength(1)
+    expect(menu.contains(announced()[0])).toBe(false)
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull(), {
+      timeout: 2000,
+    })
+    expect(announced()).toHaveLength(1)
+    const lounge = await openMenu(view, '#lounge:hs')
+    // Emptied, so that the next copy is announced as well.
+    expect(announced()).toHaveLength(0)
+    fireEvent.click(item(lounge, 'Copy link'))
+    // A room id with no server of its own joins through the account's.
+    fireEvent.click(item(await openMenu(view, 'Bob'), 'Copy link'))
+    expect(writeText.mock.calls.flat()).toEqual([
+      'https://matrix.to/#/!ops%3Ahs?via=hs',
+      'https://matrix.to/#/%23lounge%3Ahs',
+      'https://matrix.to/#/!v12room?via=example.org',
+    ])
+  })
+
+  it('keeps the menu open to say a copy failed', async () => {
+    vi.stubGlobal('navigator', {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error('denied')) },
+    })
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    const menu = await openMenu(view, 'Ops')
+    fireEvent.click(item(menu, 'Copy link'))
+    await waitFor(() => expect(item(menu, 'Could not copy link')).toBeTruthy())
+    expect(view.getByRole('menu')).toBeTruthy()
+  })
+
+  it('works from the keyboard and gives the row its focus back', async () => {
+    const view = renderPage([
+      { ...OPS, notification_mode: 'default' },
+      { ...DM, notification_mode: 'default' },
+    ])
+    const row = await rowOf(view, 'Ops')
+    row.focus()
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true })
+    const menu = await view.findByRole('menu')
+    expect(document.activeElement).toBe(item(menu, 'Mute'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
+    expect(document.activeElement).toBe(item(menu, 'Copy link'))
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+    expect(document.activeElement).toBe(item(menu, 'Favorite'))
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(row)
+
+    // An action moves the row, and the focus goes with it.
+    fireEvent.keyDown(row, { key: 'ContextMenu' })
+    fireEvent.click(item(await view.findByRole('menu'), 'Low priority'))
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(row.dataset.index).toBe('1')
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('opens from the row’s button, and a second press closes it', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    const button = await view.findByRole('button', { name: 'Actions for Ops' })
+    const press = () => {
+      fireEvent(
+        button,
+        roomPointerEvent('pointerdown', {
+          pointerId: 1,
+          pointerType: 'mouse',
+          clientX: 0,
+          clientY: 0,
+        }),
+      )
+      fireEvent.click(button, { detail: 1 })
+    }
+    press()
+    expect(await view.findByRole('menu')).toBeTruthy()
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    press()
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    press()
+    fireEvent.keyDown(await view.findByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(button)
+
+    press()
+    fireEvent.click(item(await view.findByRole('menu'), 'Low priority'))
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(button)
+  })
+
+  it('closes on an Escape that comes before the first paint', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    const row = await rowOf(view, 'Ops')
+    row.focus()
+    // Once the menu has mounted and taken the focus, but before its effects.
+    const escaped = new Promise<boolean>((resolve) => {
+      const onFocus = ({ target }: FocusEvent) => {
+        if (
+          !(target instanceof Element) ||
+          target.closest('[role=menu]') === null
+        )
+          return
+        document.removeEventListener('focusin', onFocus)
+        queueMicrotask(() => {
+          fireEvent.keyDown(target, { key: 'Escape' })
+          resolve(true)
+        })
+      }
+      document.addEventListener('focusin', onFocus)
+    })
+    // Not `fireEvent`, whose `act` would run the effects too soon.
+    row.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    expect(await escaped).toBe(true)
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(row)
+  })
+
+  it('closes when the window is resized', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    await openMenu(view, 'Ops')
+    fireEvent(window, new Event('resize'))
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+  })
+
+  describe('touch', () => {
+    const touch = (type: string, at: { x: number; y: number }) =>
+      roomPointerEvent(type, {
+        pointerId: 1,
+        pointerType: 'touch',
+        clientX: at.x,
+        clientY: at.y,
+      })
+    const realClick = () =>
+      new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })
+    const at = { x: 20, y: 20 }
+    const holdFor = (ms: number) => vi.advanceTimersByTime(ms)
+    const startTimers = () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      onTestFinished(() => {
+        vi.useRealTimers()
+      })
+    }
+
+    it('a hold opens the menu, and its release neither opens the room nor picks an item', async () => {
+      history.replaceState(null, '', '/')
+      const modes = recordModes()
+      const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+      const row = await rowOf(view, 'Ops')
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      holdFor(600)
+      vi.useRealTimers()
+      const menu = await view.findByRole('menu')
+      // Opening under a finger takes no focus, so no soft keyboard moves.
+      expect(menu.contains(document.activeElement)).toBe(false)
+
+      row.dispatchEvent(touch('pointerup', at))
+      // Chromium and WebKit send the release's click to the row; Android's
+      // WebView can send it to whatever is under the finger by then.
+      row.dispatchEvent(realClick())
+      item(menu, 'Mute').dispatchEvent(realClick())
+      document
+        .querySelector('.context-menu-backdrop')!
+        .dispatchEvent(realClick())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(location.pathname).toBe('/')
+      expect(view.getByRole('menu')).toBeTruthy()
+
+      // A tap that begins on an item is a choice.
+      item(menu, 'Mute').dispatchEvent(touch('pointerdown', at))
+      item(menu, 'Mute').dispatchEvent(realClick())
+      await waitFor(() => expect(modes).toEqual(['mute']))
+      expect(view.queryByRole('menu')).toBeNull()
+    })
+
+    it('a held menu outlasts a change of height, but not of width', async () => {
+      const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+      const row = await rowOf(view, 'Ops')
+      row.getBoundingClientRect = () => new DOMRect(0, 450, 200, 50)
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      // `act`, so that the menu is listening for a resize by the end of it.
+      act(() => void holdFor(600))
+      vi.useRealTimers()
+      const menu = await view.findByRole('menu')
+      const { innerWidth, innerHeight } = window
+      onTestFinished(() => {
+        Object.assign(window, { innerWidth, innerHeight })
+      })
+      expect(menu.style.top).toBe('500px')
+      window.innerHeight = 300
+      act(() => void window.dispatchEvent(new Event('resize')))
+      expect(view.getByRole('menu')).toBe(menu)
+      // Placed again for the height there is now.
+      expect(menu.style.top).toBe('296px')
+
+      window.innerWidth = innerWidth - 100
+      act(() => void window.dispatchEvent(new Event('resize')))
+      await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    })
+
+    it('a scroll cancels the hold', async () => {
+      const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+      const row = await rowOf(view, 'Ops')
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      row.dispatchEvent(touch('pointermove', { x: 20, y: 45 }))
+      holdFor(600)
+      row.dispatchEvent(touch('pointercancel', { x: 20, y: 45 }))
+      vi.useRealTimers()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(view.queryByRole('menu')).toBeNull()
+    })
+
+    it('a reorder that begins during the hold cancels it', async () => {
+      const view = renderPage([
+        {
+          ...OPS,
+          notification_mode: 'default',
+          tags: [{ name: 'm.favourite', order: 0.5 }],
+        },
+      ])
+      const row = await rowOf(view, 'Ops')
+      const reorder = await view.findByRole('button', {
+        name: 'Reorder favorites',
+      })
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      holdFor(300)
+      fireEvent.click(reorder)
+      holdFor(300)
+      vi.useRealTimers()
+      await view.findByRole('button', { name: 'Done reordering favorites' })
+      expect(view.queryByRole('menu')).toBeNull()
+    })
+
+    it('leaves the hold to dragging in reorder mode', async () => {
+      const view = renderPage([
+        {
+          ...OPS,
+          notification_mode: 'default',
+          tags: [{ name: 'm.favourite', order: 0.5 }],
+        },
+      ])
+      const row = await rowOf(view, 'Ops')
+      const drag = () => {
+        const event = new Event('dragstart', {
+          bubbles: true,
+          cancelable: true,
+        })
+        Object.defineProperty(event, 'dataTransfer', { value: null })
+        row.dispatchEvent(event)
+        return event.defaultPrevented
+      }
+      // The finger's drag is refused even where a mouse is the primary pointer,
+      // as here, and the row itself stays draggable for it.
+      expect(row.getAttribute('draggable')).toBe('true')
+      row.dispatchEvent(touch('pointerdown', at))
+      row.dispatchEvent(touch('pointerup', at))
+      expect(drag()).toBe(true)
+
+      fireEvent.click(
+        await view.findByRole('button', { name: 'Reorder favorites' }),
+      )
+      await view.findByRole('button', { name: 'Done reordering favorites' })
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      holdFor(600)
+      vi.useRealTimers()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(view.queryByRole('menu')).toBeNull()
+      expect(drag()).toBe(false)
+    })
   })
 })
 

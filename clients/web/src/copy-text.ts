@@ -4,6 +4,7 @@ import { isTauriRuntime } from './platform'
 /** Where a copy was triggered from; a closed set, since it is persisted. */
 export type CopySource =
   | 'link-click'
+  | 'room-link-click'
   | 'body-dblclick'
   | 'body-action'
   | 'body-retry-click'
