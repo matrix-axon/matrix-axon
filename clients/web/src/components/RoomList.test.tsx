@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+} from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { spaceReadHandlers } from '../test/room-details'
@@ -14,6 +20,7 @@ import {
   onTestFinished,
   vi,
 } from 'vitest'
+import { NOTIFICATION_SETTINGS_CHANGED, type LiveFrame } from '../api/frames'
 import { SINGLE_PANE_QUERY } from '../layout'
 import { ServicesContext } from '../services'
 import { roomKey } from '../stores/room-list'
@@ -1433,6 +1440,49 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     await waitFor(() => expect(modes).toEqual(['default']))
   })
 
+  it('asks again when the mode changes elsewhere while the menu is open', async () => {
+    const modes = recordModes()
+    let current = 'mute'
+    let reads = 0
+    server.use(
+      http.get(MODE_ROUTE, () => {
+        reads += 1
+        return HttpResponse.json({
+          data: { mode: current, effective_mode: 'mute' },
+        })
+      }),
+    )
+    const listeners = new Set<(frame: LiveFrame) => void>()
+    const view = renderPage([OPS], (services) => {
+      services.live.subscribe = (listener) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+    })
+    const menu = await openMenu(view, 'Ops')
+    await waitFor(() => expect(checks(menu).Mute).toBe('true'))
+
+    current = 'all'
+    const changed = (accountId: string) =>
+      act(() => {
+        for (const listener of [...listeners])
+          listener({
+            type: NOTIFICATION_SETTINGS_CHANGED,
+            accountId,
+            payload: {},
+          })
+      })
+    changed('another-account')
+    expect(checks(menu).Mute).toBe('true')
+    changed(String(OPS.account_id))
+    // The old answer is not trusted while the new one is on its way.
+    expect(checks(menu).Mute).toBe('mixed')
+    await waitFor(() => expect(checks(menu).Mute).toBe('false'))
+    expect(reads).toBe(2)
+    fireEvent.click(item(menu, 'Mute'))
+    await waitFor(() => expect(modes).toEqual(['mute']))
+  })
+
   it('says why it cannot mute when the mode could not be read', async () => {
     const modes = recordModes()
     server.use(
@@ -1520,10 +1570,20 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     const menu = await openMenu(view, 'Ops')
     fireEvent.click(item(menu, 'Copy link'))
     await waitFor(() => expect(item(menu, 'Link copied')).toBeTruthy())
+    const announced = () =>
+      view
+        .getAllByRole('status')
+        .filter((region) => region.textContent === 'Link copied')
+    expect(announced()).toHaveLength(1)
+    expect(menu.contains(announced()[0])).toBe(false)
     await waitFor(() => expect(view.queryByRole('menu')).toBeNull(), {
       timeout: 2000,
     })
-    fireEvent.click(item(await openMenu(view, '#lounge:hs'), 'Copy link'))
+    expect(announced()).toHaveLength(1)
+    const lounge = await openMenu(view, '#lounge:hs')
+    // Emptied, so that the next copy is announced as well.
+    expect(announced()).toHaveLength(0)
+    fireEvent.click(item(lounge, 'Copy link'))
     // A room id with no server of its own joins through the account's.
     fireEvent.click(item(await openMenu(view, 'Bob'), 'Copy link'))
     expect(writeText.mock.calls.flat()).toEqual([
@@ -1602,6 +1662,13 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('closes when the window is resized', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    await openMenu(view, 'Ops')
+    fireEvent(window, new Event('resize'))
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+  })
+
   describe('touch', () => {
     const touch = (type: string, at: { x: number; y: number }) =>
       roomPointerEvent(type, {
@@ -1651,6 +1718,32 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
       item(menu, 'Mute').dispatchEvent(realClick())
       await waitFor(() => expect(modes).toEqual(['mute']))
       expect(view.queryByRole('menu')).toBeNull()
+    })
+
+    it('a held menu outlasts a change of height, but not of width', async () => {
+      const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+      const row = await rowOf(view, 'Ops')
+      row.getBoundingClientRect = () => new DOMRect(0, 450, 200, 50)
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      // `act`, so that the menu is listening for a resize by the end of it.
+      act(() => void holdFor(600))
+      vi.useRealTimers()
+      const menu = await view.findByRole('menu')
+      const { innerWidth, innerHeight } = window
+      onTestFinished(() => {
+        Object.assign(window, { innerWidth, innerHeight })
+      })
+      expect(menu.style.top).toBe('500px')
+      window.innerHeight = 300
+      act(() => void window.dispatchEvent(new Event('resize')))
+      expect(view.getByRole('menu')).toBe(menu)
+      // Placed again for the height there is now.
+      expect(menu.style.top).toBe('296px')
+
+      window.innerWidth = innerWidth - 100
+      act(() => void window.dispatchEvent(new Event('resize')))
+      await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
     })
 
     it('a scroll cancels the hold', async () => {
@@ -1706,6 +1799,9 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
         row.dispatchEvent(event)
         return event.defaultPrevented
       }
+      // The finger's drag is refused even where a mouse is the primary pointer,
+      // as here, and the row itself stays draggable for it.
+      expect(row.getAttribute('draggable')).toBe('true')
       row.dispatchEvent(touch('pointerdown', at))
       row.dispatchEvent(touch('pointerup', at))
       expect(drag()).toBe(true)

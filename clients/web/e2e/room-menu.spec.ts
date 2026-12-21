@@ -76,7 +76,7 @@ test.describe('with a mouse', () => {
     page,
     hasTouch,
   }) => {
-    test.skip(hasTouch, 'touch has no hover, so the button is not displayed')
+    test.skip(hasTouch, 'touch has no hover, so the button never shows')
     await signIn(page)
     await page.goto('/')
     await expectRoomListReady(page)
@@ -150,6 +150,45 @@ test.describe('with a dispatched touch', () => {
     await expect(page).toHaveURL('/')
     await tap()
     await expect(page).toHaveURL(/\/rooms\//)
+  })
+})
+
+test.describe('with a screen reader on touch', () => {
+  test.use({ viewport: { width: 390, height: 780 }, hasTouch: true })
+
+  test('the row’s button is there to activate, and taps pass through it', async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.goto('/')
+    await expectRoomListReady(page)
+    test.skip(
+      await page.evaluate(
+        () => matchMedia('(hover: hover) and (pointer: fine)').matches,
+      ),
+      'this browser still reports a mouse as the primary pointer',
+    )
+    const row = page.locator('.room-list li.room-row').nth(1)
+    // By role, so it must be in the accessibility tree.
+    const button = row.getByRole('button', { name: /^Actions for / })
+    await expect(button).toHaveCount(1)
+    await expect(button).toHaveCSS('opacity', '0')
+
+    // A screen reader activates it with a click that has no pointer behind it.
+    await button.evaluate((element) => (element as HTMLElement).click())
+    await expect(
+      menu(page).getByRole('menuitemcheckbox', { name: 'Mute' }),
+    ).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(menu(page)).toHaveCount(0)
+    await expect(button).toBeFocused()
+
+    // Focused from a keyboard it shows, and takes taps like any button.
+    await button.blur()
+    const box = (await button.boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(page).toHaveURL(/\/rooms\//)
+    await expect(menu(page)).toHaveCount(0)
   })
 })
 

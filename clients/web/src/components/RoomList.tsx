@@ -143,6 +143,7 @@ export function RoomList() {
   const [listDragging, setListDragging] = useState(false)
   const [roomMenu, setRoomMenu] = useState<RoomMenuTarget | null>(null)
   const roomMenuError = useSignal<string | null>(null)
+  const roomMenuStatus = useSignal('')
   const focusAfterMenu = useRef<RoomMenuTarget | null>(null)
   const hold = useTouchHold()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
@@ -936,8 +937,14 @@ export function RoomList() {
           anchor={roomMenu.anchor}
           onClose={closeRoomMenu}
           onError={(message) => (roomMenuError.value = message)}
+          onStatus={(message) => (roomMenuStatus.value = message)}
         />
       )}
+      {/* Always here: a live region is only announced for a change to it, and
+          it must outlast the menu that reports through it. */}
+      <div class="visually-hidden" role="status">
+        {roomMenuStatus}
+      </div>
 
       <div class="room-controls">
         <div class="room-filter-row">
@@ -1308,9 +1315,11 @@ export function RoomList() {
                 hold={hold}
                 touchFirst={coarsePointer}
                 menuOpen={roomMenu?.key === roomKey(room)}
-                onMenu={(anchor, fromButton = false) =>
+                onMenu={(anchor, fromButton = false) => {
+                  // So that copying a second link is a change too.
+                  roomMenuStatus.value = ''
                   setRoomMenu({ key: roomKey(room), index, anchor, fromButton })
-                }
+                }}
               />
             )
           })}
@@ -1506,6 +1515,8 @@ function RoomRow({
   const path = roomListPath(room)
   // A touch hold is the browser's drag gesture too. It opens the menu, so on a
   // touch device a row drags only in reorder mode, and never as a bare link.
+  // Where a mouse is the primary pointer the row stays draggable, and
+  // `onDragStart` refuses the drags a finger starts.
   const draggable =
     touchFirst && !reordering ? false : canReorder ? true : undefined
   const setRoomLink = useCallback(
@@ -1825,8 +1836,9 @@ function RoomRow({
           )}
         </span>
       </a>
-      {/* Hidden by CSS until the row is hovered or focused, and altogether on
-          touch, where a hold opens the same menu. */}
+      {/* Hidden by CSS until the row is hovered or focused. On touch, where a
+          hold opens the same menu, it is for screen readers, which cannot
+          hold, and for an attached keyboard. */}
       {!reordering && (
         <button
           type="button"

@@ -322,7 +322,7 @@ describe('App', () => {
   it('groups connection with the brand and keeps utility actions together', () => {
     const { getByRole } = render(<App services={testServices()} />)
     const brand = getByRole('link', { name: 'axon' })
-    const connection = getByRole('status')
+    const connection = getByRole('status', { name: /^WebSocket/ })
     const threads = getByRole('button', { name: 'Unread threads' })
     const search = getByRole('button', { name: 'Search messages' })
     const settings = getByRole('link', { name: 'Settings' })

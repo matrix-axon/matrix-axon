@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
+import { notificationSettingsChanged } from '../api/frames'
 import { copyText } from '../copy-text'
 import { matrixToRoomLink } from '../matrix-to'
 import { useServices } from '../services'
@@ -34,14 +35,21 @@ export function RoomMenu({
   anchor,
   onClose,
   onError,
+  onStatus,
 }: {
   room: RoomDto
   title: string
   anchor: MenuAnchor
   onClose: (reason: MenuCloseReason) => void
   onError: (message: string | null) => void
+  /**
+   * Say `message` to a screen reader. The region is the caller's: a menu
+   * item's content is presentational, and the menu closes too soon.
+   */
+  onStatus: (message: string) => void
 }) {
-  const { favourites, roomNotificationMode, rooms, settings } = useServices()
+  const { favourites, live, roomNotificationMode, rooms, settings } =
+    useServices()
   const { account_id: accountId, room_id: roomId } = room
   const key = roomKey(room)
   const placement = roomPlacement(room, settings.pinnedRooms.value)
@@ -51,19 +59,31 @@ export function RoomMenu({
 
   // The list carries the mode, except from a server older than v0.3.12 or one
   // that has not captured this room yet. Then the menu asks for it, and Mute
-  // waits for the answer: a guess would mute a muted room again.
+  // waits for the answer: a guess would mute a muted room again. A change made
+  // elsewhere, or a reconnect that may have missed one, asks again. A listed
+  // mode needs neither, because the list re-reads itself on both.
   const listed = room.notification_mode ?? null
   const [asked, setAsked] = useState<RoomNotificationResult | null>(null)
+  const [changes, setChanges] = useState(0)
+  const reconnects = live.reconnects.value
+  useEffect(() => {
+    if (listed !== null) return
+    return live.subscribe((frame) => {
+      if (notificationSettingsChanged(frame) && frame.accountId === accountId)
+        setChanges((count) => count + 1)
+    })
+  }, [live, accountId, listed])
   useEffect(() => {
     if (listed !== null) return
     let open = true
+    setAsked(null)
     void roomNotificationMode.read(accountId, roomId).then((result) => {
       if (open) setAsked(result)
     })
     return () => {
       open = false
     }
-  }, [roomNotificationMode, accountId, roomId, listed])
+  }, [roomNotificationMode, accountId, roomId, listed, changes, reconnects])
   const mode = listed ?? (asked?.ok === true ? asked.value.mode : null)
   const muted = mode === 'mute'
 
@@ -89,6 +109,7 @@ export function RoomMenu({
     const ok = await copyText(matrixToRoomLink(room), 'room-link-click')
     if (!mounted.current) return
     setCopied(ok ? 'copied' : 'failed')
+    onStatus(ok ? 'Link copied' : 'Could not copy link')
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
     closeTimer.current = ok
       ? window.setTimeout(() => onClose('done'), COPIED_VISIBLE_MS)
@@ -166,7 +187,7 @@ export function RoomMenu({
         onClick={() => void copyLink()}
       >
         <MenuIcon>{LINK_ICON}</MenuIcon>
-        <span class="room-menu-label" role="status">
+        <span class="room-menu-label">
           {copied === 'copied'
             ? 'Link copied'
             : copied === 'failed'

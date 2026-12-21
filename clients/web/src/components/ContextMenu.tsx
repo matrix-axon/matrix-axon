@@ -51,10 +51,8 @@ export function ContextMenu({
   const menu = useRef<HTMLDivElement | null>(null)
   const pressed = useRef(false)
   const touch = anchor.touch === true
-  const positionMenu = useCallback(
-    (element: HTMLDivElement | null) => {
-      menu.current = element
-      if (element === null) return
+  const place = useCallback(
+    (element: HTMLDivElement) => {
       const { width, height } = element.getBoundingClientRect()
       const viewport = window.visualViewport
       const left = (viewport?.offsetLeft ?? 0) + EDGE_GAP_PX
@@ -70,9 +68,17 @@ export function ContextMenu({
       const y = anchor.y > maxY && flipped >= top ? flipped : anchor.y
       element.style.left = `${Math.max(left, Math.min(anchor.x, maxX))}px`
       element.style.top = `${Math.max(top, Math.min(y, maxY))}px`
+    },
+    [anchor],
+  )
+  const mountMenu = useCallback(
+    (element: HTMLDivElement | null) => {
+      menu.current = element
+      if (element === null) return
+      place(element)
       if (!touch) menuItems(element)[0]?.focus()
     },
-    [anchor, touch],
+    [place, touch],
   )
 
   useEffect(() => {
@@ -80,14 +86,23 @@ export function ContextMenu({
       if (event.target instanceof Node && !root.current?.contains(event.target))
         onClose('outside')
     }
-    const closeOnResize = () => onClose('outside')
+    const width = window.innerWidth
+    const resized = () => {
+      // On a phone the address bar and the soft keyboard change the height
+      // alone, with the menu's finger perhaps still down.
+      if (touch && window.innerWidth === width && menu.current !== null) {
+        place(menu.current)
+        return
+      }
+      onClose('outside')
+    }
     document.addEventListener('pointerdown', outside)
-    window.addEventListener('resize', closeOnResize)
+    window.addEventListener('resize', resized)
     return () => {
       document.removeEventListener('pointerdown', outside)
-      window.removeEventListener('resize', closeOnResize)
+      window.removeEventListener('resize', resized)
     }
-  }, [onClose])
+  }, [onClose, place, touch])
 
   useShortcuts(
     {
@@ -159,7 +174,7 @@ export function ContextMenu({
           class="context-menu"
           role="menu"
           aria-label={label}
-          ref={positionMenu}
+          ref={mountMenu}
           onKeyDown={onKeyDown}
         >
           {children}

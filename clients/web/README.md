@@ -102,6 +102,7 @@ Turning Favs off exits reorder mode and retains native room-link dragging with a
 
 Right-click a room in the list, or press and hold it on a touch device, to open its menu.
 With a mouse, the **⋯** button on the hovered row opens it too; with a room focused, so does Shift+F10 or the Menu key.
+A screen reader finds the same button on every row, on touch devices too.
 The menu turns **Mute**, **Favorite**, **Low priority**, and **Direct message** on or off, and **Copy link** copies a `matrix.to` link to the room.
 Unmuting returns the room to your account's default, as `/unmute` does.
 
