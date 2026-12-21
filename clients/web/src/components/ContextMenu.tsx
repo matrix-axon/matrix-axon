@@ -115,6 +115,13 @@ export function ContextMenu({
   )
 
   const onKeyDown = (event: KeyboardEvent) => {
+    // The shortcut above starts listening only after the first paint. This one
+    // is here as soon as the menu is.
+    if (event.key === 'Escape' && !event.defaultPrevented) {
+      event.preventDefault()
+      onClose('escape')
+      return
+    }
     if (event.key === 'Tab') {
       onClose('tab')
       return

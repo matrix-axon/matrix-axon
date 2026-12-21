@@ -1662,6 +1662,35 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     expect(document.activeElement).toBe(button)
   })
 
+  it('closes on an Escape that comes before the first paint', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    const row = await rowOf(view, 'Ops')
+    row.focus()
+    // Once the menu has mounted and taken the focus, but before its effects.
+    const escaped = new Promise<boolean>((resolve) => {
+      const onFocus = ({ target }: FocusEvent) => {
+        if (
+          !(target instanceof Element) ||
+          target.closest('[role=menu]') === null
+        )
+          return
+        document.removeEventListener('focusin', onFocus)
+        queueMicrotask(() => {
+          fireEvent.keyDown(target, { key: 'Escape' })
+          resolve(true)
+        })
+      }
+      document.addEventListener('focusin', onFocus)
+    })
+    // Not `fireEvent`, whose `act` would run the effects too soon.
+    row.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    )
+    expect(await escaped).toBe(true)
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(row)
+  })
+
   it('closes when the window is resized', async () => {
     const view = renderPage([{ ...OPS, notification_mode: 'default' }])
     await openMenu(view, 'Ops')
