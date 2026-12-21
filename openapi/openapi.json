@@ -1282,6 +1282,136 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/encryption/recovery": {
+      "post": {
+        "tags": [
+          "accounts"
+        ],
+        "summary": "Set up or reset Matrix encryption recovery",
+        "description": "Setup creates keys only when absent, or enables recovery for an existing\nidentity this device fully controls. Prepare reset creates a confirmation\nflow. Confirm reset can replace cross-signing and delete all homeserver room\nkey backup versions. Respond to a password or OAuth challenge with the\nauthenticate action. Waiting steps expire after five minutes.\nA completed response delivers the new recovery key once.",
+        "operationId": "change_encryption_recovery",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EncryptionRecoveryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Confirmation, authentication challenge, completion, or cancellation",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_EncryptionRecoveryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or wrong action for this flow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Recent sign-in required or Matrix authentication failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such account or pending step",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Account, identity, backup, or flow state conflicts with this action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 10 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Homeserver failure or timeout",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/events/{event_id}": {
       "get": {
         "tags": [
@@ -13391,6 +13521,113 @@
           }
         }
       },
+      "ApiResponse_EncryptionRecoveryResponse": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "flow_id",
+                  "status"
+                ],
+                "properties": {
+                  "flow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "confirm_reset"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "flow_id",
+                  "status"
+                ],
+                "properties": {
+                  "flow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "password"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "flow_id",
+                  "approval_url",
+                  "status"
+                ],
+                "properties": {
+                  "approval_url": {
+                    "type": "string"
+                  },
+                  "flow_id": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "oauth"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "recovery_key",
+                  "status"
+                ],
+                "properties": {
+                  "recovery_key": {
+                    "type": "string",
+                    "description": "Save this recovery key now. It is returned only in this response."
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "complete"
+                    ]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "cancelled"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
       "ApiResponse_EventDto": {
         "type": "object",
         "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
@@ -18271,6 +18508,200 @@
             "$ref": "#/components/schemas/DefaultNotificationModeDto"
           }
         }
+      },
+      "EncryptionRecoveryRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "setup"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "prepare_reset"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "flow_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "confirm_reset"
+                ]
+              },
+              "flow_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "flow_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "authenticate"
+                ]
+              },
+              "flow_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "password": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Required for a password challenge. Omit after approving an OAuth challenge."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "flow_id",
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "cancel"
+                ]
+              },
+              "flow_id": {
+                "type": "string",
+                "format": "uuid"
+              }
+            }
+          }
+        ]
+      },
+      "EncryptionRecoveryResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "flow_id",
+              "status"
+            ],
+            "properties": {
+              "flow_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "confirm_reset"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "flow_id",
+              "status"
+            ],
+            "properties": {
+              "flow_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "password"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "flow_id",
+              "approval_url",
+              "status"
+            ],
+            "properties": {
+              "approval_url": {
+                "type": "string"
+              },
+              "flow_id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "oauth"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "recovery_key",
+              "status"
+            ],
+            "properties": {
+              "recovery_key": {
+                "type": "string",
+                "description": "Save this recovery key now. It is returned only in this response."
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "complete"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "cancelled"
+                ]
+              }
+            }
+          }
+        ]
       },
       "ErrorBody": {
         "type": "object",

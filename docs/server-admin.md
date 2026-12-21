@@ -176,6 +176,34 @@ With the setting on, an encrypted send (a message, media, sticker or edit) that 
 Reactions are sent unencrypted, so the setting never refuses them.
 Each refused send is logged at info as `send refused: insecure device exclusion`, with `account_id`, `room_id`, `code` and `affected_user_ids`.
 
+### Set up or reset Matrix encryption recovery
+
+Use `POST /v1/accounts/{account_id}/encryption/recovery` with a long-lived Axon token or an Axon session signed in within the last ten minutes.
+The endpoint returns a JSON `data` object with a `status`.
+Keep requests and responses out of shell history, logs and files.
+
+- Send `{"action":"setup"}` to create the account's first cross-signing identity and enable recovery.
+  Setup can also finish enabling recovery when the device already holds the complete current signing identity and the account has no active Secret Storage key.
+  To use existing Secret Storage, import its recovery key through the recovery-key endpoint.
+- When the existing identity is lost, send `{"action":"prepare_reset"}`.
+  The server returns `confirm_reset` and a `flow_id`.
+  Before confirming, understand that reset replaces the identity and Secret Storage and deletes the homeserver's existing room-key backup versions.
+  Other devices may need to verify again.
+  If keys exist only in a deleted backup, its encrypted history may become inaccessible.
+  To proceed, send `{"action":"confirm_reset","flow_id":"<flow_id>"}`.
+- On `password`, send `{"action":"authenticate","flow_id":"<flow_id>","password":"<Matrix password>"}`.
+  On `oauth`, open the returned `approval_url` and approve the operation, then send `{"action":"authenticate","flow_id":"<flow_id>"}`.
+  The follow-up must use the initiating Axon credential session.
+  Waiting steps expire after five minutes.
+  To discard a waiting step, send `{"action":"cancel","flow_id":"<flow_id>"}`.
+- On `complete`, save the returned `recovery_key` in a secure place.
+  Axon returns it once.
+  Room keys may still be uploading after this response.
+
+After an interruption, try setup again if Secret Storage has no active key and Axon already holds the current identity.
+If you lost the only response after the new key was published, use another device with access to recovery or explicitly authorize another reset.
+See [ADR 0152](adr/0152-account-encryption-recovery.md) for the lifecycle and authorization details.
+
 ### Selecting a bridge for an encrypted room
 
 Keep **Exclude insecure devices** off for accounts that rely on encrypted bridges.

@@ -359,6 +359,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/encryption/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set up or reset Matrix encryption recovery
+         * @description Setup creates keys only when absent, or enables recovery for an existing
+         *     identity this device fully controls. Prepare reset creates a confirmation
+         *     flow. Confirm reset can replace cross-signing and delete all homeserver room
+         *     key backup versions. Respond to a password or OAuth challenge with the
+         *     authenticate action. Waiting steps expire after five minutes.
+         *     A completed response delivers the new recovery key once.
+         */
+        post: operations["change_encryption_recovery"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/events/{event_id}": {
         parameters: {
             query?: never;
@@ -3319,6 +3344,34 @@ export interface components {
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_EncryptionRecoveryResponse: {
+            data: {
+                /** Format: uuid */
+                flow_id: string;
+                /** @enum {string} */
+                status: "confirm_reset";
+            } | {
+                /** Format: uuid */
+                flow_id: string;
+                /** @enum {string} */
+                status: "password";
+            } | {
+                approval_url: string;
+                /** Format: uuid */
+                flow_id: string;
+                /** @enum {string} */
+                status: "oauth";
+            } | {
+                /** @description Save this recovery key now. It is returned only in this response. */
+                recovery_key: string;
+                /** @enum {string} */
+                status: "complete";
+            } | {
+                /** @enum {string} */
+                status: "cancelled";
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
         ApiResponse_EventDto: {
             /**
              * @description A single timeline event — used both as a timeline element and as the
@@ -5698,6 +5751,55 @@ export interface components {
         EncryptionDefaultsDto: {
             encrypted: components["schemas"]["DefaultNotificationModeDto"];
             unencrypted: components["schemas"]["DefaultNotificationModeDto"];
+        };
+        EncryptionRecoveryRequest: {
+            /** @enum {string} */
+            action: "setup";
+        } | {
+            /** @enum {string} */
+            action: "prepare_reset";
+        } | {
+            /** @enum {string} */
+            action: "confirm_reset";
+            /** Format: uuid */
+            flow_id: string;
+        } | {
+            /** @enum {string} */
+            action: "authenticate";
+            /** Format: uuid */
+            flow_id: string;
+            /** @description Required for a password challenge. Omit after approving an OAuth challenge. */
+            password?: string | null;
+        } | {
+            /** @enum {string} */
+            action: "cancel";
+            /** Format: uuid */
+            flow_id: string;
+        };
+        EncryptionRecoveryResponse: {
+            /** Format: uuid */
+            flow_id: string;
+            /** @enum {string} */
+            status: "confirm_reset";
+        } | {
+            /** Format: uuid */
+            flow_id: string;
+            /** @enum {string} */
+            status: "password";
+        } | {
+            approval_url: string;
+            /** Format: uuid */
+            flow_id: string;
+            /** @enum {string} */
+            status: "oauth";
+        } | {
+            /** @description Save this recovery key now. It is returned only in this response. */
+            recovery_key: string;
+            /** @enum {string} */
+            status: "complete";
+        } | {
+            /** @enum {string} */
+            status: "cancelled";
         };
         /**
          * @description The error body shape: a machine-readable `code` and a human-readable
@@ -9278,6 +9380,100 @@ export interface operations {
             };
             /** @description The homeserver did not answer in time (ADR 0121) */
             504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    change_encryption_recovery: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EncryptionRecoveryRequest"];
+            };
+        };
+        responses: {
+            /** @description Confirmation, authentication challenge, completion, or cancellation */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_EncryptionRecoveryResponse"];
+                };
+            };
+            /** @description Invalid request or wrong action for this flow */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Recent sign-in required or Matrix authentication failed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such account or pending step */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account, identity, backup, or flow state conflicts with this action */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Request body exceeds 10 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Homeserver failure or timeout */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

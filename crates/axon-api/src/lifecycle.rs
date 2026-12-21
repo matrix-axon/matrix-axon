@@ -11,6 +11,9 @@
 //! [`response`](crate::response).
 
 use async_trait::async_trait;
+use axon_core::encryption_recovery::{
+    EncryptionRecoveryCommand, EncryptionRecoveryError, EncryptionRecoveryResult,
+};
 use axon_core::insecure_devices::InsecureDeviceImpact;
 use uuid::Uuid;
 
@@ -208,6 +211,14 @@ pub trait AccountLifecycle: Send + Sync {
         account_id: Uuid,
         recovery_key: &str,
     ) -> Result<RecoverResult, RecoverError>;
+
+    /// Submit an account encryption recovery step for the authenticated session.
+    async fn change_encryption_recovery(
+        &self,
+        account_id: Uuid,
+        session_id: Uuid,
+        command: EncryptionRecoveryCommand,
+    ) -> Result<EncryptionRecoveryResult, EncryptionRecoveryError>;
 
     /// Originate, join-retry (export-only / crash-resume), or kick upload for
     /// megolm key backup on an **active, verified** account (ADR 0098).

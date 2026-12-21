@@ -9,6 +9,7 @@ pub mod account_actions;
 pub mod base_path;
 pub mod config;
 pub mod edit_preview;
+pub mod encryption_recovery;
 pub mod error;
 pub mod image_pack;
 pub mod insecure_devices;

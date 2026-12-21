@@ -415,6 +415,11 @@ fn routes(state: AppState) -> Router {
             post(routes::accounts::recover),
         )
         .route(
+            "/v1/accounts/{account_id}/encryption/recovery",
+            post(routes::encryption_recovery::change_encryption_recovery)
+                .layer(DefaultBodyLimit::max(10 * 1024)),
+        )
+        .route(
             "/v1/accounts/{account_id}/backup/enable",
             post(routes::accounts::enable_backup),
         )

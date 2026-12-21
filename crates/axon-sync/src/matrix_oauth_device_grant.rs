@@ -318,7 +318,7 @@ fn is_presentable_user_code(value: &str) -> bool {
 /// host and no userinfo, within a fixed length. Plain `http` is accepted only
 /// to a loopback host, and only when the homeserver is itself plain-HTTP
 /// loopback. The link is not required to share an origin with the issuer.
-fn validate_verification_uri(value: &str, allow_loopback_http: bool) -> Option<Url> {
+pub(crate) fn validate_verification_uri(value: &str, allow_loopback_http: bool) -> Option<Url> {
     if value.is_empty() || value.len() > MAX_VERIFICATION_URI_BYTES {
         return None;
     }
@@ -334,7 +334,7 @@ fn validate_verification_uri(value: &str, allow_loopback_http: bool) -> Option<U
     Some(url)
 }
 
-fn is_loopback(url: &Url) -> bool {
+pub(crate) fn is_loopback(url: &Url) -> bool {
     url.host_str().is_some_and(|host| {
         let host = host.trim_start_matches('[').trim_end_matches(']');
         host == "localhost"

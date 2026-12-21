@@ -299,7 +299,7 @@ impl<T> AccountClient<T> {
         }
     }
 
-    #[cfg(test)]
+    /// The crypto store paired with this installed client.
     pub(crate) fn recovery_store(&self) -> Option<&SqliteCryptoStore> {
         self.crypto_store.as_deref()
     }

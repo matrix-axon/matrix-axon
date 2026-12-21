@@ -247,3 +247,13 @@ fn room_metadata_documents_typed_authentication_and_database_errors() {
         );
     }
 }
+
+#[test]
+fn encryption_recovery_documents_the_oauth_challenge() {
+    let spec = serde_json::to_value(ApiDoc::openapi()).unwrap();
+    let response = &spec["components"]["schemas"]["EncryptionRecoveryResponse"];
+    assert!(response["oneOf"].as_array().unwrap().iter().any(|variant| {
+        variant["properties"]["status"]["enum"] == serde_json::json!(["oauth"])
+            && variant["properties"]["approval_url"]["type"] == "string"
+    }));
+}
