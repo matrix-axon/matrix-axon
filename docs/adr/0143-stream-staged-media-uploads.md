@@ -82,13 +82,15 @@ If preparation fails, settle it as a definite pre-dispatch failure and release t
 A restart during preparation requeues the accepted attempt.
 
 Commit a dispatch marker immediately before the prepared room-event `PUT` can reach the transport.
-Matrix SDK 0.20 runs preparation and dispatch inside one [`Room::send_raw`](https://docs.rs/matrix-sdk/0.20.0/matrix_sdk/room/struct.Room.html#method.send_raw) future and offers no hook at the final request boundary.
+Matrix SDK 0.21 runs preparation and dispatch inside one [`Room::send_raw`](https://docs.rs/matrix-sdk/0.21.0/matrix_sdk/room/struct.Room.html#method.send_raw) future and offers no hook at the final request boundary.
 The [SDK feasibility spike](https://github.com/matrix-axon/matrix-axon/issues/1260) found no upstream hook or proposal, so Axon carries a pinned `matrix-sdk` patch that shares the SDK's existing preparation path.
 `SendRawMessageLikeEvent::prepare()` runs preparation and reports its encryption decision, and the prepared event takes a `TransmitGuard` that the SDK's HTTP client calls with the serialized request immediately before each hand-off to the transport.
 [`crates/third-party/README.md`](../../crates/third-party/README.md) describes the patch, its `axon-sync` owner ([@ajkessel](https://github.com/ajkessel)), upstreaming, and revalidation on SDK upgrades.
 Run the guard for the final room-event request only.
 It must commit the marker successfully for the current attempt before the transport may proceed, and refuse any transmission the SDK reports as a `Retry`.
-It allows an `AuthResend`, which the SDK makes only after an `M_UNKNOWN_TOKEN` rejection and a successful refresh, unless logout has blocked new event requests.
+It allows an `AuthResend` after an explicit `M_UNKNOWN_TOKEN` rejection unless logout has blocked new event requests.
+If a newer token became available while the request was in flight, the SDK uses it.
+Otherwise the SDK refreshes the token before resending.
 The error the SDK returns for a refused transmission records its reason: a refused `AuthResend` leaves the explicit rejection as the proof, so the attempt settles `failed`, while a refused `Retry` leaves the earlier outcome unknown.
 That proof depends on refusing every `Retry`: the SDK runs its retries before it handles `M_UNKNOWN_TOKEN`, so an allowed retry would let an earlier transmission of unknown outcome precede the rejection.
 The worker records whether its guard allowed any `Retry` and settles a refused `AuthResend` as `outcome_unknown` if it did, so relaxing the guard's policy cannot turn an unknown outcome into a retryable failure.

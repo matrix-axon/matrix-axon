@@ -1,8 +1,9 @@
 //! OAuth 2.0 Device Authorization Grant requests for browser sign-in (ADR 0117).
 //!
-//! matrix-rust-sdk keeps its own device-grant requests private to QR login, so
-//! the two requests live here beside discovery and dynamic registration and
-//! follow the same rules: bounded timeouts, no redirects, size-capped bodies,
+//! The SDK's public device-code login combines polling with session activation.
+//! Axon needs to finish an in-flight poll even on cancellation and control
+//! session adoption separately. As with discovery and dynamic registration,
+//! these requests use bounded timeouts, no redirects, size-capped bodies,
 //! and stable log classifications that never include a response body, the user
 //! code, the device code, or a token.
 

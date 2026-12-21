@@ -699,6 +699,39 @@ mod tests {
         .await
     }
 
+    /// Pin the SDK errors used by the buffered download classifier against
+    /// the same mock homeserver as the streaming path.
+    #[tokio::test]
+    async fn buffered_sdk_distinguishes_bad_ciphertext_from_failed_downloads() {
+        use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+        use matrix_sdk::ruma::events::room::MediaSource;
+
+        let (address, _) = mock_homeserver().await;
+        let client = sdk_client(address, MatrixVersion::V1_11, "good").await;
+        let download_error = async |id: &str| {
+            let mut file = descriptor([0; 32]);
+            file.url = format!("mxc://example.org/{id}").into();
+            let request = MediaRequestParameters {
+                source: MediaSource::Encrypted(Box::new(file)),
+                format: MediaFormat::File,
+            };
+            client
+                .media()
+                .get_media_content(&request, false)
+                .await
+                .unwrap_err()
+        };
+
+        assert!(matches!(
+            download_error("plain").await,
+            matrix_sdk::Error::Io(_)
+        ));
+        assert!(matches!(
+            download_error("broken").await,
+            matrix_sdk::Error::Http(_)
+        ));
+    }
+
     #[tokio::test]
     async fn streams_from_the_authenticated_endpoint_with_identity_encoding() {
         let (address, seen) = mock_homeserver().await;

@@ -96,7 +96,9 @@ Current true-local scenarios:
   render through Axon sync.
 - `true_local_command_surfaces`: `/help` renders without breaking the terminal UI.
 - `true_local_shortcuts_popup`: `/shortcuts` renders keyboard help.
-- `true_local_status_commands`: `/whereami` on Smoke General renders a room version, the public join rule, the encryption snapshot for a room with no encryption event (`no encryption state cached`), and a member loaded from `/members`.
+- `true_local_status_commands`: `/whereami` on Smoke General renders a room version and the public join rule.
+  It accepts either `no encryption state cached` or `not encrypted (absence confirmed by homeserver)` for the room's encryption state.
+  It requires `Full member list available.` and checks the seeded observer's resolved numeric power level, including when the row wraps.
   `/whoami` and `/status` render the account and server lines.
 - `true_local_room_navigation`: switches rooms by name and refreshes rooms.
 - `true_local_send_variants`: sends `//` literal slash text, `/literal`,
@@ -118,7 +120,8 @@ Current true-local scenarios:
 
 The true-local profile assumes `axon-smoke-local-stack` provides:
 
-- `Smoke General`: ordinary chat and send target.
+- `Smoke General` is a public chat and send target with three joined users and no encryption event.
+  The observer has power level 37 and a long Matrix ID that wraps its roster row at the smoke terminal width.
 - `Smoke Timeline`: 60 timestamped messages over several dates for jump and
   history navigation.
 - `Smoke Relations`: edit, reply, reaction, own reaction, formatted HTML,

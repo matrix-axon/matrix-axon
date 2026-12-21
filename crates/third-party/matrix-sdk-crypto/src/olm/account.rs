@@ -20,26 +20,30 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "unstable-msc3814")]
 use hkdf::Hkdf;
 use js_option::JsOption;
 use matrix_sdk_common::deserialized_responses::{
     AlgorithmInfo, DeviceLinkProblem, EncryptionInfo, VerificationLevel, VerificationState,
 };
+#[cfg(feature = "unstable-msc3814")]
+use ruma::api::client::dehydrated_device::{DehydratedDeviceData, DehydratedDeviceV2};
 use ruma::{
     CanonicalJsonValue, DeviceId, DeviceKeyAlgorithm, DeviceKeyId, MilliSecondsSinceUnixEpoch,
     OneTimeKeyAlgorithm, OneTimeKeyId, OwnedDeviceId, OwnedDeviceKeyId, OwnedOneTimeKeyId,
     OwnedUserId, RoomId, SecondsSinceUnixEpoch, UInt, UserId,
-    api::client::{
-        dehydrated_device::{DehydratedDeviceData, DehydratedDeviceV2},
-        keys::{upload_keys, upload_signatures::v3::Request as SignatureUploadRequest},
-    },
+    api::client::keys::{upload_keys, upload_signatures::v3::Request as SignatureUploadRequest},
     canonical_json::to_canonical_value,
     events::{AnyToDeviceEvent, room::history_visibility::HistoryVisibility},
     serde::Raw,
     uint,
 };
-use serde::{Deserialize, Serialize, de::Error};
-use serde_json::value::{RawValue as RawJsonValue, to_raw_value};
+#[cfg(feature = "unstable-msc3814")]
+use serde::de::Error;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue as RawJsonValue;
+#[cfg(feature = "unstable-msc3814")]
+use serde_json::value::to_raw_value;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::{Span, debug, field::debug, info, instrument, trace, warn};
@@ -55,13 +59,14 @@ use super::{
     EncryptionSettings, InboundGroupSession, OutboundGroupSession, PrivateCrossSigningIdentity,
     Session, SessionCreationError as MegolmSessionCreationError, utility::SignJson,
 };
+#[cfg(feature = "unstable-msc3814")]
+use crate::dehydrated_devices::DehydrationError;
 #[cfg(feature = "experimental-algorithms")]
 use crate::types::events::room::encrypted::OlmV2Curve25519AesSha2Content;
 #[cfg(feature = "experimental-x509-identity-verification")]
 use crate::x509::{RawX509Signer, X509Signer};
 use crate::{
     DecryptionSettings, Device, OlmError, SignatureError, TrustRequirement,
-    dehydrated_devices::DehydrationError,
     error::{EventError, OlmResult, SessionCreationError},
     identities::DeviceData,
     olm::SenderData,
@@ -467,6 +472,9 @@ impl Account {
     }
 
     /// Create a new random Olm Account for a dehydrated device
+    // Also built for tests, which need a dehydrated sender to check that we
+    // ignore its to-device events.
+    #[cfg(any(test, feature = "unstable-msc3814"))]
     pub fn new_dehydrated(user_id: &UserId) -> Self {
         let account = InnerAccount::new();
         let device_id: OwnedDeviceId =
@@ -726,10 +734,11 @@ impl Account {
         }
     }
 
-    pub(crate) fn dehydrate(&self, pickle_key: &[u8; 32]) -> Raw<DehydratedDeviceData> {
+    #[cfg(feature = "unstable-msc3814")]
+    pub(crate) fn dehydrate(&self, dehydration_key: &[u8; 32]) -> Raw<DehydratedDeviceData> {
         let dehydration_result = self
             .inner
-            .to_dehydrated_device(pickle_key)
+            .to_dehydrated_device(dehydration_key)
             .expect("We should be able to convert a freshly created Account into a libolm pickle");
 
         let data = DehydratedDeviceData::V2(DehydratedDeviceV2::new(
@@ -739,8 +748,9 @@ impl Account {
         Raw::from_json(to_raw_value(&data).expect("Couldn't serialize our dehydrated device data"))
     }
 
+    #[cfg(feature = "unstable-msc3814")]
     pub(crate) fn rehydrate(
-        pickle_key: &[u8; 32],
+        dehydration_key: &[u8; 32],
         user_id: &UserId,
         device_id: &DeviceId,
         device_data: Raw<DehydratedDeviceData>,
@@ -749,14 +759,17 @@ impl Account {
 
         match data {
             DehydratedDeviceData::V1(d) => {
-                let pickle_key = expand_legacy_pickle_key(pickle_key, device_id);
+                let pickle_key = expand_legacy_pickle_key(dehydration_key, device_id);
                 let account =
                     InnerAccount::from_libolm_pickle(&d.device_pickle, pickle_key.as_ref())?;
                 Ok(Self::new_helper(account, user_id, device_id))
             }
             DehydratedDeviceData::V2(d) => {
-                let account =
-                    InnerAccount::from_dehydrated_device(&d.device_pickle, &d.nonce, pickle_key)?;
+                let account = InnerAccount::from_dehydrated_device(
+                    &d.device_pickle,
+                    &d.nonce,
+                    dehydration_key,
+                )?;
                 Ok(Self::new_helper(account, user_id, device_id))
             }
             _ => Err(DehydrationError::Json(serde_json::Error::custom(format!(
@@ -768,11 +781,11 @@ impl Account {
 
     /// Produce a dehydrated device using a format described in an older version
     /// of MSC3814.
-    #[cfg(test)]
-    pub(crate) fn legacy_dehydrate(&self, pickle_key: &[u8; 32]) -> Raw<DehydratedDeviceData> {
+    #[cfg(all(test, feature = "unstable-msc3814"))]
+    pub(crate) fn legacy_dehydrate(&self, dehydration_key: &[u8; 32]) -> Raw<DehydratedDeviceData> {
         use ruma::api::client::dehydrated_device::DehydratedDeviceV1;
 
-        let pickle_key = expand_legacy_pickle_key(pickle_key, &self.device_id);
+        let pickle_key = expand_legacy_pickle_key(dehydration_key, &self.device_id);
         let device_pickle = self
             .inner
             .to_libolm_pickle(pickle_key.as_ref())
@@ -1899,6 +1912,7 @@ pub(crate) fn shared_history_from_history_visibility(
 ///
 /// To combat the IV reuse, we're going to create a per-dehydrated-device unique
 /// pickle key by expanding the key itself with the device ID used as the salt.
+#[cfg(feature = "unstable-msc3814")]
 fn expand_legacy_pickle_key(key: &[u8; 32], device_id: &DeviceId) -> Box<[u8; 32]> {
     let kdf: Hkdf<Sha256> = Hkdf::new(Some(device_id.as_bytes()), key);
     let mut key = Box::new([0u8; 32]);
