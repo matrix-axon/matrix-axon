@@ -121,6 +121,7 @@ struct TimelineRoomInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Fixtures {
+    general_observer_power_level: Option<i64>,
     relations: RelationFixtures,
 }
 
@@ -328,7 +329,8 @@ async fn up_attempt(
     let accounts = Accounts {
         target: account("axon", &short),
         peer: account("peer", &short),
-        observer: account("observer", &short),
+        // Long enough to wrap the observer's power label in the smoke TUI popup.
+        observer: account("observer-with-a-long-smoke-username", &short),
     };
     register_user(&compose_project, &accounts.target)?;
     register_user(&compose_project, &accounts.peer)?;
@@ -339,6 +341,7 @@ async fn up_attempt(
     let peer_token = login_matrix(&client, &hs_url, &accounts.peer).await?;
     let observer_token = login_matrix(&client, &hs_url, &accounts.observer).await?;
 
+    let general_observer_power_level = 37;
     let general = create_joined_room(
         &client,
         &hs_url,
@@ -348,6 +351,9 @@ async fn up_attempt(
             (&accounts.peer, &peer_token),
             (&accounts.observer, &observer_token),
         ],
+        Some(serde_json::json!({
+            "users": { (&accounts.observer.user_id): general_observer_power_level }
+        })),
     )
     .await?;
     seed_general(
@@ -365,6 +371,7 @@ async fn up_attempt(
         "Smoke Timeline",
         &target_token,
         &[(&accounts.peer, &peer_token)],
+        None,
     )
     .await?;
     let jump_dates = seed_long_timeline(
@@ -382,6 +389,7 @@ async fn up_attempt(
         "Smoke Relations",
         &target_token,
         &[(&accounts.peer, &peer_token)],
+        None,
     )
     .await?;
     let relation_fixtures = seed_relations(
@@ -443,6 +451,7 @@ async fn up_attempt(
             relations,
         },
         fixtures: Fixtures {
+            general_observer_power_level: Some(general_observer_power_level),
             relations: relation_fixtures,
         },
         demo: demo.map(|demo| demo.manifest),
@@ -896,11 +905,17 @@ async fn create_joined_room(
     name: &str,
     creator_token: &str,
     joiners: &[(&MatrixAccount, &String)],
+    power_level_override: Option<serde_json::Value>,
 ) -> anyhow::Result<RoomInfo> {
+    let mut body =
+        serde_json::json!({ "name": name, "preset": "public_chat", "visibility": "public" });
+    if let Some(power_levels) = power_level_override {
+        body["power_level_content_override"] = power_levels;
+    }
     let resp: RoomResponse = client
         .post(format!("{hs}/_matrix/client/v3/createRoom"))
         .bearer_auth(creator_token)
-        .json(&serde_json::json!({ "name": name, "preset": "public_chat", "visibility": "public" }))
+        .json(&body)
         .send()
         .await?
         .error_for_status()?

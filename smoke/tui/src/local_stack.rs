@@ -118,6 +118,7 @@ pub struct TimelineRoomInfo {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Fixtures {
+    pub general_observer_power_level: Option<i64>,
     pub relations: RelationFixtures,
 }
 

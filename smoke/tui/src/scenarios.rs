@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail};
+use anyhow::{anyhow, bail, Context};
 
 use crate::runner::{Ctx, ScenarioOutcome};
 use crate::stub::{JournalEntry, Stub, StubState};
@@ -592,26 +592,18 @@ pub async fn true_local_status_commands(ctx: &Ctx) -> ScenarioOutcome {
         // The room name and the account's user id are on screen before any of
         // these commands run, so each wait names text only that output has.
         submit_command(&mut driver, "/whereami")?;
-        // Smoke General is public and has no m.room.encryption event. The
-        // encryption field therefore renders the absent-state snapshot; that
-        // phrase does not prove an encryption event was stored. The popup is
-        // taller than the 30×100 viewport, so record each line as paging
-        // reveals it instead of requiring the metadata lines on the first page.
-        let accounts = stack.accounts.as_ref().ok_or_else(|| {
-            anyhow!(
-                "whereami member check needs accounts from the current axon-smoke-local-stack; \
-                 an older --keep-up manifest omits them"
-            )
-        })?;
-        let members = [
-            accounts.target.user_id.as_str(),
-            accounts.peer.user_id.as_str(),
-            accounts.observer.user_id.as_str(),
-        ];
-        if members.iter().any(|user_id| user_id.is_empty()) {
-            bail!("local-stack manifest has an empty account user id");
-        }
-        collect_whereami_details(&mut driver, ctx.timeout, &members)?;
+        // Page through the popup because the room details and roster may
+        // appear on different screens in the 30×100 viewport.
+        let observer = stack
+            .accounts
+            .as_ref()
+            .map(|accounts| accounts.observer.user_id.as_str())
+            .filter(|user_id| !user_id.is_empty())
+            .zip(stack.fixtures.general_observer_power_level)
+            .context(
+                "whereami needs the Smoke General observer fixture from a current local stack",
+            )?;
+        collect_whereami_details(&mut driver, ctx.timeout, observer)?;
         // The popup is modal: keys typed into it never reach the compose line.
         press_escape(&mut driver)?;
         driver.wait_for_screen("whereami popup to close", ctx.timeout, |screen| {
@@ -1111,23 +1103,28 @@ struct WhereamiObservations {
     encryption: bool,
     join_rule: bool,
     room_version: bool,
-    member: bool,
+    full_roster: bool,
+    member_power: bool,
 }
 
 impl WhereamiObservations {
-    fn observe(&mut self, screen: &str, user_ids: &[&str]) {
-        // The absent-state phrase is what Smoke General renders: it has no
-        // `m.room.encryption` event. A dropped encryption key renders the same
-        // words, so this does not prove the event was stored. It does reject
-        // the combined loading line, which has no `Encryption:` field.
-        self.encryption |= field_value_is(screen, "Encryption: ", "no encryption state cached");
+    fn observe(&mut self, screen: &str, observer: (&str, i64)) {
+        self.encryption |= encryption_absence_visible(screen);
         self.join_rule |= field_value_is(screen, "Join rule: ", "public");
         self.room_version |= room_version_visible(screen);
-        self.member |= whereami_member_visible(screen, user_ids);
+        self.full_roster |= screen.lines().any(|line| {
+            line.split('│')
+                .any(|text| text.trim_end() == "Full member list available.")
+        });
+        self.member_power |= whereami_member_power_visible(screen, observer);
     }
 
     fn complete(self) -> bool {
-        self.encryption && self.join_rule && self.room_version && self.member
+        self.encryption
+            && self.join_rule
+            && self.room_version
+            && self.full_roster
+            && self.member_power
     }
 
     fn missing(self) -> String {
@@ -1141,8 +1138,11 @@ impl WhereamiObservations {
         if !self.room_version {
             missing.push("room version");
         }
-        if !self.member {
-            missing.push("member row");
+        if !self.full_roster {
+            missing.push("full member list coverage");
+        }
+        if !self.member_power {
+            missing.push("observer row with resolved numeric power level");
         }
         missing.join(", ")
     }
@@ -1205,12 +1205,12 @@ fn await_page_paint(driver: &PtyDriver, before: &str, deadline: Instant) -> Page
 fn page_direction(
     driver: &mut PtyDriver,
     seen: &mut WhereamiObservations,
-    user_ids: &[&str],
+    observer: (&str, i64),
     deadline: Instant,
     page: PopupPage,
 ) -> anyhow::Result<DirectionEnd> {
     for _ in 0..MAX_PAGE_STEPS {
-        seen.observe(&driver.screen_text(), user_ids);
+        seen.observe(&driver.screen_text(), observer);
         if seen.complete() {
             return Ok(DirectionEnd::Found);
         }
@@ -1220,7 +1220,7 @@ fn page_direction(
         let before = driver.screen_text();
         press_popup_page(driver, page)?;
         match await_page_paint(driver, &before, deadline) {
-            PagePaint::Changed(screen) => seen.observe(&screen, user_ids),
+            PagePaint::Changed(screen) => seen.observe(&screen, observer),
             PagePaint::Unchanged => {
                 return Ok(if Instant::now() >= deadline {
                     DirectionEnd::Deadline
@@ -1230,7 +1230,7 @@ fn page_direction(
             }
         }
     }
-    seen.observe(&driver.screen_text(), user_ids);
+    seen.observe(&driver.screen_text(), observer);
     if seen.complete() {
         Ok(DirectionEnd::Found)
     } else if Instant::now() >= deadline {
@@ -1256,7 +1256,7 @@ fn whereami_incomplete(seen: WhereamiObservations, why: &str, screen: &str) -> a
 fn collect_whereami_details(
     driver: &mut PtyDriver,
     timeout: Duration,
-    user_ids: &[&str],
+    observer: (&str, i64),
 ) -> anyhow::Result<()> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -1273,7 +1273,7 @@ fn collect_whereami_details(
     }
 
     let mut seen = WhereamiObservations::default();
-    seen.observe(&driver.screen_text(), user_ids);
+    seen.observe(&driver.screen_text(), observer);
     let mut down_end = DirectionEnd::Deadline;
     let mut up_end = DirectionEnd::Deadline;
     for _ in 0..2 {
@@ -1281,11 +1281,11 @@ fn collect_whereami_details(
             break;
         }
         let before = seen;
-        down_end = page_direction(driver, &mut seen, user_ids, deadline, PopupPage::Down)?;
+        down_end = page_direction(driver, &mut seen, observer, deadline, PopupPage::Down)?;
         if seen.complete() || matches!(down_end, DirectionEnd::Deadline) {
             break;
         }
-        up_end = page_direction(driver, &mut seen, user_ids, deadline, PopupPage::Up)?;
+        up_end = page_direction(driver, &mut seen, observer, deadline, PopupPage::Up)?;
         if seen.complete() || matches!(up_end, DirectionEnd::Deadline) || seen == before {
             break;
         }
@@ -1316,9 +1316,21 @@ fn collect_whereami_details(
 /// still rejects the combined loading line.
 #[cfg(test)]
 fn whereami_room_details_visible(screen: &str) -> bool {
-    field_value_is(screen, "Encryption: ", "no encryption state cached")
+    encryption_absence_visible(screen)
         && field_value_is(screen, "Join rule: ", "public")
         && room_version_visible(screen)
+}
+
+/// Smoke General has no encryption event, and Axon can confirm its absence
+/// before or after the popup paints. Either message satisfies the rendering
+/// check, which can pass even if confirmation never arrives.
+fn encryption_absence_visible(screen: &str) -> bool {
+    field_value_is(screen, "Encryption: ", "no encryption state cached")
+        || field_value_is(
+            screen,
+            "Encryption: ",
+            "not encrypted (absence confirmed by homeserver)",
+        )
 }
 
 fn field_value_is(screen: &str, label: &str, value: &str) -> bool {
@@ -1362,48 +1374,38 @@ fn is_room_version_token(rest: &str) -> bool {
     numeric || custom
 }
 
-/// A row from the `/members` projection. The heading and that user's row are
-/// on the same screen. The user id counts only on its own member line: the
-/// same line as a power phrase, or the line above a wrapped phrase that holds
-/// no other Matrix ID. `Creator:` and `Your Matrix ID:` also print the user.
-///
-/// The smoke terminal is 30×100 and the popup is 72% by 80%, about 22 inner
-/// rows. Each page moves eight rows, so consecutive screens overlap by about
-/// fourteen. `Members (` is two lines above the first row (`Joined`, then the
-/// row). A page boundary can fall in that gap, and this check then fails
-/// closed. Splitting the heading and the row across pages would accept a
-/// summary line that only shares its screen with a power phrase.
-fn whereami_member_visible(screen: &str, user_ids: &[&str]) -> bool {
-    if !screen.lines().any(|line| line.contains("Members (")) {
-        return false;
-    }
-    let lines: Vec<&str> = screen.lines().collect();
-    user_ids.iter().any(|user_id| {
-        lines.iter().enumerate().any(|(index, line)| {
-            if !line.contains(user_id) || is_whereami_summary_line(line) {
-                return false;
+/// Match the exact power label after the observer's Matrix ID. A roster row
+/// starts with four spaces and wraps with six. The ID and its label may be
+/// on separate screen rows, or the label itself may straddle the break.
+fn whereami_member_power_visible(screen: &str, (user_id, power): (&str, i64)) -> bool {
+    let power = power.to_string();
+    let mut lines = screen.lines().peekable();
+    while let Some(line) = lines.next() {
+        for text in line.split('│') {
+            let indent = text.len() - text.trim_start().len();
+            if !matches!(indent, 4 | 6) {
+                continue;
             }
-            if is_power_phrase_line(line) {
+            let mut suffix = text.split_whitespace();
+            if !suffix.any(|word| word == user_id) {
+                continue;
+            }
+            let expected = ["Power", "level", power.as_str()];
+            if suffix.clone().eq(expected) {
                 return true;
             }
-            lines
-                .get(index + 1)
-                .is_some_and(|next| is_power_phrase_line(next) && !next.contains('@'))
-        })
-    })
-}
-
-fn is_whereami_summary_line(line: &str) -> bool {
-    let trimmed = line.trim_start_matches(|ch: char| !ch.is_ascii_alphabetic());
-    trimmed.starts_with("Creator:")
-        || trimmed.starts_with("Your Matrix ID:")
-        || trimmed.starts_with("Matrix ID:")
-}
-
-fn is_power_phrase_line(line: &str) -> bool {
-    line.contains("configured power")
-        || line.contains("no per-user power level")
-        || line.contains("creator (power")
+            let continuation = lines.peek().and_then(|next| {
+                next.split('│').find_map(|text| {
+                    text.strip_prefix("      ")
+                        .filter(|text| !text.starts_with(' ') && !text.contains('@'))
+                })
+            });
+            if continuation.is_some_and(|next| suffix.chain(next.split_whitespace()).eq(expected)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Send an `Alt`+<char> chord. Terminals encode this as ESC followed by the
@@ -1465,10 +1467,14 @@ fn failed_before_spawn(err: anyhow::Error) -> ScenarioOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_room_version_token, whereami_member_visible, whereami_room_details_visible};
+    use super::{
+        is_room_version_token, whereami_member_power_visible, whereami_room_details_visible,
+        WhereamiObservations,
+    };
 
     const USER: &str = "@axon-abcd1234:localhost";
     const PEER: &str = "@peer-abcd1234:localhost";
+    const POWER: i64 = 37;
 
     #[test]
     fn whereami_details_wait_for_cached_metadata() {
@@ -1494,8 +1500,8 @@ Room version: not specified
         assert!(whereami_room_details_visible(ready));
 
         let custom = "\
-│ Encryption: no encryption state cached          │
-│ Join rule: public                               │
+│ Encryption: not encrypted (absence confirmed by homeserver) │
+│ Join rule: public                                           │
 │ Room version: org.example.custom│
 ";
         assert!(whereami_room_details_visible(custom));
@@ -1517,56 +1523,55 @@ Room version: 2
     }
 
     #[test]
-    fn whereami_member_wait_ignores_summary_lines() {
-        let summary = format!(
-            "\
-Your Matrix ID: {USER}
-Creator: {USER}
-    {USER}  100
-Members: 3 joined, 0 invited (last changed just now)
-"
+    fn whereami_requires_full_roster_and_resolved_observer_power() {
+        let metadata =
+            "Encryption: no encryption state cached\nJoin rule: public\nRoom version: 12";
+        let pending = format!(
+            "{metadata}\nMembers (1 of 1 members shown)\nFetching the full member list…\n    Observer  {USER}  Power level {POWER}"
         );
-        assert!(!whereami_member_visible(&summary, &[USER, PEER]));
+        let mut seen = WhereamiObservations::default();
+        seen.observe(&pending, (USER, POWER));
+        assert_eq!(seen.missing(), "full member list coverage");
 
-        let loaded = format!(
-            "\
-Members (3 loaded)
-  Joined
-    unknown  {USER}  configured power 100
-    unknown  {PEER}  no per-user power level
-"
+        seen.observe(
+            "Last reported coverage: Full member list available.",
+            (USER, POWER),
         );
-        assert!(whereami_member_visible(&loaded, &[USER, PEER]));
+        assert!(!seen.complete());
+        seen.observe("│Full member list available.    │", (USER, POWER));
+        assert!(seen.complete());
 
-        let wrapped = format!(
-            "\
-Members (3 loaded)
-    unknown  {USER}
-      creator (power not represented)
-"
+        let wrong_power =
+            format!("{metadata}\nFull member list available.\n    Observer  {USER}  Power level 0");
+        let mut seen = WhereamiObservations::default();
+        seen.observe(&wrong_power, (USER, POWER));
+        assert_eq!(
+            seen.missing(),
+            "observer row with resolved numeric power level"
         );
-        assert!(whereami_member_visible(&wrapped, &[USER]));
+    }
 
-        // The creator summary sits directly above the first member row. The
-        // summary user is not that row.
-        let creator_above = format!(
-            "\
-Members (3 loaded)
-Creator: {USER}
-    unknown  {PEER}  configured power 100
-"
-        );
-        assert!(!whereami_member_visible(&creator_above, &[USER]));
-        assert!(whereami_member_visible(&creator_above, &[PEER]));
+    #[test]
+    fn whereami_member_power_belongs_to_the_seeded_row() {
+        for row in [
+            format!("│    Observer  {USER}  Power level {POWER}    │"),
+            format!("│    Observer  {USER}    │\n│      Power level {POWER}    │"),
+            format!("│      {USER}  Power    │\n│      level {POWER}    │"),
+        ] {
+            assert!(whereami_member_power_visible(&row, (USER, POWER)), "{row}");
+        }
 
-        let power_levels_above = format!(
-            "\
-Members (3 loaded)
-    {USER}  100
-    unknown  {PEER}  configured power 100
-"
-        );
-        assert!(!whereami_member_visible(&power_levels_above, &[USER]));
-        assert!(whereami_member_visible(&power_levels_above, &[PEER]));
+        for row in [
+            format!("Your Matrix ID: {USER}\nCreator: {USER}"),
+            format!("    {USER}  {POWER}"),
+            format!("    Observer  {USER}  configured power {POWER}"),
+            format!("    Observer  {USER}  Power level {POWER}0"),
+            format!("    Observer  {USER}  Power level ∞"),
+            format!("    Observer  {USER}  Power level unavailable"),
+            format!("    Observer  {USER}\n    Peer  {PEER}  Power level {POWER}"),
+            format!("    Observer  {USER}\n      {PEER}  Power level {POWER}"),
+        ] {
+            assert!(!whereami_member_power_visible(&row, (USER, POWER)), "{row}");
+        }
     }
 }
