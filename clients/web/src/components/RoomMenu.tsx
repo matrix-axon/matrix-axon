@@ -9,7 +9,7 @@ import {
   roomPlacement,
   type RoomDto,
 } from '../stores/room-list'
-import type { RoomNotificationSetting } from '../stores/room-notification-mode'
+import type { RoomNotificationResult } from '../stores/room-notification-mode'
 import {
   ContextMenu,
   type MenuAnchor,
@@ -50,21 +50,21 @@ export function RoomMenu({
   const direct = isLikelyDm(room)
 
   // The list carries the mode, except from a server older than v0.3.12 or one
-  // that has not captured this room yet. Then the menu asks for it, so that a
-  // muted room is not offered a second mute.
+  // that has not captured this room yet. Then the menu asks for it, and Mute
+  // waits for the answer: a guess would mute a muted room again.
   const listed = room.notification_mode ?? null
-  const [asked, setAsked] = useState<RoomNotificationSetting | null>(null)
+  const [asked, setAsked] = useState<RoomNotificationResult | null>(null)
   useEffect(() => {
     if (listed !== null) return
     let open = true
     void roomNotificationMode.read(accountId, roomId).then((result) => {
-      if (open && result.ok) setAsked(result.value.mode)
+      if (open) setAsked(result)
     })
     return () => {
       open = false
     }
   }, [roomNotificationMode, accountId, roomId, listed])
-  const mode = listed ?? asked
+  const mode = listed ?? (asked?.ok === true ? asked.value.mode : null)
   const muted = mode === 'mute'
 
   const report = async (
@@ -104,7 +104,15 @@ export function RoomMenu({
       <MenuToggle
         icon={MUTE_ICON}
         checked={mode === null ? 'mixed' : muted}
+        waiting={mode === null && asked === null}
         onToggle={() => {
+          if (mode === null) {
+            // The read failed, so there is no telling which way to toggle.
+            // Opening the menu again reads again.
+            if (asked?.ok === false) onError(`${title}: ${asked.message}`)
+            onClose('done')
+            return
+          }
           // Unmuting returns the room to the account default, as `/unmute`
           // does.
           void report(
@@ -173,12 +181,18 @@ export function RoomMenu({
 function MenuToggle({
   icon,
   checked,
+  waiting = false,
   onToggle,
   children,
 }: {
   icon: ComponentChildren
   /** `mixed` while the current state is unknown. */
   checked: boolean | 'mixed'
+  /**
+   * The current state is still being read, so the item does nothing yet. It
+   * keeps its place in the arrow-key order, which `disabled` would not.
+   */
+  waiting?: boolean
   onToggle: () => void
   children: ComponentChildren
 }) {
@@ -188,7 +202,8 @@ function MenuToggle({
       class="ghost room-menu-item"
       role="menuitemcheckbox"
       aria-checked={checked}
-      onClick={onToggle}
+      aria-disabled={waiting ? 'true' : undefined}
+      onClick={waiting ? undefined : onToggle}
     >
       <MenuIcon>{icon}</MenuIcon>
       <span class="room-menu-label">{children}</span>

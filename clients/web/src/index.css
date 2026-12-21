@@ -2761,6 +2761,11 @@ button.ghost.room-menu-item {
   text-align: start;
 }
 
+button.ghost.room-menu-item[aria-disabled='true'] {
+  opacity: 0.55;
+  cursor: default;
+}
+
 @media (pointer: coarse) {
   button.ghost.room-menu-item {
     min-height: 2.75rem;

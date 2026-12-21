@@ -74,7 +74,9 @@ test.describe('with a mouse', () => {
 
   test('the hover button toggles the menu and does not move the row', async ({
     page,
+    hasTouch,
   }) => {
+    test.skip(hasTouch, 'touch has no hover, so the button is not displayed')
     await signIn(page)
     await page.goto('/')
     await expectRoomListReady(page)
@@ -104,6 +106,50 @@ test.describe('with a mouse', () => {
     await expect(menu(page)).toBeVisible()
     await button.click()
     await expect(menu(page)).toHaveCount(0)
+  })
+})
+
+/** Without the DevTools protocol, so that WebKit runs the hold too. */
+test.describe('with a dispatched touch', () => {
+  test.use({ viewport: { width: 390, height: 780 }, hasTouch: true })
+
+  test('a hold opens the menu, and its release does nothing', async ({
+    page,
+  }) => {
+    await signIn(page)
+    await page.goto('/')
+    await expectRoomListReady(page)
+    const row = rows(page).nth(await lastRowOnScreen(page))
+    const box = (await row.boundingBox())!
+    const pointer = {
+      pointerId: 7,
+      pointerType: 'touch',
+      isPrimary: true,
+      clientX: box.x + box.width / 2,
+      clientY: box.y + box.height / 2,
+    }
+    await row.dispatchEvent('pointerdown', pointer)
+    await expect(menu(page)).toBeVisible()
+    await expectInViewport(page)
+    await row.dispatchEvent('pointerup', pointer)
+    // Android's WebView and iOS Safari can send the release's click to what
+    // is under the finger by then.
+    await row.dispatchEvent('click', { detail: 1 })
+    await menu(page)
+      .getByRole('menuitemcheckbox', { name: 'Mute' })
+      .dispatchEvent('click', { detail: 1 })
+    await expect(menu(page)).toBeVisible()
+    await expect(page).toHaveURL('/')
+
+    // Real taps from here: one to dismiss it, and one to open the room.
+    const first = (await rows(page).first().boundingBox())!
+    const tap = () =>
+      page.touchscreen.tap(first.x + 40, first.y + first.height / 2)
+    await tap()
+    await expect(menu(page)).toHaveCount(0)
+    await expect(page).toHaveURL('/')
+    await tap()
+    await expect(page).toHaveURL(/\/rooms\//)
   })
 })
 

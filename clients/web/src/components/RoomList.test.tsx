@@ -1404,19 +1404,56 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     await waitFor(() => expect(modes).toEqual(['mute', 'default']))
   })
 
-  it('asks for the mode when the list does not carry it', async () => {
+  it('asks for the mode when the list does not carry it, and waits for it', async () => {
     const modes = recordModes()
+    let answer = () => {}
+    const answered = new Promise<void>((resolve) => (answer = resolve))
     server.use(
-      http.get(MODE_ROUTE, () =>
-        HttpResponse.json({ data: { mode: 'mute', effective_mode: 'mute' } }),
-      ),
+      http.get(MODE_ROUTE, async () => {
+        await answered
+        return HttpResponse.json({
+          data: { mode: 'mute', effective_mode: 'mute' },
+        })
+      }),
     )
     const view = renderPage([OPS])
     const menu = await openMenu(view, 'Ops')
+    const mute = item(menu, 'Mute')
     expect(checks(menu).Mute).toBe('mixed')
+    expect(mute.getAttribute('aria-disabled')).toBe('true')
+    expect(document.activeElement).toBe(mute)
+    // Too early to know which way to toggle.
+    fireEvent.click(mute)
+    expect(view.getByRole('menu')).toBe(menu)
+
+    answer()
     await waitFor(() => expect(checks(menu).Mute).toBe('true'))
-    fireEvent.click(item(menu, 'Mute'))
+    expect(mute.hasAttribute('aria-disabled')).toBe(false)
+    fireEvent.click(mute)
     await waitFor(() => expect(modes).toEqual(['default']))
+  })
+
+  it('says why it cannot mute when the mode could not be read', async () => {
+    const modes = recordModes()
+    server.use(
+      http.get(MODE_ROUTE, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    const view = renderPage([OPS])
+    const mute = item(await openMenu(view, 'Ops'), 'Mute')
+    await waitFor(() => expect(mute.hasAttribute('aria-disabled')).toBe(false))
+    // Only a user who asked for it hears about it.
+    expect(view.queryByRole('alert')).toBeNull()
+    fireEvent.click(mute)
+    expect((await view.findByRole('alert')).textContent).toContain(
+      'Ops: homeserver said no',
+    )
+    expect(view.queryByRole('menu')).toBeNull()
+    expect(modes).toEqual([])
   })
 
   it('names the room when a write is refused', async () => {
@@ -1555,7 +1592,14 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     press()
     await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
     press()
-    expect(await view.findByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(await view.findByRole('menu'), { key: 'Escape' })
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(button)
+
+    press()
+    fireEvent.click(item(await view.findByRole('menu'), 'Low priority'))
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    expect(document.activeElement).toBe(button)
   })
 
   describe('touch', () => {
@@ -1619,6 +1663,28 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
       row.dispatchEvent(touch('pointercancel', { x: 20, y: 45 }))
       vi.useRealTimers()
       await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(view.queryByRole('menu')).toBeNull()
+    })
+
+    it('a reorder that begins during the hold cancels it', async () => {
+      const view = renderPage([
+        {
+          ...OPS,
+          notification_mode: 'default',
+          tags: [{ name: 'm.favourite', order: 0.5 }],
+        },
+      ])
+      const row = await rowOf(view, 'Ops')
+      const reorder = await view.findByRole('button', {
+        name: 'Reorder favorites',
+      })
+      startTimers()
+      row.dispatchEvent(touch('pointerdown', at))
+      holdFor(300)
+      fireEvent.click(reorder)
+      holdFor(300)
+      vi.useRealTimers()
+      await view.findByRole('button', { name: 'Done reordering favorites' })
       expect(view.queryByRole('menu')).toBeNull()
     })
 

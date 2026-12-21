@@ -96,6 +96,8 @@ interface RoomMenuTarget {
   key: string
   index: number
   anchor: MenuAnchor
+  /** Opened from the row's "⋯" button, which then gets the focus back. */
+  fromButton: boolean
 }
 
 const EMPTY_UNREAD_KEYS: ReadonlySet<string> = new Set()
@@ -340,14 +342,18 @@ export function RoomList() {
   ]
   /**
    * The keyboard's way back from a room's menu: that room's row or, when the
-   * action moved it out of the rendered window, the row now in its place.
+   * action moved it out of the rendered window, the row now in its place. The
+   * focus goes to the control that opened the menu, the row or its button.
    */
-  const focusMenuRow = ({ key, index }: RoomMenuTarget) => {
+  const focusMenuRow = ({ key, index, fromButton }: RoomMenuTarget) => {
     const links = renderedLinks()
     const link =
       links.find((candidate) => candidate.dataset.roomKey === key) ??
       links.find((candidate) => candidate.dataset.index === String(index))
-    link?.focus({ preventScroll: true })
+    const button = fromButton
+      ? link?.parentElement?.querySelector<HTMLElement>('.room-menu-button')
+      : null
+    ;(button ?? link)?.focus({ preventScroll: true })
   }
   useLayoutEffect(() => {
     const key = focusAfterMove.current
@@ -1302,8 +1308,8 @@ export function RoomList() {
                 hold={hold}
                 touchFirst={coarsePointer}
                 menuOpen={roomMenu?.key === roomKey(room)}
-                onMenu={(anchor) =>
-                  setRoomMenu({ key: roomKey(room), index, anchor })
+                onMenu={(anchor, fromButton = false) =>
+                  setRoomMenu({ key: roomKey(room), index, anchor, fromButton })
                 }
               />
             )
@@ -1482,8 +1488,8 @@ function RoomRow({
   /** Touch is the primary input, so a hold is for the menu, not a drag. */
   touchFirst: boolean
   menuOpen: boolean
-  /** Open this row's menu at `anchor`. */
-  onMenu: (anchor: MenuAnchor) => void
+  /** Open this row's menu at `anchor`, from the row or from its button. */
+  onMenu: (anchor: MenuAnchor, fromButton?: boolean) => void
 }) {
   const { rooms, settings, favourites, activeRoom } = useServices()
   const key = roomKey(room)
@@ -1668,7 +1674,9 @@ function RoomRow({
           const link = pointerEvent.currentTarget
           const { pointerId, clientX } = pointerEvent
           hold.start(pointerEvent, () => {
-            if (!link.isConnected) return
+            // Reorder mode can begin during the hold, by keyboard or by a
+            // second pointer.
+            if (!link.isConnected || favourites.reordering.peek()) return
             touchTap.current = null
             heldPointer.current = pointerId
             const rect = link.getBoundingClientRect()
@@ -1835,7 +1843,7 @@ function RoomRow({
             menuWasOpen.current = false
             if (wasOpen && event.detail > 0) return
             const rect = event.currentTarget.getBoundingClientRect()
-            onMenu({ x: rect.left, y: rect.bottom, above: rect.top })
+            onMenu({ x: rect.left, y: rect.bottom, above: rect.top }, true)
           }}
         >
           <span aria-hidden="true">⋯</span>
