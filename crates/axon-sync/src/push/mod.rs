@@ -5,6 +5,7 @@
 
 mod decision;
 mod deliver;
+mod direct;
 mod message;
 mod observe;
 mod payload;
