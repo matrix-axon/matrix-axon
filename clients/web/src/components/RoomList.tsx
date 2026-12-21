@@ -1,3 +1,4 @@
+import { useSignal } from '@preact/signals'
 import { useLocation } from 'preact-iso'
 import {
   useCallback,
@@ -8,14 +9,16 @@ import {
   useRef,
   useState,
 } from 'preact/hooks'
-import { SINGLE_PANE_QUERY, layoutMode } from '../layout'
+import { SINGLE_PANE_QUERY, layoutMode, useMediaQuery } from '../layout'
 import { awaitingFirstAccount } from '../stores/accounts'
 import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
+import type { MenuAnchor, MenuCloseReason } from './ContextMenu'
 import { ErrorBanner } from './ErrorBanner'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
 import { perfMark, perfMarkFrames } from '../perf'
 import {
+  chordOf,
   hasModifier,
   hint,
   isApplePlatform,
@@ -47,7 +50,9 @@ import {
   type RoomFilter,
   type RoomSort,
 } from '../stores/settings'
+import { RoomMenu } from './RoomMenu'
 import { RoomNotificationGlyph } from './RoomNotificationGlyph'
+import { useTouchHold, type TouchHold } from './use-touch-hold'
 import { rowWindow, scrollToReveal } from './virtual-window'
 import { scrollParentOf } from '../scroll-parent'
 import { appPathOf, appUrl } from '../app-base'
@@ -85,6 +90,13 @@ const TOUCH_TAP_SLOP_PX = 10
  * tap from turning a much later mouse click into a touch activation.
  */
 const TOUCH_TAP_CLICK_WINDOW_MS = 1000
+
+/** The room whose menu is open, and the row it opened from. */
+interface RoomMenuTarget {
+  key: string
+  index: number
+  anchor: MenuAnchor
+}
 
 const EMPTY_UNREAD_KEYS: ReadonlySet<string> = new Set()
 
@@ -127,6 +139,11 @@ export function RoomList() {
   const dragKey = useRef<string | null>(null)
   const focusAfterMove = useRef<string | null>(null)
   const [listDragging, setListDragging] = useState(false)
+  const [roomMenu, setRoomMenu] = useState<RoomMenuTarget | null>(null)
+  const roomMenuError = useSignal<string | null>(null)
+  const focusAfterMenu = useRef<RoomMenuTarget | null>(null)
+  const hold = useTouchHold()
+  const coarsePointer = useMediaQuery('(pointer: coarse)')
   const actionsMenu = useRef<HTMLDetailsElement>(null)
   const firstRoomAction = useRef<HTMLAnchorElement>(null)
 
@@ -154,6 +171,7 @@ export function RoomList() {
     if (actionsMenu.current !== null) {
       actionsMenu.current.open = false
     }
+    setRoomMenu(null)
   }, [location.url])
   useEffect(() => {
     const closeActionsMenuOnOutsidePointer = (event: PointerEvent) => {
@@ -314,19 +332,56 @@ export function RoomList() {
       ).length,
     [visible, pinnedRooms],
   )
+  // Room keys carry `/`, `!` and `:`, so match on the property rather than
+  // building a selector out of one.
+  const renderedLinks = () => [
+    ...(list.current?.querySelectorAll<HTMLAnchorElement>('[data-room-key]') ??
+      []),
+  ]
+  /**
+   * The keyboard's way back from a room's menu: that room's row or, when the
+   * action moved it out of the rendered window, the row now in its place.
+   */
+  const focusMenuRow = ({ key, index }: RoomMenuTarget) => {
+    const links = renderedLinks()
+    const link =
+      links.find((candidate) => candidate.dataset.roomKey === key) ??
+      links.find((candidate) => candidate.dataset.index === String(index))
+    link?.focus({ preventScroll: true })
+  }
   useLayoutEffect(() => {
     const key = focusAfterMove.current
-    if (key === null) {
-      return
-    }
     focusAfterMove.current = null
-    const moved = [
-      ...(list.current?.querySelectorAll<HTMLAnchorElement>(
-        '[data-room-key]',
-      ) ?? []),
-    ].find((link) => link.dataset.roomKey === key)
-    moved?.focus()
+    if (key !== null) {
+      renderedLinks()
+        .find((link) => link.dataset.roomKey === key)
+        ?.focus()
+    }
+    const menu = focusAfterMenu.current
+    focusAfterMenu.current = null
+    if (menu !== null) focusMenuRow(menu)
   })
+
+  const menuRoom =
+    roomMenu === null
+      ? undefined
+      : allRooms.find((room) => roomKey(room) === roomMenu.key)
+  // A room left from another device takes its menu with it.
+  const menuRoomGone = roomMenu !== null && menuRoom === undefined
+  useEffect(() => {
+    if (menuRoomGone) setRoomMenu(null)
+  }, [menuRoomGone])
+  const closeRoomMenu = useCallback(
+    (reason: MenuCloseReason) => {
+      setRoomMenu(null)
+      // A touch menu never took the focus, so it has none to give back.
+      if (roomMenu === null || roomMenu.anchor.touch === true) return
+      if (reason === 'done') focusAfterMenu.current = roomMenu
+      else if (reason !== 'outside') focusMenuRow(roomMenu)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roomMenu],
+  )
 
   // ---- windowing (see `virtual-window.ts`). Geometry is measured, never
   // assumed: `pitch` comes from two live rows, the viewport from the scrolling
@@ -861,6 +916,22 @@ export function RoomList() {
     <>
       <ErrorBanner error={rooms.error} />
       <ErrorBanner error={favourites.error} />
+      {/* The menu opens from any row, so its error follows the scroll. */}
+      {roomMenuError.value !== null && (
+        <div class="room-menu-error">
+          <ErrorBanner error={roomMenuError} />
+        </div>
+      )}
+      {roomMenu !== null && menuRoom !== undefined && (
+        <RoomMenu
+          key={`${roomMenu.key}:${roomMenu.anchor.x}:${roomMenu.anchor.y}`}
+          room={menuRoom}
+          title={roomTitle(menuRoom, rooms.titles.value)}
+          anchor={roomMenu.anchor}
+          onClose={closeRoomMenu}
+          onError={(message) => (roomMenuError.value = message)}
+        />
+      )}
 
       <div class="room-controls">
         <div class="room-filter-row">
@@ -1228,6 +1299,12 @@ export function RoomList() {
                 }
                 onNavigate={navigateToRoom}
                 onPointerActivate={activateRoomByPointer}
+                hold={hold}
+                touchFirst={coarsePointer}
+                menuOpen={roomMenu?.key === roomKey(room)}
+                onMenu={(anchor) =>
+                  setRoomMenu({ key: roomKey(room), index, anchor })
+                }
               />
             )
           })}
@@ -1368,6 +1445,10 @@ function RoomRow({
   onMoved,
   onNavigate,
   onPointerActivate,
+  hold,
+  touchFirst,
+  menuOpen,
+  onMenu,
 }: {
   room: RoomDto
   /** The account to attribute this row to, or `undefined` to omit it. */
@@ -1396,6 +1477,13 @@ function RoomRow({
    * the soft keyboard does not open over a room the user only meant to read.
    */
   onPointerActivate: (room: RoomDto, path: string) => void
+  /** The list's one touch hold, which opens the held row's menu. */
+  hold: TouchHold
+  /** Touch is the primary input, so a hold is for the menu, not a drag. */
+  touchFirst: boolean
+  menuOpen: boolean
+  /** Open this row's menu at `anchor`. */
+  onMenu: (anchor: MenuAnchor) => void
 }) {
   const { rooms, settings, favourites, activeRoom } = useServices()
   const key = roomKey(room)
@@ -1410,14 +1498,22 @@ function RoomRow({
   const activity = count === 0 && messages > 0
   const title = roomTitle(room, rooms.titles.value)
   const path = roomListPath(room)
+  // A touch hold is the browser's drag gesture too. It opens the menu, so on a
+  // touch device a row drags only in reorder mode, and never as a bare link.
+  const draggable =
+    touchFirst && !reordering ? false : canReorder ? true : undefined
   const setRoomLink = useCallback(
     (link: HTMLAnchorElement | null) => {
       // Preact clears the reflected boolean property to false when this
       // prop disappears. Remove its attribute to restore native link drag.
-      if (!canReorder) link?.removeAttribute('draggable')
+      if (draggable === undefined) link?.removeAttribute('draggable')
     },
-    [canReorder],
+    [draggable],
   )
+  const lastPointer = useRef('')
+  /** The finger whose hold opened the menu, until it lifts. */
+  const heldPointer = useRef<number | null>(null)
+  const menuWasOpen = useRef(false)
   const suppressNextClick = useRef(false)
   const suppressClickTimer = useRef<number | null>(null)
   const touchTap = useRef<{
@@ -1505,12 +1601,16 @@ function RoomRow({
     >
       <a
         href={appUrl(path)}
-        class={unread ? 'room-link room-unread' : 'room-link'}
-        draggable={canReorder || undefined}
+        class={`room-link${unread ? ' room-unread' : ''}${menuOpen ? ' menu-open' : ''}`}
+        draggable={draggable}
         ref={setRoomLink}
         data-index={index}
         data-room-key={key}
         onDragStart={(event) => {
+          if (!reordering && lastPointer.current === 'touch') {
+            event.preventDefault()
+            return
+          }
           if (!canReorder) return
           onDragKey(key)
           event.dataTransfer?.setData('text/plain', key)
@@ -1519,7 +1619,25 @@ function RoomRow({
           }
         }}
         onDragEnd={() => onDragKey(null)}
+        onContextMenu={(event) => {
+          if (
+            lastPointer.current === 'touch' ||
+            ('pointerType' in event && event.pointerType === 'touch')
+          ) {
+            // Android's own long-press menu. The hold opens ours.
+            if (!reordering) event.preventDefault()
+            return
+          }
+          event.preventDefault()
+          onMenu({ x: event.clientX, y: event.clientY })
+        }}
         onKeyDown={(event) => {
+          if (KEYS.contextMenu.chords.includes(chordOf(event))) {
+            event.preventDefault()
+            const rect = event.currentTarget.getBoundingClientRect()
+            onMenu({ x: rect.left, y: rect.bottom, above: rect.top })
+            return
+          }
           if (!canReorder) return
           if (!event.altKey || event.ctrlKey || event.metaKey) {
             return
@@ -1531,7 +1649,10 @@ function RoomRow({
           moveBy(index + (event.key === 'ArrowUp' ? -1 : 1), true)
         }}
         aria-current={open ? 'page' : undefined}
+        aria-keyshortcuts={keyAria(KEYS.contextMenu)}
         onPointerDown={(pointerEvent) => {
+          lastPointer.current = pointerEvent.pointerType
+          heldPointer.current = null
           touchTapAt.current = null
           if (pointerEvent.pointerType === 'mouse') {
             return
@@ -1542,8 +1663,25 @@ function RoomRow({
             startY: pointerEvent.clientY,
             moved: false,
           }
+          hold.clear()
+          if (reordering) return
+          const link = pointerEvent.currentTarget
+          const { pointerId, clientX } = pointerEvent
+          hold.start(pointerEvent, () => {
+            if (!link.isConnected) return
+            touchTap.current = null
+            heldPointer.current = pointerId
+            const rect = link.getBoundingClientRect()
+            onMenu({
+              x: clientX,
+              y: rect.bottom,
+              above: rect.top,
+              touch: true,
+            })
+          })
         }}
         onPointerMove={(pointerEvent) => {
+          hold.move(pointerEvent)
           const tap = touchTap.current
           if (
             tap === null ||
@@ -1559,11 +1697,20 @@ function RoomRow({
             suppressSyntheticClick()
           }
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(pointerEvent) => {
+          hold.end(pointerEvent)
+          heldPointer.current = null
           touchTap.current = null
           suppressSyntheticClick()
         }}
         onPointerUp={(pointerEvent) => {
+          hold.end(pointerEvent)
+          if (heldPointer.current === pointerEvent.pointerId) {
+            // The click that ends a hold must not open the room.
+            heldPointer.current = null
+            suppressSyntheticClick()
+            return
+          }
           const tap = touchTap.current
           touchTap.current = null
           if (
@@ -1670,6 +1817,30 @@ function RoomRow({
           )}
         </span>
       </a>
+      {/* Hidden by CSS until the row is hovered or focused, and altogether on
+          touch, where a hold opens the same menu. */}
+      {!reordering && (
+        <button
+          type="button"
+          class="ghost room-menu-button"
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          aria-label={`Actions for ${title}`}
+          title={hint('Room actions', KEYS.contextMenu)}
+          // An open menu closes on this press, before the click arrives, so
+          // the click must know not to open it again.
+          onPointerDown={() => (menuWasOpen.current = menuOpen)}
+          onClick={(event) => {
+            const wasOpen = menuWasOpen.current
+            menuWasOpen.current = false
+            if (wasOpen && event.detail > 0) return
+            const rect = event.currentTarget.getBoundingClientRect()
+            onMenu({ x: rect.left, y: rect.bottom, above: rect.top })
+          }}
+        >
+          <span aria-hidden="true">⋯</span>
+        </button>
+      )}
       {reordering && (
         <span class="room-reorder">
           <button

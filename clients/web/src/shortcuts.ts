@@ -488,6 +488,10 @@ export const SHORTCUTS: { group: string; rows: ShortcutHelp[] }[] = [
       { keys: KEYS.filterRooms.label, description: 'Filter rooms by name' },
       { keys: '↑ / ↓', description: 'Move through the room list' },
       { keys: 'Enter', description: 'Open the selected room' },
+      {
+        keys: KEYS.contextMenu,
+        description: 'Open actions for the focused room',
+      },
       { keys: KEYS.roomStep, description: 'Previous / next room' },
       { keys: KEYS.startDm, description: 'Start direct message' },
       {

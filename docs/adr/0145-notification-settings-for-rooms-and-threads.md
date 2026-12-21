@@ -422,7 +422,8 @@ The account route gains `threads_default` (`watched` or `none`).
   - A Notifications section in Room Information (ADR 0133), next to the existing room settings (ADR 0100): mode and thread policy.
   - A muted or mentions-only glyph on the room-list row.
   - A quick mute reachable from the room list.
-    The room list has no per-row menu today, so the web PR chooses the affordance.
+    The room list had no per-row menu, so the web client adds one: right-click, a long press, or the hovered row's ⋯ button.
+    It also holds Favorite, Low priority, Direct message, and Copy link (a `matrix.to` link).
   - Watch / Unwatch in the thread panel header, disabled with an explanation in a `none` room.
   - Account defaults, the thread default and the auto-watch-on-reply toggle in Settings, beside the existing message-notification controls.
 - **TUI.**

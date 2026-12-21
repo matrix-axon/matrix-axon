@@ -2532,7 +2532,10 @@ select option {
   min-width: 0;
 }
 
-.room-link:hover {
+/* `menu-open`: a finger does not hover, so this is what says which room a
+   touch menu is for. */
+.room-link:hover,
+.room-link.menu-open {
   background: var(--bg-raised);
 }
 
@@ -2697,6 +2700,94 @@ button.pin {
 
 button.pin[aria-pressed='true'] {
   color: var(--warn);
+}
+
+/* The room menu's pointer route. It overlays the end of the row's second line,
+   which holds no badge, so a row keeps its layout whether it shows or not. */
+.room-menu-button {
+  display: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  button.ghost.room-menu-button {
+    z-index: 1;
+    display: grid;
+    flex: none;
+    align-self: flex-end;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.25rem;
+    margin: 0 0 0.35rem -1.75rem;
+    padding: 0;
+    border-color: var(--border);
+    background: var(--bg);
+    line-height: 1;
+    opacity: 0;
+  }
+
+  .room-row:hover > button.ghost.room-menu-button,
+  .room-link:focus-visible + button.ghost.room-menu-button,
+  button.ghost.room-menu-button:focus-visible,
+  button.ghost.room-menu-button[aria-expanded='true'] {
+    opacity: 1;
+  }
+}
+
+/* A touch hold opens the room menu, so it must not also raise the browser's
+   link preview or select the room's name. */
+@media (pointer: coarse) {
+  .room-list .room-link {
+    -webkit-touch-callout: none;
+    user-select: none;
+  }
+}
+
+/* Qualified with `.ghost` to outrank the generic ghost button's border. */
+button.ghost.room-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.4rem 0.6rem;
+  border-color: transparent;
+  color: var(--fg);
+  text-align: start;
+}
+
+@media (pointer: coarse) {
+  button.ghost.room-menu-item {
+    min-height: 2.75rem;
+  }
+}
+
+.room-menu-icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+
+.room-menu-label {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.room-menu-check {
+  flex: none;
+  width: 1rem;
+  color: var(--accent);
+}
+
+.room-menu-separator {
+  margin: 0.25rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.room-menu-error {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
 }
 
 .room-reorder-toggle {

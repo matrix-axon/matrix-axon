@@ -1,0 +1,249 @@
+import type { ComponentChildren } from 'preact'
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { copyText } from '../copy-text'
+import { matrixToRoomLink } from '../matrix-to'
+import { useServices } from '../services'
+import {
+  isLikelyDm,
+  roomKey,
+  roomPlacement,
+  type RoomDto,
+} from '../stores/room-list'
+import type { RoomNotificationSetting } from '../stores/room-notification-mode'
+import {
+  ContextMenu,
+  type MenuAnchor,
+  type MenuCloseReason,
+} from './ContextMenu'
+
+/** How long "Link copied" shows before the menu closes. */
+const COPIED_VISIBLE_MS = 900
+
+/**
+ * A room row's menu (ADR 0145 § 5): the settings Room Information and the
+ * slash commands also write, and a matrix.to link to the room.
+ *
+ * A toggle closes the menu at once and the row shows the result. Favorite and
+ * low priority are optimistic and report a failure through the favourites
+ * store; mute and direct message wait for the server, so theirs goes to
+ * `onError`, which outlives the menu.
+ */
+export function RoomMenu({
+  room,
+  title,
+  anchor,
+  onClose,
+  onError,
+}: {
+  room: RoomDto
+  title: string
+  anchor: MenuAnchor
+  onClose: (reason: MenuCloseReason) => void
+  onError: (message: string | null) => void
+}) {
+  const { favourites, roomNotificationMode, rooms, settings } = useServices()
+  const { account_id: accountId, room_id: roomId } = room
+  const key = roomKey(room)
+  const placement = roomPlacement(room, settings.pinnedRooms.value)
+  const favourite = placement === 'favourite'
+  const lowPriority = placement === 'low_priority'
+  const direct = isLikelyDm(room)
+
+  // The list carries the mode, except from a server older than v0.3.12 or one
+  // that has not captured this room yet. Then the menu asks for it, so that a
+  // muted room is not offered a second mute.
+  const listed = room.notification_mode ?? null
+  const [asked, setAsked] = useState<RoomNotificationSetting | null>(null)
+  useEffect(() => {
+    if (listed !== null) return
+    let open = true
+    void roomNotificationMode.read(accountId, roomId).then((result) => {
+      if (open && result.ok) setAsked(result.value.mode)
+    })
+    return () => {
+      open = false
+    }
+  }, [roomNotificationMode, accountId, roomId, listed])
+  const mode = listed ?? asked
+  const muted = mode === 'mute'
+
+  const report = async (
+    write: Promise<{ ok: true } | { ok: false; message: string }>,
+  ) => {
+    onError(null)
+    const result = await write
+    if (!result.ok) onError(`${title}: ${result.message}`)
+  }
+
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const closeTimer = useRef<number | null>(null)
+  const mounted = useRef(true)
+  useEffect(
+    () => () => {
+      mounted.current = false
+      if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+    },
+    [],
+  )
+  const copyLink = async () => {
+    const ok = await copyText(matrixToRoomLink(room), 'room-link-click')
+    if (!mounted.current) return
+    setCopied(ok ? 'copied' : 'failed')
+    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+    closeTimer.current = ok
+      ? window.setTimeout(() => onClose('done'), COPIED_VISIBLE_MS)
+      : null
+  }
+
+  return (
+    <ContextMenu
+      label={`Actions for ${title}`}
+      anchor={anchor}
+      onClose={onClose}
+    >
+      <MenuToggle
+        icon={MUTE_ICON}
+        checked={mode === null ? 'mixed' : muted}
+        onToggle={() => {
+          // Unmuting returns the room to the account default, as `/unmute`
+          // does.
+          void report(
+            roomNotificationMode.set(
+              accountId,
+              roomId,
+              muted ? 'default' : 'mute',
+            ),
+          )
+          onClose('done')
+        }}
+      >
+        Mute
+      </MenuToggle>
+      <MenuToggle
+        icon={FAVORITE_ICON}
+        checked={favourite}
+        onToggle={() => {
+          if (favourite) favourites.unpin(key)
+          else favourites.pin(key)
+          onClose('done')
+        }}
+      >
+        Favorite
+      </MenuToggle>
+      <MenuToggle
+        icon={LOW_PRIORITY_ICON}
+        checked={lowPriority}
+        onToggle={() => {
+          favourites.setLowPriority(key, !lowPriority)
+          onClose('done')
+        }}
+      >
+        Low priority
+      </MenuToggle>
+      <MenuToggle
+        icon={DIRECT_ICON}
+        checked={direct}
+        onToggle={() => {
+          void report(rooms.setDirect(accountId, roomId, !direct))
+          onClose('done')
+        }}
+      >
+        Direct message
+      </MenuToggle>
+      <div class="room-menu-separator" role="separator" />
+      <button
+        type="button"
+        class="ghost room-menu-item"
+        role="menuitem"
+        onClick={() => void copyLink()}
+      >
+        <MenuIcon>{LINK_ICON}</MenuIcon>
+        <span class="room-menu-label" role="status">
+          {copied === 'copied'
+            ? 'Link copied'
+            : copied === 'failed'
+              ? 'Could not copy link'
+              : 'Copy link'}
+        </span>
+      </button>
+    </ContextMenu>
+  )
+}
+
+function MenuToggle({
+  icon,
+  checked,
+  onToggle,
+  children,
+}: {
+  icon: ComponentChildren
+  /** `mixed` while the current state is unknown. */
+  checked: boolean | 'mixed'
+  onToggle: () => void
+  children: ComponentChildren
+}) {
+  return (
+    <button
+      type="button"
+      class="ghost room-menu-item"
+      role="menuitemcheckbox"
+      aria-checked={checked}
+      onClick={onToggle}
+    >
+      <MenuIcon>{icon}</MenuIcon>
+      <span class="room-menu-label">{children}</span>
+      <span class="room-menu-check" aria-hidden="true">
+        {checked === true ? '✓' : ''}
+      </span>
+    </button>
+  )
+}
+
+function MenuIcon({ children }: { children: ComponentChildren }) {
+  return (
+    <svg
+      class="room-menu-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {children}
+    </svg>
+  )
+}
+
+/** The struck-through bell a muted row shows. */
+const MUTE_ICON = (
+  <>
+    <path d="M6 16v-5a6 6 0 1 1 12 0v5l2 2H4l2-2Z" />
+    <path d="M10 20a2 2 0 0 0 4 0" />
+    <path d="M3 3l18 18" />
+  </>
+)
+const FAVORITE_ICON = (
+  <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-2.9-5.6 2.9 1.1-6.2L3 9.6l6.2-.9Z" />
+)
+const LOW_PRIORITY_ICON = (
+  <>
+    <path d="M12 3v12" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M5 21h14" />
+  </>
+)
+const DIRECT_ICON = (
+  <>
+    <circle cx="12" cy="8" r="4" />
+    <path d="M4 21a8 8 0 0 1 16 0" />
+  </>
+)
+const LINK_ICON = (
+  <>
+    <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.7" />
+    <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+  </>
+)

@@ -53,6 +53,8 @@ before starting a milestone.
   Room Information and the Spaces picker start a nested crawl only on explicit browse for a joined root.
   The picker opens its browser on touch and hold or through the space context menu.
   Touch and hold yields to reordering while **Reorder spaces** is active.
+  The space rail and the room list share `components/ContextMenu.tsx` and `components/use-touch-hold.ts`.
+  A menu that a hold opens sits under a finger that is still down: it takes no focus, and it ignores any click that did not begin with a press inside it, because Android's WebView hit-tests the release's click against the page as it is then.
   The open browse replays loaded pages from page one on matching browse and graph invalidations and on reconnect.
   Expiry removes cached paths locally, and a server without the nested browse route keeps the direct-child view.
   The rail dialog refreshes direct children on root link changes, hierarchy invalidation, and reconnect, through local reads up to the hierarchy page limit.
@@ -910,6 +912,7 @@ not set` — it archives for `iphoneos` while you asked for a simulator. The
   A roster without exactly one other member is no answer and is not cached.
   `createDm` still checks the roster of an unnamed room that is not marked direct, so an existing DM missing from `m.direct` is reused.
   Favourites and low priority are the Matrix tags `m.favourite` and `m.lowpriority`, both written by `stores/favourites.ts`.
+  The room menu (`components/RoomMenu.tsx`), Room Information and the slash commands all go through it.
   Keep them in that one store: a second writer would race its optimistic tag list. A room tagged both ways counts as a favourite (`roomPlacement` in `stores/room-list.ts`).
   Space-rail order is the instance preference `space_order` (`stores/space-order.ts`).
 

@@ -97,7 +97,13 @@ Its visible search field and clear control remain available after reload; a room
 Name-query saves are debounced and flushed when the field loses focus or the page is hidden.
 If account availability is unknown or a saved account is unavailable, the list temporarily shows all available accounts and restores the choice when that account returns.
 Enable Favs to reorder favorites with drag-and-drop, Alt+Up/Down, or the Reorder controls.
-Turning Favs off exits reorder mode and retains native room-link dragging.
+On touch devices, choose **Reorder** first; otherwise a press and hold opens the room's menu.
+Turning Favs off exits reorder mode and retains native room-link dragging with a mouse.
+
+Right-click a room in the list, or press and hold it on a touch device, to open its menu.
+With a mouse, the **⋯** button on the hovered row opens it too; with a room focused, so does Shift+F10 or the Menu key.
+The menu turns **Mute**, **Favorite**, **Low priority**, and **Direct message** on or off, and **Copy link** copies a `matrix.to` link to the room.
+Unmuting returns the room to your account's default, as `/unmute` does.
 
 When a room has pinned messages, use the pushpin beside its room information button to show or hide previews above the timeline.
 Room Information also lists the previews.
