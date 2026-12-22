@@ -8,6 +8,30 @@ import {
 const NULL_BODY_STATUSES = [204, 205, 304]
 
 /**
+ * How long a whole answer waits for `load` before it is used without it.
+ *
+ * Safari 27.3.1 on an iPhone can receive all of an upload's answer over
+ * HTTP/1.1 and never report its end, by `fetch` as by `XMLHttpRequest`. The
+ * upload has succeeded, but it would wait out the response bound and be
+ * reported as stalled. Elsewhere `load` follows at once, and wins.
+ */
+export const MISSING_LOAD_MS = 1_000
+
+/**
+ * Whether `text` is all of a `/v1` answer. Each is one JSON object, and no
+ * shorter part of one parses.
+ */
+function isWholeAnswer(text: string): boolean {
+  if (!text.startsWith('{')) return false
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * The browser's upload transport (ADR 0150 § 2): `XMLHttpRequest`, because
  * `fetch` reports no upload progress and a streamed request body is not in
  * WebKit or Firefox.
@@ -22,12 +46,15 @@ const xhrUpload: RawUpload = (url, { headers, body, signal }, onProgress) =>
       return
     }
     const xhr = new XMLHttpRequest()
+    let missingLoad: ReturnType<typeof setTimeout> | undefined
     const onAbort = () => {
+      clearTimeout(missingLoad)
       // Before `abort()`, whose own events must not settle this first.
       reject(signal.reason as Error)
       xhr.abort()
     }
     const failed = () => {
+      clearTimeout(missingLoad)
       signal.removeEventListener('abort', onAbort)
       reject(new TypeError('The upload failed'))
     }
@@ -38,14 +65,13 @@ const xhrUpload: RawUpload = (url, { headers, body, signal }, onProgress) =>
     xhr.upload.onload = () => onProgress(body.size, body.size)
     xhr.onerror = failed
     xhr.onabort = failed
-    xhr.onload = () => {
+    const answered = () => {
+      clearTimeout(missingLoad)
       signal.removeEventListener('abort', onAbort)
       try {
         resolve(
           new Response(
-            NULL_BODY_STATUSES.includes(xhr.status)
-              ? null
-              : (xhr.response as ArrayBuffer),
+            NULL_BODY_STATUSES.includes(xhr.status) ? null : xhr.responseText,
             {
               status: xhr.status,
               statusText: xhr.statusText,
@@ -58,10 +84,20 @@ const xhrUpload: RawUpload = (url, { headers, body, signal }, onProgress) =>
         reject(new TypeError('The upload got an unreadable response'))
       }
     }
+    xhr.onload = answered
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState !== XMLHttpRequest.LOADING) return
+      if (missingLoad !== undefined || !isWholeAnswer(xhr.responseText)) return
+      missingLoad = setTimeout(() => {
+        answered()
+        // Gives back the connection, which the engine still holds open. The
+        // promise is settled, so the events this fires change nothing.
+        xhr.abort()
+      }, MISSING_LOAD_MS)
+    }
     xhr.open('POST', url)
-    // Bytes rather than a `Blob`: the same `Response`, and one a test's DOM
-    // can build.
-    xhr.responseType = 'arraybuffer'
+    // The only type whose body can be read before `load`.
+    xhr.responseType = 'text'
     headers.forEach((value, name) => xhr.setRequestHeader(name, value))
     // A `File`'s own type becomes the `Content-Type`, and none is sent when it
     // has none, as with `fetch`.

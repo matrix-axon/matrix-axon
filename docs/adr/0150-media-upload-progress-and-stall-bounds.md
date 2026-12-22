@@ -78,7 +78,10 @@ Everything else, the media downloads included, keeps `fetch`.
 
 ### 2. The browser uses `XMLHttpRequest` for this one call
 
-`browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'arraybuffer'`.
+`browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'text'`.
+The text can be read before `load`, which one engine needs.
+Safari 27.3.1 on an iPhone can receive a whole answer over HTTP/1.1 and never report its end, by `fetch` as by `XMLHttpRequest`, so an upload that succeeded would be reported as stalled.
+Every `/v1` answer is one JSON object, so the adapter can tell when it has all of one, and uses it if `load` has not followed within 1 s.
 `load` resolves with a `Response` built from the status, `getAllResponseHeaders()` and the body; `error` rejects with a `TypeError`; the signal calls `abort()` and rejects with its reason.
 `xhr.timeout` stays 0, because § 4's watchdog bounds the request.
 Registering an upload listener makes a cross-origin request preflighted, which it already is for its `Authorization` header.

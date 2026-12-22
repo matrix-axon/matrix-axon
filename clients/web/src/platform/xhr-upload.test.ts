@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { browserPlatform } from './index'
 import { UPLOAD_BOUNDS } from './upload-watchdog'
+import { MISSING_LOAD_MS } from './xhr-upload'
 
 /**
  * msw answers an `XMLHttpRequest`, but reports the whole body as one progress
@@ -8,6 +9,7 @@ import { UPLOAD_BOUNDS } from './upload-watchdog'
  */
 class FakeXhr {
   static last: FakeXhr
+  static LOADING = 3
   upload: {
     onprogress?: (event: { loaded: number }) => void
     onload?: () => void
@@ -15,9 +17,11 @@ class FakeXhr {
   onload?: () => void
   onerror?: () => void
   onabort?: () => void
+  onreadystatechange?: () => void
+  readyState = 0
   status = 0
   statusText = ''
-  response: ArrayBuffer | null = null
+  responseText = ''
   responseType = ''
   timeout = 0
   rawHeaders = ''
@@ -45,10 +49,18 @@ class FakeXhr {
     // As an engine does, during the call.
     this.onabort?.()
   }
-  answer(status: number, text: string, headers = '') {
+  /** The body so far, with no word yet on whether that is all of it. */
+  receive(status: number, text: string, headers = '') {
     this.status = status
-    this.response = new TextEncoder().encode(text).buffer
+    this.responseText = text
     this.rawHeaders = headers
+    this.readyState = FakeXhr.LOADING
+    this.onreadystatechange?.()
+  }
+  answer(status: number, text: string, headers = '') {
+    this.receive(status, text, headers)
+    this.readyState = 4
+    this.onreadystatechange?.()
     this.onload?.()
   }
 }
@@ -114,6 +126,47 @@ describe("the browser's upload", () => {
     const { xhr, done } = await start()
     xhr.answer(204, '')
     expect((await done).status).toBe(204)
+  })
+
+  describe('when the engine never reports the end of the answer', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    it.each([200, 413])('uses a whole %i answer anyway', async (code) => {
+      const { xhr, done } = await start()
+      const settled = vi.fn()
+      void done.then(settled)
+      xhr.receive(code, '{"data":{"up')
+      await vi.advanceTimersByTimeAsync(MISSING_LOAD_MS * 5)
+      xhr.receive(code, '{"data":{"upload_id":"u"}}', 'x-one: a\r\n')
+      await vi.advanceTimersByTimeAsync(MISSING_LOAD_MS - 1)
+      expect(settled).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      const response = await done
+      expect(response.status).toBe(code)
+      expect(response.headers.get('x-one')).toBe('a')
+      expect(await response.json()).toEqual({ data: { upload_id: 'u' } })
+      // The connection the engine was still holding.
+      expect(xhr.aborted).toBe(true)
+    })
+
+    it('leaves an answer it cannot tell is whole to the bound', async () => {
+      const { xhr, done } = await start()
+      xhr.upload.onload!()
+      xhr.receive(502, '<html>Bad gateway</html>')
+      await vi.advanceTimersByTimeAsync(UPLOAD_BOUNDS.responseMs)
+      await expect(done).rejects.toMatchObject({ name: 'TimeoutError' })
+    })
+  })
+
+  it('does not cancel a request that ended normally', async () => {
+    vi.useFakeTimers()
+    const { xhr, done } = await start()
+    xhr.answer(200, '{"a":1}')
+    await done
+    await vi.advanceTimersByTimeAsync(MISSING_LOAD_MS * 2)
+    expect(xhr.aborted).toBe(false)
   })
 
   it('rejects with a TypeError when the network fails', async () => {
