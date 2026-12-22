@@ -6987,6 +6987,50 @@ mod notification_settings_tests {
         assert!(matches!(err, GatewayError::RoomNotFound(_)), "{err:?}");
     }
 
+    /// `all_disabled` is the master rule: written only when it changes, read
+    /// back at once, and leaving the defaults alone.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn disabling_everything_toggles_the_master_rule() {
+        let writes = Writes::default();
+        let (gateway, _manager, account_id) = joined(writes.clone()).await;
+        let before = gateway.notification_settings(account_id).await.unwrap();
+        assert!(!before.all_disabled);
+        let set = |all_disabled| AccountNotificationSettingsChange {
+            all_disabled: Some(all_disabled),
+            ..Default::default()
+        };
+        let master = (
+            Method::PUT,
+            "/_matrix/client/v3/pushrules/global/override/.m.rule.master/enabled".to_owned(),
+        );
+
+        for disabled in [true, false] {
+            writes.lock().unwrap().clear();
+            let after = gateway
+                .set_notification_settings(account_id, set(disabled))
+                .await
+                .unwrap();
+            assert_eq!(after.all_disabled, disabled);
+            assert_eq!(after.defaults, before.defaults);
+            assert_eq!(
+                gateway.notification_settings(account_id).await.unwrap(),
+                after
+            );
+            assert_eq!(
+                writes.lock().unwrap().as_slice(),
+                std::slice::from_ref(&master)
+            );
+
+            writes.lock().unwrap().clear();
+            gateway
+                .set_notification_settings(account_id, set(disabled))
+                .await
+                .unwrap();
+            assert!(writes.lock().unwrap().is_empty(), "no change, no write");
+        }
+    }
+
     /// Only the kinds whose default changes are written, and the room's
     /// effective mode follows its kind's default.
     #[tokio::test]
@@ -7005,6 +7049,7 @@ mod notification_settings_tests {
         }
 
         let change = AccountNotificationSettingsChange {
+            all_disabled: None,
             defaults: NotificationDefaultsChange {
                 group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
                 // Already the default: no write.

@@ -3752,6 +3752,12 @@ export interface components {
         ApiResponse_NotificationSettingsDto: {
             /** @description Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1). */
             data: {
+                /**
+                 * @description Nothing notifies, whatever the defaults and the room modes say (the
+                 *     `.m.rule.master` push rule). New messages raise no notification or
+                 *     mention counts while this is on.
+                 */
+                all_disabled: boolean;
                 defaults: components["schemas"]["NotificationDefaultsDto"];
             };
         };
@@ -6692,6 +6698,12 @@ export interface components {
         NotificationModeDto: "all" | "mentions_and_keywords" | "mute";
         /** @description Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1). */
         NotificationSettingsDto: {
+            /**
+             * @description Nothing notifies, whatever the defaults and the room modes say (the
+             *     `.m.rule.master` push rule). New messages raise no notification or
+             *     mention counts while this is on.
+             */
+            all_disabled: boolean;
             defaults: components["schemas"]["NotificationDefaultsDto"];
         };
         /** @description `POST /v1/oauth/token`'s error body (RFC 6749 §5.2). */
@@ -7784,6 +7796,7 @@ export interface components {
          *     does not know is refused rather than dropped.
          */
         SetNotificationSettingsRequest: {
+            all_disabled?: boolean | null;
             defaults?: null | components["schemas"]["NotificationDefaultsChangeRequest"];
         };
         /**

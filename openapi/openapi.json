@@ -14207,9 +14207,14 @@
             "type": "object",
             "description": "Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).",
             "required": [
-              "defaults"
+              "defaults",
+              "all_disabled"
             ],
             "properties": {
+              "all_disabled": {
+                "type": "boolean",
+                "description": "Nothing notifies, whatever the defaults and the room modes say (the\n`.m.rule.master` push rule). New messages raise no notification or\nmention counts while this is on."
+              },
               "defaults": {
                 "$ref": "#/components/schemas/NotificationDefaultsDto"
               }
@@ -20002,9 +20007,14 @@
         "type": "object",
         "description": "Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).",
         "required": [
-          "defaults"
+          "defaults",
+          "all_disabled"
         ],
         "properties": {
+          "all_disabled": {
+            "type": "boolean",
+            "description": "Nothing notifies, whatever the defaults and the room modes say (the\n`.m.rule.master` push rule). New messages raise no notification or\nmention counts while this is on."
+          },
           "defaults": {
             "$ref": "#/components/schemas/NotificationDefaultsDto"
           }
@@ -21855,6 +21865,12 @@
         "type": "object",
         "description": "Request body for `PUT …/notification-settings` (ADR 0145 § 1): only the\nsettings named change. Unknown fields are a `400`, so a setting this server\ndoes not know is refused rather than dropped.",
         "properties": {
+          "all_disabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "defaults": {
             "oneOf": [
               {
