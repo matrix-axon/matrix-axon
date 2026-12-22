@@ -252,6 +252,16 @@ test('room defaults are set per account and stay inside a phone screen', async (
   await expect(disable).toBeEnabled()
   await expect(disable).toBeChecked()
 
+  // One choice for every account writes to each of them.
+  const all = page.getByRole('group', { name: 'All accounts' })
+  await all.getByLabel('Rooms with two people').selectOption('all')
+  await all.getByLabel('All other rooms').selectOption('mentions_and_keywords')
+  for (const account of [accounts.first(), accounts.last()]) {
+    await expect(account.getByLabel('All other rooms')).toHaveValue(
+      'mentions_and_keywords',
+    )
+  }
+
   const overflow = await page.evaluate(
     () =>
       document.documentElement.scrollWidth -

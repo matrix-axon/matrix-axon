@@ -6874,8 +6874,7 @@ input[type='checkbox'] {
 
 /* Settings → Notifications: one group of defaults per Matrix account. */
 .notification-defaults + .notification-defaults {
-  margin-top: 1.25rem;
-  padding-top: 1.25rem;
+  padding-top: 1rem;
   border-top: 1px solid var(--border);
 }
 
@@ -6903,10 +6902,11 @@ input[type='checkbox'] {
 }
 
 /* Always rendered, so a screen reader hears the text appear, and as tall as
-   its text, so a save does not move what is below it. */
+   its text, so a save does not move what is below it. It is also the space
+   above the next account's divider. */
 .notification-defaults-status {
   min-height: 1.5em;
-  margin: 0.4rem 0 0;
+  margin: 0;
   line-height: 1.5;
 }
 

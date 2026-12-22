@@ -115,7 +115,7 @@ it('gives each signed-in account its own group, and skips the others', async () 
     account('6b53f7f0-0000-4000-8000-000000000003', '@out:hs', 'logged_out'),
   ])
   await waitFor(async () =>
-    expect(await findAllByRole('combobox')).toHaveLength(4),
+    expect(await findAllByRole('combobox')).toHaveLength(6),
   )
   expect(getByRole('heading', { name: '@alice:hs' })).toBeTruthy()
   expect([...reads].sort()).toEqual([ALICE, BOB])
@@ -156,7 +156,11 @@ it('disables all notifications for one account only', async () => {
     account(ALICE, '@alice:hs'),
     account(BOB, '@bob:hs'),
   ])
-  await findAllByRole('checkbox', { name: 'Disable all notifications' })
+  await waitFor(async () =>
+    expect(
+      await findAllByRole('checkbox', { name: 'Disable all notifications' }),
+    ).toHaveLength(3),
+  )
   const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
   const box = within(bob).getByRole('checkbox') as HTMLInputElement
   fireEvent.click(box)
@@ -164,6 +168,49 @@ it('disables all notifications for one account only', async () => {
   await waitFor(() => expect(box.disabled).toBe(false))
   expect(box.checked).toBe(true)
   expect(disabled.has(ALICE)).toBe(false)
+})
+
+it('sets every account from one choice, then lets one differ', async () => {
+  const { findByRole, getByRole, kept, disabled } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  const all = await findByRole('group', { name: 'All accounts' })
+  const others = (await waitFor(() =>
+    choice(all, 'All other rooms'),
+  )) as HTMLSelectElement
+  const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
+
+  fireEvent.change(others, { target: { value: 'mentions_and_keywords' } })
+  await waitFor(() => expect(others.disabled).toBe(false))
+  for (const id of [ALICE, BOB]) {
+    expect(kept.get(id)?.group.encrypted).toBe('mentions_and_keywords')
+  }
+
+  fireEvent.change(choice(bob, 'All other rooms'), {
+    target: { value: 'all' },
+  })
+  await waitFor(() => expect(others.selectedOptions[0].text).toBe('Mixed'))
+  expect(kept.get(ALICE)?.group.encrypted).toBe('mentions_and_keywords')
+
+  // The switch is mixed once one account differs, and one click turns all on.
+  const master = within(all).getByRole('checkbox') as HTMLInputElement
+  fireEvent.click(within(bob).getByRole('checkbox'))
+  await waitFor(() => expect(master.indeterminate).toBe(true))
+  await waitFor(() => expect(master.disabled).toBe(false))
+  fireEvent.click(master)
+  await waitFor(() => expect(disabled.get(ALICE)).toBe(true))
+  await waitFor(() => expect(master.indeterminate).toBe(false))
+  expect(master.checked).toBe(true)
+  expect(disabled.get(BOB)).toBe(true)
+})
+
+it('offers no all-accounts group for a single account', async () => {
+  const { findAllByRole, queryByRole } = await panel([
+    account(ALICE, '@alice:hs'),
+  ])
+  await findAllByRole('combobox')
+  expect(queryByRole('group', { name: 'All accounts' })).toBeNull()
 })
 
 it('offers no switch on a server that does not report one', async () => {

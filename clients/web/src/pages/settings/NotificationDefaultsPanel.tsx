@@ -1,9 +1,11 @@
-import { useEffect, useId } from 'preact/hooks'
+import { useEffect, useId, useState } from 'preact/hooks'
 import { useServices } from '../../services'
 import {
   defaultModeOf,
   EMPTY_NOTIFICATION_DEFAULTS,
   type DefaultNotificationMode,
+  type NotificationDefaultsChoice,
+  type NotificationDefaultsState,
   type NotificationRoomKind,
 } from '../../stores/notification-defaults'
 import {
@@ -60,16 +62,198 @@ export function NotificationDefaultsPanel() {
       {unsupported ? (
         <p class="muted">{NOTIFICATION_MODE_UNSUPPORTED_MESSAGE}</p>
       ) : (
-        active.map((account) => (
-          <AccountDefaults
-            key={account.account_id}
-            accountId={account.account_id}
-            userId={account.user_id}
-            named={active.length > 1}
-          />
-        ))
+        <>
+          {active.length > 1 && (
+            <AllAccounts
+              accountIds={active.map((account) => account.account_id)}
+            />
+          )}
+          {active.map((account) => (
+            <AccountDefaults
+              key={account.account_id}
+              accountId={account.account_id}
+              userId={account.user_id}
+              named={active.length > 1}
+            />
+          ))}
+        </>
       )}
     </section>
+  )
+}
+
+/** The value every entry shares, or `null` when they differ or one is unknown. */
+function shared<T>(values: ReadonlyArray<T | null>): T | null {
+  const [first = null] = values
+  return values.every((value) => value === first) ? first : null
+}
+
+/**
+ * One choice for every account. It is not a setting of its own: choosing here
+ * writes that one setting to each account, which can then be changed below.
+ */
+function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
+  const { notificationDefaults } = useServices()
+  // Whether a failure shown below may have come from a choice made here.
+  const [used, setUsed] = useState(false)
+  const states = accountIds.map(
+    (accountId) =>
+      notificationDefaults.state.value.get(accountId) ??
+      EMPTY_NOTIFICATION_DEFAULTS,
+  )
+  const loading = states.some(
+    (state) => state.value === null && state.error === null,
+  )
+  const saving = states.find((state) => state.saving !== null)?.saving ?? null
+  const switches = states.map((state) => state.value?.all_disabled ?? null)
+
+  return (
+    <div class="notification-defaults" role="group" aria-label="All accounts">
+      <h3>All accounts</h3>
+      {loading ? (
+        <p class="muted">Loading…</p>
+      ) : (
+        <>
+          <p class="muted">
+            A choice here replaces that setting on every account below. You can
+            then change any account on its own.
+          </p>
+          <Controls
+            // A server without the switch reports it for no account.
+            allDisabled={
+              switches.every((value) => value === null)
+                ? undefined
+                : shared(switches)
+            }
+            modeOf={(kind) =>
+              shared(
+                states.map((state) =>
+                  state.value === null
+                    ? null
+                    : defaultModeOf(state.value.defaults, kind),
+                ),
+              )
+            }
+            saving={saving}
+            onChoose={(choice) => {
+              setUsed(true)
+              for (const accountId of accountIds) {
+                void notificationDefaults.set(accountId, choice)
+              }
+            }}
+            mixedSwitch="On for some accounts and off for others."
+            mixedMode={() => 'The accounts below differ.'}
+          />
+        </>
+      )}
+      <p class="notification-defaults-status muted" role="status">
+        {saving !== null && 'Saving…'}
+      </p>
+      {used && states.some((state) => state.saveError !== null) && (
+        <p class="error" role="alert">
+          Not every account could be changed. See each account below.
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The switch and the two dropdowns, for one account or for all of them. */
+function Controls({
+  allDisabled,
+  modeOf,
+  saving,
+  onChoose,
+  mixedSwitch,
+  mixedMode,
+}: {
+  /** `null` when mixed, `undefined` on a server without the switch. */
+  allDisabled: boolean | null | undefined
+  /** `null` when mixed. */
+  modeOf: (kind: NotificationRoomKind) => DefaultNotificationMode | null
+  saving: NotificationDefaultsState['saving']
+  onChoose: (choice: NotificationDefaultsChoice) => void
+  mixedSwitch?: string
+  mixedMode: (kind: NotificationRoomKind) => string
+}) {
+  const id = useId()
+  const pendingSwitch =
+    saving !== null && 'allDisabled' in saving ? saving.allDisabled : null
+  const checked = pendingSwitch ?? allDisabled
+
+  return (
+    <>
+      {allDisabled !== undefined && (
+        <>
+          <label class="setting-row">
+            <input
+              type="checkbox"
+              ref={(input) => {
+                if (input !== null) input.indeterminate = checked === null
+              }}
+              checked={checked === true}
+              disabled={saving !== null}
+              aria-describedby={`${id}-all`}
+              onChange={(event) =>
+                onChoose({ allDisabled: event.currentTarget.checked })
+              }
+            />
+            Disable all notifications
+          </label>
+          <p id={`${id}-all`} class="muted setting-detail">
+            {checked === null && `${mixedSwitch} `}
+            Nothing notifies, mentions included, and new messages add no unread
+            count. Other settings are kept and apply again when you turn this
+            off.
+          </p>
+        </>
+      )}
+      {KINDS.map(({ kind, label }) => {
+        const pending =
+          saving !== null && 'kind' in saving && saving.kind === kind
+            ? saving.mode
+            : null
+        const selected = pending ?? modeOf(kind)
+        const name = `${id}-${kind}`
+        return (
+          <div key={kind} class="notification-default">
+            <label class="notification-default-row">
+              {label}
+              <select
+                value={selected ?? ''}
+                disabled={saving !== null}
+                aria-busy={pending !== null}
+                aria-describedby={
+                  selected === null ? `${name}-mixed` : undefined
+                }
+                onChange={(event) => {
+                  const mode = MODES.find(
+                    (option) => option === event.currentTarget.value,
+                  )
+                  if (mode !== undefined) onChoose({ kind, mode })
+                }}
+              >
+                {selected === null && (
+                  <option value="" disabled>
+                    Mixed
+                  </option>
+                )}
+                {MODES.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {notificationModeLabel(mode)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {selected === null && (
+              <p id={`${name}-mixed`} class="muted">
+                {mixedMode(kind)}
+              </p>
+            )}
+          </div>
+        )
+      })}
+    </>
   )
 }
 
@@ -84,7 +268,6 @@ function AccountDefaults({
   named: boolean
 }) {
   const { notificationDefaults } = useServices()
-  const id = useId()
   const state =
     notificationDefaults.state.value.get(accountId) ??
     EMPTY_NOTIFICATION_DEFAULTS
@@ -115,86 +298,19 @@ function AccountDefaults({
           </button>
         </div>
       )}
-      {value?.all_disabled !== undefined && (
-        <>
-          <label class="setting-row">
-            <input
-              type="checkbox"
-              checked={
-                saving !== null && 'allDisabled' in saving
-                  ? saving.allDisabled
-                  : value.all_disabled
-              }
-              disabled={saving !== null}
-              aria-describedby={`${id}-all`}
-              onChange={(event) =>
-                void notificationDefaults.set(accountId, {
-                  allDisabled: event.currentTarget.checked,
-                })
-              }
-            />
-            Disable all notifications
-          </label>
-          <p id={`${id}-all`} class="muted setting-detail">
-            Nothing from this account notifies, mentions included, and new
-            messages add no unread count. Your other settings are kept and apply
-            again when you turn this off.
-          </p>
-        </>
+      {value !== null && (
+        <Controls
+          allDisabled={value.all_disabled}
+          modeOf={(kind) => defaultModeOf(value.defaults, kind)}
+          saving={saving}
+          onChoose={(choice) =>
+            void notificationDefaults.set(accountId, choice)
+          }
+          mixedMode={(kind) =>
+            `Set differently in another app. Encrypted rooms: ${notificationModeLabel(value.defaults[kind].encrypted)}. Unencrypted rooms: ${notificationModeLabel(value.defaults[kind].unencrypted)}. Choosing one here sets both.`
+          }
+        />
       )}
-      {value !== null &&
-        KINDS.map(({ kind, label }) => {
-          const stored = defaultModeOf(value.defaults, kind)
-          const pending =
-            saving !== null && 'kind' in saving && saving.kind === kind
-              ? saving.mode
-              : null
-          const selected = pending ?? stored
-          const name = `${id}-${kind}`
-          return (
-            <div key={kind} class="notification-default">
-              <label class="notification-default-row">
-                {label}
-                <select
-                  value={selected ?? ''}
-                  disabled={saving !== null}
-                  aria-busy={pending !== null}
-                  aria-describedby={
-                    selected === null ? `${name}-mixed` : undefined
-                  }
-                  onChange={(event) => {
-                    const mode = MODES.find(
-                      (option) => option === event.currentTarget.value,
-                    )
-                    if (mode !== undefined) {
-                      void notificationDefaults.set(accountId, { kind, mode })
-                    }
-                  }}
-                >
-                  {selected === null && (
-                    <option value="" disabled>
-                      Mixed
-                    </option>
-                  )}
-                  {MODES.map((mode) => (
-                    <option key={mode} value={mode}>
-                      {notificationModeLabel(mode)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {selected === null && (
-                <p id={`${name}-mixed`} class="muted">
-                  Set differently in another app. Encrypted rooms:{' '}
-                  {notificationModeLabel(value.defaults[kind].encrypted)}.
-                  Unencrypted rooms:{' '}
-                  {notificationModeLabel(value.defaults[kind].unencrypted)}.
-                  Choosing one here sets both.
-                </p>
-              )}
-            </div>
-          )
-        })}
       <p class="notification-defaults-status muted" role="status">
         {saving !== null && 'Saving…'}
       </p>
