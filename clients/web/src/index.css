@@ -6889,6 +6889,15 @@ input[type='checkbox'] {
   margin-top: 0.75rem;
 }
 
+/* The dropdown drops under its label when the two don't fit on one line. */
+.notification-default-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 1rem;
+}
+
 /* Always rendered, so a screen reader hears the text appear, and as tall as
    its text, so a save does not move what is below it. */
 .notification-defaults-status {

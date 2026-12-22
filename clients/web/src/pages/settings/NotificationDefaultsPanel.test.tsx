@@ -71,32 +71,32 @@ async function panel(
   return { ...view, kept, reads }
 }
 
-function radio(group: HTMLElement, name: string): HTMLInputElement {
-  return within(group).getByRole('radio', { name }) as HTMLInputElement
+function choice(scope: HTMLElement, name: string): HTMLSelectElement {
+  return within(scope).getByRole('combobox', { name }) as HTMLSelectElement
 }
 
 it('changes one kind of room and leaves the other alone', async () => {
   const { findByRole, getByRole, queryByRole, kept } = await panel([
     account(ALICE, '@alice:hs'),
   ])
-  const others = await findByRole('radiogroup', { name: 'All other rooms' })
-  expect(radio(others, 'All messages').checked).toBe(true)
+  const others = (await findByRole('combobox', {
+    name: 'All other rooms',
+  })) as HTMLSelectElement
+  expect(others.value).toBe('all')
   // One account needs no heading of its own.
   expect(queryByRole('heading', { name: '@alice:hs' })).toBeNull()
 
-  fireEvent.click(radio(others, 'Mentions and keywords'))
+  fireEvent.change(others, { target: { value: 'mentions_and_keywords' } })
   await waitFor(() =>
     expect(kept.get(ALICE)?.group).toEqual({
       encrypted: 'mentions_and_keywords',
       unencrypted: 'mentions_and_keywords',
     }),
   )
-  await waitFor(() =>
-    expect(radio(others, 'Mentions and keywords').disabled).toBe(false),
-  )
-  expect(radio(others, 'Mentions and keywords').checked).toBe(true)
-  const pairs = getByRole('radiogroup', { name: 'Rooms with two people' })
-  expect(radio(pairs, 'All messages').checked).toBe(true)
+  await waitFor(() => expect(others.disabled).toBe(false))
+  expect(others.value).toBe('mentions_and_keywords')
+  const pairs = getByRole('combobox', { name: 'Rooms with two people' })
+  expect((pairs as HTMLSelectElement).value).toBe('all')
 })
 
 it('gives each signed-in account its own group, and skips the others', async () => {
@@ -106,18 +106,15 @@ it('gives each signed-in account its own group, and skips the others', async () 
     account('6b53f7f0-0000-4000-8000-000000000003', '@out:hs', 'logged_out'),
   ])
   await waitFor(async () =>
-    expect(await findAllByRole('radiogroup')).toHaveLength(4),
+    expect(await findAllByRole('combobox')).toHaveLength(4),
   )
   expect(getByRole('heading', { name: '@alice:hs' })).toBeTruthy()
   expect([...reads].sort()).toEqual([ALICE, BOB])
 
   const bob = getByRole('group', { name: 'Room defaults for @bob:hs' })
-  fireEvent.click(
-    radio(
-      within(bob).getByRole('radiogroup', { name: 'Rooms with two people' }),
-      'Mentions and keywords',
-    ),
-  )
+  fireEvent.change(choice(bob, 'Rooms with two people'), {
+    target: { value: 'mentions_and_keywords' },
+  })
   await waitFor(() => expect(kept.has(BOB)).toBe(true))
   expect(kept.has(ALICE)).toBe(false)
 })
@@ -130,14 +127,15 @@ it('says so when encrypted and unencrypted rooms differ, and one choice sets bot
       group: { encrypted: 'all', unencrypted: 'mentions_and_keywords' },
     },
   )
-  const others = await findByRole('radiogroup', { name: 'All other rooms' })
-  expect(radio(others, 'All messages').checked).toBe(false)
-  expect(radio(others, 'Mentions and keywords').checked).toBe(false)
+  const others = (await findByRole('combobox', {
+    name: 'All other rooms',
+  })) as HTMLSelectElement
+  expect(others.selectedOptions[0].textContent).toBe('Mixed')
   await findByText(
     /Encrypted rooms: All messages\. Unencrypted rooms: Mentions and keywords\./,
   )
 
-  fireEvent.click(radio(others, 'All messages'))
+  fireEvent.change(others, { target: { value: 'all' } })
   await waitFor(() => expect(kept.get(ALICE)?.group).toEqual(ALL.group))
   await waitFor(() =>
     expect(queryByText(/Set differently in another app/)).toBeNull(),
@@ -168,5 +166,5 @@ it('says once that an old server cannot change the defaults', async () => {
   expect(
     await findAllByText(/This Axon server cannot change notification settings/),
   ).toHaveLength(1)
-  expect(queryByRole('radiogroup')).toBeNull()
+  expect(queryByRole('combobox')).toBeNull()
 })

@@ -118,39 +118,41 @@ function AccountDefaults({
       {value !== null &&
         KINDS.map(({ kind, label }) => {
           const stored = defaultModeOf(value, kind)
-          const checked = saving?.kind === kind ? saving.mode : stored
+          const selected = saving?.kind === kind ? saving.mode : stored
           const name = `${id}-${kind}`
           return (
             <div key={kind} class="notification-default">
-              <p id={name} class="settings-group-label">
+              <label class="notification-default-row">
                 {label}
-              </p>
-              <div
-                class="theme-picker"
-                role="radiogroup"
-                aria-labelledby={name}
-                aria-describedby={
-                  checked === null ? `${name}-mixed` : undefined
-                }
-                aria-busy={saving?.kind === kind}
-              >
-                {MODES.map((mode) => (
-                  <label key={mode}>
-                    <input
-                      type="radio"
-                      name={name}
-                      value={mode}
-                      checked={checked === mode}
-                      disabled={saving !== null}
-                      onChange={() =>
-                        void notificationDefaults.set(accountId, { kind, mode })
-                      }
-                    />
-                    {notificationModeLabel(mode)}
-                  </label>
-                ))}
-              </div>
-              {checked === null && (
+                <select
+                  value={selected ?? ''}
+                  disabled={saving !== null}
+                  aria-busy={saving?.kind === kind}
+                  aria-describedby={
+                    selected === null ? `${name}-mixed` : undefined
+                  }
+                  onChange={(event) => {
+                    const mode = MODES.find(
+                      (option) => option === event.currentTarget.value,
+                    )
+                    if (mode !== undefined) {
+                      void notificationDefaults.set(accountId, { kind, mode })
+                    }
+                  }}
+                >
+                  {selected === null && (
+                    <option value="" disabled>
+                      Mixed
+                    </option>
+                  )}
+                  {MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {notificationModeLabel(mode)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {selected === null && (
                 <p id={`${name}-mixed`} class="muted">
                   Set differently in another app. Encrypted rooms:{' '}
                   {notificationModeLabel(value[kind].encrypted)}. Unencrypted

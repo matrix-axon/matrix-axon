@@ -214,15 +214,15 @@ test('room defaults are set per account and stay inside a phone screen', async (
   await expect(accounts).toHaveCount(2)
   const others = accounts
     .first()
-    .getByRole('radiogroup', { name: 'All other rooms' })
-  await expect(others.getByLabel('All messages')).toBeChecked()
+    .getByRole('combobox', { name: 'All other rooms' })
+  await expect(others).toHaveValue('all')
 
   const write = page.waitForRequest(
     (request) =>
       request.method() === 'PUT' &&
       request.url().endsWith('/notification-settings'),
   )
-  await others.getByLabel('Mentions and keywords').check()
+  await others.selectOption('mentions_and_keywords')
   expect((await write).postDataJSON()).toEqual({
     defaults: {
       group: {
@@ -231,8 +231,8 @@ test('room defaults are set per account and stay inside a phone screen', async (
       },
     },
   })
-  await expect(others.getByLabel('Mentions and keywords')).toBeEnabled()
-  await expect(others.getByLabel('Mentions and keywords')).toBeChecked()
+  await expect(others).toBeEnabled()
+  await expect(others).toHaveValue('mentions_and_keywords')
 
   const overflow = await page.evaluate(
     () =>
