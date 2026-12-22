@@ -108,6 +108,16 @@ The watchdog takes its place, and by construction rather than by convention: the
 So no caller, present or future, can start a shell upload that nothing will end.
 The plugin needs no change.
 
+The plugin can find a connection dead before the watchdog does:
+
+- An HTTP/2 keep-alive ping goes unanswered (ADR 0127: 20 s, then 20 s more), after about 40 s, reported as `KeepAlive`.
+- On Linux and Android, the OS gives up on data nobody acknowledged (`TCP_USER_TIMEOUT`, 30 s by `reqwest`'s default), after 31 to 33 s, reported as `TimedOut`.
+
+Those timers belong to the connection, not to the upload, and an upload that keeps moving does not trip them.
+The binding rejects with the watchdog's `TimeoutError` for both, so the user sees the same stalled notice, only sooner.
+Every other failure stays a `TypeError`.
+A link that comes back after 30 to 40 s has therefore already lost its upload in the shell, where a browser's may carry on.
+
 ### 4. Bounds: a stall bound while the body moves, a response bound after it
 
 One watchdog, shared by both platforms (§ 1), bounds every upload:
@@ -208,7 +218,7 @@ The status text is not a live region, so a screen reader is not interrupted by e
 ## Consequences
 
 - An upload that keeps moving is never cut off, at any size and on any platform.
-  A dead connection is reported within 75 s while the body is moving, instead of the 120 s to a quarter hour today.
+  A dead connection is reported within 75 s while the body is moving, and in the shell often within 30 to 40 s, instead of the 120 s to a quarter hour today.
 - The packaged app no longer caps uploads at 120 s, which is the deadline ADR 0149 left for this issue.
 - Users see how far a large upload has got.
 - One `XMLHttpRequest` adapter joins the browser platform, and `Platform` gains one member, which every platform and test fake implements or inherits from `browserPlatform()`.
@@ -239,9 +249,10 @@ The status text is not a live region, so a screen reader is not interrupted by e
     This is the case ADR 0149 § 6 guards against, and it fails if a platform exposes its raw transport.
   - The `XMLHttpRequest` adapter, with a fake `XMLHttpRequest`: progress is forwarded, `load` builds a `Response` with the server's status, headers and body, `error` rejects with a `TypeError`, and an abort calls `abort()` and rejects with the signal's reason.
   - The shell binding: progress after each accepted chunk, none after `write_body` resolves `false`, the response clock starting at the last accepted chunk or at a small body's `send`, and no backstop on `upload` while `fetch` keeps it.
+    A connection the plugin found dead rejects with a `TimeoutError`, and any other failure with a `TypeError`.
   - `upload()`'s outcomes keep their kinds (`too_large`, `auth`, `rejected`, `network`), plus `stalled` for a `TimeoutError`.
   - The echo: "Uploading 42%" while the original uploads, "Sending…" for `send-media`, the stalled message with Retry, and no progress for posters and previews.
 - **Playwright**, in all three engines against the mock server: a file sends through the new transport, its staged bytes are unchanged (`/__e2e/upload-bytes`), and the echo shows progress.
 - **Desktop browser and iPhone Safari,** with a throttled link to a dev server: an upload near 100 MiB that keeps moving shows progress and completes after more than 120 s, and one whose link is cut is reported stalled within about 75 s and sends on Retry.
 - **iPhone, in Safari and in the shell:** lock the phone during a large upload, for about 30 s and for about 3 minutes, and record whether the connection survived. The upload either continues or fails: about 15 s after unlocking at the latest for the 3 minute lock during the body, and by the ordinary stall bound for the short one. Retry then sends it.
-- **Android emulator and iOS shell:** the same upload outlives the 120 s backstop while it moves.
+- **Android emulator and iOS shell:** the same upload outlives the 120 s backstop while it moves, and one whose link is cut is reported stalled, within about 75 s at the latest.

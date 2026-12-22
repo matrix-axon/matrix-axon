@@ -230,19 +230,50 @@ export async function shellFetch(
   return finished(response, head)
 }
 
+/**
+ * The `detail`s, under `kind: 'other'`, of a connection that stopped
+ * answering: the OS gave up on unacknowledged data, or an HTTP/2 keep-alive
+ * ping went unanswered (`KEEP_ALIVE_DETAIL` in Rust). A connection that never
+ * opened has a kind of its own.
+ */
+const DEAD_CONNECTION_DETAILS = ['TimedOut', 'KeepAlive']
+
+/**
+ * Whether the plugin found the connection dead, which it can do well before
+ * the watchdog's bound (ADR 0150 § 3).
+ */
+function connectionDied(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false
+  const cause = asTransportFailure(error.cause)
+  return (
+    cause?.kind === 'other' &&
+    cause.detail !== null &&
+    DEAD_CONNECTION_DETAILS.includes(cause.detail)
+  )
+}
+
 /** The shell's upload transport. Not exported: see `shellUpload`. */
 const chunkedUpload: RawUpload = async (
   url,
   { headers, body, signal },
   onProgress,
 ) => {
-  const response = await shellFetch(
-    url,
-    { method: 'POST', headers, body },
-    signal,
-    undefined,
-    onProgress,
-  )
+  let response: Response
+  try {
+    response = await shellFetch(
+      url,
+      { method: 'POST', headers, body },
+      signal,
+      undefined,
+      onProgress,
+    )
+  } catch (error) {
+    // What the watchdog reports for the same dead link, only sooner.
+    if (connectionDied(error)) {
+      throw new DOMException('The connection stopped answering', 'TimeoutError')
+    }
+    throw error
+  }
   // Read here, inside the watchdog's bound, so that nothing is left of the
   // upload once it resolves.
   return new Response(

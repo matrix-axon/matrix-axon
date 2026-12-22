@@ -140,6 +140,26 @@ describe("the shell platform's upload", () => {
     backstop.mockRestore()
   })
 
+  it.each([
+    ['other', 'TimedOut', 'TimeoutError'],
+    ['other', 'KeepAlive', 'TimeoutError'],
+    ['reset', 'ConnectionReset', 'TypeError'],
+    ['connect_timeout', null, 'TypeError'],
+    ['other', null, 'TypeError'],
+  ])('rejects a %s/%s failure as a %s', async (kind, detail, name) => {
+    let fail: (error: unknown) => void = () => {}
+    onInvoke = ({ cmd }) => {
+      if (cmd === 'send') return new Promise((_, reject) => (fail = reject))
+      if (cmd !== 'write_body') return Promise.resolve(null)
+      // The plugin turns the next write away once the request has failed.
+      fail({ kind, detail })
+      return Promise.resolve(false)
+    }
+    const { outcome, done } = start(LARGE)
+    await done
+    expect(outcome.value).toMatchObject({ name })
+  })
+
   it('counts a body sent in one invoke as sent when that is made', async () => {
     onInvoke = ({ cmd }) => (cmd === 'send' ? never() : Promise.resolve(null))
     const { progress, outcome } = start(10)

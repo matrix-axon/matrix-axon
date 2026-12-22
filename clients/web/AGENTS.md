@@ -132,6 +132,7 @@ before starting a milestone.
 - **Uploads go through `Platform.upload`, never `fetch`** (ADR 0150).
   It is the only call that reports progress: `XMLHttpRequest` in a browser (`platform/xhr-upload.ts`), accepted chunks in the shell (`shellUpload`, `platform/shell-http.ts`).
   It has no total deadline. `withUploadWatchdog` (`platform/upload-watchdog.ts`) ends one that stops moving for 75 s, or goes unanswered for 180 s after its last byte, and rejects with a `TimeoutError`, which `media.upload` reports as `stalled`.
+  The shell rejects the same way when its plugin finds the connection dead first, after 30 to 40 s.
   The raw transports are not exported, because the shell's plugin has no timer of its own: a new platform, or a test's fake, wraps its transport in the watchdog too.
   The echo's percentage lives in `TimelineStore.uploadProgress`, beside `events`, so that a percent does not render every row.
   msw reports a whole body as one progress event: test progress with a fake transport, or in `e2e/media-send.spec.ts`, where `/__e2e/upload-hold` stops the mock reading partway.

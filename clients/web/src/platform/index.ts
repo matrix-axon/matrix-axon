@@ -219,7 +219,8 @@ export interface Platform {
    *
    * It has no total deadline, and is always bounded all the same: it rejects
    * with a `TimeoutError` when the body stops moving or the server does not
-   * answer it. That bound is `withUploadWatchdog`, which every implementation
+   * answer it, or sooner if the transport finds the connection dead. That
+   * bound is `withUploadWatchdog`, which every implementation
    * must be made with, a test's fake included.
    *
    * `onProgress` hears only increases, never more than the total, and nothing
