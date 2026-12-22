@@ -247,6 +247,16 @@ test('room defaults are set per account and stay inside a phone screen', async (
   await expect(others).toBeEnabled()
   await expect(others).toHaveValue('mentions_and_keywords')
 
+  // The note opens over the panel, inside the screen.
+  const info = accounts
+    .first()
+    .getByRole('button', { name: 'About turning off notifications' })
+  await info.click()
+  const note = page.getByRole('note', { name: 'Turning off notifications' })
+  await expect(note).toBeInViewport({ ratio: 1 })
+  await note.getByRole('button', { name: 'Close' }).click()
+  await expect(note).toHaveCount(0)
+
   const disable = accounts.first().getByLabel('Disable all notifications')
   await disable.check()
   await expect(disable).toBeEnabled()

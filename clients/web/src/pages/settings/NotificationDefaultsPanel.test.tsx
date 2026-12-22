@@ -213,6 +213,31 @@ it('offers no all-accounts group for a single account', async () => {
   expect(queryByRole('group', { name: 'All accounts' })).toBeNull()
 })
 
+it('keeps what the switch does behind an info button', async () => {
+  const { findByRole, getByRole, queryByRole, queryByText } = await panel([
+    account(ALICE, '@alice:hs'),
+  ])
+  const info = await findByRole('button', {
+    name: 'About turning off notifications',
+  })
+  expect(queryByText(/mentions included/)).toBeNull()
+
+  fireEvent.click(info)
+  const note = getByRole('note', { name: 'Turning off notifications' })
+  expect(note.textContent).toMatch(/mentions included/)
+  // Reading about the switch does not flip it.
+  const box = getByRole('checkbox') as HTMLInputElement
+  expect(box.checked).toBe(false)
+
+  fireEvent.pointerDown(box)
+  expect(queryByRole('note')).toBeNull()
+
+  fireEvent.click(info)
+  fireEvent.keyDown(info, { key: 'Escape' })
+  expect(queryByRole('note')).toBeNull()
+  expect(document.activeElement).toBe(info)
+})
+
 it('offers no switch on a server that does not report one', async () => {
   const { findAllByRole, queryByRole } = await panel(
     [account(ALICE, '@alice:hs')],

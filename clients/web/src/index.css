@@ -6917,11 +6917,16 @@ input[type='checkbox'] {
   border-bottom: 1px solid var(--border);
 }
 
-.message-gesture-heading {
+/* A label with an "i" button beside it. The note is placed against this row,
+   not the button, so it cannot run past the panel's edge. */
+.info-heading {
   position: relative;
   display: flex;
   align-items: center;
   gap: 0.35rem;
+}
+
+.message-gesture-heading {
   margin-bottom: 0.4rem;
 }
 
@@ -6929,11 +6934,11 @@ input[type='checkbox'] {
   margin: 0;
 }
 
-.message-gesture-help {
+.info-popover-anchor {
   position: static;
 }
 
-.message-gesture-help-button {
+.info-popover-button {
   display: grid;
   min-width: 1.25rem;
   width: 1.25rem;
@@ -6951,13 +6956,13 @@ input[type='checkbox'] {
   line-height: 1;
 }
 
-.message-gesture-help-button:hover,
-.message-gesture-help-button:focus-visible {
+.info-popover-button:hover,
+.info-popover-button:focus-visible {
   border-color: var(--accent);
   color: var(--accent);
 }
 
-.message-gesture-help-popover {
+.info-popover {
   position: absolute;
   top: calc(100% + 0.35rem);
   left: 0;
@@ -6973,11 +6978,11 @@ input[type='checkbox'] {
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.18);
 }
 
-.message-gesture-help-popover p {
+.info-popover p {
   margin: 0;
 }
 
-.message-gesture-help-popover button {
+.info-popover button {
   margin-top: 0.65rem;
 }
 

@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'preact/hooks'
+import { InfoPopover } from '../../components/InfoPopover'
 import { useServices } from '../../services'
 import {
   defaultModeOf,
@@ -54,10 +55,10 @@ export function NotificationDefaultsPanel() {
     <section class="panel">
       <h2>Matrix account notifications</h2>
       <p class="muted">
-        The room defaults are what notifies you in a room that has no
-        notification setting of its own. To change one room, open its Room
-        Information. These settings are saved to your Matrix account, so they
-        apply on all your devices and in other Matrix apps.
+        These defaults apply when you don't set room-specific preferences. Each
+        room's notifications are configured under its Room Information pane.
+        These settings are saved to your Matrix account, so they apply on all
+        devices and in all Matrix apps.
       </p>
       {unsupported ? (
         <p class="muted">{NOTIFICATION_MODE_UNSUPPORTED_MESSAGE}</p>
@@ -185,27 +186,36 @@ function Controls({
     <>
       {allDisabled !== undefined && (
         <>
-          <label class="setting-row">
-            <input
-              type="checkbox"
-              ref={(input) => {
-                if (input !== null) input.indeterminate = checked === null
-              }}
-              checked={checked === true}
-              disabled={saving !== null}
-              aria-describedby={`${id}-all`}
-              onChange={(event) =>
-                onChoose({ allDisabled: event.currentTarget.checked })
-              }
-            />
-            Disable all notifications
-          </label>
-          <p id={`${id}-all`} class="muted setting-detail">
-            {checked === null && `${mixedSwitch} `}
-            Nothing notifies, mentions included, and new messages add no unread
-            count. Other settings are kept and apply again when you turn this
-            off.
-          </p>
+          <div class="info-heading">
+            <label class="setting-row">
+              <input
+                type="checkbox"
+                ref={(input) => {
+                  if (input !== null) input.indeterminate = checked === null
+                }}
+                checked={checked === true}
+                disabled={saving !== null}
+                aria-describedby={checked === null ? `${id}-all` : undefined}
+                onChange={(event) =>
+                  onChoose({ allDisabled: event.currentTarget.checked })
+                }
+              />
+              Disable all notifications
+            </label>
+            <InfoPopover
+              label="About turning off notifications"
+              noteLabel="Turning off notifications"
+            >
+              Nothing notifies, mentions included, and new messages add no
+              unread count. Other settings are kept and apply again when you
+              turn this off.
+            </InfoPopover>
+          </div>
+          {checked === null && (
+            <p id={`${id}-all`} class="muted setting-detail">
+              {mixedSwitch}
+            </p>
+          )}
         </>
       )}
       {KINDS.map(({ kind, label }) => {

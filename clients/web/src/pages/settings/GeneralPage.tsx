@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { appUrl } from '../../app-base'
+import { InfoPopover } from '../../components/InfoPopover'
 import { ReactionPicker } from '../../components/MessageEventRow'
 import {
   installOutcome,
@@ -450,37 +451,12 @@ function MessageGestureSettings() {
   const revision = messageGestures.revision.value
   const [draft, setDraft] = useState(defaultMessageGestures)
   const [pickerOpen, setPickerOpen] = useState(false)
-  const [helpOpen, setHelpOpen] = useState(false)
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
   const saveRequest = useRef(0)
-  const helpContainer = useRef<HTMLDivElement>(null)
-  const helpButton = useRef<HTMLButtonElement>(null)
-
-  const closeHelp = () => {
-    setHelpOpen(false)
-    helpButton.current?.focus()
-  }
 
   useEffect(() => {
     void messageGestures.hydrate()
   }, [messageGestures])
-
-  useEffect(() => {
-    if (!helpOpen) {
-      return
-    }
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      if (
-        event.target instanceof Node &&
-        !helpContainer.current?.contains(event.target)
-      ) {
-        setHelpOpen(false)
-      }
-    }
-    document.addEventListener('pointerdown', closeOnOutsidePointer)
-    return () =>
-      document.removeEventListener('pointerdown', closeOnOutsidePointer)
-  }, [helpOpen])
 
   useEffect(() => {
     if (current === null) {
@@ -545,51 +521,15 @@ function MessageGestureSettings() {
 
   return (
     <div class="message-gesture-settings">
-      <div class="message-gesture-heading">
+      <div class="info-heading message-gesture-heading">
         <h3 class="settings-group-label">Gestures</h3>
-        <div
-          class="message-gesture-help"
-          ref={helpContainer}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && helpOpen) {
-              event.preventDefault()
-              closeHelp()
-            }
-          }}
-        >
-          <button
-            type="button"
-            class="message-gesture-help-button"
-            ref={helpButton}
-            aria-label="About gestures"
-            aria-expanded={helpOpen}
-            aria-controls="mobile-gesture-help"
-            title="About gestures"
-            onClick={() => setHelpOpen((open) => !open)}
-          >
-            <span aria-hidden="true">i</span>
-          </button>
-          {helpOpen && (
-            <div
-              id="mobile-gesture-help"
-              class="message-gesture-help-popover"
-              role="note"
-              aria-label="Gesture help"
-            >
-              <p>
-                Gesture settings sync across clients. Swipe right returns from
-                threads to messages or from messages to rooms. Tap or click a
-                timestamp to copy a link to the message. Long tap (or
-                double-click) a timestamp to copy the text of the message. Set
-                Double tap to Off to restore native double-tap/double-click word
-                selection.
-              </p>
-              <button type="button" class="ghost" onClick={closeHelp}>
-                Close
-              </button>
-            </div>
-          )}
-        </div>
+        <InfoPopover label="About gestures" noteLabel="Gesture help">
+          Gesture settings sync across clients. Swipe right returns from threads
+          to messages or from messages to rooms. Tap or click a timestamp to
+          copy a link to the message. Long tap (or double-click) a timestamp to
+          copy the text of the message. Set Double tap to Off to restore native
+          double-tap/double-click word selection.
+        </InfoPopover>
       </div>
       <p class="muted message-gesture-swap-help">
         Choosing an action already used by another gesture swaps their
