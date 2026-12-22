@@ -261,6 +261,10 @@ test('room defaults are set per account and stay inside a phone screen', async (
   await disable.check()
   await expect(disable).toBeEnabled()
   await expect(disable).toBeChecked()
+  // The defaults change nothing while everything is off.
+  await expect(others).toBeHidden()
+  await disable.uncheck()
+  await expect(others).toBeVisible()
 
   // One choice for every account writes to each of them.
   const all = page.getByRole('group', { name: 'All accounts' })

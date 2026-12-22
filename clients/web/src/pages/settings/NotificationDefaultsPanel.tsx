@@ -159,7 +159,10 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
   )
 }
 
-/** The switch and the two dropdowns, for one account or for all of them. */
+/**
+ * The switch and the two dropdowns, for one account or for all of them. The
+ * dropdowns change nothing while everything is off, so they are hidden then.
+ */
 function Controls({
   allDisabled,
   modeOf,
@@ -181,6 +184,7 @@ function Controls({
   const pendingSwitch =
     saving !== null && 'allDisabled' in saving ? saving.allDisabled : null
   const checked = pendingSwitch ?? allDisabled
+  const kinds = checked === true ? [] : KINDS
 
   return (
     <>
@@ -218,7 +222,7 @@ function Controls({
           )}
         </>
       )}
-      {KINDS.map(({ kind, label }) => {
+      {kinds.map(({ kind, label }) => {
         const pending =
           saving !== null && 'kind' in saving && saving.kind === kind
             ? saving.mode

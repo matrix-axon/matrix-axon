@@ -213,6 +213,77 @@ it('offers no all-accounts group for a single account', async () => {
   expect(queryByRole('group', { name: 'All accounts' })).toBeNull()
 })
 
+it('hides the dropdowns while everything is off, and brings them back', async () => {
+  const { findByRole, getByRole, queryAllByRole, kept } = await panel(
+    [account(ALICE, '@alice:hs')],
+    {
+      ...ALL,
+      group: {
+        encrypted: 'mentions_and_keywords',
+        unencrypted: 'mentions_and_keywords',
+      },
+    },
+  )
+  const box = (await findByRole('checkbox')) as HTMLInputElement
+  expect(queryAllByRole('combobox')).toHaveLength(2)
+
+  fireEvent.click(box)
+  await waitFor(() => expect(box.disabled).toBe(false))
+  expect(box.checked).toBe(true)
+  expect(queryAllByRole('combobox')).toHaveLength(0)
+
+  fireEvent.click(box)
+  await waitFor(() => expect(box.disabled).toBe(false))
+  const others = getByRole('combobox', { name: 'All other rooms' })
+  expect((others as HTMLSelectElement).value).toBe('mentions_and_keywords')
+  expect(getByRole('combobox', { name: 'Rooms with two people' })).toBeTruthy()
+  // Hiding them wrote nothing to the defaults.
+  expect(kept.get(ALICE)).toMatchObject({
+    group: { encrypted: 'mentions_and_keywords' },
+  })
+})
+
+it('brings the dropdowns back when turning everything off fails', async () => {
+  const { findByRole, findByText, queryAllByRole } = await panel([
+    account(ALICE, '@alice:hs'),
+  ])
+  const box = (await findByRole('checkbox')) as HTMLInputElement
+  server.use(
+    http.put(PATH, () =>
+      HttpResponse.json(
+        { error: { code: 'upstream', message: 'refused' } },
+        { status: 502 },
+      ),
+    ),
+  )
+  fireEvent.click(box)
+  await findByText(/Could not change notification settings: refused/)
+  expect(box.checked).toBe(false)
+  expect(queryAllByRole('combobox')).toHaveLength(2)
+})
+
+it('keeps the all-accounts dropdowns until every account is off', async () => {
+  const { findByRole, getByRole } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  const all = await findByRole('group', { name: 'All accounts' })
+  await waitFor(() => choice(all, 'All other rooms'))
+  const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
+  const master = within(all).getByRole('checkbox') as HTMLInputElement
+
+  fireEvent.click(within(bob).getByRole('checkbox'))
+  await waitFor(() => expect(master.indeterminate).toBe(true))
+  await waitFor(() => expect(master.disabled).toBe(false))
+  expect(within(bob).queryAllByRole('combobox')).toHaveLength(0)
+  expect(within(all).queryAllByRole('combobox')).toHaveLength(2)
+
+  fireEvent.click(master)
+  await waitFor(() => expect(master.indeterminate).toBe(false))
+  await waitFor(() => expect(master.disabled).toBe(false))
+  expect(within(all).queryAllByRole('combobox')).toHaveLength(0)
+})
+
 it('keeps what the switch does behind an info button', async () => {
   const { findByRole, getByRole, queryByRole, queryByText } = await panel([
     account(ALICE, '@alice:hs'),
