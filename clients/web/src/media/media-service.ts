@@ -2,6 +2,7 @@ import { effect } from '@preact/signals'
 import { apiErrorCode, apiErrorMessage } from '../api/client'
 import type { AuthProvider } from '../auth/provider'
 import { browserPlatform, type Platform } from '../platform'
+import type { UploadProgress } from '../platform/upload-watchdog'
 import type { MediaUploadKind } from '../stores/capabilities'
 import { mxcToPath } from './parse-media'
 import { SNIFF_HEAD_BYTES, sniffImageFormat } from './sniff'
@@ -56,6 +57,11 @@ export interface MediaFailure {
     | 'too_large'
     | 'network'
     | 'rejected'
+    /**
+     * An upload that stopped moving, or whose answer never came (ADR 0150
+     * § 4). Uploads only; a download that runs out of time is `network`.
+     */
+    | 'stalled'
     /**
      * The object was downloaded intact and would not decrypt — the server's
      * `422 media_undecryptable` (#361).
@@ -159,12 +165,13 @@ export interface MediaService {
    * Stage a file's bytes for a later `send-media` (ADR 0065, the first step of
    * ADR 0059's two-step upload). Returns the `upload_id` the send claims.
    * `kind` defaults to [`uploadKind`] with only the kinds every server
-   * accepts.
+   * accepts. `onProgress` hears the bytes handed to the network so far.
    */
   upload(
     accountId: string,
     file: File,
     kind?: UploadKind,
+    onProgress?: UploadProgress,
   ): Promise<UploadResult>
   /**
    * Forget the cached object URL for `mxcUrl`, so the next `acquire()` refetches.
@@ -222,45 +229,12 @@ const ERROR_ENVELOPE_TIMEOUT_MS = 2_000
  * the session. Composing with it is harmless — `boundedSignal` takes whichever
  * bound is shorter, and two equal ones are one.
  *
- * It is a *total duration*, which is the honest weakness: an upload near
- * [`MAX_UPLOAD_BYTES`] on a genuinely slow uplink can exceed it while making
- * steady progress. Uploads therefore scale their budget by size — see
- * [`uploadTimeoutMs`] — and this is their fixed part rather than their whole
- * allowance. Downloads keep it flat, because the size is not known until the
- * response arrives and the deadline has to exist before the request.
+ * It is a *total duration*, which is the honest weakness: a large download on
+ * a slow link can exceed it while making steady progress (#1564). It applies
+ * to downloads only. An upload has no total deadline: `Platform.upload` ends
+ * one that stops making progress (ADR 0150 § 4).
  */
 const MEDIA_TRANSFER_TIMEOUT_MS = 120_000
-
-/**
- * The slowest uplink an upload is still given time to finish on: 128 KB/s,
- * about 1 Mbps.
- *
- * A flat deadline cannot tell a stuck upload from a big one. At
- * [`MAX_UPLOAD_BYTES`] (100 MB) a flat two minutes would abort a transfer
- * moving steadily on any real mobile link — 90 MB at a healthy 4 Mbps needs
- * about three minutes — and abandoning a send that is *working* is worse than
- * the unbounded behaviour this deadline replaced.
- *
- * Scaling by size fixes that without giving up the bound: the same 90 MB gets
- * roughly a quarter hour, so a stuck upload still dies, while anything making
- * even poor progress finishes. The floor is deliberately well under what a
- * usable connection delivers, since the cost of being too generous is a
- * failed echo arriving late — with Retry beside it — and the cost of being too
- * strict is destroying work that would have completed.
- *
- * Still a total duration, not a stall timeout. The right shape aborts when no
- * bytes have moved for N seconds, and WebKit exposes no upload progress to
- * hang one on; tracked in #422.
- */
-const UPLOAD_MIN_BYTES_PER_MS = 128
-
-/**
- * The deadline for uploading `bytes`, from the fixed part plus an allowance at
- * [`UPLOAD_MIN_BYTES_PER_MS`].
- */
-function uploadTimeoutMs(bytes: number, base: number): number {
-  return base + Math.ceil(bytes / UPLOAD_MIN_BYTES_PER_MS)
-}
 
 /** One bounded byte reader for media and error envelopes. No cloned streams. */
 async function readBoundedBytes(
@@ -385,6 +359,10 @@ export function uploadKind(
   return 'file'
 }
 
+/** Shown for a `stalled` upload, by the echo as well as the error line. */
+export const UPLOAD_STALLED_MESSAGE =
+  'Upload stalled. Check your connection and retry.'
+
 /** User-facing text for a failed upload. */
 export function uploadFailureMessage(failure: MediaFailure): string {
   switch (failure.kind) {
@@ -401,6 +379,8 @@ export function uploadFailureMessage(failure: MediaFailure): string {
       return 'Not signed in'
     case 'rejected':
       return failure.message ?? 'Server rejected the upload'
+    case 'stalled':
+      return UPLOAD_STALLED_MESSAGE
     default:
       return 'Upload failed'
   }
@@ -439,17 +419,18 @@ export function createMediaService(deps: {
   /**
    * Transport seam (ADR 0102 § 2). Media is the one path that does not go
    * through `openapi-fetch` — it wants bytes, not JSON — so it takes the
-   * platform's `fetch` directly. Defaulted to the browser's.
+   * platform's `fetch` and `upload` directly. Defaulted to the browser's.
    */
-  platform?: Pick<Platform, 'fetch'>
+  platform?: Pick<Platform, 'fetch' | 'upload'>
   /**
-   * Per-transfer deadline (see [`MEDIA_TRANSFER_TIMEOUT_MS`]). Injected so
+   * Per-download deadline (see [`MEDIA_TRANSFER_TIMEOUT_MS`]). Injected so
    * tests can drive the abandon path without waiting two minutes.
    */
   transferTimeoutMs?: number
 }): MediaService {
   const root = deps.baseUrl.replace(/\/$/, '')
-  const fetch = (deps.platform ?? browserPlatform()).fetch
+  const platform = deps.platform ?? browserPlatform()
+  const fetch = platform.fetch
   const transferTimeoutMs = deps.transferTimeoutMs ?? MEDIA_TRANSFER_TIMEOUT_MS
   const gate = semaphore(MAX_CONCURRENT)
 
@@ -461,6 +442,9 @@ export function createMediaService(deps: {
   // In-flight fetches, so concurrent acquires of one key share one download.
   const inflight = new Map<string, Promise<MediaResult>>()
   let sessionGeneration = 0
+  // Ends this session's uploads with it: nothing else would stop one that
+  // keeps making progress.
+  let session = new AbortController()
   const identity = deps.auth.sessionId
   let sessionId = identity?.peek()
   if (identity !== undefined) {
@@ -469,6 +453,8 @@ export function createMediaService(deps: {
       if (next === sessionId) return
       sessionId = next
       sessionGeneration += 1
+      session.abort(new DOMException('The session ended', 'AbortError'))
+      session = new AbortController()
       for (const entry of cache.values()) {
         if (entry.refs === 0) URL.revokeObjectURL(entry.url)
       }
@@ -828,12 +814,12 @@ export function createMediaService(deps: {
   }
 
   /**
-   * Stage upload bytes (ADR 0065). Hand-rolled `fetch` rather than the typed
-   * client for the same reason `download()` is: openapi-fetch is JSON-oriented
+   * Stage upload bytes (ADR 0065), through the platform's `upload` rather than
+   * the typed client: openapi-fetch is JSON-oriented and reports no progress,
    * and this body is raw `application/octet-stream`. A `File` *is* a `Blob`, so
-   * it goes to `fetch` as the body directly — `fetch` then derives
-   * `Content-Type` from `file.type`, and sends none when the type is empty,
-   * which is exactly what the server wants.
+   * it is the body directly — the transport then derives `Content-Type` from
+   * `file.type`, and sends none when the type is empty, which is exactly what
+   * the server wants.
    *
    * Deliberately *not* behind `gate`: that semaphore models the browser's
    * per-host budget for many small thumbnails, and a large upload parked in it
@@ -843,6 +829,7 @@ export function createMediaService(deps: {
     accountId: string,
     file: File,
     kind: UploadKind = uploadKind(file),
+    onProgress: UploadProgress = () => {},
   ): Promise<UploadResult> {
     if (file.size > MAX_UPLOAD_BYTES) {
       return { ok: false, error: { kind: 'too_large' } }
@@ -851,20 +838,28 @@ export function createMediaService(deps: {
       `${root}/v1/accounts/${encodeURIComponent(accountId)}/media/uploads` +
       `?kind=${kind}&filename=${encodeURIComponent(file.name)}`
 
+    const { signal } = session
     try {
       const token = await deps.auth.getToken()
       const headers = new Headers()
       if (token !== null) {
         headers.set('authorization', `Bearer ${token}`)
       }
-      const res = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: file,
-        signal: AbortSignal.timeout(
-          uploadTimeoutMs(file.size, transferTimeoutMs),
-        ),
-      })
+      let res: Response
+      try {
+        res = await platform.upload(
+          url,
+          { headers, body: file, signal },
+          onProgress,
+        )
+      } catch (cause) {
+        if (signal.aborted) return { ok: false, error: { kind: 'auth' } }
+        // Only this call's `TimeoutError` is a stall. A token refresh that
+        // timed out, above, sent nothing.
+        const stalled =
+          cause instanceof DOMException && cause.name === 'TimeoutError'
+        return { ok: false, error: { kind: stalled ? 'stalled' : 'network' } }
+      }
 
       if (res.ok) {
         const body = (await res.json()) as { data?: { upload_id?: unknown } }

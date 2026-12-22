@@ -183,6 +183,7 @@ describe('AppRoot wiring the transport into the app', () => {
     ) as unknown as typeof globalThis.fetch
     const platform = {
       fetch,
+      upload: vi.fn(),
       openSocket: vi.fn(socket),
       saveFile: vi.fn(() => Promise.resolve('saved' as const)),
       openExternal: vi.fn(),

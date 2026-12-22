@@ -4,6 +4,12 @@ import {
   recordTransportVersion,
   type TransportFailure,
 } from './transport-report'
+import {
+  withUploadWatchdog,
+  type RawUpload,
+  type Upload,
+  type UploadProgress,
+} from './upload-watchdog'
 
 /**
  * The page's side of the shell's HTTP transport (ADR 0127), the in-repo
@@ -111,12 +117,17 @@ const unreadBodies =
  *
  * `shellPlatform` decides how a chunk crosses the bridge: Android's IPC has no
  * raw payload, so its chunks go as base64 (ADR 0149 § 4).
+ *
+ * `onProgress` hears the bytes of the body the plugin has taken: after each
+ * chunk it accepts, or all of them at once when the body goes in one invoke,
+ * which says nothing more until the response (ADR 0150 § 3).
  */
 export async function shellFetch(
   input: RequestInfo | URL,
   init: RequestInit | undefined,
   signal: AbortSignal,
   shellPlatform: string = __AXON_TAURI_PLATFORM__,
+  onProgress?: UploadProgress,
 ): Promise<Response> {
   if (signal.aborted) {
     throw signal.reason
@@ -161,14 +172,23 @@ export async function shellFetch(
 
   let head: Head
   try {
-    head = await untilAborted(
+    const sending =
       body === null
-        ? sendChunked(id, line, chunked!, signal, shellPlatform === 'android')
+        ? sendChunked(
+            id,
+            line,
+            chunked!,
+            signal,
+            shellPlatform === 'android',
+            onProgress,
+          )
         : invoke<Head>('plugin:axon-http|send', body, {
             headers: { [REQUEST_HEADER]: line },
-          }),
-      signal,
-    )
+          })
+    if (body !== null) {
+      onProgress?.(body.length, body.length)
+    }
+    head = await untilAborted(sending, signal)
   } catch (error) {
     if (signal.aborted) {
       throw signal.reason
@@ -209,6 +229,37 @@ export async function shellFetch(
   }
   return finished(response, head)
 }
+
+/** The shell's upload transport. Not exported: see `shellUpload`. */
+const chunkedUpload: RawUpload = async (
+  url,
+  { headers, body, signal },
+  onProgress,
+) => {
+  const response = await shellFetch(
+    url,
+    { method: 'POST', headers, body },
+    signal,
+    undefined,
+    onProgress,
+  )
+  // Read here, inside the watchdog's bound, so that nothing is left of the
+  // upload once it resolves.
+  return new Response(
+    response.body === null ? null : await response.arrayBuffer(),
+    { status: response.status, headers: response.headers },
+  )
+}
+
+/**
+ * `Platform.upload` in the shell (ADR 0150 § 3).
+ *
+ * The plugin has no timer on a body the page stopped writing, and this does
+ * not take `boundedSignal`'s backstop, which would cut off an upload that is
+ * still moving. The watchdog is what ends one instead, so the transport under
+ * it stays private to this file.
+ */
+export const shellUpload: Upload = withUploadWatchdog(chunkedUpload)
 
 /** The caller's body, when it is a `Blob` large enough to send in chunks. */
 function chunkedBody(init: RequestInit | undefined): Blob | null {
@@ -251,6 +302,7 @@ async function sendChunked(
   blob: Blob,
   signal: AbortSignal,
   base64: boolean,
+  onProgress: UploadProgress | undefined,
 ): Promise<Head> {
   await invoke('plugin:axon-http|open_body', { id, length: blob.size })
   // An abort while the body was being reserved has already sent `cancel`,
@@ -264,7 +316,7 @@ async function sendChunked(
   // Awaited below; a rejection while the chunks are written is not unhandled.
   sending.catch(() => {})
   try {
-    await writeChunks(id, blob, signal, base64)
+    await writeChunks(id, blob, signal, base64, onProgress)
   } catch (error) {
     // A slice the page could not read, or a write the plugin refused: the
     // body can never reach its length, so the request goes now.
@@ -285,6 +337,7 @@ async function writeChunks(
   blob: Blob,
   signal: AbortSignal,
   base64: boolean,
+  onProgress: UploadProgress | undefined,
 ): Promise<void> {
   const read = (start: number) => {
     const end = Math.min(start + BODY_CHUNK_BYTES, blob.size)
@@ -313,6 +366,7 @@ async function writeChunks(
     if (!accepted) {
       return
     }
+    onProgress?.(Math.min(following, blob.size), blob.size)
   }
 }
 

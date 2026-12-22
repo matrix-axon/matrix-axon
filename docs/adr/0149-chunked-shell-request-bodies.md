@@ -114,6 +114,9 @@ The caller's signal covers the whole request: the reservation, every write and t
 An abort calls `cancel(id)`, which drops the slot, the body and the request together, and the binding rejects with the signal's reason (ADR 0127 § 4), whatever a pending `write_body` or `send` reports.
 A page that reloads or closes mid-upload leaves its slots and requests to `forget_webview`.
 
+_Since replaced for uploads:_ [ADR 0150](0150-media-upload-progress-and-stall-bounds.md) §§ 3–4 give media staging a stall bound and a response bound in place of both deadlines below, in a watchdog that is part of the platform's `upload`.
+Everything else still takes the 120 s backstop.
+
 Deadlines do not change here.
 Today's bounds still apply to the whole request: the size-scaled `uploadTimeoutMs` from `media-service.ts`, and the shell's own 120 s backstop (`REQUEST_TIMEOUT_MS` in `platform/tauri.ts`), whichever is shorter.
 Both are total durations, and both are shorter than a large upload on a slow link needs.

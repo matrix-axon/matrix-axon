@@ -171,6 +171,14 @@ const events = new Map()
 /** Staged uploads, by `upload_id`, awaiting the `send-media` that claims them. */
 const uploads = new Map()
 /**
+ * Resumes the staging requests held by `/__e2e/upload-hold?enabled=true`, or
+ * `null` when it is off. A held request is read up to `UPLOAD_HOLD_BYTES` and
+ * then no further, so the browser's upload stops partway, as on a dead link,
+ * once the socket buffers are full.
+ */
+let heldUploads = null
+const UPLOAD_HOLD_BYTES = 1024 * 1024
+/**
  * The room's history, oldest first, as the timeline GET returns it. A send
  * appends here as well as broadcasting, so a client that missed the frame (it
  * was disconnected) still finds the event when it refetches the head — which
@@ -1683,7 +1691,16 @@ async function handleApi(req, res, url) {
   // put the file's bytes on the wire, which jsdom cannot prove.
   if (method === 'POST' && /\/media\/uploads$/.test(pathname)) {
     const chunks = []
-    req.on('data', (chunk) => chunks.push(chunk))
+    const held = heldUploads
+    let received = 0
+    req.on('data', (chunk) => {
+      chunks.push(chunk)
+      received += chunk.length
+      if (held !== null && !held.released && received >= UPLOAD_HOLD_BYTES) {
+        req.pause()
+        held.requests.push(req)
+      }
+    })
     req.on('end', () => {
       const bytes = Buffer.concat(chunks)
       const uploadId = randomUUID()
@@ -1948,6 +1965,17 @@ const server = createServer((req, res) => {
   if (req.method === 'POST' && url.pathname === '/__e2e/lightbox-own-image') {
     lightboxOwnImage = url.searchParams.get('enabled') === 'true'
     return json(res, { data: { lightbox_own_image: lightboxOwnImage } })
+  }
+  if (req.method === 'POST' && url.pathname === '/__e2e/upload-hold') {
+    if (heldUploads !== null) {
+      heldUploads.released = true
+      for (const request of heldUploads.requests) request.resume()
+    }
+    heldUploads =
+      url.searchParams.get('enabled') === 'true'
+        ? { released: false, requests: [] }
+        : null
+    return json(res, { ok: true })
   }
   // What the browser actually staged. The unit tests cannot assert the upload's
   // *bytes* — under jsdom a `File` is not undici's `Blob`, so the body never

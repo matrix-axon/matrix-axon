@@ -25,6 +25,7 @@ vi.mock('./shell-http', () => ({
   ) => shellFetch(input, init, signal),
   resetShellTransport: () => resetShellTransport(),
   shellTransportStats: () => shellTransportStats(),
+  shellUpload: vi.fn(),
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({ save: vi.fn() }))
 vi.mock('@tauri-apps/plugin-fs', () => ({ writeFile: vi.fn() }))

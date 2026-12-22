@@ -27,6 +27,7 @@ import {
   resetShellTransport,
   shellFetch,
   shellTransportStats,
+  shellUpload,
 } from './shell-http'
 import type { LiveSocket, Platform, SaveOutcome, SaveRequest } from './index'
 import { NO_NATIVE_AUTH, type NativeAuth } from './native-auth'
@@ -70,6 +71,9 @@ export { isMobileShell }
  * bounded permit pool, so
  * such a request does not merely hang itself: it retains a permit, and enough
  * of them stall media for everything else.
+ *
+ * Uploads do not take it: `upload` ends one that stops moving, not one that is
+ * large (ADR 0150 § 3).
  */
 const REQUEST_TIMEOUT_MS = 120_000
 
@@ -452,6 +456,8 @@ export function tauriPlatform(
     // The shell's transport has no whole-request timeout of its own; see
     // `REQUEST_TIMEOUT_MS`. It takes the bounded signal as an argument.
     fetch: (input, init) => shellFetch(input, init, boundedSignal(input, init)),
+    // No backstop: its own watchdog bounds it, by progress (ADR 0150 § 3).
+    upload: shellUpload,
     openSocket: (url, token) =>
       adapt(
         // A real `Authorization` header, not the `Sec-WebSocket-Protocol`

@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from 'preact/hooks'
+import { UPLOAD_STALLED_MESSAGE } from '../media/media-service'
 import { copyText, type CopySource } from '../copy-text'
 import { matrixToEventLink } from '../matrix-to'
 import type { TimeFormat } from '../stores/settings'
@@ -48,14 +49,37 @@ export function formatEventTime(
   return `${hour12}:${minutes}${period}`
 }
 
+/**
+ * A pending send's status. A component of its own, so that a change in the
+ * progress signal renders this line and not the row.
+ */
+function PendingSend({
+  localId,
+  uploadProgress,
+}: {
+  localId: string
+  uploadProgress: TimelineStore['uploadProgress'] | undefined
+}) {
+  const percent = uploadProgress?.value.get(localId)
+  // Not a live region: a screen reader must not announce every percent.
+  return (
+    <span class="muted local-echo-status">
+      {percent === undefined ? 'Sending…' : `Uploading ${percent}%`}
+    </span>
+  )
+}
+
 export function EventTime({
   event,
   format,
+  uploadProgress,
   touchHoldEnabled = false,
   cancelPendingLinkCopyRef,
 }: {
   event: TimelineEvent
   format?: TimeFormat
+  /** The store's upload progress, for a media echo whose original uploads. */
+  uploadProgress?: TimelineStore['uploadProgress']
   touchHoldEnabled?: boolean
   /** Let another explicit copy action supersede a pending timestamp click. */
   cancelPendingLinkCopyRef?: Ref<() => void>
@@ -108,7 +132,9 @@ export function EventTime({
     }
   }, [])
   if (event.localEcho?.status === 'pending') {
-    return <span class="muted local-echo-status">Sending…</span>
+    return (
+      <PendingSend localId={event.event_id} uploadProgress={uploadProgress} />
+    )
   }
   const formatted = formatEventTime(event.origin_ts, format)
   if (event.localEcho !== undefined || event.event_id.startsWith('local:')) {
@@ -396,7 +422,9 @@ export function FailedSend({
     <span class="local-echo-status error">
       {event.localEcho.previewsRejected
         ? 'Failed to send: the server refused its link previews. Retry sends it without them.'
-        : 'Failed to send'}
+        : event.localEcho.uploadStalled
+          ? UPLOAD_STALLED_MESSAGE
+          : 'Failed to send'}
       {event.localEcho.trustFailure !== undefined && (
         <SendTrustRecovery
           accountId={event.account_id}

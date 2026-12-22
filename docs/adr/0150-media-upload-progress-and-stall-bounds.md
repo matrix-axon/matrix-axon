@@ -1,6 +1,6 @@
 # ADR 0150 — Upload progress and stall bounds for media staging
 
-**Status:** Proposed. Tracked in [issue 422](https://github.com/matrix-axon/matrix-axon/issues/422), step 12 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
+**Status:** Accepted ([PR 1566](https://github.com/matrix-axon/matrix-axon/pull/1566)) and implemented in the web client. The device checks under Verification are recorded on the issue. Tracked in [issue 422](https://github.com/matrix-axon/matrix-axon/issues/422), step 12 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
 Delivers the web and shell half of [ADR 0143](0143-stream-staged-media-uploads.md) delivery step 5 ("use browser upload progress on the staging leg, using XHR where necessary").
 Replaces the deadlines that [ADR 0149](0149-chunked-shell-request-bodies.md) § 6 left in place for chunked shell uploads.
 
@@ -67,6 +67,7 @@ It is always bounded, whatever the caller passes: § 4's watchdog is part of the
 Each platform builds its `upload` by wrapping its raw transport (§§ 2–3) in the one watchdog (`platform/upload-watchdog.ts`), and exports only the wrapped function.
 On expiry it rejects with a `TimeoutError` `DOMException`.
 The caller's `signal` is only for the caller's own reasons to stop, such as a session ending.
+The media service passes one that aborts when the session does, since an upload that keeps moving would otherwise outlive it.
 
 The first cause settles the promise, and later ones are ignored: the response, a network failure, the caller's abort or the watchdog's expiry.
 The watchdog rejects before it aborts the transport, so the abort or network error that follows does not replace its `TimeoutError`.
@@ -77,7 +78,7 @@ Everything else, the media downloads included, keeps `fetch`.
 
 ### 2. The browser uses `XMLHttpRequest` for this one call
 
-`browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'blob'`.
+`browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'arraybuffer'`.
 `load` resolves with a `Response` built from the status, `getAllResponseHeaders()` and the body; `error` rejects with a `TypeError`; the signal calls `abort()` and rejects with its reason.
 `xhr.timeout` stays 0, because § 4's watchdog bounds the request.
 Registering an upload listener makes a cross-origin request preflighted, which it already is for its `Authorization` header.

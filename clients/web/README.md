@@ -36,7 +36,7 @@ sanitizer for `mxc://` only), on-demand audio/video/PDF/text previews
 paperclip, drag-and-drop onto the room or thread pane, or paste; the composer's
 text becomes the caption and renders with the same markdown as a message body;
 staged upload then `send-media`, with an optimistic echo that shows the picked
-image while its bytes are still going up, and Retry/Discard on failure — one file at a time, images and files only), full
+image and the percentage uploaded while its bytes are still going up, and Retry/Discard on failure — one file at a time, images and files only), full
 messaging: composer with markdown-on-send, member/room autocomplete that emits
 pill links in sent and edited text, reply (ADR 0032), edit,
 redact-with-confirm, reaction toggle, and threads (badges, panel via
