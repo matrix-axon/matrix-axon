@@ -894,9 +894,9 @@ export function createRoomsStore(
 
   /**
    * Keep name/topic/avatar/display name, tags, and `is_direct` from a patch
-   * that arrived after this refresh was issued. Activity, unread counts, and
-   * membership stay the server's: a stale value there self-corrects on the
-   * next refresh.
+   * that arrived after this refresh was issued. Activity and membership stay
+   * the server's: a stale value there self-corrects on the next refresh.
+   * Unread counts are not list state, so `syncUnreadCounts` guards them.
    */
   function keepFresherMetadata(
     incoming: RoomDto[],
@@ -1041,19 +1041,34 @@ export function createRoomsStore(
     activityKeys.value = withMember(activityKeys.value, key, active)
   }
 
-  function syncUnreadCounts(current: RoomDto[]): void {
+  /**
+   * `metadataPatchSeq` as of each room's last `noteUnreadCounts`. A count set
+   * after a list read was issued is newer than the one its response carries.
+   */
+  const countsPatchedAt = new Map<string, number>()
+
+  /**
+   * Rebuild every room's counts from list rows, except those set after
+   * `seqAtStart`, when the rows were asked for. Without that, a response
+   * already in flight when a room was read puts its old badge back, and
+   * nothing takes it off until the next list read.
+   */
+  function syncUnreadCounts(current: RoomDto[], seqAtStart: number): void {
     const next: NextKeySets = { unread: new Set(), activity: new Set() }
     const liveKeys = new Set<string>()
     for (const room of current) {
       const key = roomKey(room)
       liveKeys.add(key)
+      const patched = (countsPatchedAt.get(key) ?? -1) > seqAtStart
       setUnreadCounts(
         key,
-        {
-          notificationCount: countFromRoom(room.notification_count),
-          highlightCount: countFromRoom(room.highlight_count),
-          messageCount: countFromRoom(room.unread_message_count),
-        },
+        patched
+          ? unreadSlot(key).peek()
+          : {
+              notificationCount: countFromRoom(room.notification_count),
+              highlightCount: countFromRoom(room.highlight_count),
+              messageCount: countFromRoom(room.unread_message_count),
+            },
         next,
       )
     }
@@ -1777,7 +1792,7 @@ export function createRoomsStore(
       // prune-on-reconcile), and a restored list is exactly the case where
       // merging would keep one alive forever.
       rooms.value = visibleRooms
-      syncUnreadCounts(visibleRooms)
+      syncUnreadCounts(visibleRooms, metadataSeqAtStart)
       cacheRoomListTitles(visibleRooms)
       recomputeNewest(visibleRooms)
       error.value = null
@@ -1835,6 +1850,7 @@ export function createRoomsStore(
     }
     tagGenByKey.clear()
     tagsPatchedAt.clear()
+    countsPatchedAt.clear()
     directPatchedAt.clear()
     pendingDisplayNames.clear()
     // The next reader's first refresh restores their own view, if any.
@@ -1892,10 +1908,10 @@ export function createRoomsStore(
       return
     }
     rooms.value = []
-    syncUnreadCounts([])
+    syncUnreadCounts([], -1)
     recomputeNewest([])
     previewSlots.clear()
-    // Must stay *below* `syncUnreadCounts([])`: that call walks `unreadSlots`
+    // Must stay *below* `syncUnreadCounts`: that call walks `unreadSlots`
     // to zero each slot and decrement `unreadTotal`. Dropping the entries first
     // would skip the walk and strand the app-icon badge (ADR 0080) non-zero.
     unreadSlots.clear()
@@ -1943,13 +1959,14 @@ export function createRoomsStore(
     if (generation !== sessionGeneration || settled || rooms.value.length > 0) {
       return
     }
-    // Any pending live name is newer than a row cached by an earlier session.
+    // Any pending live name or count is newer than a row cached by an earlier
+    // session.
     const visible = withPendingDisplayNames(
       cached.filter((room) => !locallyHiddenRooms.has(roomKey(room))),
       -1,
     )
     rooms.value = visible
-    syncUnreadCounts(visible)
+    syncUnreadCounts(visible, -1)
     recomputeNewest(visible)
     // DM peer avatars are not read here: rendered rows ask for their own
     // (`hydrateDmAvatar`), and `restoreDmAvatars` paints the cached ones.
@@ -2432,7 +2449,9 @@ export function createRoomsStore(
     const next = rooms.value.filter((room) => roomKey(room) !== key)
     if (next.length !== rooms.value.length) {
       rooms.value = next
-      syncUnreadCounts(next)
+      // Only this room's counts: the remaining rows still hold the counts of
+      // the last list read, so a full sync would undo every clear since.
+      setUnreadCounts(key, NO_UNREAD)
       recomputeNewest(next)
     }
     return key
@@ -2704,6 +2723,8 @@ export function createRoomsStore(
     if (!known) {
       void refresh()
     }
+    metadataPatchSeq += 1
+    countsPatchedAt.set(key, metadataPatchSeq)
     setUnreadCounts(key, {
       notificationCount: countFromRoom(notificationCount),
       highlightCount: countFromRoom(highlightCount),

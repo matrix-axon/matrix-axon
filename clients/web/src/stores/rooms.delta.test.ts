@@ -6,12 +6,20 @@
  */
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { createApiClient } from '../api/client'
 import { memoryStorage } from '../test/memory-storage'
 import { cacheNamespace, createMemoryCacheStore } from './cache-store'
 import { createRoomListCache, type RoomListServerView } from './room-list-cache'
-import type { RoomDto } from './room-list'
+import { roomKey, type RoomDto } from './room-list'
 import { createRoomsStore } from './rooms'
 
 const BASE_URL = 'http://axon.test'
@@ -242,6 +250,38 @@ describe('incremental room-list refresh (ADR 0134)', () => {
     expect(sinces).toEqual(['c1'])
     expect(shown(second)).toEqual(['!a:hs', '!b:hs', '!c:hs'])
     expect(second.rooms.value[0].last_activity_ts).toBe(900)
+  })
+
+  it('keeps a clear that a delta in flight does not know about (#1601)', async () => {
+    const { roomList } = harness()
+    const unread = room('!a:hs', 300, { unread_message_count: 5 })
+    serveRooms([full([unread, B], 'c1'), delta([unread], 2, 'c2')])
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    await store.refresh()
+
+    const read = store.refresh()
+    store.noteUnreadCounts(ACCOUNT, '!a:hs', 0, 0)
+    await read
+    expect(store.unreadMessageCount(roomKey(unread))).toBe(0)
+  })
+
+  it('does not paint a cached count over one that arrived first (#1601)', async () => {
+    const { roomList } = harness()
+    const unread = room('!a:hs', 300, { unread_message_count: 5 })
+    serveRooms([full([unread], 'c1')])
+    await createRoomsStore(api(), memoryStorage(), roomList).refresh()
+    await waitForView(roomList, (view) => view?.cursor === 'c1')
+    await vi.waitFor(async () => expect(await roomList.read()).toHaveLength(1))
+
+    // The next start: the frame beats the cached rows, and the list read the
+    // frame asks for never answers.
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () => new Promise<never>(() => {})),
+    )
+    const store = createRoomsStore(api(), memoryStorage(), roomList)
+    store.noteUnreadCounts(ACCOUNT, '!a:hs', 0, 0, 0)
+    await vi.waitFor(() => expect(shown(store)).toEqual(['!a:hs']))
+    expect(store.unreadMessageCount(roomKey(unread))).toBe(0)
   })
 
   it('leaves the disk alone when a delta only repeats rows already held', async () => {
