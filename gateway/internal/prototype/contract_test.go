@@ -27,15 +27,20 @@ func TestSendRequestBoundary(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lookups := 0
-			h := newSendHandler(func(_ context.Context, _, _, _ string) (target, bool) {
+			h := newSendHandler(func(_ context.Context, auth, installation, binding string) (target, bool) {
 				lookups++
+				if auth != capability || installation != "fixture-installation" || binding != "fixture-binding" {
+					t.Fatal("resolver did not receive the binding credentials")
+				}
 				return target{}, false
 			}, func(context.Context, target, sendRequest) verdict {
 				t.Fatal("sent without a resolved binding")
 				return verdict{}
 			})
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body)))
+			r := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
+			r.Header.Set("Authorization", capability)
+			h.ServeHTTP(w, r)
 			if w.Code != test.status {
 				t.Fatalf("HTTP %d, want %d", w.Code, test.status)
 			}
@@ -46,6 +51,45 @@ func TestSendRequestBoundary(t *testing.T) {
 				}
 			} else if lookups != 0 || strings.Contains(w.Body.String(), "synthetic-secret") {
 				t.Fatal("invalid request reached the resolver or leaked input")
+			}
+		})
+	}
+}
+
+func TestSendResultInvalidationTimestamp(t *testing.T) {
+	millis, zero, negative := int64(2456), int64(0), int64(-1)
+	for _, test := range []struct {
+		name          string
+		outcome       outcome
+		timestamp     *int64
+		wantTimestamp bool
+	}{
+		{"exact subsecond APNs invalidation", apnsUnregistered, &millis, true},
+		{"APNs timestamp is missing", apnsUnregistered, nil, false},
+		{"APNs timestamp is zero", apnsUnregistered, &zero, false},
+		{"APNs timestamp is negative", apnsUnregistered, &negative, false},
+		{"accepted result omits the timestamp", accepted, &millis, false},
+		{"FCM invalid token omits the timestamp", invalidTarget, &millis, false},
+		{"provider failure omits the timestamp", providerFailure, &millis, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			badge := int32(0)
+			request := sendRequest{
+				InstallationID: "fixture-installation", BindingID: "fixture-binding", Generation: "fixture-generation",
+				Operation: badgeUpdate, Badge: &badge,
+			}
+			result, wire := submit(t, func(context.Context, target, sendRequest) verdict {
+				return verdict{Outcome: test.outcome, InvalidatedAtMS: test.timestamp}
+			}, target{apnsProduction, deviceToken}, request)
+			if result.Outcome != test.outcome {
+				t.Fatalf("outcome = %s, want %s", result.Outcome, test.outcome)
+			}
+			if test.wantTimestamp {
+				if result.InvalidatedAtMS == nil || *result.InvalidatedAtMS != millis {
+					t.Fatalf("result lost precision: %s", wire)
+				}
+			} else if strings.Contains(string(wire), "invalidated_at_ms") {
+				t.Fatalf("result carried an unusable timestamp: %s", wire)
 			}
 		})
 	}

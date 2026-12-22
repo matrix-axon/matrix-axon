@@ -143,6 +143,13 @@ CASES: list[tuple[str, set[str]]] = [
     ("Cargo.lock", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # ...including the fixtures axon-sync `include_str!`s, which the old filter
     # missed entirely.
+    ("gateway/internal/prototype/contract.go", {"gateway-prototype"}),
+    ("gateway/go.mod", {"gateway-prototype"}),
+    ("gateway/go.sum", {"gateway-prototype"}),
+    ("gateway/check.sh", {"gateway-prototype"}),
+    ("gateway/README.md", {"gateway-prototype", "markdown-no-liquid", "prettier"}),
+    (".github/workflows/gateway-prototype.yml", {"gateway-prototype"}),
+    ("tests/fixtures/mobile-push-delivery.json", {"gateway-prototype", "rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     ("tests/fixtures/decryption/utd_encrypted_event.json", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # ...and docs and binary fixtures under the same trees reach *no rust hook*.
     # A full `cargo clippy --all-features --all-targets` is minutes and a README
@@ -265,6 +272,7 @@ CASES: list[tuple[str, set[str]]] = [
         ".pre-commit-config.yaml",
         {
             "prettier",
+            "gateway-prototype",
             "web-lint",
             "web-test",
             "web-build",
@@ -317,7 +325,7 @@ CASES: list[tuple[str, set[str]]] = [
     # through workflow path lists, which this script does not model.
     (
         "scripts/ci/run-hook-entry.py",
-        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
+        {"gateway-prototype", "rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     # Nothing local claims this workflow file; actionlint does, and it is out
     # of scope here (see the module docstring). A hook-commands filter wide

@@ -105,6 +105,10 @@ func newSendHandler(resolve resolveBinding, deliver deliverPush) http.Handler {
 		}
 		if device, ok := resolve(r.Context(), r.Header.Get("Authorization"), request.InstallationID, request.BindingID); ok {
 			result.verdict = deliver(r.Context(), device, request)
+			timestamp := result.InvalidatedAtMS
+			if result.Outcome != apnsUnregistered || timestamp == nil || *timestamp <= 0 {
+				result.InvalidatedAtMS = nil
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)

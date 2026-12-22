@@ -72,6 +72,7 @@ CROSS = ".github/workflows/cross-build.yml"
 CROSS_JOB = "lint-fmt-test"
 WEB = ".github/workflows/web-lint-and-test.yml"
 WEB_JOB = "web-lint-and-test"
+GATEWAY = ".github/workflows/gateway-prototype.yml"
 DESKTOP = ".github/workflows/desktop-build.yml"
 DESKTOP_JOB = "checks"
 MIGRATIONS = ".github/workflows/migrations-immutable.yml"
@@ -175,6 +176,7 @@ VIA_PRE_COMMIT: dict[str, Step] = {
 }
 
 RUNNER: dict[str, Run] = {
+    "gateway-prototype": Run((Step(GATEWAY, "gateway-prototype", "Check gateway prototype"),)),
     "rustfmt": Run(_rust("Check formatting")),
     "rust-clippy": Run(_rust("Clippy")),
     "rustdoc": Run(_rust("Rustdoc")),

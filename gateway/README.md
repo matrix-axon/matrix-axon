@@ -62,4 +62,6 @@ Step 4 applies the timestamp, binding, and generation checks atomically before r
 
 **Enablement is blocked on a separate provider PR.**
 A provider patch or a shared Axon sender must preserve structured APNs and FCM verdicts, carry Apple's exact invalidation timestamp, and prevent ambiguous sends from being replayed.
+Read the raw integer from the APNs response and test a timestamp with nonzero milliseconds, such as `2456`.
+apns2 v0.25.0 truncates that value to whole seconds during decoding. [apns2 timestamp decoder](https://github.com/sideshow/apns2/blob/v0.25.0/response.go#L150-L163)
 The same provider fakes should then validate the structured outcomes through the v1 handler.

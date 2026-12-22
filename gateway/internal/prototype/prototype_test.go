@@ -216,6 +216,24 @@ func TestGorushPrototype(t *testing.T) {
 		})
 	}
 
+	t.Run("APNs alert omits optional badge and thread", func(t *testing.T) {
+		request := alert
+		request.ThreadRootID = ""
+		reply := fake.respond(http.StatusOK, "")
+		result, _ := submit(t, adapter.deliver, target{apnsProduction, deviceToken}, request)
+		if result.Outcome != accepted || reply.calls.Load() != 1 {
+			t.Fatalf("outcome = %s, provider calls = %d", result.Outcome, reply.calls.Load())
+		}
+		fixture := fixtures.Requests["apns_alert"]
+		fixture.Body = json.RawMessage(`{
+			"aps":{"alert":{"title":"Axon","body":"New activity"}},
+			"account_id":"00000000-0000-0000-0000-000000000001",
+			"room_id":"!room:example",
+			"event_id":"$event"
+		}`)
+		checkRequest(t, reply.request(t), appleProductionHost, fixture)
+	})
+
 	t.Run("silent APNs enrollment challenge", func(t *testing.T) {
 		reply := fake.respond(http.StatusOK, "")
 		const proof = "synthetic-enrollment-proof"
@@ -260,7 +278,7 @@ func TestGorushPrototype(t *testing.T) {
 	}
 
 	t.Run("Gorush APNs verdict has reason but no timestamp", func(t *testing.T) {
-		fake.respond(http.StatusGone, `{"reason":"Unregistered","timestamp":2000}`)
+		fake.respond(http.StatusGone, `{"reason":"Unregistered","timestamp":2456}`)
 		device := target{apnsProduction, deviceToken}
 		n := notificationFor(device)
 		n.Badge, n.PushType, n.Priority = new(int), "alert", "normal"
@@ -347,26 +365,6 @@ func TestGorushPrototype(t *testing.T) {
 		}
 	})
 
-	t.Run("v1 can carry an exact APNs invalidation timestamp", func(t *testing.T) {
-		// Use the same timestamp as the shared provider fixture. The stub tests
-		// the gateway wire independently of Gorush losing this field.
-		var millis int64
-		for _, fixture := range fixtures.Responses {
-			if fixture.TimestampMS != nil {
-				millis = *fixture.TimestampMS
-				break
-			}
-		}
-		if millis <= 0 {
-			t.Fatal("shared fixtures lack a positive invalidation timestamp")
-		}
-		result, wire := submit(t, func(context.Context, target, sendRequest) verdict {
-			return verdict{Outcome: apnsUnregistered, InvalidatedAtMS: &millis}
-		}, target{apnsProduction, deviceToken}, alert)
-		if result.Outcome != apnsUnregistered || result.InvalidatedAtMS == nil || *result.InvalidatedAtMS != millis {
-			t.Fatalf("the result lost the timestamp: %s", wire)
-		}
-	})
 }
 
 // The Firebase Admin Go SDK validates lowercase priorities. Compare every
