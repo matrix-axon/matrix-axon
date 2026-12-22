@@ -3497,6 +3497,19 @@ button.event-person:focus-visible {
   white-space: nowrap;
 }
 
+/* A failed send says why, then offers Retry and Discard. On a phone that is
+   wider than the row, and one unbroken line would put both buttons off the
+   screen: give it a line of its own, and let it wrap there. */
+.event-head:has(> .local-echo-status.error) {
+  flex-wrap: wrap;
+}
+
+.event-head > .local-echo-status.error {
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: normal;
+}
+
 .copyable-text,
 .event-time-copy {
   appearance: none;

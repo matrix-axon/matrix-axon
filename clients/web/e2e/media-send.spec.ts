@@ -190,6 +190,8 @@ test.describe('an upload that stops partway', () => {
   test('is reported as stalled, and Retry sends it', async ({ page }) => {
     await page.clock.install()
     await openRoom(page)
+    // After `openRoom`, which sets a desktop size.
+    await page.setViewportSize({ width: 360, height: 740 })
     const before = (await staged(page)).length
     await hold(page, true)
     await sendLarge(page)
@@ -208,6 +210,14 @@ test.describe('an upload that stops partway', () => {
         { timeout: 500 },
       )
     }).toPass({ timeout: 20_000 })
+
+    // The message and both ways out of it fit on a phone. `toBeInViewport`
+    // sees what a scroll container clips, which `toBeVisible` does not.
+    for (const name of ['Retry', 'Discard']) {
+      await expect(status.getByRole('button', { name })).toBeInViewport({
+        ratio: 1,
+      })
+    }
 
     await hold(page, false)
     await status.getByRole('button', { name: 'Retry' }).click()
