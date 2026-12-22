@@ -95,8 +95,8 @@ function shared<T>(values: ReadonlyArray<T | null>): T | null {
  */
 function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
   const { notificationDefaults } = useServices()
-  // Whether a failure shown below may have come from a choice made here.
-  const [used, setUsed] = useState(false)
+  // The last choice made here, to tell its failures from a single account's.
+  const [chosen, setChosen] = useState<NotificationDefaultsChoice | null>(null)
   const states = accountIds.map(
     (accountId) =>
       notificationDefaults.state.value.get(accountId) ??
@@ -106,13 +106,20 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
     (state) => state.value === null && state.error === null,
   )
   const saving = states.find((state) => state.saving !== null)?.saving ?? null
-  const switches = states.map((state) => state.value?.all_disabled ?? null)
+  // An account that could not be loaded says so below. What it holds is
+  // unknown, which is not the same as different, so it is left out here.
+  const loaded = states.flatMap((state) =>
+    state.value === null ? [] : [state.value],
+  )
+  const switches = loaded.map((value) => value.all_disabled ?? null)
 
   return (
     <div class="notification-defaults" role="group" aria-label="All accounts">
       <h3>All accounts</h3>
       {loading ? (
         <p class="muted">Loading…</p>
+      ) : loaded.length === 0 ? (
+        <p class="muted">None of the accounts below could be loaded.</p>
       ) : (
         <>
           <p class="muted">
@@ -127,17 +134,11 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
                 : shared(switches)
             }
             modeOf={(kind) =>
-              shared(
-                states.map((state) =>
-                  state.value === null
-                    ? null
-                    : defaultModeOf(state.value.defaults, kind),
-                ),
-              )
+              shared(loaded.map((value) => defaultModeOf(value.defaults, kind)))
             }
             saving={saving}
             onChoose={(choice) => {
-              setUsed(true)
+              setChosen(choice)
               for (const accountId of accountIds) {
                 void notificationDefaults.set(accountId, choice)
               }
@@ -150,11 +151,12 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
       <p class="notification-defaults-status muted" role="status">
         {saving !== null && 'Saving…'}
       </p>
-      {used && states.some((state) => state.saveError !== null) && (
-        <p class="error" role="alert">
-          Not every account could be changed. See each account below.
-        </p>
-      )}
+      {chosen !== null &&
+        states.some((state) => state.failure?.choice === chosen) && (
+          <p class="error" role="alert">
+            Not every account could be changed. See each account below.
+          </p>
+        )}
     </div>
   )
 }
@@ -328,9 +330,9 @@ function AccountDefaults({
       <p class="notification-defaults-status muted" role="status">
         {saving !== null && 'Saving…'}
       </p>
-      {state.saveError !== null && (
+      {state.failure !== null && (
         <p class="error" role="alert">
-          {state.saveError}
+          {state.failure.message}
         </p>
       )}
     </div>

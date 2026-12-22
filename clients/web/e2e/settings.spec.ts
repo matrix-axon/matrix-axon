@@ -202,10 +202,28 @@ test('narrow: each Settings page opens at its top, however far the last one was 
   expect(await offset()).toBe(0)
 })
 
-test('room defaults are set per account and stay inside a phone screen', async ({
+test('account notifications are set per account and stay inside a phone screen', async ({
   page,
 }) => {
   await signIn(page)
+  // The mock keeps no write, so this keeps them, as a real server does.
+  const both = (mode: string) => ({ encrypted: mode, unencrypted: mode })
+  const kept = new Map<string, { defaults: object; all_disabled: boolean }>()
+  await page.route('**/notification-settings', async (route) => {
+    const url = route.request().url()
+    const settings = kept.get(url) ?? {
+      defaults: { group: both('all'), one_to_one: both('all') },
+      all_disabled: false,
+    }
+    if (route.request().method() === 'PUT') {
+      const change = route.request().postDataJSON() as Partial<typeof settings>
+      kept.set(url, {
+        defaults: { ...settings.defaults, ...change.defaults },
+        all_disabled: change.all_disabled ?? settings.all_disabled,
+      })
+    }
+    await route.fulfill({ json: { data: kept.get(url) ?? settings } })
+  })
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/settings/notifications')
 
@@ -264,7 +282,7 @@ test('room defaults are set per account and stay inside a phone screen', async (
   // The defaults change nothing while everything is off.
   await expect(others).toBeHidden()
   await disable.uncheck()
-  await expect(others).toBeVisible()
+  await expect(others).toHaveValue('mentions_and_keywords')
 
   // One choice for every account writes to each of them.
   const all = page.getByRole('group', { name: 'All accounts' })

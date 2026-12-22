@@ -102,7 +102,7 @@ That is too narrow for a vertical menu as well as the settings themselves, so th
 - **Two-pane layout:** a row of four links across the top of the settings pane (`<nav aria-label="Settings">`), with `aria-current="page"` on the page that is showing. The row scrolls horizontally if the pane is too narrow for all four labels. `/settings` shows General, and the URL stays `/settings`, so widening a window on the menu does not rewrite history.
 - **Single-pane layout (phones):** `/settings` is a menu of the four pages.
   Each entry has an icon, the page name and a one-line summary of what it holds.
-  General uses “Theme, messages, rooms”, Accounts uses “Matrix accounts, sign-in, server”, Notifications uses “Message alerts, app icon badge”, and Advanced uses “Encryption warnings, server status, debugging”.
+  General uses “Theme, messages, rooms”, Accounts uses “Matrix accounts, sign-in, server”, Notifications uses “Message alerts, account defaults, app icon badge” (account defaults added with [ADR 0145](0145-notification-settings-for-rooms-and-threads.md)'s web step), and Advanced uses “Encryption warnings, server status, debugging”.
   Each page has a back arrow to the menu, and the browser's back button does the same.
 
 Keyboard behaviour stays the same. <kbd>Mod</kbd>+<kbd>,</kbd> opens `/settings`, and <kbd>Escape</kbd> closes Settings from any of its pages and returns to `/`.

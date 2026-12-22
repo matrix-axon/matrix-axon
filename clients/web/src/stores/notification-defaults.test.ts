@@ -208,7 +208,7 @@ it('writes both halves of one kind and leaves the other kind out', async () => {
   expect(h.of()).toMatchObject({
     value: settings(defaults('mentions_and_keywords')),
     saving: null,
-    saveError: null,
+    failure: null,
   })
   // The write's own answer is enough.
   expect(h.reads()).toBe(1)
@@ -317,12 +317,15 @@ it('keeps the error when the read back finds the old default', async () => {
   expect(h.of()).toMatchObject({
     value: settings(defaults('all')),
     saving: null,
-    saveError: 'Could not change notification settings: upstream happened',
+    failure: {
+      choice: { kind: 'group', mode: 'mentions_and_keywords' },
+      message: 'Could not change notification settings: upstream happened',
+    },
   })
 
   // A change made elsewhere is newer than the failure.
   h.frame()
-  await vi.waitFor(() => expect(h.of()?.saveError).toBeNull())
+  await vi.waitFor(() => expect(h.of()?.failure).toBeNull())
 })
 
 it('clears the error when the read back finds the write landed', async () => {
@@ -336,12 +339,12 @@ it('clears the error when the read back finds the write landed', async () => {
   await vi.waitFor(() => expect(h.heldCount()).toBe(1))
   h.releaseOne(0)
   await write
-  expect(h.of()?.saveError).toMatch(/changed while saving/)
+  expect(h.of()?.failure?.message).toMatch(/changed while saving/)
   h.release()
   await vi.waitFor(() =>
     expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords'))),
   )
-  expect(h.of()?.saveError).toBeNull()
+  expect(h.of()?.failure).toBeNull()
 })
 
 it('tells a server without the route from an account it does not know', async () => {
@@ -393,5 +396,79 @@ it('clears the error when a failed switch is found to have landed', async () => 
   await vi.waitFor(() =>
     expect(h.of()?.value).toEqual(settings(defaults('all'), true)),
   )
-  expect(h.of()?.saveError).toBeNull()
+  expect(h.of()?.failure).toBeNull()
+})
+
+it('reports a failed write that a read overtook', async () => {
+  const h = await shown()
+  h.failWrites(502, 'upstream')
+  h.hold()
+  const choice = { kind: 'group', mode: 'mentions_and_keywords' } as const
+  const write = h.store.set(ACCOUNT, choice)
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The connection comes back while the write is still out.
+  h.reconnects.value += 1
+  await vi.waitFor(() => expect(h.heldCount()).toBe(2))
+  h.releaseOne(1)
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  h.release()
+  await write
+  await vi.waitFor(() => expect(h.reads()).toBe(3))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(h.of()?.value).toEqual(settings(defaults('all')))
+  expect(h.of()?.failure?.choice).toBe(choice)
+})
+
+it('reports no failure when the overtaking read found the write landed', async () => {
+  const h = await shown()
+  h.failWrites(504, 'timeout', true)
+  h.hold()
+  const failures: unknown[] = []
+  disposers.push(
+    h.store.state.subscribe((state) =>
+      failures.push(state.get(ACCOUNT)?.failure ?? null),
+    ),
+  )
+  const write = h.store.set(ACCOUNT, { allDisabled: true })
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  h.frame()
+  await vi.waitFor(() => expect(h.heldCount()).toBe(2))
+  h.releaseOne(1)
+  await vi.waitFor(() => expect(h.of()?.value?.all_disabled).toBe(true))
+  h.release()
+  await write
+  await vi.waitFor(() => expect(h.reads()).toBe(3))
+  expect(failures.every((failure) => failure === null)).toBe(true)
+})
+
+it("does not let a write's late missing-route answer hide a newer read", async () => {
+  const h = await shown()
+  let answer = () => {}
+  server.use(
+    http.put(PATH, async () => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      return HttpResponse.json(
+        { error: { code: 'not_found', message: 'route not found' } },
+        { status: 404 },
+      )
+    }),
+  )
+  const unsupported: unknown[] = []
+  disposers.push(
+    h.store.state.subscribe((state) =>
+      unsupported.push(state.get(ACCOUNT)?.unsupported),
+    ),
+  )
+  const write = h.store.set(ACCOUNT, { allDisabled: true })
+  // The server is upgraded, and the reconnect reads the new route.
+  h.reconnects.value += 1
+  await vi.waitFor(() => expect(h.reads()).toBe(2))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  answer()
+  await write
+  await vi.waitFor(() => expect(h.reads()).toBe(3))
+  expect(unsupported).not.toContain(true)
+  expect(h.of()?.failure).not.toBeNull()
 })

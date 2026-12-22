@@ -39,7 +39,10 @@ function account(id: string, userId: string, state = 'active') {
 async function panel(
   accounts: unknown[],
   initial: NotificationDefaultsDto = ALL,
-  { switchable = true } = {},
+  {
+    switchable = true,
+    unreachable = () => false,
+  }: { switchable?: boolean; unreachable?: (id: string) => boolean } = {},
 ) {
   const kept = new Map<string, NotificationDefaultsDto>()
   const reads: string[] = []
@@ -57,6 +60,12 @@ async function panel(
     ),
     http.get(PATH, ({ params }) => {
       reads.push(String(params.account))
+      if (unreachable(String(params.account))) {
+        return HttpResponse.json(
+          { error: { code: 'unavailable', message: 'account offline' } },
+          { status: 503 },
+        )
+      }
       return answer(String(params.account))
     }),
     http.put(PATH, async ({ params, request }) => {
@@ -203,6 +212,71 @@ it('sets every account from one choice, then lets one differ', async () => {
   await waitFor(() => expect(master.indeterminate).toBe(false))
   expect(master.checked).toBe(true)
   expect(disabled.get(BOB)).toBe(true)
+})
+
+it('leaves an account that could not be loaded out of the all-accounts values', async () => {
+  let unreachable = [BOB]
+  const { findByRole, kept } = await panel(
+    [account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')],
+    ALL,
+    { unreachable: (id) => unreachable.includes(id) },
+  )
+  const all = await findByRole('group', { name: 'All accounts' })
+  const others = await waitFor(() => choice(all, 'All other rooms'))
+  expect(others.value).toBe('all')
+  expect(within(all).queryByText(/differ/)).toBeNull()
+
+  // A choice still goes to every account.
+  unreachable = []
+  fireEvent.change(others, { target: { value: 'mentions_and_keywords' } })
+  await waitFor(() => expect(kept.has(BOB)).toBe(true))
+  expect(kept.has(ALICE)).toBe(true)
+  await waitFor(() => expect(others.disabled).toBe(false))
+})
+
+it('offers no all-accounts choice when no account could be loaded', async () => {
+  const { findByText, queryAllByRole } = await panel(
+    [account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')],
+    ALL,
+    { unreachable: () => true },
+  )
+  await findByText('None of the accounts below could be loaded.')
+  expect(queryAllByRole('combobox')).toHaveLength(0)
+})
+
+it('blames the all-accounts choice only for its own failures', async () => {
+  const { findByRole, getByRole, queryByText } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  const all = await findByRole('group', { name: 'All accounts' })
+  const others = await waitFor(() => choice(all, 'All other rooms'))
+  const banner = /Not every account could be changed/
+  const refuse = (id: string) =>
+    server.use(
+      http.put(PATH, ({ params }) =>
+        String(params.account) === id
+          ? HttpResponse.json(
+              { error: { code: 'upstream', message: 'refused' } },
+              { status: 502 },
+            )
+          : undefined,
+      ),
+    )
+  const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
+
+  refuse(BOB)
+  fireEvent.change(others, { target: { value: 'mentions_and_keywords' } })
+  await waitFor(() => expect(queryByText(banner)).toBeTruthy())
+  await waitFor(() => expect(others.disabled).toBe(false))
+
+  // The same account then fails on its own.
+  fireEvent.change(choice(bob, 'Rooms with two people'), {
+    target: { value: 'mentions_and_keywords' },
+  })
+  await waitFor(() => expect(queryByText(banner)).toBeNull())
+  await within(bob).findByText(/refused/)
+  expect(queryByText(banner)).toBeNull()
 })
 
 it('offers no all-accounts group for a single account', async () => {

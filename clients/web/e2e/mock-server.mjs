@@ -1388,8 +1388,9 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && /\/rooms\/[^/]+\/pinned$/.test(pathname)) {
     return json(res, { data: [] })
   }
-  // Settings → Notifications' room defaults (ADR 0145 § 5). A write is echoed
-  // without being kept, for the reason given for the room modes below.
+  // Settings → Notifications' Matrix account notifications (ADR 0145 § 5). A
+  // write is echoed without being kept, for the reason given for the room modes
+  // below, so a setting it does not name comes back as it started.
   if (/^\/v1\/accounts\/[^/]+\/notification-settings$/.test(pathname)) {
     const both = (mode) => ({ encrypted: mode, unencrypted: mode })
     if (method === 'GET') {

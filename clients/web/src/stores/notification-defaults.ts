@@ -48,6 +48,12 @@ export type NotificationDefaultsChoice =
   | { kind: NotificationRoomKind; mode: DefaultNotificationMode }
   | { allDisabled: boolean }
 
+export interface NotificationDefaultsFailure {
+  /** The very object given to `set`, so a caller can tell its own failure. */
+  choice: NotificationDefaultsChoice
+  message: string
+}
+
 export interface NotificationDefaultsState {
   /** The last answer for the account; kept across a failed re-read. */
   value: AccountNotificationSettings | null
@@ -57,8 +63,11 @@ export interface NotificationDefaultsState {
   unsupported: boolean
   /** The choice a write is sending, or `null`. */
   saving: NotificationDefaultsChoice | null
-  /** Why the last write failed, or `null`. */
-  saveError: string | null
+  /**
+   * The last write, if it failed. A read that finds what it asked for proves
+   * it landed after all, and clears this.
+   */
+  failure: NotificationDefaultsFailure | null
 }
 
 export interface NotificationDefaultsStore {
@@ -83,7 +92,7 @@ export const EMPTY_NOTIFICATION_DEFAULTS: NotificationDefaultsState = {
   error: null,
   unsupported: false,
   saving: null,
-  saveError: null,
+  failure: null,
 }
 
 /** One kind's default, or `null` when its encrypted and unencrypted halves differ. */
@@ -131,11 +140,6 @@ interface Entry {
   accountId: string
   /** The newest request started for the account. */
   latest: number
-  /**
-   * What a failed write asked for, while its error shows. A read that finds
-   * it proves the write landed after all.
-   */
-  failed: NotificationDefaultsChoice | null
 }
 
 export function createNotificationDefaultsStore(
@@ -211,14 +215,14 @@ export function createNotificationDefaultsStore(
     const result = await request(entry.accountId, null)
     if (entry.latest !== ticket) return
     if (result.ok) {
+      const failure = state.peek().get(entry.accountId)?.failure ?? null
       const settled =
-        external || (entry.failed !== null && shows(result.value, entry.failed))
-      if (settled) entry.failed = null
+        external || (failure !== null && shows(result.value, failure.choice))
       patch(entry, {
         value: result.value,
         error: null,
         unsupported: false,
-        ...(settled ? { saveError: null } : {}),
+        ...(settled ? { failure: null } : {}),
       })
     } else if (result.unsupported) {
       patch(entry, { error: null, unsupported: true })
@@ -235,7 +239,7 @@ export function createNotificationDefaultsStore(
     }
     for (const accountId of wanted) {
       if (entries.has(accountId)) continue
-      const entry: Entry = { accountId, latest: 0, failed: null }
+      const entry: Entry = { accountId, latest: 0 }
       entries.set(accountId, entry)
       added.push(entry)
     }
@@ -256,8 +260,7 @@ export function createNotificationDefaultsStore(
     const entry = entries.get(accountId)
     if (entry === undefined || state.peek().get(accountId)?.saving) return
     const ticket = begin(entry)
-    entry.failed = null
-    patch(entry, { saving: choice, saveError: null })
+    patch(entry, { saving: choice, failure: null })
     const result = await request(accountId, choice)
     const latest = entry.latest === ticket
     if (result.ok && latest) {
@@ -269,16 +272,21 @@ export function createNotificationDefaultsStore(
       })
       return
     }
-    if (!result.ok && result.unsupported) {
+    if (!result.ok && result.unsupported && latest) {
       patch(entry, { saving: null, error: null, unsupported: true })
       return
     }
-    if (!result.ok && latest) {
-      entry.failed = choice
-      patch(entry, { saving: null, saveError: result.message })
-    } else {
-      patch(entry, { saving: null })
-    }
+    // A read that overtook the write may already have found it landed.
+    // Otherwise the failure shows even though the read is newer: without it
+    // the control would go back to its old value unexplained.
+    const value = state.peek().get(accountId)?.value ?? null
+    const landed = !latest && value !== null && shows(value, choice)
+    patch(entry, {
+      saving: null,
+      ...(result.ok || landed
+        ? {}
+        : { failure: { choice, message: result.message } }),
+    })
     // Either the write failed, and may have landed all the same (a `409`,
     // `502` or `504`), or a read overtook it and may predate it.
     if (isShown(entry)) void read(entry)

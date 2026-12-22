@@ -187,10 +187,6 @@ describe('Settings pages (ADR 0148)', () => {
       'Link previews',
       'Rooms',
     ])
-    expect(await headings('/settings/notifications', 'Notifications')).toEqual([
-      'Notifications',
-      'App icon',
-    ])
     expect(await headings('/settings/advanced', 'Axon status')).toEqual([
       'Axon status',
       'Encryption warnings',
@@ -203,6 +199,37 @@ describe('Settings pages (ADR 0148)', () => {
       'Axon Server',
       'Session',
     ])
+
+    // The account settings show only with an account signed in.
+    const both = { encrypted: 'all', unencrypted: 'all' }
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+        HttpResponse.json({
+          data: [
+            {
+              account_id: ACCOUNT,
+              user_id: '@me:hs',
+              state: 'active',
+              sync_state: 'live',
+            },
+          ],
+        }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/notification-settings`,
+        () =>
+          HttpResponse.json({
+            data: {
+              defaults: { group: both, one_to_one: both },
+              all_disabled: false,
+            },
+          }),
+      ),
+    )
+    await services.accounts.refresh()
+    expect(
+      await headings('/settings/notifications', 'Matrix account notifications'),
+    ).toEqual(['Notifications', 'Matrix account notifications', 'App icon'])
   })
 
   it('offers a menu of the four pages at /settings on a phone', () => {
@@ -223,8 +250,12 @@ describe('Settings pages (ADR 0148)', () => {
   })
 
   it.each([
-    ['a browser', true, 'Message alerts'],
-    ['a packaged build', false, 'Message alerts, app icon badge'],
+    ['a browser', true, 'Message alerts, account defaults'],
+    [
+      'a packaged build',
+      false,
+      'Message alerts, account defaults, app icon badge',
+    ],
   ])(
     'summarizes each page by what it holds today in %s',
     (_name, browserCanAdoptApp, notifications) => {

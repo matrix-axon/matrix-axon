@@ -433,6 +433,7 @@ The account route gains `threads_default` (`watched` or `none`).
   - Account defaults, the thread default and the auto-watch-on-reply toggle in Settings, beside the existing message-notification controls.
     Each account gets one choice for rooms with two people and one for all other rooms, not the four stored defaults: a choice writes the encrypted and unencrypted defaults together.
     When another client has set the two differently, neither choice is selected and Settings names both modes.
+    Each account also gets **Disable all notifications** (`all_disabled`, § 1), which hides its two choices while it is on, because they change nothing then.
     With several accounts, an **All accounts** group writes a choice to each of them. It stores nothing of its own, and reads as mixed when they differ.
 - **TUI.**
   - `/notify all|mentions|mute|default`;
