@@ -217,6 +217,19 @@ test('room defaults are set per account and stay inside a phone screen', async (
     .getByRole('combobox', { name: 'All other rooms' })
   await expect(others).toHaveValue('all')
 
+  // The two dropdowns start at the same edge and are equally wide.
+  const boxes = await accounts
+    .first()
+    .getByRole('combobox')
+    .evaluateAll((selects) =>
+      selects.map((select) => {
+        const { left, width } = select.getBoundingClientRect()
+        return { left, width }
+      }),
+    )
+  expect(boxes).toHaveLength(2)
+  expect(boxes[1]).toEqual(boxes[0])
+
   const write = page.waitForRequest(
     (request) =>
       request.method() === 'PUT' &&

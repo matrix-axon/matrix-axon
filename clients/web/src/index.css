@@ -6889,13 +6889,17 @@ input[type='checkbox'] {
   margin-top: 0.75rem;
 }
 
-/* The dropdown drops under its label when the two don't fit on one line. */
+/* Label above dropdown at every width: side by side, only the rows with a
+   short label fit on a phone, so the dropdowns did not line up. */
 .notification-default-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.35rem 1rem;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.notification-default-row select {
+  inline-size: 100%;
+  max-inline-size: 18rem;
 }
 
 /* Always rendered, so a screen reader hears the text appear, and as tall as
