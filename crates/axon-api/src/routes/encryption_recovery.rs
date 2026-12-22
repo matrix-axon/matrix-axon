@@ -95,6 +95,7 @@ impl From<Outcome> for EncryptionRecoveryResponse {
         (status = 409, description = "Account, identity, backup, or flow state conflicts with this action", body = crate::response::ErrorResponse),
         (status = 413, description = "Request body exceeds 10 KiB", body = crate::response::ErrorResponse),
         (status = 502, description = "Homeserver failure or timeout", body = crate::response::ErrorResponse),
+        (status = 503, description = "Account is busy", body = crate::response::ErrorResponse),
     ),
     tag = "accounts",
 )]
@@ -140,6 +141,9 @@ pub async fn change_encryption_recovery(
 fn api_error(error: Error) -> ApiError {
     match error {
         Error::AccountNotFound => ApiError::not_found("account not found"),
+        Error::AccountBusy => {
+            ApiError::service_unavailable("account is busy; retry shortly").with_retry_after(5)
+        }
         Error::AccountInactive => ApiError::conflict("account is not active"),
         Error::FlowNotFound => ApiError::not_found("pending encryption recovery step not found"),
         Error::FlowInProgress => {
@@ -154,6 +158,9 @@ fn api_error(error: Error) -> ApiError {
         }
         Error::IdentityChanged => {
             ApiError::conflict("the cross-signing identity changed; start again")
+        }
+        Error::ResetIncomplete => {
+            ApiError::conflict("the cross-signing identity was not replaced; start again")
         }
         Error::BackupUnavailable => {
             ApiError::conflict("this device cannot use the existing key backup")

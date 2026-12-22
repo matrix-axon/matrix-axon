@@ -200,6 +200,7 @@ Keep requests and responses out of shell history, logs and files.
   Axon returns it once.
   Room keys may still be uploading after this response.
 
+If the account is busy, the API returns `503` with a `Retry-After` header.
 After an interruption, try setup again if Secret Storage has no active key and Axon already holds the current identity.
 If you lost the only response after the new key was published, use another device with access to recovery or explicitly authorize another reset.
 See [ADR 0152](adr/0152-account-encryption-recovery.md) for the lifecycle and authorization details.

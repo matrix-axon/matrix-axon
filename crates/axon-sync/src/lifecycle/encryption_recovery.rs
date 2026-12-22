@@ -1,6 +1,7 @@
 //! First-time encryption recovery and explicitly authorized identity reset (ADR 0152).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -33,12 +34,15 @@ use uuid::Uuid;
 use super::{derive_verified, AccountLifecycle, LifecycleError};
 use crate::manager::{ClientGeneration, ClientRequest};
 use crate::matrix_oauth_device_grant::{is_loopback, validate_verification_uri};
+use crate::own_identity;
 
 const FLOW_LIFETIME: Duration = Duration::from_secs(300);
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(15);
-// The SDK can wait up to two minutes for OAuth approval. Leave room for the
-// other homeserver requests and local work within the same submitted step.
-const STEP_TIMEOUT: Duration = Duration::from_secs(180);
+const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(90);
+// SDK reset can poll for approval for two minutes before committing the keys
+// and cleaning up the old backup. Reserve a full recovery budget after polling.
+const SDK_AUTH_TIMEOUT: Duration = Duration::from_secs(120 + 90);
 
 #[derive(Clone, Default)]
 pub(super) struct RecoveryFlows(Arc<Mutex<HashMap<Uuid, Flow>>>);
@@ -165,17 +169,13 @@ impl AccountLifecycle {
                     lifecycle.lock_active_account_client(account_id),
                 )
                 .await
-                .map_err(|_| Error::Upstream)?
+                .map_err(|_| Error::AccountBusy)?
                 .map_err(|error| match error {
                     LifecycleError::NotFound(_) => Error::AccountNotFound,
                     LifecycleError::NotActive(_) | LifecycleError::BeingDeleted(_) => Error::AccountInactive,
                     _ => Error::Upstream,
                 })?;
-                let result = timeout(STEP_TIMEOUT, lifecycle.recovery_step(
-                    account_id, session_id, &client, command,
-                ))
-                .await
-                .unwrap_or(Err(Error::Upstream));
+                let result = lifecycle.recovery_step(account_id, session_id, &client, command).await;
                 // Neither the SDK error nor the result's success payload is safe to log.
                 tracing::info!(%account_id, action, outcome = ?result.as_ref().err(), "account encryption recovery step settled");
                 result
@@ -196,7 +196,7 @@ impl AccountLifecycle {
             Command::Setup | Command::PrepareReset => {
                 self.encryption_recovery
                     .reject_pending(account_id, generation)?;
-                let master_key = master_key(client).await?;
+                let master_key = bounded(PREFLIGHT_TIMEOUT, master_key(client)).await?;
                 let mut flow = Flow {
                     id: Uuid::new_v4(),
                     session_id,
@@ -212,18 +212,25 @@ impl AccountLifecycle {
                     }
                 } else {
                     if master_key.is_some() {
-                        return enable_recovery(client).await;
+                        return self
+                            .finish_encryption_recovery(account_id, client, None)
+                            .await;
                     }
-                    require_first_identity_setup(client).await?;
+                    bounded(PREFLIGHT_TIMEOUT, require_first_identity_setup(client)).await?;
                     // We established there is no old identity to replace. This SDK
                     // entry point holds the uncommitted signing keys across UIAA.
-                    let Some(handle) = client
-                        .encryption()
-                        .reset_cross_signing()
-                        .await
-                        .map_err(sdk_error)?
+                    let Some(handle) = bounded(RECOVERY_TIMEOUT, async {
+                        client
+                            .encryption()
+                            .reset_cross_signing()
+                            .await
+                            .map_err(sdk_error)
+                    })
+                    .await?
                     else {
-                        return enable_recovery(client).await;
+                        return self
+                            .finish_encryption_recovery(account_id, client, None)
+                            .await;
                     };
                     flow.step = Step::Setup(handle);
                 }
@@ -239,36 +246,84 @@ impl AccountLifecycle {
                 if matches!(continuation, Command::Cancel(_)) {
                     return Ok(Outcome::Cancelled);
                 }
-                if master_key(client).await? != flow.master_key {
-                    return Err(Error::IdentityChanged);
-                }
+                bounded(PREFLIGHT_TIMEOUT, async {
+                    if master_key(client).await? != flow.master_key {
+                        return Err(Error::IdentityChanged);
+                    }
+                    if matches!(flow.step, Step::Setup(_)) {
+                        require_first_identity_setup(client).await?;
+                    }
+                    Ok(())
+                })
+                .await?;
                 if let Command::Authenticate { password, .. } = continuation {
                     let auth = auth_data(client, &flow.step, password)?;
-                    match flow.step {
-                        Step::Setup(handle) => {
-                            require_first_identity_setup(client).await?;
-                            if !handle.auth(auth).await.map_err(sdk_error)? {
-                                return Err(Error::AuthenticationFailed);
+                    let replacing = matches!(flow.step, Step::Reset(_));
+                    bounded(SDK_AUTH_TIMEOUT, async {
+                        match flow.step {
+                            Step::Setup(handle) => {
+                                if !handle.auth(auth).await.map_err(sdk_error)? {
+                                    return Err(Error::AuthenticationFailed);
+                                }
+                                Ok(())
                             }
+                            Step::Reset(handle) => handle.reset(auth).await.map_err(recovery_error),
+                            Step::ConfirmReset => Err(Error::WrongStep),
                         }
-                        Step::Reset(handle) => handle.reset(auth).await.map_err(recovery_error)?,
-                        Step::ConfirmReset => return Err(Error::WrongStep),
-                    }
-                    return enable_recovery(client).await;
+                    })
+                    .await?;
+                    let replaced_key = flow.master_key.as_deref().filter(|_| replacing);
+                    return self
+                        .finish_encryption_recovery(account_id, client, replaced_key)
+                        .await;
                 }
-                let Some(handle) = client
-                    .encryption()
-                    .recovery()
-                    .reset_identity()
-                    .await
-                    .map_err(recovery_error)?
+                let Some(handle) = bounded(RECOVERY_TIMEOUT, async {
+                    client
+                        .encryption()
+                        .recovery()
+                        .reset_identity()
+                        .await
+                        .map_err(recovery_error)
+                })
+                .await?
                 else {
-                    return enable_recovery(client).await;
+                    return self
+                        .finish_encryption_recovery(account_id, client, flow.master_key.as_deref())
+                        .await;
                 };
                 flow.step = Step::Reset(handle);
                 self.wait_for_recovery_input(account_id, client, flow)
             }
         }
+    }
+
+    async fn finish_encryption_recovery(
+        &self,
+        account_id: Uuid,
+        client: &ClientRequest<Client>,
+        replaced_key: Option<&str>,
+    ) -> Result<Outcome, Error> {
+        bounded(RECOVERY_TIMEOUT, async {
+            require_recovery_identity(client, replaced_key).await?;
+            let observation = own_identity::observe(client, account_id).await;
+            if !observation.verified {
+                return Err(Error::UnavailableIdentity);
+            }
+            // Persist before publishing a new recovery key. A store failure
+            // still allows setup to resume with this signing identity.
+            own_identity::persist(&self.store, account_id, &observation, &self.live_tx)
+                .await
+                .map_err(|_| Error::Internal)?;
+            require_current_backup(client).await?;
+            let recovery_key = client
+                .encryption()
+                .recovery()
+                .enable()
+                .await
+                .map_err(recovery_error)?;
+            Ok(Outcome::Complete { recovery_key })
+        })
+        .await
     }
 
     fn wait_for_recovery_input(
@@ -405,12 +460,36 @@ async fn require_first_identity_setup(client: &Client) -> Result<(), Error> {
     Ok(())
 }
 
-async fn enable_recovery(client: &ClientRequest<Client>) -> Result<Outcome, Error> {
-    require_no_secret_storage(client).await?;
-    let encryption = client.encryption();
+async fn bounded<T>(
+    duration: Duration,
+    operation: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    timeout(duration, operation)
+        .await
+        .map_err(|_| Error::Upstream)?
+}
+
+async fn require_recovery_identity(
+    client: &Client,
+    replaced_key: Option<&str>,
+) -> Result<(), Error> {
     let remote_key = master_key(client)
         .await?
         .ok_or(Error::UnavailableIdentity)?;
+    if replaced_key == Some(remote_key.as_str()) {
+        return Err(Error::ResetIncomplete);
+    }
+    require_no_secret_storage(client).await?;
+    let encryption = client.encryption();
+    if !derive_verified(client).await {
+        // Signature upload has already completed. Apply a fresh keys query to
+        // the crypto store if the SDK's best-effort query did not update it.
+        let user_id = client.user_id().ok_or(Error::Internal)?;
+        encryption
+            .request_user_identity(user_id)
+            .await
+            .map_err(|_| Error::Upstream)?;
+    }
     let local_key = local_own_identity(client)
         .await?
         .filter(|identity| identity.is_verified())
@@ -429,13 +508,7 @@ async fn enable_recovery(client: &ClientRequest<Client>) -> Result<Outcome, Erro
     {
         return Err(Error::UnavailableIdentity);
     }
-    require_current_backup(client).await?;
-    let recovery_key = encryption
-        .recovery()
-        .enable()
-        .await
-        .map_err(recovery_error)?;
-    Ok(Outcome::Complete { recovery_key })
+    Ok(())
 }
 
 async fn require_current_backup(client: &ClientRequest<Client>) -> Result<(), Error> {
@@ -498,6 +571,102 @@ fn sdk_error(error: matrix_sdk::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use matrix_sdk::{
+        authentication::matrix::MatrixSession, ruma::api::MatrixVersion, SessionMeta, SessionTokens,
+    };
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn auth_mismatch_leaves_challenge_available_for_its_owner_to_cancel() {
+        for oauth in [false, true] {
+            let challenge = if oauth {
+                json!({
+                    "session": "fixture",
+                    "flows": [{"stages": ["m.oauth"]}],
+                    "params": {"m.oauth": {"url": "https://auth.example.org/approve"}}
+                })
+            } else {
+                json!({"session": "fixture", "flows": [{"stages": ["m.login.password"]}]})
+            };
+            let app = Router::new().route(
+                "/_matrix/client/v3/keys/device_signing/upload",
+                post(move || async move { (StatusCode::UNAUTHORIZED, Json(challenge)) }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let client = Client::builder()
+                .homeserver_url(url)
+                .server_versions([MatrixVersion::V1_11])
+                .build()
+                .await
+                .unwrap();
+            client
+                .matrix_auth()
+                .restore_session(
+                    MatrixSession {
+                        meta: SessionMeta {
+                            user_id: matrix_sdk::ruma::user_id!("@alice:localhost").to_owned(),
+                            device_id: "AXON".into(),
+                        },
+                        tokens: SessionTokens {
+                            access_token: "fixture".into(),
+                            refresh_token: None,
+                        },
+                    },
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            let handle = client
+                .encryption()
+                .reset_cross_signing()
+                .await
+                .unwrap()
+                .unwrap();
+
+            let flows = RecoveryFlows::default();
+            let account_id = Uuid::new_v4();
+            let session_id = Uuid::new_v4();
+            let generation = ClientGeneration(1);
+            let id = Uuid::new_v4();
+            flows.entries().insert(
+                account_id,
+                Flow {
+                    id,
+                    session_id,
+                    generation,
+                    expires: Instant::now() + FLOW_LIFETIME,
+                    cancel_expiry: None,
+                    master_key: None,
+                    step: Step::Setup(handle),
+                },
+            );
+            let mismatch = Command::Authenticate {
+                flow_id: id,
+                password: oauth.then(|| "fixture".to_owned()),
+            };
+            assert!(matches!(
+                flows.take(account_id, session_id, generation, &mismatch),
+                Err(Error::WrongStep)
+            ));
+            let cancel = Command::Cancel(id);
+            assert!(matches!(
+                flows.take(account_id, Uuid::new_v4(), generation, &cancel),
+                Err(Error::FlowNotFound)
+            ));
+            assert!(flows
+                .take(account_id, session_id, generation, &cancel)
+                .is_ok());
+            assert!(matches!(
+                flows.take(account_id, session_id, generation, &cancel),
+                Err(Error::FlowNotFound)
+            ));
+            server.abort();
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn confirmation_is_session_bound_single_use_and_invalid_after_replacement() {

@@ -1,6 +1,6 @@
 # ADR 0152 — Set up and reset account encryption recovery
 
-**Status** — Proposed.
+**Status** — Accepted.
 Implements [MSC4153 Phase 3](https://github.com/matrix-axon/matrix-axon/issues/1067) from [ADR 0136](0136-exclude-insecure-devices-msc4153.md).
 
 ## Account operations
@@ -38,7 +38,8 @@ Unsubmitted steps expire after five minutes and can be cancelled.
 Completion consumes the step before contacting the homeserver.
 The account lifecycle lock and installed-client lease serialize mutations against each other and against logout, deletion, backup enable, recovery import, and policy-driven client replacement.
 An expired, cancelled, superseded, or consumed step cannot be replayed.
-Each homeserver phase is time bounded.
+Preflight and Secret Storage setup have independent deadlines.
+SDK reset authorization reserves two minutes for approval polling and a separate allowance for the SDK to commit the identity and clean up the old backup.
 Once a mutation is submitted, it can settle even if its HTTP caller disconnects.
 
 ## Recovery and delivery
@@ -47,7 +48,9 @@ The SDK creates the recovery key, enables or joins the account's backup, and exp
 Return the key in the successful response with `Cache-Control: no-store`.
 There is no status call that can replay the key.
 Axon does not store the plaintext password, approval URL or generated recovery key on disk or include them in logs or upstream error details.
-Existing account state and the verification watcher reflect successful signing.
+If the SDK’s best-effort keys query leaves the device signature stale, Axon refreshes it before storing secrets.
+For reset, the homeserver must report a different master key before Axon enables recovery.
+Axon records the observed verification state before enabling recovery, and the verification watcher keeps that state current.
 
 No transaction spans cross-signing, backup, Secret Storage and HTTP delivery.
 Axon never resumes destructive work automatically after restart or an ambiguous failure.

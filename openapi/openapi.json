@@ -1408,6 +1408,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Account is busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
