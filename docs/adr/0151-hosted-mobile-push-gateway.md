@@ -123,7 +123,7 @@ The gateway remains private through the device pilot.
 2. **Gateway — prototype the provider adapter.** Add the versioned request and result contract, run a pinned Gorush behind an internal adapter, and compare outgoing APNs and FCM requests against the fixtures with fake providers.
    Cover APNs production and sandbox, badge zero, FCM channel and tag, data-only clearing, invalid-token responses, timeouts, and secret redaction.
    Include the silent APNs challenge and confirm that `410 Unregistered` results preserve Apple's timestamp on the wire.
-   Record whether upstream Gorush can be used as-is.
+   The [private prototype](../../gateway/README.md#provider-compatibility-findings) records the results for upstream Gorush v1.23.0.
    If a patch or the shared Axon sender is needed, land that provider change in a separate PR before enabling the gateway, with no public deployment in either PR.
 3. **Gateway — add device authorization.** Implement bounded enrollment challenges, durable bindings, capability validation, structured provider results, and idempotent revocation.
    Test cross-device and cross-instance denial, duplicate completion, expired challenges, late provider responses, restart recovery, rate limits, and logging with synthetic values.
