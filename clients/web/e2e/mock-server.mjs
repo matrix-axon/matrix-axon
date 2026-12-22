@@ -1388,6 +1388,34 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && /\/rooms\/[^/]+\/pinned$/.test(pathname)) {
     return json(res, { data: [] })
   }
+  // Settings → Notifications' room defaults (ADR 0145 § 5). A write is echoed
+  // without being kept, for the reason given for the room modes below.
+  if (/^\/v1\/accounts\/[^/]+\/notification-settings$/.test(pathname)) {
+    const both = (mode) => ({ encrypted: mode, unencrypted: mode })
+    if (method === 'GET') {
+      return json(res, {
+        data: { defaults: { group: both('all'), one_to_one: both('all') } },
+      })
+    }
+    if (method === 'PUT') {
+      let raw = ''
+      req.on('data', (chunk) => {
+        raw += chunk
+      })
+      req.on('end', () => {
+        const { group, one_to_one } = parseJsonBody(raw).defaults ?? {}
+        json(res, {
+          data: {
+            defaults: {
+              group: { ...both('all'), ...group },
+              one_to_one: { ...both('all'), ...one_to_one },
+            },
+          },
+        })
+      })
+      return
+    }
+  }
   // Room Information's Notifications section (ADR 0145 § 5). Every room is on
   // the default, and a write is echoed without being kept: this mock is one
   // process shared by every spec, and a kept mode would leak between them.

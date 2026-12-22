@@ -201,3 +201,43 @@ test('narrow: each Settings page opens at its top, however far the last one was 
   ).toBeVisible()
   expect(await offset()).toBe(0)
 })
+
+test('room defaults are set per account and stay inside a phone screen', async ({
+  page,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings/notifications')
+
+  // The mock has two accounts, so each has a group of its own.
+  const accounts = page.getByRole('group', { name: /^Room defaults for/ })
+  await expect(accounts).toHaveCount(2)
+  const others = accounts
+    .first()
+    .getByRole('radiogroup', { name: 'All other rooms' })
+  await expect(others.getByLabel('All messages')).toBeChecked()
+
+  const write = page.waitForRequest(
+    (request) =>
+      request.method() === 'PUT' &&
+      request.url().endsWith('/notification-settings'),
+  )
+  await others.getByLabel('Mentions and keywords').check()
+  expect((await write).postDataJSON()).toEqual({
+    defaults: {
+      group: {
+        encrypted: 'mentions_and_keywords',
+        unencrypted: 'mentions_and_keywords',
+      },
+    },
+  })
+  await expect(others.getByLabel('Mentions and keywords')).toBeEnabled()
+  await expect(others.getByLabel('Mentions and keywords')).toBeChecked()
+
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+})

@@ -128,6 +128,10 @@ import {
   type RoomDetailsStore,
 } from './stores/room-details'
 import {
+  createNotificationDefaultsStore,
+  type NotificationDefaultsStore,
+} from './stores/notification-defaults'
+import {
   createRoomNotificationModeStore,
   type RoomNotificationModeStore,
 } from './stores/room-notification-mode'
@@ -204,6 +208,8 @@ export interface AppServices {
   roomDetails: RoomDetailsStore
   /** The notification mode Room Information shows and slash commands set (ADR 0145). */
   roomNotificationMode: RoomNotificationModeStore
+  /** Each account's notification defaults, for Settings (ADR 0145 § 5). */
+  notificationDefaults: NotificationDefaultsStore
   roomMembers: RoomMembersStore
   railSpaceBrowse: SpaceBrowseStore
   search: SearchStore
@@ -2107,6 +2113,7 @@ export function createServices(
   )
   const roomDetails = createRoomDetailsStore(api, live)
   const roomNotificationMode = createRoomNotificationModeStore(api, live)
+  const notificationDefaults = createNotificationDefaultsStore(api, live)
   const roomMembers = createRoomMembersStore(api, live)
   const railSpaceBrowse = createSpaceBrowseStore(api, live)
   const invites = createInvitesStore(api, rooms)
@@ -2263,6 +2270,7 @@ export function createServices(
     spaces,
     roomDetails,
     roomNotificationMode,
+    notificationDefaults,
     roomMembers,
     railSpaceBrowse,
     search,

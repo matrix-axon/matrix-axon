@@ -6872,6 +6872,31 @@ input[type='checkbox'] {
   font-weight: 600;
 }
 
+/* Settings → Notifications: one group of defaults per Matrix account. */
+.notification-defaults + .notification-defaults {
+  margin-top: 1.25rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.notification-defaults h3 {
+  margin: 0 0 0.6rem;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.notification-default {
+  margin-top: 0.75rem;
+}
+
+/* Always rendered, so a screen reader hears the text appear, and as tall as
+   its text, so a save does not move what is below it. */
+.notification-defaults-status {
+  min-height: 1.5em;
+  margin: 0.4rem 0 0;
+  line-height: 1.5;
+}
+
 .message-gesture-settings {
   container-type: inline-size;
   margin-bottom: 1.25rem;
