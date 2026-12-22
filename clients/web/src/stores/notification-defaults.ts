@@ -1,6 +1,7 @@
 /**
- * Each account's notification defaults (ADR 0145 § 1): the mode a room gets
- * when it has no setting of its own, by kind of room.
+ * Each account's notification settings (ADR 0145 § 1): the mode a room gets
+ * when it has no setting of its own, by kind of room, and whether all of the
+ * account's notifications are off.
  *
  * The homeserver keeps four, because each kind is split again into encrypted
  * and unencrypted rooms. Settings offers one choice per kind and writes both
@@ -31,20 +32,25 @@ import type { LiveConnection } from './live-connection'
 
 export type NotificationDefaultsDto =
   components['schemas']['NotificationDefaultsDto']
+/** A server from before `all_disabled` leaves it out. */
+export type AccountNotificationSettings = Omit<
+  components['schemas']['NotificationSettingsDto'],
+  'all_disabled'
+> & { all_disabled?: boolean }
 /** A default cannot be `mute`: no push rule stores it. */
 export type DefaultNotificationMode =
   components['schemas']['DefaultNotificationModeDto']
 /** `one_to_one` is any room with exactly two members, marked as a DM or not. */
 export type NotificationRoomKind = keyof NotificationDefaultsDto
 
-export interface NotificationDefaultsChoice {
-  kind: NotificationRoomKind
-  mode: DefaultNotificationMode
-}
+/** One thing a write changes: a kind's default, or the switch for everything. */
+export type NotificationDefaultsChoice =
+  | { kind: NotificationRoomKind; mode: DefaultNotificationMode }
+  | { allDisabled: boolean }
 
 export interface NotificationDefaultsState {
   /** The last answer for the account; kept across a failed re-read. */
-  value: NotificationDefaultsDto | null
+  value: AccountNotificationSettings | null
   /** Why the last read failed, or `null`. */
   error: string | null
   /** The server predates the route (before v0.3.1). A reconnect reads again. */
@@ -63,8 +69,9 @@ export interface NotificationDefaultsStore {
   /** Read one shown account again: the panel's Retry. */
   retry(accountId: string): void
   /**
-   * Set a shown account's default for one kind of room, encrypted and
-   * unencrypted alike. Ignored while that account is still saving.
+   * Change one setting of a shown account. A kind's default is written for
+   * encrypted and unencrypted rooms alike. Ignored while that account is
+   * still saving.
    */
   set(accountId: string, choice: NotificationDefaultsChoice): Promise<void>
   /** Stop listening for frames and reconnects. */
@@ -88,6 +95,22 @@ export function defaultModeOf(
   return encrypted === unencrypted ? encrypted : null
 }
 
+/** Whether `settings` hold what `choice` asked for. */
+function shows(
+  settings: AccountNotificationSettings,
+  choice: NotificationDefaultsChoice,
+): boolean {
+  return 'kind' in choice
+    ? defaultModeOf(settings.defaults, choice.kind) === choice.mode
+    : settings.all_disabled === choice.allDisabled
+}
+
+function requestBody(choice: NotificationDefaultsChoice) {
+  if (!('kind' in choice)) return { all_disabled: choice.allDisabled }
+  const { kind, mode } = choice
+  return { defaults: { [kind]: { encrypted: mode, unencrypted: mode } } }
+}
+
 /**
  * The message for a failed write. A `409` means the write may have landed but
  * could not be read back, so it does not say that nothing changed.
@@ -96,11 +119,11 @@ function writeFailureMessage(error: unknown): string {
   if (apiErrorCode(error) === 'push_rules_changed') {
     return 'Notification settings changed while saving. Check the current defaults and try again.'
   }
-  return `Could not change notification defaults: ${apiErrorMessage(error)}`
+  return `Could not change notification settings: ${apiErrorMessage(error)}`
 }
 
 type Result =
-  | { ok: true; value: NotificationDefaultsDto }
+  | { ok: true; value: AccountNotificationSettings }
   | { ok: false; message: string; unsupported: boolean }
 
 /** What one shown account needs besides its rendered state. */
@@ -160,16 +183,9 @@ export function createNotificationDefaultsStore(
             })
           : await api.PUT('/v1/accounts/{account_id}/notification-settings', {
               params,
-              body: {
-                defaults: {
-                  [choice.kind]: {
-                    encrypted: choice.mode,
-                    unencrypted: choice.mode,
-                  },
-                },
-              },
+              body: requestBody(choice),
             })
-      if (data !== undefined) return { ok: true, value: data.data.defaults }
+      if (data !== undefined) return { ok: true, value: data.data }
       return {
         ok: false,
         message:
@@ -196,9 +212,7 @@ export function createNotificationDefaultsStore(
     if (entry.latest !== ticket) return
     if (result.ok) {
       const settled =
-        external ||
-        (entry.failed !== null &&
-          defaultModeOf(result.value, entry.failed.kind) === entry.failed.mode)
+        external || (entry.failed !== null && shows(result.value, entry.failed))
       if (settled) entry.failed = null
       patch(entry, {
         value: result.value,

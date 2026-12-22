@@ -36,6 +36,11 @@ function defaults(
   }
 }
 
+/** The route's answer for an account with these defaults. */
+function settings(value: NotificationDefaultsDto, all_disabled = false) {
+  return { defaults: value, all_disabled }
+}
+
 /**
  * A homeserver that keeps each account's defaults. Answers can be held, and
  * each is computed when its request arrives, so a test decides both what a
@@ -43,6 +48,7 @@ function defaults(
  */
 function harness() {
   const kept = new Map<string, NotificationDefaultsDto>()
+  const disabled = new Set<string>()
   const calls: Array<{ method: 'GET' | 'PUT'; account: string }> = []
   const bodies: unknown[] = []
   const held: Array<() => void> = []
@@ -54,7 +60,10 @@ function harness() {
       : body
   const answer = (account: string) =>
     HttpResponse.json({
-      data: { defaults: kept.get(account) ?? defaults('all') },
+      data: settings(
+        kept.get(account) ?? defaults('all'),
+        disabled.has(account),
+      ),
     })
   server.use(
     http.get(PATH, ({ params }) => {
@@ -65,7 +74,8 @@ function harness() {
     http.put(PATH, async ({ params, request }) => {
       const account = String(params.account)
       const body = (await request.json()) as {
-        defaults: Partial<NotificationDefaultsDto>
+        defaults?: Partial<NotificationDefaultsDto>
+        all_disabled?: boolean
       }
       calls.push({ method: 'PUT', account })
       bodies.push(body)
@@ -74,6 +84,8 @@ function harness() {
           ...(kept.get(account) ?? defaults('all')),
           ...body.defaults,
         })
+        if (body.all_disabled === true) disabled.add(account)
+        if (body.all_disabled === false) disabled.delete(account)
       }
       return later(
         failWrite === null
@@ -149,7 +161,9 @@ function harness() {
 async function shown() {
   const h = harness()
   h.store.show([ACCOUNT])
-  await vi.waitFor(() => expect(h.of()?.value).toEqual(defaults('all')))
+  await vi.waitFor(() =>
+    expect(h.of()?.value).toEqual(settings(defaults('all'))),
+  )
   return h
 }
 
@@ -167,9 +181,11 @@ it('reads each account once while it stays shown', async () => {
   h.kept.set(OTHER, defaults('mentions_and_keywords'))
   h.store.show([ACCOUNT, OTHER])
   await vi.waitFor(() =>
-    expect(h.of(OTHER)?.value).toEqual(defaults('mentions_and_keywords')),
+    expect(h.of(OTHER)?.value).toEqual(
+      settings(defaults('mentions_and_keywords')),
+    ),
   )
-  expect(h.of()?.value).toEqual(defaults('all'))
+  expect(h.of()?.value).toEqual(settings(defaults('all')))
   expect(h.reads()).toBe(1)
 
   h.store.show([OTHER])
@@ -190,7 +206,7 @@ it('writes both halves of one kind and leaves the other kind out', async () => {
     },
   ])
   expect(h.of()).toMatchObject({
-    value: defaults('mentions_and_keywords'),
+    value: settings(defaults('mentions_and_keywords')),
     saving: null,
     saveError: null,
   })
@@ -219,7 +235,7 @@ it("re-reads on the account's own frame and on a reconnect", async () => {
   h.kept.set(ACCOUNT, defaults('mentions_and_keywords'))
   h.frame()
   await vi.waitFor(() =>
-    expect(h.of()?.value).toEqual(defaults('mentions_and_keywords')),
+    expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords'))),
   )
   expect(h.reads()).toBe(2)
   expect(h.reads(OTHER)).toBe(0)
@@ -227,7 +243,9 @@ it("re-reads on the account's own frame and on a reconnect", async () => {
   h.kept.set(ACCOUNT, defaults('all', 'mentions_and_keywords'))
   h.reconnects.value += 1
   await vi.waitFor(() =>
-    expect(h.of()?.value).toEqual(defaults('all', 'mentions_and_keywords')),
+    expect(h.of()?.value).toEqual(
+      settings(defaults('all', 'mentions_and_keywords')),
+    ),
   )
 })
 
@@ -241,11 +259,11 @@ it('keeps the newest read when an older one answers last', async () => {
   await vi.waitFor(() => expect(h.heldCount()).toBe(2))
   h.releaseOne(1)
   await vi.waitFor(() =>
-    expect(h.of()?.value).toEqual(defaults('mentions_and_keywords')),
+    expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords'))),
   )
   h.release()
   await new Promise((resolve) => setTimeout(resolve, 20))
-  expect(h.of()?.value).toEqual(defaults('mentions_and_keywords'))
+  expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords')))
 })
 
 it('reads once more after a write that a read overtook', async () => {
@@ -265,7 +283,7 @@ it('reads once more after a write that a read overtook', async () => {
   await vi.waitFor(() => expect(h.reads()).toBe(3))
   h.release()
   await vi.waitFor(() =>
-    expect(h.of()?.value).toEqual(defaults('mentions_and_keywords')),
+    expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords'))),
   )
 })
 
@@ -286,7 +304,7 @@ it("drops a hidden account's late answers after it is shown again", async () => 
   expect(h.of()?.value).toBeNull()
   h.release()
   await vi.waitFor(() =>
-    expect(h.of()?.value).toEqual(defaults('mentions_and_keywords')),
+    expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords'))),
   )
 })
 
@@ -297,9 +315,9 @@ it('keeps the error when the read back finds the old default', async () => {
   await vi.waitFor(() => expect(h.reads()).toBe(2))
   await new Promise((resolve) => setTimeout(resolve, 20))
   expect(h.of()).toMatchObject({
-    value: defaults('all'),
+    value: settings(defaults('all')),
     saving: null,
-    saveError: 'Could not change notification defaults: upstream happened',
+    saveError: 'Could not change notification settings: upstream happened',
   })
 
   // A change made elsewhere is newer than the failure.
@@ -321,7 +339,7 @@ it('clears the error when the read back finds the write landed', async () => {
   expect(h.of()?.saveError).toMatch(/changed while saving/)
   h.release()
   await vi.waitFor(() =>
-    expect(h.of()?.value).toEqual(defaults('mentions_and_keywords')),
+    expect(h.of()?.value).toEqual(settings(defaults('mentions_and_keywords'))),
   )
   expect(h.of()?.saveError).toBeNull()
 })
@@ -353,6 +371,27 @@ it('offers a retry after a failed read', async () => {
   h.store.show([ACCOUNT])
   await vi.waitFor(() => expect(h.of()?.error).not.toBeNull(), 5000)
   h.store.retry(ACCOUNT)
-  await vi.waitFor(() => expect(h.of()?.value).toEqual(defaults('all')))
+  await vi.waitFor(() =>
+    expect(h.of()?.value).toEqual(settings(defaults('all'))),
+  )
   expect(h.of()?.error).toBeNull()
+})
+
+it('turns everything off and on without touching the defaults', async () => {
+  const h = await shown()
+  await h.store.set(ACCOUNT, { allDisabled: true })
+  expect(h.of()?.value).toEqual(settings(defaults('all'), true))
+  await h.store.set(ACCOUNT, { allDisabled: false })
+  expect(h.of()?.value).toEqual(settings(defaults('all')))
+  expect(h.bodies).toEqual([{ all_disabled: true }, { all_disabled: false }])
+})
+
+it('clears the error when a failed switch is found to have landed', async () => {
+  const h = await shown()
+  h.failWrites(504, 'timeout', true)
+  await h.store.set(ACCOUNT, { allDisabled: true })
+  await vi.waitFor(() =>
+    expect(h.of()?.value).toEqual(settings(defaults('all'), true)),
+  )
+  expect(h.of()?.saveError).toBeNull()
 })

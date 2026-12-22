@@ -210,7 +210,7 @@ test('room defaults are set per account and stay inside a phone screen', async (
   await page.goto('/settings/notifications')
 
   // The mock has two accounts, so each has a group of its own.
-  const accounts = page.getByRole('group', { name: /^Room defaults for/ })
+  const accounts = page.getByRole('group', { name: /^Notifications for/ })
   await expect(accounts).toHaveCount(2)
   const others = accounts
     .first()
@@ -246,6 +246,11 @@ test('room defaults are set per account and stay inside a phone screen', async (
   })
   await expect(others).toBeEnabled()
   await expect(others).toHaveValue('mentions_and_keywords')
+
+  const disable = accounts.first().getByLabel('Disable all notifications')
+  await disable.check()
+  await expect(disable).toBeEnabled()
+  await expect(disable).toBeChecked()
 
   const overflow = await page.evaluate(
     () =>

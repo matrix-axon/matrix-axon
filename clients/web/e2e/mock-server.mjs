@@ -1394,7 +1394,10 @@ async function handleApi(req, res, url) {
     const both = (mode) => ({ encrypted: mode, unencrypted: mode })
     if (method === 'GET') {
       return json(res, {
-        data: { defaults: { group: both('all'), one_to_one: both('all') } },
+        data: {
+          defaults: { group: both('all'), one_to_one: both('all') },
+          all_disabled: false,
+        },
       })
     }
     if (method === 'PUT') {
@@ -1403,9 +1406,11 @@ async function handleApi(req, res, url) {
         raw += chunk
       })
       req.on('end', () => {
-        const { group, one_to_one } = parseJsonBody(raw).defaults ?? {}
+        const body = parseJsonBody(raw)
+        const { group, one_to_one } = body.defaults ?? {}
         json(res, {
           data: {
+            all_disabled: body.all_disabled ?? false,
             defaults: {
               group: { ...both('all'), ...group },
               one_to_one: { ...both('all'), ...one_to_one },

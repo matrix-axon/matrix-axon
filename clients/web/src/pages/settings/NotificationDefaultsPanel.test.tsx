@@ -39,11 +39,18 @@ function account(id: string, userId: string, state = 'active') {
 async function panel(
   accounts: unknown[],
   initial: NotificationDefaultsDto = ALL,
+  { switchable = true } = {},
 ) {
   const kept = new Map<string, NotificationDefaultsDto>()
   const reads: string[] = []
+  const disabled = new Map<string, boolean>()
   const answer = (id: string) =>
-    HttpResponse.json({ data: { defaults: kept.get(id) ?? initial } })
+    HttpResponse.json({
+      data: {
+        defaults: kept.get(id) ?? initial,
+        ...(switchable ? { all_disabled: disabled.get(id) ?? false } : {}),
+      },
+    })
   server.use(
     http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
       HttpResponse.json({ data: accounts }),
@@ -55,8 +62,10 @@ async function panel(
     http.put(PATH, async ({ params, request }) => {
       const id = String(params.account)
       const body = (await request.json()) as {
-        defaults: Partial<NotificationDefaultsDto>
+        defaults?: Partial<NotificationDefaultsDto>
+        all_disabled?: boolean
       }
+      if (body.all_disabled !== undefined) disabled.set(id, body.all_disabled)
       kept.set(id, { ...(kept.get(id) ?? initial), ...body.defaults })
       return answer(id)
     }),
@@ -68,7 +77,7 @@ async function panel(
       <NotificationDefaultsPanel />
     </ServicesContext.Provider>,
   )
-  return { ...view, kept, reads }
+  return { ...view, kept, disabled, reads }
 }
 
 function choice(scope: HTMLElement, name: string): HTMLSelectElement {
@@ -111,7 +120,7 @@ it('gives each signed-in account its own group, and skips the others', async () 
   expect(getByRole('heading', { name: '@alice:hs' })).toBeTruthy()
   expect([...reads].sort()).toEqual([ALICE, BOB])
 
-  const bob = getByRole('group', { name: 'Room defaults for @bob:hs' })
+  const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
   fireEvent.change(choice(bob, 'Rooms with two people'), {
     target: { value: 'mentions_and_keywords' },
   })
@@ -140,6 +149,31 @@ it('says so when encrypted and unencrypted rooms differ, and one choice sets bot
   await waitFor(() =>
     expect(queryByText(/Set differently in another app/)).toBeNull(),
   )
+})
+
+it('disables all notifications for one account only', async () => {
+  const { findAllByRole, getByRole, disabled } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  await findAllByRole('checkbox', { name: 'Disable all notifications' })
+  const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
+  const box = within(bob).getByRole('checkbox') as HTMLInputElement
+  fireEvent.click(box)
+  await waitFor(() => expect(disabled.get(BOB)).toBe(true))
+  await waitFor(() => expect(box.disabled).toBe(false))
+  expect(box.checked).toBe(true)
+  expect(disabled.has(ALICE)).toBe(false)
+})
+
+it('offers no switch on a server that does not report one', async () => {
+  const { findAllByRole, queryByRole } = await panel(
+    [account(ALICE, '@alice:hs')],
+    ALL,
+    { switchable: false },
+  )
+  await findAllByRole('combobox')
+  expect(queryByRole('checkbox')).toBeNull()
 })
 
 it('says once that an old server cannot change the defaults', async () => {

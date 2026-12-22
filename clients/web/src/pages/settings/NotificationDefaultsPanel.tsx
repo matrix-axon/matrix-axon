@@ -50,12 +50,12 @@ export function NotificationDefaultsPanel() {
   )
   return (
     <section class="panel">
-      <h2>Room defaults</h2>
+      <h2>Matrix account notifications</h2>
       <p class="muted">
-        What notifies you in a room that has no notification setting of its own.
-        To change one room, open its Room Information. These defaults are saved
-        to your Matrix account, so they apply on all your devices and in other
-        Matrix apps.
+        The room defaults are what notifies you in a room that has no
+        notification setting of its own. To change one room, open its Room
+        Information. These settings are saved to your Matrix account, so they
+        apply on all your devices and in other Matrix apps.
       </p>
       {unsupported ? (
         <p class="muted">{NOTIFICATION_MODE_UNSUPPORTED_MESSAGE}</p>
@@ -94,7 +94,7 @@ function AccountDefaults({
     <div
       class="notification-defaults"
       role="group"
-      aria-label={`Room defaults for ${userId}`}
+      aria-label={`Notifications for ${userId}`}
     >
       {named && <h3>{userId}</h3>}
       {value === null && state.error === null && <p class="muted">Loading…</p>}
@@ -115,10 +115,41 @@ function AccountDefaults({
           </button>
         </div>
       )}
+      {value?.all_disabled !== undefined && (
+        <>
+          <label class="setting-row">
+            <input
+              type="checkbox"
+              checked={
+                saving !== null && 'allDisabled' in saving
+                  ? saving.allDisabled
+                  : value.all_disabled
+              }
+              disabled={saving !== null}
+              aria-describedby={`${id}-all`}
+              onChange={(event) =>
+                void notificationDefaults.set(accountId, {
+                  allDisabled: event.currentTarget.checked,
+                })
+              }
+            />
+            Disable all notifications
+          </label>
+          <p id={`${id}-all`} class="muted setting-detail">
+            Nothing from this account notifies, mentions included, and new
+            messages add no unread count. Your other settings are kept and apply
+            again when you turn this off.
+          </p>
+        </>
+      )}
       {value !== null &&
         KINDS.map(({ kind, label }) => {
-          const stored = defaultModeOf(value, kind)
-          const selected = saving?.kind === kind ? saving.mode : stored
+          const stored = defaultModeOf(value.defaults, kind)
+          const pending =
+            saving !== null && 'kind' in saving && saving.kind === kind
+              ? saving.mode
+              : null
+          const selected = pending ?? stored
           const name = `${id}-${kind}`
           return (
             <div key={kind} class="notification-default">
@@ -127,7 +158,7 @@ function AccountDefaults({
                 <select
                   value={selected ?? ''}
                   disabled={saving !== null}
-                  aria-busy={saving?.kind === kind}
+                  aria-busy={pending !== null}
                   aria-describedby={
                     selected === null ? `${name}-mixed` : undefined
                   }
@@ -155,8 +186,9 @@ function AccountDefaults({
               {selected === null && (
                 <p id={`${name}-mixed`} class="muted">
                   Set differently in another app. Encrypted rooms:{' '}
-                  {notificationModeLabel(value[kind].encrypted)}. Unencrypted
-                  rooms: {notificationModeLabel(value[kind].unencrypted)}.
+                  {notificationModeLabel(value.defaults[kind].encrypted)}.
+                  Unencrypted rooms:{' '}
+                  {notificationModeLabel(value.defaults[kind].unencrypted)}.
                   Choosing one here sets both.
                 </p>
               )}
