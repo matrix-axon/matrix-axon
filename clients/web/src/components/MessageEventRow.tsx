@@ -537,6 +537,7 @@ export function MessageEventRow({
           <EventTime
             event={event}
             format={settings.timeFormat.value}
+            uploadProgress={timeline.uploadProgress}
             touchHoldEnabled={touchHoldEnabled}
             cancelPendingLinkCopyRef={cancelTimestampLinkCopy}
           />

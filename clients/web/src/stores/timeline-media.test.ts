@@ -15,7 +15,11 @@ import { createApiClient } from '../api/client'
 import { probeAudio, probeVideo } from '../media/media-probe'
 import { probeImage } from '../media/image-probe'
 import { probePdf } from '../media/pdf-probe'
-import { createMediaService } from '../media/media-service'
+import {
+  createMediaService,
+  type MediaService,
+  type UploadResult,
+} from '../media/media-service'
 import type { MediaSendSupport, MediaUploadKind } from './capabilities'
 import { createTimelineStore, type EventDto } from './timeline'
 
@@ -64,14 +68,19 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
-function makeStore(threadRoot?: string, support?: MediaSendSupport) {
+function makeStore(
+  threadRoot?: string,
+  support?: MediaSendSupport,
+  upload?: MediaService['upload'],
+) {
   const auth = {
     getToken: () => 'tok-test',
     onAuthFailure: () => {},
     LoginBootstrap: () => null,
   }
   const api = createApiClient(auth, BASE_URL)
-  const media = createMediaService({ auth, baseUrl: BASE_URL })
+  const real = createMediaService({ auth, baseUrl: BASE_URL })
+  const media = upload === undefined ? real : { ...real, upload }
   return createTimelineStore(api, media, ACCOUNT, ROOM, threadRoot, support)
 }
 
@@ -434,6 +443,125 @@ describe('sendMedia', () => {
     expect(store.events.value).toHaveLength(1)
     expect(store.events.value[0].event_id).toBe('$img')
     expect(revoked).toEqual(['blob:preview'])
+  })
+})
+
+describe('upload progress (ADR 0150 § 5)', () => {
+  /** Uploads a test moves and ends by hand, in the order they started. */
+  function heldUploads() {
+    const uploads: {
+      name: string
+      progress: ((sent: number, total: number) => void) | undefined
+      end: (result: UploadResult) => void
+    }[] = []
+    const upload: MediaService['upload'] = (_account, file, _kind, progress) =>
+      new Promise((end) => uploads.push({ name: file.name, progress, end }))
+    return { uploads, upload }
+  }
+
+  it("holds the original's percentage only while it uploads", async () => {
+    serveSuccess()
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(undefined, undefined, upload)
+    const sending = store.sendMedia(png())
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+    const localId = store.events.value[0].event_id
+    const slice = store.events.value
+    expect(store.uploadProgress.value.size).toBe(0)
+
+    uploads[0].progress!(427, 1000)
+    expect([...store.uploadProgress.value]).toEqual([[localId, 42]])
+    // The same whole percent changes nothing a row could render for.
+    const at42 = store.uploadProgress.value
+    uploads[0].progress!(429, 1000)
+    expect(store.uploadProgress.value).toBe(at42)
+    expect(store.events.value).toBe(slice)
+
+    uploads[0].end({ ok: true, uploadId: UPLOAD_ID })
+    await vi.waitFor(() => expect(store.uploadProgress.value.size).toBe(0))
+    expect(await sending).toBe(true)
+  })
+
+  it('holds no percentage when the only report is the whole file', async () => {
+    serveSuccess()
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(undefined, undefined, upload)
+    const sending = store.sendMedia(png())
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+
+    uploads[0].progress!(1000, 1000)
+    expect(store.uploadProgress.value.size).toBe(0)
+
+    uploads[0].end({ ok: true, uploadId: UPLOAD_ID })
+    expect(await sending).toBe(true)
+  })
+
+  it('goes on to 100 once a part of the file was reported', async () => {
+    serveSuccess()
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(undefined, undefined, upload)
+    const sending = store.sendMedia(png())
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+    const localId = store.events.value[0].event_id
+
+    uploads[0].progress!(500, 1000)
+    uploads[0].progress!(1000, 1000)
+    expect([...store.uploadProgress.value]).toEqual([[localId, 100]])
+
+    uploads[0].end({ ok: true, uploadId: UPLOAD_ID })
+    expect(await sending).toBe(true)
+  })
+
+  it('marks a stalled echo, forgets its progress, and uploads again on Retry', async () => {
+    serveSuccess()
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(undefined, undefined, upload)
+    const sending = store.sendMedia(png())
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+    uploads[0].progress!(1, 2)
+    uploads[0].end({ ok: false, error: { kind: 'stalled' } })
+    expect(await sending).toBe(false)
+
+    const failed = store.events.value[0]
+    expect(failed.localEcho).toMatchObject({
+      status: 'failed',
+      uploadStalled: true,
+    })
+    expect(store.uploadProgress.value.size).toBe(0)
+    expect(store.error.value).toMatch(/^Upload stalled/)
+
+    const retrying = store.retrySend(failed.event_id)
+    await vi.waitFor(() => expect(uploads).toHaveLength(2))
+    expect(store.events.value[0].localEcho?.uploadStalled).toBeUndefined()
+    uploads[1].end({ ok: true, uploadId: UPLOAD_ID })
+    expect(await retrying).toBe(true)
+  })
+
+  it('reports none for a poster', async () => {
+    serveSuccess()
+    vi.mocked(probeVideo).mockResolvedValue({
+      info: { width: 1, height: 1, duration_ms: 1 },
+      poster: new Blob(['jpg'], { type: 'image/jpeg' }),
+    })
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(
+      undefined,
+      {
+        mediaUploadKinds: signal<readonly MediaUploadKind[] | null>(['video']),
+        sendMediaThumbnails: signal(true),
+      } as unknown as MediaSendSupport,
+      upload,
+    )
+    const sending = store.sendMedia(
+      new File(['moov'], 'clip.mp4', { type: 'video/mp4' }),
+    )
+    await vi.waitFor(() => expect(uploads).toHaveLength(2))
+    const poster = uploads.find((u) => u.name === 'thumbnail.jpg')!
+    const original = uploads.find((u) => u.name === 'clip.mp4')!
+    expect(poster.progress).toBeUndefined()
+    expect(original.progress).toBeDefined()
+    for (const each of uploads) each.end({ ok: true, uploadId: UPLOAD_ID })
+    expect(await sending).toBe(true)
   })
 })
 

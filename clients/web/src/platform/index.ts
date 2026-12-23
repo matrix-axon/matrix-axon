@@ -8,6 +8,8 @@ import {
   type NotificationPermissionState,
 } from './notifications'
 import type { RemotePush } from './remote-push'
+import type { Upload } from './upload-watchdog'
+import { browserUpload } from './xhr-upload'
 import { appBaseHref } from '../app-base'
 
 export type {
@@ -206,6 +208,25 @@ export interface Platform {
    * it directly.
    */
   fetch: typeof globalThis.fetch
+
+  /**
+   * `POST` a file, reporting progress (ADR 0150). Only media staging uses it;
+   * everything else keeps `fetch`, which reports none.
+   *
+   * It resolves with the server's `Response`, whatever its status, once the
+   * whole of that has been read. It rejects with a `TypeError` on a network
+   * failure and with the signal's reason when the caller aborts.
+   *
+   * It has no total deadline, and is always bounded all the same: it rejects
+   * with a `TimeoutError` when the body stops moving or the server does not
+   * answer it, or sooner if the transport finds the connection dead. That
+   * bound is `withUploadWatchdog`, which every implementation
+   * must be made with, a test's fake included.
+   *
+   * `onProgress` hears only increases, never more than the total, and nothing
+   * once the promise has settled.
+   */
+  upload: Upload
 
   /**
    * Open the live-event socket, authenticated with `token`.
@@ -634,6 +655,7 @@ export function browserPlatform(): Platform {
 
   return {
     fetch: (...args) => globalThis.fetch(...args),
+    upload: browserUpload,
     openSocket: (url, token) => new WebSocket(url, bearerSubprotocols(token)),
     saveFile: saveInBrowser,
     // The anchor already does the right thing here; see `openExternal`.

@@ -1,3 +1,4 @@
+import { signal } from '@preact/signals'
 import {
   act,
   cleanup,
@@ -6,8 +7,8 @@ import {
   waitFor,
 } from '@testing-library/preact'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { TimelineEvent } from '../stores/timeline'
-import { EventTime, formatEventTime } from './EventStatus'
+import type { TimelineEvent, TimelineStore } from '../stores/timeline'
+import { EventTime, FailedSend, formatEventTime } from './EventStatus'
 
 describe('formatEventTime', () => {
   it('renders compact 12-hour row timestamps', () => {
@@ -467,5 +468,54 @@ describe('EventTime event permalink copy', () => {
 
     expect(queryByRole('button', { name: 'Copy link' })).toBeNull()
     expect(getByText('7:26am')).toBeTruthy()
+  })
+})
+
+describe('a media send in progress (ADR 0150 § 5)', () => {
+  const pending = event({
+    event_id: 'local:1',
+    localEcho: { status: 'pending', body: 'cat.png', options: {} },
+  })
+
+  it('shows the percentage while the original uploads, then "Sending…"', async () => {
+    const uploadProgress = signal<ReadonlyMap<string, number>>(new Map())
+    const { container } = render(
+      <EventTime event={pending} uploadProgress={uploadProgress} />,
+    )
+    const status = () => container.querySelector('.local-echo-status')
+    expect(status()?.textContent).toBe('Sending…')
+
+    act(() => {
+      uploadProgress.value = new Map([['local:1', 42]])
+    })
+    expect(status()?.textContent).toBe('Uploading 42%')
+    // Announcing every percent would drown out everything else.
+    expect(status()?.closest('[role="status"], [aria-live]')).toBeNull()
+
+    act(() => {
+      uploadProgress.value = new Map([['local:other', 50]])
+    })
+    expect(status()?.textContent).toBe('Sending…')
+  })
+
+  it('says that an upload stalled, and offers Retry', () => {
+    const retrySend = vi.fn(() => Promise.resolve(true))
+    const { getByRole, getByText } = render(
+      <FailedSend
+        event={event({
+          event_id: 'local:1',
+          localEcho: {
+            status: 'failed',
+            body: 'cat.png',
+            options: {},
+            uploadStalled: true,
+          },
+        })}
+        timeline={{ retrySend } as unknown as TimelineStore}
+      />,
+    )
+    expect(getByText(/Upload stalled\. Check your connection/)).toBeTruthy()
+    fireEvent.click(getByRole('button', { name: 'Retry' }))
+    expect(retrySend).toHaveBeenCalledWith('local:1')
   })
 })

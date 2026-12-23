@@ -6,8 +6,8 @@ import { openRoom } from './helpers'
 
 /**
  * Sending media end to end (ADR 0065, M-W8.5). This lane exists to prove the one
- * thing the jsdom unit tests structurally cannot: that a real browser's `fetch`
- * puts the *file's bytes* on the wire when handed a `File` as the request body.
+ * thing the jsdom unit tests structurally cannot: that a real browser puts
+ * the *file's bytes* on the wire when handed a `File` as the request body.
  * Under vitest a jsdom `File` is not undici's `Blob`, so the body never
  * survives the hop and the byte assertion is meaningless there.
  */
@@ -140,6 +140,92 @@ test('shows the picked image immediately, before the upload finishes', async ({
 
   release()
   await expect(page.getByText('Sending…')).toHaveCount(0)
+})
+
+/**
+ * Upload progress and the stall bound (ADR 0150), over a link the mock stops
+ * reading partway. Only a real browser's `XMLHttpRequest` reports partial
+ * progress: msw reports the whole body at once.
+ */
+test.describe('an upload that stops partway', () => {
+  // Well past what the socket buffers on both sides can swallow, so the
+  // browser cannot hand the whole body over while the mock is not reading.
+  const LARGE = Buffer.alloc(30 * 1024 * 1024, 'axon')
+  const hold = (page: import('@playwright/test').Page, enabled: boolean) =>
+    page.request.post(`/__e2e/upload-hold?enabled=${String(enabled)}`)
+
+  test.afterEach(async ({ page }) => {
+    await hold(page, false)
+  })
+
+  async function sendLarge(page: import('@playwright/test').Page) {
+    await page.getByLabel('Attach a file').setInputFiles({
+      name: 'large.bin',
+      mimeType: 'application/octet-stream',
+      buffer: LARGE,
+    })
+    await page.getByRole('button', { name: 'Send', exact: true }).click()
+  }
+
+  test('shows how far it got, then finishes with the bytes intact', async ({
+    page,
+  }) => {
+    await openRoom(page)
+    const before = (await staged(page)).length
+    await hold(page, true)
+    await sendLarge(page)
+
+    // Partway: neither nothing nor everything.
+    const status = page.locator('.local-echo-status')
+    await expect(status).toHaveText(/^Uploading [1-9]\d?%$/)
+
+    await hold(page, false)
+    await expect(status).toHaveCount(0)
+    const upload = (await staged(page)).slice(before)
+    expect(upload).toHaveLength(1)
+    expect(upload[0]!.sha1).toBe(createHash('sha1').update(LARGE).digest('hex'))
+    expect(upload[0]!.content_type).toBe('application/octet-stream')
+  })
+
+  test('is reported as stalled, and Retry sends it', async ({ page }) => {
+    await page.clock.install()
+    await openRoom(page)
+    // After `openRoom`, which sets a desktop size.
+    await page.setViewportSize({ width: 360, height: 740 })
+    const before = (await staged(page)).length
+    await hold(page, true)
+    await sendLarge(page)
+    const status = page.locator('.local-echo-status')
+    await expect(status).toHaveText(/^Uploading [1-9]\d?%$/)
+
+    // Past the 75 s stall bound in one jump, which the watchdog takes for a
+    // suspended page, and then past the grace that gives it. Repeated, because
+    // the socket buffers may still be filling: any progress after the jump
+    // restarts the bound, as it should.
+    await expect(async () => {
+      await page.clock.fastForward(80_000)
+      await page.clock.runFor(20_000)
+      await expect(status).toContainText(
+        'Upload stalled. Check your connection',
+        { timeout: 500 },
+      )
+    }).toPass({ timeout: 20_000 })
+
+    // The message and both ways out of it fit on a phone. `toBeInViewport`
+    // sees what a scroll container clips, which `toBeVisible` does not.
+    for (const name of ['Retry', 'Discard']) {
+      await expect(status.getByRole('button', { name })).toBeInViewport({
+        ratio: 1,
+      })
+    }
+
+    await hold(page, false)
+    await status.getByRole('button', { name: 'Retry' }).click()
+    await expect(status).toHaveCount(0)
+    // The abandoned upload never became one; only the retry did.
+    const uploads = (await staged(page)).slice(before)
+    expect(uploads.map((u) => u.size_bytes)).toEqual([LARGE.length])
+  })
 })
 
 /**

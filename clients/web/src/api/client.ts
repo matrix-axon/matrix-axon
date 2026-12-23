@@ -118,7 +118,7 @@ const AXON_PREVIEW_SLOT_MS = 5_000
  * its `txn_id`, which joins it or returns its event (ADR 0142 § 4).
  *
  * With `PAST_AXON_MS` this is 115 s, inside the packaged shells' 120 s
- * backstop on every request (`REQUEST_TIMEOUT_MS`, `platform/tauri.ts`).
+ * backstop on every `fetch` (`REQUEST_TIMEOUT_MS`, `platform/tauri.ts`).
  */
 const AXON_SEND_MEDIA_MS =
   AXON_PREVIEW_SLOT_MS +

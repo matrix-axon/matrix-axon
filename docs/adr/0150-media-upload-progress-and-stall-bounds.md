@@ -1,6 +1,6 @@
 # ADR 0150 — Upload progress and stall bounds for media staging
 
-**Status:** Proposed. Tracked in [issue 422](https://github.com/matrix-axon/matrix-axon/issues/422), step 12 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
+**Status:** Accepted ([PR 1566](https://github.com/matrix-axon/matrix-axon/pull/1566)) and implemented in the web client. The device checks under Verification are recorded on the issue. Tracked in [issue 422](https://github.com/matrix-axon/matrix-axon/issues/422), step 12 of [issue 1213](https://github.com/matrix-axon/matrix-axon/issues/1213).
 Delivers the web and shell half of [ADR 0143](0143-stream-staged-media-uploads.md) delivery step 5 ("use browser upload progress on the staging leg, using XHR where necessary").
 Replaces the deadlines that [ADR 0149](0149-chunked-shell-request-bodies.md) § 6 left in place for chunked shell uploads.
 
@@ -67,6 +67,7 @@ It is always bounded, whatever the caller passes: § 4's watchdog is part of the
 Each platform builds its `upload` by wrapping its raw transport (§§ 2–3) in the one watchdog (`platform/upload-watchdog.ts`), and exports only the wrapped function.
 On expiry it rejects with a `TimeoutError` `DOMException`.
 The caller's `signal` is only for the caller's own reasons to stop, such as a session ending.
+The media service passes one that aborts when the session does, since an upload that keeps moving would otherwise outlive it.
 
 The first cause settles the promise, and later ones are ignored: the response, a network failure, the caller's abort or the watchdog's expiry.
 The watchdog rejects before it aborts the transport, so the abort or network error that follows does not replace its `TimeoutError`.
@@ -77,7 +78,10 @@ Everything else, the media downloads included, keeps `fetch`.
 
 ### 2. The browser uses `XMLHttpRequest` for this one call
 
-`browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'blob'`.
+`browserPlatform()` implements `upload` with `XMLHttpRequest`, `upload.onprogress` and `responseType = 'text'`.
+The text can be read before `load`, which one engine needs.
+Safari 27.3.1 on an iPhone can receive a whole answer over HTTP/1.1 and never report its end, by `fetch` as by `XMLHttpRequest`, so an upload that succeeded would be reported as stalled.
+Every `/v1` answer is one JSON object, so the adapter can tell when it has all of one, and uses it if `load` has not followed within 1 s.
 `load` resolves with a `Response` built from the status, `getAllResponseHeaders()` and the body; `error` rejects with a `TypeError`; the signal calls `abort()` and rejects with its reason.
 `xhr.timeout` stays 0, because § 4's watchdog bounds the request.
 Registering an upload listener makes a cross-origin request preflighted, which it already is for its `Authorization` header.
@@ -103,6 +107,16 @@ ADR 0149 § 6 relies on that backstop to end a body the page stopped writing, be
 The watchdog takes its place, and by construction rather than by convention: the raw chunk-progress transport is private to the Tauri platform, and the only `upload` it exposes is the wrapped one (§ 1).
 So no caller, present or future, can start a shell upload that nothing will end.
 The plugin needs no change.
+
+The plugin can find a connection dead before the watchdog does:
+
+- An HTTP/2 keep-alive ping goes unanswered (ADR 0127: 20 s, then 20 s more), after about 40 s, reported as `KeepAlive`.
+- On Linux and Android, the OS gives up on data nobody acknowledged (`TCP_USER_TIMEOUT`, 30 s by `reqwest`'s default), after 31 to 33 s, reported as `TimedOut`.
+
+Those timers belong to the connection, not to the upload, and an upload that keeps moving does not trip them.
+The binding rejects with the watchdog's `TimeoutError` for both, so the user sees the same stalled notice, only sooner.
+Every other failure stays a `TypeError`.
+A link that comes back after 30 to 40 s has therefore already lost its upload in the shell, where a browser's may carry on.
 
 ### 4. Bounds: a stall bound while the body moves, a response bound after it
 
@@ -139,6 +153,7 @@ Staging has no resume, so a wrong abort costs the whole upload.
 So the watchdog also checks regularly while an upload runs, and a long gap between two checks means the page was not running.
 After such a gap it does not expire for another 15 s, and progress or a response in that time carries on as usual.
 It allows this once until the next progress, so a hidden tab whose timers run once a minute cannot put off the bound forever.
+A suspension that leaves more than 15 s of the bound does not use it up, since the bound itself then gives the page that long.
 
 What an aborted upload leaves on the server depends on how far it got (`StagingJob::run`):
 
@@ -168,6 +183,7 @@ It keeps progress in a signal of its own, keyed by the echo's local ID, and does
 The signal changes only when the whole percentage changes, and the entry is removed when the upload ends.
 
 While an echo has progress, `EventStatus` shows "Uploading 42%" in place of "Sending…".
+A first report that is already the whole file does not count: it measures nothing, and a small body in the shell makes it before any of it has left the device (§ 3).
 It switches back to "Sending…" once the original is staged, for the `send-media` call that follows.
 A `stalled` failure reads "Upload stalled. Check your connection and retry." and keeps the echo's Retry, which uploads again from the start: staging has no resume.
 The status text is not a live region, so a screen reader is not interrupted by every percent.
@@ -204,7 +220,7 @@ The status text is not a live region, so a screen reader is not interrupted by e
 ## Consequences
 
 - An upload that keeps moving is never cut off, at any size and on any platform.
-  A dead connection is reported within 75 s while the body is moving, instead of the 120 s to a quarter hour today.
+  A dead connection is reported within 75 s while the body is moving, and in the shell often within 30 to 40 s, instead of the 120 s to a quarter hour today.
 - The packaged app no longer caps uploads at 120 s, which is the deadline ADR 0149 left for this issue.
 - Users see how far a large upload has got.
 - One `XMLHttpRequest` adapter joins the browser platform, and `Platform` gains one member, which every platform and test fake implements or inherits from `browserPlatform()`.
@@ -213,7 +229,7 @@ The status text is not a live region, so a screen reader is not interrupted by e
   It cannot test progress: the version in use (2.15) sends one `upload` progress event for the whole body, just before the response.
   Progress and the bounds are tested with a fake `XMLHttpRequest` and a fake transport instead, and a test with a slow msw handler must allow for all of its delay counting against the stall bound.
 - An upload abandoned after its whole body arrived leaves an unused copy in staging for up to a day, until issue 1589.
-- An upload interrupted by a suspended page continues if its connection survived. If not, it fails when the connection reports an error or § 4's bound expires, which is never less than 15 s after the page resumes.
+- An upload interrupted by a suspended page continues if its connection survived. If not, it fails when the connection reports an error or § 4's bound expires, which is never less than 15 s after the page resumes, unless it is suspended again within those 15 s.
 - The client's bounds assume the server's default staging bounds, until issue 1573.
 - A connection that dies after the whole body is out takes up to 180 s to report, against 75 s mid-body.
 
@@ -230,14 +246,16 @@ The status text is not a live region, so a screen reader is not interrupted by e
   - The watchdog, with fake timers and a fake transport: progress restarts the stall clock, 75 s without progress rejects with a `TimeoutError` and aborts the transport, the 180 s response bound starts when the last byte is taken, and an upload that keeps progressing outlives both the old size-scaled deadline and 120 s.
     A timer callback that fires late after progress has arrived does not abort.
   - A gap in the watchdog's checks: progress within 15 s of the resume keeps the upload, none rejects with a `TimeoutError`, and checks that run once a minute without progress still expire.
+    A short suspension long before the bound leaves the 15 s for a later one.
   - The first cause wins: a caller's abort just before the bound rejects with the signal's reason, and an expiry whose abort makes the transport fail still rejects with the `TimeoutError`.
   - The bound cannot be skipped: each platform's exported `upload`, called with no `signal` over a transport that never progresses, rejects with a `TimeoutError` at the stall bound, and in the shell calls the plugin's `cancel`.
     This is the case ADR 0149 § 6 guards against, and it fails if a platform exposes its raw transport.
   - The `XMLHttpRequest` adapter, with a fake `XMLHttpRequest`: progress is forwarded, `load` builds a `Response` with the server's status, headers and body, `error` rejects with a `TypeError`, and an abort calls `abort()` and rejects with the signal's reason.
   - The shell binding: progress after each accepted chunk, none after `write_body` resolves `false`, the response clock starting at the last accepted chunk or at a small body's `send`, and no backstop on `upload` while `fetch` keeps it.
+    A connection the plugin found dead rejects with a `TimeoutError`, and any other failure with a `TypeError`.
   - `upload()`'s outcomes keep their kinds (`too_large`, `auth`, `rejected`, `network`), plus `stalled` for a `TimeoutError`.
   - The echo: "Uploading 42%" while the original uploads, "Sending…" for `send-media`, the stalled message with Retry, and no progress for posters and previews.
 - **Playwright**, in all three engines against the mock server: a file sends through the new transport, its staged bytes are unchanged (`/__e2e/upload-bytes`), and the echo shows progress.
 - **Desktop browser and iPhone Safari,** with a throttled link to a dev server: an upload near 100 MiB that keeps moving shows progress and completes after more than 120 s, and one whose link is cut is reported stalled within about 75 s and sends on Retry.
 - **iPhone, in Safari and in the shell:** lock the phone during a large upload, for about 30 s and for about 3 minutes, and record whether the connection survived. The upload either continues or fails: about 15 s after unlocking at the latest for the 3 minute lock during the body, and by the ordinary stall bound for the short one. Retry then sends it.
-- **Android emulator and iOS shell:** the same upload outlives the 120 s backstop while it moves.
+- **Android emulator and iOS shell:** the same upload outlives the 120 s backstop while it moves, and one whose link is cut is reported stalled, within about 75 s at the latest.

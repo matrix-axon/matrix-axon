@@ -202,6 +202,8 @@ export type TimelineEvent = EventDto & {
      * clients.
      */
     previewsRejected?: true
+    /** The upload stopped moving (ADR 0150 § 4), so the echo can say so. */
+    uploadStalled?: true
     trustFailure?: SendTrustFailure
   }
 }
@@ -310,6 +312,15 @@ export interface TimelineStore {
    * offers "Load newer messages" instead.
    */
   atEnd: ReadonlySignal<boolean>
+  /**
+   * How much of each media echo's original has been uploaded, as a whole
+   * percentage keyed by the echo's `local:` id (ADR 0150 § 5). An entry exists
+   * only while that upload runs.
+   *
+   * Beside `events` rather than in it: a new slice for every percent would
+   * render every row again.
+   */
+  uploadProgress: ReadonlySignal<ReadonlyMap<string, number>>
   error: Signal<string | null>
   /**
    * Resolved reply-context events (ADR 0033 display), keyed by event id.
@@ -601,6 +612,7 @@ export function createTimelineStore(
   const nextCursor = signal<string | null>(null)
   const reachedStart = signal(false)
   const reachedEnd = signal(true)
+  const uploadProgress = signal<ReadonlyMap<string, number>>(new Map())
   const error = signal<string | null>(null)
   let portalHistory: PortalHistory | null = null
   const reactionTrustFailure = signal<ReactionTrustFailure | null>(null)
@@ -1795,8 +1807,15 @@ export function createTimelineStore(
    *  — are retained, so Retry has everything it needs. */
   function failEcho(
     localId: string,
-    trustFailure?: SendTrustFailure,
-    previewsRejected = false,
+    {
+      trustFailure,
+      previewsRejected = false,
+      uploadStalled = false,
+    }: {
+      trustFailure?: SendTrustFailure
+      previewsRejected?: boolean
+      uploadStalled?: boolean
+    } = {},
   ): void {
     events.value = events.value.map((event) =>
       event.event_id === localId
@@ -1807,6 +1826,7 @@ export function createTimelineStore(
               status: 'failed' as const,
               ...(trustFailure !== undefined && { trustFailure }),
               ...(previewsRejected && { previewsRejected: true as const }),
+              ...(uploadStalled && { uploadStalled: true as const }),
             },
           }
         : event,
@@ -1946,12 +1966,12 @@ export function createTimelineStore(
         )
         options.onTrustFailure(result.trustFailure)
       } else {
-        failEcho(
-          localId,
-          result.trustFailure,
-          options.linkPreviews !== undefined &&
+        failEcho(localId, {
+          trustFailure: result.trustFailure,
+          previewsRejected:
+            options.linkPreviews !== undefined &&
             isPreviewRejection(result.status, result.code),
-        )
+        })
       }
       return false
     }
@@ -1994,7 +2014,7 @@ export function createTimelineStore(
       }),
     )
     if (!result.ok) {
-      failEcho(localId, result.trustFailure)
+      failEcho(localId, { trustFailure: result.trustFailure })
       return false
     }
     await reconcileEcho(localId, result)
@@ -2063,6 +2083,19 @@ export function createTimelineStore(
         }),
       options.progress,
     )
+  }
+
+  /** Record an echo's upload progress, or forget it once the upload ended. */
+  function noteUploadProgress(localId: string, percent: number | null) {
+    const current = uploadProgress.peek()
+    if ((current.get(localId) ?? null) === percent) return
+    // The whole file as the first report measures nothing: the shell makes it
+    // before a small body has left the device (ADR 0150 § 3).
+    if (percent === 100 && !current.has(localId)) return
+    const next = new Map(current)
+    if (percent === null) next.delete(localId)
+    else next.set(localId, percent)
+    uploadProgress.value = next
   }
 
   /** Update a media echo's plan in place, if the echo is still there. */
@@ -2214,15 +2247,19 @@ export function createTimelineStore(
       if (staged === null || !staged.ok) {
         error.value =
           staged === null ? 'Upload failed' : uploadFailureMessage(staged.error)
-        failEcho(localId)
+        failEcho(localId, { uploadStalled: staged?.error.kind === 'stalled' })
         return false
       }
     }
 
-    const staged = await media.upload(accountId, file, kind)
+    const staged = await media
+      .upload(accountId, file, kind, (sentBytes, total) =>
+        noteUploadProgress(localId, Math.floor((sentBytes / total) * 100)),
+      )
+      .finally(() => noteUploadProgress(localId, null))
     if (!staged.ok) {
       error.value = uploadFailureMessage(staged.error)
-      failEcho(localId)
+      failEcho(localId, { uploadStalled: staged.error.kind === 'stalled' })
       return false
     }
 
@@ -2250,7 +2287,7 @@ export function createTimelineStore(
         (info !== null || thumbnailUploadId !== undefined)
       )
         patchMediaPlan(localId, { sent: { info: null, thumbnail: false } })
-      failEcho(localId, result.trustFailure)
+      failEcho(localId, { trustFailure: result.trustFailure })
       return false
     }
     await reconcileEcho(localId, result)
@@ -2416,6 +2453,7 @@ export function createTimelineStore(
     loadingNewer: computed(() => loadingNewer.value),
     atStart: computed(() => reachedStart.value),
     atEnd: computed(() => reachedEnd.value),
+    uploadProgress: computed(() => uploadProgress.value),
     error,
     replyTargets: computed(() => replyTargets.value),
 

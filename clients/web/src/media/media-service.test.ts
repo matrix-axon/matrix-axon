@@ -12,6 +12,8 @@ import {
   vi,
 } from 'vitest'
 import type { AuthProvider } from '../auth/provider'
+import { browserPlatform } from '../platform'
+import { withUploadWatchdog, type RawUpload } from '../platform/upload-watchdog'
 import {
   createMediaService,
   MAX_UPLOAD_BYTES,
@@ -46,6 +48,22 @@ function stubAuth(token: string | null = 'tok'): AuthProvider & {
     LoginBootstrap: () => null,
   }
   return auth
+}
+
+/**
+ * A platform whose uploads go through `raw`, in the production watchdog with
+ * short bounds, so a test meets the bound that production has.
+ */
+function uploading(raw: RawUpload) {
+  return {
+    ...browserPlatform(),
+    upload: withUploadWatchdog(raw, {
+      stallMs: 40,
+      responseMs: 40,
+      checkMs: 5,
+      resumeGraceMs: 0,
+    }),
+  }
 }
 
 /** Serve raw PNG bytes for every media path, counting how often it is hit. */
@@ -486,7 +504,7 @@ describe('createMediaService.upload', () => {
    * and the request body arrives as the literal `"undefined"` — an artifact of
    * the test environment, not of the client (the `content-type` below still
    * comes through, proving the Blob was recognized as one). Passing a `File` as
-   * a `fetch` body is the spec'd browser path, so the bytes are asserted where
+   * the request body is the spec'd browser path, so the bytes are asserted where
    * a real browser runs them: `e2e/media-send.spec.ts`.
    */
   function captureUpload(): {
@@ -678,7 +696,7 @@ describe('the transport seam (ADR 0102 § 2)', () => {
     const media = createMediaService({
       auth: stubAuth('tok-dl'),
       baseUrl: BASE_URL,
-      platform: { fetch: injected },
+      platform: { ...browserPlatform(), fetch: injected },
     })
     const handle = await media.acquire(ACCOUNT, 'mxc://hs/abc')
 
@@ -687,26 +705,25 @@ describe('the transport seam (ADR 0102 § 2)', () => {
     expect(handle.result.ok).toBe(true)
   })
 
-  it('uploads through the injected fetch', async () => {
-    const methods: (string | undefined)[] = []
-    const injected: typeof globalThis.fetch = async (input, init) => {
-      methods.push(
-        input instanceof Request ? input.method : (init?.method ?? 'GET'),
-      )
-      return new Response(JSON.stringify({ data: { upload_id: 'u1' } }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    }
-
+  it('uploads through the injected upload, passing its progress on', async () => {
     const media = createMediaService({
       auth: stubAuth('tok-up'),
       baseUrl: BASE_URL,
-      platform: { fetch: injected },
+      platform: uploading(async (url, { headers, body }, onProgress) => {
+        expect(url).toContain('/media/uploads?kind=image&filename=x.png')
+        expect(headers.get('authorization')).toBe('Bearer tok-up')
+        onProgress(1, body.size)
+        return Response.json({ data: { upload_id: 'u1' } })
+      }),
     })
-    await media.upload(ACCOUNT, new File(['x'], 'x.png', { type: 'image/png' }))
+    const progress = vi.fn()
+    const file = new File(['xy'], 'x.png', { type: 'image/png' })
 
-    expect(methods).toEqual(['POST'])
+    expect(await media.upload(ACCOUNT, file, 'image', progress)).toEqual({
+      ok: true,
+      uploadId: 'u1',
+    })
+    expect(progress.mock.calls).toEqual([[1, 2]])
   })
 })
 
@@ -777,65 +794,81 @@ describe('the transfer deadline', () => {
 
     expect(after.result.ok).toBe(true)
   })
+})
 
-  /**
-   * The reviewer's case on #421: 90 MB at a healthy ~4 Mbps needs about three
-   * minutes and is progressing throughout. A flat two-minute bound would abort
-   * it for being large, which is worse than the unbounded behaviour it
-   * replaced — abandoning a transfer that is working destroys the send.
-   */
-  it('gives a large upload room to finish at a poor-but-real speed', async () => {
-    let seenTimeout: number | null = null
-    const injected: typeof globalThis.fetch = async (_input, init) => {
-      // `AbortSignal.timeout(n)` does not expose `n`, so the budget is read
-      // from how long the signal actually takes to abort.
-      const started = Date.now()
-      await new Promise<void>((resolve) => {
-        init?.signal?.addEventListener('abort', () => {
-          seenTimeout = Date.now() - started
-          resolve()
-        })
-      })
-      return new Response(null, { status: 500 })
-    }
+describe('how an upload ends early (ADR 0150)', () => {
+  const file = () => new File([REAL_PNG], 'a.png', { type: 'image/png' })
+  const hangs: RawUpload = () => new Promise(() => {})
+
+  it('reports one that stops moving as stalled', async () => {
     const media = createMediaService({
       auth: stubAuth(),
       baseUrl: BASE_URL,
-      platform: { fetch: injected },
-      transferTimeoutMs: 20,
+      platform: uploading(hangs),
     })
-
-    // 12_800 bytes at the 128 B/ms floor buys 100ms on top of the 20ms base.
-    await media.upload(
-      ACCOUNT,
-      new File([new Uint8Array(12_800)], 'big.bin', {
-        type: 'application/octet-stream',
-      }),
-    )
-
-    // Comfortably past the base alone, which is what a flat bound would give.
-    expect(seenTimeout).toBeGreaterThanOrEqual(100)
+    const result = await media.upload(ACCOUNT, file())
+    expect(result).toEqual({ ok: false, error: { kind: 'stalled' } })
+    expect(
+      uploadFailureMessage((result as { error: MediaFailure }).error),
+    ).toBe('Upload stalled. Check your connection and retry.')
   })
 
-  it('abandons an upload that never answers', async () => {
-    server.use(
-      http.post(
-        `${BASE_URL}/v1/accounts/:account/media/uploads`,
-        () => new Promise(() => {}),
-      ),
-    )
+  it('reports a network failure as one', async () => {
     const media = createMediaService({
       auth: stubAuth(),
       baseUrl: BASE_URL,
-      transferTimeoutMs: 40,
+      platform: uploading(() => Promise.reject(new TypeError('reset'))),
     })
+    expect(await media.upload(ACCOUNT, file())).toEqual({
+      ok: false,
+      error: { kind: 'network' },
+    })
+  })
 
-    const result = await media.upload(
-      ACCOUNT,
-      new File([REAL_PNG], 'a.png', { type: 'image/png' }),
-    )
+  it('does not call a token refresh that timed out a stalled upload', async () => {
+    const media = createMediaService({
+      auth: {
+        ...stubAuth(),
+        getToken: () =>
+          Promise.reject(new DOMException('refresh', 'TimeoutError')),
+      },
+      baseUrl: BASE_URL,
+      platform: uploading(hangs),
+    })
+    expect(await media.upload(ACCOUNT, file())).toEqual({
+      ok: false,
+      error: { kind: 'network' },
+    })
+  })
 
-    expect(result.ok).toBe(false)
+  it('ends with the session, and leaves the next session able to upload', async () => {
+    const sessionId = signal('old')
+    let started = 0
+    let stopped = false
+    const media = createMediaService({
+      auth: { ...stubAuth(), sessionId },
+      baseUrl: BASE_URL,
+      platform: {
+        ...browserPlatform(),
+        // The real bounds, so only the session can be what ends it.
+        upload: withUploadWatchdog((_url, { signal: ended }) => {
+          started += 1
+          if (started > 1)
+            return Promise.resolve(Response.json({ data: { upload_id: 'u2' } }))
+          ended.addEventListener('abort', () => (stopped = true))
+          return new Promise(() => {})
+        }),
+      },
+    })
+    const old = media.upload(ACCOUNT, file())
+    await vi.waitFor(() => expect(started).toBe(1))
+    sessionId.value = 'new'
+    expect(await old).toEqual({ ok: false, error: { kind: 'auth' } })
+    expect(stopped).toBe(true)
+    expect(await media.upload(ACCOUNT, file())).toEqual({
+      ok: true,
+      uploadId: 'u2',
+    })
   })
 })
 
@@ -1016,6 +1049,7 @@ describe('preview review regressions', () => {
       auth: { ...stubAuth(), getToken: () => token },
       baseUrl: BASE_URL,
       platform: {
+        ...browserPlatform(),
         fetch: vi.fn(async (_input, init) => {
           seen.push(new Headers(init?.headers).get('authorization'))
           if (seen.length <= 6)
@@ -1044,6 +1078,7 @@ describe('preview review regressions', () => {
       auth: stubAuth(),
       baseUrl: BASE_URL,
       platform: {
+        ...browserPlatform(),
         fetch: async () =>
           ({
             ok: true,
@@ -1067,7 +1102,7 @@ it('does not send an unauthenticated request when refresh temporarily yields no 
   const media = createMediaService({
     auth: { ...stubAuth(), getToken: () => null },
     baseUrl: BASE_URL,
-    platform: { fetch },
+    platform: { ...browserPlatform(), fetch },
   })
   expect(
     (await media.acquire(ACCOUNT, 'mxc://hs/no-credential')).result,
@@ -1088,7 +1123,10 @@ it('classifies a 401 without a second asynchronous credential lookup', async () 
   const media = createMediaService({
     auth,
     baseUrl: BASE_URL,
-    platform: { fetch: async () => new Response(null, { status: 401 }) },
+    platform: {
+      ...browserPlatform(),
+      fetch: async () => new Response(null, { status: 401 }),
+    },
   })
   expect((await media.acquire(ACCOUNT, 'mxc://hs/401')).result).toEqual({
     ok: false,
@@ -1108,7 +1146,7 @@ it('does not let an old session completion remove the new in-flight download', a
   const media = createMediaService({
     auth: { ...stubAuth(), sessionId },
     baseUrl: BASE_URL,
-    platform: { fetch },
+    platform: { ...browserPlatform(), fetch },
   })
   const old = media.acquire(ACCOUNT, 'mxc://hs/shared')
   await vi.waitFor(() => expect(complete).toHaveLength(1))
@@ -1145,7 +1183,7 @@ it('enforces byte limits and error-envelope parsing on buffered transports', asy
   const media = createMediaService({
     auth: stubAuth(),
     baseUrl: BASE_URL,
-    platform: { fetch },
+    platform: { ...browserPlatform(), fetch },
   })
   expect((await media.acquire(ACCOUNT, 'mxc://hs/error')).result).toMatchObject(
     { ok: false, error: { kind: 'undecryptable' } },
@@ -1154,6 +1192,7 @@ it('enforces byte limits and error-envelope parsing on buffered transports', asy
     auth: stubAuth(),
     baseUrl: BASE_URL,
     platform: {
+      ...browserPlatform(),
       fetch: async () =>
         ({ ...(await fetch()), ok: true, status: 200 }) as Response,
     },

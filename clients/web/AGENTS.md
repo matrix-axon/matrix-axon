@@ -129,6 +129,14 @@ before starting a milestone.
   history, and no server page can speak to it). The
   whole cache is wiped on sign-out (`connectTimelineCacheReset`) — the service
   graph outlives the session and nothing reloads the document.
+- **Uploads go through `Platform.upload`, never `fetch`** (ADR 0150).
+  It is the only call that reports progress: `XMLHttpRequest` in a browser (`platform/xhr-upload.ts`), accepted chunks in the shell (`shellUpload`, `platform/shell-http.ts`).
+  It has no total deadline.
+  `withUploadWatchdog` (`platform/upload-watchdog.ts`) ends one that stops moving for 75 s, or goes unanswered for 180 s after its last byte, and rejects with a `TimeoutError`, which `media.upload` reports as `stalled`.
+  The shell rejects the same way when its plugin finds the connection dead first, after 30 to 40 s.
+  The raw transports are not exported, because the shell's plugin has no timer of its own: a new platform, or a test's fake, wraps its transport in the watchdog too.
+  The echo's percentage lives in `TimelineStore.uploadProgress`, beside `events`, so that a percent does not render every row.
+  msw reports a whole body as one progress event: test progress with a fake transport, or in `e2e/media-send.spec.ts`, where `/__e2e/upload-hold` stops the mock reading partway.
 - **Durable content cache** (`src/stores/cache-store.ts`, ADR 0085 phase 2):
   IndexedDB behind a `CacheStore` port, with an in-memory adapter for tests —
   no `fake-indexeddb` anywhere. **Every operation is best-effort**: a refused
@@ -939,8 +947,8 @@ no service workers, `document.cookie`, or `window.open` anywhere, ever).
   pre-existing failure on `main` for a while, and was a local one. Build
   response bodies from bytes (a `Uint8Array`, or `HttpResponse.arrayBuffer`).
 - **A jsdom `File` is not undici's `Blob`.** Hand a `File` to `fetch` as a
-  request body under vitest and the body arrives at msw as the literal string
-  `"undefined"` — the `Content-Type` still comes through, so the request _looks_
+  request body under vitest, or to `Platform.upload`, and the body arrives at
+  msw as the literal string `"undefined"` — the `Content-Type` still comes through, so the request _looks_
   right and only the bytes are silently wrong. Upload **bytes** therefore cannot
   be asserted in a unit test; `e2e/media-send.spec.ts` exists to assert them in
   a real browser (it compares a digest, since media is binary). Unit tests may
