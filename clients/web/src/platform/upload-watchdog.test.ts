@@ -135,6 +135,31 @@ describe('withUploadWatchdog', () => {
     expect(outcome.value).toEqual(timedOut)
   })
 
+  it('keeps the grace for later when a short suspension did not need it', async () => {
+    const { state, outcome } = await start()
+    state.progress(SIZE, SIZE)
+    suspend(6_000)
+    await vi.advanceTimersByTimeAsync(checkMs)
+
+    suspend(responseMs)
+    await vi.advanceTimersByTimeAsync(resumeGraceMs - checkMs)
+    expect(outcome.value).toBeNull()
+    const response = new Response('ok')
+    state.resolve(response)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(outcome.value).toBe(response)
+  })
+
+  it('gives the whole grace after a suspension that ends just before the bound', async () => {
+    const { outcome } = await start()
+    // The first check back finds 1 s left of the bound.
+    suspend(stallMs - 2 * checkMs)
+    await vi.advanceTimersByTimeAsync(resumeGraceMs)
+    expect(outcome.value).toBeNull()
+    await vi.advanceTimersByTimeAsync(checkMs)
+    expect(outcome.value).toEqual(timedOut)
+  })
+
   it('still ends a dead upload when its checks run once a minute', async () => {
     const { outcome } = await start()
     let minutes = 0

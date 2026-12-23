@@ -153,6 +153,7 @@ Staging has no resume, so a wrong abort costs the whole upload.
 So the watchdog also checks regularly while an upload runs, and a long gap between two checks means the page was not running.
 After such a gap it does not expire for another 15 s, and progress or a response in that time carries on as usual.
 It allows this once until the next progress, so a hidden tab whose timers run once a minute cannot put off the bound forever.
+A suspension that leaves more than 15 s of the bound does not use it up, since the bound itself then gives the page that long.
 
 What an aborted upload leaves on the server depends on how far it got (`StagingJob::run`):
 
@@ -227,7 +228,7 @@ The status text is not a live region, so a screen reader is not interrupted by e
   It cannot test progress: the version in use (2.15) sends one `upload` progress event for the whole body, just before the response.
   Progress and the bounds are tested with a fake `XMLHttpRequest` and a fake transport instead, and a test with a slow msw handler must allow for all of its delay counting against the stall bound.
 - An upload abandoned after its whole body arrived leaves an unused copy in staging for up to a day, until issue 1589.
-- An upload interrupted by a suspended page continues if its connection survived. If not, it fails when the connection reports an error or § 4's bound expires, which is never less than 15 s after the page resumes.
+- An upload interrupted by a suspended page continues if its connection survived. If not, it fails when the connection reports an error or § 4's bound expires, which is never less than 15 s after the page resumes, unless it is suspended again within those 15 s.
 - The client's bounds assume the server's default staging bounds, until issue 1573.
 - A connection that dies after the whole body is out takes up to 180 s to report, against 75 s mid-body.
 
@@ -244,6 +245,7 @@ The status text is not a live region, so a screen reader is not interrupted by e
   - The watchdog, with fake timers and a fake transport: progress restarts the stall clock, 75 s without progress rejects with a `TimeoutError` and aborts the transport, the 180 s response bound starts when the last byte is taken, and an upload that keeps progressing outlives both the old size-scaled deadline and 120 s.
     A timer callback that fires late after progress has arrived does not abort.
   - A gap in the watchdog's checks: progress within 15 s of the resume keeps the upload, none rejects with a `TimeoutError`, and checks that run once a minute without progress still expire.
+    A short suspension long before the bound leaves the 15 s for a later one.
   - The first cause wins: a caller's abort just before the bound rejects with the signal's reason, and an expiry whose abort makes the transport fail still rejects with the `TimeoutError`.
   - The bound cannot be skipped: each platform's exported `upload`, called with no `signal` over a transport that never progresses, rejects with a `TimeoutError` at the stall bound, and in the shell calls the plugin's `cancel`.
     This is the case ADR 0149 § 6 guards against, and it fails if a platform exposes its raw transport.

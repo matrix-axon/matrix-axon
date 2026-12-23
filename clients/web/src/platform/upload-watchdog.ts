@@ -131,16 +131,19 @@ export function withUploadWatchdog(
         if (now < checkedAt) movedAt = now
         const suspended = now - checkedAt > bounds.checkMs * SUSPENDED_CHECKS
         checkedAt = now
+        const expiresAt =
+          movedAt + (wholeBodySent ? bounds.responseMs : bounds.stallMs)
         // The page was not running, so progress may be waiting to be handled
         // and the connection may have survived. Staging has no resume, so a
         // wrong abort costs the whole upload. Once until the next progress: a
-        // hidden tab checks once a minute, and every check would qualify.
-        if (suspended && !graceUsed) {
+        // hidden tab checks once a minute, and every check would qualify. So
+        // it is not spent on a suspension that left more time than it gives.
+        const graceEnd = now + bounds.resumeGraceMs
+        if (suspended && !graceUsed && graceEnd >= expiresAt) {
           graceUsed = true
-          graceUntil = now + bounds.resumeGraceMs
+          graceUntil = graceEnd
         }
-        const bound = wholeBodySent ? bounds.responseMs : bounds.stallMs
-        if (now - movedAt < bound || now < graceUntil) return
+        if (now < expiresAt || now < graceUntil) return
         stop(
           new DOMException(
             wholeBodySent
