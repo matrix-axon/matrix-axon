@@ -1800,7 +1800,9 @@ async function handleApi(req, res, url) {
     /^\/v1\/accounts\/([^/]+)\/rooms\/([^/]+)\/tags\/([^/]+)$/,
   )
   if (tagRoute !== null && (method === 'PUT' || method === 'DELETE')) {
-    const [, accountId, roomId, tag] = tagRoute
+    // Decoded like every other room route: the client encodes the `:` in a
+    // room id, and `/v1/rooms` looks the tags up by the plain id.
+    const [accountId, roomId, tag] = tagRoute.slice(1).map(decodeURIComponent)
     if (method === 'DELETE') {
       removeRoomTag(accountId, roomId, tag)
       return json(res, { data: { updated_at: new Date().toISOString() } })

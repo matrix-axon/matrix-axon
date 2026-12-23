@@ -135,3 +135,136 @@ test('typing in a stale tab preserves another tab’s sort, Favs, and theme pref
   await expect(other.locator('html')).toHaveAttribute('data-theme', 'dark')
   await other.close()
 })
+
+test('Reorder mode moves a favorite by drag, even when the drop carries the link', async ({
+  page,
+}, testInfo) => {
+  await signIn(page)
+  await page.route(
+    (url) => url.pathname === '/v1/rooms',
+    async (route) => {
+      await route.fulfill({
+        json: {
+          data: [
+            { room_id: '!z:hs', name: 'Zulu', order: 0.1 },
+            { room_id: '!b:hs', name: 'Beta', order: 0.5 },
+            { room_id: '!y:hs', name: 'Yankee', order: 0.9 },
+          ].map(({ order, ...room }, index) => ({
+            account_id: ACCOUNT_ID,
+            account_user_id: '@e2e:hs',
+            last_activity_ts: index + 1,
+            notification_count: 0,
+            highlight_count: 0,
+            tags: [{ name: 'm.favourite', order }],
+            ...room,
+          })),
+        },
+      })
+    },
+  )
+  await page.goto('/')
+  const names = page.locator('.room-row .room-name')
+  await expect(names).toHaveText(['Zulu', 'Beta', 'Yankee'])
+  await page
+    .getByRole('button', { name: 'Reorder favorites', exact: true })
+    .click()
+  const link = (name: string) =>
+    page.locator('.room-link').filter({ hasText: name })
+  await expect
+    .poll(() =>
+      link('Yankee').evaluate((node) => (node as HTMLAnchorElement).draggable),
+    )
+    .toBe(true)
+
+  // Android's WebView replaces the key `dragstart` sets with the link's text
+  // and URL by the time of the drop.
+  await link('Yankee').dispatchEvent('dragstart', {
+    dataTransfer: await page.evaluateHandle(() => new DataTransfer()),
+  })
+  const dropped = await page.evaluateHandle(
+    (href) => {
+      const data = new DataTransfer()
+      data.setData('text/plain', `Yankee\n${href}`)
+      return data
+    },
+    (await link('Yankee').getAttribute('href'))!,
+  )
+  await expect(page.locator('.room-list-dragging')).toHaveCount(1)
+  await page
+    .locator('.room-row')
+    .filter({ hasText: 'Zulu' })
+    .dispatchEvent('drop', { dataTransfer: dropped })
+  await expect(names).toHaveText(['Yankee', 'Zulu', 'Beta'])
+
+  // A real drag, where the engine has one for a mouse.
+  if (testInfo.project.name !== 'webkit-iphone') {
+    await link('Beta').dragTo(link('Yankee'))
+    await expect(names).toHaveText(['Beta', 'Yankee', 'Zulu'])
+  }
+})
+
+test.describe('against the mock’s own rooms', () => {
+  test.afterEach(async ({ request }) => {
+    await request.post('/__e2e/bulk-rooms?count=0')
+  })
+
+  test('a dropped favorite keeps its new place after a reload', async ({
+    page,
+    request,
+  }) => {
+    await request.post('/__e2e/bulk-rooms?count=3')
+    for (const [index, order] of [0.1, 0.5, 0.9].entries()) {
+      // Encoded like the client's own writes.
+      const room = encodeURIComponent(`!bulk${index}:hs`)
+      await request.put(
+        `/v1/accounts/${ACCOUNT_ID}/rooms/${room}/tags/m.favourite`,
+        {
+          headers: { authorization: 'Bearer e2e-token' },
+          data: { order },
+        },
+      )
+    }
+    await signIn(page)
+    await page.goto('/')
+    const names = page.locator('.room-row .room-name')
+    const favorites = ['Bulk Room 0000', 'Bulk Room 0001', 'Bulk Room 0002']
+    await expect(names.first()).toHaveText(favorites[0]!)
+    await expect(names.nth(2)).toHaveText(favorites[2]!)
+    await page
+      .getByRole('button', { name: 'Reorder favorites', exact: true })
+      .click()
+    const link = (name: string) =>
+      page.locator('.room-link').filter({ hasText: name })
+    await expect
+      .poll(() =>
+        link(favorites[2]!).evaluate(
+          (node) => (node as HTMLAnchorElement).draggable,
+        ),
+      )
+      .toBe(true)
+
+    const written = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        response.url().includes('/tags/m.favourite'),
+    )
+    await link(favorites[2]!).dispatchEvent('dragstart', {
+      dataTransfer: await page.evaluateHandle(() => new DataTransfer()),
+    })
+    await expect(page.locator('.room-list-dragging')).toHaveCount(1)
+    await page
+      .locator('.room-row')
+      .filter({ hasText: favorites[0]! })
+      .dispatchEvent('drop', {
+        dataTransfer: await page.evaluateHandle(() => new DataTransfer()),
+      })
+    const moved = [favorites[2]!, favorites[0]!, favorites[1]!]
+    await expect(names.first()).toHaveText(moved[0])
+    expect((await written).ok()).toBe(true)
+
+    await page.reload()
+    for (const [index, name] of moved.entries()) {
+      await expect(names.nth(index)).toHaveText(name)
+    }
+  })
+})

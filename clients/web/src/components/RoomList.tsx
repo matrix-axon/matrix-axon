@@ -1608,10 +1608,12 @@ function RoomRow({
       onDrop={(event) => {
         if (!listDragging) return
         event.preventDefault()
-        const transferred = event.dataTransfer?.getData('text/plain') ?? ''
-        const source = transferred !== '' ? transferred : dragSource()
+        // The list remembers the dragged room. The drop's own text is not
+        // reliable: Android's WebView replaces the key `dragstart` sets with
+        // the link's text and URL, which matches no room.
+        const source = dragSource()
         onDragKey(null)
-        if (source !== null && source !== '') {
+        if (source !== null) {
           favourites.move(source, index, visibleKeys, favouriteCount)
         }
       }}
@@ -1630,6 +1632,8 @@ function RoomRow({
           }
           if (!canReorder) return
           onDragKey(key)
+          // Firefox starts no drag unless `dragstart` sets data. The drop
+          // ignores it and uses the key held above.
           event.dataTransfer?.setData('text/plain', key)
           if (event.dataTransfer !== null) {
             event.dataTransfer.effectAllowed = 'move'
