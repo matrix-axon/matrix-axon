@@ -1490,3 +1490,61 @@ async fn a_room_with_nothing_stored_is_backfilled_in_order() {
     );
     h.finish().await;
 }
+
+/// Live sync can store the newest event of a first page while backfill is
+/// writing the page, oldest first. The events written after it get higher ids,
+/// and must still rank below it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_live_message_stored_while_a_page_is_written_stays_the_newest() {
+    let mut h = Harness::new(&["a"]).await;
+    h.sync(&[deliver("a", 0, 0)]).await;
+    h.append("a", 8);
+    // The page holds events 4..8. Event 7 is stored right after event 4.
+    let live = format!("live_{}", Uuid::new_v4().simple());
+    let (oldest, newest) = (Harness::event_id("a", 4), Harness::event_id("a", 7));
+    for sql in [
+        format!(
+            "CREATE FUNCTION {live}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 INSERT INTO events (account_id, room_id, event_id, sender, origin_ts, \
+                                     event_type, content, raw_event) \
+                 VALUES (NEW.account_id, NEW.room_id, '{newest}', NEW.sender, \
+                         NEW.origin_ts + 3, NEW.event_type, NEW.content, NEW.raw_event); \
+                 RETURN NULL; \
+             END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {live} AFTER INSERT ON events FOR EACH ROW \
+             WHEN (NEW.room_id = '{}' AND NEW.event_id = '{oldest}') \
+             EXECUTE FUNCTION {live}()",
+            h.room("a")
+        ),
+    ] {
+        sqlx_core::query::query(&sql)
+            .execute(h.store.pool())
+            .await
+            .unwrap();
+    }
+
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    let arrivals = h.arrivals("a").await;
+    assert_eq!(arrivals.len(), 4);
+    assert!(ranks_below(&arrivals, 4..7, 7..8), "{arrivals:?}");
+
+    // The next page still goes below all of them.
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    let arrivals = h.arrivals("a").await;
+    assert!(ranks_below(&arrivals, 0..4, 4..8), "{arrivals:?}");
+
+    for sql in [
+        format!("DROP TRIGGER {live} ON events"),
+        format!("DROP FUNCTION {live}()"),
+    ] {
+        sqlx_core::query::query(&sql)
+            .execute(h.store.pool())
+            .await
+            .unwrap();
+    }
+    h.finish().await;
+}

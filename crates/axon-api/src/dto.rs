@@ -495,8 +495,8 @@ pub struct EventDto {
     ///
     /// Comparable only within one room of one account, and only for ordering —
     /// the values are not contiguous and carry no other meaning. They are never
-    /// negative. Backfilled events can share one; among those, the last in
-    /// display order is the newest.
+    /// negative. Backfilled events can share one, which leaves their order
+    /// unknown.
     pub arrival_order: i64,
     /// `origin_server_ts` in milliseconds.
     pub origin_ts: i64,

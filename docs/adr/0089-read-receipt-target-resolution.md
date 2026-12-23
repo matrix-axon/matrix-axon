@@ -186,14 +186,16 @@ The order comes from the homeserver's page, not from `origin_ts`, because anothe
 Two cases have no such event on the page:
 
 - **A page resumed from a saved token** starts from the position the previous page reached, which is saved with the token. The first page of a gap row starts from the batch its limited sync returned. A token saved before positions were starts below everything stored in the room.
-- **A page from the live end** can hold events that live sync has not delivered yet, ahead of the first stored one. They are stored oldest first and keep their own ids, as if live sync had delivered them.
+- **A page from the live end** can hold events that live sync has not delivered yet, ahead of the first stored one. They are stored oldest first and keep their own ids, as if live sync had delivered them. Live sync can store one of them while the page is being written, so the page's older events are checked afterwards and moved below it.
 
 Consequences:
 
 - **No client changes.** The values stay on the scale of `events.id`, so positions a client has saved, such as a thread's `arrival_through` (ADR 0096), still compare. They are never negative, because clients use -1 for "no position".
-- **Positions are no longer unique.** A run of backfilled events shares one. Clients already give a tie to the later event in display order, which is the newer one.
+- **Positions are no longer unique.** A run of backfilled events shares one. Clients name the last of them in display order, which is not always the newest, and do not move a receipt on to another event at the same position. A receipt can then stop short within the run, but only where no live event is displayed, since any live event ranks above it (#1619).
 - **`events.id` is still the row key and the cursor tiebreak.** Only arrival order moved.
 - **Rows stored before the column existed keep their ids**, since nothing recorded which of them were backfilled. A room already stuck clears when a newer event is read.
+- **One gap remains on a page from the live end.** If live sync skips an event that the page holds, and stores a newer one that the page does not hold before the page is written, the skipped event ranks above it. A crash between writing such a page and checking it has the same effect.
+- **Rolling back past this change and upgrading again** can leave a walk with a newer token and an older saved position, because the older server moves only the token. Events from that walk can then rank above ones that are newer than them. Nothing detects this.
 - **Live events stored out of order (#505) are unaffected**, and so is a late event that is never displayed (#886).
 
 Rejected: giving backfilled events negative positions, as Synapse's own stream order does.

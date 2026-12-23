@@ -3401,8 +3401,8 @@ export interface components {
                  *
                  *     Comparable only within one room of one account, and only for ordering —
                  *     the values are not contiguous and carry no other meaning. They are never
-                 *     negative. Backfilled events can share one; among those, the last in
-                 *     display order is the newest.
+                 *     negative. Backfilled events can share one, which leaves their order
+                 *     unknown.
                  */
                 arrival_order: number;
                 /** @description Plaintext body. `null` when absent or masked by redaction. */
@@ -4471,8 +4471,8 @@ export interface components {
                  *
                  *     Comparable only within one room of one account, and only for ordering —
                  *     the values are not contiguous and carry no other meaning. They are never
-                 *     negative. Backfilled events can share one; among those, the last in
-                 *     display order is the newest.
+                 *     negative. Backfilled events can share one, which leaves their order
+                 *     unknown.
                  */
                 arrival_order: number;
                 /** @description Plaintext body. `null` when absent or masked by redaction. */
@@ -5855,8 +5855,8 @@ export interface components {
              *
              *     Comparable only within one room of one account, and only for ordering —
              *     the values are not contiguous and carry no other meaning. They are never
-             *     negative. Backfilled events can share one; among those, the last in
-             *     display order is the newest.
+             *     negative. Backfilled events can share one, which leaves their order
+             *     unknown.
              */
             arrival_order: number;
             /** @description Plaintext body. `null` when absent or masked by redaction. */

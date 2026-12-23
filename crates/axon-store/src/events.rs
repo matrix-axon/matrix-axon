@@ -909,6 +909,45 @@ impl Store {
         Ok(rows.into_iter().collect())
     }
 
+    /// Move each of `inserted` below any newer event on its page that now sits
+    /// under it, and return how many moved. `page` runs newest first.
+    ///
+    /// For a page written with no newer event known to be stored: live sync can
+    /// store one of its newest events part way, and the older events written
+    /// after that got higher ids (#1612). Only rows this page created may be
+    /// named. Live sync has already sent clients the position of its own.
+    pub async fn place_below_newer(
+        &self,
+        account_id: Uuid,
+        page: &[String],
+        inserted: &[String],
+    ) -> Result<u64, StoreError> {
+        let sql = format!(
+            "WITH page AS ( \
+                 SELECT e.id, e.event_id, p.ord, {} AS position_before \
+                 FROM unnest($2::text[]) WITH ORDINALITY AS p(event_id, ord) \
+                 JOIN events e ON e.account_id = $1 AND e.event_id = p.event_id \
+             ), placed AS ( \
+                 SELECT older.id, min(newer.position_before) AS position \
+                 FROM page older JOIN page newer ON newer.ord < older.ord \
+                 WHERE older.event_id = ANY($3) \
+                 GROUP BY older.id \
+             ) \
+             UPDATE events e SET arrival_order = placed.position \
+             FROM placed \
+             WHERE e.id = placed.id \
+               AND placed.position < COALESCE(e.arrival_order, e.id)",
+            position_before_sql("e")
+        );
+        Ok(sqlx_core::query::query(&sql)
+            .bind(account_id)
+            .bind(page)
+            .bind(inserted)
+            .execute(&self.pool)
+            .await?
+            .rows_affected())
+    }
+
     /// The arrival position before everything stored in a room. For a walk that
     /// saved its token before it saved a position. `None` when nothing is stored.
     pub async fn position_before_room(

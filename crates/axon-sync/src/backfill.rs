@@ -967,6 +967,8 @@ async fn write_page(
     // (idempotently), and the caller fetches it again.
     let mut failed_writes = 0;
     let mut inserted = 0;
+    // The events this page created at their own row ids.
+    let mut unplaced = Vec::new();
     for tev in undelivered.iter().rev().chain(older) {
         if cancel.is_cancelled() {
             abandoned = true;
@@ -985,9 +987,30 @@ async fn write_page(
         match persist_backfilled_event(ctx, room, tev, position).await {
             Ok(persisted) => {
                 inserted += usize::from(persisted.created);
+                if persisted.created && position.is_none() {
+                    unplaced.extend(tev.event_id().map(ToString::to_string));
+                }
                 utd_reasons.extend(persisted.utd);
             }
             Err(EventWriteFailed) => failed_writes += 1,
+        }
+    }
+    // Live sync may have stored a newer event of the page meanwhile. Checked even
+    // when the page is abandoned, because a retry finds these rows stored and
+    // leaves them where they are.
+    if !unplaced.is_empty() {
+        match ctx
+            .store
+            .place_below_newer(account_id, &event_ids, &unplaced)
+            .await
+        {
+            Ok(0) => {}
+            Ok(moved) => {
+                tracing::debug!(%account_id, room_id = %room.room_id(), moved, "backfill: live sync stored a newer event during the page; moved older ones below it");
+            }
+            Err(err) => {
+                tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not check the page's arrival order; its events may rank above a newer live one");
+            }
         }
     }
     if !utd_reasons.is_empty() {
