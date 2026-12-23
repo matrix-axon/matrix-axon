@@ -85,9 +85,10 @@ impl VerificationCache {
 
         // Cancel all the old verifications as well as the new one we have for
         // this user if someone tries to have two verifications going on at
-        // once.
+        // once. A verification which is done stays in the cache until the next
+        // garbage collection, but it isn't going on anymore.
         for old_verification in user_verifications.values() {
-            if !old_verification.is_cancelled() {
+            if !old_verification.is_cancelled() && !old_verification.is_done() {
                 warn!(
                     user_id = ?verification.other_user(),
                     old_flow_id = old_verification.flow_id(),

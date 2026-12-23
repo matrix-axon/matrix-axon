@@ -144,3 +144,26 @@ Base retains it across client cloning and machine regeneration.
 The Axon sync maintainers own these patches until a released SDK offers an equivalent pre-release check with authenticated evidence.
 On upgrade, check every successful room decryption path, including SDK-internal verification, bundles, cache retries and machine recreation.
 Run the [ADR 0147 tests](../../docs/adr/0147-cross-signed-bridge-messages.md#proof-of-concept) before dropping or refreshing either patch.
+
+## Finished verifications
+
+Apply `verification-finished-flows-crypto.patch` after `megolm-replay-crypto.patch` in the crypto crate.
+It changes `src/verification/cache.rs`, `src/verification/machine.rs` and `src/verification/requests.rs`.
+
+The SDK allows one verification per user at a time, and cancels both when a second one appears.
+The stock 0.21.0 crate also applies that rule to flows that are over, so one finished verification could cancel the next attempts for about a minute ([issue 1518](https://github.com/matrix-axon/matrix-axon/issues/1518)).
+The patch makes three corrections:
+
+- A request or SAS that is done no longer counts as ongoing while it waits for garbage collection.
+- A finished request stays in the cache until its 10-minute timeout.
+  A late `m.key.verification.start` then finds the finished request, instead of creating a SAS that nothing drives.
+- A request that is cancelled while SAS is being started stays cancelled.
+  `start_sas()` returns `None` in that case.
+
+Two verifications that are both in progress still cancel each other.
+The upstream test `test_start_sas_after_scan_cancels_request` expected the overwritten state, so the patch updates it.
+
+Upstream issue [7494](https://github.com/matrix-org/matrix-rust-sdk/issues/7494) covers the third correction.
+No upstream issue was found for the first two.
+On an upgrade, run `cargo test --locked -p matrix-sdk-crypto --features qrcode --lib verification` in the patched upstream checkout.
+Remove the patch once a released SDK passes the tests that it adds to `src/verification/machine.rs`.

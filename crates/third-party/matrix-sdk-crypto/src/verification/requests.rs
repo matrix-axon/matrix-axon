@@ -327,6 +327,11 @@ impl VerificationRequest {
         self.creation_time.elapsed() > VERIFICATION_TIMEOUT
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_creation_time(&mut self, time: Instant) {
+        self.creation_time = Arc::new(time);
+    }
+
     /// Get the time left before the verification flow will time out, without
     /// further action.
     pub fn time_remaining(&self) -> Duration {
@@ -736,8 +741,7 @@ impl VerificationRequest {
                     .receive_start(sender, content, self.we_started, self.inner.clone().into())
                     .await?
                 {
-                    let mut inner = self.inner.write();
-                    ObservableWriteGuard::set(&mut inner, InnerRequest::Transitioned(new_state));
+                    self.transition(new_state);
                 }
 
                 Ok(())
@@ -757,8 +761,7 @@ impl VerificationRequest {
                     .receive_start(sender, content, self.we_started, self.inner.clone().into())
                     .await?
                 {
-                    let mut inner = self.inner.write();
-                    ObservableWriteGuard::set(&mut inner, InnerRequest::Transitioned(new_state));
+                    self.transition(new_state);
                 }
 
                 Ok(())
@@ -849,10 +852,31 @@ impl VerificationRequest {
             }
         };
 
-        let mut guard = self.inner.write();
-        ObservableWriteGuard::set(&mut guard, InnerRequest::Transitioned(new_state));
+        self.transition(new_state).then_some((sas, request))
+    }
 
-        Some((sas, request))
+    /// Move this request into the `Transitioned` state, unless it has been
+    /// cancelled in the meantime.
+    ///
+    /// Adding the new verification to the cache cancels it, and with it this
+    /// request, if another verification with the same user is going on. The
+    /// cancellation is final, so it must not be overwritten.
+    ///
+    /// Returns `true` if the request is now in the `Transitioned` state.
+    fn transition(&self, new_state: RequestState<Transitioned>) -> bool {
+        let mut guard = self.inner.write();
+
+        if matches!(*guard, InnerRequest::Cancelled(_)) {
+            debug!(
+                user_id = ?self.other_user(),
+                flow_id = self.flow_id().as_str(),
+                "The verification request was cancelled while a verification was being started"
+            );
+            return false;
+        }
+
+        ObservableWriteGuard::set(&mut guard, InnerRequest::Transitioned(new_state));
+        true
     }
 
     /// Transition from this verification request into a SAS verification flow.
@@ -2099,16 +2123,14 @@ mod tests {
         // ... which should mean that her Qr is cancelled
         assert!(alice_qr.is_cancelled());
 
-        // and she should now have a *cancelled* SAS verification
-        assert_let!(
-            VerificationRequestState::Transitioned {
-                verification: Verification::SasV1(alice_sas),
-                other_device_data
-            } = alice_request.state()
-        );
-
-        assert_eq!(bob_device_data, other_device_data);
+        // and she should now have a *cancelled* SAS verification, and a
+        // cancelled request
+        let alice_sas = alice_request
+            .verification_cache
+            .get_sas(bob_id(), alice_request.flow_id().as_str())
+            .unwrap();
         assert!(alice_sas.is_cancelled());
+        assert_matches!(alice_request.state(), VerificationRequestState::Cancelled(_));
     }
 
     /// Build an outgoing Verification request

@@ -181,9 +181,10 @@ impl VerificationMachine {
 
         // Cancel all the old verifications requests as well as the new one we
         // have for this user if someone tries to have two verifications going
-        // on at once.
+        // on at once. Requests which are done or cancelled stay in the cache
+        // for a while, but they aren't going on anymore.
         for old_verification in user_requests.values_mut() {
-            if !old_verification.is_cancelled() {
+            if !old_verification.is_cancelled() && !old_verification.is_done() {
                 warn!(
                     user_id = ?request.other_user(),
                     old_flow_id = old_verification.flow_id().as_str(),
@@ -254,8 +255,14 @@ impl VerificationMachine {
         let mut requests: Vec<OutgoingVerificationRequest> = {
             let mut requests = self.requests.write();
 
+            // Remember finished requests until they time out. If we forgot them
+            // right away, a `m.key.verification.start` event that was sent
+            // before the other side learned that the flow is over would look
+            // like a start event without a request, and would create a new
+            // `Sas` object for the finished flow.
             for user_verification in requests.values_mut() {
-                user_verification.retain(|_, v| !(v.is_done() || v.is_cancelled()));
+                user_verification
+                    .retain(|_, v| !(v.is_done() || v.is_cancelled()) || !v.timed_out());
             }
             requests.retain(|_, v| !v.is_empty());
 
@@ -578,7 +585,8 @@ mod tests {
     use ruma::{
         MilliSecondsSinceUnixEpoch, TransactionId, UserId, event_id,
         events::{
-            AnyMessageLikeEvent,
+            AnyMessageLikeEvent, AnyToDeviceEventContent,
+            key::verification::done::ToDeviceKeyVerificationDoneEventContent,
             room::message::{MessageType, RoomMessageEventContent},
         },
         room_id, user_id,
@@ -593,7 +601,7 @@ mod tests {
         verification::{
             FlowId, VerificationStore,
             cache::VerificationCache,
-            event_enums::{AcceptContent, KeyContent, MacContent, OutgoingContent},
+            event_enums::{AcceptContent, KeyContent, MacContent, OutgoingContent, ReadyContent},
             tests::{
                 alice_device_id, alice_id, bob_device_id, bob_id, setup_stores,
                 wrap_any_to_device_content,
@@ -631,23 +639,8 @@ mod tests {
         (machine, bob_sas)
     }
 
-    #[async_test]
-    async fn test_create() {
-        let alice = Account::with_device_id(alice_id(), alice_device_id());
-        let identity = Arc::new(Mutex::new(PrivateCrossSigningIdentity::empty(alice_id())));
-        let _ = VerificationMachine::new(
-            alice.static_data,
-            identity,
-            Arc::new(CryptoStoreWrapper::new(alice_id(), alice_device_id(), MemoryStore::new())),
-        );
-    }
-
-    #[async_test]
-    async fn test_full_flow() {
-        let (alice_machine, bob) = setup_verification_machine().await;
-
-        let alice = alice_machine.get_sas(bob.user_id(), bob.flow_id().as_str()).unwrap();
-
+    /// Complete a SAS verification that Bob started, from the accept event on.
+    async fn finish_sas(machine: &VerificationMachine, alice: &Sas, bob: &Sas) {
         let request = alice.accept().unwrap();
 
         let content = OutgoingContent::try_from(request).unwrap();
@@ -657,16 +650,16 @@ mod tests {
 
         let event = wrap_any_to_device_content(bob.user_id(), content);
 
-        assert!(alice_machine.verifications.outgoing_requests().is_empty());
-        alice_machine.receive_any_event(&event).await.unwrap();
-        assert!(!alice_machine.verifications.outgoing_requests().is_empty());
+        assert!(machine.verifications.outgoing_requests().is_empty());
+        machine.receive_any_event(&event).await.unwrap();
+        assert!(!machine.verifications.outgoing_requests().is_empty());
 
-        let request = alice_machine.verifications.outgoing_requests().first().cloned().unwrap();
+        let request = machine.verifications.outgoing_requests().first().cloned().unwrap();
         let txn_id = request.request_id().to_owned();
         let content = OutgoingContent::try_from(request).unwrap();
         let content = KeyContent::try_from(&content).unwrap().into();
 
-        alice_machine.mark_request_as_sent(&txn_id);
+        machine.mark_request_as_sent(&txn_id);
 
         assert!(bob.receive_any_event(alice.user_id(), &content).is_none());
 
@@ -694,6 +687,26 @@ mod tests {
 
         assert!(alice.is_done());
         assert!(bob.is_done());
+    }
+
+    #[async_test]
+    async fn test_create() {
+        let alice = Account::with_device_id(alice_id(), alice_device_id());
+        let identity = Arc::new(Mutex::new(PrivateCrossSigningIdentity::empty(alice_id())));
+        let _ = VerificationMachine::new(
+            alice.static_data,
+            identity,
+            Arc::new(CryptoStoreWrapper::new(alice_id(), alice_device_id(), MemoryStore::new())),
+        );
+    }
+
+    #[async_test]
+    async fn test_full_flow() {
+        let (alice_machine, bob) = setup_verification_machine().await;
+
+        let alice = alice_machine.get_sas(bob.user_id(), bob.flow_id().as_str()).unwrap();
+
+        finish_sas(&alice_machine, &alice, &bob).await;
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -880,6 +893,206 @@ mod tests {
         // None of the requests are cancelled
         assert!(!first_request.is_cancelled());
         assert!(!second_request.is_cancelled());
+    }
+
+    /// Have Bob send a verification request to `machine` over to-device
+    /// messages, and accept it.
+    ///
+    /// Returns the ready requests of both sides, Alice's one first.
+    async fn accept_request_from_bob(
+        machine: &VerificationMachine,
+        bob_store: &VerificationStore,
+    ) -> (VerificationRequest, VerificationRequest) {
+        let bob_request = VerificationRequest::new(
+            VerificationCache::new(),
+            bob_store.clone(),
+            TransactionId::new().into(),
+            alice_id(),
+            vec![],
+            None,
+        );
+
+        let content: OutgoingContent = bob_request.request_to_device().try_into().unwrap();
+        machine.receive_any_event(&wrap_any_to_device_content(bob_id(), content)).await.unwrap();
+
+        let alice_request = machine.get_request(bob_id(), bob_request.flow_id().as_str()).unwrap();
+
+        let alice_device =
+            bob_store.get_device(alice_id(), alice_device_id()).await.unwrap().unwrap();
+        let content: OutgoingContent = alice_request.accept().unwrap().try_into().unwrap();
+        bob_request.receive_ready(
+            alice_id(),
+            &ReadyContent::try_from(&content).unwrap(),
+            alice_device,
+        );
+
+        assert!(alice_request.is_ready());
+        assert!(bob_request.is_ready());
+
+        (alice_request, bob_request)
+    }
+
+    /// Have Bob start a SAS verification and let `machine` receive the start
+    /// event.
+    async fn receive_start_from_bob(
+        machine: &VerificationMachine,
+        bob_request: &VerificationRequest,
+    ) {
+        let (_, request) = bob_request.start_sas().await.unwrap().unwrap();
+        let content: OutgoingContent = request.try_into().unwrap();
+
+        machine.receive_any_event(&wrap_any_to_device_content(bob_id(), content)).await.unwrap();
+    }
+
+    /// Have `machine` receive a `m.key.verification.done` event from Bob.
+    async fn receive_done_from_bob(machine: &VerificationMachine, flow_id: &str) {
+        let content = ToDeviceKeyVerificationDoneEventContent::new(flow_id.into());
+        let content = AnyToDeviceEventContent::KeyVerificationDone(content);
+
+        machine
+            .receive_any_event(&wrap_any_to_device_content(
+                bob_id(),
+                OutgoingContent::ToDevice(content.into()),
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// Ensure that a request which is done, but hasn't been garbage collected
+    /// yet, doesn't cancel the next request.
+    #[async_test]
+    async fn test_done_request_does_not_cancel_new_request() {
+        let (machine, bob_store) = verification_machine().await;
+
+        let (first_request, bob_request) = accept_request_from_bob(&machine, &bob_store).await;
+        receive_start_from_bob(&machine, &bob_request).await;
+        receive_done_from_bob(&machine, first_request.flow_id().as_str()).await;
+        assert!(first_request.is_done());
+
+        let (second_request, _) = accept_request_from_bob(&machine, &bob_store).await;
+
+        assert!(!second_request.is_cancelled());
+        assert!(first_request.is_done());
+    }
+
+    /// Ensure that a SAS verification which is done, but hasn't been garbage
+    /// collected yet, doesn't cancel the next one.
+    #[async_test]
+    async fn test_done_sas_does_not_cancel_new_sas() {
+        let (machine, bob_store) = verification_machine().await;
+        let alice_device =
+            bob_store.get_device(alice_id(), alice_device_id()).await.unwrap().unwrap();
+        let identities = bob_store.get_identities(alice_device).await.unwrap();
+
+        let (bob, start_content) =
+            Sas::start(identities.clone(), TransactionId::new(), true, None, None);
+        machine
+            .receive_any_event(&wrap_any_to_device_content(bob_id(), start_content))
+            .await
+            .unwrap();
+        let first_sas = machine.get_sas(bob_id(), bob.flow_id().as_str()).unwrap();
+        finish_sas(&machine, &first_sas, &bob).await;
+
+        let (bob, start_content) = Sas::start(identities, TransactionId::new(), true, None, None);
+        machine
+            .receive_any_event(&wrap_any_to_device_content(bob_id(), start_content))
+            .await
+            .unwrap();
+        let second_sas = machine.get_sas(bob_id(), bob.flow_id().as_str()).unwrap();
+
+        assert!(!second_sas.is_cancelled());
+        assert!(first_sas.is_done());
+    }
+
+    /// Ensure that a start event which arrives after we cancelled the request,
+    /// and after the request has been through a garbage collection, doesn't
+    /// create a new verification.
+    #[async_test]
+    async fn test_late_start_for_cancelled_request_is_ignored() {
+        let (machine, bob_store) = verification_machine().await;
+
+        let (alice_request, bob_request) = accept_request_from_bob(&machine, &bob_store).await;
+        alice_request.cancel().unwrap();
+        machine.garbage_collect();
+
+        // Bob didn't receive the cancellation yet.
+        receive_start_from_bob(&machine, &bob_request).await;
+
+        assert!(machine.get_sas(bob_id(), bob_request.flow_id().as_str()).is_none());
+        assert!(alice_request.is_cancelled());
+
+        // The next verification isn't affected.
+        let (alice_request, bob_request) = accept_request_from_bob(&machine, &bob_store).await;
+        receive_start_from_bob(&machine, &bob_request).await;
+
+        let sas = machine.get_sas(bob_id(), bob_request.flow_id().as_str()).unwrap();
+        assert!(!sas.is_cancelled());
+        assert!(!alice_request.is_cancelled());
+    }
+
+    /// Ensure that we only remember finished requests until they time out.
+    #[cfg(not(target_os = "macos"))]
+    #[expect(clippy::unchecked_time_subtraction)]
+    #[async_test]
+    async fn test_finished_requests_are_forgotten() {
+        use std::time::Duration;
+
+        use ruma::time::Instant;
+
+        let (machine, bob_store) = verification_machine().await;
+
+        let (request, _) = accept_request_from_bob(&machine, &bob_store).await;
+        request.cancel().unwrap();
+
+        machine.garbage_collect();
+        assert_eq!(machine.get_requests(bob_id()).len(), 1);
+
+        // This line panics on macOS, so we're disabled for now.
+        let creation_time = Instant::now() - Duration::from_secs(60 * 15);
+        for request in machine.requests.write().get_mut(bob_id()).unwrap().values_mut() {
+            request.set_creation_time(creation_time);
+        }
+
+        machine.garbage_collect();
+        assert!(machine.get_requests(bob_id()).is_empty());
+    }
+
+    /// Ensure that a request stays cancelled if starting SAS cancels it because
+    /// another verification is going on.
+    #[async_test]
+    async fn test_start_sas_during_other_verification_leaves_request_cancelled() {
+        let (machine, bob_store) = verification_machine().await;
+
+        let (first_request, bob_request) = accept_request_from_bob(&machine, &bob_store).await;
+        receive_start_from_bob(&machine, &bob_request).await;
+        // The first request is done, but its SAS verification isn't.
+        receive_done_from_bob(&machine, first_request.flow_id().as_str()).await;
+
+        let (second_request, _) = accept_request_from_bob(&machine, &bob_store).await;
+        assert!(second_request.start_sas().await.unwrap().is_none());
+
+        assert!(second_request.is_cancelled());
+        let first_sas = machine.get_sas(bob_id(), first_request.flow_id().as_str()).unwrap();
+        assert!(first_sas.is_cancelled());
+    }
+
+    /// Ensure that a request stays cancelled if the start event of the other
+    /// side cancels it because another verification is going on.
+    #[async_test]
+    async fn test_receive_start_during_other_verification_leaves_request_cancelled() {
+        let (machine, bob_store) = verification_machine().await;
+
+        let (first_request, bob_request) = accept_request_from_bob(&machine, &bob_store).await;
+        receive_start_from_bob(&machine, &bob_request).await;
+        // The first request is done, but its SAS verification isn't.
+        receive_done_from_bob(&machine, first_request.flow_id().as_str()).await;
+
+        let (second_request, bob_request) = accept_request_from_bob(&machine, &bob_store).await;
+        receive_start_from_bob(&machine, &bob_request).await;
+
+        assert!(second_request.is_cancelled());
+        let first_sas = machine.get_sas(bob_id(), first_request.flow_id().as_str()).unwrap();
+        assert!(first_sas.is_cancelled());
     }
 
     /// Build an in-room verification request sent by Bob and addressed to
