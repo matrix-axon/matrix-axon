@@ -136,13 +136,7 @@ CASES: list[tuple[str, set[str]]] = [
         "clients/web/scripts/is-entry-point.mjs",
         {"prettier", "tauri-versions", "web-lint", "web-test", "web-build"},
     ),
-    # Rust sources reach every rust hook...
-    ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
-    ("clients/tui/src/app/rooms.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
-    ("crates/axon-api/Cargo.toml", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
-    ("Cargo.lock", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
-    # ...including the fixtures axon-sync `include_str!`s, which the old filter
-    # missed entirely.
+    # The gateway also reads the shared mobile delivery fixture.
     ("gateway/internal/prototype/contract.go", {"gateway-prototype"}),
     ("gateway/go.mod", {"gateway-prototype"}),
     ("gateway/go.sum", {"gateway-prototype"}),
@@ -150,6 +144,13 @@ CASES: list[tuple[str, set[str]]] = [
     ("gateway/README.md", {"gateway-prototype", "markdown-no-liquid", "prettier"}),
     (".github/workflows/gateway-prototype.yml", {"gateway-prototype"}),
     ("tests/fixtures/mobile-push-delivery.json", {"gateway-prototype", "rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    # Rust sources reach every rust hook...
+    ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    ("clients/tui/src/app/rooms.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    ("crates/axon-api/Cargo.toml", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    ("Cargo.lock", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
+    # ...including the fixtures axon-sync `include_str!`s, which the old filter
+    # missed entirely.
     ("tests/fixtures/decryption/utd_encrypted_event.json", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # ...and docs and binary fixtures under the same trees reach *no rust hook*.
     # A full `cargo clippy --all-features --all-targets` is minutes and a README

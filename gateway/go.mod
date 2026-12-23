@@ -102,7 +102,3 @@ require (
 	google.golang.org/grpc v1.86.0 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-// Gorush's upstream go.mod uses the same replacement. Dependency-module
-// replacements do not propagate to the main module.
-replace github.com/msalihkarakasli/go-hms-push => github.com/spawn2kill/go-hms-push v0.0.0-20211125124117-e20af53b1304

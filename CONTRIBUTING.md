@@ -15,6 +15,8 @@ Besides what [docs/building.md](docs/building.md) lists for the parts you will t
   `pipx install pre-commit`, `uv tool install pre-commit`, `pip install --user pre-commit`, or `sudo apt install pre-commit`.
   `./scripts/setup-hooks.sh` refuses to run without it.
 - **Node.js and pnpm** if you touch `clients/web/` — or `.pre-commit-config.yaml`, which the web hooks also watch.
+- **Go 1.26.12 or later and a C compiler** for the gateway pre-push hook, which runs tests with the race detector.
+  It runs when you change `gateway/`, `tests/fixtures/mobile-push-delivery.json`, `.github/workflows/gateway-prototype.yml`, `.pre-commit-config.yaml`, or `scripts/ci/run-hook-entry.py`.
 - **Docker** for `scripts/smoke-gate.sh` (except the `tui` lane) and for `scripts/integration-test.sh`, which brings up Postgres and Synapse via Compose.
 
 **Optional but recommended:**

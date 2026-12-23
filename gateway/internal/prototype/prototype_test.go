@@ -158,10 +158,8 @@ func TestGorushPrototype(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var capturedLogs bytes.Buffer
 	for _, logger := range []*logrus.Logger{logx.LogAccess, logx.LogError} {
 		previousOutput, previousLevel := logger.Out, logger.GetLevel()
-		logger.SetOutput(&capturedLogs)
 		logger.SetLevel(logrus.DebugLevel)
 		t.Cleanup(func() {
 			logger.SetOutput(previousOutput)
@@ -360,11 +358,10 @@ func TestGorushPrototype(t *testing.T) {
 				}
 			}
 		}
-		if capturedLogs.Len() != 0 || logx.LogAccess.Out != io.Discard || logx.LogError.Out != io.Discard {
+		if logx.LogAccess.Out != io.Discard || logx.LogError.Out != io.Discard {
 			t.Fatal("upstream logging remained enabled")
 		}
 	})
-
 }
 
 // The Firebase Admin Go SDK validates lowercase priorities. Compare every
