@@ -28,7 +28,6 @@ use std::time::Duration;
 use axon_store::{
     HistoryVerifyRow, VerifyStop, WalkProgress, WalkStart, EMPTY_RUN, FLOOR_RUN, WALK_TIMEOUTS,
 };
-use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::message::get_message_events;
 use matrix_sdk::{Client, RoomState};
 use tokio::time::Instant;
@@ -36,8 +35,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::gaps::event_ids;
 use super::{
-    disk_ok, failure_record, fetch_page, write_page, BackfillHealth, BackfillParams, FetchError,
-    Page, PageFailure, Written,
+    disk_ok, failure_record, fetch_page, origin_ts, write_page, BackfillHealth, BackfillParams,
+    FetchError, Page, PageFailure, PageStart, Written,
 };
 use crate::engine::PersistContext;
 use crate::homeserver_gate::HomeserverGate;
@@ -118,15 +117,6 @@ fn next_floor_run(run: i32, page: &[FloorEvent], floor_ts: Option<i64>, page_siz
     } else {
         0
     }
-}
-
-/// A paged event's `origin_server_ts`, if it carries one.
-fn origin_ts(event: &TimelineEvent) -> Option<i64> {
-    event
-        .raw()
-        .get_field::<i64>("origin_server_ts")
-        .ok()
-        .flatten()
 }
 
 /// Walks an account's rooms inside the backfill task.
@@ -413,7 +403,8 @@ impl<'a> Verifier<'a> {
                 return WalkPage::Failed(PageFailure::StoreWrite);
             }
         };
-        let written = write_page(self.ctx, room, &events, key_arrivals, self.cancel).await;
+        let start = PageStart::of(had_token);
+        let written = write_page(self.ctx, room, &events, start, key_arrivals, self.cancel).await;
         let (inserted, failed) = match written {
             Written::Abandoned => return WalkPage::Abandoned,
             Written::Complete { inserted } => (inserted, 0),

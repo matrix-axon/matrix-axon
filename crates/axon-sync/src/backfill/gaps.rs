@@ -48,7 +48,7 @@ use uuid::Uuid;
 
 use super::{
     disk_ok, failure_record, fetch_page, write_page, BackfillHealth, BackfillParams, FetchError,
-    Page, PageFailure, Written,
+    Page, PageFailure, PageStart, Written,
 };
 use crate::engine::PersistContext;
 use crate::homeserver_gate::HomeserverGate;
@@ -719,7 +719,12 @@ impl Filler<'_> {
         };
         // Written in full even when it closes the row, so the hole's events on
         // it are kept; the already-stored ones are no-ops.
-        let written = write_page(self.ctx, room, &events, key_arrivals, self.cancel).await;
+        let start = if had_token {
+            PageStart::Gap(gap.id)
+        } else {
+            PageStart::LiveEnd
+        };
+        let written = write_page(self.ctx, room, &events, start, key_arrivals, self.cancel).await;
         let (inserted, failed) = match written {
             Written::Abandoned => return GapPage::Abandoned,
             Written::Complete { inserted } => (inserted, 0),

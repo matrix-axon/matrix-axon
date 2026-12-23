@@ -937,6 +937,8 @@ pub(crate) async fn persist_timeline_event(
 /// (`/messages`) does not dispatch through `add_event_handler`, so the backfill
 /// driver calls this to run each paged event through the same ingestion path as
 /// live sync — minus the live `/v1/ws` emit (see [`persist_event_core`]).
+/// `position` is where the event belongs in arrival order, since its row is
+/// stored after newer ones (#1612); `None` leaves it at the row's own id.
 /// A paged event that the SDK could not decrypt (keys not yet imported) arrives
 /// as a UTD, exactly as on the live path; the re-decryption queue back-fills it
 /// once keys arrive.
@@ -961,6 +963,7 @@ pub(crate) async fn persist_backfilled_event(
     ctx: &PersistContext,
     room: &Room,
     tev: &matrix_sdk::deserialized_responses::TimelineEvent,
+    position: Option<i64>,
 ) -> Result<Persisted, EventWriteFailed> {
     if skip_departed_room_ingestion(ctx, room) {
         crate::media_reconcile::reconcile_unstored(
@@ -991,8 +994,12 @@ pub(crate) async fn persist_backfilled_event(
     let observed_send =
         crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The paged event already carries the SDK's failure reason.
+    let ingest = Ingest {
+        backfilled_at: position,
+        ..ingest_from(ctx)
+    };
     let persisted = persist_event_core(
-        &ingest_from(ctx),
+        &ingest,
         &ev,
         raw_val,
         room.room_id().as_str(),
@@ -1083,6 +1090,7 @@ trait TimelineWrite: Send + Sync {
     fn upsert_event_outcome<'a>(
         &'a self,
         ev: &'a NewEvent<'_>,
+        backfilled_at: Option<i64>,
     ) -> impl Future<Output = Result<TimelineWriteOutcome, StoreError>> + Send + 'a;
     fn insert_event_ciphertext<'a>(
         &'a self,
@@ -1091,6 +1099,7 @@ trait TimelineWrite: Send + Sync {
     fn upsert_decrypted_event<'a>(
         &'a self,
         ev: &'a NewEvent<'_>,
+        backfilled_at: Option<i64>,
         row: &'a EventCrypto<'_>,
     ) -> impl Future<Output = Result<TimelineWriteOutcome, StoreError>> + Send + 'a;
 }
@@ -1099,12 +1108,13 @@ impl TimelineWrite for Store {
     async fn upsert_event_outcome(
         &self,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
         if ev.event_type == "m.room.encrypted" {
-            self.upsert_pending_event(ev, crate::megolm_replay::message_bytes)
+            self.upsert_pending_event(ev, backfilled_at, crate::megolm_replay::message_bytes)
                 .await
         } else {
-            Store::upsert_event_outcome(self, ev)
+            Store::upsert_event_outcome(self, ev, backfilled_at)
                 .await
                 .map(|event| TimelineWriteOutcome::Stored(event, None))
         }
@@ -1117,9 +1127,10 @@ impl TimelineWrite for Store {
     async fn upsert_decrypted_event(
         &self,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
         row: &EventCrypto<'_>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
-        Store::upsert_decrypted_event(self, ev, row).await
+        Store::upsert_decrypted_event(self, ev, backfilled_at, row).await
     }
 }
 
@@ -1129,6 +1140,8 @@ impl TimelineWrite for Store {
 struct Ingest<'a, S: TimelineWrite> {
     account_id: Uuid,
     rows: &'a S,
+    /// The arrival position for an event backfill stores (#1612).
+    backfilled_at: Option<i64>,
     #[cfg(test)]
     bridge_store: Option<&'a Store>,
     live_tx: &'a broadcast::Sender<LiveFrame>,
@@ -1139,6 +1152,7 @@ fn ingest_from(ctx: &PersistContext) -> Ingest<'_, Store> {
     Ingest {
         account_id: ctx.account_id,
         rows: &ctx.store,
+        backfilled_at: None,
         #[cfg(test)]
         bridge_store: ctx.ingestion.bridge_spike.then_some(&ctx.store),
         live_tx: &ctx.live_tx,
@@ -1278,6 +1292,7 @@ async fn persist_event_core<S: TimelineWrite>(
                 .rows
                 .upsert_decrypted_event(
                     &new_ev,
+                    ingest.backfilled_at,
                     &meta.as_event_crypto(ingest.account_id, &event_id),
                 )
                 .await
@@ -1285,7 +1300,11 @@ async fn persist_event_core<S: TimelineWrite>(
         #[cfg(test)]
         None if let Some(store) = ingest.bridge_store.filter(|_| is_utd) => {
             let write = store
-                .upsert_pending_for_bridge(&new_ev, crate::megolm_replay::message_bytes)
+                .upsert_pending_for_bridge(
+                    &new_ev,
+                    ingest.backfilled_at,
+                    crate::megolm_replay::message_bytes,
+                )
                 .await;
             // Only this writer can match a pending envelope with refreshed
             // metadata. The page's SDK decision applies to the original row.
@@ -1299,12 +1318,15 @@ async fn persist_event_core<S: TimelineWrite>(
                 (result, _) => result,
             }
         }
-        None => ingest.rows.upsert_event_outcome(&new_ev).await,
-    };
-    let (arrival_order, created, stored_trust) = match result {
-        Ok(TimelineWriteOutcome::Stored(upserted, trust)) => {
-            (upserted.arrival_order, upserted.created, trust)
+        None => {
+            ingest
+                .rows
+                .upsert_event_outcome(&new_ev, ingest.backfilled_at)
+                .await
         }
+    };
+    let (upserted, stored_trust) = match result {
+        Ok(TimelineWriteOutcome::Stored(upserted, trust)) => (upserted, trust),
         Ok(TimelineWriteOutcome::Pending(row)) => {
             let (UtdCheck::Recheck(recheck) | UtdCheck::Known(_, recheck)) = utd;
             match recheck.recheck(&row).await {
@@ -1350,6 +1372,8 @@ async fn persist_event_core<S: TimelineWrite>(
             return Ok(Persisted::default());
         }
     };
+    let arrival_order = upserted.arrival_order;
+    let created = upserted.created;
     tracing::debug!(
         account_id = %ingest.account_id,
         event_id = %event_id,
@@ -1381,7 +1405,7 @@ async fn persist_event_core<S: TimelineWrite>(
     .await;
 
     let pending_utd = redecrypt::pending_utd_for_persisted(
-        arrival_order,
+        upserted.id,
         &event_type,
         &event_id,
         &room_id,
@@ -5806,6 +5830,7 @@ mod persisted_utd_recheck_tests {
         async fn upsert_event_outcome(
             &self,
             ev: &NewEvent<'_>,
+            _backfilled_at: Option<i64>,
         ) -> Result<TimelineWriteOutcome, StoreError> {
             if self.fail {
                 return Err(StoreError::Sqlx(sqlx_core::Error::PoolClosed));
@@ -5817,6 +5842,7 @@ mod persisted_utd_recheck_tests {
                 .push(ev.event_id.to_owned());
             Ok(TimelineWriteOutcome::Stored(
                 UpsertedEvent {
+                    id: 7,
                     arrival_order: 7,
                     created: true,
                 },
@@ -5839,12 +5865,14 @@ mod persisted_utd_recheck_tests {
         async fn upsert_decrypted_event(
             &self,
             ev: &NewEvent<'_>,
+            backfilled_at: Option<i64>,
             row: &EventCrypto<'_>,
         ) -> Result<TimelineWriteOutcome, StoreError> {
             if self.fail_crypto {
                 return Err(StoreError::Sqlx(sqlx_core::Error::PoolClosed));
             }
-            let TimelineWriteOutcome::Stored(outcome, _) = self.upsert_event_outcome(ev).await?
+            let TimelineWriteOutcome::Stored(outcome, _) =
+                self.upsert_event_outcome(ev, backfilled_at).await?
             else {
                 unreachable!()
             };
@@ -5959,6 +5987,7 @@ mod persisted_utd_recheck_tests {
         let ev: AnySyncTimelineEvent = serde_json::from_value(raw.clone()).expect("event");
         let result = persist_live_event(
             &Ingest {
+                backfilled_at: None,
                 account_id: Uuid::nil(),
                 rows: &rows,
                 bridge_store: None,

@@ -3386,8 +3386,10 @@ export interface components {
                 account_id: string;
                 /**
                  * Format: int64
-                 * @description Where this event falls in **arrival order** — the monotonic sequence in
-                 *     which this account ingested events, independent of `origin_ts`.
+                 * @description Where this event falls in **arrival order**, the order in which the
+                 *     homeserver delivered the room's events, independent of `origin_ts`. An
+                 *     event that Axon backfilled from history sits before the newer events it
+                 *     already held, not where it was stored.
                  *
                  *     Every read surface sorts by `origin_ts` (display order), and the two
                  *     disagree whenever a homeserver delivers an event stamped earlier than
@@ -3398,7 +3400,9 @@ export interface components {
                  *     displayed**, not the last one in display order (ADR 0089).
                  *
                  *     Comparable only within one room of one account, and only for ordering —
-                 *     the values are not contiguous and carry no other meaning.
+                 *     the values are not contiguous and carry no other meaning. They are never
+                 *     negative. Backfilled events can share one; among those, the last in
+                 *     display order is the newest.
                  */
                 arrival_order: number;
                 /** @description Plaintext body. `null` when absent or masked by redaction. */
@@ -4452,8 +4456,10 @@ export interface components {
                 account_id: string;
                 /**
                  * Format: int64
-                 * @description Where this event falls in **arrival order** — the monotonic sequence in
-                 *     which this account ingested events, independent of `origin_ts`.
+                 * @description Where this event falls in **arrival order**, the order in which the
+                 *     homeserver delivered the room's events, independent of `origin_ts`. An
+                 *     event that Axon backfilled from history sits before the newer events it
+                 *     already held, not where it was stored.
                  *
                  *     Every read surface sorts by `origin_ts` (display order), and the two
                  *     disagree whenever a homeserver delivers an event stamped earlier than
@@ -4464,7 +4470,9 @@ export interface components {
                  *     displayed**, not the last one in display order (ADR 0089).
                  *
                  *     Comparable only within one room of one account, and only for ordering —
-                 *     the values are not contiguous and carry no other meaning.
+                 *     the values are not contiguous and carry no other meaning. They are never
+                 *     negative. Backfilled events can share one; among those, the last in
+                 *     display order is the newest.
                  */
                 arrival_order: number;
                 /** @description Plaintext body. `null` when absent or masked by redaction. */
@@ -5832,8 +5840,10 @@ export interface components {
             account_id: string;
             /**
              * Format: int64
-             * @description Where this event falls in **arrival order** — the monotonic sequence in
-             *     which this account ingested events, independent of `origin_ts`.
+             * @description Where this event falls in **arrival order**, the order in which the
+             *     homeserver delivered the room's events, independent of `origin_ts`. An
+             *     event that Axon backfilled from history sits before the newer events it
+             *     already held, not where it was stored.
              *
              *     Every read surface sorts by `origin_ts` (display order), and the two
              *     disagree whenever a homeserver delivers an event stamped earlier than
@@ -5844,7 +5854,9 @@ export interface components {
              *     displayed**, not the last one in display order (ADR 0089).
              *
              *     Comparable only within one room of one account, and only for ordering —
-             *     the values are not contiguous and carry no other meaning.
+             *     the values are not contiguous and carry no other meaning. They are never
+             *     negative. Backfilled events can share one; among those, the last in
+             *     display order is the newest.
              */
             arrival_order: number;
             /** @description Plaintext body. `null` when absent or masked by redaction. */

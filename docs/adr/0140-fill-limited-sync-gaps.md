@@ -365,6 +365,8 @@ Events the filler then stores get `id`s above the purge watermark, so the purge 
 - Filled events get `events.id` values larger than newer events, as backfilled events already do.
   Code that treats `id` as arrival order ([ADR 0089](0089-read-receipt-target-resolution.md), #505) must already handle backfilled rows, and gap rows are no different.
   The implementation PR checks each `id`-ordered query against that.
+  Amended 2026-12-23 (#1612): a filled event keeps its larger `id`, but its arrival order is now placed before the batch that followed the hole.
+  See the amendment to ADR 0089.
 - Events inside a hole still never trigger push notifications; filled events are stored as history, like backfill.
   A mention inside a hole is therefore still not notified.
   That is unchanged from today and is out of scope.

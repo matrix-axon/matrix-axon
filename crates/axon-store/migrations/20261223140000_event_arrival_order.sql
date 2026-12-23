@@ -1,0 +1,15 @@
+-- Where a backfilled event sits in arrival order (ADR 0089, #1612).
+--
+-- `events.id` is the order in which Axon stored events. For live events that is
+-- the homeserver's stream order, which is how a read receipt is interpreted.
+-- History backfill stores older events later, so their ids rank above the live
+-- messages they precede, and a receipt that names one stops short.
+--
+-- NULL means the row's position is its `id`: every live event, and every row
+-- stored before this column existed, which nothing here can tell apart. For a
+-- backfilled event it is a position just below the next newer event Axon holds.
+-- Not unique: a run of backfilled events shares one. Read it as
+-- `COALESCE(arrival_order, id)`. `id` stays the row key and the cursor tiebreak.
+--
+-- Nullable with no default, so this changes only the catalog.
+ALTER TABLE events ADD COLUMN arrival_order BIGINT;

@@ -69,7 +69,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axon_core::SyncConfig;
-use axon_store::{PageSpeed, RoomBackfillFailure, RoomBackfillState};
+use axon_store::{PageSpeed, RoomBackfillFailure, RoomBackfillState, StoreError};
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::message::get_message_events;
@@ -860,17 +860,115 @@ enum Written {
     },
 }
 
+/// A paged event's `origin_server_ts`, if it carries one.
+fn origin_ts(event: &TimelineEvent) -> Option<i64> {
+    event
+        .raw()
+        .get_field::<i64>("origin_server_ts")
+        .ok()
+        .flatten()
+}
+
+/// Where a page began, which decides where its first events sit in arrival
+/// order (#1612).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageStart {
+    /// The room's live end, so nothing stored is known to be newer.
+    LiveEnd,
+    /// A token saved by an earlier page.
+    Token,
+    /// A token from this gap row, so before the batch its limited sync returned
+    /// or a page that already followed it.
+    Gap(i64),
+}
+
+impl PageStart {
+    fn of(had_token: bool) -> Self {
+        if had_token {
+            Self::Token
+        } else {
+            Self::LiveEnd
+        }
+    }
+
+    /// The arrival position of the page's first event, if anything newer is
+    /// known to be stored.
+    async fn position(
+        self,
+        ctx: &PersistContext,
+        room_id: &str,
+        first: &TimelineEvent,
+    ) -> Result<Option<i64>, StoreError> {
+        let batch = match self {
+            Self::LiveEnd => return Ok(None),
+            Self::Token => None,
+            Self::Gap(gap_id) => ctx.store.position_before_gap_batch(gap_id).await?,
+        };
+        if batch.is_some() {
+            return Ok(batch);
+        }
+        let Some(origin_ts) = origin_ts(first) else {
+            return Ok(None);
+        };
+        ctx.store
+            .position_before_time(ctx.account_id, room_id, origin_ts)
+            .await
+    }
+}
+
 /// Persist one fetched page through the live ingestion path, then record its
 /// UTD reasons and re-check the sessions whose keys arrived meanwhile. Shared
 /// by ordinary backfill pages and gap pages (ADR 0140).
+///
+/// A backward page runs newest first, so each event is placed in arrival order
+/// before every event already passed. Its row id would rank it above them: a
+/// read receipt naming it then stops short of messages the user has read
+/// (ADR 0089, #1612).
+///
+/// Events ahead of the first stored one are newer than everything stored: live
+/// sync is about to deliver them. They are written oldest first and keep their
+/// row ids, as live sync would have stored them.
 async fn write_page(
     ctx: &PersistContext,
     room: &matrix_sdk::Room,
     events: &[TimelineEvent],
+    start: PageStart,
     key_arrivals: KeyArrivalWatch,
     cancel: &CancellationToken,
 ) -> Written {
     let account_id = ctx.account_id;
+    let Some(first) = events.first() else {
+        return Written::Complete { inserted: 0 };
+    };
+    let placed = async {
+        let stored = ctx
+            .store
+            .positions_before(account_id, &gaps::event_ids(events))
+            .await?;
+        let position = start.position(ctx, room.room_id().as_str(), first).await?;
+        Ok::<_, StoreError>((stored, position))
+    };
+    let (stored, mut position) = match placed.await {
+        Ok(placed) => placed,
+        Err(err) => {
+            tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not place the page in arrival order");
+            return Written::StoreFailed {
+                failed: events.len(),
+                inserted: 0,
+            };
+        }
+    };
+    let is_stored = |event: &TimelineEvent| {
+        event
+            .event_id()
+            .is_some_and(|id| stored.contains_key(id.as_str()))
+    };
+    let undelivered = if position.is_some() {
+        0
+    } else {
+        events.iter().position(is_stored).unwrap_or(events.len())
+    };
+    let (undelivered, older) = events.split_at(undelivered);
     // UTD reasons for the page, written in one statement after it (ADR 0136
     // decision 2), including when the page is abandoned part way.
     let mut utd_reasons = Vec::new();
@@ -883,7 +981,7 @@ async fn write_page(
     // (idempotently), and the caller fetches it again.
     let mut failed_writes = 0;
     let mut inserted = 0;
-    for tev in events {
+    for tev in undelivered.iter().rev().chain(older) {
         if cancel.is_cancelled() {
             abandoned = true;
             break;
@@ -891,7 +989,14 @@ async fn write_page(
         if let Some(session_id) = paged_utd_session_id(tev) {
             utd_sessions.insert(session_id);
         }
-        match persist_backfilled_event(ctx, room, tev).await {
+        let passed = tev
+            .event_id()
+            .and_then(|id| stored.get(id.as_str()).copied());
+        position = match (position, passed) {
+            (Some(position), Some(passed)) => Some(position.min(passed)),
+            (position, passed) => position.or(passed),
+        };
+        match persist_backfilled_event(ctx, room, tev, position).await {
             Ok(persisted) => {
                 inserted += usize::from(persisted.created);
                 utd_reasons.extend(persisted.utd);
@@ -1022,7 +1127,8 @@ async fn backfill_room_page(
         },
     };
 
-    match write_page(ctx, room, &events, key_arrivals, cancel).await {
+    let start = PageStart::of(had_token);
+    match write_page(ctx, room, &events, start, key_arrivals, cancel).await {
         Written::Complete { .. } => {}
         Written::Abandoned => return PageOutcome::Abandoned,
         // Saving the cursor would move past events that are not stored.
@@ -1077,7 +1183,15 @@ pub(crate) async fn assert_key_arrival_page(
     watch: KeyArrivalWatch,
 ) {
     assert_eq!(
-        write_page(ctx, room, &[event], watch, &CancellationToken::new()).await,
+        write_page(
+            ctx,
+            room,
+            &[event],
+            PageStart::LiveEnd,
+            watch,
+            &CancellationToken::new()
+        )
+        .await,
         Written::Complete { inserted: 1 }
     );
 }

@@ -454,7 +454,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     let history = decrypt_packet(&room, live.clone()).await;
     assert!(super::extract_decrypted(&history).is_some());
     assert!(
-        !persist_backfilled_event(&ctx, &room, &history)
+        !persist_backfilled_event(&ctx, &room, &history, None)
             .await
             .unwrap()
             .created
@@ -470,7 +470,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         .pop()
         .unwrap();
     let repeat = decrypt_packet(&room, pending.raw_event.clone()).await;
-    let exact = persist_backfilled_event(&ctx, &room, &repeat)
+    let exact = persist_backfilled_event(&ctx, &room, &repeat, None)
         .await
         .unwrap();
     assert!(!exact.created);
@@ -493,7 +493,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     let substitute = encrypted_event(room_id, "$late", &mut outbound, &sender_key);
     let rejected = decrypt_packet(&room, substitute.clone()).await;
     assert!(super::extract_decrypted(&rejected).is_none());
-    let skipped = persist_backfilled_event(&ctx, &room, &rejected)
+    let skipped = persist_backfilled_event(&ctx, &room, &rejected, None)
         .await
         .unwrap();
     assert!(!skipped.created && skipped.utd.is_none());
@@ -522,7 +522,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     // The page missed the key, but any accidental recheck now succeeds.
     // Metadata-only changes must neither supply a reason nor recover the row.
     for (field, repeat) in refreshed_page {
-        let skipped = persist_backfilled_event(&ctx, &room, &repeat)
+        let skipped = persist_backfilled_event(&ctx, &room, &repeat, None)
             .await
             .unwrap();
         assert!(!skipped.created && skipped.utd.is_none(), "{field}");
@@ -577,7 +577,10 @@ async fn sdk_replay_live_storage_history_and_recovery() {
         relates_to: None,
         decrypted_body_text: Some("encrypted fixture"),
     };
-    assert!(store.upsert_decrypted_event(&row, &broken).await.is_err());
+    assert!(store
+        .upsert_decrypted_event(&row, None, &broken)
+        .await
+        .is_err());
     assert!(store
         .get_event(account_id, "$failure")
         .await
@@ -593,7 +596,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     assert!(!queued);
     let retry = decrypt_packet(&room, packet).await;
     assert!(
-        persist_backfilled_event(&ctx, &room, &retry)
+        persist_backfilled_event(&ctx, &room, &retry, None)
             .await
             .unwrap()
             .created
@@ -621,7 +624,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     let wrong_card = encrypted_event(room_id, "$card", &mut outbound, &sender_key);
     let wrong_card = decrypt_packet(&room, wrong_card).await;
     assert!(
-        !persist_backfilled_event(&ctx, &room, &wrong_card)
+        !persist_backfilled_event(&ctx, &room, &wrong_card, None)
             .await
             .unwrap()
             .created
@@ -637,7 +640,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     let substitute = decrypt_packet(&room, substitute).await;
     assert!(super::extract_decrypted(&substitute).is_none());
     assert!(
-        !persist_backfilled_event(&ctx, &room, &substitute)
+        !persist_backfilled_event(&ctx, &room, &substitute, None)
             .await
             .unwrap()
             .created
@@ -654,7 +657,7 @@ async fn sdk_replay_live_storage_history_and_recovery() {
     linked["unsigned"] = json!({"age":101});
     let redelivery = decrypt_packet(&room, linked).await;
     assert!(
-        !persist_backfilled_event(&ctx, &room, &redelivery)
+        !persist_backfilled_event(&ctx, &room, &redelivery, None)
             .await
             .unwrap()
             .created

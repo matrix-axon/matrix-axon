@@ -19,11 +19,22 @@ use crate::{Store, StoreError};
 /// What [`Store::upsert_event_outcome`] did with an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UpsertedEvent {
-    /// The row's `id`: its arrival order (ADR 0089).
+    /// The row's key.
+    pub id: i64,
+    /// Where the event sits in arrival order (ADR 0089): the row's `id`, unless
+    /// backfill stored it, which places it before a newer event (#1612).
     pub arrival_order: i64,
     /// Whether this call inserted the row. `false` when it was already stored,
     /// including when this call only repaired its inline-media projection.
     pub created: bool,
+}
+
+/// SQL for the arrival position of an event older than the row `alias`: just
+/// below a row placed by its own `id`, and level with one that backfill already
+/// placed, so a walk of any length stays above what precedes it. Never
+/// negative, which clients rely on: they use -1 for "no position".
+fn position_before_sql(alias: &str) -> String {
+    format!("COALESCE({alias}.arrival_order, {alias}.id - 1)")
 }
 
 /// Result of ingesting a timeline event and any crypto provenance.
@@ -279,6 +290,9 @@ impl PortalHistory {
 pub struct TimelineRow {
     /// The row's monotonic store id (the cursor tiebreaker).
     pub id: i64,
+    /// Where the event sits in arrival order (ADR 0089): `id`, unless backfill
+    /// placed it before a newer event (#1612).
+    pub arrival_order: i64,
     /// Matrix event ID.
     pub event_id: String,
     /// Matrix room ID.
@@ -307,7 +321,7 @@ pub struct TimelineRow {
     /// The `event_id` of the redaction that masked this row, if it was redacted.
     /// When several redactions match, the one that arrived last.
     pub redaction_event_id: Option<String>,
-    /// The arrival order (`events.id`) of
+    /// The arrival order of
     /// [`redaction_event_id`](Self::redaction_event_id), so a client can name the
     /// redaction in a read receipt (#1273). The timeline strips bare redaction
     /// rows, so this is the only place a client learns where one arrived.
@@ -384,6 +398,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineRow {
     fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
         Ok(TimelineRow {
             id: row.try_get("id")?,
+            arrival_order: row.try_get("arrival_order")?,
             event_id: row.try_get("event_id")?,
             room_id: row.try_get("room_id")?,
             sender: row.try_get("sender")?,
@@ -481,7 +496,7 @@ pub(crate) fn latest_edit_lateral() -> String {
 ///   single row; a plain JOIN would duplicate it and corrupt page size). When
 ///   set, `content`/`decrypted_body_text` are masked to `NULL` and
 ///   `redaction_event_id` / `redaction_arrival_order` are the redaction's id and
-///   `events.id`. Ordered by arrival, newest first, so a multiply-redacted row
+///   arrival order. Ordered by arrival, newest first, so a multiply-redacted row
 ///   reports the redaction a read receipt must name to cover all of them (#1273).
 /// * `edit` — the latest *valid* `m.replace` targeting `e`, resolved by the M8
 ///   rules: edit and target must be in the same room (relations are room-local);
@@ -523,7 +538,8 @@ fn timeline_select(extra_columns: &str) -> String {
     let latest_edit = latest_edit_lateral();
     let reaction_redacted = crate::event_visibility::event_is_redacted("rx");
     format!(
-        "SELECT e.id, e.event_id, e.room_id, e.sender, e.raw_event->>'state_key' AS state_key, \
+        "SELECT e.id, COALESCE(e.arrival_order, e.id) AS arrival_order, \
+            e.event_id, e.room_id, e.sender, e.raw_event->>'state_key' AS state_key, \
             e.raw_event->'unsigned'->'prev_content' AS prev_content, \
             e.origin_ts, e.event_type, \
             CASE WHEN r.event_id IS NOT NULL THEN NULL \
@@ -533,7 +549,7 @@ fn timeline_select(extra_columns: &str) -> String {
                  WHEN edit.new_body IS NOT NULL THEN edit.new_body \
                  ELSE e.decrypted_body_text END AS decrypted_body_text, \
             e.relates_to, e.redacts, r.event_id AS redaction_event_id, \
-            r.id AS redaction_arrival_order, \
+            r.arrival_order AS redaction_arrival_order, \
             sd.sender_trust, {extra_columns} \
             withheld.device_count AS withheld_device_count, \
             withheld.user_count AS withheld_user_count, \
@@ -549,9 +565,10 @@ fn timeline_select(extra_columns: &str) -> String {
      FROM events e \
      JOIN accounts ac ON ac.account_id = e.account_id \
      LEFT JOIN LATERAL ( \
-         SELECT rr.event_id, rr.id FROM events rr \
+         SELECT rr.event_id, COALESCE(rr.arrival_order, rr.id) AS arrival_order \
+         FROM events rr \
          WHERE {root_redaction} \
-         ORDER BY rr.id DESC \
+         ORDER BY COALESCE(rr.arrival_order, rr.id) DESC, rr.id DESC \
          LIMIT 1 \
      ) r ON TRUE \
      LEFT JOIN outgoing_room_key_withheld withheld \
@@ -700,27 +717,32 @@ impl Store {
     /// writes nothing — an unchanged duplicate delivery does
     /// no redundant indexing or summary work. See [`SEARCH_FANOUT_TAIL`].
     ///
-    /// Returns the row's `id` — its **arrival order**, the monotonic sequence in
-    /// which this account ingested events. Callers hand it to clients (ADR 0089)
+    /// For an event live sync delivered: its **arrival order** is the row's `id`,
+    /// the monotonic sequence in which this account ingested events. Callers hand it to clients (ADR 0089)
     /// so a read receipt can name an event in arrival order rather than in the
     /// `origin_ts` display order, which a backfilling bridge inverts. On a
-    /// duplicate delivery the existing row's id is read back, so the value is
+    /// duplicate delivery the existing row's position is read back, so the value is
     /// stable across re-delivery.
     pub async fn upsert_event(&self, ev: &NewEvent<'_>) -> Result<i64, StoreError> {
-        Ok(self.upsert_event_outcome(ev).await?.arrival_order)
+        Ok(self.upsert_event_outcome(ev, None).await?.arrival_order)
     }
 
     /// [`upsert_event`](Self::upsert_event), also reporting whether this call
     /// created the row. A pager counts what it recovered from this rather than
     /// from a count taken around its writes, which would also count rows that
     /// live sync stored meanwhile (ADR 0140).
+    ///
+    /// `backfilled_at` is the arrival position of a backfilled event, from
+    /// [`positions_before`](Self::positions_before); `None` leaves the event at
+    /// its own `id`. A row already stored keeps the position it has.
     pub async fn upsert_event_outcome(
         &self,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
     ) -> Result<UpsertedEvent, StoreError> {
         let mut tx = self.pool.begin().await?;
         crate::event_visibility::lock_redaction_scope(&mut tx, ev.account_id, ev.room_id).await?;
-        let outcome = Self::write_event(&mut tx, ev).await?;
+        let outcome = Self::write_event(&mut tx, ev, backfilled_at).await?;
         tx.commit().await?;
         Ok(outcome)
     }
@@ -731,6 +753,7 @@ impl Store {
     pub async fn upsert_decrypted_event(
         &self,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
         crypto: &EventCrypto<'_>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
         if ev.account_id != crypto.account_id
@@ -741,7 +764,7 @@ impl Store {
         }
         let mut tx = self.pool.begin().await?;
         crate::event_visibility::lock_redaction_scope(&mut tx, ev.account_id, ev.room_id).await?;
-        let outcome = Self::write_event(&mut tx, ev).await?;
+        let outcome = Self::write_event(&mut tx, ev, backfilled_at).await?;
         if !outcome.created {
             let matches: bool = sqlx_core::query_scalar::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM events WHERE account_id=$1 AND event_id=$2 \
@@ -789,6 +812,7 @@ impl Store {
     pub(crate) async fn write_event(
         db: &mut PgConnection,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
     ) -> Result<UpsertedEvent, StoreError> {
         let proofs = crate::event_visibility::capture_redaction_proofs();
         let sql = format!(
@@ -796,8 +820,8 @@ impl Store {
                INSERT INTO events \
                  (event_id, room_id, account_id, sender, origin_ts, event_type, \
                   content, raw_event, megolm_session_id, redacts, relates_to, \
-                  decrypted_body_text, inline_media_urls) \
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) \
+                  decrypted_body_text, inline_media_urls, arrival_order) \
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
                ON CONFLICT (account_id, event_id) DO UPDATE \
                  SET inline_media_urls = EXCLUDED.inline_media_urls \
                  WHERE events.inline_media_urls IS NULL \
@@ -805,6 +829,7 @@ impl Store {
                    AND events.event_type = EXCLUDED.event_type \
                RETURNING id, account_id, event_id, room_id, origin_ts, \
                          relates_to, redacts, decrypted_body_text, sender, event_type, raw_event, \
+                         COALESCE(arrival_order, id) AS position, \
                          (xmax = 0) AS created \
              ), summaries AS ( {ROOM_SUMMARY_TOUCH_TAIL} ), \
              display AS ( \
@@ -812,12 +837,12 @@ impl Store {
                FROM summaries WHERE inserted \
              ), \
              outbox AS ( {SEARCH_FANOUT_TAIL} ), proofs AS ( {proofs} ) \
-             SELECT ins.id, ins.created FROM ins LEFT JOIN display ON TRUE"
+             SELECT ins.id, ins.position, ins.created FROM ins LEFT JOIN display ON TRUE"
         );
         // `xmax = 0` holds for a row this statement inserted, not for one its
         // `ON CONFLICT` arm repaired.
-        let inserted: Option<(i64, bool)> =
-            sqlx_core::query_as::query_as::<Postgres, (i64, bool)>(&sql)
+        let inserted: Option<(i64, i64, bool)> =
+            sqlx_core::query_as::query_as::<Postgres, (i64, i64, bool)>(&sql)
                 .bind(ev.event_id)
                 .bind(ev.room_id)
                 .bind(ev.account_id)
@@ -834,10 +859,12 @@ impl Store {
                     ev.event_type,
                     ev.content.as_ref(),
                 ))
+                .bind(backfilled_at)
                 .fetch_optional(&mut *db)
                 .await?;
-        if let Some((arrival_order, created)) = inserted {
+        if let Some((id, arrival_order, created)) = inserted {
             return Ok(UpsertedEvent {
+                id,
                 arrival_order,
                 created,
             });
@@ -846,17 +873,81 @@ impl Store {
         // ingested. Read its arrival order back rather than reporting none: the
         // caller's contract is "where this event sits in arrival order", and that
         // is the same answer whether this delivery created the row or not.
-        let (id,) = sqlx_core::query_as::query_as::<Postgres, (i64,)>(
-            "SELECT id FROM events WHERE account_id = $1 AND event_id = $2",
+        let (id, arrival_order) = sqlx_core::query_as::query_as::<Postgres, (i64, i64)>(
+            "SELECT id, COALESCE(arrival_order, id) FROM events \
+             WHERE account_id = $1 AND event_id = $2",
         )
         .bind(ev.account_id)
         .bind(ev.event_id)
         .fetch_one(&mut *db)
         .await?;
         Ok(UpsertedEvent {
-            arrival_order: id,
+            id,
+            arrival_order,
             created: false,
         })
+    }
+
+    /// For each of `event_ids` already stored, the arrival position an older
+    /// event takes. A page of history runs newest first, so each event on it is
+    /// placed before the ones already passed (#1612).
+    pub async fn positions_before(
+        &self,
+        account_id: Uuid,
+        event_ids: &[String],
+    ) -> Result<HashMap<String, i64>, StoreError> {
+        let sql = format!(
+            "SELECT e.event_id, {} FROM events e \
+             WHERE e.account_id = $1 AND e.event_id = ANY($2)",
+            position_before_sql("e")
+        );
+        let rows: Vec<(String, i64)> = sqlx_core::query_as::query_as(&sql)
+            .bind(account_id)
+            .bind(event_ids)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// The arrival position of an event at `origin_ts`, from the next stored
+    /// event at or after that time. A walk resumed from a saved token no longer
+    /// knows which event it passed last, and this finds it. `None` when nothing
+    /// that new is stored.
+    pub async fn position_before_time(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        origin_ts: i64,
+    ) -> Result<Option<i64>, StoreError> {
+        let sql = format!(
+            "SELECT {} FROM events e \
+             WHERE e.account_id = $1 AND e.room_id = $2 AND e.origin_ts >= $3 \
+             ORDER BY e.origin_ts, e.id LIMIT 1",
+            position_before_sql("e")
+        );
+        Ok(sqlx_core::query_scalar::query_scalar(&sql)
+            .bind(account_id)
+            .bind(room_id)
+            .bind(origin_ts)
+            .fetch_optional(&self.pool)
+            .await?)
+    }
+
+    /// The arrival position of an event missing from a limited sync: before the
+    /// earliest stored event of the batch that sync did return (ADR 0140).
+    /// `None` for a lag probe, which has no batch.
+    pub async fn position_before_gap_batch(&self, gap_id: i64) -> Result<Option<i64>, StoreError> {
+        let sql = format!(
+            "SELECT min({}) FROM room_timeline_gaps g \
+             JOIN events e ON e.account_id = g.account_id \
+                          AND e.event_id = ANY(g.batch_event_ids) \
+             WHERE g.id = $1",
+            position_before_sql("e")
+        );
+        Ok(sqlx_core::query_scalar::query_scalar(&sql)
+            .bind(gap_id)
+            .fetch_one(&self.pool)
+            .await?)
     }
 
     /// Persist the original ciphertext envelope for a UTD. Idempotent: the
@@ -1201,10 +1292,11 @@ impl Store {
                    utd_reason = NULL, utd_reason_detail = NULL \
                WHERE account_id = $1 AND event_id = $2 AND room_id = $8 AND content IS NULL \
                RETURNING account_id, event_id, room_id, origin_ts, id, \
+                         COALESCE(arrival_order, id) AS position, \
                          relates_to, redacts, decrypted_body_text, sender, event_type, raw_event \
              ), summaries AS ( {ROOM_SUMMARY_TOUCH_TAIL} ), proofs AS ( {proofs} ), \
              outbox AS ( {SEARCH_FANOUT_TAIL} ) \
-             SELECT id FROM ins"
+             SELECT position FROM ins"
         );
         let arrival_order = sqlx_core::query_scalar::query_scalar(&sql)
             .bind(account_id)

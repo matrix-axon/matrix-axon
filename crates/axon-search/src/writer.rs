@@ -436,6 +436,7 @@ mod tests {
         TimelineRow {
             room_key_withheld: None,
             id: 1,
+            arrival_order: 1,
             event_id: "$e".to_owned(),
             room_id: "!r".to_owned(),
             sender: "@u:x".to_owned(),

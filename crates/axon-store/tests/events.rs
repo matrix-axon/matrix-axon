@@ -2127,3 +2127,118 @@ async fn get_event_by_mxc_url_finds_preview_images_added_by_an_edit() {
             .is_none());
     }
 }
+
+/// A backfilled row reports the arrival position it was given, on every path a
+/// client reads one from, and keeps it (#1612). Its row id stays its own.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_backfilled_event_reports_its_arrival_position() {
+    let store = common::migrated_store().await;
+    let pool = common::raw_pool().await;
+    let account_id = common::test_account(&store, "position").await;
+    let room_id = format!("!room-{}:localhost", Uuid::new_v4());
+    let ids = ["live", "older", "redaction"].map(|n| format!("${n}-{}:localhost", Uuid::new_v4()));
+    let [live, older, redaction] = &ids;
+    let event = |event_id, origin_ts| NewEvent {
+        event_id,
+        room_id: &room_id,
+        account_id,
+        sender: "@alice:localhost",
+        origin_ts,
+        event_type: "m.room.encrypted",
+        content: None,
+        raw_event: json!({ "type": "m.room.encrypted", "event_id": event_id }),
+        megolm_session_id: None,
+        redacts: None,
+        relates_to: None,
+        decrypted_body_text: None,
+    };
+
+    let first = store
+        .upsert_event_outcome(&event(live, 2_000), None)
+        .await
+        .expect("live");
+    assert_eq!(first.arrival_order, first.id);
+    let at = first.id - 1;
+
+    let placed = store
+        .upsert_event_outcome(&event(older, 1_000), Some(at))
+        .await
+        .expect("backfilled");
+    assert!(placed.created && placed.id > first.id);
+    assert_eq!(placed.arrival_order, at);
+    // Neither a live redelivery nor another walk moves it.
+    for again in [None, Some(1)] {
+        let repeat = store
+            .upsert_event_outcome(&event(older, 1_000), again)
+            .await
+            .expect("repeat");
+        assert_eq!((repeat.created, repeat.arrival_order), (false, at));
+    }
+
+    let before = store
+        .positions_before(account_id, &ids)
+        .await
+        .expect("positions");
+    assert_eq!(before.len(), 2);
+    // Level with the backfilled event, so a long run of backfill does not sink.
+    assert_eq!((before[live], before[older]), (at, at));
+    for (origin_ts, expected) in [(500, Some(at)), (1_500, Some(at)), (2_001, None)] {
+        assert_eq!(
+            store
+                .position_before_time(account_id, &room_id, origin_ts)
+                .await
+                .expect("position"),
+            expected
+        );
+    }
+
+    // Decrypting it later reports the same position on the live frame.
+    let decrypted = store
+        .update_decrypted_event(
+            account_id,
+            older,
+            &json!({ "msgtype": "m.text", "body": "hi" }),
+            "m.room.message",
+            Some("hi"),
+            None,
+        )
+        .await
+        .expect("decrypt");
+    assert_eq!(decrypted, Some(at));
+
+    // A redaction that backfill stored reports its position, not its row id.
+    let mut masks = event(redaction, 1_500);
+    masks.event_type = "m.room.redaction";
+    masks.content = Some(json!({}));
+    masks.raw_event = json!({ "type": "m.room.redaction", "redacts": older });
+    masks.redacts = Some(older);
+    store
+        .upsert_event_outcome(&masks, Some(at))
+        .await
+        .expect("redaction");
+
+    let rows = store
+        .room_timeline(account_id, &room_id, None, 10)
+        .await
+        .expect("timeline");
+    let read: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.event_id.as_str(),
+                row.arrival_order,
+                row.redaction_arrival_order,
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (live.as_str(), first.id, None),
+            (older.as_str(), at, Some(at))
+        ]
+    );
+
+    common::cleanup_account(&pool, account_id).await;
+}

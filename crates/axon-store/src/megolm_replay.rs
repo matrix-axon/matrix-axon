@@ -166,15 +166,17 @@ impl Store {
     pub async fn upsert_pending_event(
         &self,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
         decode: fn(&str) -> Option<Vec<u8>>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
-        self.write_pending_event(ev, decode, PendingRepeat::Exact)
+        self.write_pending_event(ev, backfilled_at, decode, PendingRepeat::Exact)
             .await
     }
 
     async fn write_pending_event(
         &self,
         ev: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
         decode: fn(&str) -> Option<Vec<u8>>,
         repeat: PendingRepeat,
     ) -> Result<TimelineWriteOutcome, StoreError> {
@@ -196,7 +198,7 @@ impl Store {
                 return Ok(TimelineWriteOutcome::Mismatch);
             }
         }
-        let outcome = Self::write_event(&mut tx, ev).await?;
+        let outcome = Self::write_event(&mut tx, ev, backfilled_at).await?;
         if !outcome.created {
             // A duplicate must not attach its reason or ciphertext to a
             // different envelope, or emit a UTD over a recovered event.
@@ -205,7 +207,7 @@ impl Store {
                  AND content IS NULL AND raw_event=$4)",
             )
             .bind(ev.account_id)
-            .bind(outcome.arrival_order)
+            .bind(outcome.id)
             .bind(ev.room_id)
             .bind(&ev.raw_event)
             .fetch_one(&mut *tx)
@@ -214,9 +216,7 @@ impl Store {
                 return match repeat {
                     PendingRepeat::Exact => Ok(TimelineWriteOutcome::Mismatch),
                     #[cfg(any(test, feature = "bridge-spike"))]
-                    PendingRepeat::Bridge => {
-                        bridge::pending_repeat(&mut tx, ev, outcome.arrival_order).await
-                    }
+                    PendingRepeat::Bridge => bridge::pending_repeat(&mut tx, ev, outcome.id).await,
                 };
             }
         }

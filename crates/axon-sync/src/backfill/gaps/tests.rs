@@ -6,7 +6,7 @@
 //!
 //! Require Postgres (`DATABASE_URL`) and are `#[ignore]`d by default.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::Mutex;
 
@@ -457,6 +457,37 @@ impl Harness {
                     .ok()
             })
             .collect()
+    }
+
+    /// The arrival order a client reads for each of a room's events, by
+    /// upstream position.
+    pub(crate) async fn arrivals(&self, tag: &str) -> BTreeMap<usize, i64> {
+        let prefix = format!("${tag}-");
+        self.store
+            .room_timeline(self.account_id, self.room(tag), None, 200)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| {
+                let position = row.event_id.strip_prefix(&prefix).unwrap();
+                let position = position.strip_suffix(":localhost").unwrap();
+                (position.parse().unwrap(), row.arrival_order)
+            })
+            .collect()
+    }
+
+    /// Change one upstream event before it is served.
+    pub(crate) fn edit(&self, tag: &str, i: usize, change: impl FnOnce(&mut Value)) {
+        let room_id = self.room(tag).to_owned();
+        change(
+            &mut self
+                .upstream
+                .lock()
+                .unwrap()
+                .rooms
+                .get_mut(&room_id)
+                .unwrap()[i],
+        );
     }
 
     pub(crate) async fn gaps(&self) -> Vec<TimelineGap> {
@@ -1252,5 +1283,129 @@ async fn ordinary_backfill_skips_an_event_the_store_can_never_accept() {
     assert_eq!(failures.attempts().await, 1, "tried once");
     assert_eq!(h.stored("n").await, &range(4, 5) | &range(6, 12));
     failures.remove().await;
+    h.finish().await;
+}
+
+/// Whether every event in `older` sits below every event in `newer`.
+fn ranks_below(
+    arrivals: &BTreeMap<usize, i64>,
+    older: std::ops::Range<usize>,
+    newer: std::ops::Range<usize>,
+) -> bool {
+    let highest = older.map(|i| arrivals[&i]).max().unwrap();
+    let lowest = newer.map(|i| arrivals[&i]).min().unwrap();
+    highest < lowest
+}
+
+/// #1612: backfill stores a room's older events after its live messages. They
+/// still rank below them, on the first page and on one resumed from a saved
+/// token, so a read receipt that names the highest names the live message. The
+/// homeserver's order decides, not the events' own clocks.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn backfilled_history_ranks_below_the_live_messages_it_precedes() {
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 10);
+    // Stamped an hour ahead by its own server, so it displays last.
+    h.edit("a", 7, |event| {
+        event["origin_server_ts"] = json!(1_700_003_600_000_u64)
+    });
+    h.sync(&[deliver("a", 8, 10)]).await;
+    let live = h.arrivals("a").await;
+
+    for _ in 0..3 {
+        assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    }
+    assert_eq!(h.stored("a").await, range(0, 10));
+    let arrivals = h.arrivals("a").await;
+    assert_eq!((arrivals[&8], arrivals[&9]), (live[&8], live[&9]));
+    assert!(ranks_below(&arrivals, 0..8, 8..10), "{arrivals:?}");
+    // Clients use -1 for "no position yet".
+    assert!(arrivals.values().all(|order| *order >= 0), "{arrivals:?}");
+
+    // A live event after all that is still the newest.
+    h.append("a", 1);
+    h.sync(&[deliver("a", 10, 11)]).await;
+    assert!(ranks_below(&h.arrivals("a").await, 0..10, 10..11));
+    h.finish().await;
+}
+
+/// A page can reach an event before live sync delivers it. Nothing newer is
+/// stored, so it stays above what is.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_event_backfill_reaches_before_live_sync_ranks_above_stored_ones() {
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 4);
+    h.sync(&[deliver("a", 2, 4)]).await;
+    h.append("a", 2);
+    // Stamped before everything stored.
+    h.edit("a", 5, |event| event["origin_server_ts"] = json!(1_u64));
+    // Upstream 2..6: two undelivered events, then the two stored ones.
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    let reached = h.arrivals("a").await;
+    assert!(ranks_below(&reached, 2..4, 4..5), "{reached:?}");
+    assert!(ranks_below(&reached, 4..5, 5..6), "{reached:?}");
+
+    // Live delivery then changes nothing.
+    h.sync(&[deliver("a", 4, 6)]).await;
+    assert_eq!(h.arrivals("a").await, reached);
+    h.finish().await;
+}
+
+/// An event stored undecryptable can come back on the page in another form,
+/// which reports no position for the row. The page still finds where it sits.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_stored_event_that_changed_upstream_still_places_older_ones() {
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 4);
+    for i in 2..4 {
+        h.edit("a", i, |event| {
+            event["type"] = json!("m.room.encrypted");
+            event["content"] = json!({
+                "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "x", "session_id": "s",
+            });
+        });
+    }
+    h.sync(&[deliver("a", 2, 4)]).await;
+    for i in 2..4 {
+        h.edit("a", i, |event| event["content"]["ciphertext"] = json!("y"));
+    }
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    let arrivals = h.arrivals("a").await;
+    assert!(ranks_below(&arrivals, 0..2, 2..4), "{arrivals:?}");
+    h.finish().await;
+}
+
+/// The events a limited sync skipped are filled in after its newest ones are
+/// stored. They rank between the two, whatever their own clocks say.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_filled_hole_ranks_between_the_events_around_it() {
+    let mut h = Harness::new(&["a"]).await;
+    let mut watcher = h.watcher().await;
+    h.append("a", 10);
+    let first = h.sync(&[deliver("a", 5, 10)]).await;
+    watcher.observe(&first).await;
+    h.append("a", 20);
+    h.edit("a", 24, |event| {
+        event["origin_server_ts"] = json!(1_700_003_600_000_u64)
+    });
+    let limited = h.sync(&[deliver("a", 25, 30).limited()]).await;
+    watcher.observe(&limited).await;
+
+    h.fill().await;
+    assert!(h.gaps().await.is_empty());
+    let arrivals = h.arrivals("a").await;
+    assert_eq!(h.stored("a").await, range(5, 30));
+    assert!(ranks_below(&arrivals, 10..25, 25..30), "{arrivals:?}");
+    // Level with the last event before the hole is as low as it may go: ties
+    // go to the later one in display order.
+    let last_before = arrivals[&9];
+    assert!(
+        (10..25).all(|i| arrivals[&i] >= last_before),
+        "{arrivals:?}"
+    );
     h.finish().await;
 }

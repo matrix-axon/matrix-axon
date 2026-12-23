@@ -171,3 +171,30 @@ It still does not infer what the client displayed.
 
 Not covered: a redaction whose target is not loaded, other folded relations (edits, reactions, and redactions of those), and redactions of thread replies, which the room view does not display.
 These are recorded in #1273.
+
+## Amendment — backfilled events are placed before newer ones (2026-12-23, #1612)
+
+This ADR took `events.id` for arrival order on the assumption that Axon stores events in the homeserver's stream order.
+Live sync does.
+History backfill (ADR 0043) and the pages that fill a limited sync's hole (ADR 0140) store older events later, so their ids rank above the newer messages Axon already held.
+In a room just joined, the greatest `arrival_order` on screen was then a room-creation event.
+The receipt named it, the homeserver went on counting the message, and the badge came back until something newer arrived.
+
+`events.arrival_order` now holds a backfilled event's position, and `EventDto.arrival_order` is that position, or `events.id` when the column is null.
+A backward page runs newest first, so each event on it takes a position just below the lowest one already passed: `id - 1` below an event at its own id, and the same position as an event that backfill placed.
+The order comes from the homeserver's page, not from `origin_ts`, because another server's clock can run ahead of the message that follows it.
+Two cases have no such event on the page:
+
+- **A page resumed from a saved token** starts from the next stored event by `origin_ts`. The first page of a gap row starts from the batch its limited sync returned.
+- **A page from the live end** can hold events that live sync has not delivered yet, ahead of the first stored one. They are stored oldest first and keep their own ids, as if live sync had delivered them.
+
+Consequences:
+
+- **No client changes.** The values stay on the scale of `events.id`, so positions a client has saved, such as a thread's `arrival_through` (ADR 0096), still compare. They are never negative, because clients use -1 for "no position".
+- **Positions are no longer unique.** A run of backfilled events shares one. Clients already give a tie to the later event in display order, which is the newer one.
+- **`events.id` is still the row key and the cursor tiebreak.** Only arrival order moved.
+- **Rows stored before the column existed keep their ids**, since nothing recorded which of them were backfilled. A room already stuck clears when a newer event is read.
+- **Live events stored out of order (#505) are unaffected**, and so is a late event that is never displayed (#886).
+
+Rejected: giving backfilled events negative positions, as Synapse's own stream order does.
+Released clients would never send a receipt for a room whose displayed events were all backfilled.
