@@ -958,6 +958,8 @@ describe('RoomList', () => {
     const move = vi.spyOn(services.favourites, 'move')
     const link = container.querySelector('.room-link')!
     fireEvent.keyDown(link, { key: 'ArrowDown', altKey: true })
+    // The row ignores a drop that no drag preceded, whatever the guard does.
+    fireEvent.dragStart(link)
     fireEvent.drop(link)
     expect(move).not.toHaveBeenCalled()
 
@@ -1008,6 +1010,8 @@ describe('RoomList', () => {
     const move = vi.spyOn(services.favourites, 'move')
     const link = container.querySelector('.room-link')!
     fireEvent.keyDown(link, { key: 'ArrowDown', altKey: true })
+    // The row ignores a drop that no drag preceded, whatever the guard does.
+    fireEvent.dragStart(link)
     fireEvent.drop(link)
     expect(move).not.toHaveBeenCalled()
 

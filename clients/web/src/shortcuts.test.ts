@@ -248,7 +248,7 @@ describe('SHORTCUTS', () => {
     const rooms = SHORTCUTS.find((group) => group.group === 'Rooms')
     expect(rooms?.rows.map((row) => row.keys)).toContain(KEYS.reorderFavorites)
     expect(rooms?.rows.map((row) => row.description)).toContain(
-      'Move the focused room in the favorite list (Favs on)',
+      'Move the focused room in the favorite list (Favs on, favorites not sorted by recent activity)',
     )
   })
 

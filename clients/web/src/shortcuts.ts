@@ -512,11 +512,13 @@ export const SHORTCUTS: { group: string; rows: ShortcutHelp[] }[] = [
       },
       {
         keys: KEYS.reorderFavorites,
-        description: 'Show or hide favorite reordering controls (Favs on)',
+        description:
+          'Show or hide favorite reordering controls (Favs on, favorites not sorted by recent activity)',
       },
       {
         keys: 'Alt-↑ / Alt-↓',
-        description: 'Move the focused room in the favorite list (Favs on)',
+        description:
+          'Move the focused room in the favorite list (Favs on, favorites not sorted by recent activity)',
       },
     ],
   },

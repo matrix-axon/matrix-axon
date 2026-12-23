@@ -75,7 +75,10 @@ export interface FavouriteRoomList {
 
 export interface FavouriteStore {
   canReorder: ReadonlySignal<boolean>
-  /** Session-only move controls; cleared whenever favorite promotion is off. */
+  /**
+   * Session-only move controls; cleared whenever favorite promotion is off or
+   * favorites are sorted by recent activity.
+   */
   reordering: Signal<boolean>
   toggleReordering(): void
   error: Signal<string | null>
