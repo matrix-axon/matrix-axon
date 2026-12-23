@@ -727,17 +727,19 @@ export interface paths {
         /**
          * Get notification settings
          * @description The account's default notification mode for each kind of room: group or
-         *     one-to-one (exactly two members), each encrypted or not.
+         *     one-to-one (exactly two members), each encrypted or not. `all_disabled`
+         *     says whether the account has turned off every notification.
          */
         get: operations["get_notification_settings"];
         /**
          * Set notification settings
-         * @description Change the account's default notification modes. Only the defaults named
-         *     change. A default is `all` or `mentions_and_keywords`: Matrix cannot store
-         *     a default of `mute`. Answers with the settings as they stand after the
-         *     write. Each default is its own homeserver write, so a failure part-way,
-         *     including a `409`, may leave the earlier ones written; read the settings
-         *     again after an error.
+         * @description Change the account's default notification modes, or turn every notification
+         *     off or back on with `all_disabled`. Only the settings named change. A
+         *     default is `all` or `mentions_and_keywords`: Matrix cannot store a default
+         *     of `mute`. Answers with the settings as they stand after the write.
+         *     `all_disabled` and each default are separate homeserver writes, made in
+         *     that order, so a failure part-way, including a `409`, may leave the earlier
+         *     ones written; read the settings again after an error.
          */
         put: operations["set_notification_settings"];
         post?: never;
@@ -7796,6 +7798,12 @@ export interface components {
          *     does not know is refused rather than dropped.
          */
         SetNotificationSettingsRequest: {
+            /**
+             * @description `true` turns off every notification for the account, mentions included,
+             *     by enabling the `.m.rule.master` push rule; `false` turns them back on.
+             *     The defaults and the room modes are kept and apply again then. Absent
+             *     or `null` leaves it as it is.
+             */
             all_disabled?: boolean | null;
             defaults?: null | components["schemas"]["NotificationDefaultsChangeRequest"];
         };
@@ -10437,7 +10445,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the defaults named may already be written; read the settings again */
+            /** @description The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the settings named may already be written; read the settings again */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10446,7 +10454,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Upstream homeserver error. Defaults named before the failing one may already be written; read the settings again */
+            /** @description Upstream homeserver error. Settings written before the failing one stay written; read the settings again */
             502: {
                 headers: {
                     [name: string]: unknown;

@@ -2795,7 +2795,7 @@
           "notification-settings"
         ],
         "summary": "Get notification settings",
-        "description": "The account's default notification mode for each kind of room: group or\none-to-one (exactly two members), each encrypted or not.",
+        "description": "The account's default notification mode for each kind of room: group or\none-to-one (exactly two members), each encrypted or not. `all_disabled`\nsays whether the account has turned off every notification.",
         "operationId": "get_notification_settings",
         "parameters": [
           {
@@ -2885,7 +2885,7 @@
           "notification-settings"
         ],
         "summary": "Set notification settings",
-        "description": "Change the account's default notification modes. Only the defaults named\nchange. A default is `all` or `mentions_and_keywords`: Matrix cannot store\na default of `mute`. Answers with the settings as they stand after the\nwrite. Each default is its own homeserver write, so a failure part-way,\nincluding a `409`, may leave the earlier ones written; read the settings\nagain after an error.",
+        "description": "Change the account's default notification modes, or turn every notification\noff or back on with `all_disabled`. Only the settings named change. A\ndefault is `all` or `mentions_and_keywords`: Matrix cannot store a default\nof `mute`. Answers with the settings as they stand after the write.\n`all_disabled` and each default are separate homeserver writes, made in\nthat order, so a failure part-way, including a `409`, may leave the earlier\nones written; read the settings again after an error.",
         "operationId": "set_notification_settings",
         "parameters": [
           {
@@ -2959,7 +2959,7 @@
             }
           },
           "409": {
-            "description": "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the defaults named may already be written; read the settings again",
+            "description": "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the settings named may already be written; read the settings again",
             "content": {
               "application/json": {
                 "schema": {
@@ -2969,7 +2969,7 @@
             }
           },
           "502": {
-            "description": "Upstream homeserver error. Defaults named before the failing one may already be written; read the settings again",
+            "description": "Upstream homeserver error. Settings written before the failing one stay written; read the settings again",
             "content": {
               "application/json": {
                 "schema": {
@@ -21869,7 +21869,8 @@
             "type": [
               "boolean",
               "null"
-            ]
+            ],
+            "description": "`true` turns off every notification for the account, mentions included,\nby enabling the `.m.rule.master` push rule; `false` turns them back on.\nThe defaults and the room modes are kept and apply again then. Absent\nor `null` leaves it as it is."
           },
           "defaults": {
             "oneOf": [

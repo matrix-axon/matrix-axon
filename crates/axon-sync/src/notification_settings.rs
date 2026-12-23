@@ -414,10 +414,24 @@ fn account_shows(
 }
 
 /// Write each setting `change` names that the view does not already hold.
+/// The master rule goes first: a ruleset without one fails that write before
+/// the homeserver is asked for anything, so no default is left half-applied.
 async fn write_account(
     settings: &NotificationSettings,
     change: AccountNotificationSettingsChange,
 ) -> Result<(), GatewayError> {
+    if let Some(disabled) = change.all_disabled {
+        if all_disabled(settings).await != disabled {
+            settings
+                .set_push_rule_enabled(
+                    RuleKind::Override,
+                    PredefinedOverrideRuleId::Master.as_str(),
+                    disabled,
+                )
+                .await
+                .map_err(map_settings_err)?;
+        }
+    }
     for kind in RoomKind::ALL {
         let Some(mode) = change.defaults.get(kind) else {
             continue;
@@ -433,18 +447,6 @@ async fn write_account(
             )
             .await
             .map_err(map_settings_err)?;
-    }
-    if let Some(disabled) = change.all_disabled {
-        if all_disabled(settings).await != disabled {
-            settings
-                .set_push_rule_enabled(
-                    RuleKind::Override,
-                    PredefinedOverrideRuleId::Master.as_str(),
-                    disabled,
-                )
-                .await
-                .map_err(map_settings_err)?;
-        }
     }
     Ok(())
 }

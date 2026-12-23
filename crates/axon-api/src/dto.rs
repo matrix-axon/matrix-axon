@@ -2153,6 +2153,10 @@ pub struct NotificationDefaultsChangeRequest {
 pub struct SetNotificationSettingsRequest {
     #[serde(default)]
     pub defaults: Option<NotificationDefaultsChangeRequest>,
+    /// `true` turns off every notification for the account, mentions included,
+    /// by enabling the `.m.rule.master` push rule; `false` turns them back on.
+    /// The defaults and the room modes are kept and apply again then. Absent
+    /// or `null` leaves it as it is.
     #[serde(default)]
     pub all_disabled: Option<bool>,
 }

@@ -202,7 +202,8 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
     "defaults": {
       "group": { "encrypted": "all", "unencrypted": "all" },
       "one_to_one": { "encrypted": "all", "unencrypted": "all" }
-    }
+    },
+    "all_disabled": false
   }
   ```
 

@@ -7031,6 +7031,63 @@ mod notification_settings_tests {
         }
     }
 
+    /// A ruleset without the master rule cannot turn everything off. The error
+    /// names the rule, and the defaults in the same change are not written.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn disabling_everything_without_a_master_rule_writes_nothing() {
+        let writes = Writes::default();
+        let (gateway, manager, account_id) = joined(writes.clone()).await;
+        let mut changes = matrix_sdk::StateChanges::default();
+        changes.account_data.insert(
+            "m.push_rules".into(),
+            serde_json::from_value(json!({
+                "type": "m.push_rules",
+                "content": { "global": { "underride": [{
+                    "rule_id": ".m.rule.message",
+                    "default": true,
+                    "enabled": true,
+                    "conditions": [
+                        { "kind": "event_match", "key": "type", "pattern": "m.room.message" }
+                    ],
+                    "actions": ["notify"]
+                }] } }
+            }))
+            .unwrap(),
+        );
+        manager
+            .cached(account_id)
+            .expect("injected client")
+            .state_store()
+            .save_changes(&changes)
+            .await
+            .unwrap();
+        assert!(
+            !gateway
+                .notification_settings(account_id)
+                .await
+                .unwrap()
+                .all_disabled
+        );
+
+        let change = AccountNotificationSettingsChange {
+            all_disabled: Some(true),
+            defaults: NotificationDefaultsChange {
+                group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
+                ..Default::default()
+            },
+        };
+        let err = gateway
+            .set_notification_settings(account_id, change)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, GatewayError::Upstream(message) if message.contains(".m.rule.master")),
+            "{err:?}"
+        );
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
     /// Only the kinds whose default changes are written, and the room's
     /// effective mode follows its kind's default.
     #[tokio::test]
