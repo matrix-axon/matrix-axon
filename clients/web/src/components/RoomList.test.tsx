@@ -971,6 +971,47 @@ describe('RoomList', () => {
     )
   })
 
+  it('sorts favorites by recent activity when the setting is on, without reordering', async () => {
+    const quiet = {
+      ...OPS,
+      last_activity_ts: 10,
+      tags: [{ name: 'm.favourite', order: 0.2 }],
+    }
+    const busy = {
+      ...OTHER,
+      last_activity_ts: 20,
+      tags: [{ name: 'm.favourite', order: 0.8 }],
+    }
+    const plain = { ...LOUNGE, last_activity_ts: 30 }
+    const { services, container, findByText, getByRole } = renderPage([
+      quiet,
+      plain,
+      busy,
+    ])
+    await findByText('Ops')
+    const titles = () =>
+      [...container.querySelectorAll('.room-name')].map((el) => el.textContent)
+    const reorder = getByRole('button', {
+      name: 'Reorder favorites',
+      exact: true,
+    }) as HTMLButtonElement
+    expect(titles()).toEqual(['Ops', 'Work', '#lounge:hs'])
+    expect(reorder.disabled).toBe(false)
+
+    services.settings.favoritesByActivity.value = true
+    await waitFor(() => expect(titles()).toEqual(['Work', 'Ops', '#lounge:hs']))
+    expect(
+      getByRole('separator', { name: 'unpinned rooms', exact: true }),
+    ).toBeTruthy()
+    expect(reorder.disabled).toBe(true)
+    expect(reorder.title).toContain('sorted by recent activity')
+
+    // The saved order comes back with the setting off.
+    services.settings.favoritesByActivity.value = false
+    await waitFor(() => expect(titles()).toEqual(['Ops', 'Work', '#lounge:hs']))
+    expect(reorder.disabled).toBe(false)
+  })
+
   it('preserves account narrowing while temporarily showing all available accounts', async () => {
     const { services, findByText, queryByText } = renderPage(
       undefined,

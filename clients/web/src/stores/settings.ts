@@ -103,8 +103,13 @@ export interface SettingsV1 {
   roomSort: RoomSort
   /** Persisted room-list filter category (ADR 0042). */
   roomFilter: RoomFilter
-  /** Promote favorites in their manual order, independently of the category. */
+  /** Promote favorites, independently of the category. */
   favoritesFirst: boolean
+  /**
+   * Order promoted favorites by recent activity rather than their manual
+   * order. No effect while `favoritesFirst` is off.
+   */
+  favoritesByActivity: boolean
   /** Name query overrides the category; null uses the category. */
   roomNameFilter: string | null
   /** Account narrowing shared by the room list and space rail. */
@@ -266,6 +271,7 @@ const DEFAULTS: SettingsV1 = {
   roomSort: 'recent',
   roomFilter: 'all',
   favoritesFirst: true,
+  favoritesByActivity: false,
   roomNameFilter: null,
   roomAccountFilter: 'all',
   sidebarCollapsed: false,
@@ -446,6 +452,10 @@ function parse(
       typeof v1.favoritesFirst === 'boolean'
         ? v1.favoritesFirst
         : DEFAULTS.favoritesFirst,
+    favoritesByActivity:
+      typeof v1.favoritesByActivity === 'boolean'
+        ? v1.favoritesByActivity
+        : DEFAULTS.favoritesByActivity,
     roomNameFilter:
       typeof v1.roomNameFilter === 'string' && v1.roomNameFilter.trim() !== ''
         ? v1.roomNameFilter
@@ -565,6 +575,7 @@ export interface SettingsStore {
   roomSort: Signal<RoomSort>
   roomFilter: Signal<RoomFilter>
   favoritesFirst: Signal<boolean>
+  favoritesByActivity: Signal<boolean>
   roomNameFilter: Signal<string | null>
   roomAccountFilter: Signal<string>
   sidebarCollapsed: Signal<boolean>
@@ -644,6 +655,7 @@ export function createSettingsStore(
   const roomSort = signal<RoomSort>(initial.roomSort)
   const roomFilter = signal<RoomFilter>(initial.roomFilter)
   const favoritesFirst = signal(initial.favoritesFirst)
+  const favoritesByActivity = signal(initial.favoritesByActivity)
   const roomNameFilter = signal(initial.roomNameFilter)
   const roomAccountFilter = signal(initial.roomAccountFilter)
   const sidebarCollapsed = signal<boolean>(initial.sidebarCollapsed)
@@ -707,6 +719,7 @@ export function createSettingsStore(
       roomSort: roomSort.value,
       roomFilter: roomFilter.value,
       favoritesFirst: favoritesFirst.value,
+      favoritesByActivity: favoritesByActivity.value,
       roomNameFilter: roomNameFilter.value,
       roomAccountFilter: roomAccountFilter.value,
       sidebarCollapsed: sidebarCollapsed.value,
@@ -761,6 +774,7 @@ export function createSettingsStore(
     roomSort,
     roomFilter,
     favoritesFirst,
+    favoritesByActivity,
     roomNameFilter,
     roomAccountFilter,
     sidebarCollapsed,

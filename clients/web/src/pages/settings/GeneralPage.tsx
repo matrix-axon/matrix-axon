@@ -350,6 +350,20 @@ export function RoomSettings() {
       <label class="setting-row">
         <input
           type="checkbox"
+          checked={settings.favoritesByActivity.value}
+          onChange={(event) =>
+            (settings.favoritesByActivity.value = event.currentTarget.checked)
+          }
+        />
+        Sort favorites by recent activity
+      </label>
+      <p class="muted">
+        When Favs is on in the room list, show the most recently active
+        favorites first instead of using your custom order.
+      </p>
+      <label class="setting-row">
+        <input
+          type="checkbox"
           checked={settings.cacheRoomList.value}
           onChange={(event) =>
             (settings.cacheRoomList.value = event.currentTarget.checked)

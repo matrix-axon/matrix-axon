@@ -253,6 +253,7 @@ shows it.
 - **Galleries in the TUI.** The TUI has no gallery grouping, so this is `n/a` rather than a demo gap.
 - **Web Favs toggle and room-list preference restoration.** The desktop `rooms` scene shows sort and category controls.
   Combining the independent Favs toggle with another filter, disabling favorite promotion, and restoring sort/name/account choices after reload remain **not covered** by the recordings.
+  Sorting favorites by recent activity (**Settings → General → Rooms**), which disables Reorder, is also not shown.
   The distinct Favs toggle styling, reorder-mode reset, native link dragging, and preservation of preferences written by another tab also remain uncovered.
 - **Sort, filter, and the name filter on web mobile.** The controls are all
   there and all work; they are simply the same demonstration as the desktop

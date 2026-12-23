@@ -445,6 +445,7 @@ export function createFavouriteStore(deps: {
   settings: {
     pinnedRooms: Signal<string[]>
     favoritesFirst: ReadonlySignal<boolean>
+    favoritesByActivity: ReadonlySignal<boolean>
   }
   accounts: {
     accounts: ReadonlySignal<readonly { account_id: string; state: string }[]>
@@ -454,7 +455,10 @@ export function createFavouriteStore(deps: {
 }): FavouriteStore {
   const { api, live, rooms, settings, accounts } = deps
   const reordering = signal(false)
-  const canReorder = computed(() => settings.favoritesFirst.value)
+  // Sorted by activity, the favorites show no manual order to change.
+  const canReorder = computed(
+    () => settings.favoritesFirst.value && !settings.favoritesByActivity.value,
+  )
   effect(() => {
     if (!canReorder.value && reordering.value) reordering.value = false
   })

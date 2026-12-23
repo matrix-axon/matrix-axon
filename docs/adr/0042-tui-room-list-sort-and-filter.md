@@ -129,6 +129,8 @@ At the user's explicit request, sort, category, Favs, name query, and account se
 The restored name query remains visible in the search field with a clear control; it overrides the category until cleared.
 This deliberately preserves a narrowed room list even when a deep link or notification opens a room outside the query, so unread rooms outside that query remain hidden until the query is cleared.
 Favs is an independent favorites-first toggle, not a favorites-only category, and is outside the category shortcut cycle.
+A browser-local setting, off by default, orders those promoted favorites by recent activity instead of their manual order, whatever the active sort.
+It changes no `m.favourite` order, and reordering is disabled while it is on.
 An unknown or unavailable saved account uses an All-accounts fallback without overwriting the saved selection, so temporary account deactivation does not lose the preference.
 Name-query saves are debounced and flushed on blur or page hide; saves merge only fields changed by this tab into the latest local settings envelope to preserve unrelated changes from another tab.
 

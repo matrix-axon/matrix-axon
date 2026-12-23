@@ -370,6 +370,48 @@ describe('sortRooms (ADRs 0038/0042)', () => {
     expect(isFavourite(favourite)).toBe(true)
   })
 
+  it('orders the favourite prefix by recent activity under every sort when asked', () => {
+    const favourite = (id: string, ts: number, order?: number) =>
+      room({
+        room_id: `!${id}:hs`,
+        name: id,
+        last_activity_ts: ts,
+        tags: [{ name: 'm.favourite', order }],
+      })
+    const old = favourite('old', 1, 0.1)
+    const newest = favourite('newest', 80, 0.9)
+    const unordered = favourite('unordered', 25)
+    const local = room({
+      room_id: '!local:hs',
+      name: 'local',
+      last_activity_ts: 40,
+    })
+    // Newer than every favourite, and still below them.
+    const plain = room({
+      room_id: '!plain:hs',
+      name: 'plain',
+      last_activity_ts: 90,
+    })
+    const rooms = [alpha, old, plain, local, unordered, newest]
+    for (const sort of ['recent', 'oldest', 'az', 'za'] as const) {
+      const sorted = sortRooms(rooms, [roomKey(local)], sort, title, true, true)
+      expect(sorted.slice(0, 4).map(title)).toEqual([
+        'newest',
+        'local',
+        'unordered',
+        'old',
+      ])
+      // The rest keep the active sort.
+      expect(sorted.slice(4)).toEqual(
+        sortRooms([alpha, plain], [], sort, title),
+      )
+      // No effect while favourites are not kept at the top.
+      expect(
+        sortRooms(rooms, [roomKey(local)], sort, title, false, true),
+      ).toEqual(sortRooms(rooms, [roomKey(local)], sort, title, false, false))
+    }
+  })
+
   it('does not mutate its input', () => {
     const input = [beta, alpha]
     sortRooms(input, [], 'az', title)
