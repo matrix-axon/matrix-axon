@@ -232,6 +232,17 @@ const DRIVER_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 /// break the verification for the device that does.
 const RESPONDER_START_DELAY: Duration = Duration::from_secs(1);
 
+/// The same wait when we made the request.
+///
+/// Element Classic on iOS shows its QR scanner after the user accepts, and
+/// seems to miss a start that arrives right then. The user then starts SAS by hand, on
+/// top of ours, and Element cancels both. With a start that came 2.3 seconds
+/// after the accept, it showed the emoji.
+///
+/// Longer than [`RESPONDER_START_DELAY`], so that two Axon servers do not both
+/// start.
+const REQUESTER_START_DELAY: Duration = Duration::from_secs(2);
+
 /// How often `start_sas()` is tried on a request that stays ready. The SDK
 /// refuses while our private cross-signing keys do not match our public
 /// identity, which it repairs with the next `/keys/query` response.
@@ -241,7 +252,7 @@ const START_SAS_ATTEMPTS: u32 = 4;
 #[cfg(not(test))]
 const START_SAS_RETRY_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
-const START_SAS_RETRY_DELAY: Duration = Duration::from_millis(100);
+const START_SAS_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// How long a direct invite that failed the known-contact gate is remembered, so
 /// `join_candidate_invites` doesn't re-scan it (an `O(joined_rooms)` membership
@@ -1457,7 +1468,7 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                 // The state can be reported twice, so keep a deadline that is
                 // already set.
                 let delay = if request.we_started() {
-                    Duration::ZERO
+                    REQUESTER_START_DELAY
                 } else {
                     RESPONDER_START_DELAY
                 };

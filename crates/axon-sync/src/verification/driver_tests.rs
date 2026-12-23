@@ -380,7 +380,9 @@ async fn sas_starts_once_the_identity_matches_again() {
     assert!(request.start_sas().await.is_err());
 
     fixture.drive(&request);
-    // Within the first retry delay.
+    // Between the first attempt and the retry.
+    tokio::time::sleep(REQUESTER_START_DELAY + START_SAS_RETRY_DELAY / 2).await;
+    assert_eq!(fixture.sent(START), 0);
     fixture.store_own_identity(identity).await;
 
     fixture.wait_until_sent(START).await;
@@ -505,4 +507,39 @@ async fn a_sas_whose_start_times_out_is_cancelled() {
         "timed out starting SAS verification"
     );
     assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+/// The peer may need a moment before it can handle our start.
+#[tokio::test]
+async fn a_requester_waits_before_it_starts() {
+    let fixture = Fixture::new().await;
+    let request = fixture.answered_request(&["m.sas.v1"]).await;
+
+    let ready = std::time::Instant::now();
+    fixture.drive(&request);
+
+    fixture.wait_until_sent(START).await;
+    assert!(ready.elapsed() >= REQUESTER_START_DELAY);
+    assert_eq!(fixture.sent(CANCEL), 0);
+}
+
+#[tokio::test]
+async fn a_requester_uses_the_start_of_the_responder() {
+    let fixture = Fixture::new().await;
+    let request = fixture.answered_request(&["m.sas.v1"]).await;
+    fixture.drive(&request);
+
+    fixture
+        .receive(START, start_from_peer(request.flow_id()))
+        .await;
+
+    fixture.wait_until_sent(ACCEPT).await;
+    tokio::time::sleep(REQUESTER_START_DELAY).await;
+    assert_eq!(fixture.sent(START), 0);
+    assert_eq!(fixture.sent(CANCEL), 0);
+}
+
+#[test]
+fn two_axon_servers_do_not_start_together() {
+    assert!(REQUESTER_START_DELAY > RESPONDER_START_DELAY);
 }
