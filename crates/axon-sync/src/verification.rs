@@ -321,9 +321,6 @@ struct AccountRooms {
     rejected: TtlSet<OwnedRoomId>,
     /// The current run's resubscribe waker, set by [`VerificationRooms::register`].
     waker: Option<RoomWaker>,
-    /// A wake requested while no run waker was present. The next register gets an
-    /// immediate recompute even if the request happened during restart backoff.
-    pending_wake: bool,
     next_run_id: u64,
 }
 
@@ -351,8 +348,8 @@ impl VerificationRooms {
             tx: tx.clone(),
         });
         // Always queue one recompute: it covers rooms added before this run
-        // registered and active-flow rooms that live in the separate registry.
-        entry.pending_wake = false;
+        // registered, wakes requested while no run was registered, and
+        // active-flow rooms that live in the separate registry.
         let _ = tx.send(());
         (run_id, rx)
     }
@@ -378,11 +375,11 @@ impl VerificationRooms {
         }
     }
 
-    fn wake_entry(entry: &mut AccountRooms) {
+    /// Wake the account's sync loop. Without a registered run this does nothing:
+    /// [`register`](Self::register) always queues a recompute for the next one.
+    fn wake_entry(entry: &AccountRooms) {
         if let Some(waker) = &entry.waker {
             let _ = waker.tx.send(());
-        } else {
-            entry.pending_wake = true;
         }
     }
 
