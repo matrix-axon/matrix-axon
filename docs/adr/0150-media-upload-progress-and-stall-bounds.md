@@ -183,6 +183,7 @@ It keeps progress in a signal of its own, keyed by the echo's local ID, and does
 The signal changes only when the whole percentage changes, and the entry is removed when the upload ends.
 
 While an echo has progress, `EventStatus` shows "Uploading 42%" in place of "Sending…".
+A first report that is already the whole file does not count: it measures nothing, and a small body in the shell makes it before any of it has left the device (§ 3).
 It switches back to "Sending…" once the original is staged, for the `send-media` call that follows.
 A `stalled` failure reads "Upload stalled. Check your connection and retry." and keeps the echo's Retry, which uploads again from the start: staging has no resume.
 The status text is not a live region, so a screen reader is not interrupted by every percent.

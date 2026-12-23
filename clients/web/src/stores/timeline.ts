@@ -2056,6 +2056,9 @@ export function createTimelineStore(
   function noteUploadProgress(localId: string, percent: number | null) {
     const current = uploadProgress.peek()
     if ((current.get(localId) ?? null) === percent) return
+    // The whole file as the first report measures nothing: the shell makes it
+    // before a small body has left the device (ADR 0150 § 3).
+    if (percent === 100 && !current.has(localId)) return
     const next = new Map(current)
     if (percent === null) next.delete(localId)
     else next.set(localId, percent)

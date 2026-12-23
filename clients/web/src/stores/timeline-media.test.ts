@@ -415,6 +415,36 @@ describe('upload progress (ADR 0150 § 5)', () => {
     expect(await sending).toBe(true)
   })
 
+  it('holds no percentage when the only report is the whole file', async () => {
+    serveSuccess()
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(undefined, undefined, upload)
+    const sending = store.sendMedia(png())
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+
+    uploads[0].progress!(1000, 1000)
+    expect(store.uploadProgress.value.size).toBe(0)
+
+    uploads[0].end({ ok: true, uploadId: UPLOAD_ID })
+    expect(await sending).toBe(true)
+  })
+
+  it('goes on to 100 once a part of the file was reported', async () => {
+    serveSuccess()
+    const { uploads, upload } = heldUploads()
+    const store = makeStore(undefined, undefined, upload)
+    const sending = store.sendMedia(png())
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+    const localId = store.events.value[0].event_id
+
+    uploads[0].progress!(500, 1000)
+    uploads[0].progress!(1000, 1000)
+    expect([...store.uploadProgress.value]).toEqual([[localId, 100]])
+
+    uploads[0].end({ ok: true, uploadId: UPLOAD_ID })
+    expect(await sending).toBe(true)
+  })
+
   it('marks a stalled echo, forgets its progress, and uploads again on Retry', async () => {
     serveSuccess()
     const { uploads, upload } = heldUploads()
