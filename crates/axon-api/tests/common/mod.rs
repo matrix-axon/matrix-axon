@@ -25,6 +25,9 @@ use axon_api::{
     StagedUploadService, SyncStateProvider, TokenVerifier, TrustBundle, TrustError, TrustSnapshot,
     UploadStream, VerificationService, VerifyError,
 };
+use axon_core::encryption_recovery::{
+    EncryptionRecoveryCommand, EncryptionRecoveryError, EncryptionRecoveryResult,
+};
 use axon_core::{
     CreateRoomRequest, MatrixProfile, PowerLevelChanges, PublicRoomsPage, PublicRoomsQuery,
     ResolvedPowerLevels,
@@ -2049,6 +2052,23 @@ impl AccountLifecycle for StubLifecycle {
             .unwrap()
             .push((account_id, recovery_key.to_owned()));
         self.recover_outcome.to_result()
+    }
+
+    async fn change_encryption_recovery(
+        &self,
+        _account_id: Uuid,
+        _session_id: Uuid,
+        command: EncryptionRecoveryCommand,
+    ) -> Result<EncryptionRecoveryResult, EncryptionRecoveryError> {
+        match command {
+            EncryptionRecoveryCommand::Setup => Ok(EncryptionRecoveryResult::Complete {
+                recovery_key: "fixture-key".into(),
+            }),
+            EncryptionRecoveryCommand::PrepareReset => {
+                Err(EncryptionRecoveryError::FlowInProgress { retry_after: 12 })
+            }
+            _ => Err(EncryptionRecoveryError::Internal),
+        }
     }
 
     async fn enable_backup(

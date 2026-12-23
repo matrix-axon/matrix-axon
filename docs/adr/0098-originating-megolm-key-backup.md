@@ -120,8 +120,8 @@ is not pinned for the sweep.
 
 Do not set `EncryptionSettings.auto_enable_backups = true`.
 Login remains a fresh device / fresh crypto store (ADR 0022).
-Never call `recovery().disable()`, `reset_key()`, `recover_and_reset()`, `reset_identity()`, or `backups().disable_and_delete()`.
-First-device bootstrap that mints a recovery key is a later explicit route, not this path.
+The recovery-import and backup-enable paths never call `recovery().disable()`, `reset_key()`, `recover_and_reset()`, `reset_identity()`, or `backups().disable_and_delete()`.
+[ADR 0152](0152-account-encryption-recovery.md) defines the separate first-device setup and explicitly authorized identity reset that mint a recovery key.
 
 ## Consequences
 

@@ -17,8 +17,10 @@ use std::{future::IntoFuture, pin::Pin};
 use futures_core::Future;
 use matrix_sdk_base::crypto::secret_storage::SecretStorageKey;
 use ruma::events::secret_storage::default_key::SecretStorageDefaultKeyEventContent;
+use tokio::sync::MutexGuard;
 
 use super::{Result, SecretStorage, SecretStore};
+use crate::config::RequestConfig;
 
 #[derive(Debug)]
 pub(crate) enum KeyOrPassphrase<'a> {
@@ -54,6 +56,44 @@ impl<'a> CreateStore<'a> {
 
         self
     }
+
+    /// Upload the key description and secrets without selecting the new default key.
+    ///
+    /// The returned store holds the creation lock until it is published or dropped.
+    pub async fn prepare(self) -> Result<PreparedSecretStore<'a>> {
+        let Self { secret_storage, key } = self;
+        let client = &secret_storage.client;
+        let guard = client.locks().open_secret_store_lock.lock().await;
+
+        let new_key = match key {
+            KeyOrPassphrase::None => SecretStorageKey::new(),
+            KeyOrPassphrase::Key(key) => key.clone(),
+            KeyOrPassphrase::Passphrase(passphrase) => {
+                SecretStorageKey::new_from_passphrase(passphrase)
+            }
+        };
+        client.account().set_account_data(new_key.event_content().to_owned()).await?;
+
+        let store = SecretStore { client: client.to_owned(), key: new_key };
+        store.export_secrets().await?;
+        Ok(PreparedSecretStore { store, _guard: guard })
+    }
+}
+
+/// A Secret Store whose secrets are uploaded but whose default key has yet to be selected.
+#[derive(Debug)]
+pub struct PreparedSecretStore<'a> {
+    store: SecretStore,
+    _guard: MutexGuard<'a, ()>,
+}
+
+impl PreparedSecretStore<'_> {
+    /// Select this store's key as the default using the given request configuration.
+    pub async fn publish(self, request_config: Option<RequestConfig>) -> Result<SecretStore> {
+        let content = SecretStorageDefaultKeyEventContent::new(self.store.key.key_id().to_owned());
+        self.store.client.account().set_account_data_with_config(content, request_config).await?;
+        Ok(self.store)
+    }
 }
 
 impl<'a> IntoFuture for CreateStore<'a> {
@@ -64,35 +104,6 @@ impl<'a> IntoFuture for CreateStore<'a> {
     type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send + 'a>>;
 
     fn into_future(self) -> Self::IntoFuture {
-        let Self { secret_storage, key } = self;
-
-        Box::pin(async move {
-            // Prevent multiple simultaneous calls to this method.
-            //
-            // See the documentation for the lock in the `store_secret` method
-            // for more info.
-            let client_copy = secret_storage.client.to_owned();
-            let _guard = client_copy.locks().open_secret_store_lock.lock().await;
-
-            let new_key = match key {
-                KeyOrPassphrase::None => SecretStorageKey::new(),
-                KeyOrPassphrase::Key(k) => k.clone(),
-                KeyOrPassphrase::Passphrase(p) => SecretStorageKey::new_from_passphrase(p),
-            };
-
-            let content = new_key.event_content().to_owned();
-
-            secret_storage.client.account().set_account_data(content).await?;
-
-            let store = SecretStore { client: secret_storage.client.to_owned(), key: new_key };
-            store.export_secrets().await?;
-
-            let default_key_content =
-                SecretStorageDefaultKeyEventContent::new(store.key.key_id().to_owned());
-
-            store.client.account().set_account_data(default_key_content).await?;
-
-            Ok(store)
-        })
+        Box::pin(async move { self.prepare().await?.publish(None).await })
     }
 }

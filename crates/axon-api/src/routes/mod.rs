@@ -36,6 +36,7 @@ mod bundled_previews;
 pub mod capabilities;
 pub mod device_state;
 pub mod devices;
+pub(crate) mod encryption_recovery;
 pub mod ephemeral;
 pub mod events;
 pub mod image_packs;

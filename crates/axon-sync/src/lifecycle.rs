@@ -56,6 +56,7 @@ use crate::redecrypt::{BackupSource, RedecryptContext, RedecryptSummary, SweepSc
 use crate::sync_health::SyncHealth;
 use crate::verification::{cancel_account_flows, FlowRegistry, VerificationRooms};
 
+pub(crate) mod encryption_recovery;
 mod media_sends;
 
 /// How long logout waits for a cancelled supervised task to finish draining

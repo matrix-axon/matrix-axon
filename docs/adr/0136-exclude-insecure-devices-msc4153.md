@@ -267,14 +267,10 @@ It starts with two steps:
 [Issue 1066](https://github.com/matrix-axon/matrix-axon/issues/1066) tracks this phase.
 Until its ADR lands, an account that uses encrypted bridges keeps the setting off, and decision 6's impact read says why.
 
-### 12. Phase 3, deferred: creating and resetting cross-signing in Axon
+### 12. Phase 3: creating and resetting cross-signing in Axon
 
-Axon will create cross-signing keys and Secret Storage for an account that has neither, and reset them when the user has lost them, as the MSC recommends.
-matrix-sdk has the parts: `bootstrap_cross_signing_if_needed`, `Recovery::enable` and `Recovery::reset_identity`.
-A reset needs user-interactive authentication, which is a password for a classic homeserver or an approval URL from the OAuth server.
-How Axon carries that through its API, next to the sign-in flows of [ADR 0097](0097-matrix-oauth-qr-login-and-device-authorization.md) and [ADR 0117](0117-matrix-oauth-browser-sign-in.md), is that ADR's decision.
+[ADR 0152](0152-account-encryption-recovery.md) defines first-time encryption recovery setup and explicitly authorized identity reset.
 [Issue 1067](https://github.com/matrix-axon/matrix-axon/issues/1067) tracks this phase.
-Until then, an account without cross-signing sets it up in another client first.
 
 ### 13. Logging and diagnostics
 

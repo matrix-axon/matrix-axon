@@ -35,6 +35,7 @@ use crate::client::{
 };
 use crate::error::{GatewayError, SyncError};
 use crate::homeserver_gate::{HomeserverGate, HomeserverGates};
+use crate::lifecycle::encryption_recovery::RecoveryFlow;
 use crate::notification_settings::SharedNotificationSettings;
 use crate::{InsecureDevicesError, LifecycleError};
 
@@ -125,6 +126,7 @@ struct ManagedClient {
     client: AccountClient,
     generation: ClientGeneration,
     dropped: CancellationToken,
+    pending_recovery: Option<RecoveryFlow>,
     /// Holds a clone of `client` once filled, so it must leave the slot with
     /// it: [`ClientState::take`] drops it, and the retired client can close.
     notifications: SharedNotificationSettings,
@@ -147,6 +149,7 @@ impl ClientState {
             client,
             generation,
             dropped,
+            pending_recovery: None,
             notifications: SharedNotificationSettings::default(),
         });
         generation
@@ -587,6 +590,23 @@ impl ClientManager {
             .await
             .map_err(LifecycleError::from)?;
         Ok(())
+    }
+
+    /// Access a pending recovery step only while the same client is installed.
+    /// Taking or evicting the slot drops the step and its SDK handle together.
+    pub(crate) async fn with_pending_recovery<T>(
+        &self,
+        account_id: Uuid,
+        generation: ClientGeneration,
+        f: impl FnOnce(&mut Option<RecoveryFlow>) -> T,
+    ) -> Option<T> {
+        let slot = self.slot(account_id);
+        let mut state = slot.client.lock().await;
+        let managed = state
+            .live
+            .as_mut()
+            .filter(|client| client.generation == generation)?;
+        Some(f(&mut managed.pending_recovery))
     }
 
     /// Take the cached client for `account_id` out of its slot, returning it (or

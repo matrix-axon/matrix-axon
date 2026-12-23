@@ -116,6 +116,7 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::accounts::logout,
         crate::routes::accounts::recover,
         crate::routes::accounts::enable_backup,
+        crate::routes::encryption_recovery::change_encryption_recovery,
         crate::routes::accounts::redecrypt_utds,
         crate::routes::accounts::get_account,
         crate::routes::accounts::delete_account,
