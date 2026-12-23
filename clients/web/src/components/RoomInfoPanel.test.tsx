@@ -46,6 +46,7 @@ import {
 } from '../test/room-details'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { RoomInfoPanel } from './RoomInfoPanel'
+import { fakeBackButton } from '../test/back-button'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const FIRST = '!first:hs'
@@ -932,6 +933,23 @@ it('confirms before discarding unsaved changes on close', async () => {
 
   fireEvent.click(getByRole('button', { name: 'Discard changes' }))
   expect(onClose).toHaveBeenCalled()
+})
+
+it('asks before Android’s Back button drops an unsaved edit (#1590)', async () => {
+  const back = fakeBackButton()
+  server.use(...handlers())
+  const view = renderPanel(FIRST)
+  const edit = await view.findByRole('button', { name: 'Edit' })
+  await waitFor(() => expect(edit.hasAttribute('disabled')).toBe(false))
+  fireEvent.click(edit)
+  fireEvent.input(await view.findByLabelText('Name'), {
+    target: { value: 'Renamed' },
+  })
+  await waitFor(() => expect(back.listening()).toBe(true))
+
+  back.press()
+
+  await view.findByRole('dialog', { name: 'Discard unsaved room settings' })
 })
 
 it('drops edit state when the panel moves to another room', async () => {

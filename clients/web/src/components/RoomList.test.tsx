@@ -27,6 +27,7 @@ import { roomKey } from '../stores/room-list'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { RoomList } from './RoomList'
 import { SpaceList } from './SpaceList'
+import { fakeBackButton } from '../test/back-button'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const OTHER_ACCOUNT = '6b53f7f0-0000-4000-8000-000000000002'
@@ -668,6 +669,22 @@ describe('RoomList', () => {
     })
 
     expect(details.open).toBe(false)
+  })
+
+  it('closes the room actions menu with Android’s Back button', async () => {
+    const back = fakeBackButton()
+    const { container, findByText } = renderPage()
+
+    expect(await findByText('Ops')).toBeTruthy()
+    const details = roomActionsDetails(container)
+    expect(back.listening()).toBe(false)
+    details.open = true
+    await waitFor(() => expect(back.listening()).toBe(true))
+
+    back.press()
+
+    expect(details.open).toBe(false)
+    await waitFor(() => expect(back.listening()).toBe(false))
   })
 
   it('closes the room actions menu after clicking outside', async () => {
@@ -1460,6 +1477,18 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
         button.getAttribute('aria-checked'),
       ]),
     )
+
+  it('closes with Android’s Back button (#1590)', async () => {
+    const back = fakeBackButton()
+    const view = renderPage([OPS])
+    await openMenu(view, 'Ops')
+    await waitFor(() => expect(back.listening()).toBe(true))
+
+    back.press()
+
+    await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
+    await waitFor(() => expect(back.listening()).toBe(false))
+  })
 
   it('opens on right-click with the room’s current settings', async () => {
     const view = renderPage([

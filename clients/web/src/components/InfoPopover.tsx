@@ -1,5 +1,6 @@
 import type { ComponentChildren } from 'preact'
 import { useEffect, useId, useRef, useState } from 'preact/hooks'
+import { useBackDismiss } from '../back-dismiss'
 
 /**
  * A small "i" button that opens a note over the page. Escape, Close, or a
@@ -28,6 +29,7 @@ export function InfoPopover({
     setOpen(false)
     button.current?.focus()
   }
+  useBackDismiss(open, close)
 
   useEffect(() => {
     if (!open) {

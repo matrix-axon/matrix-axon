@@ -1,3 +1,4 @@
+import { onBackButtonPress } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -44,6 +45,7 @@ import {
   type NotificationPermissionState,
 } from './notifications'
 import { appLocalStorage } from '../app-base'
+import { bindBackButton } from '../back-dismiss'
 
 export { loadNativeAuth } from './native-auth'
 export { isMobileShell }
@@ -419,6 +421,7 @@ export function tauriPlatform(
     })
   }
   startMessageNotifications()
+  closePopupsOnBack()
   // One read per platform object. A Settings request replaces it, so a grant
   // applies to the next message and a denial does not stick across that request.
   let permissionRead: Promise<NotificationPermissionState> | null = null
@@ -738,6 +741,19 @@ export function tauriPlatform(
  */
 const MESSAGE_CHANNEL_ID = 'messages-v2'
 const RETIRED_MESSAGE_CHANNEL_ID = 'messages'
+
+/**
+ * Make Android's Back button close an open pop-up (#1590). Only Android has
+ * the button, and `register_listener` is what tells the shell to send it here.
+ */
+function closePopupsOnBack(): void {
+  disconnectBackButton?.()
+  disconnectBackButton = isAndroidShell()
+    ? bindBackButton(onBackButtonPress)
+    : null
+}
+
+let disconnectBackButton: (() => void) | null = null
 
 let messageNotificationsStarted = false
 

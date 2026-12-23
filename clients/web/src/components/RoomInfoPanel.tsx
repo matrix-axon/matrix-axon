@@ -72,6 +72,7 @@ import { RoomSettingsForm } from './RoomSettingsForm'
 import { SpaceBrowsePanel } from './SpaceBrowsePanel'
 import { useModalFocus } from './use-modal-focus'
 import { UserAvatar } from './UserAvatar'
+import { useBackDismiss } from '../back-dismiss'
 
 type RoomUpgradeDto = components['schemas']['RoomUpgradeDto']
 type SpaceParentDto = components['schemas']['SpaceParentDto']
@@ -559,6 +560,7 @@ export function RoomInfoPanel({
     action()
   }
   const requestClose = () => guardingEdit(onClose)
+  useBackDismiss(true, requestClose)
   const leaveEditMode = (status: string | null) => {
     setEditingKey(null)
     setSettingsDirty(false)

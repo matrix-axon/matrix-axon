@@ -33,6 +33,11 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }))
 vi.mock('@tauri-apps/plugin-websocket', () => ({
   default: { connect: vi.fn() },
 }))
+vi.mock('@tauri-apps/api/app', () => ({
+  onBackButtonPress: vi.fn(() =>
+    Promise.resolve({ unregister: () => Promise.resolve() }),
+  ),
+}))
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(() => Promise.resolve(() => {})),
 }))
@@ -56,6 +61,7 @@ vi.mock('@tauri-apps/plugin-notification', () => ({
   Importance: { None: 0, Min: 1, Low: 2, Default: 3, High: 4 },
 }))
 
+import { onBackButtonPress } from '@tauri-apps/api/app'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrent, onOpenUrl } from '@tauri-apps/plugin-deep-link'
 import { save } from '@tauri-apps/plugin-dialog'
@@ -70,6 +76,9 @@ import {
 import { setPerfEnabled, setTelemetrySink } from '../perf'
 import type { SaveOutcome, SaveRequest } from './index'
 import { NO_NATIVE_AUTH } from './native-auth'
+import { act, render } from '@testing-library/preact'
+import { h } from 'preact'
+import { useBackDismiss } from '../back-dismiss'
 
 /**
  * A stand-in for the websocket plugin's client. Only `addListener` and
@@ -588,6 +597,30 @@ describe('deep-link delivery', () => {
     emit!(['org.matrixaxon.axon:/oauth/callback?code=two&state=b'])
 
     expect(seen).toHaveLength(2)
+  })
+})
+
+describe('Android Back (#1590)', () => {
+  function OpenPopup() {
+    useBackDismiss(true, () => {})
+    return null
+  }
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([
+    ['Mozilla/5.0 (Linux; Android 15; wv)', 1],
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 0],
+  ])('asks for the button on Android only: %s', (userAgent, listens) => {
+    vi.stubGlobal('navigator', { userAgent, maxTouchPoints: 5 })
+    vi.mocked(onBackButtonPress).mockClear()
+    tauriPlatform()
+
+    const view = render(h(OpenPopup, null))
+    return act(async () => {}).then(() => {
+      expect(onBackButtonPress).toHaveBeenCalledTimes(listens)
+      view.unmount()
+    })
   })
 })
 

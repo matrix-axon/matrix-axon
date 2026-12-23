@@ -20,7 +20,7 @@ import { accountLabels, localpart, roomTitle } from '../stores/room-list'
 import { threadRootId } from '../stores/threads'
 import { localRoomPath, localThreadEventPath } from '../matrix-to'
 import { useModalFocus } from './use-modal-focus'
-import { appUrl } from '../app-base'
+import { goBack, appUrl } from '../app-base'
 import {
   EncryptionDetails,
   SenderMismatchWarning,
@@ -45,8 +45,18 @@ export function SearchOverlay() {
     event: SearchResult['event']
     trigger: HTMLButtonElement
   } | null>(null)
+  const close = () => location.route(withoutSearchParam(location.url))
   const { containerRef } = useModalFocus<HTMLDivElement>({
     paused: encryptionDetails !== null,
+    // Opening search added a history entry. Leaving by it keeps the next Back
+    // from reopening search, which Escape's `close` would cause.
+    back: (canGoBack) => {
+      if (canGoBack) {
+        goBack()
+      } else {
+        location.route(withoutSearchParam(location.url), true)
+      }
+    },
   })
 
   const tokens =
@@ -131,7 +141,6 @@ export function SearchOverlay() {
     void search.run(parsed.query, sort)
   }, [tokens, runnable, parsed, search, sort])
 
-  const close = () => location.route(withoutSearchParam(location.url))
   useShortcuts(
     {
       Escape: (event) => {

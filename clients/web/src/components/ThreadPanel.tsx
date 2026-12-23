@@ -60,6 +60,7 @@ import {
 } from './UserOpenTarget'
 import { useMessageComposer, type ComposerAction } from './use-message-composer'
 import { SenderMismatchWarning } from './SenderMismatchWarning'
+import { useBackDismiss } from '../back-dismiss'
 
 type ThreadCommandHandler = (
   body: string,
@@ -200,6 +201,7 @@ export function ThreadPanel({
   highlightedEventId?: string | null
   identityWarning?: ComponentChildren
 }) {
+  useBackDismiss(true, onClose)
   const {
     api,
     deviceState,
