@@ -169,6 +169,12 @@ export type TimelineEvent = EventDto & {
     body: string
     options: SendOptions
     /**
+     * The greatest `arrival_order` this store had seen when the send began
+     * (`newestArrival`). Its own event arrives after that, so nothing up to it
+     * can confirm this echo.
+     */
+    sentAfter?: number
+    /**
      * Present on a media send (ADR 0065). The `File` is retained so a failed
      * upload can be retried with the same bytes — losing the user's chosen
      * file to a network blip is the attachment-shaped version of losing their
@@ -215,7 +221,12 @@ function liveThreadRoot(event: EventDto): string | null {
     : null
 }
 
-/** One live event confirms one matching kind of pending send. */
+/**
+ * One live event confirms one matching kind of pending send, and only if it
+ * arrived after the send began. A body is not unique: a file sent twice has the
+ * same one, and its upload can outlast a reconnect, whose head still holds the
+ * first.
+ */
 function confirmsLocalEcho(
   pending: TimelineEvent,
   confirmed: EventDto,
@@ -223,6 +234,8 @@ function confirmsLocalEcho(
   const echo = pending.localEcho
   return (
     echo?.status === 'pending' &&
+    // Not `>`: an event with no arrival order still confirms.
+    !(confirmed.arrival_order <= (echo.sentAfter ?? -1)) &&
     pending.sender === confirmed.sender &&
     pending.type === confirmed.type &&
     echo.body === (confirmed.body ?? '') &&
@@ -692,6 +705,12 @@ export function createTimelineStore(
    * is bounded by the slice rather than by the room's traffic.
    */
   const liveArrivals = new Map<string, number>()
+  /**
+   * The greatest `arrival_order` seen in any page or live frame, whether or not
+   * the slice holds it, so that a send knows what came before it even from a
+   * slice parked in history. Never lowered: the server's sequence only grows.
+   */
+  let newestArrival = -1
   const collapsedRelationTargets = new Map<string, string>()
 
   /**
@@ -877,6 +896,7 @@ export function createTimelineStore(
         return settled(null)
       }
       error.value = null
+      noteArrivals(data.data.events)
       return settled({
         // Server order is newest-first; display order is oldest-first.
         events: data.data.events.map((event) => withKeyReport(event)).reverse(),
@@ -887,6 +907,12 @@ export function createTimelineStore(
       if (!cancelled())
         error.value = cause instanceof Error ? cause.message : String(cause)
       return settled(null)
+    }
+  }
+
+  function noteArrivals(seen: readonly EventDto[]): void {
+    for (const { arrival_order } of seen) {
+      if (arrival_order > newestArrival) newestArrival = arrival_order
     }
   }
 
@@ -1502,6 +1528,7 @@ export function createTimelineStore(
     if (event.account_id !== accountId || event.room_id !== roomId) {
       return
     }
+    noteArrivals([event])
     liveSeq += 1
     liveLog.push({ seq: liveSeq, event })
     if (liveLog.length > LIVE_LOG_LIMIT) {
@@ -1767,7 +1794,12 @@ export function createTimelineStore(
       edit_count: 0,
       state_key: null,
       reactions: null,
-      localEcho: { status: 'pending', body, options },
+      localEcho: {
+        status: 'pending',
+        body,
+        options,
+        sentAfter: newestArrival,
+      },
     } as unknown as TimelineEvent
   }
 
@@ -1867,6 +1899,7 @@ export function createTimelineStore(
     // when the send was made), replacing the echo would put the same event_id in
     // the slice twice. Drop the echo instead (WCR-07).
     const confirmed = withKeyReport(data.data)
+    noteArrivals([confirmed])
     const alreadyAppended = events.value.some(
       (event) => event.event_id === confirmed.event_id,
     )
@@ -1994,8 +2027,8 @@ export function createTimelineStore(
     replyTo?: string
     threadRoot?: string
     senderId?: string
-    /** A retry's kind and plan, carried from its failed echo. */
-    retry?: { kind: UploadKind; plan: MediaSendPlan }
+    /** What a retry carries from its failed echo. */
+    retry?: { kind: UploadKind; plan: MediaSendPlan; sentAfter?: number }
   }
 
   /** ADR 0142 § 4's additions to a `send-media` body. */
@@ -2160,6 +2193,9 @@ export function createTimelineStore(
         },
         localEcho: {
           ...echo.localEcho!,
+          // Once a request has gone out, the server may join this retry to the
+          // event that one made, which can be here already.
+          ...(plan.sent === undefined ? {} : { sentAfter: retry?.sentAfter }),
           media: { file, kind, previewUrl, plan },
           ...(batch === undefined ? {} : { batch }),
         },
@@ -2542,7 +2578,11 @@ export function createTimelineStore(
             senderId,
             // The same id, kind and probe, so the server can join this retry
             // to a send that in fact went through (ADR 0142 § 4).
-            retry: { kind: failedMedia.kind, plan: failedMedia.plan },
+            retry: {
+              kind: failedMedia.kind,
+              plan: failedMedia.plan,
+              sentAfter: failed.localEcho.sentAfter,
+            },
           })
     },
 
