@@ -1678,6 +1678,61 @@ describe('createTimelineStore', () => {
 
         expect(ids(store)).toEqual(['$old', '$new'])
       })
+
+      describe('when the send began away from the newest messages', () => {
+        const newest = { ...older, arrival_order: 500, origin_ts: 500 }
+        const history = event('$then', 100)
+
+        it('survives the return, with that message seen in a page', async () => {
+          heads([newest], [history], [newest])
+          const store = makeStore()
+          await store.loadLatest()
+          await store.jumpTo(150)
+          void store.send('a.bin', { senderId: '@alice:hs' })
+
+          store.resumeAtHead()
+          await store.loadLatest()
+
+          expect(ids(store)).toEqual(['$old', echo])
+        })
+
+        it('survives the return, with that message seen only live', async () => {
+          heads([history], [newest])
+          const store = makeStore()
+          await store.jumpTo(150)
+          // Not appended: the slice does not end at the room's tail.
+          store.ingestLive(newest)
+          expect(ids(store)).toEqual(['$then'])
+          void store.send('a.bin', { senderId: '@alice:hs' })
+
+          store.resumeAtHead()
+          await store.loadLatest()
+
+          expect(ids(store)).toEqual(['$old', echo])
+        })
+
+        it('survives when that message was itself just sent', async () => {
+          heads([history], [newest])
+          const store = makeStore()
+          await store.loadLatest()
+          server.use(
+            http.post(
+              SEND_PATH,
+              () => HttpResponse.json({ data: { event_id: '$old' } }),
+              { once: true },
+            ),
+            http.get(EVENT_PATH, () => HttpResponse.json({ data: newest })),
+          )
+          await store.send('a.bin', { senderId: '@alice:hs' })
+          expect(ids(store)).toEqual(['$then', '$old'])
+          void store.send('a.bin', { senderId: '@alice:hs' })
+
+          store.resumeAtHead()
+          await store.loadLatest()
+
+          expect(ids(store)).toEqual(['$old', echo])
+        })
+      })
     })
 
     it('still gap-fills a slice that claimed to be at the tail', async () => {

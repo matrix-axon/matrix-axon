@@ -169,8 +169,9 @@ export type TimelineEvent = EventDto & {
     body: string
     options: SendOptions
     /**
-     * The greatest `arrival_order` loaded when the send began. Its own event
-     * arrives after that, so nothing up to it can confirm this echo.
+     * The greatest `arrival_order` this store had seen when the send began
+     * (`newestArrival`). Its own event arrives after that, so nothing up to it
+     * can confirm this echo.
      */
     sentAfter?: number
     /**
@@ -692,6 +693,12 @@ export function createTimelineStore(
    * is bounded by the slice rather than by the room's traffic.
    */
   const liveArrivals = new Map<string, number>()
+  /**
+   * The greatest `arrival_order` seen in any page or live frame, whether or not
+   * the slice holds it, so that a send knows what came before it even from a
+   * slice parked in history. Never lowered: the server's sequence only grows.
+   */
+  let newestArrival = -1
   const collapsedRelationTargets = new Map<string, string>()
 
   /**
@@ -877,6 +884,7 @@ export function createTimelineStore(
         return settled(null)
       }
       error.value = null
+      noteArrivals(data.data.events)
       return settled({
         // Server order is newest-first; display order is oldest-first.
         events: data.data.events.map((event) => withKeyReport(event)).reverse(),
@@ -887,6 +895,12 @@ export function createTimelineStore(
       if (!cancelled())
         error.value = cause instanceof Error ? cause.message : String(cause)
       return settled(null)
+    }
+  }
+
+  function noteArrivals(seen: readonly EventDto[]): void {
+    for (const { arrival_order } of seen) {
+      if (arrival_order > newestArrival) newestArrival = arrival_order
     }
   }
 
@@ -1502,6 +1516,7 @@ export function createTimelineStore(
     if (event.account_id !== accountId || event.room_id !== roomId) {
       return
     }
+    noteArrivals([event])
     liveSeq += 1
     liveLog.push({ seq: liveSeq, event })
     if (liveLog.length > LIVE_LOG_LIMIT) {
@@ -1771,9 +1786,7 @@ export function createTimelineStore(
         status: 'pending',
         body,
         options,
-        sentAfter: events
-          .peek()
-          .reduce((newest, e) => Math.max(newest, e.arrival_order), -1),
+        sentAfter: newestArrival,
       },
     } as unknown as TimelineEvent
   }
@@ -1866,6 +1879,7 @@ export function createTimelineStore(
     // when the send was made), replacing the echo would put the same event_id in
     // the slice twice. Drop the echo instead (WCR-07).
     const confirmed = withKeyReport(data.data)
+    noteArrivals([confirmed])
     const alreadyAppended = events.value.some(
       (event) => event.event_id === confirmed.event_id,
     )
