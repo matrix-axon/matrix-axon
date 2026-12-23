@@ -46,6 +46,7 @@ async fn generation(store: &Store, account_id: Uuid, room_id: &str) -> i64 {
 fn progress(end: &str, inserted: i64, floor_run: i32, empty_run: i32) -> WalkProgress<'_> {
     WalkProgress {
         end,
+        arrival_position: Some(7),
         inserted,
         floor_run,
         empty_run,
@@ -246,6 +247,7 @@ async fn a_rejected_token_restarts_the_walk_from_the_live_end() {
         .expect("save"));
     let saved = row(&store, account_id, &room_id).await.expect("listed");
     assert_eq!(saved.from_token.as_deref(), Some("t-1"));
+    assert_eq!(saved.arrival_position, Some(7));
     assert_eq!(
         (saved.pages_fetched, saved.events_recovered, saved.floor_run),
         (1, 3, 40)

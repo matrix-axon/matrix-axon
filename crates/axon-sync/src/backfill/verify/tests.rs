@@ -12,7 +12,9 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
-use crate::backfill::gaps::tests::{deliver, range, tokens, Harness, InjectedFailures};
+use crate::backfill::gaps::tests::{
+    deliver, range, ranks_below, tokens, Harness, InjectedFailures,
+};
 use crate::backfill::gaps::GapSignal;
 
 fn at(ts: i64) -> FloorEvent {
@@ -748,5 +750,29 @@ async fn an_expired_gap_rows_hole_is_filled_by_the_walk_it_queues() {
     assert_eq!(h.stored("x").await, range(2, 30), "hole and batch stored");
     // 10..30, and 2..5 on the page holding the first stored event.
     assert_eq!(outcome(&h, "x").await, closed("first_stored_event", 23));
+    h.finish().await;
+}
+
+/// The hole a walk fills ranks between the live events around it (#1612), also
+/// on a page that is wholly missing and starts with a clock that runs ahead.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hole_the_walk_fills_ranks_between_the_events_around_it() {
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 10);
+    h.sync(&[deliver("a", 5, 10)]).await;
+    h.append("a", 20);
+    // The walk's third page is 18..22.
+    h.stamp_ahead("a", 21);
+    h.sync(&[deliver("a", 25, 30).limited()]).await;
+
+    queue(&h, "a").await;
+    walk(&h).await;
+    let arrivals = h.arrivals("a").await;
+    assert!(ranks_below(&arrivals, 10..25, 25..30), "{arrivals:?}");
+    assert!(
+        (10..25).all(|i| arrivals[&i] >= arrivals[&9]),
+        "{arrivals:?}"
+    );
     h.finish().await;
 }

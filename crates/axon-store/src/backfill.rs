@@ -28,6 +28,9 @@ pub struct RoomBackfillState {
     /// The SDK `Messages.end` token from the last page — where to resume backward
     /// paging. `None` before the first page (start from the room's timeline end).
     pub oldest_seen_token: Option<String>,
+    /// Where the next page's events sit in arrival order (#1612). Meaningful only
+    /// with a token.
+    pub arrival_position: Option<i64>,
     /// Upstream history is exhausted (nothing older to fetch); the room is skipped.
     pub complete: bool,
     /// Running count of events backfilled, for the optional bounded target depth.
@@ -50,7 +53,7 @@ pub struct RoomBackfillState {
 
 /// The columns [`RoomBackfillState`] reads, shared by the single-room and
 /// per-account cursor queries so the two cannot drift.
-const CURSOR_COLUMNS: &str = "oldest_seen_token, complete, events_backfilled, \
+const CURSOR_COLUMNS: &str = "oldest_seen_token, arrival_position, complete, events_backfilled, \
      consecutive_failures, parked, token_rejections, timeout_streak, \
      (retry_at IS NULL OR retry_at <= now()) AS retry_due";
 
@@ -58,6 +61,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for RoomBackfillState {
     fn from_row(row: &PgRow) -> Result<Self, sqlx_core::Error> {
         Ok(RoomBackfillState {
             oldest_seen_token: row.try_get("oldest_seen_token")?,
+            arrival_position: row.try_get("arrival_position")?,
             complete: row.try_get("complete")?,
             events_backfilled: row.try_get("events_backfilled")?,
             consecutive_failures: row.try_get("consecutive_failures")?,
@@ -204,8 +208,9 @@ impl Store {
         Ok(rows)
     }
 
-    /// Record progress after a backfill page: set the resume token and `complete`
-    /// flag, and add `added` to the running `events_backfilled` count. Upsert, so
+    /// Record progress after a backfill page: set where to `resume` (the token,
+    /// and the walk's [`arrival_position`](RoomBackfillState::arrival_position)) and
+    /// the `complete` flag, and add `added` to the running `events_backfilled` count. Upsert, so
     /// the first page for a room inserts the row and later pages update it. A
     /// successful page also clears any failure backoff or parking, but not the
     /// token rejection count (ADR 0121). Only a [`PageSpeed::Fast`] page clears the
@@ -218,17 +223,19 @@ impl Store {
         &self,
         account_id: Uuid,
         room_id: &str,
-        oldest_seen_token: Option<&str>,
+        resume: Option<(&str, Option<i64>)>,
         complete: bool,
         added: i64,
         speed: PageSpeed,
     ) -> Result<(), StoreError> {
         sqlx_core::query::query(
             "INSERT INTO room_backfill \
-                 (account_id, room_id, oldest_seen_token, complete, events_backfilled) \
-             VALUES ($1, $2, $3, $4, $5) \
+                 (account_id, room_id, oldest_seen_token, complete, events_backfilled, \
+                  arrival_position) \
+             VALUES ($1, $2, $3, $4, $5, $7) \
              ON CONFLICT (account_id, room_id) DO UPDATE SET \
                  oldest_seen_token = EXCLUDED.oldest_seen_token, \
+                 arrival_position = EXCLUDED.arrival_position, \
                  complete = EXCLUDED.complete, \
                  events_backfilled = room_backfill.events_backfilled + EXCLUDED.events_backfilled, \
                  consecutive_failures = 0, \
@@ -240,10 +247,11 @@ impl Store {
         )
         .bind(account_id)
         .bind(room_id)
-        .bind(oldest_seen_token)
+        .bind(resume.map(|(token, _)| token))
         .bind(complete)
         .bind(added)
         .bind(speed == PageSpeed::Fast)
+        .bind(resume.and_then(|(_, position)| position))
         .execute(&self.pool)
         .await?;
         Ok(())

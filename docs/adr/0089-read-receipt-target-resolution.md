@@ -185,7 +185,7 @@ A backward page runs newest first, so each event on it takes a position just bel
 The order comes from the homeserver's page, not from `origin_ts`, because another server's clock can run ahead of the message that follows it.
 Two cases have no such event on the page:
 
-- **A page resumed from a saved token** starts from the next stored event by `origin_ts`. The first page of a gap row starts from the batch its limited sync returned.
+- **A page resumed from a saved token** starts from the position the previous page reached, which is saved with the token. The first page of a gap row starts from the batch its limited sync returned. A token saved before positions were starts below everything stored in the room.
 - **A page from the live end** can hold events that live sync has not delivered yet, ahead of the first stored one. They are stored oldest first and keep their own ids, as if live sync had delivered them.
 
 Consequences:

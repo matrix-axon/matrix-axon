@@ -2977,8 +2977,10 @@ pub struct EventDto {
     pub sender: String,
     #[serde(default)]
     pub state_key: Option<String>,
-    /// The monotonic sequence in which this account ingested events — the row's
-    /// `events.id`, independent of `origin_ts`.
+    /// Where this event falls in arrival order, the order in which the
+    /// homeserver delivered the room's events, independent of `origin_ts`. An
+    /// event the server backfilled sits before the newer ones it already held
+    /// (#1612), so several can share a position.
     ///
     /// Every read surface sorts by `origin_ts` (display order), and the two
     /// disagree whenever a homeserver delivers an event stamped earlier than

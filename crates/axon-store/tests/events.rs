@@ -2183,15 +2183,20 @@ async fn a_backfilled_event_reports_its_arrival_position() {
     assert_eq!(before.len(), 2);
     // Level with the backfilled event, so a long run of backfill does not sink.
     assert_eq!((before[live], before[older]), (at, at));
-    for (origin_ts, expected) in [(500, Some(at)), (1_500, Some(at)), (2_001, None)] {
-        assert_eq!(
-            store
-                .position_before_time(account_id, &room_id, origin_ts)
-                .await
-                .expect("position"),
-            expected
-        );
-    }
+    assert_eq!(
+        store
+            .position_before_room(account_id, &room_id)
+            .await
+            .expect("position"),
+        Some(at)
+    );
+    assert_eq!(
+        store
+            .position_before_room(account_id, "!empty:localhost")
+            .await
+            .expect("position"),
+        None
+    );
 
     // Decrypting it later reports the same position on the live frame.
     let decrypted = store

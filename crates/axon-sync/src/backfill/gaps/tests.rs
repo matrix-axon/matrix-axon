@@ -476,6 +476,14 @@ impl Harness {
             .collect()
     }
 
+    /// Date one upstream event an hour after every other, as a server whose
+    /// clock runs ahead does.
+    pub(crate) fn stamp_ahead(&self, tag: &str, i: usize) {
+        self.edit(tag, i, |event| {
+            event["origin_server_ts"] = json!(1_700_003_600_000_u64);
+        });
+    }
+
     /// Change one upstream event before it is served.
     pub(crate) fn edit(&self, tag: &str, i: usize, change: impl FnOnce(&mut Value)) {
         let room_id = self.room(tag).to_owned();
@@ -1287,7 +1295,7 @@ async fn ordinary_backfill_skips_an_event_the_store_can_never_accept() {
 }
 
 /// Whether every event in `older` sits below every event in `newer`.
-fn ranks_below(
+pub(crate) fn ranks_below(
     arrivals: &BTreeMap<usize, i64>,
     older: std::ops::Range<usize>,
     newer: std::ops::Range<usize>,
@@ -1306,10 +1314,11 @@ fn ranks_below(
 async fn backfilled_history_ranks_below_the_live_messages_it_precedes() {
     let mut h = Harness::new(&["a"]).await;
     h.append("a", 10);
-    // Stamped an hour ahead by its own server, so it displays last.
-    h.edit("a", 7, |event| {
-        event["origin_server_ts"] = json!(1_700_003_600_000_u64)
-    });
+    // Stamped an hour ahead by their own server, so they display last. Event 7
+    // is on the first page, and event 5 starts the resumed one.
+    for i in [5, 7] {
+        h.stamp_ahead("a", i);
+    }
     h.sync(&[deliver("a", 8, 10)]).await;
     let live = h.arrivals("a").await;
 
@@ -1389,9 +1398,10 @@ async fn a_filled_hole_ranks_between_the_events_around_it() {
     let first = h.sync(&[deliver("a", 5, 10)]).await;
     watcher.observe(&first).await;
     h.append("a", 20);
-    h.edit("a", 24, |event| {
-        event["origin_server_ts"] = json!(1_700_003_600_000_u64)
-    });
+    // Event 24 starts the first page, and event 20 a resumed one.
+    for i in [20, 24] {
+        h.stamp_ahead("a", i);
+    }
     let limited = h.sync(&[deliver("a", 25, 30).limited()]).await;
     watcher.observe(&limited).await;
 
@@ -1405,6 +1415,77 @@ async fn a_filled_hole_ranks_between_the_events_around_it() {
     let last_before = arrivals[&9];
     assert!(
         (10..25).all(|i| arrivals[&i] >= last_before),
+        "{arrivals:?}"
+    );
+    h.finish().await;
+}
+
+/// A lag probe has no batch to rank its hole against. A page it resumes on goes
+/// before the events the walk has already passed.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_lag_probe_ranks_a_hole_between_the_events_around_it() {
+    let mut h = Harness::new(&["a"]).await;
+    let mut watcher = h.watcher().await;
+    h.append("a", 10);
+    let first = h.sync(&[deliver("a", 5, 10)]).await;
+    watcher.observe(&first).await;
+    h.append("a", 20);
+    // The probe's third page is 18..22, all of it missing.
+    h.stamp_ahead("a", 21);
+    h.sync(&[deliver("a", 25, 30).limited()]).await;
+    watcher.lagged(1, &h.joined_rooms()).await;
+
+    h.fill().await;
+    assert!(h.gaps().await.is_empty());
+    let arrivals = h.arrivals("a").await;
+    assert!(ranks_below(&arrivals, 10..25, 25..30), "{arrivals:?}");
+    assert!(
+        (10..25).all(|i| arrivals[&i] >= arrivals[&9]),
+        "{arrivals:?}"
+    );
+    h.finish().await;
+}
+
+/// A walk that was under way before positions were saved has a token and no
+/// position. Its next page still goes below what is stored.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_token_saved_without_a_position_resumes_below_stored_events() {
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 10);
+    h.stamp_ahead("a", 5);
+    h.sync(&[deliver("a", 8, 10)]).await;
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    sqlx_core::query::query(
+        "UPDATE room_backfill SET arrival_position = NULL WHERE account_id = $1",
+    )
+    .bind(h.account_id)
+    .execute(h.store.pool())
+    .await
+    .unwrap();
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    let arrivals = h.arrivals("a").await;
+    assert!(ranks_below(&arrivals, 2..8, 8..10), "{arrivals:?}");
+    h.finish().await;
+}
+
+/// Backfill can start in a room with nothing stored. Its first page keeps the
+/// homeserver's order, and the next page goes below it.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_room_with_nothing_stored_is_backfilled_in_order() {
+    let mut h = Harness::new(&["a"]).await;
+    h.sync(&[deliver("a", 0, 0)]).await;
+    h.append("a", 8);
+    h.stamp_ahead("a", 3);
+    for _ in 0..2 {
+        assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    }
+    let arrivals = h.arrivals("a").await;
+    assert!(ranks_below(&arrivals, 0..4, 4..8), "{arrivals:?}");
+    assert!(
+        (4..7).all(|i| arrivals[&i] < arrivals[&(i + 1)]),
         "{arrivals:?}"
     );
     h.finish().await;

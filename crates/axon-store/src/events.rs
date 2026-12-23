@@ -909,27 +909,21 @@ impl Store {
         Ok(rows.into_iter().collect())
     }
 
-    /// The arrival position of an event at `origin_ts`, from the next stored
-    /// event at or after that time. A walk resumed from a saved token no longer
-    /// knows which event it passed last, and this finds it. `None` when nothing
-    /// that new is stored.
-    pub async fn position_before_time(
+    /// The arrival position before everything stored in a room. For a walk that
+    /// saved its token before it saved a position. `None` when nothing is stored.
+    pub async fn position_before_room(
         &self,
         account_id: Uuid,
         room_id: &str,
-        origin_ts: i64,
     ) -> Result<Option<i64>, StoreError> {
         let sql = format!(
-            "SELECT {} FROM events e \
-             WHERE e.account_id = $1 AND e.room_id = $2 AND e.origin_ts >= $3 \
-             ORDER BY e.origin_ts, e.id LIMIT 1",
+            "SELECT min({}) FROM events e WHERE e.account_id = $1 AND e.room_id = $2",
             position_before_sql("e")
         );
         Ok(sqlx_core::query_scalar::query_scalar(&sql)
             .bind(account_id)
             .bind(room_id)
-            .bind(origin_ts)
-            .fetch_optional(&self.pool)
+            .fetch_one(&self.pool)
             .await?)
     }
 

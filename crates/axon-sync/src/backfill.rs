@@ -847,6 +847,9 @@ async fn send_page(
 enum Written {
     Complete {
         inserted: usize,
+        /// Where the next page's events sit in arrival order, to save with its
+        /// token (#1612).
+        position: Option<i64>,
     },
     /// Cancelled part way. What was written stays, and is idempotent to write
     /// again.
@@ -854,64 +857,52 @@ enum Written {
     /// Every event was attempted, but `failed` could not be written
     /// ([`EventWriteFailed`]). The page must be fetched again: its token stays
     /// where it was.
-    StoreFailed {
-        failed: usize,
-        inserted: usize,
-    },
-}
-
-/// A paged event's `origin_server_ts`, if it carries one.
-fn origin_ts(event: &TimelineEvent) -> Option<i64> {
-    event
-        .raw()
-        .get_field::<i64>("origin_server_ts")
-        .ok()
-        .flatten()
+    StoreFailed { failed: usize, inserted: usize },
 }
 
 /// Where a page began, which decides where its first events sit in arrival
-/// order (#1612).
+/// order (#1612). A token comes with the position its walk saved, if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PageStart {
     /// The room's live end, so nothing stored is known to be newer.
     LiveEnd,
     /// A token saved by an earlier page.
-    Token,
-    /// A token from this gap row, so before the batch its limited sync returned
-    /// or a page that already followed it.
-    Gap(i64),
+    Token(Option<i64>),
+    /// A token from this gap row: saved by an earlier page, or the one its
+    /// limited sync returned, which starts before that sync's batch.
+    Gap(i64, Option<i64>),
 }
 
 impl PageStart {
-    fn of(had_token: bool) -> Self {
+    fn of(had_token: bool, saved: Option<i64>) -> Self {
         if had_token {
-            Self::Token
+            Self::Token(saved)
         } else {
             Self::LiveEnd
         }
     }
 
-    /// The arrival position of the page's first event, if anything newer is
-    /// known to be stored.
+    /// The arrival position of the page's first event. `None` when nothing
+    /// newer is known to be stored.
+    ///
+    /// Never read from the event's `origin_ts`: a clock that runs ahead would
+    /// place the page above the messages it precedes.
     async fn position(
         self,
         ctx: &PersistContext,
         room_id: &str,
-        first: &TimelineEvent,
     ) -> Result<Option<i64>, StoreError> {
-        let batch = match self {
+        let known = match self {
             Self::LiveEnd => return Ok(None),
-            Self::Token => None,
-            Self::Gap(gap_id) => ctx.store.position_before_gap_batch(gap_id).await?,
+            Self::Token(saved) => saved,
+            Self::Gap(_, Some(saved)) => Some(saved),
+            Self::Gap(gap_id, None) => ctx.store.position_before_gap_batch(gap_id).await?,
         };
-        if batch.is_some() {
-            return Ok(batch);
+        if known.is_some() {
+            return Ok(known);
         }
-        let Some(origin_ts) = origin_ts(first) else {
-            return Ok(None);
-        };
         ctx.store
-            .position_before_time(ctx.account_id, room_id, origin_ts)
+            .position_before_room(ctx.account_id, room_id)
             .await
     }
 }
@@ -937,15 +928,10 @@ async fn write_page(
     cancel: &CancellationToken,
 ) -> Written {
     let account_id = ctx.account_id;
-    let Some(first) = events.first() else {
-        return Written::Complete { inserted: 0 };
-    };
+    let event_ids = gaps::event_ids(events);
     let placed = async {
-        let stored = ctx
-            .store
-            .positions_before(account_id, &gaps::event_ids(events))
-            .await?;
-        let position = start.position(ctx, room.room_id().as_str(), first).await?;
+        let stored = ctx.store.positions_before(account_id, &event_ids).await?;
+        let position = start.position(ctx, room.room_id().as_str()).await?;
         Ok::<_, StoreError>((stored, position))
     };
     let (stored, mut position) = match placed.await {
@@ -1043,7 +1029,20 @@ async fn write_page(
             inserted,
         };
     }
-    Written::Complete { inserted }
+    // Every event kept its own row id, so the next page goes before the lowest.
+    if position.is_none() {
+        position = match ctx.store.positions_before(account_id, &event_ids).await {
+            Ok(written) => written.into_values().min(),
+            Err(err) => {
+                tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not read where the page sits in arrival order");
+                return Written::StoreFailed {
+                    failed: events.len(),
+                    inserted,
+                };
+            }
+        };
+    }
+    Written::Complete { inserted, position }
 }
 
 /// Page one room one step older and persist the results, resuming from the saved
@@ -1060,14 +1059,15 @@ async fn backfill_room_page(
     let account_id = ctx.account_id;
     let room_id = room.room_id().as_str().to_owned();
 
-    let (from_token, complete, count, failing) = match state {
+    let (from_token, saved, complete, count, failing) = match state {
         Some(s) => (
             s.oldest_seen_token,
+            s.arrival_position,
             s.complete,
             s.events_backfilled,
             s.parked || s.consecutive_failures > 0,
         ),
-        None => (None, false, 0, false),
+        None => (None, None, false, 0, false),
     };
     if complete {
         return PageOutcome::Idle;
@@ -1127,16 +1127,16 @@ async fn backfill_room_page(
         },
     };
 
-    let start = PageStart::of(had_token);
-    match write_page(ctx, room, &events, start, key_arrivals, cancel).await {
-        Written::Complete { .. } => {}
+    let start = PageStart::of(had_token, saved);
+    let position = match write_page(ctx, room, &events, start, key_arrivals, cancel).await {
+        Written::Complete { position, .. } => position,
         Written::Abandoned => return PageOutcome::Abandoned,
         // Saving the cursor would move past events that are not stored.
         Written::StoreFailed { failed, .. } => {
             tracing::warn!(account_id = %account_id, room_id = %room_id, failed, "backfill: events on the page could not be stored; keeping the cursor to fetch it again");
             return PageOutcome::Failed(PageFailure::StoreWrite);
         }
-    }
+    };
 
     let fetched = events.len();
     let complete = end.is_none();
@@ -1145,7 +1145,7 @@ async fn backfill_room_page(
         .save_room_backfill(
             account_id,
             &room_id,
-            end.as_deref(),
+            end.as_deref().map(|token| (token, position)),
             complete,
             fetched as i64,
             speed,
@@ -1182,18 +1182,16 @@ pub(crate) async fn assert_key_arrival_page(
     event: TimelineEvent,
     watch: KeyArrivalWatch,
 ) {
-    assert_eq!(
-        write_page(
-            ctx,
-            room,
-            &[event],
-            PageStart::LiveEnd,
-            watch,
-            &CancellationToken::new()
-        )
-        .await,
-        Written::Complete { inserted: 1 }
-    );
+    let written = write_page(
+        ctx,
+        room,
+        &[event],
+        PageStart::LiveEnd,
+        watch,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(written, Written::Complete { inserted: 1, .. }));
 }
 
 /// Exercise cursor retention against a blocked ledger and then retry.

@@ -720,15 +720,15 @@ impl Filler<'_> {
         // Written in full even when it closes the row, so the hole's events on
         // it are kept; the already-stored ones are no-ops.
         let start = if had_token {
-            PageStart::Gap(gap.id)
+            PageStart::Gap(gap.id, gap.arrival_position)
         } else {
             PageStart::LiveEnd
         };
         let written = write_page(self.ctx, room, &events, start, key_arrivals, self.cancel).await;
-        let (inserted, failed) = match written {
+        let (inserted, failed, position) = match written {
             Written::Abandoned => return GapPage::Abandoned,
-            Written::Complete { inserted } => (inserted, 0),
-            Written::StoreFailed { failed, inserted } => (inserted, failed),
+            Written::Complete { inserted, position } => (inserted, 0, position),
+            Written::StoreFailed { failed, inserted } => (inserted, failed, None),
         };
         self.health
             .add_gap_events_recovered(u64::try_from(inserted).unwrap_or(u64::MAX));
@@ -803,7 +803,10 @@ impl Filler<'_> {
                 };
             }
         };
-        match store.save_timeline_gap_page(gap.id, &end, inserted).await {
+        match store
+            .save_timeline_gap_page(gap.id, &end, position, inserted)
+            .await
+        {
             Ok(()) => GapPage::Paged,
             Err(err) => {
                 tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, "gap fill: saving progress failed");

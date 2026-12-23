@@ -5718,7 +5718,7 @@ mod purge_ingestion_tests {
                     .save_room_backfill(
                         account.account_id,
                         room_id.as_str(),
-                        Some("old-token"),
+                        Some(("old-token", None)),
                         true,
                         1,
                         axon_store::PageSpeed::Fast,
