@@ -2007,8 +2007,8 @@ export function createTimelineStore(
     replyTo?: string
     threadRoot?: string
     senderId?: string
-    /** A retry's kind and plan, carried from its failed echo. */
-    retry?: { kind: UploadKind; plan: MediaSendPlan }
+    /** What a retry carries from its failed echo. */
+    retry?: { kind: UploadKind; plan: MediaSendPlan; sentAfter?: number }
   }
 
   /** ADR 0142 § 4's additions to a `send-media` body. */
@@ -2160,6 +2160,9 @@ export function createTimelineStore(
         },
         localEcho: {
           ...echo.localEcho!,
+          // Once a request has gone out, the server may join this retry to the
+          // event that one made, which can be here already.
+          ...(plan.sent === undefined ? {} : { sentAfter: retry?.sentAfter }),
           media: { file, kind, previewUrl, plan },
           ...(batch === undefined ? {} : { batch }),
         },
@@ -2537,7 +2540,11 @@ export function createTimelineStore(
             senderId,
             // The same id, kind and probe, so the server can join this retry
             // to a send that in fact went through (ADR 0142 § 4).
-            retry: { kind: failedMedia.kind, plan: failedMedia.plan },
+            retry: {
+              kind: failedMedia.kind,
+              plan: failedMedia.plan,
+              sentAfter: failed.localEcho.sentAfter,
+            },
           })
     },
 
