@@ -24,9 +24,10 @@ use axon_core::{LiveFrame, VerificationFrame, VerificationFrameKind};
 use axon_store::{Account, AccountState, Store};
 use futures_util::{pin_mut, Stream, StreamExt};
 use matrix_sdk::encryption::verification::{
-    SasState, SasVerification, VerificationRequest, VerificationRequestState,
+    CancelInfo, SasState, SasVerification, VerificationRequest, VerificationRequestState,
 };
 use matrix_sdk::event_handler::Ctx;
+use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
@@ -849,7 +850,7 @@ fn snapshot_from_sas(
         stage: flow_stage_from_sas(sas),
         emoji: emoji_pairs(sas),
         decimals: sas.decimals(),
-        cancel_reason: sas.cancel_info().map(|c| c.reason().to_owned()),
+        cancel_reason: sas.cancel_info().map(|c| cancel_reason(&c).to_owned()),
     }
 }
 
@@ -889,7 +890,7 @@ fn snapshot(flow_id: &str, entry: &FlowEntry) -> FlowState {
             stage: flow_stage_from_request_without_sas(&request.state()),
             emoji: None,
             decimals: None,
-            cancel_reason: request.cancel_info().map(|c| c.reason().to_owned()),
+            cancel_reason: request.cancel_info().map(|c| cancel_reason(&c).to_owned()),
         }
     }
 }
@@ -921,6 +922,18 @@ fn publish(
         decimals,
         outcome,
     }));
+}
+
+/// The reason we show for a cancelled verification.
+///
+/// The SDK says "The user cancelled the verification." for `m.user`. The code
+/// does not prove that: the SDK also uses it when it cancels two verifications
+/// that overlap, and Element Classic when it gives up on one.
+fn cancel_reason(info: &CancelInfo) -> &'static str {
+    match info.cancel_code() {
+        CancelCode::User => "The verification was cancelled.",
+        _ => info.reason(),
+    }
 }
 
 /// A `WrongStage` error describing a flow that was cancelled — so `confirm` on a
@@ -1545,7 +1558,7 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                 return;
             }
             VerificationRequestState::Cancelled(info) => {
-                let reason = info.reason().to_owned();
+                let reason = cancel_reason(&info).to_owned();
                 tracing::info!(
                     account_id = %ctx.account_id,
                     %flow_id,
@@ -1786,7 +1799,7 @@ async fn drive_sas(
                             }
                         }
                         Some(VerificationRequestState::Cancelled(info)) => {
-                            let reason = info.reason().to_owned();
+                            let reason = cancel_reason(&info).to_owned();
                             tracing::info!(
                                 account_id = %ctx.account_id,
                                 %flow_id,
@@ -1876,7 +1889,7 @@ async fn drive_sas(
                     return;
                 }
                 SasState::Cancelled(info) => {
-                    let reason = info.reason().to_owned();
+                    let reason = cancel_reason(&info).to_owned();
                     tracing::info!(
                         account_id = %ctx.account_id,
                         %flow_id,
@@ -2288,7 +2301,7 @@ impl VerificationEngine {
             // Already confirmed our side (awaiting the peer's MAC) or fully done —
             // a client retry. Idempotent success.
             SasState::Confirmed | SasState::Done { .. } => return Ok(()),
-            SasState::Cancelled(info) => return Err(cancelled_err(Some(info.reason()))),
+            SasState::Cancelled(info) => return Err(cancelled_err(Some(cancel_reason(&info)))),
             SasState::KeysExchanged { .. } => {}
         }
 

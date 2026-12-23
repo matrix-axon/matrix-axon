@@ -543,3 +543,28 @@ async fn a_requester_uses_the_start_of_the_responder() {
 fn two_axon_servers_do_not_start_together() {
     assert!(REQUESTER_START_DELAY > RESPONDER_START_DELAY);
 }
+
+/// `m.user` does not always mean that a person cancelled.
+#[tokio::test]
+async fn a_cancel_does_not_blame_the_user() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.wait_until_sent(READY).await;
+
+    fixture
+        .receive(
+            CANCEL,
+            json!({
+                "transaction_id": request.flow_id(),
+                "code": "m.user",
+                "reason": "The user cancelled the verification.",
+            }),
+        )
+        .await;
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "The verification was cancelled."
+    );
+}
