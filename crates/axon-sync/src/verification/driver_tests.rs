@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::ruma::api::MatrixVersion;
-use matrix_sdk::ruma::{device_id, user_id, DeviceId, UserId};
+use matrix_sdk::ruma::{device_id, user_id, DeviceId, MilliSecondsSinceUnixEpoch, UserId};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{SessionMeta, SessionTokens, SqliteCryptoStore, SqliteStoreConfig};
 use matrix_sdk_base::crypto::store::types::{Changes, IdentityChanges};
@@ -19,8 +19,10 @@ use serde_json::{json, Value};
 
 use super::*;
 
+const REQUEST: &str = "m.key.verification.request";
 const READY: &str = "m.key.verification.ready";
 const START: &str = "m.key.verification.start";
+const ACCEPT: &str = "m.key.verification.accept";
 const CANCEL: &str = "m.key.verification.cancel";
 
 fn own() -> &'static UserId {
@@ -201,6 +203,25 @@ impl Fixture {
         request
     }
 
+    /// A request from the peer, which the driver has yet to accept.
+    async fn incoming_request(&self) -> VerificationRequest {
+        self.receive(
+            REQUEST,
+            json!({
+                "from_device": peer_device(),
+                "transaction_id": "incoming",
+                "methods": ["m.sas.v1"],
+                "timestamp": MilliSecondsSinceUnixEpoch::now(),
+            }),
+        )
+        .await;
+        self.client
+            .encryption()
+            .get_verification_request(own(), "incoming")
+            .await
+            .expect("incoming request")
+    }
+
     /// Register `request` and spawn its driver.
     fn drive(&self, request: &VerificationRequest) {
         let cancel = CancellationToken::new();
@@ -312,6 +333,18 @@ async fn foreign_identity() -> UserIdentityData {
     }
 }
 
+fn start_from_peer(flow_id: &str) -> Value {
+    json!({
+        "from_device": peer_device(),
+        "transaction_id": flow_id,
+        "method": "m.sas.v1",
+        "key_agreement_protocols": ["curve25519-hkdf-sha256"],
+        "hashes": ["sha256"],
+        "message_authentication_codes": ["hkdf-hmac-sha256.v2"],
+        "short_authentication_string": ["decimal", "emoji"],
+    })
+}
+
 /// The SDK refuses to start SAS while our private cross-signing keys do not
 /// match our public identity. The flow must not wait for the peer forever.
 #[tokio::test]
@@ -361,4 +394,60 @@ async fn a_peer_without_sas_is_cancelled() {
     );
     assert_eq!(fixture.sent(CANCEL), 1);
     assert_eq!(fixture.sent(START), 0);
+}
+
+/// Another device answered the request first. We must not have started SAS by
+/// the time the cancel arrives.
+#[tokio::test]
+async fn a_responder_does_not_start_a_flow_it_lost() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.wait_until_sent(READY).await;
+
+    fixture
+        .receive(
+            CANCEL,
+            json!({
+                "transaction_id": request.flow_id(),
+                "code": "m.accepted",
+                "reason": "accepted by a different device",
+            }),
+        )
+        .await;
+
+    fixture.cancelled(&request).await;
+    tokio::time::sleep(RESPONDER_START_DELAY).await;
+    assert_eq!(fixture.sent(START), 0);
+}
+
+#[tokio::test]
+async fn a_responder_uses_the_start_of_the_requester() {
+    let fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.wait_until_sent(READY).await;
+
+    fixture
+        .receive(START, start_from_peer(request.flow_id()))
+        .await;
+
+    fixture.wait_until_sent(ACCEPT).await;
+    tokio::time::sleep(RESPONDER_START_DELAY).await;
+    assert_eq!(fixture.sent(START), 0);
+    assert_eq!(fixture.sent(CANCEL), 0);
+}
+
+/// Some clients expect the responder to start.
+#[tokio::test]
+async fn a_responder_starts_when_the_requester_does_not() {
+    let fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.wait_until_sent(READY).await;
+
+    let ready = std::time::Instant::now();
+    fixture.wait_until_sent(START).await;
+    assert!(ready.elapsed() >= RESPONDER_START_DELAY / 2);
+    assert_eq!(fixture.sent(CANCEL), 0);
 }

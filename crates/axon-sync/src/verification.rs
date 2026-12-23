@@ -220,6 +220,15 @@ const DRIVER_JOIN_TIMEOUT: Duration = Duration::from_millis(600);
 
 const DRIVER_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// How long a responder waits, once a request is ready, for the requester's
+/// `m.key.verification.start` or a cancel before it sends its own start.
+///
+/// Some clients never start and expect the responder to, so we cannot wait
+/// forever. But when a request went to several devices, another one may already
+/// have answered it: our start would then be for a flow we do not own, and can
+/// break the verification for the device that does.
+const RESPONDER_START_DELAY: Duration = Duration::from_secs(1);
+
 /// How often `start_sas()` is tried on a request that stays ready. The SDK
 /// refuses while our private cross-signing keys do not match our public
 /// identity, which it repairs with the next `/keys/query` response.
@@ -1445,7 +1454,12 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                 //
                 // The state can be reported twice, so keep a deadline that is
                 // already set.
-                start_at.get_or_insert_with(tokio::time::Instant::now);
+                let delay = if request.we_started() {
+                    Duration::ZERO
+                } else {
+                    RESPONDER_START_DELAY
+                };
+                start_at.get_or_insert_with(|| tokio::time::Instant::now() + delay);
             }
             VerificationRequestState::Transitioned { verification } => {
                 let sas = verification.sas();
