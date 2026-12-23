@@ -95,7 +95,7 @@ function shared<T>(values: ReadonlyArray<T | null>): T | null {
  */
 function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
   const { notificationDefaults } = useServices()
-  // The last choice made here, to tell its failures from a single account's.
+  // The last choice made here, to tell its writes from a single account's.
   const [chosen, setChosen] = useState<NotificationDefaultsChoice | null>(null)
   const states = accountIds.map(
     (accountId) =>
@@ -105,7 +105,12 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
   const loading = states.some(
     (state) => state.value === null && state.error === null,
   )
-  const saving = states.find((state) => state.saving !== null)?.saving ?? null
+  // Any write holds the controls, but only this group's own choice shows in
+  // them before it lands: one account's does not apply to the others.
+  const saving = states.some((state) => state.saving !== null)
+  const pending = states.some((state) => state.saving === chosen)
+    ? chosen
+    : null
   // An account that could not be loaded says so below. What it holds is
   // unknown, which is not the same as different, so it is left out here.
   const loaded = states.flatMap((state) =>
@@ -136,6 +141,7 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
             modeOf={(kind) =>
               shared(loaded.map((value) => defaultModeOf(value.defaults, kind)))
             }
+            pending={pending}
             saving={saving}
             onChoose={(choice) => {
               setChosen(choice)
@@ -149,7 +155,7 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
         </>
       )}
       <p class="notification-defaults-status muted" role="status">
-        {saving !== null && 'Saving…'}
+        {saving && 'Saving…'}
       </p>
       {chosen !== null &&
         states.some((state) => state.failure?.choice === chosen) && (
@@ -168,6 +174,7 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
 function Controls({
   allDisabled,
   modeOf,
+  pending,
   saving,
   onChoose,
   mixedSwitch,
@@ -177,14 +184,17 @@ function Controls({
   allDisabled: boolean | null | undefined
   /** `null` when mixed. */
   modeOf: (kind: NotificationRoomKind) => DefaultNotificationMode | null
-  saving: NotificationDefaultsState['saving']
+  /** The choice to show until its write is answered. */
+  pending: NotificationDefaultsState['saving']
+  /** Whether a write is out, so no other choice can be made. */
+  saving: boolean
   onChoose: (choice: NotificationDefaultsChoice) => void
   mixedSwitch?: string
   mixedMode: (kind: NotificationRoomKind) => string
 }) {
   const id = useId()
   const pendingSwitch =
-    saving !== null && 'allDisabled' in saving ? saving.allDisabled : null
+    pending !== null && 'allDisabled' in pending ? pending.allDisabled : null
   const checked = pendingSwitch ?? allDisabled
   const kinds = checked === true ? [] : KINDS
 
@@ -200,7 +210,7 @@ function Controls({
                   if (input !== null) input.indeterminate = checked === null
                 }}
                 checked={checked === true}
-                disabled={saving !== null}
+                disabled={saving}
                 aria-describedby={checked === null ? `${id}-all` : undefined}
                 onChange={(event) =>
                   onChoose({ allDisabled: event.currentTarget.checked })
@@ -225,11 +235,11 @@ function Controls({
         </>
       )}
       {kinds.map(({ kind, label }) => {
-        const pending =
-          saving !== null && 'kind' in saving && saving.kind === kind
-            ? saving.mode
+        const pendingMode =
+          pending !== null && 'kind' in pending && pending.kind === kind
+            ? pending.mode
             : null
-        const selected = pending ?? modeOf(kind)
+        const selected = pendingMode ?? modeOf(kind)
         const name = `${id}-${kind}`
         return (
           <div key={kind} class="notification-default">
@@ -237,8 +247,8 @@ function Controls({
               {label}
               <select
                 value={selected ?? ''}
-                disabled={saving !== null}
-                aria-busy={pending !== null}
+                disabled={saving}
+                aria-busy={pendingMode !== null}
                 aria-describedby={
                   selected === null ? `${name}-mixed` : undefined
                 }
@@ -318,12 +328,13 @@ function AccountDefaults({
         <Controls
           allDisabled={value.all_disabled}
           modeOf={(kind) => defaultModeOf(value.defaults, kind)}
-          saving={saving}
+          pending={saving}
+          saving={saving !== null}
           onChoose={(choice) =>
             void notificationDefaults.set(accountId, choice)
           }
           mixedMode={(kind) =>
-            `Set differently in another app. Encrypted rooms: ${notificationModeLabel(value.defaults[kind].encrypted)}. Unencrypted rooms: ${notificationModeLabel(value.defaults[kind].unencrypted)}. Choosing one here sets both.`
+            `Encrypted and unencrypted rooms differ. Encrypted rooms: ${notificationModeLabel(value.defaults[kind].encrypted)}. Unencrypted rooms: ${notificationModeLabel(value.defaults[kind].unencrypted)}. Choosing one here sets both.`
           }
         />
       )}

@@ -287,6 +287,25 @@ it('reads once more after a write that a read overtook', async () => {
   )
 })
 
+it('shows a landed write at once when a read overtook it', async () => {
+  const h = await shown()
+  h.hold()
+  const write = h.store.set(ACCOUNT, {
+    kind: 'group',
+    mode: 'mentions_and_keywords',
+  })
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  h.reconnects.value += 1
+  await vi.waitFor(() => expect(h.heldCount()).toBe(2))
+  h.releaseOne(0)
+  await write
+  // The read that follows is still out.
+  expect(h.of()).toMatchObject({
+    saving: null,
+    value: settings(defaults('mentions_and_keywords')),
+  })
+})
+
 it("drops a hidden account's late answers after it is shown again", async () => {
   const h = await shown()
   h.hold()
@@ -323,7 +342,36 @@ it('keeps the error when the read back finds the old default', async () => {
     },
   })
 
-  // A change made elsewhere is newer than the failure.
+  // The next choice replaces it.
+  void h.store.set(ACCOUNT, { kind: 'one_to_one', mode: 'all' })
+  expect(h.of()?.failure).toBeNull()
+})
+
+it('keeps the error when the echo of a half-landed write arrives', async () => {
+  const h = await shown()
+  h.failWrites(502, 'upstream')
+  const choice = { kind: 'group', mode: 'mentions_and_keywords' } as const
+  await h.store.set(ACCOUNT, choice)
+  await vi.waitFor(() => expect(h.reads()).toBe(2))
+
+  // The first of the two halves landed, and the server says so.
+  const half = {
+    ...defaults('all'),
+    group: { encrypted: 'mentions_and_keywords', unencrypted: 'all' },
+  } as const
+  h.kept.set(ACCOUNT, half)
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value).toEqual(settings(half)))
+  expect(h.of()?.failure?.choice).toBe(choice)
+
+  // A reconnect proves no more than a frame does.
+  h.reconnects.value += 1
+  await vi.waitFor(() => expect(h.reads()).toBe(4))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(h.of()?.failure?.choice).toBe(choice)
+
+  // The other half landing too, late or from another app, settles it.
+  h.kept.set(ACCOUNT, defaults('mentions_and_keywords'))
   h.frame()
   await vi.waitFor(() => expect(h.of()?.failure).toBeNull())
 })

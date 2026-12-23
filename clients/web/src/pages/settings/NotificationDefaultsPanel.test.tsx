@@ -156,7 +156,7 @@ it('says so when encrypted and unencrypted rooms differ, and one choice sets bot
   fireEvent.change(others, { target: { value: 'all' } })
   await waitFor(() => expect(kept.get(ALICE)?.group).toEqual(ALL.group))
   await waitFor(() =>
-    expect(queryByText(/Set differently in another app/)).toBeNull(),
+    expect(queryByText(/Encrypted and unencrypted rooms differ/)).toBeNull(),
   )
 })
 
@@ -277,6 +277,81 @@ it('blames the all-accounts choice only for its own failures', async () => {
   await waitFor(() => expect(queryByText(banner)).toBeNull())
   await within(bob).findByText(/refused/)
   expect(queryByText(banner)).toBeNull()
+})
+
+it("does not show one account's pending write as every account's", async () => {
+  const { findByRole, getByRole } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  const all = await findByRole('group', { name: 'All accounts' })
+  const others = await waitFor(() => choice(all, 'All other rooms'))
+  const master = within(all).getByRole('checkbox') as HTMLInputElement
+  const bob = getByRole('group', { name: 'Notifications for @bob:hs' })
+  const bobMaster = within(bob).getByRole('checkbox') as HTMLInputElement
+  let answer = () => {}
+  server.use(
+    http.put(PATH, async () => {
+      await new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      return HttpResponse.json({ data: { defaults: ALL, all_disabled: false } })
+    }),
+  )
+
+  fireEvent.click(bobMaster)
+  await waitFor(() => expect(master.disabled).toBe(true))
+  expect(bobMaster.checked).toBe(true)
+  expect(master.checked).toBe(false)
+  expect(within(all).queryAllByRole('combobox')).toHaveLength(2)
+  answer()
+  await waitFor(() => expect(master.disabled).toBe(false))
+
+  fireEvent.change(choice(bob, 'All other rooms'), {
+    target: { value: 'mentions_and_keywords' },
+  })
+  await waitFor(() => expect(others.disabled).toBe(true))
+  expect(choice(bob, 'All other rooms').value).toBe('mentions_and_keywords')
+  expect(others.value).toBe('all')
+  answer()
+  await waitFor(() => expect(others.disabled).toBe(false))
+})
+
+it('shows an all-accounts choice until its last write is answered', async () => {
+  const { findByRole, getByRole } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  const all = await findByRole('group', { name: 'All accounts' })
+  const others = await waitFor(() => choice(all, 'All other rooms'))
+  const alice = getByRole('group', { name: 'Notifications for @alice:hs' })
+  const both = {
+    encrypted: 'mentions_and_keywords',
+    unencrypted: 'mentions_and_keywords',
+  }
+  let answerBob = () => {}
+  server.use(
+    http.put(PATH, async ({ params }) => {
+      if (String(params.account) === BOB) {
+        await new Promise<void>((resolve) => {
+          answerBob = resolve
+        })
+      }
+      return HttpResponse.json({
+        data: { defaults: { ...ALL, group: both }, all_disabled: false },
+      })
+    }),
+  )
+  fireEvent.change(others, { target: { value: 'mentions_and_keywords' } })
+  await waitFor(() =>
+    expect(choice(alice, 'All other rooms').disabled).toBe(false),
+  )
+  // One account has it and the other does not yet, which is not Mixed.
+  expect(others.value).toBe('mentions_and_keywords')
+  expect(others.disabled).toBe(true)
+  answerBob()
+  await waitFor(() => expect(others.disabled).toBe(false))
+  expect(others.value).toBe('mentions_and_keywords')
 })
 
 it('offers no all-accounts group for a single account', async () => {

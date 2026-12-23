@@ -64,8 +64,9 @@ export interface NotificationDefaultsState {
   /** The choice a write is sending, or `null`. */
   saving: NotificationDefaultsChoice | null
   /**
-   * The last write, if it failed. A read that finds what it asked for proves
-   * it landed after all, and clears this.
+   * The last write, if it failed. Cleared by the next write, or by a read that
+   * finds what it asked for and so proves it landed after all. Any other read
+   * leaves it: a frame may be the echo of the half of the write that landed.
    */
   failure: NotificationDefaultsFailure | null
 }
@@ -205,24 +206,18 @@ export function createNotificationDefaultsStore(
     }
   }
 
-  /**
-   * `external` marks a read started by a change made elsewhere (a frame or a
-   * reconnect): its answer is newer than any failed write, so it clears that
-   * write's error. Otherwise the error clears only if the write landed.
-   */
-  async function read(entry: Entry, external = false): Promise<void> {
+  async function read(entry: Entry): Promise<void> {
     const ticket = begin(entry)
     const result = await request(entry.accountId, null)
     if (entry.latest !== ticket) return
     if (result.ok) {
       const failure = state.peek().get(entry.accountId)?.failure ?? null
-      const settled =
-        external || (failure !== null && shows(result.value, failure.choice))
+      const landed = failure !== null && shows(result.value, failure.choice)
       patch(entry, {
         value: result.value,
         error: null,
         unsupported: false,
-        ...(settled ? { failure: null } : {}),
+        ...(landed ? { failure: null } : {}),
       })
     } else if (result.unsupported) {
       patch(entry, { error: null, unsupported: true })
@@ -263,30 +258,30 @@ export function createNotificationDefaultsStore(
     patch(entry, { saving: choice, failure: null })
     const result = await request(accountId, choice)
     const latest = entry.latest === ticket
-    if (result.ok && latest) {
+    if (result.ok) {
+      // Shown even when a read overtook the write: that read may predate it,
+      // and the control would go back to its old value until the next one.
       patch(entry, {
         saving: null,
         value: result.value,
         error: null,
         unsupported: false,
       })
-      return
-    }
-    if (!result.ok && result.unsupported && latest) {
+      if (latest) return
+    } else if (result.unsupported && latest) {
       patch(entry, { saving: null, error: null, unsupported: true })
       return
+    } else {
+      // A read that overtook the write may already have found it landed.
+      // Otherwise the failure shows even though the read is newer: without it
+      // the control would go back to its old value unexplained.
+      const value = state.peek().get(accountId)?.value ?? null
+      const landed = !latest && value !== null && shows(value, choice)
+      patch(entry, {
+        saving: null,
+        ...(landed ? {} : { failure: { choice, message: result.message } }),
+      })
     }
-    // A read that overtook the write may already have found it landed.
-    // Otherwise the failure shows even though the read is newer: without it
-    // the control would go back to its old value unexplained.
-    const value = state.peek().get(accountId)?.value ?? null
-    const landed = !latest && value !== null && shows(value, choice)
-    patch(entry, {
-      saving: null,
-      ...(result.ok || landed
-        ? {}
-        : { failure: { choice, message: result.message } }),
-    })
     // Either the write failed, and may have landed all the same (a `409`,
     // `502` or `504`), or a read overtook it and may predate it.
     if (isShown(entry)) void read(entry)
@@ -295,7 +290,7 @@ export function createNotificationDefaultsStore(
   const unsubscribe = live.subscribe((frame) => {
     if (!notificationSettingsChanged(frame)) return
     const entry = entries.get(frame.accountId)
-    if (entry !== undefined) void read(entry, true)
+    if (entry !== undefined) void read(entry)
   })
 
   let handledReconnects = live.reconnects.peek()
@@ -303,7 +298,7 @@ export function createNotificationDefaultsStore(
     const reconnects = live.reconnects.value
     if (reconnects === handledReconnects) return
     handledReconnects = reconnects
-    for (const entry of entries.values()) void read(entry, true)
+    for (const entry of entries.values()) void read(entry)
   })
 
   return {
