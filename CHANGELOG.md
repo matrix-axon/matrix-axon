@@ -3,6 +3,28 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.14 - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* fix(web): update parse5 and domutils to resolve dependency advisories by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1592
+#### Features
+* feat(web): room menu on the room list, by right-click or long press by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1587
+* feat(server): let an account turn off all notifications by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1595
+* feat(web): set account notification settings in Settings by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1596
+#### Bug Fixes
+* fix(web): drop a dragged favorite on Android, where the drop loses its key by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1591
+* fix(web): keep a cleared unread badge when an older room list lands by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1602
+#### Documentation
+* docs: design upload progress and stall bounds for media staging (ADR 0150) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1566
+#### Dependencies
+* build(deps): update Matrix SDK to 0.21.0 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1588
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.13...v0.3.14
+
 ## v0.3.13 - 2026-12-20
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
