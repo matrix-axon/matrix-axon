@@ -169,6 +169,11 @@ export type TimelineEvent = EventDto & {
     body: string
     options: SendOptions
     /**
+     * The greatest `arrival_order` loaded when the send began. Its own event
+     * arrives after that, so nothing up to it can confirm this echo.
+     */
+    sentAfter?: number
+    /**
      * Present on a media send (ADR 0065). The `File` is retained so a failed
      * upload can be retried with the same bytes — losing the user's chosen
      * file to a network blip is the attachment-shaped version of losing their
@@ -213,7 +218,12 @@ function liveThreadRoot(event: EventDto): string | null {
     : null
 }
 
-/** One live event confirms one matching kind of pending send. */
+/**
+ * One live event confirms one matching kind of pending send, and only if it
+ * arrived after the send began. A body is not unique: a file sent twice has the
+ * same one, and its upload can outlast a reconnect, whose head still holds the
+ * first.
+ */
 function confirmsLocalEcho(
   pending: TimelineEvent,
   confirmed: EventDto,
@@ -221,6 +231,8 @@ function confirmsLocalEcho(
   const echo = pending.localEcho
   return (
     echo?.status === 'pending' &&
+    // Not `>`: an event with no arrival order still confirms.
+    !(confirmed.arrival_order <= (echo.sentAfter ?? -1)) &&
     pending.sender === confirmed.sender &&
     pending.type === confirmed.type &&
     echo.body === (confirmed.body ?? '') &&
@@ -1755,7 +1767,14 @@ export function createTimelineStore(
       edit_count: 0,
       state_key: null,
       reactions: null,
-      localEcho: { status: 'pending', body, options },
+      localEcho: {
+        status: 'pending',
+        body,
+        options,
+        sentAfter: events
+          .peek()
+          .reduce((newest, e) => Math.max(newest, e.arrival_order), -1),
+      },
     } as unknown as TimelineEvent
   }
 

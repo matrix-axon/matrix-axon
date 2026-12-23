@@ -1622,6 +1622,64 @@ describe('createTimelineStore', () => {
       expect(store.events.value.map((e) => e.event_id)).toEqual(['$9'])
     })
 
+    describe('a pending echo that repeats an older message', () => {
+      // A file sent a second time has the same body, its filename, and its
+      // upload can outlast a reconnect, which reads the head again.
+      const older = event('$old', 100, { sender: '@alice:hs', body: 'a.bin' })
+      const heads = (...pages: EventDto[][]) => {
+        let head = 0
+        server.use(
+          http.get(TIMELINE_PATH, () =>
+            HttpResponse.json({
+              data: {
+                events: pages[Math.min(head++, pages.length - 1)],
+                next_cursor: 'c1',
+              },
+            }),
+          ),
+          http.post(SEND_PATH, () => new Promise<Response>(() => {})),
+        )
+      }
+      const ids = (store: ReturnType<typeof makeStore>) =>
+        store.events.value.map((e) => e.event_id)
+      const echo = expect.stringMatching(/^local:/) as unknown as string
+
+      it('survives a head re-read that still holds that message', async () => {
+        heads([older])
+        const store = makeStore()
+        await store.loadLatest()
+        void store.send('a.bin', { senderId: '@alice:hs' })
+
+        await store.loadLatest()
+
+        expect(ids(store)).toEqual(['$old', echo])
+      })
+
+      it('survives re-entering the room at its head', async () => {
+        heads([older])
+        const store = makeStore()
+        await store.loadLatest()
+        void store.send('a.bin', { senderId: '@alice:hs' })
+
+        store.resumeAtHead()
+        await store.loadLatest()
+
+        expect(ids(store)).toEqual(['$old', echo])
+      })
+
+      it('is still confirmed by its own event, beside that message', async () => {
+        const own = event('$new', 200, { sender: '@alice:hs', body: 'a.bin' })
+        heads([older], [own, older])
+        const store = makeStore()
+        await store.loadLatest()
+        void store.send('a.bin', { senderId: '@alice:hs' })
+
+        await store.loadLatest()
+
+        expect(ids(store)).toEqual(['$old', '$new'])
+      })
+    })
+
     it('still gap-fills a slice that claimed to be at the tail', async () => {
       let head = 0
       server.use(
