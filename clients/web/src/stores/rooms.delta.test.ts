@@ -284,6 +284,59 @@ describe('incremental room-list refresh (ADR 0134)', () => {
     expect(store.unreadMessageCount(roomKey(unread))).toBe(0)
   })
 
+  it('caches the counts on screen, not the ones the response carried (#1601)', async () => {
+    const { roomList } = harness()
+    const unread = room('!a:hs', 300, { unread_message_count: 5 })
+    serveRooms([full([unread, B], 'c1')])
+    // The scheduled write is left out of reach, so only the read can store it.
+    const store = createRoomsStore(api(), memoryStorage(), roomList, {
+      cacheWriteDelayMs: 60_000,
+    })
+    const read = store.refresh()
+    store.noteUnreadCounts(ACCOUNT, '!a:hs', 0, 0)
+    await read
+    await vi.waitFor(async () =>
+      expect(
+        (await roomList.read())?.map((r) => r.unread_message_count ?? 0),
+      ).toEqual([0, 0]),
+    )
+    // The server's own list keeps what the server said (ADR 0134).
+    const view = await waitForView(roomList, (v) => v?.cursor === 'c1')
+    expect(view?.rooms[0].unread_message_count).toBe(5)
+  })
+
+  it('caches a clear, and leaves the disk alone for a rise (#1601)', async () => {
+    const { roomList } = harness()
+    const unread = room('!a:hs', 300, { unread_message_count: 5 })
+    const writes: number[][] = []
+    const spied: typeof roomList = {
+      ...roomList,
+      write: (rows) => {
+        writes.push(rows.map((r) => r.unread_message_count ?? 0))
+        roomList.write(rows)
+      },
+    }
+    serveRooms([full([unread, B], 'c1')])
+    const store = createRoomsStore(api(), memoryStorage(), spied, {
+      cacheWriteDelayMs: 0,
+    })
+    await store.refresh()
+    expect(writes).toEqual([[5, 0]])
+
+    store.noteUnreadCounts(ACCOUNT, '!b:hs', 0, 0, 0)
+    store.noteUnreadCounts(ACCOUNT, '!a:hs', 0, 0, 6)
+    await settle()
+    expect(writes).toHaveLength(1)
+
+    store.noteUnreadCounts(ACCOUNT, '!a:hs', 0, 0)
+    await vi.waitFor(() =>
+      expect(writes).toEqual([
+        [5, 0],
+        [0, 0],
+      ]),
+    )
+  })
+
   it('leaves the disk alone when a delta only repeats rows already held', async () => {
     const { roomList } = harness()
     serveRooms([

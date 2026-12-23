@@ -1052,17 +1052,22 @@ export function createRoomsStore(
    * `seqAtStart`, when the rows were asked for. Without that, a response
    * already in flight when a room was read puts its old badge back, and
    * nothing takes it off until the next list read.
+   *
+   * A room missing from the rows loses its counts, unless they are newer than
+   * the rows: a room just joined can get its first count before any response
+   * lists it. A room hidden here has been left, so it never keeps them.
    */
   function syncUnreadCounts(current: RoomDto[], seqAtStart: number): void {
     const next: NextKeySets = { unread: new Set(), activity: new Set() }
     const liveKeys = new Set<string>()
+    const patchedSince = (key: string) =>
+      (countsPatchedAt.get(key) ?? -1) > seqAtStart
     for (const room of current) {
       const key = roomKey(room)
       liveKeys.add(key)
-      const patched = (countsPatchedAt.get(key) ?? -1) > seqAtStart
       setUnreadCounts(
         key,
-        patched
+        patchedSince(key)
           ? unreadSlot(key).peek()
           : {
               notificationCount: countFromRoom(room.notification_count),
@@ -1072,13 +1077,36 @@ export function createRoomsStore(
         next,
       )
     }
-    for (const key of unreadSlots.keys()) {
+    for (const [key, slot] of unreadSlots) {
       if (!liveKeys.has(key)) {
-        setUnreadCounts(key, NO_UNREAD, next)
+        const keep = patchedSince(key) && !locallyHiddenRooms.has(key)
+        setUnreadCounts(key, keep ? slot.peek() : NO_UNREAD, next)
       }
     }
     unreadKeys.value = next.unread
     activityKeys.value = next.activity
+  }
+
+  /**
+   * `rows` with the counts on screen, for the cache. The rows themselves keep
+   * the counts of the last list read, so caching them as they are would bring
+   * a cleared badge back at the next start.
+   */
+  function withCurrentCounts(rows: readonly RoomDto[]): RoomDto[] {
+    return rows.map((room) => {
+      const counts = unreadSlot(roomKey(room)).peek()
+      return countFromRoom(room.notification_count) ===
+        counts.notificationCount &&
+        countFromRoom(room.highlight_count) === counts.highlightCount &&
+        countFromRoom(room.unread_message_count) === counts.messageCount
+        ? room
+        : {
+            ...room,
+            notification_count: counts.notificationCount,
+            highlight_count: counts.highlightCount,
+            unread_message_count: counts.messageCount,
+          }
+    })
   }
 
   function setPreview(key: string, preview: RoomPreview): void {
@@ -1803,7 +1831,7 @@ export function createRoomsStore(
       }
       // This write carries every live patch so far, so a scheduled one is moot.
       cancelCacheWrite()
-      cache?.write(visibleRooms)
+      cache?.write(withCurrentCounts(visibleRooms))
     } catch (cause) {
       if (generation === sessionGeneration && !recovery?.signal.aborted) {
         error.value = cause instanceof Error ? cause.message : String(cause)
@@ -2604,7 +2632,8 @@ export function createRoomsStore(
   /**
    * Persist live patches to the room-list cache, coalesced. Without this a
    * rename seen live is lost on an offline restart: the restored row's old
-   * `display_name` outranks the newer title cache.
+   * `display_name` outranks the newer title cache. Likewise a badge cleared
+   * since the last list read would be back.
    */
   function scheduleCacheWrite(): void {
     if (cache === null || cacheWriteTimer !== null) {
@@ -2616,7 +2645,7 @@ export function createRoomsStore(
       if (generation !== sessionGeneration || rooms.value.length === 0) {
         return
       }
-      cache.write(rooms.value)
+      cache.write(withCurrentCounts(rooms.value))
     }, cacheWriteDelayMs)
   }
 
@@ -2643,7 +2672,7 @@ export function createRoomsStore(
     }
     cancelCacheWrite()
     if (rooms.value.length > 0) {
-      cache?.write(rooms.value)
+      cache?.write(withCurrentCounts(rooms.value))
     }
   }
 
@@ -2720,16 +2749,30 @@ export function createRoomsStore(
     const known = rooms.value.some(
       (room) => room.account_id === accountId && room.room_id === roomId,
     )
-    if (!known) {
-      void refresh()
-    }
     metadataPatchSeq += 1
     countsPatchedAt.set(key, metadataPatchSeq)
+    const before = unreadSlot(key).peek()
+    const hadUnread = before.notificationCount > 0 || before.messageCount > 0
     setUnreadCounts(key, {
       notificationCount: countFromRoom(notificationCount),
       highlightCount: countFromRoom(highlightCount),
       messageCount: countFromRoom(messageCount),
     })
+    // Only a clear is worth writing the whole list for. A rise comes with
+    // every message in a busy room, and the next list read stores it.
+    const after = unreadSlot(key).peek()
+    if (
+      hadUnread &&
+      after.notificationCount === 0 &&
+      after.messageCount === 0
+    ) {
+      scheduleCacheWrite()
+    }
+    // After the stamp: the read this starts is newer than the count above, so
+    // its response must win.
+    if (!known) {
+      void refresh()
+    }
   }
 
   function peekRooms(): readonly RoomDto[] {

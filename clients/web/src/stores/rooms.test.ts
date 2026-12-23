@@ -2042,6 +2042,55 @@ describe('createRoomsStore', () => {
       expect(store.unreadMessageCount(roomKey(NAMED))).toBe(5)
     })
 
+    it('takes the count from the read that a count for an unlisted room starts', async () => {
+      const releases = heldLists(() => [{ ...NAMED, notification_count: 3 }])
+      const store = makeStore()
+      store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 1, 0, 1)
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      releases.shift()!()
+      await vi.waitFor(() => expect(store.rooms.value).toHaveLength(1))
+      expect(store.unreadCount(roomKey(NAMED))).toBe(3)
+      expect(store.unreadTotal.value).toBe(3)
+    })
+
+    it('keeps a count for a room that a read in flight does not list yet', async () => {
+      const releases = heldLists(() => [NAMED])
+      const store = makeStore()
+      await refreshed(store, releases)
+
+      await refreshed(store, releases, () =>
+        store.noteUnreadCounts(ACCOUNT, UNNAMED.room_id, 2, 0, 2),
+      )
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(2)
+      expect(store.unreadKeys.value.has(roomKey(UNNAMED))).toBe(true)
+      expect(store.unreadTotal.value).toBe(2)
+
+      // A read issued after it that still omits the room is the newer word.
+      await refreshed(store, releases)
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(0)
+      expect(store.unreadTotal.value).toBe(0)
+    })
+
+    it('drops a late count for a room that was just left', async () => {
+      const releases = heldLists(() => [NAMED, DM])
+      server.use(
+        http.post(
+          `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/leave`,
+          () => HttpResponse.json({ data: null }),
+        ),
+      )
+      const store = makeStore()
+      await refreshed(store, releases)
+
+      const leaving = store.leaveRoom(ACCOUNT, UNNAMED.room_id)
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      store.noteUnreadCounts(ACCOUNT, UNNAMED.room_id, 4, 0, 4)
+      releases.shift()!()
+      await leaving
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(0)
+      expect(store.unreadTotal.value).toBe(0)
+    })
+
     it('leaving a room does not bring back what was cleared in the others', async () => {
       let listCalls = 0
       server.use(
