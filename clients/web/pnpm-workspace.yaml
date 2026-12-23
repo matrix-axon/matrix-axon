@@ -51,11 +51,8 @@ overrides:
   # The resulting RangeError can fail a request or terminate the process if the
   # application does not catch it. This issue is fixed in version 8.1.0.
   # css-what is only reached at build time (vite-prerender-plugin ->
-  # node-html-parser -> css-select@5). css-select 5 is CommonJS and declares
-  # css-what ^6, so this override forces it onto css-what 8, which is ESM-only and
-  # requires Node >= 20.19 (loaded via require(esm)). Drop this override once
-  # node-html-parser or vite-prerender-plugin adopts css-select 7.x, which depends
-  # on css-what ^8 directly.
+  # node-html-parser -> css-select). The css-select override below depends on
+  # ^8.0.0, so this floor keeps a re-resolve from landing on 8.0.x.
   'css-what': '^8.1.0'
   # openapi-typescript declares a `typescript@^5.x` peer and we are on 6.x. This
   # widens that one declared range so `pnpm peers check` passes; it installs
@@ -67,6 +64,30 @@ overrides:
   # dropped once Babel and other consumers ship updated releases. Tracked in
   # #1509.
   'semver': '^7.8.6'
+  # CVE-2026-133245: parse5: denial of service through incorrect low-surrogate
+  # pairing. parse5 7.0.0 before 8.1.1 contains an uncaught exception vulnerability
+  # in Preprocessor#_processSurrogate that allows remote attackers to crash
+  # applications by supplying two consecutive low surrogates. Attackers can submit
+  # input such as U+DC00 U+DC00, which decodes to out-of-range code point 0x110000
+  # and throws a RangeError from parse, parseFragment, or streaming parsers,
+  # crashing Node.js processes. Pinning to first patched version.
+  'parse5': '^8.1.1'
+  # GHSA-67qx-9g9r-35qr, GHSA-42h4-gpjh-8xhf, GHSA-qx47-vpjg-465w,
+  # GHSA-f3vc-4w2g-4762, GHSA-5pwf-qwq7-cwxj and GHSA-pvqx-4ghw-x6gp: domutils
+  # <= 4.0.2 can exhaust the call stack or burn CPU on deeply nested or wide
+  # documents. 4.1.0 is the first fixed release and there is no 3.x backport.
+  # domutils is only reached at build time (vite-prerender-plugin ->
+  # node-html-parser -> css-select). css-select 5 is CommonJS and written against
+  # domutils 3, so it is moved to 7, which depends on domutils 4 itself. Both are
+  # ESM-only and require Node >= 20.19 (loaded via require(esm)). Drop the
+  # css-select entry once node-html-parser or vite-prerender-plugin adopts 7.x,
+  # and the domutils floor once css-select requires ^4.1.0.
+  # While the css-select entry is in place, node-html-parser 6's closest() throws
+  # a TypeError whenever it has to look at an ancestor. vite-prerender-plugin
+  # does not call it, and prerendering is off here (preact() takes no options),
+  # so the build loads this parser but never runs it.
+  'css-select': '^7.0.0'
+  'domutils': '^4.1.0'
 
 # audit warnings to ignore (at least temporarily)
 audit:
