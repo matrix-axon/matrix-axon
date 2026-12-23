@@ -41,6 +41,8 @@ struct Homeserver {
     inbox: Mutex<Vec<Value>>,
     /// The to-device events the client sent: type and content.
     sent: Mutex<Vec<(String, Value)>>,
+    /// The event type whose sends never get a response.
+    stalled: Mutex<Option<&'static str>>,
 }
 
 impl Homeserver {
@@ -73,7 +75,11 @@ impl Homeserver {
                      Json(body): Json<Value>| async move {
                         let content =
                             body["messages"][own().as_str()][peer_device().as_str()].clone();
+                        let stalled = *hs.stalled.lock().unwrap() == Some(event_type.as_str());
                         hs.sent.lock().unwrap().push((event_type, content));
+                        if stalled {
+                            std::future::pending::<()>().await;
+                        }
                         Json(json!({}))
                     },
                 ),
@@ -450,4 +456,53 @@ async fn a_responder_starts_when_the_requester_does_not() {
     fixture.wait_until_sent(START).await;
     assert!(ready.elapsed() >= RESPONDER_START_DELAY / 2);
     assert_eq!(fixture.sent(CANCEL), 0);
+}
+
+#[tokio::test]
+async fn a_request_whose_accept_times_out_is_cancelled() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    *fixture.homeserver.stalled.lock().unwrap() = Some(READY);
+
+    fixture.drive(&request);
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "timed out accepting the verification request"
+    );
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+#[tokio::test]
+async fn a_sas_whose_accept_times_out_is_cancelled() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    *fixture.homeserver.stalled.lock().unwrap() = Some(ACCEPT);
+    fixture.drive(&request);
+    fixture.wait_until_sent(READY).await;
+
+    fixture
+        .receive(START, start_from_peer(request.flow_id()))
+        .await;
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "timed out accepting SAS verification"
+    );
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+#[tokio::test]
+async fn a_sas_whose_start_times_out_is_cancelled() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.answered_request(&["m.sas.v1"]).await;
+    *fixture.homeserver.stalled.lock().unwrap() = Some(START);
+
+    fixture.drive(&request);
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "timed out starting SAS verification"
+    );
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
 }

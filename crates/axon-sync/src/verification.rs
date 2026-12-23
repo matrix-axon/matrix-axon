@@ -218,7 +218,10 @@ const DRIVER_JOIN_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(test)]
 const DRIVER_JOIN_TIMEOUT: Duration = Duration::from_millis(600);
 
+#[cfg(not(test))]
 const DRIVER_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const DRIVER_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How long a responder waits, once a request is ready, for the requester's
 /// `m.key.verification.start` or a cancel before it sends its own start.
@@ -1327,14 +1330,13 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                     timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
                     "timed out accepting verification request"
                 );
-                cancel_verification_best_effort(
-                    ctx.account_id,
-                    &flow_id,
-                    "request",
-                    request.cancel(),
+                abandon_request(
+                    &request,
+                    &ctx,
+                    &key,
+                    "timed out accepting the verification request",
                 )
                 .await;
-                remove_flow(&ctx.registry, &key);
                 return;
             }
         }
@@ -1639,7 +1641,7 @@ async fn abandon_request(
 /// Stash `sas` on the registry entry and send the protocol-level accept (a
 /// no-op for the side that sent `m.key.verification.start`).
 ///
-/// Returns `false` if the accept timed out and this flow was torn down.
+/// Returns `false` if the accept timed out and this flow was cancelled.
 async fn adopt_sas(
     sas: &SasVerification,
     flow_id: &str,
@@ -1682,7 +1684,12 @@ async fn adopt_sas(
                 "timed out accepting SAS"
             );
             cancel_verification_best_effort(ctx.account_id, flow_id, "sas", sas.cancel()).await;
-            remove_flow(&ctx.registry, key);
+            finish_flow(
+                ctx,
+                key,
+                flow_id,
+                TerminalOutcome::Cancelled(Some("timed out accepting SAS verification".to_owned())),
+            );
             false
         }
     }
