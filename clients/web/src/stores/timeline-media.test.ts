@@ -47,6 +47,7 @@ const UPLOAD_ID = '22222222-2222-4222-8222-222222222222'
 const UPLOAD_PATH = `${BASE_URL}/v1/accounts/${ACCOUNT}/media/uploads`
 const SEND_MEDIA_PATH = `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/send-media`
 const EVENTS_PATH = `${BASE_URL}/v1/accounts/${ACCOUNT}/events/:eventId`
+const TIMELINE_PATH = `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/timeline`
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -188,6 +189,72 @@ it('retains an inline formatted caption through media failure and retry even whe
     expect(body.format).toBe('org.matrix.custom.html')
     expect(body.formatted_body).toBe(formatted)
   }
+})
+
+describe('a retry and an event that arrived before it', () => {
+  /** The head holds the first attempt's event, or another send of the file. */
+  const serveHead = (events: EventDto[]) =>
+    server.use(
+      http.get(TIMELINE_PATH, () =>
+        HttpResponse.json({ data: { events, next_cursor: null } }),
+      ),
+      http.get(EVENTS_PATH, () => new HttpResponse(null, { status: 404 })),
+    )
+  const pending = { localEcho: { status: 'pending' } }
+
+  it('is confirmed by the event its first request made', async () => {
+    let attempt = 0
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
+      ),
+      // The first answer is lost; the server joins the retry to its event.
+      http.post(SEND_MEDIA_PATH, () =>
+        ++attempt === 1
+          ? HttpResponse.json(
+              { error: { code: 'timeout', message: 'timeout' } },
+              { status: 504 },
+            )
+          : HttpResponse.json({ data: { event_id: '$img' } }),
+      ),
+    )
+    serveHead([confirmed('$img', 'cat.png')])
+    const store = makeStore()
+    expect(await store.sendMedia(png(), { senderId: '@me:hs' })).toBe(false)
+    const failedId = store.events.value[0].event_id
+    await store.loadLatest()
+
+    expect(await store.retrySend(failedId)).toBe(true)
+    // The event could not be fetched, so the retry waits for a page to say so.
+    expect(store.events.value).toHaveLength(2)
+    expect(store.events.value[1]).toMatchObject(pending)
+
+    await store.loadLatest()
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$img'])
+  })
+
+  it('is not confirmed by one when its first attempt never got to send', async () => {
+    let attempt = 0
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        ++attempt === 1
+          ? new HttpResponse(null, { status: 502 })
+          : new Promise<Response>(() => {}),
+      ),
+    )
+    // The same file, sent again elsewhere while this one was marked failed.
+    serveHead([confirmed('$other', 'cat.png')])
+    const store = makeStore()
+    expect(await store.sendMedia(png(), { senderId: '@me:hs' })).toBe(false)
+    const failedId = store.events.value[0].event_id
+    await store.loadLatest()
+
+    void store.retrySend(failedId)
+    await store.loadLatest()
+
+    expect(store.events.value).toHaveLength(2)
+    expect(store.events.value[1]).toMatchObject(pending)
+  })
 })
 
 describe('sendMedia', () => {
