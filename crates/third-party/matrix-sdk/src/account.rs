@@ -1082,11 +1082,22 @@ impl Account {
     where
         T: GlobalAccountDataEventContent,
     {
+        self.set_account_data_with_config(content, None).await
+    }
+
+    pub(crate) async fn set_account_data_with_config<T>(
+        &self,
+        content: T,
+        request_config: Option<RequestConfig>,
+    ) -> Result<set_global_account_data::v3::Response>
+    where
+        T: GlobalAccountDataEventContent,
+    {
         let own_user = self.client.user_id().ok_or(Error::AuthenticationRequired)?;
 
         let request = set_global_account_data::v3::Request::new(own_user.to_owned(), &content)?;
 
-        Ok(self.client.send(request).await?)
+        Ok(self.client.send(request).with_request_config(request_config).await?)
     }
 
     /// Set the given raw account data event.

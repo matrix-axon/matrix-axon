@@ -85,7 +85,7 @@ use crate::Client;
 pub(crate) mod futures;
 mod secret_store;
 
-pub use futures::CreateStore;
+pub use futures::{CreateStore, PreparedSecretStore};
 use futures::KeyOrPassphrase;
 pub use secret_store::SecretStore;
 

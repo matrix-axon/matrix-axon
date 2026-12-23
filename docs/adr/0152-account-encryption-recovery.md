@@ -41,7 +41,9 @@ Completion consumes the step before contacting the homeserver.
 The account lifecycle lock and installed-client lease serialize mutations against each other and against logout, deletion, backup enable, recovery import, and policy-driven client replacement.
 An expired, cancelled, superseded, or consumed step cannot be replayed.
 Preflight and backup preparation have independent deadlines.
-Secret Storage publication uses the SDK's HTTP deadlines and runs inside the detached request task.
+Secret Storage preparation and default-key publication each have a 30-second deadline in the detached request task.
+Preparation uploads the key description and encrypted secrets without changing the default key.
+The final PUT has a 10-second transport deadline and disables SDK retries after transport errors or throttling.
 SDK reset authorization reserves two minutes for approval polling and a separate allowance for the SDK to commit the identity and clean up the old backup.
 Once a mutation is submitted, it can settle even if its HTTP caller disconnects.
 
@@ -49,7 +51,8 @@ Once a mutation is submitted, it can settle even if its HTTP caller disconnects.
 
 Axon uses the SDK to ensure a usable backup and export the secrets under a new recovery key.
 It returns the key as soon as the SDK publishes the default key, and sync updates the SDK's recovery observation.
-If publication returns an error, Axon checks whether the homeserver selected this attempt's key before discarding it.
+If the final PUT fails or times out, Axon checks whether the homeserver selected this attempt's key.
+It retries the read with a short backoff within a separate 30-second deadline.
 Return the key in the successful response with `Cache-Control: no-store`.
 There is no status call that can replay the key.
 Axon does not store the plaintext password, approval URL or generated recovery key on disk or include them in logs or upstream error details.

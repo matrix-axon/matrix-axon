@@ -116,6 +116,16 @@ cargo test --locked -p matrix-sdk-crypto --lib test_capture_room_key_withheld_fo
 The regression checks that counts survive reuse of a Megolm session after the withheld notices have been sent, and that a later sharing pass clears the report when no devices are excluded.
 Remove these patches once the SDK exposes equivalent per-send information.
 
+## Secret Storage publication
+
+Apply `secret-storage-publication.patch` to the SDK after the earlier SDK patches.
+[ADR 0152](../../docs/adr/0152-account-encryption-recovery.md) needs to bound the work before the default-key PUT independently from that request.
+`CreateStore::prepare()` uploads the key description and encrypted secrets and retains the SDK's creation lock in `PreparedSecretStore`.
+`PreparedSecretStore::publish()` sends the final PUT with an optional per-request configuration.
+Awaiting `CreateStore` directly uses the same two steps with the SDK's default configuration.
+On SDK upgrades, run `cargo test -p axon-sync --lib secret_storage_publication` and check that selecting the default key is still the final request.
+Remove the patch when the SDK exposes an equivalent boundary.
+
 ## Authenticated Megolm replay guard
 
 Apply `megolm-replay-crypto.patch` after `room-key-withheld-crypto.patch` in the crypto crate.

@@ -7,25 +7,31 @@ use axon_core::encryption_recovery::{
     EncryptionRecoveryCommand as Command, EncryptionRecoveryError as Error,
     EncryptionRecoveryResult as Outcome,
 };
-use matrix_sdk::encryption::{
-    recovery::{IdentityResetHandle, RecoveryError},
-    CrossSigningResetAuthType, CrossSigningResetHandle,
-};
 use matrix_sdk::ruma::{
     api::{
         client::{
             backup::{get_latest_backup_info, BackupAlgorithm},
+            config::get_global_account_data,
             keys::get_keys,
             uiaa::{AuthData, AuthType, MatrixUserIdentifier, UserIdentifier},
         },
         error::ErrorKind,
     },
     encryption::KeyUsage,
-    events::secret_storage::default_key::SecretStorageDefaultKeyEventContent,
+    events::{
+        secret_storage::default_key::SecretStorageDefaultKeyEventContent, StaticEventContent,
+    },
 };
-use matrix_sdk::Client;
+use matrix_sdk::{
+    config::RequestConfig,
+    encryption::{
+        recovery::{IdentityResetHandle, RecoveryError},
+        CrossSigningResetAuthType, CrossSigningResetHandle,
+    },
+    Client,
+};
 use matrix_sdk_base::crypto::{secret_storage::SecretStorageKey, store::CryptoStore};
-use tokio::time::{timeout, Instant};
+use tokio::time::{sleep, timeout, Instant};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::Instrument;
 use uuid::Uuid;
@@ -39,6 +45,7 @@ const FLOW_LIFETIME: Duration = Duration::from_secs(300);
 const ACQUIRE_TIMEOUT: Duration = Duration::from_secs(15);
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(30);
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(90);
+const SECRET_STORAGE_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 // SDK reset can poll for approval for two minutes before committing the keys
 // and cleaning up the old backup. Reserve a full recovery budget after polling.
 const SDK_AUTH_TIMEOUT: Duration = Duration::from_secs(120 + 90);
@@ -496,38 +503,83 @@ async fn bounded<T>(
 }
 
 async fn publish_secret_storage(client: &Client) -> Result<String, Error> {
-    // The SDK publishes the default key as its last request. Let its bounded
-    // HTTP requests settle inside the detached task and deliver the key as
-    // soon as publication succeeds. Sync refreshes the SDK recovery state.
     let key = SecretStorageKey::new();
     let storage = client.encryption().secret_storage();
-    match storage.create_secret_store().with_key(&key).await {
+    // Preparing the store writes secrets but leaves the default key alone.
+    let store = bounded("prepare_secret_storage", PREFLIGHT_TIMEOUT, async {
+        storage
+            .create_secret_store()
+            .with_key(&key)
+            .prepare()
+            .await
+            .map_err(|_| Error::Upstream)
+    })
+    .await?;
+
+    let request_config = RequestConfig::new()
+        .disable_retry()
+        .timeout(SECRET_STORAGE_REQUEST_TIMEOUT);
+    // Give the HTTP request its own deadline inside the detached task. The
+    // outer deadline also covers SDK work such as waiting for token refresh.
+    match bounded("publish_default_key", PREFLIGHT_TIMEOUT, async {
+        store
+            .publish(Some(request_config))
+            .await
+            .map_err(|_| Error::Upstream)
+    })
+    .await
+    {
         Ok(store) => Ok(store.secret_storage_key()),
         Err(_) => {
-            // The homeserver may have committed the final PUT before its
-            // response was lost. The default key identifies this attempt.
-            tracing::debug!(
-                stage = "publish_secret_storage",
-                "checking default key after SDK error"
-            );
-            let published = bounded("read_default_key", PREFLIGHT_TIMEOUT, async {
-                let current = client
-                    .account()
-                    .fetch_account_data_static::<SecretStorageDefaultKeyEventContent>()
-                    .await
-                    .map_err(sdk_error)?;
-                Ok(current
-                    .and_then(|event| event.deserialize().ok())
-                    .is_some_and(|event| event.key_id == key.key_id()))
-            })
+            // A failed response can follow a committed PUT. Keep the key
+            // available while we confirm the homeserver's selection.
+            let confirmed = bounded(
+                "read_default_key",
+                PREFLIGHT_TIMEOUT,
+                confirm_default_key(client, key.key_id(), request_config),
+            )
             .await?;
-            if published {
+            if confirmed {
                 Ok(key.to_base58())
             } else {
                 log_stage("publish_secret_storage", Err(Error::Upstream))
             }
         }
     }
+}
+
+async fn confirm_default_key(
+    client: &Client,
+    key_id: &str,
+    request_config: RequestConfig,
+) -> Result<bool, Error> {
+    let user_id = client.user_id().ok_or(Error::Internal)?;
+    let request = get_global_account_data::v3::Request::new(
+        user_id.to_owned(),
+        SecretStorageDefaultKeyEventContent::TYPE.into(),
+    );
+
+    for delay_ms in [0, 250, 500, 1000] {
+        if delay_ms != 0 {
+            sleep(Duration::from_millis(delay_ms)).await;
+        }
+        // An absent or empty event may be visible while the server finishes the PUT.
+        let response = client
+            .send(request.clone())
+            .with_request_config(request_config)
+            .await;
+        let event = response.ok().and_then(|response| {
+            response
+                .account_data
+                .deserialize_as_unchecked::<SecretStorageDefaultKeyEventContent>()
+                .ok()
+        });
+        if let Some(event) = event {
+            // A different default key may have been selected by another client.
+            return Ok(event.key_id == key_id);
+        }
+    }
+    Err(Error::Upstream)
 }
 
 async fn require_recovery_identity(
@@ -635,7 +687,10 @@ fn sdk_error(error: matrix_sdk::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    };
 
     use axum::{
         extract::Path,
@@ -644,8 +699,7 @@ mod tests {
         Json, Router,
     };
     use matrix_sdk::{
-        authentication::matrix::MatrixSession, config::RequestConfig, ruma::api::MatrixVersion,
-        SessionMeta, SessionTokens,
+        authentication::matrix::MatrixSession, ruma::api::MatrixVersion, SessionMeta, SessionTokens,
     };
     use serde_json::{json, Value};
 
@@ -656,11 +710,6 @@ mod tests {
         let client = Client::builder()
             .homeserver_url(url)
             .server_versions([MatrixVersion::V1_11])
-            .request_config(
-                RequestConfig::new()
-                    .timeout(Duration::from_secs(5))
-                    .disable_retry(),
-            )
             .build()
             .await
             .unwrap();
@@ -877,35 +926,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn secret_storage_publication_recovers_key_when_put_response_fails() {
+    async fn secret_storage_publication_retries_confirmation_after_lost_put_response() {
         check_secret_storage_publication(true).await;
     }
 
     async fn check_secret_storage_publication(lose_put_response: bool) {
         let default_key = Arc::new(Mutex::new(None::<Value>));
+        let put_count = Arc::new(AtomicUsize::new(0));
+        let get_count = Arc::new(AtomicUsize::new(0));
         let published = default_key.clone();
         let readback = default_key.clone();
+        let puts = put_count.clone();
+        let gets = get_count.clone();
         let app = Router::new().route(
             "/_matrix/client/v3/user/{user}/account_data/{event_type}",
             get(move |Path((_, event_type)): Path<(String, String)>| {
                 let readback = readback.clone();
+                let gets = gets.clone();
                 async move {
-                    if lose_put_response && event_type == "m.secret_storage.default_key" {
-                        if let Some(content) = readback.lock().unwrap().clone() {
-                            return (StatusCode::OK, Json(content));
+                    let content = readback
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .filter(|_| event_type == "m.secret_storage.default_key");
+                    match content {
+                        Some(content)
+                            if gets.fetch_add(1, Ordering::Relaxed) > 0 && lose_put_response =>
+                        {
+                            (StatusCode::OK, Json(content))
                         }
+                        Some(_) => (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({"errcode": "M_UNKNOWN", "error": "fixture"})),
+                        ),
+                        None => (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({"errcode": "M_NOT_FOUND", "error": "fixture"})),
+                        ),
                     }
-                    (
-                        StatusCode::BAD_REQUEST,
-                        Json(json!({"errcode": "M_UNKNOWN", "error": "fixture"})),
-                    )
                 }
             })
             .put(
                 move |Path((_, event_type)): Path<(String, String)>, Json(body): Json<Value>| {
                     let published = published.clone();
+                    let puts = puts.clone();
                     async move {
                         if event_type == "m.secret_storage.default_key" {
+                            puts.fetch_add(1, Ordering::Relaxed);
                             *published.lock().unwrap() = Some(body);
                             if lose_put_response {
                                 return (
@@ -920,8 +987,24 @@ mod tests {
             ),
         );
         let (client, server) = fixture(app).await;
-        assert!(!publish_secret_storage(&client).await.unwrap().is_empty());
+        // Let session restoration finish probing recovery before publishing.
+        timeout(
+            Duration::from_secs(5),
+            client.encryption().wait_for_e2ee_initialization_tasks(),
+        )
+        .await
+        .unwrap();
+        let key = timeout(Duration::from_secs(5), publish_secret_storage(&client))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!key.is_empty());
         assert!(default_key.lock().unwrap().is_some());
+        assert_eq!(put_count.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            get_count.load(Ordering::Relaxed),
+            if lose_put_response { 2 } else { 0 }
+        );
         server.abort();
     }
 }
