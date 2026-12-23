@@ -92,8 +92,10 @@ impl From<Outcome> for EncryptionRecoveryResponse {
         (status = 400, description = "Invalid request or wrong action for this flow", body = crate::response::ErrorResponse),
         (status = 403, description = "Recent sign-in required or Matrix authentication failed", body = crate::response::ErrorResponse),
         (status = 404, description = "No such account or pending step", body = crate::response::ErrorResponse),
-        (status = 409, description = "Account, identity, backup, or flow state conflicts with this action", body = crate::response::ErrorResponse),
+        (status = 409, description = "Account, identity, backup, or flow state conflicts with this action", body = crate::response::ErrorResponse,
+            headers(("Retry-After" = u32, description = "Seconds until a waiting recovery step expires, when applicable"))),
         (status = 413, description = "Request body exceeds 10 KiB", body = crate::response::ErrorResponse),
+        (status = 500, description = "Internal storage or service failure", body = crate::response::ErrorResponse),
         (status = 502, description = "Homeserver failure or timeout", body = crate::response::ErrorResponse),
         (status = 503, description = "Account is busy", body = crate::response::ErrorResponse),
     ),
@@ -146,8 +148,9 @@ fn api_error(error: Error) -> ApiError {
         }
         Error::AccountInactive => ApiError::conflict("account is not active"),
         Error::FlowNotFound => ApiError::not_found("pending encryption recovery step not found"),
-        Error::FlowInProgress => {
+        Error::FlowInProgress { retry_after } => {
             ApiError::conflict("an encryption recovery step is waiting for input")
+                .with_retry_after(retry_after)
         }
         Error::WrongStep => {
             ApiError::bad_request("action or authentication does not match the pending step")

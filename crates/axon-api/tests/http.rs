@@ -6969,3 +6969,81 @@ async fn custom_reaction_shortcodes_api() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn encryption_recovery_route_enforces_step_up_and_keeps_secrets_out_of_errors() {
+    use axon_api::AuthedToken;
+    use axum::http::header;
+    use chrono::{Duration, Utc};
+
+    let store = store().await;
+    let account_id = Uuid::new_v4();
+    let uri = format!("/v1/accounts/{account_id}/encryption/recovery");
+    let post = |body: Value| {
+        Request::post(&uri)
+            .header(header::AUTHORIZATION, bearer())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let app = lifecycle_app(store.clone(), Arc::new(StubLifecycle::ok(account_id)));
+    let response = app
+        .clone()
+        .oneshot(post(json!({"action":"setup"})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["data"]["recovery_key"], "fixture-key");
+
+    let response = app
+        .clone()
+        .oneshot(post(json!({"action":"prepare_reset"})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response.headers()[header::RETRY_AFTER], "12");
+
+    let rejected = "rejected-secret-fixture";
+    let response = app.oneshot(post(json!({"action":rejected}))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains(rejected));
+
+    let (live, _) = tokio::sync::broadcast::channel(16);
+    let stale = axon_api::router(AppState::new(
+        store,
+        live,
+        Arc::new(StubSender::ok("$unused:localhost")),
+        Arc::new(StubLifecycle::ok(account_id)),
+        Arc::new(StubVerification::ok("$unused-flow")),
+        Arc::new(StubTrust::ok()),
+        Arc::new(StubDeviceList::ok()),
+        Arc::new(StubTokenVerifier::ok().verifying_as(AuthedToken {
+            id: Uuid::new_v4(),
+            expires_at: Some(Utc::now() + Duration::minutes(20)),
+            authenticated_at: Some(Utc::now() - Duration::minutes(11)),
+            oauth_identity_id: Some(Uuid::new_v4()),
+            session_id: Uuid::new_v4(),
+        })),
+        Arc::new(StubMediaProxy),
+        None,
+    ));
+    let response = stale
+        .oneshot(post(json!({"action":"setup"})))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let bytes = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "recent_sign_in_required");
+}

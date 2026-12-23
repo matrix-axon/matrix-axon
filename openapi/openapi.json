@@ -1381,6 +1381,16 @@
           },
           "409": {
             "description": "Account, identity, backup, or flow state conflicts with this action",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds until a waiting recovery step expires, when applicable"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -1391,6 +1401,16 @@
           },
           "413": {
             "description": "Request body exceeds 10 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal storage or service failure",
             "content": {
               "application/json": {
                 "schema": {

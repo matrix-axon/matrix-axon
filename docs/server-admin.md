@@ -194,13 +194,15 @@ Keep requests and responses out of shell history, logs and files.
 - On `password`, send `{"action":"authenticate","flow_id":"<flow_id>","password":"<Matrix password>"}`.
   On `oauth`, open the returned `approval_url` and approve the operation, then send `{"action":"authenticate","flow_id":"<flow_id>"}`.
   The follow-up must use the initiating Axon credential session.
-  Waiting steps expire after five minutes.
+  Waiting steps expire after five minutes or when Axon retires the Matrix client that started the step.
+  If you lose access to a waiting step, the conflict response's `Retry-After` header gives the remaining wait.
   To discard a waiting step, send `{"action":"cancel","flow_id":"<flow_id>"}`.
 - On `complete`, save the returned `recovery_key` in a secure place.
   Axon returns it once.
   Room keys may still be uploading after this response.
 
 If the account is busy, the API returns `503` with a `Retry-After` header.
+If the account has no cross-signing identity but already has Secret Storage or a key backup that setup cannot use, use another Matrix client to repair recovery first.
 After an interruption, try setup again if Secret Storage has no active key and Axon already holds the current identity.
 If you lost the only response after the new key was published, use another device with access to recovery or explicitly authorize another reset.
 See [ADR 0152](adr/0152-account-encryption-recovery.md) for the lifecycle and authorization details.

@@ -2058,9 +2058,17 @@ impl AccountLifecycle for StubLifecycle {
         &self,
         _account_id: Uuid,
         _session_id: Uuid,
-        _command: EncryptionRecoveryCommand,
+        command: EncryptionRecoveryCommand,
     ) -> Result<EncryptionRecoveryResult, EncryptionRecoveryError> {
-        Err(EncryptionRecoveryError::Internal)
+        match command {
+            EncryptionRecoveryCommand::Setup => Ok(EncryptionRecoveryResult::Complete {
+                recovery_key: "fixture-key".into(),
+            }),
+            EncryptionRecoveryCommand::PrepareReset => {
+                Err(EncryptionRecoveryError::FlowInProgress { retry_after: 12 })
+            }
+            _ => Err(EncryptionRecoveryError::Internal),
+        }
     }
 
     async fn enable_backup(

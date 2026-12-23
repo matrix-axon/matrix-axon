@@ -30,7 +30,7 @@ pub enum EncryptionRecoveryError {
     AccountInactive,
     AccountBusy,
     FlowNotFound,
-    FlowInProgress,
+    FlowInProgress { retry_after: u32 },
     WrongStep,
     SecretStorageExists,
     UnavailableIdentity,

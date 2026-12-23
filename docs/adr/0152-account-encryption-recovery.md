@@ -27,6 +27,7 @@ Recovery by key and ordinary backup enable keep their existing contracts.
 
 Use the existing Axon fresh-sign-in check for recovery mutations.
 A flow belongs to an Axon account, the initiating credential session, and the installed Matrix client generation.
+Taking or evicting that client drops its waiting step and SDK handle under the slot lock.
 A password challenge accepts only a Matrix password for the account's own user ID.
 An OAuth challenge returns the upstream approval URL, and the client resumes the flow after the user approves it in a browser.
 Approval URLs must use HTTPS and have no embedded credentials.
@@ -35,16 +36,20 @@ The server keeps the upstream session and SDK handle in memory.
 
 Only one flow per account can wait for input.
 Unsubmitted steps expire after five minutes and can be cancelled.
+An attempt to start while a step is waiting gets a conflict with the remaining lifetime in `Retry-After`.
 Completion consumes the step before contacting the homeserver.
 The account lifecycle lock and installed-client lease serialize mutations against each other and against logout, deletion, backup enable, recovery import, and policy-driven client replacement.
 An expired, cancelled, superseded, or consumed step cannot be replayed.
-Preflight and Secret Storage setup have independent deadlines.
+Preflight and backup preparation have independent deadlines.
+Secret Storage publication uses the SDK's HTTP deadlines and runs inside the detached request task.
 SDK reset authorization reserves two minutes for approval polling and a separate allowance for the SDK to commit the identity and clean up the old backup.
 Once a mutation is submitted, it can settle even if its HTTP caller disconnects.
 
 ## Recovery and delivery
 
-The SDK creates the recovery key, enables or joins the account's backup, and exports the secrets.
+Axon uses the SDK to ensure a usable backup and export the secrets under a new recovery key.
+It returns the key as soon as the SDK publishes the default key, and sync updates the SDK's recovery observation.
+If publication returns an error, Axon checks whether the homeserver selected this attempt's key before discarding it.
 Return the key in the successful response with `Cache-Control: no-store`.
 There is no status call that can replay the key.
 Axon does not store the plaintext password, approval URL or generated recovery key on disk or include them in logs or upstream error details.

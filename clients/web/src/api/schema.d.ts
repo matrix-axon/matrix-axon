@@ -9457,6 +9457,8 @@ export interface operations {
             /** @description Account, identity, backup, or flow state conflicts with this action */
             409: {
                 headers: {
+                    /** @description Seconds until a waiting recovery step expires, when applicable */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -9465,6 +9467,15 @@ export interface operations {
             };
             /** @description Request body exceeds 10 KiB */
             413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal storage or service failure */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -56,7 +56,7 @@ use crate::redecrypt::{BackupSource, RedecryptContext, RedecryptSummary, SweepSc
 use crate::sync_health::SyncHealth;
 use crate::verification::{cancel_account_flows, FlowRegistry, VerificationRooms};
 
-mod encryption_recovery;
+pub(crate) mod encryption_recovery;
 mod media_sends;
 
 /// How long logout waits for a cancelled supervised task to finish draining
@@ -420,7 +420,6 @@ pub struct AccountLifecycle {
     /// the account's sends (ADR 0143 section 2). `None` until wired in with
     /// [`with_media_sends`](Self::with_media_sends).
     media_sends: Option<Arc<dyn MediaSendsAtLogout>>,
-    encryption_recovery: encryption_recovery::RecoveryFlows,
 }
 
 /// Outcome of [`AccountLifecycle::resolve_login_target`], the identity
@@ -477,7 +476,6 @@ impl AccountLifecycle {
             matrix_oauth_grants,
             push,
             media_sends: None,
-            encryption_recovery: encryption_recovery::RecoveryFlows::default(),
         }
     }
 
@@ -974,7 +972,6 @@ impl AccountLifecycle {
             cancel_account_flows(&self.verifications, account_id).await;
         }
 
-        self.encryption_recovery.clear(account_id);
         let result = self
             .manager
             .set_exclude_insecure_devices(account_id, enabled, CLIENT_RETIRE_TIMEOUT)
@@ -1880,7 +1877,6 @@ impl AccountLifecycle {
     /// reaped: take the cached client out of its slot and best-effort,
     /// time-capped, invalidate the device token upstream.
     async fn invalidate_session(&self, account_id: Uuid) {
-        self.encryption_recovery.clear(account_id);
         if let Some(client) = self.manager.take(account_id).await {
             // `Client::logout` dispatches to the session's matching auth
             // implementation: Matrix `/logout` for legacy sessions, OAuth token
