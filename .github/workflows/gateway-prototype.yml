@@ -1,0 +1,31 @@
+name: Mobile push gateway prototype
+on:
+  pull_request:
+    paths: &gateway-paths
+      - gateway/**
+      - tests/fixtures/mobile-push-delivery.json
+      - .pre-commit-config.yaml
+      - scripts/ci/run-hook-entry.py
+      - .github/workflows/gateway-prototype.yml
+  push:
+    branches: [main]
+    paths: *gateway-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway-prototype:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: gateway/go.mod
+          cache-dependency-path: gateway/go.sum
+
+      - name: Check gateway prototype
+        run: python3 scripts/ci/run-hook-entry.py gateway-prototype

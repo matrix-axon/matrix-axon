@@ -28,6 +28,7 @@ This page indexes everything else.
 | [AGENTS.md](../AGENTS.md)                                                            | Working conventions and current state                     |
 | [Integration testing](integration-testing.md)                                        | Running Axon against a local Synapse                      |
 | [Self-hosted CI runners](self-hosted-runners.md)                                     | Setting up, updating and switching off the CI runners     |
+| [Private mobile push gateway prototype](../gateway/README.md)                        | ADR 0151 provider compatibility and loopback tests        |
 | [Packaging](../packaging/README.md)                                                  | `.deb`, `.rpm`, Homebrew and winget                       |
 | [Client parity](client-parity.md)                                                    | Which API capabilities each client exposes                |
 | [Demo coverage](demo-coverage.md)                                                    | Which demo scene shows which capability                   |

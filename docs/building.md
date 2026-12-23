@@ -31,6 +31,10 @@ Take Rust plus whichever client you plan to build.
   Odd-numbered and older releases are not supported.
 - **pnpm 12**, pinned in `clients/web/package.json`'s `packageManager` field.
 
+**To verify the [private mobile push gateway prototype](../gateway/README.md):**
+
+- **Go 1.26.12 or later** for the gateway tests and pre-push check.
+
 **For Postgres, if you do not already have one:**
 
 - **Docker.**

@@ -136,6 +136,14 @@ CASES: list[tuple[str, set[str]]] = [
         "clients/web/scripts/is-entry-point.mjs",
         {"prettier", "tauri-versions", "web-lint", "web-test", "web-build"},
     ),
+    # The gateway also reads the shared mobile delivery fixture.
+    ("gateway/internal/prototype/contract.go", {"gateway-prototype"}),
+    ("gateway/go.mod", {"gateway-prototype"}),
+    ("gateway/go.sum", {"gateway-prototype"}),
+    ("gateway/check.sh", {"gateway-prototype"}),
+    ("gateway/README.md", {"gateway-prototype", "markdown-no-liquid", "prettier"}),
+    (".github/workflows/gateway-prototype.yml", {"gateway-prototype"}),
+    ("tests/fixtures/mobile-push-delivery.json", {"gateway-prototype", "rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     # Rust sources reach every rust hook...
     ("crates/axon-store/src/lib.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
     ("clients/tui/src/app/rooms.rs", {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"}),
@@ -265,6 +273,7 @@ CASES: list[tuple[str, set[str]]] = [
         ".pre-commit-config.yaml",
         {
             "prettier",
+            "gateway-prototype",
             "web-lint",
             "web-test",
             "web-build",
@@ -317,7 +326,7 @@ CASES: list[tuple[str, set[str]]] = [
     # through workflow path lists, which this script does not model.
     (
         "scripts/ci/run-hook-entry.py",
-        {"rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
+        {"gateway-prototype", "rustfmt", "rust-clippy", "rustdoc", "cargo-test"},
     ),
     # Nothing local claims this workflow file; actionlint does, and it is out
     # of scope here (see the module docstring). A hook-commands filter wide
