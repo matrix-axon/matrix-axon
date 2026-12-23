@@ -82,6 +82,10 @@ overrides:
   # ESM-only and require Node >= 20.19 (loaded via require(esm)). Drop the
   # css-select entry once node-html-parser or vite-prerender-plugin adopts 7.x,
   # and the domutils floor once css-select requires ^4.1.0.
+  # While the css-select entry is in place, node-html-parser 6's closest() throws
+  # a TypeError whenever it has to look at an ancestor. vite-prerender-plugin
+  # does not call it, and prerendering is off here (preact() takes no options),
+  # so the build loads this parser but never runs it.
   'css-select': '^7.0.0'
   'domutils': '^4.1.0'
 
