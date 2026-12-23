@@ -44,17 +44,24 @@
              }
              requests.retain(|_, v| !v.is_empty());
  
-@@ -578,7 +585,8 @@ mod tests {
+@@ -578,7 +585,11 @@ mod tests {
      use ruma::{
          MilliSecondsSinceUnixEpoch, TransactionId, UserId, event_id,
          events::{
 -            AnyMessageLikeEvent,
-+            AnyMessageLikeEvent, AnyToDeviceEventContent,
-+            key::verification::done::ToDeviceKeyVerificationDoneEventContent,
++            AnyMessageLikeEvent, AnyToDeviceEventContent, ToDeviceEvent,
++            key::verification::{
++                cancel::{CancelCode, ToDeviceKeyVerificationCancelEventContent},
++                done::ToDeviceKeyVerificationDoneEventContent,
++            },
              room::message::{MessageType, RoomMessageEventContent},
          },
          room_id, user_id,
-@@ -593,7 +601,7 @@ mod tests {
+@@ -590,10 +601,11 @@ mod tests {
+         Account, VerificationRequest,
+         olm::PrivateCrossSigningIdentity,
+         store::{CryptoStoreWrapper, MemoryStore},
++        types::events::ToDeviceEvents,
          verification::{
              FlowId, VerificationStore,
              cache::VerificationCache,
@@ -63,7 +70,7 @@
              tests::{
                  alice_device_id, alice_id, bob_device_id, bob_id, setup_stores,
                  wrap_any_to_device_content,
-@@ -631,23 +639,8 @@ mod tests {
+@@ -631,23 +643,8 @@ mod tests {
          (machine, bob_sas)
      }
  
@@ -89,7 +96,7 @@
          let request = alice.accept().unwrap();
  
          let content = OutgoingContent::try_from(request).unwrap();
-@@ -657,16 +650,16 @@ mod tests {
+@@ -657,16 +654,16 @@ mod tests {
  
          let event = wrap_any_to_device_content(bob.user_id(), content);
  
@@ -111,7 +118,7 @@
  
          assert!(bob.receive_any_event(alice.user_id(), &content).is_none());
  
-@@ -696,6 +689,26 @@ mod tests {
+@@ -696,6 +693,26 @@ mod tests {
          assert!(bob.is_done());
      }
  
@@ -138,7 +145,7 @@
      #[cfg(not(target_os = "macos"))]
      #[expect(clippy::unchecked_time_subtraction)]
      #[async_test]
-@@ -882,6 +895,206 @@ mod tests {
+@@ -882,6 +899,234 @@ mod tests {
          assert!(!second_request.is_cancelled());
      }
  
@@ -277,6 +284,34 @@
 +        assert!(!alice_request.is_cancelled());
 +    }
 +
++    /// Ensure that we don't answer a cancellation for a request that is already
++    /// cancelled.
++    #[async_test]
++    async fn test_late_cancel_for_cancelled_request_is_ignored() {
++        let (machine, _) = verification_machine().await;
++        let (request, _) = machine.request_to_device_verification(
++            bob_id(),
++            vec![bob_device_id().to_owned()],
++            None,
++        );
++        let content = ToDeviceKeyVerificationCancelEventContent::new(
++            request.flow_id().as_str().into(),
++            "The user cancelled the verification.".to_owned(),
++            CancelCode::User,
++        );
++        let event =
++            ToDeviceEvents::KeyVerificationCancel(ToDeviceEvent::new(bob_id().to_owned(), content));
++
++        machine.receive_any_event(&event).await.unwrap();
++        assert!(request.is_cancelled());
++        // This cancellation goes to all the devices that received the request.
++        assert_eq!(machine.outgoing_messages().len(), 1);
++
++        machine.garbage_collect();
++        machine.receive_any_event(&event).await.unwrap();
++        assert_eq!(machine.outgoing_messages().len(), 1);
++    }
++
 +    /// Ensure that we only remember finished requests until they time out.
 +    #[cfg(not(target_os = "macos"))]
 +    #[expect(clippy::unchecked_time_subtraction)]
@@ -379,7 +414,21 @@
                  }
  
                  Ok(())
-@@ -849,10 +852,31 @@ impl VerificationRequest {
+@@ -792,6 +795,13 @@ impl VerificationRequest {
+             "Cancelling a verification request, other user has cancelled"
+         );
+         let mut guard = self.inner.write();
++
++        // We remember finished requests for a while. There is nothing left to
++        // cancel, and we already told the other devices if we had to.
++        if matches!(*guard, InnerRequest::Cancelled(_) | InnerRequest::Done(_)) {
++            return;
++        }
++
+         if let Some(updated) = guard.cancel(false, content.cancel_code()) {
+             ObservableWriteGuard::set(&mut guard, updated);
+         }
+@@ -849,10 +859,31 @@ impl VerificationRequest {
              }
          };
  
@@ -413,7 +462,7 @@
      }
  
      /// Transition from this verification request into a SAS verification flow.
-@@ -2099,16 +2123,14 @@ mod tests {
+@@ -2099,16 +2130,14 @@ mod tests {
          // ... which should mean that her Qr is cancelled
          assert!(alice_qr.is_cancelled());
  

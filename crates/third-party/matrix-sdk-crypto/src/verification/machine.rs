@@ -585,8 +585,11 @@ mod tests {
     use ruma::{
         MilliSecondsSinceUnixEpoch, TransactionId, UserId, event_id,
         events::{
-            AnyMessageLikeEvent, AnyToDeviceEventContent,
-            key::verification::done::ToDeviceKeyVerificationDoneEventContent,
+            AnyMessageLikeEvent, AnyToDeviceEventContent, ToDeviceEvent,
+            key::verification::{
+                cancel::{CancelCode, ToDeviceKeyVerificationCancelEventContent},
+                done::ToDeviceKeyVerificationDoneEventContent,
+            },
             room::message::{MessageType, RoomMessageEventContent},
         },
         room_id, user_id,
@@ -598,6 +601,7 @@ mod tests {
         Account, VerificationRequest,
         olm::PrivateCrossSigningIdentity,
         store::{CryptoStoreWrapper, MemoryStore},
+        types::events::ToDeviceEvents,
         verification::{
             FlowId, VerificationStore,
             cache::VerificationCache,
@@ -1028,6 +1032,34 @@ mod tests {
         let sas = machine.get_sas(bob_id(), bob_request.flow_id().as_str()).unwrap();
         assert!(!sas.is_cancelled());
         assert!(!alice_request.is_cancelled());
+    }
+
+    /// Ensure that we don't answer a cancellation for a request that is already
+    /// cancelled.
+    #[async_test]
+    async fn test_late_cancel_for_cancelled_request_is_ignored() {
+        let (machine, _) = verification_machine().await;
+        let (request, _) = machine.request_to_device_verification(
+            bob_id(),
+            vec![bob_device_id().to_owned()],
+            None,
+        );
+        let content = ToDeviceKeyVerificationCancelEventContent::new(
+            request.flow_id().as_str().into(),
+            "The user cancelled the verification.".to_owned(),
+            CancelCode::User,
+        );
+        let event =
+            ToDeviceEvents::KeyVerificationCancel(ToDeviceEvent::new(bob_id().to_owned(), content));
+
+        machine.receive_any_event(&event).await.unwrap();
+        assert!(request.is_cancelled());
+        // This cancellation goes to all the devices that received the request.
+        assert_eq!(machine.outgoing_messages().len(), 1);
+
+        machine.garbage_collect();
+        machine.receive_any_event(&event).await.unwrap();
+        assert_eq!(machine.outgoing_messages().len(), 1);
     }
 
     /// Ensure that we only remember finished requests until they time out.

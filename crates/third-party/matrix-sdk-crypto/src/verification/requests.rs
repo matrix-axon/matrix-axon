@@ -795,6 +795,13 @@ impl VerificationRequest {
             "Cancelling a verification request, other user has cancelled"
         );
         let mut guard = self.inner.write();
+
+        // We remember finished requests for a while. There is nothing left to
+        // cancel, and we already told the other devices if we had to.
+        if matches!(*guard, InnerRequest::Cancelled(_) | InnerRequest::Done(_)) {
+            return;
+        }
+
         if let Some(updated) = guard.cancel(false, content.cancel_code()) {
             ObservableWriteGuard::set(&mut guard, updated);
         }

@@ -160,6 +160,9 @@ The patch makes three corrections:
 - A request that is cancelled while SAS is being started stays cancelled.
   `start_sas()` returns `None` in that case.
 
+Because finished requests stay in the cache, the patch also ignores a cancel for a request that is already finished.
+The stock code would answer it with another cancel.
+
 Two verifications that are both in progress still cancel each other.
 The upstream test `test_start_sas_after_scan_cancels_request` expected the overwritten state, so the patch updates it.
 
