@@ -13,6 +13,7 @@ import {
 } from '../../platform/notifications'
 import { PUSH_DISCLOSURES, type PushDisclosure } from '../../push/registration'
 import { useServices } from '../../services'
+import { NotificationDefaultsPanel } from './NotificationDefaultsPanel'
 
 /**
  * Settings → Notifications (ADR 0148 § 2): what alerts you and how. A browser
@@ -24,6 +25,7 @@ export function NotificationsPage() {
   return (
     <>
       <MessageNotificationSettings />
+      <NotificationDefaultsPanel />
       {!platform.browserCanAdoptApp && <AppIconSettings />}
     </>
   )

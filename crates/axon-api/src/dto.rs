@@ -2099,12 +2099,17 @@ pub struct NotificationDefaultsDto {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationSettingsDto {
     pub defaults: NotificationDefaultsDto,
+    /// Nothing notifies, whatever the defaults and the room modes say (the
+    /// `.m.rule.master` push rule). New messages raise no notification or
+    /// mention counts while this is on.
+    pub all_disabled: bool,
 }
 
 impl From<AccountNotificationSettings> for NotificationSettingsDto {
     fn from(settings: AccountNotificationSettings) -> Self {
         let defaults = settings.defaults;
         NotificationSettingsDto {
+            all_disabled: settings.all_disabled,
             defaults: NotificationDefaultsDto {
                 group: EncryptionDefaultsDto {
                     encrypted: defaults.group_encrypted.into(),
@@ -2148,6 +2153,12 @@ pub struct NotificationDefaultsChangeRequest {
 pub struct SetNotificationSettingsRequest {
     #[serde(default)]
     pub defaults: Option<NotificationDefaultsChangeRequest>,
+    /// `true` turns off every notification for the account, mentions included,
+    /// by enabling the `.m.rule.master` push rule; `false` turns them back on.
+    /// The defaults and the room modes are kept and apply again then. Absent
+    /// or `null` leaves it as it is.
+    #[serde(default)]
+    pub all_disabled: Option<bool>,
 }
 
 impl From<SetNotificationSettingsRequest> for AccountNotificationSettingsChange {
@@ -2156,6 +2167,7 @@ impl From<SetNotificationSettingsRequest> for AccountNotificationSettingsChange 
         let group = defaults.group.unwrap_or_default();
         let one_to_one = defaults.one_to_one.unwrap_or_default();
         AccountNotificationSettingsChange {
+            all_disabled: req.all_disabled,
             defaults: NotificationDefaultsChange {
                 group_encrypted: group.encrypted.map(Into::into),
                 group_unencrypted: group.unencrypted.map(Into::into),

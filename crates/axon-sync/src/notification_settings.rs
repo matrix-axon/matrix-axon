@@ -58,6 +58,7 @@ use axon_core::{
 use matrix_sdk::notification_settings::{
     IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode as SdkMode,
 };
+use matrix_sdk::ruma::push::{PredefinedOverrideRuleId, RuleKind};
 use matrix_sdk::{Client, NotificationSettingsError, Room, RoomState};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell};
 
@@ -345,15 +346,31 @@ pub(crate) async fn account(settings: &NotificationSettings) -> AccountNotificat
     for kind in RoomKind::ALL {
         defaults.set(kind, default_for(settings, kind).await);
     }
-    AccountNotificationSettings { defaults }
+    AccountNotificationSettings {
+        defaults,
+        all_disabled: all_disabled(settings).await,
+    }
 }
 
-/// Apply `change` to the account defaults and return the settings after the
-/// write. Only the kinds whose mode differs are written. Each kind is its
-/// own write, so an error part-way leaves the kinds before it written and
-/// returns `Err` with no read-back; the route tells the client to read again.
-/// The same holds for [`GatewayError::PushRulesChanged`]: each attempt
-/// writes every kind the view does not show, so earlier kinds may stand.
+/// Whether the master rule is enabled. A ruleset without the rule disables
+/// nothing.
+async fn all_disabled(settings: &NotificationSettings) -> bool {
+    settings
+        .is_push_rule_enabled(
+            RuleKind::Override,
+            PredefinedOverrideRuleId::Master.as_str(),
+        )
+        .await
+        .unwrap_or(false)
+}
+
+/// Apply `change` to the account's settings and return them as they stand
+/// after the write. Only what differs is written. Each kind's default and the
+/// master rule are separate writes, so an error part-way leaves the writes
+/// before it in place and returns `Err` with no read-back; the route tells the
+/// client to read again. The same holds for
+/// [`GatewayError::PushRulesChanged`]: each attempt writes everything the view
+/// does not show, so earlier writes may stand.
 pub(crate) async fn set_account(
     shared: &SharedNotificationSettings,
     client: &Client,
@@ -362,14 +379,14 @@ pub(crate) async fn set_account(
     let settings = shared.get(client).await;
     let _writes = shared.0.writes.lock().await;
     let written = write_until_landed(
-        "account notification defaults",
+        "account notification settings",
         || {
             let settings = settings.clone();
-            async move { write_defaults(&settings, change).await }
+            async move { write_account(&settings, change).await }
         },
         || {
             let settings = settings.clone();
-            async move { defaults_show(&account(&settings).await.defaults, change) }
+            async move { account_shows(&account(&settings).await, change) }
         },
     )
     .await;
@@ -378,24 +395,43 @@ pub(crate) async fn set_account(
     Ok(account(&settings).await)
 }
 
-/// Whether `defaults` holds every mode `change` names.
-fn defaults_show(
-    defaults: &NotificationDefaults,
+/// Whether `current` holds everything `change` names.
+fn account_shows(
+    current: &AccountNotificationSettings,
     change: AccountNotificationSettingsChange,
 ) -> bool {
-    RoomKind::ALL.into_iter().all(|kind| {
-        change
-            .defaults
-            .get(kind)
-            .is_none_or(|mode| defaults.get(kind) == mode)
-    })
+    let defaults = &current.defaults;
+    let master = change
+        .all_disabled
+        .is_none_or(|disabled| current.all_disabled == disabled);
+    master
+        && RoomKind::ALL.into_iter().all(|kind| {
+            change
+                .defaults
+                .get(kind)
+                .is_none_or(|mode| defaults.get(kind) == mode)
+        })
 }
 
-/// Write each default `change` names that the view does not already hold.
-async fn write_defaults(
+/// Write each setting `change` names that the view does not already hold.
+/// The master rule goes first: a ruleset without one fails that write before
+/// the homeserver is asked for anything, so no default is left half-applied.
+async fn write_account(
     settings: &NotificationSettings,
     change: AccountNotificationSettingsChange,
 ) -> Result<(), GatewayError> {
+    if let Some(disabled) = change.all_disabled {
+        if all_disabled(settings).await != disabled {
+            settings
+                .set_push_rule_enabled(
+                    RuleKind::Override,
+                    PredefinedOverrideRuleId::Master.as_str(),
+                    disabled,
+                )
+                .await
+                .map_err(map_settings_err)?;
+        }
+    }
     for kind in RoomKind::ALL {
         let Some(mode) = change.defaults.get(kind) else {
             continue;

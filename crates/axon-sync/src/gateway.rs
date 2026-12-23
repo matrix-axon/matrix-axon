@@ -6987,6 +6987,107 @@ mod notification_settings_tests {
         assert!(matches!(err, GatewayError::RoomNotFound(_)), "{err:?}");
     }
 
+    /// `all_disabled` is the master rule: written only when it changes, read
+    /// back at once, and leaving the defaults alone.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn disabling_everything_toggles_the_master_rule() {
+        let writes = Writes::default();
+        let (gateway, _manager, account_id) = joined(writes.clone()).await;
+        let before = gateway.notification_settings(account_id).await.unwrap();
+        assert!(!before.all_disabled);
+        let set = |all_disabled| AccountNotificationSettingsChange {
+            all_disabled: Some(all_disabled),
+            ..Default::default()
+        };
+        let master = (
+            Method::PUT,
+            "/_matrix/client/v3/pushrules/global/override/.m.rule.master/enabled".to_owned(),
+        );
+
+        for disabled in [true, false] {
+            writes.lock().unwrap().clear();
+            let after = gateway
+                .set_notification_settings(account_id, set(disabled))
+                .await
+                .unwrap();
+            assert_eq!(after.all_disabled, disabled);
+            assert_eq!(after.defaults, before.defaults);
+            assert_eq!(
+                gateway.notification_settings(account_id).await.unwrap(),
+                after
+            );
+            assert_eq!(
+                writes.lock().unwrap().as_slice(),
+                std::slice::from_ref(&master)
+            );
+
+            writes.lock().unwrap().clear();
+            gateway
+                .set_notification_settings(account_id, set(disabled))
+                .await
+                .unwrap();
+            assert!(writes.lock().unwrap().is_empty(), "no change, no write");
+        }
+    }
+
+    /// A ruleset without the master rule cannot turn everything off. The error
+    /// names the rule, and the defaults in the same change are not written.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn disabling_everything_without_a_master_rule_writes_nothing() {
+        let writes = Writes::default();
+        let (gateway, manager, account_id) = joined(writes.clone()).await;
+        let mut changes = matrix_sdk::StateChanges::default();
+        changes.account_data.insert(
+            "m.push_rules".into(),
+            serde_json::from_value(json!({
+                "type": "m.push_rules",
+                "content": { "global": { "underride": [{
+                    "rule_id": ".m.rule.message",
+                    "default": true,
+                    "enabled": true,
+                    "conditions": [
+                        { "kind": "event_match", "key": "type", "pattern": "m.room.message" }
+                    ],
+                    "actions": ["notify"]
+                }] } }
+            }))
+            .unwrap(),
+        );
+        manager
+            .cached(account_id)
+            .expect("injected client")
+            .state_store()
+            .save_changes(&changes)
+            .await
+            .unwrap();
+        assert!(
+            !gateway
+                .notification_settings(account_id)
+                .await
+                .unwrap()
+                .all_disabled
+        );
+
+        let change = AccountNotificationSettingsChange {
+            all_disabled: Some(true),
+            defaults: NotificationDefaultsChange {
+                group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
+                ..Default::default()
+            },
+        };
+        let err = gateway
+            .set_notification_settings(account_id, change)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, GatewayError::Upstream(message) if message.contains(".m.rule.master")),
+            "{err:?}"
+        );
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
     /// Only the kinds whose default changes are written, and the room's
     /// effective mode follows its kind's default.
     #[tokio::test]
@@ -7005,6 +7106,7 @@ mod notification_settings_tests {
         }
 
         let change = AccountNotificationSettingsChange {
+            all_disabled: None,
             defaults: NotificationDefaultsChange {
                 group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
                 // Already the default: no write.

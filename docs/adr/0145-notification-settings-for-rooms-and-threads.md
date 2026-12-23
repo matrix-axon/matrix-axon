@@ -202,12 +202,17 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
     "defaults": {
       "group": { "encrypted": "all", "unencrypted": "all" },
       "one_to_one": { "encrypted": "all", "unencrypted": "all" }
-    }
+    },
+    "all_disabled": false
   }
   ```
 
   Each value is `all` or `mentions_and_keywords`, the only two modes the SDK can store as a default.
   `mute` and `default` are `400`.
+  Mention and keyword rules rank above the defaults and apply to the whole account, so no default can silence them.
+- The same route reads and sets `all_disabled`, the `.m.rule.master` push rule.
+  While it is on nothing notifies, whatever the defaults and room modes say, and new messages raise no notification or mention counts.
+  Room modes and `effective_mode` still report the settings that apply once it is off.
 - The engine subscribes to `NotificationSettings::subscribe_to_changes()` and fans out `notification_settings.changed { account_id }`.
   A change made in Element then reaches open clients.
   Raw `m.push_rules` stays off the live bus.
@@ -426,6 +431,10 @@ The account route gains `threads_default` (`watched` or `none`).
     It also holds Favorite, Low priority, Direct message, and Copy link (a `matrix.to` link).
   - Watch / Unwatch in the thread panel header, disabled with an explanation in a `none` room.
   - Account defaults, the thread default and the auto-watch-on-reply toggle in Settings, beside the existing message-notification controls.
+    Each account gets one choice for rooms with two people and one for all other rooms, not the four stored defaults: a choice writes the encrypted and unencrypted defaults together.
+    When another client has set the two differently, neither choice is selected and Settings names both modes.
+    Each account also gets **Disable all notifications** (`all_disabled`, § 1), which hides its two choices while it is on, because they change nothing then.
+    With several accounts, an **All accounts** group writes a choice to each of them. It stores nothing of its own, and reads as mixed when they differ.
 - **TUI.**
   - `/notify all|mentions|mute|default`;
   - `/threads all|watched|none|default`;

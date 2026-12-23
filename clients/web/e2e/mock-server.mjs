@@ -1388,6 +1388,40 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && /\/rooms\/[^/]+\/pinned$/.test(pathname)) {
     return json(res, { data: [] })
   }
+  // Settings → Notifications' Matrix account notifications (ADR 0145 § 5). A
+  // write is echoed without being kept, for the reason given for the room modes
+  // below, so a setting it does not name comes back as it started.
+  if (/^\/v1\/accounts\/[^/]+\/notification-settings$/.test(pathname)) {
+    const both = (mode) => ({ encrypted: mode, unencrypted: mode })
+    if (method === 'GET') {
+      return json(res, {
+        data: {
+          defaults: { group: both('all'), one_to_one: both('all') },
+          all_disabled: false,
+        },
+      })
+    }
+    if (method === 'PUT') {
+      let raw = ''
+      req.on('data', (chunk) => {
+        raw += chunk
+      })
+      req.on('end', () => {
+        const body = parseJsonBody(raw)
+        const { group, one_to_one } = body.defaults ?? {}
+        json(res, {
+          data: {
+            all_disabled: body.all_disabled ?? false,
+            defaults: {
+              group: { ...both('all'), ...group },
+              one_to_one: { ...both('all'), ...one_to_one },
+            },
+          },
+        })
+      })
+      return
+    }
+  }
   // Room Information's Notifications section (ADR 0145 § 5). Every room is on
   // the default, and a write is echoed without being kept: this mock is one
   // process shared by every spec, and a kept mode would leak between them.

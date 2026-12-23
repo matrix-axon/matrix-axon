@@ -33,8 +33,8 @@ function settingsPageSummary(
       return 'Matrix accounts, sign-in, server'
     case 'notifications':
       return browserCanAdoptApp
-        ? 'Message alerts'
-        : 'Message alerts, app icon badge'
+        ? 'Message alerts, account defaults'
+        : 'Message alerts, account defaults, app icon badge'
     case 'advanced':
       return 'Encryption warnings, server status, debugging'
   }

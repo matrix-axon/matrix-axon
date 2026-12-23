@@ -180,6 +180,9 @@ impl NotificationDefaultsChange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccountNotificationSettings {
     pub defaults: NotificationDefaults,
+    /// Nothing notifies, whatever the defaults and the room modes say: the
+    /// `.m.rule.master` push rule is enabled.
+    pub all_disabled: bool,
 }
 
 /// A change to the account's notification settings. An absent field keeps
@@ -187,6 +190,7 @@ pub struct AccountNotificationSettings {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AccountNotificationSettingsChange {
     pub defaults: NotificationDefaultsChange,
+    pub all_disabled: Option<bool>,
 }
 
 #[cfg(test)]

@@ -155,7 +155,8 @@ pub async fn set_room_notification_mode(
 /// Get notification settings
 ///
 /// The account's default notification mode for each kind of room: group or
-/// one-to-one (exactly two members), each encrypted or not.
+/// one-to-one (exactly two members), each encrypted or not. `all_disabled`
+/// says whether the account has turned off every notification.
 #[utoipa::path(
     get,
     path = "/v1/accounts/{account_id}/notification-settings",
@@ -189,12 +190,13 @@ pub async fn get_notification_settings(
 
 /// Set notification settings
 ///
-/// Change the account's default notification modes. Only the defaults named
-/// change. A default is `all` or `mentions_and_keywords`: Matrix cannot store
-/// a default of `mute`. Answers with the settings as they stand after the
-/// write. Each default is its own homeserver write, so a failure part-way,
-/// including a `409`, may leave the earlier ones written; read the settings
-/// again after an error.
+/// Change the account's default notification modes, or turn every notification
+/// off or back on with `all_disabled`. Only the settings named change. A
+/// default is `all` or `mentions_and_keywords`: Matrix cannot store a default
+/// of `mute`. Answers with the settings as they stand after the write.
+/// `all_disabled` and each default are separate homeserver writes, made in
+/// that order, so a failure part-way, including a `409`, may leave the earlier
+/// ones written; read the settings again after an error.
 #[utoipa::path(
     put,
     path = "/v1/accounts/{account_id}/notification-settings",
@@ -206,8 +208,8 @@ pub async fn get_notification_settings(
         (status = 200, description = "Settings set", body = ApiResponse<NotificationSettingsDto>),
         (status = 400, description = "Malformed request, an unknown field, or a default of `mute` or `default`", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
-        (status = 409, description = "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the defaults named may already be written; read the settings again", body = crate::response::ErrorResponse),
-        (status = 502, description = "Upstream homeserver error. Defaults named before the failing one may already be written; read the settings again", body = crate::response::ErrorResponse),
+        (status = 409, description = "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the settings named may already be written; read the settings again", body = crate::response::ErrorResponse),
+        (status = 502, description = "Upstream homeserver error. Settings written before the failing one stay written; read the settings again", body = crate::response::ErrorResponse),
         (status = 504, description = "The homeserver did not answer in time (ADR 0121); the write may still take effect", body = crate::response::ErrorResponse),
         (status = 503, description = "Account not reachable", body = crate::response::ErrorResponse),
     ),
