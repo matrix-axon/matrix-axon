@@ -1962,6 +1962,170 @@ describe('createRoomsStore', () => {
     expect(store.activityKeys.value.has(key)).toBe(false)
   })
 
+  describe('counts set while older rows are around (#1601)', () => {
+    const DM = {
+      ...UNNAMED,
+      name: 'DM',
+      notification_count: 2,
+      highlight_count: 1,
+      unread_message_count: 2,
+    }
+    const MUTED = { ...NAMED, unread_message_count: 5 }
+
+    /** Serve `rows()`, as each request found it, when the test releases it. */
+    function heldLists(rows: () => unknown[]): (() => void)[] {
+      const releases: (() => void)[] = []
+      server.use(
+        http.get(`${BASE_URL}/v1/rooms`, async () => {
+          const data = rows()
+          await new Promise<void>((resolve) => releases.push(resolve))
+          return HttpResponse.json({ data })
+        }),
+      )
+      return releases
+    }
+
+    async function refreshed(
+      store: ReturnType<typeof makeStore>,
+      releases: (() => void)[],
+      during: () => void = () => {},
+    ) {
+      const read = store.refresh()
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      during()
+      releases.shift()!()
+      await read
+    }
+
+    it('keeps a clear that a list read in flight does not know about', async () => {
+      const releases = heldLists(() => [MUTED, DM])
+      const store = makeStore()
+      await refreshed(store, releases)
+      expect(store.unreadMessageCount(roomKey(NAMED))).toBe(5)
+      expect(store.unreadTotal.value).toBe(2)
+
+      await refreshed(store, releases, () => {
+        store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0)
+        store.noteUnreadCounts(ACCOUNT, UNNAMED.room_id, 0, 0)
+      })
+      expect(store.unreadMessageCount(roomKey(NAMED))).toBe(0)
+      expect(store.activityKeys.value.size).toBe(0)
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(0)
+      expect(store.unreadKeys.value.size).toBe(0)
+      expect(store.unreadTotal.value).toBe(0)
+    })
+
+    it('keeps a rise too, and still takes the other rooms from the response', async () => {
+      let rows: unknown[] = [NAMED, DM]
+      const releases = heldLists(() => rows)
+      const store = makeStore()
+      await refreshed(store, releases)
+
+      rows = [NAMED, { ...DM, notification_count: 7 }]
+      await refreshed(store, releases, () =>
+        store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 3, 0, 3),
+      )
+      expect(store.unreadCount(roomKey(NAMED))).toBe(3)
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(7)
+      expect(store.unreadTotal.value).toBe(10)
+    })
+
+    it('lets a list read issued after the clear set the counts', async () => {
+      const releases = heldLists(() => [MUTED])
+      const store = makeStore()
+      await refreshed(store, releases)
+      store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0)
+
+      // An unread thread keeps the room unread on the server (ADR 0096), so
+      // the optimistic clear must not outlive the next read.
+      await refreshed(store, releases)
+      expect(store.unreadMessageCount(roomKey(NAMED))).toBe(5)
+    })
+
+    it('takes the count from the read that a count for an unlisted room starts', async () => {
+      const releases = heldLists(() => [{ ...NAMED, notification_count: 3 }])
+      const store = makeStore()
+      store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 1, 0, 1)
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      releases.shift()!()
+      await vi.waitFor(() => expect(store.rooms.value).toHaveLength(1))
+      expect(store.unreadCount(roomKey(NAMED))).toBe(3)
+      expect(store.unreadTotal.value).toBe(3)
+    })
+
+    it('keeps a count for a room that a read in flight does not list yet', async () => {
+      const releases = heldLists(() => [NAMED])
+      const store = makeStore()
+      await refreshed(store, releases)
+
+      await refreshed(store, releases, () =>
+        store.noteUnreadCounts(ACCOUNT, UNNAMED.room_id, 2, 0, 2),
+      )
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(2)
+      expect(store.unreadKeys.value.has(roomKey(UNNAMED))).toBe(true)
+      expect(store.unreadTotal.value).toBe(2)
+
+      // A read issued after it that still omits the room is the newer word.
+      await refreshed(store, releases)
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(0)
+      expect(store.unreadTotal.value).toBe(0)
+    })
+
+    it('drops a late count for a room that was just left', async () => {
+      const releases = heldLists(() => [NAMED, DM])
+      server.use(
+        http.post(
+          `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/leave`,
+          () => HttpResponse.json({ data: null }),
+        ),
+      )
+      const store = makeStore()
+      await refreshed(store, releases)
+
+      const leaving = store.leaveRoom(ACCOUNT, UNNAMED.room_id)
+      await vi.waitFor(() => expect(releases).toHaveLength(1))
+      store.noteUnreadCounts(ACCOUNT, UNNAMED.room_id, 4, 0, 4)
+      releases.shift()!()
+      await leaving
+      expect(store.unreadCount(roomKey(UNNAMED))).toBe(0)
+      expect(store.unreadTotal.value).toBe(0)
+    })
+
+    it('leaving a room does not bring back what was cleared in the others', async () => {
+      let listCalls = 0
+      server.use(
+        http.get(`${BASE_URL}/v1/rooms`, () => {
+          listCalls += 1
+          // The read that follows the leave fails, so it cannot repair the
+          // counts of the rooms that stay.
+          return listCalls === 1
+            ? HttpResponse.json({ data: [MUTED, DM] })
+            : HttpResponse.json(
+                { error: { code: 'internal', message: 'down' } },
+                { status: 500 },
+              )
+        }),
+        http.post(
+          `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/leave`,
+          () => HttpResponse.json({ data: null }),
+        ),
+      )
+      const store = makeStore()
+      await store.refresh()
+      store.noteUnreadCounts(ACCOUNT, NAMED.room_id, 0, 0)
+
+      await store.leaveRoom(ACCOUNT, UNNAMED.room_id)
+      expect(store.rooms.value.map((room) => room.room_id)).toEqual([
+        NAMED.room_id,
+      ])
+      expect(store.unreadMessageCount(roomKey(NAMED))).toBe(0)
+      expect(store.activityKeys.value.size).toBe(0)
+      // The room left takes its own counts with it.
+      expect(store.unreadKeys.value.size).toBe(0)
+      expect(store.unreadTotal.value).toBe(0)
+    })
+  })
+
   it('leaves the activity set alone when a count change keeps its membership', async () => {
     server.use(
       http.get(`${BASE_URL}/v1/rooms`, () =>
