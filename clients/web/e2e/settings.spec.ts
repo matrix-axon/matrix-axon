@@ -201,3 +201,103 @@ test('narrow: each Settings page opens at its top, however far the last one was 
   ).toBeVisible()
   expect(await offset()).toBe(0)
 })
+
+test('account notifications are set per account and stay inside a phone screen', async ({
+  page,
+}) => {
+  await signIn(page)
+  // The mock keeps no write, so this keeps them, as a real server does.
+  const both = (mode: string) => ({ encrypted: mode, unencrypted: mode })
+  const kept = new Map<string, { defaults: object; all_disabled: boolean }>()
+  await page.route('**/notification-settings', async (route) => {
+    const url = route.request().url()
+    const settings = kept.get(url) ?? {
+      defaults: { group: both('all'), one_to_one: both('all') },
+      all_disabled: false,
+    }
+    if (route.request().method() === 'PUT') {
+      const change = route.request().postDataJSON() as Partial<typeof settings>
+      kept.set(url, {
+        defaults: { ...settings.defaults, ...change.defaults },
+        all_disabled: change.all_disabled ?? settings.all_disabled,
+      })
+    }
+    await route.fulfill({ json: { data: kept.get(url) ?? settings } })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/settings/notifications')
+
+  // The mock has two accounts, so each has a group of its own.
+  const accounts = page.getByRole('group', { name: /^Notifications for/ })
+  await expect(accounts).toHaveCount(2)
+  const others = accounts
+    .first()
+    .getByRole('combobox', { name: 'All other rooms' })
+  await expect(others).toHaveValue('all')
+
+  // The two dropdowns start at the same edge and are equally wide.
+  const boxes = await accounts
+    .first()
+    .getByRole('combobox')
+    .evaluateAll((selects) =>
+      selects.map((select) => {
+        const { left, width } = select.getBoundingClientRect()
+        return { left, width }
+      }),
+    )
+  expect(boxes).toHaveLength(2)
+  expect(boxes[1]).toEqual(boxes[0])
+
+  const write = page.waitForRequest(
+    (request) =>
+      request.method() === 'PUT' &&
+      request.url().endsWith('/notification-settings'),
+  )
+  await others.selectOption('mentions_and_keywords')
+  expect((await write).postDataJSON()).toEqual({
+    defaults: {
+      group: {
+        encrypted: 'mentions_and_keywords',
+        unencrypted: 'mentions_and_keywords',
+      },
+    },
+  })
+  await expect(others).toBeEnabled()
+  await expect(others).toHaveValue('mentions_and_keywords')
+
+  // The note opens over the panel, inside the screen.
+  const info = accounts
+    .first()
+    .getByRole('button', { name: 'About turning off notifications' })
+  await info.click()
+  const note = page.getByRole('note', { name: 'Turning off notifications' })
+  await expect(note).toBeInViewport({ ratio: 1 })
+  await note.getByRole('button', { name: 'Close' }).click()
+  await expect(note).toHaveCount(0)
+
+  const disable = accounts.first().getByLabel('Disable all notifications')
+  await disable.check()
+  await expect(disable).toBeEnabled()
+  await expect(disable).toBeChecked()
+  // The defaults change nothing while everything is off.
+  await expect(others).toBeHidden()
+  await disable.uncheck()
+  await expect(others).toHaveValue('mentions_and_keywords')
+
+  // One choice for every account writes to each of them.
+  const all = page.getByRole('group', { name: 'All accounts' })
+  await all.getByLabel('Rooms with two people').selectOption('all')
+  await all.getByLabel('All other rooms').selectOption('mentions_and_keywords')
+  for (const account of [accounts.first(), accounts.last()]) {
+    await expect(account.getByLabel('All other rooms')).toHaveValue(
+      'mentions_and_keywords',
+    )
+  }
+
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+})
