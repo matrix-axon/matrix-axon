@@ -259,6 +259,8 @@ export function accountLabels(
  * Among that prefix a lower order sorts higher. A favourite with no order
  * sorts after every finite order (the TUI uses `Infinity`). A local pin that
  * is not already a favourite takes `index / n`, which stays in `[0, 1)`.
+ * With `favoritesByActivity`, the prefix is newest activity first instead,
+ * whatever the active sort; tag orders and pin positions are ignored.
  * A low-priority room ({@link roomPlacement}) sinks below the rest, whether
  * or not favourites are kept at the top: low priority is a request made for
  * that one room. A room that is also a favourite, or a local pin, never
@@ -274,6 +276,7 @@ export function sortRooms(
   sort: RoomSort,
   title: (room: RoomDto) => string,
   favoritesFirst = true,
+  favoritesByActivity = false,
 ): RoomDto[] {
   // Decorate–sort–undecorate (WCR-13): the comparator used to recompute
   // `roomKey` + a linear `pinned.indexOf` + `title().toLowerCase()` per
@@ -299,6 +302,9 @@ export function sortRooms(
           order = localIndex / localCount
         }
       }
+    }
+    if (group === 0 && favoritesByActivity) {
+      order = -room.last_activity_ts
     }
     if (group !== 0 && roomPlacement(room, pinned) === 'low_priority') {
       group = 2

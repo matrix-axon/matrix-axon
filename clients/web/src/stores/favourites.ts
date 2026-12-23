@@ -75,7 +75,10 @@ export interface FavouriteRoomList {
 
 export interface FavouriteStore {
   canReorder: ReadonlySignal<boolean>
-  /** Session-only move controls; cleared whenever favorite promotion is off. */
+  /**
+   * Session-only move controls; cleared whenever favorite promotion is off or
+   * favorites are sorted by recent activity.
+   */
   reordering: Signal<boolean>
   toggleReordering(): void
   error: Signal<string | null>
@@ -445,6 +448,7 @@ export function createFavouriteStore(deps: {
   settings: {
     pinnedRooms: Signal<string[]>
     favoritesFirst: ReadonlySignal<boolean>
+    favoritesByActivity: ReadonlySignal<boolean>
   }
   accounts: {
     accounts: ReadonlySignal<readonly { account_id: string; state: string }[]>
@@ -454,7 +458,10 @@ export function createFavouriteStore(deps: {
 }): FavouriteStore {
   const { api, live, rooms, settings, accounts } = deps
   const reordering = signal(false)
-  const canReorder = computed(() => settings.favoritesFirst.value)
+  // Sorted by activity, the favorites show no manual order to change.
+  const canReorder = computed(
+    () => settings.favoritesFirst.value && !settings.favoritesByActivity.value,
+  )
   effect(() => {
     if (!canReorder.value && reordering.value) reordering.value = false
   })

@@ -104,8 +104,8 @@ const EMPTY_UNREAD_KEYS: ReadonlySet<string> = new Set()
 
 /**
  * The room list (ADR 0046, M-W4): optional favorites section in custom
- * order (ADR 0038), sort modes and category/name filters (ADR 0042),
- * server-derived unread badges (ADR 0070), membership filtering
+ * (ADR 0038) or recent-activity order, sort modes and category/name filters
+ * (ADR 0042), server-derived unread badges (ADR 0070), membership filtering
  * server-side (ADR 0037). Rows navigate to the deep-link URL shape.
  *
  * Mounted once in the app shell as the left pane (ADR 0062) and hidden with
@@ -249,6 +249,7 @@ export function RoomList() {
   const roomFilter = settings.roomFilter.value
   const roomSort = settings.roomSort.value
   const favoritesFirst = settings.favoritesFirst.value
+  const favoritesByActivity = settings.favoritesByActivity.value
   const reordering = favourites.reordering.value
   const pinnedRooms = settings.pinnedRooms.value
   const roomTitles = rooms.titles.value
@@ -285,6 +286,7 @@ export function RoomList() {
       roomFilter,
       roomSort,
       favoritesFirst,
+      favoritesByActivity,
       pinnedRooms,
       roomTitles,
       hasUnread: (room) => {
@@ -307,6 +309,7 @@ export function RoomList() {
     roomFilter,
     roomSort,
     favoritesFirst,
+    favoritesByActivity,
     pinnedRooms,
     roomTitles,
     unreadKeys,
@@ -1034,9 +1037,11 @@ export function RoomList() {
             title={hint(
               !favoritesFirst
                 ? 'Enable Favs to reorder favorites'
-                : reordering
-                  ? 'Done reordering favorites'
-                  : 'Reorder favorites',
+                : favoritesByActivity
+                  ? 'Favorites are sorted by recent activity (Settings → General → Rooms)'
+                  : reordering
+                    ? 'Done reordering favorites'
+                    : 'Reorder favorites',
               KEYS.reorderFavorites,
             )}
             aria-label={
@@ -1397,6 +1402,7 @@ function visibleRooms(
     roomFilter: RoomFilter
     roomSort: RoomSort
     favoritesFirst: boolean
+    favoritesByActivity: boolean
     pinnedRooms: readonly string[]
     roomTitles: ReadonlyMap<string, string>
     hasUnread: (room: RoomDto) => boolean
@@ -1408,6 +1414,7 @@ function visibleRooms(
     roomFilter,
     roomSort,
     favoritesFirst,
+    favoritesByActivity,
     pinnedRooms,
     roomTitles,
     hasUnread,
@@ -1430,7 +1437,14 @@ function visibleRooms(
     hasUnread: (_key, room) => hasUnread(room),
     title,
   })
-  return sortRooms(filtered, pinnedRooms, roomSort, title, favoritesFirst)
+  return sortRooms(
+    filtered,
+    pinnedRooms,
+    roomSort,
+    title,
+    favoritesFirst,
+    favoritesByActivity,
+  )
 }
 
 /**

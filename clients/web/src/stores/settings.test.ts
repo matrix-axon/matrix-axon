@@ -88,6 +88,7 @@ describe('createSettingsStore', () => {
       roomSort: 'recent',
       roomFilter: 'all',
       favoritesFirst: true,
+      favoritesByActivity: false,
       roomNameFilter: null,
       roomAccountFilter: 'all',
       sidebarCollapsed: false,
@@ -636,6 +637,22 @@ describe('room-list settings (ADRs 0038/0042)', () => {
       )
       expect(store.favoritesFirst.value).toBe(
         typeof favoritesFirst === 'boolean' ? favoritesFirst : true,
+      )
+    },
+  )
+
+  it.each([undefined, 'yes', true, false])(
+    'validates favorites by recent activity, off by default: %s',
+    (favoritesByActivity) => {
+      const storage = memoryStorage({
+        'axon.settings': JSON.stringify({ version: 1, favoritesByActivity }),
+      })
+      const store = createSettingsStore(storage)
+      const expected = favoritesByActivity === true
+      expect(store.favoritesByActivity.value).toBe(expected)
+      store.favoritesByActivity.value = !expected
+      expect(createSettingsStore(storage).favoritesByActivity.value).toBe(
+        !expected,
       )
     },
   )

@@ -538,6 +538,19 @@ describe('SettingsPage', () => {
     expect(services.settings.stateEvents.value).toBe('hidden')
   })
 
+  it('turns sorting favorites by recent activity on and off', () => {
+    const services = testServices()
+    const { getByLabelText } = settingsAt('/settings/general', services)
+    const box = getByLabelText(
+      'Sort favorites by recent activity',
+    ) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    fireEvent.click(box)
+    expect(services.settings.favoritesByActivity.value).toBe(true)
+    fireEvent.click(box)
+    expect(services.settings.favoritesByActivity.value).toBe(false)
+  })
+
   it('toggles hidden deleted messages off by default', () => {
     const services = testServices()
     const { getByLabelText } = settingsAt('/settings/general', services)

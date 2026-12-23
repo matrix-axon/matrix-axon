@@ -89,16 +89,17 @@ Reading older messages keeps your place.
 With **Settings → Advanced → Performance instrumentation** enabled, `live:recovery` records each recovery request's trigger, scope, attempt, HTTP status, and cancellation state without identifiers or message text.
 
 The room list's **Favs** toggle keeps favorites at the top in their custom order while the remaining rooms follow the selected sort.
+Turn on **Settings → General → Rooms → Sort favorites by recent activity** to list the most recently active favorites first instead, whatever the selected sort; your custom order is kept for when you turn it off, and reordering is unavailable meanwhile.
 Turn Favs off to sort every room together, including favorites.
 Favs combines with All, DM, Group, Unread, name, account, and space filters; it never hides nonfavorite rooms itself.
-Sort, category, Favs, name query, and account selection are saved locally and restored across reloads and browser sessions.
+Sort, category, Favs, the favorites order setting, name query, and account selection are saved locally and restored across reloads and browser sessions.
 The name query overrides the category until cleared.
 Its visible search field and clear control remain available after reload; a room opened by a link or notification may be outside that saved query.
 Name-query saves are debounced and flushed when the field loses focus or the page is hidden.
 If account availability is unknown or a saved account is unavailable, the list temporarily shows all available accounts and restores the choice when that account returns.
-Enable Favs to reorder favorites with drag-and-drop, Alt+Up/Down, or the Reorder controls.
+With Favs on and **Sort favorites by recent activity** off, reorder favorites with drag-and-drop, Alt+Up/Down, or the Reorder controls.
 On touch devices, choose **Reorder** first; otherwise a press and hold opens the room's menu.
-Turning Favs off exits reorder mode and retains native room-link dragging with a mouse.
+Turning Favs off, or sorting favorites by recent activity, exits reorder mode and retains native room-link dragging with a mouse.
 
 Right-click a room in the list, or press and hold it on a touch device, to open its menu.
 With a mouse, the **⋯** button on the hovered row opens it too; with a room focused, so does Shift+F10 or the Menu key.
