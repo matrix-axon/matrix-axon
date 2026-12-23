@@ -202,12 +202,17 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
     "defaults": {
       "group": { "encrypted": "all", "unencrypted": "all" },
       "one_to_one": { "encrypted": "all", "unencrypted": "all" }
-    }
+    },
+    "all_disabled": false
   }
   ```
 
   Each value is `all` or `mentions_and_keywords`, the only two modes the SDK can store as a default.
   `mute` and `default` are `400`.
+  Mention and keyword rules rank above the defaults and apply to the whole account, so no default can silence them.
+- The same route reads and sets `all_disabled`, the `.m.rule.master` push rule.
+  While it is on nothing notifies, whatever the defaults and room modes say, and new messages raise no notification or mention counts.
+  Room modes and `effective_mode` still report the settings that apply once it is off.
 - The engine subscribes to `NotificationSettings::subscribe_to_changes()` and fans out `notification_settings.changed { account_id }`.
   A change made in Element then reaches open clients.
   Raw `m.push_rules` stays off the live bus.

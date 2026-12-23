@@ -58,6 +58,7 @@ impl StubNotificationSettings {
                 effective: RoomNotificationMode::MentionsAndKeywordsOnly,
             },
             account: AccountNotificationSettings {
+                all_disabled: false,
                 defaults: NotificationDefaults {
                     group_encrypted: DefaultNotificationMode::AllMessages,
                     group_unencrypted: DefaultNotificationMode::MentionsAndKeywordsOnly,
@@ -292,10 +293,38 @@ async fn get_account_settings_nests_defaults_by_kind() {
             "defaults": {
                 "group": { "encrypted": "all", "unencrypted": "mentions_and_keywords" },
                 "one_to_one": { "encrypted": "all", "unencrypted": "all" },
-            }
+            },
+            "all_disabled": false,
         })
     );
     assert_eq!(stub.calls(), vec![Call::Account(account_id)]);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn put_account_settings_passes_all_disabled_on_its_own() {
+    let stub = Arc::new(StubNotificationSettings::ok());
+    let app = app(stub.clone()).await;
+    let account_id = Uuid::new_v4();
+
+    let (status, body) = send_json(
+        &app,
+        "PUT",
+        &account_uri(account_id),
+        Some(json!({ "all_disabled": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        stub.calls(),
+        vec![Call::SetAccount(
+            account_id,
+            AccountNotificationSettingsChange {
+                all_disabled: Some(true),
+                ..Default::default()
+            }
+        )]
+    );
 }
 
 #[tokio::test]
@@ -324,6 +353,7 @@ async fn put_account_settings_passes_only_the_named_defaults() {
         vec![Call::SetAccount(
             account_id,
             AccountNotificationSettingsChange {
+                all_disabled: None,
                 defaults: NotificationDefaultsChange {
                     group_unencrypted: Some(DefaultNotificationMode::AllMessages),
                     one_to_one_encrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
