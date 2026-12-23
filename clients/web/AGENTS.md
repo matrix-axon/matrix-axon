@@ -23,7 +23,7 @@ before starting a milestone.
   source and match it — and leave a comment pointing at the Rust original.
   Web intentionally uses Favs as an independent favorites-first toggle rather than a favorites-only category.
   Ctrl+Alt+F (Command+Option+F on macOS) toggles it, leaving the category and name filters alone.
-  Sort, category, Favs, name query, and account narrowing persist in the local settings envelope.
+  Sort, category, Favs, sorting favorites by recent activity, name query, and account narrowing persist in the local settings envelope.
   `spaces.accountFilter` shares `settings.roomAccountFilter`; `effectiveAccountFilter` falls back to All while account availability is unknown or the saved account is unavailable, without erasing the saved choice.
   Settings writes merge only fields changed in this tab into the latest local envelope.
   Loading settings is read-only; defaults and migrations normalize on the next preference write.

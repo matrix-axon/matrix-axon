@@ -359,7 +359,8 @@ export function RoomSettings() {
       </label>
       <p class="muted">
         When Favs is on in the room list, show the most recently active
-        favorites first instead of using your custom order.
+        favorites first instead of using your custom order. You can&apos;t
+        reorder favorites while this is on.
       </p>
       <label class="setting-row">
         <input

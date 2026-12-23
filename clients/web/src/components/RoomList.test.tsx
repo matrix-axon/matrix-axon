@@ -1005,6 +1005,18 @@ describe('RoomList', () => {
     ).toBeTruthy()
     expect(reorder.disabled).toBe(true)
     expect(reorder.title).toContain('sorted by recent activity')
+    const move = vi.spyOn(services.favourites, 'move')
+    const link = container.querySelector('.room-link')!
+    fireEvent.keyDown(link, { key: 'ArrowDown', altKey: true })
+    fireEvent.drop(link)
+    expect(move).not.toHaveBeenCalled()
+
+    // A message in the quiet favorite moves it up, though a room below the
+    // favorites is still the newest in the list.
+    services.rooms.noteActivity(ACCOUNT, '!ops:hs', 25)
+    await waitFor(() => expect(titles()).toEqual(['Ops', 'Work', '#lounge:hs']))
+    services.rooms.noteActivity(OTHER_ACCOUNT, '!work:hs', 27)
+    await waitFor(() => expect(titles()).toEqual(['Work', 'Ops', '#lounge:hs']))
 
     // The saved order comes back with the setting off.
     services.settings.favoritesByActivity.value = false

@@ -146,7 +146,8 @@ Name-query saves are debounced and flushed on blur or page hide; saves merge onl
 
 - The room list can be filtered to DMs, groups, unread, favorites, or a typed
   name substring, and sorted by activity or name in either direction; pinned
-  rooms stay on top in pin order throughout.
+  rooms stay on top in pin order throughout, except on the web while its
+  setting to sort favorites by recent activity is on.
 - `unread_filter: bool` is removed in favor of `RoomFilter::Unread`; `alt-u`
   keeps its meaning (now "set Unread filter").
 - The `[display]` section gains `room_sort` and `room_filter` keys; older TUI

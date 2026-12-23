@@ -412,6 +412,32 @@ describe('sortRooms (ADRs 0038/0042)', () => {
     }
   })
 
+  it('breaks an activity tie between favourites by the active sort', () => {
+    // Tag orders run against the titles, so neither can stand in for the other.
+    const favourite = (name: string, order: number) =>
+      room({
+        room_id: `!${name}:hs`,
+        name,
+        last_activity_ts: 50,
+        tags: [{ name: 'm.favourite', order }],
+      })
+    const apple = favourite('apple', 0.9)
+    const mango = favourite('mango', 0.1)
+    for (const rooms of [
+      [apple, mango],
+      [mango, apple],
+    ]) {
+      expect(sortRooms(rooms, [], 'az', title, true, true).map(title)).toEqual([
+        'apple',
+        'mango',
+      ])
+      expect(sortRooms(rooms, [], 'za', title, true, true).map(title)).toEqual([
+        'mango',
+        'apple',
+      ])
+    }
+  })
+
   it('does not mutate its input', () => {
     const input = [beta, alpha]
     sortRooms(input, [], 'az', title)

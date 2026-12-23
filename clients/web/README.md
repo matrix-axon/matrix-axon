@@ -92,7 +92,7 @@ The room list's **Favs** toggle keeps favorites at the top in their custom order
 Turn on **Settings → General → Rooms → Sort favorites by recent activity** to list the most recently active favorites first instead, whatever the selected sort; your custom order is kept for when you turn it off, and reordering is unavailable meanwhile.
 Turn Favs off to sort every room together, including favorites.
 Favs combines with All, DM, Group, Unread, name, account, and space filters; it never hides nonfavorite rooms itself.
-Sort, category, Favs, name query, and account selection are saved locally and restored across reloads and browser sessions.
+Sort, category, Favs, the favorites order setting, name query, and account selection are saved locally and restored across reloads and browser sessions.
 The name query overrides the category until cleared.
 Its visible search field and clear control remain available after reload; a room opened by a link or notification may be outside that saved query.
 Name-query saves are debounced and flushed when the field loses focus or the page is hidden.
