@@ -480,8 +480,10 @@ pub struct EventDto {
     /// message-like events and for state events with no prior state.
     #[schema(value_type = Option<Object>)]
     pub prev_content: Option<Value>,
-    /// Where this event falls in **arrival order** — the monotonic sequence in
-    /// which this account ingested events, independent of `origin_ts`.
+    /// Where this event falls in **arrival order**, the order in which the
+    /// homeserver delivered the room's events, independent of `origin_ts`. An
+    /// event that Axon backfilled from history sits before the newer events it
+    /// already held, not where it was stored.
     ///
     /// Every read surface sorts by `origin_ts` (display order), and the two
     /// disagree whenever a homeserver delivers an event stamped earlier than
@@ -492,7 +494,9 @@ pub struct EventDto {
     /// displayed**, not the last one in display order (ADR 0089).
     ///
     /// Comparable only within one room of one account, and only for ordering —
-    /// the values are not contiguous and carry no other meaning.
+    /// the values are not contiguous and carry no other meaning. They are never
+    /// negative. Backfilled events can share one, which leaves their order
+    /// unknown.
     pub arrival_order: i64,
     /// `origin_server_ts` in milliseconds.
     pub origin_ts: i64,
@@ -725,7 +729,7 @@ impl EventDto {
             sender: row.sender,
             state_key: row.state_key,
             prev_content: row.prev_content,
-            arrival_order: row.id,
+            arrival_order: row.arrival_order,
             origin_ts: row.origin_ts,
             r#type: row.event_type,
             content: row.content,
@@ -3742,6 +3746,7 @@ mod tests {
         TimelineRow {
             room_key_withheld: None,
             id: 10,
+            arrival_order: 10,
             event_id: "$gone:localhost".into(),
             room_id: "!room:localhost".into(),
             sender: "@alice:localhost".into(),

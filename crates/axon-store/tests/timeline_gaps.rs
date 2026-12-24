@@ -220,9 +220,11 @@ async fn a_rejected_token_restarts_from_the_live_end() {
         GapCheck::Hole
     );
     store
-        .save_timeline_gap_page(id, "t-deeper", 4)
+        .save_timeline_gap_page(id, "t-deeper", Some(7), 4)
         .await
         .expect("page");
+    let paged = gap(&store, account_id, id).await.expect("row");
+    assert_eq!(paged.arrival_position, Some(7));
     let rejected = RoomBackfillFailure {
         kind: "rejected",
         retry_after: Duration::ZERO,
@@ -411,12 +413,12 @@ async fn an_upsert_reports_creation_and_a_nul_escape_is_permanent() {
     };
 
     let first = store
-        .upsert_event_outcome(&event("$created", "hi"))
+        .upsert_event_outcome(&event("$created", "hi"), None)
         .await
         .expect("insert");
     assert!(first.created);
     let again = store
-        .upsert_event_outcome(&event("$created", "hi"))
+        .upsert_event_outcome(&event("$created", "hi"), None)
         .await
         .expect("re-deliver");
     assert!(!again.created, "already stored");
@@ -424,7 +426,7 @@ async fn an_upsert_reports_creation_and_a_nul_escape_is_permanent() {
 
     // jsonb cannot hold U+0000 (SQLSTATE 22P05), however often it is tried.
     let err = store
-        .upsert_event_outcome(&event("$nul", "a\u{0}b"))
+        .upsert_event_outcome(&event("$nul", "a\u{0}b"), None)
         .await
         .expect_err("jsonb rejects a NUL");
     assert!(err.is_value_rejection(), "{err}");

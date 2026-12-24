@@ -63,6 +63,9 @@ pub struct TimelineGap {
     pub origin: GapOrigin,
     /// The next page's `from`; `None` starts at the room's live end.
     pub from_token: Option<String>,
+    /// Where the next page's events sit in arrival order (#1612). Meaningful only
+    /// with a token.
+    pub arrival_position: Option<i64>,
     /// The stop boundary. `None` only before the first-window check has
     /// resolved a limited row's.
     pub stored_before: Option<DateTime<Utc>>,
@@ -88,6 +91,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineGap {
             room_id: row.try_get("room_id")?,
             origin: GapOrigin::parse(&origin)?,
             from_token: row.try_get("from_token")?,
+            arrival_position: row.try_get("arrival_position")?,
             stored_before: row.try_get("stored_before")?,
             batch_checked: row.try_get("batch_checked")?,
             stop_event_ids: row.try_get("stop_event_ids")?,
@@ -177,7 +181,8 @@ impl LagMark {
 type CheckRow = (Option<DateTime<Utc>>, bool, bool, Option<String>);
 
 /// The columns [`TimelineGap`] reads.
-const GAP_COLUMNS: &str = "id, room_id, origin, from_token, stored_before, batch_checked, \
+const GAP_COLUMNS: &str =
+    "id, room_id, origin, from_token, arrival_position, stored_before, batch_checked, \
      stop_event_ids, pages_fetched, events_recovered, consecutive_failures, parked, \
      (retry_at IS NULL OR retry_at <= now()) AS retry_due";
 
@@ -411,17 +416,19 @@ impl Store {
     }
 
     /// Save progress after a page that did not close the row: resume from
-    /// `end`, count the page and what it inserted, and clear any failure
+    /// `end` at `arrival_position`, count the page and what it inserted, and clear any failure
     /// backoff or parking.
     pub async fn save_timeline_gap_page(
         &self,
         gap_id: i64,
         end: &str,
+        arrival_position: Option<i64>,
         inserted: i64,
     ) -> Result<(), StoreError> {
         sqlx_core::query::query(
             "UPDATE room_timeline_gaps SET \
                  from_token = $2, \
+                 arrival_position = $4, \
                  pages_fetched = pages_fetched + 1, \
                  events_recovered = events_recovered + $3, \
                  consecutive_failures = 0, \
@@ -433,6 +440,7 @@ impl Store {
         .bind(gap_id)
         .bind(end)
         .bind(inserted)
+        .bind(arrival_position)
         .execute(&self.pool)
         .await?;
         Ok(())

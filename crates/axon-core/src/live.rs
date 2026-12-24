@@ -94,7 +94,7 @@ pub struct EventDecryptedFrame {
     pub account_id: Uuid,
     pub room_id: String,
     pub event_id: String,
-    /// The event's original database sequence, shared with timeline reads.
+    /// The event's original arrival order, shared with timeline reads.
     pub arrival_order: i64,
 }
 
@@ -462,8 +462,8 @@ pub struct LiveEvent {
     pub prev_content: Option<Value>,
     /// `origin_server_ts` in milliseconds.
     pub origin_ts: i64,
-    /// The event's arrival order: the monotonic position this account's store
-    /// assigned it on ingestion (`events.id`). Carried on the live bus so a
+    /// The event's arrival order: the position this account's store gave it on
+    /// ingestion (`events.id`, unless backfill had already stored it, #1612). Carried on the live bus so a
     /// `/v1/ws` frame states it as authoritatively as a timeline read does —
     /// clients pick their read-receipt target by this, not by `origin_ts`
     /// (ADR 0089), and a frame that omitted it would force them to infer one.

@@ -768,7 +768,7 @@ pub(super) async fn ingest(
     redacted["unsigned"]["redacted_because"] = json!({"event_id":"$gone"});
     for altered in [changed, redacted] {
         let event = decrypt_packet(room, altered).await;
-        let skipped = crate::engine::persist_backfilled_event(&ctx, room, &event)
+        let skipped = crate::engine::persist_backfilled_event(&ctx, room, &event, None)
             .await
             .unwrap();
         assert!(!skipped.created && skipped.utd.is_none());
@@ -793,7 +793,7 @@ pub(super) async fn ingest(
     assert_eq!(receiver.counts().await.0, 2);
     assert!(
         matches!(frames.try_recv(), Ok(LiveFrame::EventDecrypted(frame))
-        if frame.event_id == "$history" && frame.arrival_order == pending.id)
+        if frame.event_id == "$history" && frame.arrival_order == pending.arrival_order)
     );
     assert!(frames.try_recv().is_err());
 
@@ -807,7 +807,7 @@ pub(super) async fn ingest(
         raw["content"]["sender_key"].as_str().unwrap(),
     );
     let event = decrypt_packet(room, packet).await;
-    let persist = || crate::engine::persist_backfilled_event(&ctx, room, &event);
+    let persist = || crate::engine::persist_backfilled_event(&ctx, room, &event, None);
     let first = persist().await.unwrap();
     assert!(first.created && first.utd.is_none());
     assert_eq!(
@@ -977,7 +977,7 @@ pub(super) async fn linked(
     // The remote reservation must allow a subsequent real history write.
     // Once the event exists, an in-flight remote read cannot override it.
     let page = decrypt_packet(room, raw).await;
-    let written = crate::engine::persist_backfilled_event(&ctx, room, &page)
+    let written = crate::engine::persist_backfilled_event(&ctx, room, &page, None)
         .await
         .unwrap();
     assert!(written.created && written.utd.is_none());

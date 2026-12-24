@@ -163,9 +163,10 @@ impl Store {
     pub async fn upsert_pending_for_bridge(
         &self,
         event: &NewEvent<'_>,
+        backfilled_at: Option<i64>,
         decode: fn(&str) -> Option<Vec<u8>>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
-        self.write_pending_event(event, decode, PendingRepeat::Bridge)
+        self.write_pending_event(event, backfilled_at, decode, PendingRepeat::Bridge)
             .await
     }
 

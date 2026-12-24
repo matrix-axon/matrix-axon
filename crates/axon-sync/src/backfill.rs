@@ -69,7 +69,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axon_core::SyncConfig;
-use axon_store::{PageSpeed, RoomBackfillFailure, RoomBackfillState};
+use axon_store::{PageSpeed, RoomBackfillFailure, RoomBackfillState, StoreError};
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::message::get_message_events;
@@ -847,6 +847,9 @@ async fn send_page(
 enum Written {
     Complete {
         inserted: usize,
+        /// Where the next page's events sit in arrival order, to save with its
+        /// token (#1612).
+        position: Option<i64>,
     },
     /// Cancelled part way. What was written stays, and is idempotent to write
     /// again.
@@ -854,23 +857,104 @@ enum Written {
     /// Every event was attempted, but `failed` could not be written
     /// ([`EventWriteFailed`]). The page must be fetched again: its token stays
     /// where it was.
-    StoreFailed {
-        failed: usize,
-        inserted: usize,
-    },
+    StoreFailed { failed: usize, inserted: usize },
+}
+
+/// Where a page began, which decides where its first events sit in arrival
+/// order (#1612). A token comes with the position its walk saved, if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PageStart {
+    /// The room's live end, so nothing stored is known to be newer.
+    LiveEnd,
+    /// A token saved by an earlier page.
+    Token(Option<i64>),
+    /// A token from this gap row: saved by an earlier page, or the one its
+    /// limited sync returned, which starts before that sync's batch.
+    Gap(i64, Option<i64>),
+}
+
+impl PageStart {
+    fn of(had_token: bool, saved: Option<i64>) -> Self {
+        if had_token {
+            Self::Token(saved)
+        } else {
+            Self::LiveEnd
+        }
+    }
+
+    /// The arrival position of the page's first event. `None` when nothing
+    /// newer is known to be stored.
+    ///
+    /// Never read from the event's `origin_ts`: a clock that runs ahead would
+    /// place the page above the messages it precedes.
+    async fn position(
+        self,
+        ctx: &PersistContext,
+        room_id: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        let known = match self {
+            Self::LiveEnd => return Ok(None),
+            Self::Token(saved) => saved,
+            Self::Gap(_, Some(saved)) => Some(saved),
+            Self::Gap(gap_id, None) => ctx.store.position_before_gap_batch(gap_id).await?,
+        };
+        if known.is_some() {
+            return Ok(known);
+        }
+        ctx.store
+            .position_before_room(ctx.account_id, room_id)
+            .await
+    }
 }
 
 /// Persist one fetched page through the live ingestion path, then record its
 /// UTD reasons and re-check the sessions whose keys arrived meanwhile. Shared
 /// by ordinary backfill pages and gap pages (ADR 0140).
+///
+/// A backward page runs newest first, so each event is placed in arrival order
+/// before every event already passed. Its row id would rank it above them: a
+/// read receipt naming it then stops short of messages the user has read
+/// (ADR 0089, #1612).
+///
+/// Events ahead of the first stored one are newer than everything stored: live
+/// sync is about to deliver them. They are written oldest first and keep their
+/// row ids, as live sync would have stored them.
 async fn write_page(
     ctx: &PersistContext,
     room: &matrix_sdk::Room,
     events: &[TimelineEvent],
+    start: PageStart,
     key_arrivals: KeyArrivalWatch,
     cancel: &CancellationToken,
 ) -> Written {
     let account_id = ctx.account_id;
+    let event_ids = gaps::event_ids(events);
+    let placed = async {
+        let stored = ctx.store.positions_before(account_id, &event_ids).await?;
+        let position = start.position(ctx, room.room_id().as_str()).await?;
+        Ok::<_, StoreError>((stored, position))
+    };
+    let (stored, mut position) = match placed.await {
+        Ok(placed) => placed,
+        Err(err) => {
+            tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not place the page in arrival order");
+            return Written::StoreFailed {
+                failed: events.len(),
+                inserted: 0,
+            };
+        }
+    };
+    let is_stored = |event: &TimelineEvent| {
+        event
+            .event_id()
+            .is_some_and(|id| stored.contains_key(id.as_str()))
+    };
+    let undelivered = if position.is_some() {
+        0
+    } else {
+        events.iter().position(is_stored).unwrap_or(events.len())
+    };
+    let (undelivered, older) = events.split_at(undelivered);
     // UTD reasons for the page, written in one statement after it (ADR 0136
     // decision 2), including when the page is abandoned part way.
     let mut utd_reasons = Vec::new();
@@ -883,7 +967,9 @@ async fn write_page(
     // (idempotently), and the caller fetches it again.
     let mut failed_writes = 0;
     let mut inserted = 0;
-    for tev in events {
+    // The events this page created at their own row ids.
+    let mut unplaced = Vec::new();
+    for tev in undelivered.iter().rev().chain(older) {
         if cancel.is_cancelled() {
             abandoned = true;
             break;
@@ -891,12 +977,40 @@ async fn write_page(
         if let Some(session_id) = paged_utd_session_id(tev) {
             utd_sessions.insert(session_id);
         }
-        match persist_backfilled_event(ctx, room, tev).await {
+        let passed = tev
+            .event_id()
+            .and_then(|id| stored.get(id.as_str()).copied());
+        position = match (position, passed) {
+            (Some(position), Some(passed)) => Some(position.min(passed)),
+            (position, passed) => position.or(passed),
+        };
+        match persist_backfilled_event(ctx, room, tev, position).await {
             Ok(persisted) => {
                 inserted += usize::from(persisted.created);
+                if persisted.created && position.is_none() {
+                    unplaced.extend(tev.event_id().map(ToString::to_string));
+                }
                 utd_reasons.extend(persisted.utd);
             }
             Err(EventWriteFailed) => failed_writes += 1,
+        }
+    }
+    // Live sync may have stored a newer event of the page meanwhile. Checked even
+    // when the page is abandoned, because a retry finds these rows stored and
+    // leaves them where they are.
+    if !unplaced.is_empty() {
+        match ctx
+            .store
+            .place_below_newer(account_id, &event_ids, &unplaced)
+            .await
+        {
+            Ok(0) => {}
+            Ok(moved) => {
+                tracing::debug!(%account_id, room_id = %room.room_id(), moved, "backfill: live sync stored a newer event during the page; moved older ones below it");
+            }
+            Err(err) => {
+                tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not check the page's arrival order; its events may rank above a newer live one");
+            }
         }
     }
     if !utd_reasons.is_empty() {
@@ -938,7 +1052,20 @@ async fn write_page(
             inserted,
         };
     }
-    Written::Complete { inserted }
+    // Every event kept its own row id, so the next page goes before the lowest.
+    if position.is_none() {
+        position = match ctx.store.positions_before(account_id, &event_ids).await {
+            Ok(written) => written.into_values().min(),
+            Err(err) => {
+                tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not read where the page sits in arrival order");
+                return Written::StoreFailed {
+                    failed: events.len(),
+                    inserted,
+                };
+            }
+        };
+    }
+    Written::Complete { inserted, position }
 }
 
 /// Page one room one step older and persist the results, resuming from the saved
@@ -955,14 +1082,15 @@ async fn backfill_room_page(
     let account_id = ctx.account_id;
     let room_id = room.room_id().as_str().to_owned();
 
-    let (from_token, complete, count, failing) = match state {
+    let (from_token, saved, complete, count, failing) = match state {
         Some(s) => (
             s.oldest_seen_token,
+            s.arrival_position,
             s.complete,
             s.events_backfilled,
             s.parked || s.consecutive_failures > 0,
         ),
-        None => (None, false, 0, false),
+        None => (None, None, false, 0, false),
     };
     if complete {
         return PageOutcome::Idle;
@@ -1022,15 +1150,16 @@ async fn backfill_room_page(
         },
     };
 
-    match write_page(ctx, room, &events, key_arrivals, cancel).await {
-        Written::Complete { .. } => {}
+    let start = PageStart::of(had_token, saved);
+    let position = match write_page(ctx, room, &events, start, key_arrivals, cancel).await {
+        Written::Complete { position, .. } => position,
         Written::Abandoned => return PageOutcome::Abandoned,
         // Saving the cursor would move past events that are not stored.
         Written::StoreFailed { failed, .. } => {
             tracing::warn!(account_id = %account_id, room_id = %room_id, failed, "backfill: events on the page could not be stored; keeping the cursor to fetch it again");
             return PageOutcome::Failed(PageFailure::StoreWrite);
         }
-    }
+    };
 
     let fetched = events.len();
     let complete = end.is_none();
@@ -1039,7 +1168,7 @@ async fn backfill_room_page(
         .save_room_backfill(
             account_id,
             &room_id,
-            end.as_deref(),
+            end.as_deref().map(|token| (token, position)),
             complete,
             fetched as i64,
             speed,
@@ -1076,10 +1205,16 @@ pub(crate) async fn assert_key_arrival_page(
     event: TimelineEvent,
     watch: KeyArrivalWatch,
 ) {
-    assert_eq!(
-        write_page(ctx, room, &[event], watch, &CancellationToken::new()).await,
-        Written::Complete { inserted: 1 }
-    );
+    let written = write_page(
+        ctx,
+        room,
+        &[event],
+        PageStart::LiveEnd,
+        watch,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(matches!(written, Written::Complete { inserted: 1, .. }));
 }
 
 /// Exercise cursor retention against a blocked ledger and then retry.

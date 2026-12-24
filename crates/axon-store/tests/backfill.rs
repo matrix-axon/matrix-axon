@@ -105,7 +105,7 @@ async fn save_room_backfill_roundtrips_and_accumulates() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok-1"),
+            Some(("tok-1", Some(7))),
             false,
             40,
             PageSpeed::Fast,
@@ -118,6 +118,7 @@ async fn save_room_backfill_roundtrips_and_accumulates() {
         .expect("get")
         .expect("row exists");
     assert_eq!(first.oldest_seen_token.as_deref(), Some("tok-1"));
+    assert_eq!(first.arrival_position, Some(7));
     assert!(!first.complete);
     assert_eq!(first.events_backfilled, 40);
 
@@ -125,7 +126,7 @@ async fn save_room_backfill_roundtrips_and_accumulates() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok-2"),
+            Some(("tok-2", None)),
             false,
             35,
             PageSpeed::Fast,
@@ -138,6 +139,7 @@ async fn save_room_backfill_roundtrips_and_accumulates() {
         .expect("get")
         .expect("row exists");
     assert_eq!(second.oldest_seen_token.as_deref(), Some("tok-2"));
+    assert_eq!(second.arrival_position, None, "saved with its own token");
     assert_eq!(
         second.events_backfilled, 75,
         "count accumulates across pages"
@@ -197,7 +199,7 @@ async fn a_retryable_failure_defers_the_room_and_keeps_its_token() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("deep-token"),
+            Some(("deep-token", None)),
             false,
             100,
             PageSpeed::Fast,
@@ -260,7 +262,7 @@ async fn a_rejected_token_is_cleared_and_the_room_stays_due() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("stale-token"),
+            Some(("stale-token", None)),
             false,
             10,
             PageSpeed::Fast,
@@ -302,7 +304,7 @@ async fn a_rejected_token_is_cleared_and_the_room_stays_due() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("walked-back"),
+            Some(("walked-back", None)),
             false,
             20,
             PageSpeed::Fast,
@@ -352,7 +354,7 @@ async fn clearing_failures_unparks_the_room_and_keeps_its_cursor() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok"),
+            Some(("tok", None)),
             false,
             300,
             PageSpeed::Fast,
@@ -453,7 +455,7 @@ async fn a_successful_page_clears_failure_state() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok"),
+            Some(("tok", None)),
             false,
             50,
             PageSpeed::Fast,
@@ -516,7 +518,7 @@ async fn only_a_fast_page_resets_the_timeout_streak() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok"),
+            Some(("tok", None)),
             false,
             100,
             PageSpeed::Slow,
@@ -563,7 +565,7 @@ async fn only_a_fast_page_resets_the_timeout_streak() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok-2"),
+            Some(("tok-2", None)),
             false,
             100,
             PageSpeed::Fast,
@@ -602,7 +604,7 @@ async fn delete_room_backfill_removes_the_cursor() {
         .save_room_backfill(
             account_id,
             &room_id,
-            Some("tok"),
+            Some(("tok", None)),
             false,
             10,
             PageSpeed::Fast,
@@ -637,7 +639,14 @@ async fn purge_room_clears_stored_state_and_enqueues_search_purge() {
     seed_room_state(&pool, account_id, &room_id).await;
     seed_room_account_data(&pool, account_id, &room_id).await;
     store
-        .save_room_backfill(account_id, &room_id, Some("tok"), false, 2, PageSpeed::Fast)
+        .save_room_backfill(
+            account_id,
+            &room_id,
+            Some(("tok", None)),
+            false,
+            2,
+            PageSpeed::Fast,
+        )
         .await
         .expect("save backfill");
 
@@ -941,7 +950,7 @@ async fn list_room_backfill_returns_all_cursors() {
         .save_room_backfill(
             account_id,
             &room_a,
-            Some("tok-a"),
+            Some(("tok-a", None)),
             false,
             10,
             PageSpeed::Fast,

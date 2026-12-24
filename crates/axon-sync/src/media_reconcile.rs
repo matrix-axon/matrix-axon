@@ -535,7 +535,7 @@ mod sync_tests {
         );
         let joined = client.get_room(&room_id).expect("room");
         assert!(
-            persist_backfilled_event(&ctx, &joined, &tev)
+            persist_backfilled_event(&ctx, &joined, &tev, None)
                 .await
                 .unwrap()
                 .created
@@ -599,7 +599,7 @@ mod sync_tests {
                 .unwrap()
                 .cast_unchecked(),
         );
-        let written = persist_backfilled_event(&ctx, &joined, &tev).await;
+        let written = persist_backfilled_event(&ctx, &joined, &tev, None).await;
         for sql in [
             format!("DROP TRIGGER {trigger} ON events"),
             format!("DROP FUNCTION {trigger}()"),

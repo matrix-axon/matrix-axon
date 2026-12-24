@@ -71,6 +71,9 @@ pub struct HistoryVerifyRow {
     pub room_id: String,
     /// The next page's `from`; `None` starts at the room's live end.
     pub from_token: Option<String>,
+    /// Where the next page's events sit in arrival order (#1612). Meaningful only
+    /// with a token.
+    pub arrival_position: Option<i64>,
     /// The room's lowest-`id` event, read when the walk starts; `None` before.
     pub stop_event_ids: Option<Vec<String>>,
     /// The oldest `origin_ts` among the room's `timeline_limit` lowest-`id`
@@ -104,6 +107,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for HistoryVerifyRow {
         Ok(HistoryVerifyRow {
             room_id: row.try_get("room_id")?,
             from_token: row.try_get("from_token")?,
+            arrival_position: row.try_get("arrival_position")?,
             stop_event_ids: row.try_get("stop_event_ids")?,
             floor_ts: row.try_get("floor_ts")?,
             floor_run: row.try_get("floor_run")?,
@@ -181,7 +185,7 @@ pub struct HistoryVerifyCounts {
 }
 
 /// The columns [`HistoryVerifyRow`] reads, from `room_history_verify v`.
-const ROW_COLUMNS: &str = "v.room_id, v.from_token, v.stop_event_ids, v.floor_ts, v.floor_run, \
+const ROW_COLUMNS: &str = "v.room_id, v.from_token, v.arrival_position, v.stop_event_ids, v.floor_ts, v.floor_run, \
      v.empty_run, v.walk_timeouts, v.walk_generation, v.pages_fetched, v.events_recovered, v.consecutive_failures, v.parked, \
      v.token_rejections, v.not_joined, \
      (v.retry_at IS NULL OR v.retry_at <= now()) AS retry_due, \
@@ -363,6 +367,7 @@ impl Store {
         let done = sqlx_core::query::query(
             "UPDATE room_history_verify SET \
                  from_token = $4, \
+                 arrival_position = $9, \
                  pages_fetched = pages_fetched + 1, \
                  events_recovered = events_recovered + $5, \
                  floor_run = $6, \
@@ -382,6 +387,7 @@ impl Store {
         .bind(progress.floor_run)
         .bind(progress.empty_run)
         .bind(progress.clears_failures)
+        .bind(progress.arrival_position)
         .execute(&self.pool)
         .await?;
         Ok(done.rows_affected() == 1)
@@ -552,6 +558,8 @@ impl Store {
 pub struct WalkProgress<'a> {
     /// The next page's `from`.
     pub end: &'a str,
+    /// Where that page's events sit in arrival order (#1612).
+    pub arrival_position: Option<i64>,
     /// Events the page stored that were missing.
     pub inserted: i64,
     pub floor_run: i32,
