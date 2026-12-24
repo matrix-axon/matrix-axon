@@ -6109,9 +6109,9 @@ export interface components {
         HomeserverDetailStatus: "unknown" | "available" | "partial" | "too_large" | "forbidden" | "not_found" | "unsupported";
         /**
          * @description One homeserver's load gate (ADR 0122): how many of axon's background
-         *     requests (backfill, upstream room probes, key-backup downloads, DM
-         *     auto-joins) it admits at once, and whether its circuit breaker has stopped
-         *     them. In-memory state, reset on restart.
+         *     requests (backfill, upstream room probes, key-backup downloads) it admits at
+         *     once, and whether its circuit breaker has stopped them. In-memory state, reset
+         *     on restart.
          */
         HomeserverGateDto: {
             /**

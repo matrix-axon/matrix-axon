@@ -1,7 +1,8 @@
-//! [`drive_request`] against a real SDK client and a stub homeserver.
+//! [`drive_request`] and [`on_incoming_room_request`] against a real SDK client
+//! and a stub homeserver.
 //!
-//! The peer is another device of the same user. Its to-device events are plain
-//! JSON, because none of these tests goes past the start of SAS.
+//! The peer is another device of the same user. Its events are plain JSON,
+//! because none of these tests goes past the start of SAS.
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,7 +11,7 @@ use axum::{Json, Router};
 use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::ruma::api::MatrixVersion;
-use matrix_sdk::ruma::{device_id, user_id, DeviceId, MilliSecondsSinceUnixEpoch, UserId};
+use matrix_sdk::ruma::{device_id, room_id, user_id, DeviceId, MilliSecondsSinceUnixEpoch, UserId};
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{SessionMeta, SessionTokens, SqliteCryptoStore, SqliteStoreConfig};
 use matrix_sdk_base::crypto::store::types::{Changes, IdentityChanges};
@@ -34,12 +35,18 @@ fn peer_device() -> &'static DeviceId {
     device_id!("PEER")
 }
 
+fn room() -> &'static RoomId {
+    room_id!("!dm:localhost")
+}
+
 /// What the stub homeserver serves and has received.
 #[derive(Default)]
 struct Homeserver {
     keys: Mutex<Value>,
     /// To-device events for the next sync response.
     inbox: Mutex<Vec<Value>>,
+    /// Timeline events of [`room`] for the next sync response.
+    timeline: Mutex<Vec<Value>>,
     /// The to-device events the client sent: type and content.
     sent: Mutex<Vec<(String, Value)>>,
     /// The event type whose sends never get a response.
@@ -96,9 +103,14 @@ impl Homeserver {
                 "/_matrix/client/v3/sync",
                 get(|State(hs): Hs| async move {
                     let events = std::mem::take(&mut *hs.inbox.lock().unwrap());
+                    let timeline = std::mem::take(&mut *hs.timeline.lock().unwrap());
                     // The SDK skips a response whose token it has seen.
                     let token = Uuid::new_v4().to_string();
-                    Json(json!({ "next_batch": token, "to_device": { "events": events } }))
+                    Json(json!({
+                        "next_batch": token,
+                        "to_device": { "events": events },
+                        "rooms": { "join": { room(): { "timeline": { "events": timeline } } } },
+                    }))
                 }),
             )
             .fallback(|| async { Json(json!({ "one_time_key_counts": {}, "failures": {} })) })
@@ -234,6 +246,41 @@ impl Fixture {
             .get_verification_request(own(), "incoming")
             .await
             .expect("incoming request")
+    }
+
+    /// Deliver a room request from `sender`'s device `PEER` to `to`, through the
+    /// handler that the engine registers. Returns the rooms it tracks.
+    async fn receive_in_room(&self, sender: &UserId, to: &UserId) -> VerificationRooms {
+        let rooms = VerificationRooms::new();
+        self.client
+            .add_event_handler_context(VerificationListenerCtx {
+                account_id: self.account_id,
+                registry: self.registry.clone(),
+                live_tx: self.live_tx.clone(),
+                tracker: TaskTracker::new(),
+                cancel: CancellationToken::new(),
+                rooms: rooms.clone(),
+                handled_room_events: HandledRoomEvents::default(),
+            });
+        self.client.add_event_handler(on_incoming_room_request);
+        self.homeserver.timeline.lock().unwrap().push(json!({
+            "type": "m.room.message",
+            "event_id": "$request",
+            "sender": sender,
+            "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
+            "content": {
+                "msgtype": REQUEST,
+                "body": "verification request",
+                "from_device": peer_device(),
+                "methods": ["m.sas.v1"],
+                "to": to,
+            },
+        }));
+        self.client
+            .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+            .await
+            .unwrap();
+        rooms
     }
 
     /// Register `request` and spawn its driver.
@@ -653,4 +700,40 @@ async fn a_failed_sas_does_not_cancel_the_next_request() {
 
     // This asserts that the new request is ready.
     fixture.answered_request(&["m.sas.v1"]).await;
+}
+
+/// Our user verifies someone else from another device. That is between the
+/// other device and that person.
+#[tokio::test]
+async fn our_own_request_to_someone_else_is_ignored() {
+    let fixture = Fixture::new().await;
+    let bob = user_id!("@bob:localhost");
+
+    fixture.receive_in_room(own(), bob).await;
+
+    assert_eq!(fixture.sent(REQUEST), 0, "no request to our own device");
+    assert!(fixture.registry.lock().unwrap().is_empty());
+}
+
+/// A client that verifies our own devices through a room gets an answer.
+#[tokio::test]
+async fn our_own_request_to_ourselves_is_answered() {
+    let fixture = Fixture::new().await;
+
+    fixture.receive_in_room(own(), own()).await;
+
+    assert_eq!(fixture.sent(REQUEST), 1);
+    assert_eq!(fixture.registry.lock().unwrap().len(), 1);
+}
+
+/// Two other members of a group room verify each other.
+#[tokio::test]
+async fn a_request_between_other_users_does_not_track_the_room() {
+    let fixture = Fixture::new().await;
+    let (bob, carol) = (user_id!("@bob:localhost"), user_id!("@carol:localhost"));
+
+    let rooms = fixture.receive_in_room(bob, carol).await;
+
+    assert!(rooms.live_candidates(fixture.account_id).is_empty());
+    assert!(fixture.registry.lock().unwrap().is_empty());
 }

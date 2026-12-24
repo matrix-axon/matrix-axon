@@ -51,7 +51,8 @@ See `docs/mvp/prd.md` for the full product description.
   `GET /v1/invites` is the reconnect source of truth.
   Accept is existing `POST …/rooms/join`;
   reject is existing `POST …/rooms/{id}/leave`.
-  Known-contact DM auto-join (ADR 0040) is unchanged.
+  Only the user accepts an invite: axon never joins one on its own.
+  When a pending DM invite turns into a joined room, `watch_invites` has the room subscribed for a while, in case it carries a verification request (ADR 0040, amended).
   `axon-web` consumes this (Invites row + `/invites` inbox);
   `axon-tui` consumes it as a rooms-title count and a `/pending` popup (ADR 0130), and keeps invite rows out of the joined-room list (`docs/client-parity.md`).
 - **A migration that has landed on `main` is immutable — never edit it, not even a comment.** sqlx checksums each migration file's _entire contents_ into `_sqlx_migrations` and refuses to start when the bytes no longer match, so a comment-only or whitespace edit is a hard startup failure (`migration <version> was previously applied but has been modified`) on every database that already applied it — including every deployed instance, which is exactly who never re-reads the file.
