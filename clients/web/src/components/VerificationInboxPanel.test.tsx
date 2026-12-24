@@ -9,6 +9,7 @@ import {
   describe,
   expect,
   it,
+  vi,
 } from 'vitest'
 import { ServicesContext } from '../services'
 import { TEST_BASE_URL as BASE, testServices } from '../test/services'
@@ -134,6 +135,7 @@ describe('VerificationInboxPanel', () => {
   it('says in the emoji window which account is verifying', async () => {
     const services = await twoFlows()
     services.verification.open(`${BOB}\0$user`)
+    const lookUp = vi.spyOn(services.verification, 'ensureDeviceName')
     render(
       <ServicesContext.Provider value={services}>
         <SasModal />
@@ -144,5 +146,6 @@ describe('VerificationInboxPanel', () => {
       screen.getByRole('dialog', { name: 'Verify @alice:hs' }),
     ).toBeTruthy()
     expect(screen.getByText('Verifying as @bob:hs')).toBeTruthy()
+    expect(lookUp.mock.calls.map(([flow]) => flow.flowId)).toEqual(['$user'])
   })
 })

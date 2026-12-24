@@ -1,3 +1,4 @@
+import { useMemo } from 'preact/hooks'
 import { useServices } from '../services'
 import {
   VERIFICATION_ENDED_BY_SERVER,
@@ -21,7 +22,9 @@ function targetLine(flow: VerificationFlow): string {
 export function SasModal() {
   const { verification } = useServices()
   const flow = verification.openFlow.value
-  const labels = useFlowLabels(verification.flows.value)
+  const labels = useFlowLabels(
+    useMemo(() => (flow === null ? [] : [flow]), [flow]),
+  )
   const { containerRef } = useModalFocus<HTMLDivElement>()
 
   useShortcuts(

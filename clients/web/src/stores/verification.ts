@@ -174,8 +174,9 @@ export interface VerificationStore {
   ensureLoaded(accountIds: readonly string[]): Promise<void>
   resetSession(): void
 
-  loadDevices(accountId: string): Promise<void>
-  /** Load the devices behind `flow`'s name, at most once per device. */
+  /** Whether this call loaded the list, and not a failed or superseded one. */
+  loadDevices(accountId: string): Promise<boolean>
+  /** Load the devices behind `flow`'s name, once per device unless it fails. */
   ensureDeviceName(flow: VerificationFlow): void
   start(accountId: string, deviceId: string): Promise<VerifyStartResult>
   confirm(accountId: string, flowId: string): Promise<VerifyMutationResult>
@@ -830,7 +831,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     await refreshAll(missing)
   }
 
-  async function loadDevices(accountId: string): Promise<void> {
+  async function loadDevices(accountId: string): Promise<boolean> {
     const generation = sessionGeneration
     const reqGen = (deviceGeneration.get(accountId) ?? 0) + 1
     deviceGeneration.set(accountId, reqGen)
@@ -845,7 +846,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         generation !== sessionGeneration ||
         deviceGeneration.get(accountId) !== reqGen
       ) {
-        return
+        return false
       }
       if (apiError !== undefined || data === undefined) {
         devicesError.value = {
@@ -855,23 +856,25 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
               ? 'device list failed'
               : apiErrorMessage(apiError),
         }
-        return
+        return false
       }
       devicesByAccount.value = {
         ...devicesByAccount.value,
         [accountId]: data.data.devices,
       }
+      return true
     } catch (cause) {
       if (
         generation !== sessionGeneration ||
         deviceGeneration.get(accountId) !== reqGen
       ) {
-        return
+        return false
       }
       devicesError.value = {
         ...devicesError.value,
         [accountId]: cause instanceof Error ? cause.message : String(cause),
       }
+      return false
     } finally {
       if (
         generation === sessionGeneration &&
@@ -895,7 +898,11 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       return
     }
     deviceLookups.add(lookup)
-    void loadDevices(accountId)
+    void loadDevices(accountId).then((loaded) => {
+      if (!loaded) {
+        deviceLookups.delete(lookup)
+      }
+    })
   }
 
   async function start(

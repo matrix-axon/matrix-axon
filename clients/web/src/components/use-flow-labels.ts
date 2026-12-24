@@ -18,7 +18,7 @@ export function useFlowLabels(flows: readonly VerificationFlow[]): {
   )
 
   useEffect(() => {
-    flows.forEach(verification.ensureDeviceName)
+    flows.forEach((flow) => verification.ensureDeviceName(flow))
   }, [flows, verification])
 
   return {
