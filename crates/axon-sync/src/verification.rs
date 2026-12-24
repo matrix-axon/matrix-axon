@@ -24,9 +24,11 @@ use axon_core::{LiveFrame, VerificationFrame, VerificationFrameKind};
 use axon_store::{Account, AccountState, Store};
 use futures_util::{pin_mut, Stream, StreamExt};
 use matrix_sdk::encryption::verification::{
-    SasState, SasVerification, VerificationRequest, VerificationRequestState,
+    CancelInfo, SasState, SasVerification, Verification, VerificationRequest,
+    VerificationRequestState,
 };
 use matrix_sdk::event_handler::Ctx;
+use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
 use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventContent};
@@ -218,7 +220,41 @@ const DRIVER_JOIN_TIMEOUT: Duration = Duration::from_secs(8);
 #[cfg(test)]
 const DRIVER_JOIN_TIMEOUT: Duration = Duration::from_millis(600);
 
+#[cfg(not(test))]
 const DRIVER_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const DRIVER_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How long a responder waits, once a request is ready, for the requester's
+/// `m.key.verification.start` or a cancel before it sends its own start.
+///
+/// Some clients never start and expect the responder to, so we cannot wait
+/// forever. But when a request went to several devices, another one may already
+/// have answered it: our start would then be for a flow we do not own, and can
+/// break the verification for the device that does.
+const RESPONDER_START_DELAY: Duration = Duration::from_secs(1);
+
+/// The same wait when we made the request.
+///
+/// Element Classic on iOS shows its QR scanner after the user accepts, and
+/// seems to miss a start that arrives right then. The user then starts SAS by hand, on
+/// top of ours, and Element cancels both. With a start that came 2.3 seconds
+/// after the accept, it showed the emoji.
+///
+/// Longer than [`RESPONDER_START_DELAY`], so that two Axon servers do not both
+/// start.
+const REQUESTER_START_DELAY: Duration = Duration::from_secs(2);
+
+/// How often `start_sas()` is tried on a request that stays ready. The SDK
+/// refuses while our private cross-signing keys do not match our public
+/// identity, which it repairs with the next `/keys/query` response.
+const START_SAS_ATTEMPTS: u32 = 4;
+
+/// The pause between two of those attempts.
+#[cfg(not(test))]
+const START_SAS_RETRY_DELAY: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const START_SAS_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// How long a direct invite that failed the known-contact gate is remembered, so
 /// `join_candidate_invites` doesn't re-scan it (an `O(joined_rooms)` membership
@@ -321,9 +357,6 @@ struct AccountRooms {
     rejected: TtlSet<OwnedRoomId>,
     /// The current run's resubscribe waker, set by [`VerificationRooms::register`].
     waker: Option<RoomWaker>,
-    /// A wake requested while no run waker was present. The next register gets an
-    /// immediate recompute even if the request happened during restart backoff.
-    pending_wake: bool,
     next_run_id: u64,
 }
 
@@ -351,8 +384,8 @@ impl VerificationRooms {
             tx: tx.clone(),
         });
         // Always queue one recompute: it covers rooms added before this run
-        // registered and active-flow rooms that live in the separate registry.
-        entry.pending_wake = false;
+        // registered, wakes requested while no run was registered, and
+        // active-flow rooms that live in the separate registry.
         let _ = tx.send(());
         (run_id, rx)
     }
@@ -378,11 +411,11 @@ impl VerificationRooms {
         }
     }
 
-    fn wake_entry(entry: &mut AccountRooms) {
+    /// Wake the account's sync loop. Without a registered run this does nothing:
+    /// [`register`](Self::register) always queues a recompute for the next one.
+    fn wake_entry(entry: &AccountRooms) {
         if let Some(waker) = &entry.waker {
             let _ = waker.tx.send(());
-        } else {
-            entry.pending_wake = true;
         }
     }
 
@@ -818,7 +851,7 @@ fn snapshot_from_sas(
         stage: flow_stage_from_sas(sas),
         emoji: emoji_pairs(sas),
         decimals: sas.decimals(),
-        cancel_reason: sas.cancel_info().map(|c| c.reason().to_owned()),
+        cancel_reason: sas.cancel_info().map(|c| cancel_reason(&c).to_owned()),
     }
 }
 
@@ -858,7 +891,7 @@ fn snapshot(flow_id: &str, entry: &FlowEntry) -> FlowState {
             stage: flow_stage_from_request_without_sas(&request.state()),
             emoji: None,
             decimals: None,
-            cancel_reason: request.cancel_info().map(|c| c.reason().to_owned()),
+            cancel_reason: request.cancel_info().map(|c| cancel_reason(&c).to_owned()),
         }
     }
 }
@@ -890,6 +923,18 @@ fn publish(
         decimals,
         outcome,
     }));
+}
+
+/// The reason we show for a cancelled verification.
+///
+/// The SDK says "The user cancelled the verification." for `m.user`. The code
+/// does not prove that: the SDK also uses it when it cancels two verifications
+/// that overlap, and Element Classic when it gives up on one.
+fn cancel_reason(info: &CancelInfo) -> &'static str {
+    match info.cancel_code() {
+        CancelCode::User => "The verification was cancelled.",
+        _ => info.reason(),
+    }
 }
 
 /// A `WrongStage` error describing a flow that was cancelled — so `confirm` on a
@@ -1302,6 +1347,14 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
             }
             Ok(Err(err)) => {
                 tracing::warn!(account_id = %ctx.account_id, %flow_id, error = %err, "failed to accept verification request");
+                abandon_request(
+                    &request,
+                    &ctx,
+                    &key,
+                    "could not accept the verification request",
+                )
+                .await;
+                return;
             }
             Err(_) => {
                 tracing::warn!(
@@ -1310,25 +1363,33 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                     timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
                     "timed out accepting verification request"
                 );
-                cancel_verification_best_effort(
-                    ctx.account_id,
-                    &flow_id,
-                    "request",
-                    request.cancel(),
+                abandon_request(
+                    &request,
+                    &ctx,
+                    &key,
+                    "timed out accepting the verification request",
                 )
                 .await;
-                remove_flow(&ctx.registry, &key);
                 return;
             }
         }
     }
 
     let mut pending_state = Some(request.state());
+    // When to call `start_sas()`. Set while the request is ready.
+    let mut start_at: Option<tokio::time::Instant> = None;
+    let mut failed_starts = 0;
 
     let sas = loop {
         let state = if let Some(state) = pending_state.take() {
             state
         } else {
+            let start_due = async {
+                match start_at {
+                    Some(at) => tokio::time::sleep_until(at).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = ctx.cancel.cancelled() => {
                     // Torn down mid-flight (typically the account logging out). Best-
@@ -1352,6 +1413,51 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                 }
                     Some(state) => state,
                 },
+                () = start_due => {
+                    start_at = None;
+                    // The peer's start or a cancel may have arrived together
+                    // with the deadline. Starting on top of the peer's SAS
+                    // would cancel both.
+                    let state = request.state();
+                    if !matches!(state, VerificationRequestState::Ready { .. }) {
+                        pending_state = Some(state);
+                        continue;
+                    }
+                    match start_sas(&request, &ctx, &flow_id).await {
+                        StartSas::Started(sas) => break sas,
+                        StartSas::NoLongerReady => pending_state = Some(request.state()),
+                        StartSas::Refused if failed_starts + 1 < START_SAS_ATTEMPTS => {
+                            failed_starts += 1;
+                            start_at = Some(tokio::time::Instant::now() + START_SAS_RETRY_DELAY);
+                        }
+                        StartSas::Refused | StartSas::NotSent => {
+                            abandon_request(&request, &ctx, &key, "could not start SAS verification")
+                                .await;
+                            return;
+                        }
+                        StartSas::Unsupported => {
+                            abandon_request(
+                                &request,
+                                &ctx,
+                                &key,
+                                "the other device does not support SAS verification",
+                            )
+                            .await;
+                            return;
+                        }
+                        StartSas::TimedOut => {
+                            abandon_request(
+                                &request,
+                                &ctx,
+                                &key,
+                                "timed out starting SAS verification",
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+                    continue;
+                }
             }
         };
 
@@ -1377,49 +1483,15 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                 // concrete SAS flow. Waiting for only the requester to send
                 // `m.key.verification.start` deadlocks with clients that expect
                 // the responder to start after advertising `m.sas.v1`.
-                tracing::info!(
-                    account_id = %ctx.account_id,
-                    %flow_id,
-                    "verification request ready; starting SAS"
-                );
-                match tokio::time::timeout(DRIVER_SEND_TIMEOUT, request.start_sas()).await {
-                    Ok(Ok(Some(sas))) => {
-                        tracing::info!(
-                            account_id = %ctx.account_id,
-                            %flow_id,
-                            "started SAS verification"
-                        );
-                        break sas;
-                    }
-                    Ok(Ok(None)) => {
-                        tracing::info!(
-                            account_id = %ctx.account_id,
-                            %flow_id,
-                            "request.start_sas returned no SAS object"
-                        );
-                    }
-                    Ok(Err(err)) => tracing::warn!(
-                        account_id = %ctx.account_id, %flow_id, error = %err,
-                        "failed to start SAS"
-                    ),
-                    Err(_) => {
-                        tracing::warn!(
-                            account_id = %ctx.account_id,
-                            %flow_id,
-                            timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
-                            "timed out starting SAS"
-                        );
-                        cancel_verification_best_effort(
-                            ctx.account_id,
-                            &flow_id,
-                            "request",
-                            request.cancel(),
-                        )
-                        .await;
-                        remove_flow(&ctx.registry, &key);
-                        return;
-                    }
-                }
+                //
+                // The state can be reported twice, so keep a deadline that is
+                // already set.
+                let delay = if request.we_started() {
+                    REQUESTER_START_DELAY
+                } else {
+                    RESPONDER_START_DELAY
+                };
+                start_at.get_or_insert_with(|| tokio::time::Instant::now() + delay);
             }
             VerificationRequestState::Transitioned { verification } => {
                 let sas = verification.sas();
@@ -1492,7 +1564,7 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                 return;
             }
             VerificationRequestState::Cancelled(info) => {
-                let reason = info.reason().to_owned();
+                let reason = cancel_reason(&info).to_owned();
                 tracing::info!(
                     account_id = %ctx.account_id,
                     %flow_id,
@@ -1521,10 +1593,102 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
     drive_sas(request, sas, flow_id, ctx, changes).await;
 }
 
+/// What came of one `start_sas()` call on a ready request.
+enum StartSas {
+    Started(SasVerification),
+    /// The call failed and the request is still ready, so it can be repeated.
+    Refused,
+    /// The request is ready, but the peer did not offer SAS.
+    Unsupported,
+    /// The request has moved on: it is cancelled, or the peer started SAS.
+    NoLongerReady,
+    /// Our start could not be sent, so the peer knows nothing of this SAS.
+    NotSent,
+    TimedOut,
+}
+
+fn sas_state(verification: &Verification) -> Option<SasState> {
+    match verification {
+        Verification::SasV1(sas) => Some(sas.state()),
+        _ => None,
+    }
+}
+
+/// Call `start_sas()` once, bounded by [`DRIVER_SEND_TIMEOUT`].
+async fn start_sas(request: &VerificationRequest, ctx: &FlowDriverCtx, flow_id: &str) -> StartSas {
+    let account_id = ctx.account_id;
+    tracing::info!(%account_id, %flow_id, "verification request ready; starting SAS");
+    let result = tokio::time::timeout(DRIVER_SEND_TIMEOUT, request.start_sas()).await;
+    let still_ready = matches!(request.state(), VerificationRequestState::Ready { .. });
+    match result {
+        Ok(Ok(Some(sas))) => {
+            tracing::info!(%account_id, %flow_id, "started SAS verification");
+            StartSas::Started(sas)
+        }
+        Ok(Ok(None)) => {
+            tracing::info!(
+                %account_id, %flow_id, still_ready,
+                "request.start_sas returned no SAS object"
+            );
+            if still_ready {
+                StartSas::Unsupported
+            } else {
+                StartSas::NoLongerReady
+            }
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(
+                %account_id, %flow_id, still_ready, error = %err,
+                "failed to start SAS"
+            );
+            // Only the send is left to fail once the request has a SAS. If that
+            // is still `Created`, it is our own and the peer has not answered.
+            let unanswered = matches!(
+                request.state(),
+                VerificationRequestState::Transitioned { verification }
+                    if matches!(sas_state(&verification), Some(SasState::Created { .. }))
+            );
+            if still_ready {
+                StartSas::Refused
+            } else if unanswered {
+                StartSas::NotSent
+            } else {
+                StartSas::NoLongerReady
+            }
+        }
+        Err(_) => {
+            tracing::warn!(
+                %account_id,
+                %flow_id,
+                timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
+                "timed out starting SAS"
+            );
+            StartSas::TimedOut
+        }
+    }
+}
+
+/// Give up on a request that never got to SAS: cancel it upstream and record
+/// the outcome, so that clients stop waiting.
+async fn abandon_request(
+    request: &VerificationRequest,
+    ctx: &FlowDriverCtx,
+    key: &(Uuid, String),
+    reason: &str,
+) {
+    cancel_verification_best_effort(ctx.account_id, &key.1, "request", request.cancel()).await;
+    finish_flow(
+        ctx,
+        key,
+        &key.1,
+        TerminalOutcome::Cancelled(Some(reason.to_owned())),
+    );
+}
+
 /// Stash `sas` on the registry entry and send the protocol-level accept (a
 /// no-op for the side that sent `m.key.verification.start`).
 ///
-/// Returns `false` if the accept timed out and this flow was torn down.
+/// Returns `false` if the accept could not be sent and this flow was cancelled.
 async fn adopt_sas(
     sas: &SasVerification,
     flow_id: &str,
@@ -1540,7 +1704,7 @@ async fn adopt_sas(
     {
         entry.sas = Some(sas.clone());
     }
-    match tokio::time::timeout(DRIVER_SEND_TIMEOUT, sas.accept()).await {
+    let reason = match tokio::time::timeout(DRIVER_SEND_TIMEOUT, sas.accept()).await {
         Ok(Ok(())) => {
             tracing::debug!(
                 account_id = %ctx.account_id,
@@ -1548,7 +1712,7 @@ async fn adopt_sas(
                 state = sas_state_label(&sas.state()),
                 "accepted SAS verification"
             );
-            true
+            return true;
         }
         Ok(Err(err)) => {
             tracing::warn!(
@@ -1557,7 +1721,7 @@ async fn adopt_sas(
                 error = %err,
                 "failed to accept SAS"
             );
-            true
+            "could not accept SAS verification"
         }
         Err(_) => {
             tracing::warn!(
@@ -1566,11 +1730,17 @@ async fn adopt_sas(
                 timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
                 "timed out accepting SAS"
             );
-            cancel_verification_best_effort(ctx.account_id, flow_id, "sas", sas.cancel()).await;
-            remove_flow(&ctx.registry, key);
-            false
+            "timed out accepting SAS verification"
         }
-    }
+    };
+    cancel_verification_best_effort(ctx.account_id, flow_id, "sas", sas.cancel()).await;
+    finish_flow(
+        ctx,
+        key,
+        flow_id,
+        TerminalOutcome::Cancelled(Some(reason.to_owned())),
+    );
+    false
 }
 
 /// Drive a SAS verification to a terminal state, publishing the `sas`, `done`,
@@ -1653,7 +1823,7 @@ async fn drive_sas(
                             }
                         }
                         Some(VerificationRequestState::Cancelled(info)) => {
-                            let reason = info.reason().to_owned();
+                            let reason = cancel_reason(&info).to_owned();
                             tracing::info!(
                                 account_id = %ctx.account_id,
                                 %flow_id,
@@ -1743,7 +1913,7 @@ async fn drive_sas(
                     return;
                 }
                 SasState::Cancelled(info) => {
-                    let reason = info.reason().to_owned();
+                    let reason = cancel_reason(&info).to_owned();
                     tracing::info!(
                         account_id = %ctx.account_id,
                         %flow_id,
@@ -2155,7 +2325,7 @@ impl VerificationEngine {
             // Already confirmed our side (awaiting the peer's MAC) or fully done —
             // a client retry. Idempotent success.
             SasState::Confirmed | SasState::Done { .. } => return Ok(()),
-            SasState::Cancelled(info) => return Err(cancelled_err(Some(info.reason()))),
+            SasState::Cancelled(info) => return Err(cancelled_err(Some(cancel_reason(&info)))),
             SasState::KeysExchanged { .. } => {}
         }
 
@@ -2274,6 +2444,9 @@ impl VerificationEngine {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod driver_tests;
 
 #[cfg(test)]
 mod tests {

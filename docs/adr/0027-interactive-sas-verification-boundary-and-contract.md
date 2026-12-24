@@ -92,6 +92,14 @@ the driver is also allowed to send `m.key.verification.start` from either side,
 not only for flows axon initiated. This keeps Axon interoperable with clients
 such as Element X that expect the responder to start SAS after accepting and
 advertising `m.sas.v1`; matrix-rust-sdk owns the concrete start/race handling.
+Before it sends that start, the driver waits for the peer's own start or a cancel
+([issue 306](https://github.com/matrix-axon/matrix-axon/issues/306)).
+It waits one second when the peer made the request: a request can go to several
+devices, and a start sent after another device has answered can break the
+verification for that device.
+It waits two seconds when Axon made the request: Element Classic on iOS seems to
+miss a start that arrives while it opens its verification screen.
+The two waits differ so that two Axon servers do not both start.
 Exposing `accept` to the client would add a verb with no decision behind it.
 This supersedes the spec's listing of `accept` as a client operation.
 
