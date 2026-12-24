@@ -587,12 +587,19 @@ mod tests {
         events::{
             AnyMessageLikeEvent, AnyToDeviceEventContent, ToDeviceEvent,
             key::verification::{
+                HashAlgorithm, KeyAgreementProtocol, MessageAuthenticationCode,
+                ShortAuthenticationString,
+                accept::{
+                    AcceptMethod, SasV1ContentInit, ToDeviceKeyVerificationAcceptEventContent,
+                },
                 cancel::{CancelCode, ToDeviceKeyVerificationCancelEventContent},
                 done::ToDeviceKeyVerificationDoneEventContent,
             },
             room::message::{MessageType, RoomMessageEventContent},
         },
-        room_id, user_id,
+        room_id,
+        serde::Base64,
+        user_id,
     };
     use tokio::sync::Mutex;
 
@@ -960,6 +967,49 @@ mod tests {
             ))
             .await
             .unwrap();
+    }
+
+    /// Ensure that a request whose SAS verification we cancelled, because the
+    /// other side sent an invalid event, doesn't cancel the next request.
+    #[async_test]
+    async fn test_failed_sas_does_not_cancel_new_request() {
+        let (machine, bob_store) = verification_machine().await;
+
+        let (first_request, _) = accept_request_from_bob(&machine, &bob_store).await;
+        let (sas, _) = first_request.start_sas().await.unwrap().unwrap();
+
+        let content = ToDeviceKeyVerificationAcceptEventContent::new(
+            first_request.flow_id().as_str().into(),
+            AcceptMethod::SasV1(
+                SasV1ContentInit {
+                    key_agreement_protocol: KeyAgreementProtocol::Curve25519HkdfSha256,
+                    hash: HashAlgorithm::from("unknown"),
+                    message_authentication_code: MessageAuthenticationCode::HkdfHmacSha256V2,
+                    short_authentication_string: vec![ShortAuthenticationString::Emoji],
+                    commitment: Base64::new(vec![]),
+                }
+                .into(),
+            ),
+        );
+        let content = AnyToDeviceEventContent::KeyVerificationAccept(content);
+        machine
+            .receive_any_event(&wrap_any_to_device_content(
+                bob_id(),
+                OutgoingContent::ToDevice(content.into()),
+            ))
+            .await
+            .unwrap();
+
+        assert!(sas.is_cancelled());
+        assert_eq!(
+            first_request.cancel_info().unwrap().cancel_code(),
+            sas.cancel_info().unwrap().cancel_code()
+        );
+        // Bob gets a single cancellation.
+        assert_eq!(machine.outgoing_messages().len(), 1);
+
+        // This asserts that the new request is ready.
+        accept_request_from_bob(&machine, &bob_store).await;
     }
 
     /// Ensure that a request which is done, but hasn't been garbage collected

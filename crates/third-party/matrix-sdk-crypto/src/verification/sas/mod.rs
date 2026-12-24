@@ -778,6 +778,15 @@ impl Sas {
             "SAS received an event and changed its state"
         );
 
+        // If we rejected the event, the request is over as well. Otherwise it
+        // would count as ongoing, and cancel the next one, until it times out.
+        if let Some(request) = &self.request_handle
+            && let Some(info) = self.cancel_info()
+            && info.cancelled_by_us()
+        {
+            request.cancel_with_code(info.cancel_code());
+        }
+
         content
     }
 
