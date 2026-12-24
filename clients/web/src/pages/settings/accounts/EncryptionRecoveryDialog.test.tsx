@@ -101,6 +101,26 @@ it('presents the key before account refresh and requires a correct paste', async
   expect(requests).toEqual([{ action: 'setup' }])
 })
 
+it('offers reset review after setup finds an unusable existing identity', async () => {
+  const { requests } = openDialog((request) =>
+    request.action === 'setup'
+      ? refusal(
+          409,
+          'conflict',
+          'the required cross-signing identity is unavailable',
+        )
+      : result({ status: 'confirm_reset', ...flow }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Reset encryption recovery' }),
+  )
+  expect(requests).toEqual([{ action: 'setup' }])
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(requests).toEqual([{ action: 'setup' }, { action: 'prepare_reset' }])
+})
+
 it('explicitly confirms reset, submits the exact Matrix password once, and consumes a refusal', async () => {
   let respond: (value: Response) => void = () => {}
   const auth = new Promise<Response>((resolve) => {

@@ -311,6 +311,9 @@ If you still have a verified device signed in to the same Matrix account, choose
 A compatible client that still holds the account’s signing keys can share them with Axon after verification.
 
 Use **Reset encryption recovery** only if you cannot recover the current identity.
+When Axon knows recovery is configured, the account card offers reset.
+When recovery is off, it offers setup.
+If the homeserver already has an identity or backup that prevents setup, Axon can offer reset review from the setup dialog.
 Reset replaces your Matrix signing identity and recovery key and deletes the homeserver's previous room-key backups.
 Encrypted history may become inaccessible if its keys exist only in those backups, and other devices may need to verify again.
 Your homeserver may ask for your Matrix password or approval on its sign-in page.

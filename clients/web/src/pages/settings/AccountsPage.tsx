@@ -410,6 +410,13 @@ function AccountCard({
     null,
   )
   const [secretKey, setSecretKey] = useState('')
+  const snapshot = account.backup
+  const recoveryState = snapshot?.recovery_state
+  // Incomplete still means Secret Storage exists. Unknown is not evidence
+  // that either action is unavailable.
+  const showSetup =
+    recoveryState !== 'enabled' && recoveryState !== 'incomplete'
+  const showReset = recoveryState !== 'disabled'
   const recoveryInput = useRef<HTMLInputElement>(null)
   const setupRecoveryButton = useRef<HTMLButtonElement>(null)
   const resetRecoveryButton = useRef<HTMLButtonElement>(null)
@@ -420,9 +427,9 @@ function AccountCard({
     if (focusEncryptionRecovery === null || (compact && !securityOpen)) return
     const button =
       focusEncryptionRecovery === 'setup'
-        ? setupRecoveryButton
-        : resetRecoveryButton
-    button.current?.focus()
+        ? (setupRecoveryButton.current ?? resetRecoveryButton.current)
+        : (resetRecoveryButton.current ?? setupRecoveryButton.current)
+    button?.focus()
   }, [focusEncryptionRecovery, compact, securityOpen])
   useEffect(() => {
     if (openRecovery) {
@@ -480,7 +487,6 @@ function AccountCard({
   const enabling = pending?.kind === 'enable-backup' && pending.accountId === id
   const keyValid = isValidRecoveryKey(secretKey)
   const enableKeyOk = secretKey.trim() === '' || keyValid
-  const snapshot = account.backup
   const badge = snapshot !== undefined ? backupBadge(snapshot) : null
   const alreadyUploading = snapshot?.this_device_uploading === true
 
@@ -667,26 +673,29 @@ function AccountCard({
   }
   const encryptionRecoveryActions = active && (
     <>
-      <button
-        ref={setupRecoveryButton}
-        type="button"
-        class={snapshot?.recovery_state === 'enabled' ? 'ghost' : undefined}
-        disabled={busy}
-        aria-haspopup="dialog"
-        onClick={() => openEncryptionRecovery('setup')}
-      >
-        Set up encryption recovery
-      </button>
-      <button
-        ref={resetRecoveryButton}
-        type="button"
-        class="ghost"
-        disabled={busy}
-        aria-haspopup="dialog"
-        onClick={() => openEncryptionRecovery('reset')}
-      >
-        Reset encryption recovery
-      </button>
+      {showSetup && (
+        <button
+          ref={setupRecoveryButton}
+          type="button"
+          disabled={busy}
+          aria-haspopup="dialog"
+          onClick={() => openEncryptionRecovery('setup')}
+        >
+          Set up encryption recovery
+        </button>
+      )}
+      {showReset && (
+        <button
+          ref={resetRecoveryButton}
+          type="button"
+          class="ghost"
+          disabled={busy}
+          aria-haspopup="dialog"
+          onClick={() => openEncryptionRecovery('reset')}
+        >
+          Reset encryption recovery
+        </button>
+      )}
     </>
   )
   const enableBackup = active && account.verified === true && (

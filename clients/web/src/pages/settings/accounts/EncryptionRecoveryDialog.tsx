@@ -26,6 +26,10 @@ import { safeVerificationUri } from './MatrixOAuthQrAcquisition'
 
 type Step = Exclude<EncryptionRecoveryResponse, { status: 'cancelled' }>
 const STEP_LIFETIME_MS = 300_000
+const SECRET_STORAGE_EXISTS = 'Secret Storage is already configured'
+const IDENTITY_UNAVAILABLE =
+  'the required cross-signing identity is unavailable'
+const BACKUP_UNAVAILABLE = 'this device cannot use the existing key backup'
 
 function secondsRemaining(deadline: number | null, now: number): number {
   return deadline === null ? 0 : Math.max(0, Math.ceil((deadline - now) / 1000))
@@ -57,11 +61,11 @@ function refusedMessage(
   if (status === 403)
     return 'Matrix authorization failed. Start again and try authorizing the operation.'
   switch (apiErrorMessage(error)) {
-    case 'Secret Storage is already configured':
+    case SECRET_STORAGE_EXISTS:
       return 'Encryption recovery is already configured. Use Recover keys if you have the existing key, or verify from another device.'
-    case 'the required cross-signing identity is unavailable':
+    case IDENTITY_UNAVAILABLE:
       return 'Axon cannot use the current signing identity. Try your existing recovery key or verify from another device.'
-    case 'this device cannot use the existing key backup':
+    case BACKUP_UNAVAILABLE:
       return 'Axon cannot use the existing room-key backup. Recover from another Matrix client and check the account before starting again.'
     case 'the cross-signing identity changed; start again':
     case 'the cross-signing identity was not replaced; start again':
@@ -244,13 +248,15 @@ export function EncryptionRecoveryDialog({
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [mode, setMode] = useState(target.mode)
+  const [canReviewReset, setCanReviewReset] = useState(false)
   const [axonSignIn, setAxonSignIn] = useState(false)
   const [stepExpiresAt, setStepExpiresAt] = useState<number | null>(null)
   const [retryAt, setRetryAt] = useState<number | null>(null)
   const [now, setNow] = useState(Date.now)
   const retryAfter = secondsRemaining(retryAt, now)
   const pendingFor = secondsRemaining(stepExpiresAt, now)
-  const { accountId, userId, homeserverUrl, mode } = target
+  const { accountId, userId, homeserverUrl } = target
 
   useEffect(() => {
     mounted.current = true
@@ -281,7 +287,7 @@ export function EncryptionRecoveryDialog({
   }, [busy, step, axonSignIn])
   useEffect(() => {
     heading.current?.focus()
-  }, [step, axonSignIn])
+  }, [step, axonSignIn, mode])
 
   const close = useCallback(() => {
     encryptionRecovery.value = null
@@ -295,6 +301,7 @@ export function EncryptionRecoveryDialog({
       submitting.current = true
       setBusy(true)
       setProblem(null)
+      setCanReviewReset(false)
       setRetryAt(null)
       const ambiguous = () => {
         setStepExpiresAt(null)
@@ -366,6 +373,17 @@ export function EncryptionRecoveryDialog({
           return
         }
         setProblem(refusedMessage(response.status, error, 'flow_id' in body))
+        // Setup can be refused even when the account's last snapshot shows
+        // recovery off. Let the user ask the server to prepare a reset.
+        if (mode === 'setup' && response.status === 409) {
+          setCanReviewReset(
+            [
+              SECRET_STORAGE_EXISTS,
+              IDENTITY_UNAVAILABLE,
+              BACKUP_UNAVAILABLE,
+            ].includes(apiErrorMessage(error)),
+          )
+        }
         setStepExpiresAt(null)
         setStep(null)
         if (response.status === 404) void accounts.refresh()
@@ -376,7 +394,7 @@ export function EncryptionRecoveryDialog({
         if (mounted.current) setBusy(false)
       }
     },
-    [accountId, accounts, api, close],
+    [accountId, accounts, api, close, mode],
   )
 
   const cancel = () => {
@@ -546,6 +564,19 @@ export function EncryptionRecoveryDialog({
               >
                 {mode === 'setup' ? 'Set up' : 'Review reset'}
               </button>
+              {canReviewReset && (
+                <button
+                  type="button"
+                  class="ghost"
+                  onClick={() => {
+                    setProblem(null)
+                    setCanReviewReset(false)
+                    setMode('reset')
+                  }}
+                >
+                  Reset encryption recovery
+                </button>
+              )}
             </>
           ) : step.status === 'confirm_reset' ? (
             <>
