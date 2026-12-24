@@ -41,7 +41,7 @@ import {
   type ActiveFilter,
   type RoomDto,
 } from '../stores/room-list'
-import { flowKey, flowStageLabel, flowTitle } from '../stores/verification'
+import { flowKey, flowStageLabel } from '../stores/verification'
 import { relativeTime } from '../relative-time'
 import {
   nextIn,
@@ -52,6 +52,7 @@ import {
 } from '../stores/settings'
 import { RoomMenu } from './RoomMenu'
 import { RoomNotificationGlyph } from './RoomNotificationGlyph'
+import { useFlowLabels } from './use-flow-labels'
 import { useTouchHold, type TouchHold } from './use-touch-hold'
 import { rowWindow, scrollToReveal } from './virtual-window'
 import { scrollParentOf } from '../scroll-parent'
@@ -249,6 +250,7 @@ export function RoomList() {
       (!activeAccountsKnown || activeAccountIds.has(room.account_id)),
   )
   const showAccountFilter = activeAccountEntries.length > 1
+  const flowLabels = useFlowLabels(verification.inbox.value)
   const labels = useMemo(
     () => accountLabels(activeAccountEntries),
     [activeAccountEntries],
@@ -1187,10 +1189,7 @@ export function RoomList() {
           {verification.inbox.value.map((flow) => {
             const key = flowKey(flow)
             const done = flow.stage === 'done'
-            const showAccount =
-              accountStore.accounts.value.filter(
-                (account) => account.state === 'active',
-              ).length > 1
+            const account = flowLabels.account(flow)
             return (
               <div class="verification-row" key={key}>
                 <button
@@ -1204,15 +1203,13 @@ export function RoomList() {
                   <span class="room-copy">
                     <span class="room-title">
                       <span class="room-title-main">
-                        <span class="room-name">{flowTitle(flow)}</span>
+                        <span class="room-name">{flowLabels.title(flow)}</span>
                         <span class="badge">{flowStageLabel(flow)}</span>
                       </span>
-                      {showAccount && (
-                        <span class="room-account muted">
-                          {flow.userId !== '' ? flow.userId : flow.accountId}
-                        </span>
-                      )}
                     </span>
+                    {account !== null && (
+                      <span class="verification-account muted">{account}</span>
+                    )}
                   </span>
                 </button>
                 {done ? (

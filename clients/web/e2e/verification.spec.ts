@@ -154,3 +154,29 @@ test('Decline on an inbound row removes it without opening the modal', async ({
   )
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
+
+test('the top bar button shows an icon where it hides its label', async ({
+  page,
+  request,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  await expectLive(page)
+  await request.post('/__e2e/push-verification', {
+    data: {
+      account_id: ACCOUNT_ID,
+      flow_id: 'flow-icon',
+      kind: 'requested',
+      device_id: 'PHONE',
+    },
+  })
+  const button = page.getByRole('button', { name: /Device verification/ })
+  const icon = button.locator('.topbar-icon')
+  await expect(icon).toBeVisible()
+  await expect(button.locator('.topbar-count-badge')).toHaveText('1')
+
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await expect(icon).toBeHidden()
+  await expect(button.getByText('Verification')).toBeVisible()
+})

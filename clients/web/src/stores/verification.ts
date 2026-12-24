@@ -52,6 +52,7 @@ const CAP = {
   description: 64,
   flowId: 128,
   deviceId: 64,
+  deviceName: 64,
   userId: 255,
 } as const
 
@@ -73,6 +74,25 @@ export function flowKey(
   return `${flow.accountId}\0pending:${flow.deviceId ?? ''}`
 }
 
+function deviceName(
+  deviceId: string,
+  devices: readonly DeviceDto[],
+): string | null {
+  const device = devices.find((entry) => entry.device_id === deviceId)
+  const name = device?.display_name?.trim() ?? ''
+  return name === '' ? null : cap(name, CAP.deviceName)
+}
+
+/** A device id is an opaque string, so it only follows the device's name. */
+function deviceTitle(deviceId: string, name: string | null): string {
+  if (name === null) {
+    return deviceId
+  }
+  // Classic ids have 10 characters. Some clients use a 43-character key.
+  const id = deviceId.length <= 10 ? deviceId : `${deviceId.slice(0, 6)}…`
+  return `${name} (${id})`
+}
+
 /**
  * Whether the attention surfaces (band, chip, panel, account resume) show this
  * flow. Pure. Unit-test this; do not re-derive in three components.
@@ -82,8 +102,14 @@ export function flowKey(
  * Remote `cancelled` / GET omission / 404 while parked: false (auto-drop).
  * Remote `done` while parked (modal not open): true, as a dismiss-only row.
  */
-export function flowTitle(flow: VerificationFlow): string {
-  const target = flow.deviceId ?? flow.userId
+export function flowTitle(
+  flow: VerificationFlow,
+  devices: readonly DeviceDto[] = [],
+): string {
+  const target =
+    flow.deviceId === null
+      ? flow.userId
+      : deviceTitle(flow.deviceId, deviceName(flow.deviceId, devices))
   if (flow.crossUser) {
     return `Verify ${flow.userId}`
   }
@@ -148,7 +174,10 @@ export interface VerificationStore {
   ensureLoaded(accountIds: readonly string[]): Promise<void>
   resetSession(): void
 
-  loadDevices(accountId: string): Promise<void>
+  /** Whether this call loaded the list, and not a failed or superseded one. */
+  loadDevices(accountId: string): Promise<boolean>
+  /** Load the devices behind `flow`'s name, once per device unless it fails. */
+  ensureDeviceName(flow: VerificationFlow): void
   start(accountId: string, deviceId: string): Promise<VerifyStartResult>
   confirm(accountId: string, flowId: string): Promise<VerifyMutationResult>
   cancel(accountId: string, flowId: string): Promise<VerifyMutationResult>
@@ -395,6 +424,8 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
    * soon as a refresh confirms the server has stopped listing the flow.
    */
   const tombstones = new Map<string, Set<string>>()
+  /** Devices already looked up for a name, so an unknown one is not retried. */
+  const deviceLookups = new Set<string>()
 
   function publish(): void {
     flows.value = [...flowMap.values()]
@@ -648,6 +679,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
 
   function resetSession(): void {
     sessionGeneration += 1
+    deviceLookups.clear()
     // `devicesLoading`/`devicesError` have to count towards "nothing to
     // clear": bumping the generation orphans an in-flight `loadDevices`, whose
     // `finally` then declines to reset its own loading flag. Taking the fast
@@ -799,7 +831,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     await refreshAll(missing)
   }
 
-  async function loadDevices(accountId: string): Promise<void> {
+  async function loadDevices(accountId: string): Promise<boolean> {
     const generation = sessionGeneration
     const reqGen = (deviceGeneration.get(accountId) ?? 0) + 1
     deviceGeneration.set(accountId, reqGen)
@@ -814,7 +846,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         generation !== sessionGeneration ||
         deviceGeneration.get(accountId) !== reqGen
       ) {
-        return
+        return false
       }
       if (apiError !== undefined || data === undefined) {
         devicesError.value = {
@@ -824,23 +856,25 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
               ? 'device list failed'
               : apiErrorMessage(apiError),
         }
-        return
+        return false
       }
       devicesByAccount.value = {
         ...devicesByAccount.value,
         [accountId]: data.data.devices,
       }
+      return true
     } catch (cause) {
       if (
         generation !== sessionGeneration ||
         deviceGeneration.get(accountId) !== reqGen
       ) {
-        return
+        return false
       }
       devicesError.value = {
         ...devicesError.value,
         [accountId]: cause instanceof Error ? cause.message : String(cause),
       }
+      return false
     } finally {
       if (
         generation === sessionGeneration &&
@@ -849,6 +883,26 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         devicesLoading.value = { ...devicesLoading.value, [accountId]: false }
       }
     }
+  }
+
+  function ensureDeviceName(flow: VerificationFlow): void {
+    const { accountId, crossUser, deviceId } = flow
+    if (crossUser || deviceId === null || deviceId === '') {
+      return
+    }
+    const lookup = `${accountId}\0${deviceId}`
+    if (
+      deviceLookups.has(lookup) ||
+      deviceName(deviceId, devicesByAccount.value[accountId] ?? []) !== null
+    ) {
+      return
+    }
+    deviceLookups.add(lookup)
+    void loadDevices(accountId).then((loaded) => {
+      if (!loaded) {
+        deviceLookups.delete(lookup)
+      }
+    })
   }
 
   async function start(
@@ -1151,6 +1205,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     ensureLoaded,
     resetSession,
     loadDevices,
+    ensureDeviceName,
     start,
     confirm,
     cancel,

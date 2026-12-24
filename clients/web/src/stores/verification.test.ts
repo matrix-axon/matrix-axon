@@ -1,6 +1,14 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { createApiClient } from '../api/client'
 import type { VerificationFramePayload } from '../api/frames'
 import {
@@ -433,6 +441,37 @@ describe('verification store', () => {
     release?.()
     await pending
     expect(verification.flows.value).toEqual([])
+  })
+
+  it('looks up a device name again only after a failure', async () => {
+    let reads = 0
+    server.use(
+      http.get(`${BASE}/v1/accounts/${ACCOUNT}/devices`, () => {
+        reads += 1
+        return reads === 1
+          ? HttpResponse.json(
+              { error: { code: 'upstream', message: 'down' } },
+              { status: 502 },
+            )
+          : HttpResponse.json({ data: { user_id: ME, devices: [] } })
+      }),
+    )
+    const verification = store()
+    verification.noteFrame(ACCOUNT, 'requested', payload())
+    const [flow] = verification.flows.value
+    const lookUp = async () => {
+      verification.ensureDeviceName(flow)
+      await vi.waitFor(() =>
+        expect(verification.devicesLoading.value[ACCOUNT]).toBe(false),
+      )
+      await Promise.resolve()
+    }
+
+    await lookUp()
+    await lookUp()
+    expect(reads).toBe(2)
+    await lookUp()
+    expect(reads).toBe(2)
   })
 
   it("loadDevices(A) in flight does not write B's slot", async () => {
