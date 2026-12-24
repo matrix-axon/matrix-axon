@@ -558,10 +558,10 @@ api.GET(...)`, a background `.then`) must attach a rejection handler: wrap
   `useModalFocus()` (`src/components/use-modal-focus.ts`) for the focus
   half and a capture-phase `useShortcuts` Escape binding for the other;
   `Lightbox.tsx` shows both together. (WCR-14.)
-  `SasModal` and `DevicePicker` are ShellChrome overlays, not page-local.
-  Accounts only requests the picker (`verification.openPicker`).
-  The shell mounts at most one of picker, SAS, search, help, or inbox.
-  SAS outranks the picker.
+  Encryption recovery, `SasModal`, and `DevicePicker` are ShellChrome overlays.
+  Accounts requests the picker with `verification.openPicker` and requests recovery with the account-scoped `encryptionRecovery` signal.
+  The shell gives encryption recovery priority, then SAS, then the device picker.
+  These dialogs take priority over search, help, and the inbox.
   Do not remount `DevicePicker` from `AccountsPage`.
 - **Android's Back button closes the pop-up on top** (#1590,
   `src/back-dismiss.ts`): a modal or context menu first, otherwise the newest.

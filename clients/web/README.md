@@ -312,7 +312,8 @@ Use **Reset encryption recovery** only if you cannot recover the current identit
 Reset replaces your Matrix signing identity and recovery key and deletes the homeserver's previous room-key backups.
 Encrypted history may become inaccessible if its keys exist only in those backups, and other devices may need to verify again.
 Your homeserver may ask for your Matrix password or approval on its sign-in page.
-Axon may also ask you to renew your Axon sign-in before starting the operation.
+Axon may ask you to renew your Axon sign-in.
+If that happens while a recovery step is waiting, the step must expire before you can restart it.
 
 Keep Axon open while the request runs.
 Save the new recovery key before closing, then select **Verify saved key** and paste it from where you saved it.

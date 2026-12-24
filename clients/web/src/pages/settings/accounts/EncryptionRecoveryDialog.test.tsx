@@ -186,11 +186,10 @@ it('rejects an approval URL with embedded credentials and cancels the waiting st
   expect(requests[1]).toEqual({ action: 'cancel', ...flow })
 })
 
-it('starts a fresh Axon sign-in without replaying the reset', async () => {
-  const { requests, services } = openDialog(
-    () => refusal(403, 'recent_sign_in_required', 'recent sign-in is required'),
-    'reset',
-  )
+function renewal(
+  services: ReturnType<typeof testServices>,
+  outcome: 'handed-off' | 'signed-in',
+) {
   const oauth = services.auth.oauth
   // Provider discovery and handoff are tested by the Axon sign-in suite.
   Object.defineProperty(oauth.sessionProvider, 'value', {
@@ -204,7 +203,16 @@ it('starts a fresh Axon sign-in without replaying the reset', async () => {
     value: [{ provider: 'google' }],
     configurable: true,
   })
-  const start = vi.spyOn(oauth, 'startSignIn').mockResolvedValue('handed-off')
+  const start = vi.spyOn(oauth, 'startSignIn').mockResolvedValue(outcome)
+  return { discover, start }
+}
+
+it('starts a fresh Axon sign-in without replaying the reset', async () => {
+  const { requests, services } = openDialog(
+    () => refusal(403, 'recent_sign_in_required', 'recent sign-in is required'),
+    'reset',
+  )
+  const { discover, start } = renewal(services, 'handed-off')
   fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
   fireEvent.click(
     await screen.findByRole('button', { name: 'Sign in to Axon again' }),
@@ -275,4 +283,121 @@ it('honors a pending conflict and does not replay an ambiguous submission', asyn
     'The change may have completed',
   )
   expect(requests).toHaveLength(2)
+})
+
+it('lets Cancel discard a pending step during a busy wait', async () => {
+  const { requests } = openDialog((request) => {
+    if (request.action === 'prepare_reset')
+      return result({ status: 'confirm_reset', ...flow })
+    if (request.action === 'cancel') return result({ status: 'cancelled' })
+    return HttpResponse.json(
+      { error: { code: 'service_unavailable', message: 'busy' } },
+      {
+        status: 503,
+        headers: { 'Retry-After': '5' },
+      },
+    )
+  }, 'reset')
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Reset encryption recovery' }),
+  )
+  expect(await screen.findByText('Try again in 5 seconds.')).toBeTruthy()
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(requests).toEqual([
+    { action: 'prepare_reset' },
+    { action: 'confirm_reset', ...flow },
+    { action: 'cancel', ...flow },
+  ])
+})
+
+it('keeps a stale step reserved until expiry and starts native sign-in without replaying it', async () => {
+  const { requests, services } = openDialog(
+    (request) =>
+      request.action === 'prepare_reset'
+        ? result({ status: 'confirm_reset', ...flow })
+        : refusal(403, 'recent_sign_in_required', 'recent sign-in is required'),
+    'reset',
+  )
+  const { start } = renewal(services, 'signed-in')
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Reset encryption recovery' }),
+  )
+  const renew = await screen.findByRole('button', {
+    name: 'Sign in to Axon again',
+  })
+  expect(renew.getAttribute('aria-disabled')).toBe('true')
+  expect(screen.getByRole('timer').textContent).toMatch(/recovery step expires/)
+  fireEvent.click(renew)
+  expect(start).not.toHaveBeenCalled()
+  expect(requests).toEqual([
+    { action: 'prepare_reset' },
+    { action: 'confirm_reset', ...flow },
+  ])
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 301_000)
+  try {
+    await waitFor(
+      () => expect(renew.getAttribute('aria-disabled')).toBe('false'),
+      { timeout: 2000 },
+    )
+    fireEvent.click(renew)
+    expect(
+      await screen.findByRole('button', { name: 'Review reset' }),
+    ).toBeTruthy()
+    expect(start).toHaveBeenCalledOnce()
+    expect(requests).toHaveLength(2)
+  } finally {
+    clock.mockRestore()
+  }
+})
+
+it('resumes only preparation after a first-request step-up finishes natively', async () => {
+  let requestsCount = 0
+  const { requests, services } = openDialog(
+    () =>
+      ++requestsCount === 1
+        ? refusal(403, 'recent_sign_in_required', 'recent sign-in is required')
+        : result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  renewal(services, 'signed-in')
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Sign in to Axon again' }),
+  )
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(requests).toEqual([
+    { action: 'prepare_reset' },
+    { action: 'prepare_reset' },
+  ])
+})
+
+it('lets the user leave key display only after a separate warning if paste is unavailable', async () => {
+  openDialog(() => result({ status: 'complete', recovery_key: key }))
+  fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Verify saved key' }),
+  )
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Close without confirming' }),
+  )
+  expect(
+    screen.getByText(/may have to reset encryption recovery again/),
+  ).toBeTruthy()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Keep recovery key open' }),
+  )
+  expect(
+    (screen.getByRole('button', { name: 'Done' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true)
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Close without confirming' }),
+  )
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Leave without confirming' }),
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

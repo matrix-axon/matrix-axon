@@ -627,6 +627,7 @@ function AccountCard({
       <button
         ref={setupRecoveryButton}
         type="button"
+        class={snapshot?.recovery_state === 'enabled' ? 'ghost' : undefined}
         disabled={busy}
         aria-haspopup="dialog"
         onClick={() => openEncryptionRecovery('setup')}

@@ -26,6 +26,10 @@ import { safeVerificationUri } from './MatrixOAuthQrAcquisition'
 type Step = Exclude<EncryptionRecoveryResponse, { status: 'cancelled' }>
 const STEP_LIFETIME_MS = 300_000
 
+function secondsRemaining(deadline: number | null, now: number): number {
+  return deadline === null ? 0 : Math.max(0, Math.ceil((deadline - now) / 1000))
+}
+
 function safeApprovalUrl(value: string, homeserverUrl: string): string | null {
   const safe = safeVerificationUri(value)
   if (safe === null) return null
@@ -80,10 +84,49 @@ function RecoveryKeyConfirmation({
   const { status, copy } = useCopyFeedback()
   const [verifying, setVerifying] = useState(false)
   const [matches, setMatches] = useState<boolean | null>(null)
+  const [closing, setClosing] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const keepOpen = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    if (verifying) input.current?.focus()
-  }, [verifying])
+    if (closing) keepOpen.current?.focus()
+    else if (verifying) input.current?.focus()
+  }, [closing, verifying])
+
+  if (closing) {
+    return (
+      <>
+        <p>
+          Axon can only show this key during this session. If you leave without
+          saving it, you may have to reset encryption recovery again.
+        </p>
+        <div class="card-actions">
+          <button
+            ref={keepOpen}
+            type="button"
+            onClick={() => setClosing(false)}
+          >
+            Keep recovery key open
+          </button>
+          <button type="button" class="danger" onClick={onDone}>
+            Leave without confirming
+          </button>
+        </div>
+      </>
+    )
+  }
+
+  const leave = (
+    <button
+      type="button"
+      class="ghost"
+      onClick={() => {
+        setMatches(null)
+        setClosing(true)
+      }}
+    >
+      Close without confirming
+    </button>
+  )
 
   if (!verifying) {
     return (
@@ -103,6 +146,7 @@ function RecoveryKeyConfirmation({
           <button type="button" onClick={() => setVerifying(true)}>
             Verify saved key
           </button>
+          {leave}
         </div>
         {status !== 'idle' && (
           <p role="status">
@@ -158,6 +202,7 @@ function RecoveryKeyConfirmation({
         <button type="button" disabled={matches !== true} onClick={onDone}>
           Done
         </button>
+        {leave}
       </div>
     </>
   )
@@ -180,8 +225,12 @@ export function EncryptionRecoveryDialog({
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const [axonSignIn, setAxonSignIn] = useState(false)
-  const [retryAfter, setRetryAfter] = useState(0)
+  const [axonSignIn, setAxonSignIn] = useState<'start' | 'pending' | null>(null)
+  const [stepExpiresAt, setStepExpiresAt] = useState<number | null>(null)
+  const [retryAt, setRetryAt] = useState<number | null>(null)
+  const [now, setNow] = useState(Date.now)
+  const retryAfter = secondsRemaining(retryAt, now)
+  const pendingFor = secondsRemaining(stepExpiresAt, now)
   const { accountId, userId, homeserverUrl, mode } = target
 
   useEffect(() => {
@@ -191,19 +240,18 @@ export function EncryptionRecoveryDialog({
     }
   }, [])
   useEffect(() => {
-    if (retryAfter <= 0) return
-    const timer = window.setTimeout(() => setRetryAfter(0), retryAfter * 1000)
-    return () => window.clearTimeout(timer)
-  }, [retryAfter])
+    if (retryAt === null && stepExpiresAt === null) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [retryAt, stepExpiresAt])
   useEffect(() => {
-    if (step === null || step.status === 'complete') return
-    const timer = window.setTimeout(() => {
-      if (submitting.current) return
-      setStep(null)
+    if (retryAt !== null && retryAfter === 0) setRetryAt(null)
+    if (stepExpiresAt === null || pendingFor > 0 || busy) return
+    setStepExpiresAt(null)
+    setStep(null)
+    if (axonSignIn === null)
       setProblem('This recovery step expired. Start again.')
-    }, STEP_LIFETIME_MS)
-    return () => window.clearTimeout(timer)
-  }, [step])
+  }, [retryAt, retryAfter, stepExpiresAt, pendingFor, busy, axonSignIn])
   useEffect(() => {
     if ((!busy || axonSignIn) && step?.status !== 'complete') return
     const keepOpen = (event: BeforeUnloadEvent) => {
@@ -221,12 +269,18 @@ export function EncryptionRecoveryDialog({
     encryptionRecovery.value = null
   }
 
-  const send = async (body: EncryptionRecoveryRequest) => {
+  const initialAction = {
+    action: mode === 'setup' ? 'setup' : 'prepare_reset',
+  } as const
+
+  const send = async (body: EncryptionRecoveryRequest, renewed = false) => {
     if (submitting.current) return
     submitting.current = true
     setBusy(true)
     setProblem(null)
+    setRetryAt(null)
     const ambiguous = () => {
+      setStepExpiresAt(null)
       setStep(null)
       setProblem(
         body.action === 'prepare_reset' || body.action === 'cancel'
@@ -249,14 +303,28 @@ export function EncryptionRecoveryDialog({
         if (data.data.status === 'cancelled') {
           close()
         } else {
+          const receivedAt = Date.now()
           setStep(data.data)
+          setNow(receivedAt)
+          setStepExpiresAt(
+            data.data.status === 'complete'
+              ? null
+              : receivedAt + STEP_LIFETIME_MS,
+          )
           if (data.data.status === 'complete') void accounts.refresh()
         }
         return
       }
       if (apiErrorCode(error) === 'recent_sign_in_required') {
-        setStep(null)
-        setAxonSignIn(true)
+        if (renewed) {
+          setProblem(
+            'Axon still needs a recent sign-in. Sign out and sign back in, then start again.',
+          )
+        } else {
+          // The server checks freshness before reading the command, including Cancel.
+          // Keep the old session's reservation visible until its original expiry.
+          setAxonSignIn('flow_id' in body ? 'pending' : 'start')
+        }
         return
       }
       const seconds = Number(response.headers.get('Retry-After'))
@@ -266,7 +334,9 @@ export function EncryptionRecoveryDialog({
         seconds > 0
       ) {
         const wait = Math.min(Math.ceil(seconds), STEP_LIFETIME_MS / 1000)
-        setRetryAfter(wait)
+        const receivedAt = Date.now()
+        setNow(receivedAt)
+        setRetryAt(receivedAt + wait * 1000)
         setProblem(
           response.status === 409
             ? 'An encryption recovery step is already waiting for input. Use the original window if it is still open.'
@@ -279,6 +349,7 @@ export function EncryptionRecoveryDialog({
         return
       }
       setProblem(refusedMessage(response.status, error, 'flow_id' in body))
+      setStepExpiresAt(null)
       setStep(null)
       if (response.status === 404) void accounts.refresh()
     } catch {
@@ -291,9 +362,8 @@ export function EncryptionRecoveryDialog({
 
   const cancel = () => {
     if (submitting.current || step?.status === 'complete') return
-    if (step === null) close()
-    else if (retryAfter === 0)
-      void send({ action: 'cancel', flow_id: step.flow_id })
+    if (step === null || axonSignIn !== null) close()
+    else void send({ action: 'cancel', flow_id: step.flow_id })
   }
   useShortcuts(
     {
@@ -306,10 +376,11 @@ export function EncryptionRecoveryDialog({
   )
 
   const signInAgain = async () => {
-    if (submitting.current) return
+    if (submitting.current || pendingFor > 0) return
     submitting.current = true
     setBusy(true)
     setProblem(null)
+    let retryInitial = false
     try {
       const provider = oauth.sessionProvider.value
       await oauth.discoverProviders()
@@ -323,10 +394,18 @@ export function EncryptionRecoveryDialog({
         )
         return
       }
-      await oauth.startSignIn(provider, {
+      const outcome = await oauth.startSignIn(provider, {
         returnTo: encryptionRecoverySettingsPath(accountId, mode),
       })
-      if (mounted.current) close()
+      if (!mounted.current) return
+      if (outcome === 'signed-in') {
+        retryInitial = axonSignIn === 'start'
+        setStepExpiresAt(null)
+        setStep(null)
+        setAxonSignIn(null)
+      } else {
+        close()
+      }
     } catch {
       if (mounted.current)
         setProblem('Could not start Axon sign-in. Try again.')
@@ -334,6 +413,7 @@ export function EncryptionRecoveryDialog({
       submitting.current = false
       if (mounted.current) setBusy(false)
     }
+    if (retryInitial && mounted.current) void send(initialAction, true)
   }
 
   const oauthUrl =
@@ -378,7 +458,7 @@ export function EncryptionRecoveryDialog({
             </p>
           )}
           {retryAfter > 0 && (
-            <p role="status">
+            <p role="timer">
               Try again in {retryAfter}{' '}
               {retryAfter === 1 ? 'second' : 'seconds'}.
             </p>
@@ -389,11 +469,19 @@ export function EncryptionRecoveryDialog({
           {axonSignIn ? (
             <>
               <p>
-                Sign in to Axon again, then return here and start a new request.
+                {pendingFor > 0
+                  ? 'Axon now requires a fresh sign-in. The current recovery step is still reserved and will expire automatically.'
+                  : 'Sign in to Axon again to continue.'}
               </p>
+              {pendingFor > 0 && (
+                <p role="timer">
+                  The recovery step expires in {pendingFor}{' '}
+                  {pendingFor === 1 ? 'second' : 'seconds'}.
+                </p>
+              )}
               <button
                 type="button"
-                aria-disabled={busy}
+                aria-disabled={busy || pendingFor > 0}
                 onClick={() => void signInAgain()}
               >
                 Sign in to Axon again
@@ -410,10 +498,7 @@ export function EncryptionRecoveryDialog({
                 type="button"
                 aria-disabled={wait}
                 onClick={() => {
-                  if (!wait)
-                    void send({
-                      action: mode === 'setup' ? 'setup' : 'prepare_reset',
-                    })
+                  if (!wait) void send(initialAction)
                 }}
               >
                 {mode === 'setup' ? 'Set up' : 'Review reset'}
