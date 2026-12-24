@@ -27,6 +27,7 @@ mod drafts;
 mod ephemeral;
 pub(crate) mod frame;
 mod invites;
+mod keywords;
 pub(crate) use drafts::{load_or_create_device_id, DraftOutcome};
 mod layout_cache;
 mod lifecycle;
@@ -969,6 +970,10 @@ pub(crate) struct App {
     /// Bumped when the user chooses a room, so a late join does not steal
     /// that choice.
     pub(crate) room_choice: u64,
+    /// A `/keyword` request is in flight, so another waits its turn.
+    pub(crate) keyword_busy: bool,
+    /// A `/keyword` result that arrived while a prompt owned the entry line.
+    pub(crate) held_keyword_outcome: Option<keywords::KeywordOutcome>,
     /// Sender for results of in-flight M19 room actions spawned off the event
     /// loop. `None` until the main loop wires up the channel (and in unit tests).
     pub(crate) room_action_tx: Option<mpsc::UnboundedSender<RoomActionOutcome>>,
@@ -1429,6 +1434,8 @@ impl App {
             deferred_join_failure: None,
             join_timeline_claim: None,
             room_choice: 0,
+            keyword_busy: false,
+            held_keyword_outcome: None,
             room_action_tx: None,
             tag_write_tx: None,
             tag_write_busy: false,
@@ -1738,6 +1745,7 @@ impl App {
             || self.media_send_busy
             || self.room_action_busy
             || self.tag_write_busy
+            || self.keyword_busy
             || self.prompt_owns_entry_line()
     }
 
@@ -2183,6 +2191,7 @@ impl App {
                     self.load_selected_timeline().await;
                 }
             }
+            Command::Keyword(command) => self.start_keyword_command(command),
             Command::Status => self.open_popup(PopupKind::Status),
             Command::Event(event_id) => self.show_event(&event_id).await,
             Command::Whoami => self.show_whoami(),

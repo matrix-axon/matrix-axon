@@ -275,10 +275,10 @@ impl App {
     }
 
     pub(crate) fn start_join_room(&mut self, target: JoinTarget) {
-        let account_id = match self.join_account_id() {
+        let account_id = match self.single_account_id("/join") {
             Ok(account_id) => account_id,
             Err(message) => {
-                self.status = Status::from(message.to_owned());
+                self.status = Status::from(message);
                 return;
             }
         };
@@ -296,20 +296,24 @@ impl App {
         });
     }
 
-    /// The account `/join` acts for.
+    /// The account that `command`, such as `/join`, acts for.
     ///
     /// The account-panel filter wins. Otherwise the only active account, or
     /// the launch filter while the account list has not arrived. Several
     /// accounts and an empty list are both a prompt, never a guess. A launch
     /// filter whose account is already known inactive is that empty list.
-    fn join_account_id(&self) -> Result<Uuid, &'static str> {
+    pub(super) fn single_account_id(&self, command: &str) -> Result<Uuid, String> {
         if let Some(account_id) = self.active_account_filter() {
             return Ok(account_id);
         }
         match self.accounts.accounts.as_slice() {
             [only] => Ok(only.account_id),
-            [] => self.launch_filter_before_accounts_arrive(),
-            _ => Err("choose an account with /account before using /join"),
+            [] => self
+                .launch_filter_before_accounts_arrive()
+                .ok_or_else(|| format!("log in before using {command}")),
+            _ => Err(format!(
+                "choose an account with /account before using {command}"
+            )),
         }
     }
 
@@ -317,15 +321,15 @@ impl App {
     ///
     /// An empty visible list with that id already in `inactive_ids`, or any
     /// arrived list that left no active row, is "log in", not a join.
-    fn launch_filter_before_accounts_arrive(&self) -> Result<Uuid, &'static str> {
+    fn launch_filter_before_accounts_arrive(&self) -> Option<Uuid> {
         match self.account_filter {
             Some(account_id)
                 if self.accounts.client_visible.is_empty()
                     && !self.accounts.inactive_ids.contains(&account_id) =>
             {
-                Ok(account_id)
+                Some(account_id)
             }
-            _ => Err("log in before using /join"),
+            _ => None,
         }
     }
 

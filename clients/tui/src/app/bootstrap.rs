@@ -64,6 +64,7 @@ pub(crate) enum BootstrapOutcome {
         room: RoomKey,
         result: Result<(), ApiError>,
     },
+    Keyword(super::keywords::KeywordOutcome),
     /// Also delivers post-startup refreshes; see the module docs.
     Rooms(Result<RoomListSnapshot, ApiError>),
     DeviceState {
@@ -336,6 +337,7 @@ impl App {
             BootstrapOutcome::IdentityAcknowledged { room, result } => {
                 self.apply_room_identity_action(room, result);
             }
+            BootstrapOutcome::Keyword(outcome) => self.apply_keyword_outcome(outcome),
             BootstrapOutcome::Rooms(result) => {
                 // Keep this read marked in flight while applying it so overflow
                 // recovery queues behind it without replacing its selection flag.

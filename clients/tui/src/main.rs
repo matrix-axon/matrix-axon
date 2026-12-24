@@ -549,6 +549,7 @@ async fn run_app(
                 // A join whose room was not listed yet opens when a later
                 // list contains it. The extra reads are a few seconds apart.
                 app.poll_pending_join_open(now).await;
+                app.release_held_keyword_outcome();
                 // An accept the homeserver has not answered yet also re-reads
                 // the invite list, so a missed `invite.removed` does not leave
                 // the row in the inbox. These reads are separate from the

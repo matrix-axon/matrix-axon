@@ -9,6 +9,7 @@ mod commands;
 mod completion;
 mod input;
 mod invites;
+mod keywords;
 mod lifecycle;
 mod live_events;
 mod media_send;

@@ -934,6 +934,35 @@ impl AxonClient {
             .await
     }
 
+    /// The account's notification settings (`GET …/notification-settings`).
+    pub async fn notification_settings(
+        &self,
+        account_id: Uuid,
+    ) -> Result<NotificationSettingsDto, ApiError> {
+        let request = self.http.get(format!(
+            "{}/v1/accounts/{}/notification-settings",
+            self.base_url, account_id
+        ));
+        self.send(read_request(request)).await
+    }
+
+    /// Add or remove one keyword (`PUT …/notification-settings`) and return
+    /// the settings after the write.
+    pub async fn change_keyword(
+        &self,
+        account_id: Uuid,
+        change: &KeywordChangeRequest,
+    ) -> Result<NotificationSettingsDto, ApiError> {
+        let request = self
+            .http
+            .put(format!(
+                "{}/v1/accounts/{}/notification-settings",
+                self.base_url, account_id
+            ))
+            .json(change);
+        self.send(message_mutation(request)).await
+    }
+
     /// Add or update a room tag (`PUT …/rooms/{room_id}/tags/{tag}`).
     pub async fn set_room_tag(
         &self,
@@ -1392,6 +1421,25 @@ impl AxonClient {
         url.set_query(None);
         Ok(url.to_string())
     }
+}
+
+/// The part of an account's notification settings `/keyword` uses.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NotificationSettingsDto {
+    /// `None` from a server older than keywords.
+    #[serde(default)]
+    pub keywords: Option<Vec<String>>,
+    /// Nothing notifies while this is on.
+    #[serde(default)]
+    pub all_disabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeywordChangeRequest {
+    AddKeyword(String),
+    /// Spelled as the server lists it.
+    RemoveKeyword(String),
 }
 
 fn read_request(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
