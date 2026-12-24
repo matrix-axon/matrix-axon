@@ -211,6 +211,13 @@ impl ReadReceiptsExt for ReadReceipts {
     /// Returns whether a new event triggered a new unread/notification/mention.
     #[inline(always)]
     fn process_event(&mut self, event: &TimelineEvent, user_id: &UserId) {
+        // Reactions and redactions change an event the user may already have
+        // read; they're never something new to read. Push rules don't settle
+        // this: a room rule matches every event type, redactions included.
+        if is_reaction_or_redaction(event.raw()) {
+            return;
+        }
+
         if marks_as_unread(event.raw(), user_id) {
             self.num_unread += 1;
         }
@@ -720,6 +727,19 @@ fn marks_as_unread(event: &Raw<AnySyncTimelineEvent>, user_id: &UserId) -> bool 
     true
 }
 
+/// Is the event a reaction (still encrypted or not), or a redaction?
+fn is_reaction_or_redaction(event: &Raw<AnySyncTimelineEvent>) -> bool {
+    match event.get_field::<MessageLikeEventType>("type").ok().flatten() {
+        Some(MessageLikeEventType::Reaction | MessageLikeEventType::RoomRedaction) => true,
+        // Relations are sent in the clear, so an encrypted reaction can be
+        // recognized without its room key.
+        Some(MessageLikeEventType::RoomEncrypted) => {
+            matches!(extract_relation(event), Some((RelationType::Annotation, _)))
+        }
+        _ => false,
+    }
+}
+
 /// Has the event been redacted?
 fn is_redacted(event: &Raw<AnySyncTimelineEvent>) -> bool {
     #[derive(serde::Deserialize)]
@@ -819,7 +839,10 @@ mod tests {
         },
         owned_event_id,
         push::{Action, HighlightTweakValue, Tweak},
+        serde::Raw,
+        user_id,
     };
+    use serde_json::json;
 
     use super::{
         EventFilter, MaybeReceiptEventContent, ReadReceiptsExt as _, RoomReadReceiptEventFilter,
@@ -959,6 +982,47 @@ mod tests {
         receipts.process_event(&event, user_id.into());
         assert_eq!(receipts.num_unread, 0);
         assert_eq!(receipts.num_notifications, 0, "redacted event counted as a notification");
+    }
+
+    #[test]
+    fn test_reactions_and_redactions_do_not_count_whatever_the_push_actions() {
+        let user_id = User::Alice;
+        let other_user_id = User::Bob;
+        let factory = EventFactory::new().sender(other_user_id);
+
+        let encrypted_reaction = Raw::new(&json!({
+            "type": "m.room.encrypted",
+            "event_id": "$encrypted",
+            "sender": user_id!("@bob:localhost"),
+            "origin_server_ts": 1,
+            "content": {
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "m.relates_to": {
+                    "rel_type": "m.annotation",
+                    "event_id": "$target",
+                    "key": "👍",
+                },
+            },
+        }))
+        .unwrap()
+        .cast_unchecked();
+
+        for mut event in [
+            factory.reaction(event_id!("$target"), "👍").event_id(event_id!("$a")).into_event(),
+            factory.redaction(event_id!("$a")).event_id(event_id!("$b")).into_event(),
+            TimelineEvent::from_plaintext(encrypted_reaction),
+        ] {
+            event.set_push_actions(vec![
+                Action::Notify,
+                Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)),
+            ]);
+
+            let mut receipts = ReadReceipts::default();
+            receipts.process_event(&event, user_id.into());
+            assert_eq!(receipts.num_unread, 0);
+            assert_eq!(receipts.num_notifications, 0);
+            assert_eq!(receipts.num_mentions, 0);
+        }
     }
 
     #[test]
