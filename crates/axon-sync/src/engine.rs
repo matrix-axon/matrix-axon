@@ -4656,6 +4656,7 @@ mod invite_watcher_tests {
         room_id: OwnedRoomId,
         live_tx: broadcast::Sender<LiveFrame>,
         candidates: VerificationRooms,
+        data_dir: tempfile::TempDir,
     }
 
     struct Watcher {
@@ -4741,13 +4742,14 @@ mod invite_watcher_tests {
                 room_id: "!invite:localhost".try_into().unwrap(),
                 live_tx: broadcast::channel(16).0,
                 candidates: VerificationRooms::new(),
+                data_dir: tempfile::tempdir().unwrap(),
             }
         }
 
         fn watch(&self) -> Watcher {
             let cancel = CancellationToken::new();
             let config = SyncConfig {
-                data_dir: std::env::temp_dir().join("axon-invite-test"),
+                data_dir: self.data_dir.path().to_owned(),
                 store_key: Some("test-key".to_owned()),
                 ..SyncConfig::default()
             };
@@ -4826,8 +4828,9 @@ mod invite_watcher_tests {
         }
     }
 
-    /// `answer` is how the invite is answered, in some other client.
-    async fn is_candidate_after(is_direct: bool, answer: &str) -> bool {
+    /// Answer an invite in some other client, and check whether that makes its
+    /// room a candidate.
+    async fn check_answer(is_direct: bool, answer: &str, is_candidate: bool) {
         let fixture = Fixture::new().await;
         let mut watcher = fixture.watch();
 
@@ -4850,29 +4853,31 @@ mod invite_watcher_tests {
         ));
         watcher.stop().await;
         assert!(!fixture.is_listed().await);
-        let candidates = fixture.candidates();
-        let is_candidate = candidates == std::slice::from_ref(&fixture.room_id);
-        assert!(is_candidate || candidates.is_empty());
+        let expected: &[OwnedRoomId] = if is_candidate {
+            std::slice::from_ref(&fixture.room_id)
+        } else {
+            &[]
+        };
+        assert_eq!(fixture.candidates(), expected);
         fixture.finish().await;
-        is_candidate
     }
 
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn an_accepted_dm_invite_becomes_a_verification_candidate() {
-        assert!(is_candidate_after(true, "join").await);
+        check_answer(true, "join", true).await;
     }
 
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn an_accepted_room_invite_is_no_candidate() {
-        assert!(!is_candidate_after(false, "join").await);
+        check_answer(false, "join", false).await;
     }
 
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn a_declined_dm_invite_is_no_candidate() {
-        assert!(!is_candidate_after(true, "leave").await);
+        check_answer(true, "leave", false).await;
     }
 
     /// The user can accept in another client while Axon is down. The stored
