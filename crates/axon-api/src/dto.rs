@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest,
-    DefaultNotificationMode, MatrixProfile, NotificationDefaultsChange, PowerLevelChanges,
-    PublicRoomSummary, PublicRoomsPage, ResolvedPowerLevels, ResolvedUserLevel,
+    DefaultNotificationMode, KeywordChange, MatrixProfile, NewKeyword, NotificationDefaultsChange,
+    PowerLevelChanges, PublicRoomSummary, PublicRoomsPage, ResolvedPowerLevels, ResolvedUserLevel,
     RoomNotificationMode, RoomNotificationSetting, RoomNotificationState, RoomPreset,
 };
 use axon_store::{
@@ -2103,13 +2103,18 @@ pub struct NotificationDefaultsDto {
 }
 
 /// Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationSettingsDto {
     pub defaults: NotificationDefaultsDto,
     /// Nothing notifies, whatever the defaults and the room modes say (the
     /// `.m.rule.master` push rule). New messages raise no notification or
     /// mention counts while this is on.
     pub all_disabled: bool,
+    /// The account's notification keywords, in alphabetical order. A message
+    /// containing one notifies in every room that is not muted. `*` and `?`
+    /// are wildcards, and case is ignored. A keyword another client disabled
+    /// is left out.
+    pub keywords: Vec<String>,
 }
 
 impl From<AccountNotificationSettings> for NotificationSettingsDto {
@@ -2117,6 +2122,7 @@ impl From<AccountNotificationSettings> for NotificationSettingsDto {
         let defaults = settings.defaults;
         NotificationSettingsDto {
             all_disabled: settings.all_disabled,
+            keywords: settings.keywords,
             defaults: NotificationDefaultsDto {
                 group: EncryptionDefaultsDto {
                     encrypted: defaults.group_encrypted.into(),
@@ -2166,22 +2172,50 @@ pub struct SetNotificationSettingsRequest {
     /// or `null` leaves it as it is.
     #[serde(default)]
     pub all_disabled: Option<bool>,
+    /// Add this keyword and keep the others. Surrounding whitespace is
+    /// dropped. At most 100 characters, with no control characters, slash or
+    /// backslash, not starting with a period, and not made of the wildcards
+    /// `*` and `?` alone. An account with 100 or more keywords cannot add
+    /// another. Adding one the account has, whatever its case, changes
+    /// nothing.
+    #[serde(default)]
+    pub add_keyword: Option<String>,
+    /// Remove this keyword and keep the others. It must be spelled as the
+    /// server lists it, case included; one the account does not have changes
+    /// nothing. Not together with `add_keyword`.
+    #[serde(default)]
+    pub remove_keyword: Option<String>,
 }
 
-impl From<SetNotificationSettingsRequest> for AccountNotificationSettingsChange {
-    fn from(req: SetNotificationSettingsRequest) -> Self {
+/// The reason is a message for the client's `400`, and never repeats a
+/// keyword.
+impl TryFrom<SetNotificationSettingsRequest> for AccountNotificationSettingsChange {
+    type Error = String;
+
+    fn try_from(req: SetNotificationSettingsRequest) -> Result<Self, Self::Error> {
+        let keyword = match (req.add_keyword, req.remove_keyword) {
+            (None, None) => None,
+            (Some(added), None) => Some(KeywordChange::Add(
+                NewKeyword::parse(&added).map_err(|err| err.to_string())?,
+            )),
+            (None, Some(removed)) => Some(KeywordChange::Remove(removed)),
+            (Some(_), Some(_)) => {
+                return Err("add_keyword and remove_keyword cannot be used together".to_owned())
+            }
+        };
         let defaults = req.defaults.unwrap_or_default();
         let group = defaults.group.unwrap_or_default();
         let one_to_one = defaults.one_to_one.unwrap_or_default();
-        AccountNotificationSettingsChange {
+        Ok(AccountNotificationSettingsChange {
             all_disabled: req.all_disabled,
+            keyword,
             defaults: NotificationDefaultsChange {
                 group_encrypted: group.encrypted.map(Into::into),
                 group_unencrypted: group.unencrypted.map(Into::into),
                 one_to_one_encrypted: one_to_one.encrypted.map(Into::into),
                 one_to_one_unencrypted: one_to_one.unencrypted.map(Into::into),
             },
-        }
+        })
     }
 }
 

@@ -1,5 +1,5 @@
 //! Notification settings (ADR 0145 § 1): each room's mode, and the account's
-//! default mode for each kind of room.
+//! default mode for each kind of room and its keywords.
 //!
 //! Every value is a Matrix push rule. The handlers route through the
 //! [`NotificationSettingsSender`] port, whose implementation reads and writes
@@ -14,11 +14,13 @@
 //!
 //! Every call is logged with `account_id`, `room_id` where there is one, the
 //! requested setting on a write, elapsed time, and on failure the mapped
-//! error.
+//! error. A keyword is never logged, and is why adding and removing one are
+//! fields of the request body: the request log records every path.
 
 use std::sync::Arc;
 use std::time::Instant;
 
+use axon_core::AccountNotificationSettingsChange;
 use axum::extract::State;
 use uuid::Uuid;
 
@@ -156,7 +158,8 @@ pub async fn set_room_notification_mode(
 ///
 /// The account's default notification mode for each kind of room: group or
 /// one-to-one (exactly two members), each encrypted or not. `all_disabled`
-/// says whether the account has turned off every notification.
+/// says whether the account has turned off every notification. `keywords`
+/// lists the words that notify in every room that is not muted.
 #[utoipa::path(
     get,
     path = "/v1/accounts/{account_id}/notification-settings",
@@ -190,13 +193,14 @@ pub async fn get_notification_settings(
 
 /// Set notification settings
 ///
-/// Change the account's default notification modes, or turn every notification
-/// off or back on with `all_disabled`. Only the settings named change. A
-/// default is `all` or `mentions_and_keywords`: Matrix cannot store a default
-/// of `mute`. Answers with the settings as they stand after the write.
-/// `all_disabled` and each default are separate homeserver writes, made in
-/// that order, so a failure part-way, including a `409`, may leave the earlier
-/// ones written; read the settings again after an error.
+/// Change the account's default notification modes, turn every notification
+/// off or back on with `all_disabled`, or add or remove one keyword. Only the
+/// settings named change. A default is `all` or `mentions_and_keywords`:
+/// Matrix cannot store a default of `mute`. Answers with the settings as they
+/// stand after the write. `all_disabled`, the keyword and each default are
+/// separate homeserver writes, made in that order, so a failure part-way,
+/// including a `409`, may leave the earlier ones written; read the settings
+/// again after an error.
 #[utoipa::path(
     put,
     path = "/v1/accounts/{account_id}/notification-settings",
@@ -206,7 +210,7 @@ pub async fn get_notification_settings(
     request_body = SetNotificationSettingsRequest,
     responses(
         (status = 200, description = "Settings set", body = ApiResponse<NotificationSettingsDto>),
-        (status = 400, description = "Malformed request, an unknown field, or a default of `mute` or `default`", body = crate::response::ErrorResponse),
+        (status = 400, description = "Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword`", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
         (status = 409, description = "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the settings named may already be written; read the settings again", body = crate::response::ErrorResponse),
         (status = 502, description = "Upstream homeserver error. Settings written before the failing one stay written; read the settings again", body = crate::response::ErrorResponse),
@@ -221,13 +225,18 @@ pub async fn set_notification_settings(
     Json(req): Json<SetNotificationSettingsRequest>,
 ) -> Result<ApiResponse<NotificationSettingsDto>, ApiError> {
     let started_at = Instant::now();
-    let change = req.into();
-    tracing::debug!(
-        account_id = %account_id,
-        change = ?change,
-        "notification_settings: setting account defaults"
-    );
-    let result = settings.set_notification_settings(account_id, change).await;
+    let result = match AccountNotificationSettingsChange::try_from(req) {
+        Ok(change) => {
+            // The change's `Debug` leaves a keyword out.
+            tracing::debug!(
+                account_id = %account_id,
+                change = ?change,
+                "notification_settings: setting account settings"
+            );
+            settings.set_notification_settings(account_id, change).await
+        }
+        Err(reason) => Err(SendError::Invalid(reason)),
+    };
     let current = finish(
         result,
         started_at,

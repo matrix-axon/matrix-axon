@@ -6792,8 +6792,9 @@ mod notification_settings_tests {
     use std::sync::{Arc, Mutex};
 
     use axon_core::{
-        AccountNotificationSettingsChange, DefaultNotificationMode, NotificationDefaultsChange,
-        RoomNotificationMode, RoomNotificationSetting, RoomNotificationState,
+        AccountNotificationSettingsChange, DefaultNotificationMode, KeywordChange, NewKeyword,
+        NotificationDefaultsChange, RoomNotificationMode, RoomNotificationSetting,
+        RoomNotificationState,
     };
     use axum::http::{Method, StatusCode, Uri};
     use axum::response::IntoResponse;
@@ -7038,30 +7039,20 @@ mod notification_settings_tests {
     async fn disabling_everything_without_a_master_rule_writes_nothing() {
         let writes = Writes::default();
         let (gateway, manager, account_id) = joined(writes.clone()).await;
-        let mut changes = matrix_sdk::StateChanges::default();
-        changes.account_data.insert(
-            "m.push_rules".into(),
-            serde_json::from_value(json!({
-                "type": "m.push_rules",
-                "content": { "global": { "underride": [{
-                    "rule_id": ".m.rule.message",
-                    "default": true,
-                    "enabled": true,
-                    "conditions": [
-                        { "kind": "event_match", "key": "type", "pattern": "m.room.message" }
-                    ],
-                    "actions": ["notify"]
-                }] } }
-            }))
-            .unwrap(),
-        );
-        manager
-            .cached(account_id)
-            .expect("injected client")
-            .state_store()
-            .save_changes(&changes)
-            .await
-            .unwrap();
+        store_push_rules(
+            &manager,
+            account_id,
+            json!({ "underride": [{
+                "rule_id": ".m.rule.message",
+                "default": true,
+                "enabled": true,
+                "conditions": [
+                    { "kind": "event_match", "key": "type", "pattern": "m.room.message" }
+                ],
+                "actions": ["notify"]
+            }] }),
+        )
+        .await;
         assert!(
             !gateway
                 .notification_settings(account_id)
@@ -7072,6 +7063,7 @@ mod notification_settings_tests {
 
         let change = AccountNotificationSettingsChange {
             all_disabled: Some(true),
+            keyword: None,
             defaults: NotificationDefaultsChange {
                 group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
                 ..Default::default()
@@ -7083,6 +7075,196 @@ mod notification_settings_tests {
             .unwrap_err();
         assert!(
             matches!(&err, GatewayError::Upstream(message) if message.contains(".m.rule.master")),
+            "{err:?}"
+        );
+        assert!(writes.lock().unwrap().is_empty());
+    }
+
+    /// Give the client `global` as the push rules sync last stored. Call it
+    /// before the first settings call, which builds the view from them.
+    async fn store_push_rules(
+        manager: &ClientManager,
+        account_id: Uuid,
+        global: serde_json::Value,
+    ) {
+        let mut changes = matrix_sdk::StateChanges::default();
+        changes.account_data.insert(
+            "m.push_rules".into(),
+            serde_json::from_value(json!({
+                "type": "m.push_rules",
+                "content": { "global": global }
+            }))
+            .unwrap(),
+        );
+        manager
+            .cached(account_id)
+            .expect("injected client")
+            .state_store()
+            .save_changes(&changes)
+            .await
+            .unwrap();
+    }
+
+    fn content_rule(rule_id: &str, pattern: &str, enabled: bool) -> serde_json::Value {
+        json!({
+            "rule_id": rule_id,
+            "pattern": pattern,
+            "default": false,
+            "enabled": enabled,
+            "actions": ["notify"]
+        })
+    }
+
+    fn content_path(rule: &str) -> String {
+        format!("/_matrix/client/v3/pushrules/global/content/{rule}")
+    }
+
+    fn adding(text: &str) -> AccountNotificationSettingsChange {
+        AccountNotificationSettingsChange {
+            keyword: Some(KeywordChange::Add(NewKeyword::parse(text).unwrap())),
+            ..Default::default()
+        }
+    }
+
+    fn removing(text: &str) -> AccountNotificationSettingsChange {
+        AccountNotificationSettingsChange {
+            keyword: Some(KeywordChange::Remove(text.to_owned())),
+            ..Default::default()
+        }
+    }
+
+    /// Each keyword is one `content` rule. Adding or removing one leaves the
+    /// others and the rest of the settings alone, and a change that is
+    /// already in place writes nothing.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn keywords_are_added_and_removed_one_at_a_time() {
+        let writes = Writes::default();
+        let (gateway, _manager, account_id) = joined(writes.clone()).await;
+        let before = gateway.notification_settings(account_id).await.unwrap();
+        assert!(
+            before.keywords.is_empty(),
+            "the server-default rule for the username is not a keyword"
+        );
+
+        let steps = [
+            (
+                adding("release notes"),
+                vec![(Method::PUT, content_path("release%20notes"))],
+                vec!["release notes"],
+            ),
+            (
+                adding("Axon"),
+                vec![(Method::PUT, content_path("Axon"))],
+                vec!["Axon", "release notes"],
+            ),
+            (adding("axon"), vec![], vec!["Axon", "release notes"]),
+            (removing("axon"), vec![], vec!["Axon", "release notes"]),
+            (
+                removing("Axon"),
+                vec![(Method::DELETE, content_path("Axon"))],
+                vec!["release notes"],
+            ),
+        ];
+        for (change, written, keywords) in steps {
+            writes.lock().unwrap().clear();
+            let after = gateway
+                .set_notification_settings(account_id, change)
+                .await
+                .unwrap();
+            assert_eq!(after.keywords, keywords);
+            assert_eq!(after.defaults, before.defaults);
+            assert_eq!(after.all_disabled, before.all_disabled);
+            assert_eq!(writes.lock().unwrap().as_slice(), written.as_slice());
+            assert_eq!(
+                gateway.notification_settings(account_id).await.unwrap(),
+                after,
+                "a later read sees the write without waiting for sync"
+            );
+        }
+    }
+
+    /// Rules another client made: a disabled keyword does not notify, so it
+    /// is not listed; adding it enables its rule, and removing it deletes
+    /// every rule for it. A rule id that differs from its pattern, and a
+    /// pattern Axon would refuse, can both be removed.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn keywords_from_another_client_can_be_enabled_and_removed() {
+        let writes = Writes::default();
+        let (gateway, manager, account_id) = joined(writes.clone()).await;
+        store_push_rules(
+            &manager,
+            account_id,
+            json!({ "content": [
+                content_rule("off", "off", false),
+                content_rule("also-off", "also off", false),
+                content_rule("rule-1", "and/or", true),
+            ] }),
+        )
+        .await;
+        assert_eq!(
+            gateway
+                .notification_settings(account_id)
+                .await
+                .unwrap()
+                .keywords,
+            ["and/or"]
+        );
+
+        let steps = [
+            (
+                adding("off"),
+                (Method::PUT, content_path("off/enabled")),
+                vec!["and/or", "off"],
+            ),
+            (
+                removing("also off"),
+                (Method::DELETE, content_path("also-off")),
+                vec!["and/or", "off"],
+            ),
+            (
+                removing("and/or"),
+                (Method::DELETE, content_path("rule-1")),
+                vec!["off"],
+            ),
+        ];
+        for (change, written, keywords) in steps {
+            writes.lock().unwrap().clear();
+            let after = gateway
+                .set_notification_settings(account_id, change)
+                .await
+                .unwrap();
+            assert_eq!(after.keywords, keywords);
+            assert_eq!(
+                writes.lock().unwrap().as_slice(),
+                std::slice::from_ref(&written)
+            );
+        }
+    }
+
+    /// A keyword past the limit is refused before anything is written, the
+    /// other settings in the same change included.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_keyword_past_the_limit_writes_nothing() {
+        let writes = Writes::default();
+        let (gateway, manager, account_id) = joined(writes.clone()).await;
+        let rules: Vec<_> = (0..axon_core::MAX_KEYWORDS)
+            .map(|n| content_rule(&format!("word{n}"), &format!("word{n}"), true))
+            .collect();
+        store_push_rules(&manager, account_id, json!({ "content": rules })).await;
+
+        let change = AccountNotificationSettingsChange {
+            all_disabled: Some(true),
+            ..adding("another")
+        };
+        let err = gateway
+            .set_notification_settings(account_id, change)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, GatewayError::Invalid(message) if !message.contains("another")),
             "{err:?}"
         );
         assert!(writes.lock().unwrap().is_empty());
@@ -7107,6 +7289,7 @@ mod notification_settings_tests {
 
         let change = AccountNotificationSettingsChange {
             all_disabled: None,
+            keyword: None,
             defaults: NotificationDefaultsChange {
                 group_unencrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
                 // Already the default: no write.

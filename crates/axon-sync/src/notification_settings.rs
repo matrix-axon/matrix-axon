@@ -1,4 +1,4 @@
-//! Room notification modes and account defaults (ADR 0145 § 1).
+//! Room notification modes, account defaults and keywords (ADR 0145 § 1).
 //!
 //! Every setting here is a Matrix push rule, read and written through
 //! matrix-sdk's `NotificationSettings`, so Axon and Element read and write the
@@ -52,8 +52,8 @@ use std::sync::Arc;
 
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,
-    NotificationDefaults, RoomKind, RoomNotificationMode, RoomNotificationSetting,
-    RoomNotificationState,
+    KeywordChange, NewKeyword, NotificationDefaults, RoomKind, RoomNotificationMode,
+    RoomNotificationSetting, RoomNotificationState, MAX_KEYWORDS,
 };
 use matrix_sdk::notification_settings::{
     IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode as SdkMode,
@@ -349,7 +349,17 @@ pub(crate) async fn account(settings: &NotificationSettings) -> AccountNotificat
     AccountNotificationSettings {
         defaults,
         all_disabled: all_disabled(settings).await,
+        keywords: keywords(settings).await,
     }
+}
+
+/// The enabled keywords, in alphabetical order whatever the order of their
+/// rules, which differs between a rule just written and one sync delivered.
+/// A rule another client disabled is left out, because it does not notify.
+async fn keywords(settings: &NotificationSettings) -> Vec<String> {
+    let mut keywords: Vec<String> = settings.enabled_keywords().await.into_iter().collect();
+    keywords.sort_by_cached_key(|keyword| (keyword.to_lowercase(), keyword.clone()));
+    keywords
 }
 
 /// Whether the master rule is enabled. A ruleset without the rule disables
@@ -365,10 +375,10 @@ async fn all_disabled(settings: &NotificationSettings) -> bool {
 }
 
 /// Apply `change` to the account's settings and return them as they stand
-/// after the write. Only what differs is written. Each kind's default and the
-/// master rule are separate writes, so an error part-way leaves the writes
-/// before it in place and returns `Err` with no read-back; the route tells the
-/// client to read again. The same holds for
+/// after the write. Only what differs is written. The master rule, a keyword
+/// and each kind's default are separate writes, so an error part-way leaves
+/// the writes before it in place and returns `Err` with no read-back; the
+/// route tells the client to read again. The same holds for
 /// [`GatewayError::PushRulesChanged`]: each attempt writes everything the view
 /// does not show, so earlier writes may stand.
 pub(crate) async fn set_account(
@@ -382,10 +392,12 @@ pub(crate) async fn set_account(
         "account notification settings",
         || {
             let settings = settings.clone();
+            let change = &change;
             async move { write_account(&settings, change).await }
         },
         || {
             let settings = settings.clone();
+            let change = &change;
             async move { account_shows(&account(&settings).await, change) }
         },
     )
@@ -398,13 +410,18 @@ pub(crate) async fn set_account(
 /// Whether `current` holds everything `change` names.
 fn account_shows(
     current: &AccountNotificationSettings,
-    change: AccountNotificationSettingsChange,
+    change: &AccountNotificationSettingsChange,
 ) -> bool {
     let defaults = &current.defaults;
     let master = change
         .all_disabled
         .is_none_or(|disabled| current.all_disabled == disabled);
+    let keyword = change
+        .keyword
+        .as_ref()
+        .is_none_or(|keyword| keywords_show(&current.keywords, keyword));
     master
+        && keyword
         && RoomKind::ALL.into_iter().all(|kind| {
             change
                 .defaults
@@ -413,13 +430,44 @@ fn account_shows(
         })
 }
 
+/// Whether `keywords` already are as `change` asks.
+fn keywords_show(keywords: &[String], change: &KeywordChange) -> bool {
+    match change {
+        KeywordChange::Add(added) => has_keyword(keywords, added),
+        KeywordChange::Remove(removed) => !keywords.contains(removed),
+    }
+}
+
+fn has_keyword(keywords: &[String], keyword: &NewKeyword) -> bool {
+    keywords.iter().any(|existing| keyword.is_same_as(existing))
+}
+
+/// Refuse a keyword that would take the account past [`MAX_KEYWORDS`]. One it
+/// already has adds no rule, so it is not refused.
+fn ensure_room_for(keywords: &[String], change: &KeywordChange) -> Result<(), GatewayError> {
+    match change {
+        KeywordChange::Add(added)
+            if keywords.len() >= MAX_KEYWORDS && !has_keyword(keywords, added) =>
+        {
+            Err(GatewayError::Invalid(format!(
+                "this account already has {MAX_KEYWORDS} or more keywords; remove one first"
+            )))
+        }
+        KeywordChange::Add(_) | KeywordChange::Remove(_) => Ok(()),
+    }
+}
+
 /// Write each setting `change` names that the view does not already hold.
-/// The master rule goes first: a ruleset without one fails that write before
-/// the homeserver is asked for anything, so no default is left half-applied.
+/// What can be refused without asking the homeserver goes first, so a refusal
+/// leaves nothing half-applied: a keyword past the limit, then the master
+/// rule, whose write fails at once on a ruleset without one.
 async fn write_account(
     settings: &NotificationSettings,
-    change: AccountNotificationSettingsChange,
+    change: &AccountNotificationSettingsChange,
 ) -> Result<(), GatewayError> {
+    if let Some(change) = &change.keyword {
+        ensure_room_for(&keywords(settings).await, change)?;
+    }
     if let Some(disabled) = change.all_disabled {
         if all_disabled(settings).await != disabled {
             settings
@@ -431,6 +479,25 @@ async fn write_account(
                 .await
                 .map_err(map_settings_err)?;
         }
+    }
+    match &change.keyword {
+        None => {}
+        // The SDK compares keywords exactly, so it would add a second rule
+        // for one that differs only in case.
+        Some(change @ KeywordChange::Add(added)) => {
+            if !keywords_show(&keywords(settings).await, change) {
+                settings
+                    .add_keyword(added.as_str().to_owned())
+                    .await
+                    .map_err(map_settings_err)?;
+            }
+        }
+        // Not skipped when the keyword is not listed: a disabled rule for it
+        // goes too. The SDK writes nothing when there is no rule at all.
+        Some(KeywordChange::Remove(removed)) => settings
+            .remove_keyword(removed)
+            .await
+            .map_err(map_settings_err)?,
     }
     for kind in RoomKind::ALL {
         let Some(mode) = change.defaults.get(kind) else {
@@ -500,6 +567,20 @@ mod tests {
                 default.into()
             );
         }
+    }
+
+    #[test]
+    fn the_keyword_limit_refuses_only_a_keyword_that_adds_a_rule() {
+        let full: Vec<String> = (0..MAX_KEYWORDS).map(|n| format!("Word{n}")).collect();
+        let add = |text| KeywordChange::Add(NewKeyword::parse(text).unwrap());
+
+        assert!(ensure_room_for(&full[1..], &add("another")).is_ok());
+        assert!(matches!(
+            ensure_room_for(&full, &add("another")),
+            Err(GatewayError::Invalid(_))
+        ));
+        assert!(ensure_room_for(&full, &add("word7")).is_ok());
+        assert!(ensure_room_for(&full, &KeywordChange::Remove("Word7".to_owned())).is_ok());
     }
 
     /// Runs [`write_until_landed`] with a write that fails as `fail` says
