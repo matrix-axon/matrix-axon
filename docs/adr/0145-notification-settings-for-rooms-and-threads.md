@@ -428,7 +428,7 @@ The account route gains `threads_default` (`watched` or `none`).
   - A muted or mentions-only glyph on the room-list row.
   - A quick mute reachable from the room list.
     The room list had no per-row menu, so the web client adds one: right-click, a long press, or the hovered row's ⋯ button.
-    It also holds Favorite, Low priority, Direct message, and Copy link (a `matrix.to` link).
+    It also holds Favorite, Low priority, Direct message, Copy link (a `matrix.to` link), and Leave room.
   - Watch / Unwatch in the thread panel header, disabled with an explanation in a `none` room.
   - Account defaults, the thread default and the auto-watch-on-reply toggle in Settings, beside the existing message-notification controls.
     Each account gets one choice for rooms with two people and one for all other rooms, not the four stored defaults: a choice writes the encrypted and unencrypted defaults together.

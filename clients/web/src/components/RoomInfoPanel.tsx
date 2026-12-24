@@ -64,6 +64,7 @@ import {
 import { Lightbox, LightboxImage } from './Lightbox'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
 import { PinnedMessageList } from './PinnedMessages'
+import { isOnlyJoinedMember, LeaveRoomDialog } from './leave-room'
 import { useLinkedRoomEntry } from './linked-room-entry'
 import { RoomMemberList } from './RoomMemberList'
 import { RoomListTagsSection } from './RoomListTagsSection'
@@ -1611,75 +1612,4 @@ function DiscardSettingsDialog({
       </div>
     </BodyPortal>
   )
-}
-
-function LeaveRoomDialog({
-  roomTitle,
-  onlyJoinedMember,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  roomTitle: string
-  onlyJoinedMember: boolean
-  busy: boolean
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  const { containerRef } = useModalFocus<HTMLDivElement>()
-  useShortcuts(
-    {
-      Escape: (event) => {
-        event.preventDefault()
-        onCancel()
-      },
-    },
-    { whileTyping: true, capture: true },
-  )
-  return (
-    <BodyPortal>
-      <div
-        ref={containerRef}
-        class="overlay"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Leave ${roomTitle}`}
-      >
-        <div class="overlay-panel leave-room-dialog">
-          <h2>Leave {roomTitle}?</h2>
-          <p>
-            {onlyJoinedMember
-              ? 'You are the only joined member in this room. If you leave, there may be no one left to invite you back.'
-              : 'You will stop receiving messages from this room. You may need another invite to return.'}
-          </p>
-          <div class="dialog-actions">
-            <button
-              type="button"
-              class="ghost"
-              disabled={busy}
-              onClick={onCancel}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="danger"
-              disabled={busy}
-              onClick={onConfirm}
-            >
-              {busy ? 'Leaving…' : 'Leave room'}
-            </button>
-          </div>
-        </div>
-      </div>
-    </BodyPortal>
-  )
-}
-
-function isOnlyJoinedMember(
-  members: Iterable<MemberDto>,
-  ownUserId: string,
-): boolean {
-  const joined = [...members].filter((member) => member.membership === 'join')
-  return joined.length === 1 && joined[0]?.user_id === ownUserId
 }

@@ -2782,6 +2782,11 @@ button.ghost.room-menu-item[aria-disabled='true'] {
   cursor: default;
 }
 
+button.ghost.room-menu-leave,
+.room-menu-leave .room-menu-icon {
+  color: var(--danger);
+}
+
 @media (pointer: coarse) {
   button.ghost.room-menu-item {
     min-height: 2.75rem;

@@ -72,6 +72,33 @@ test.describe('with a mouse', () => {
     expect(page.url()).toBe(url)
   })
 
+  test('Leave room asks in the app, then sends the leave', async ({ page }) => {
+    // Answered here, so the shared fixture keeps the room.
+    const left: string[] = []
+    await page.route('**/v1/accounts/*/rooms/*/leave', (route) => {
+      left.push(route.request().method())
+      return route.fulfill({ json: { data: {} } })
+    })
+    await signIn(page)
+    await page.goto('/')
+    await expectRoomListReady(page)
+    const dialog = page.getByRole('dialog', { name: /^Leave / })
+
+    await rows(page).first().click({ button: 'right' })
+    await menu(page).getByRole('menuitem', { name: 'Leave room' }).click()
+    await expect(menu(page)).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    expect(left).toEqual([])
+
+    await rows(page).first().click({ button: 'right' })
+    await menu(page).getByRole('menuitem', { name: 'Leave room' }).click()
+    await dialog.getByRole('button', { name: 'Leave room' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(left).toEqual(['POST'])
+  })
+
   test('the hover button toggles the menu and does not move the row', async ({
     page,
     hasTouch,

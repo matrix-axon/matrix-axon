@@ -105,6 +105,7 @@ Right-click a room in the list, or press and hold it on a touch device, to open 
 With a mouse, the **⋯** button on the hovered row opens it too; with a room focused, so does Shift+F10 or the Menu key.
 A screen reader finds the same button on every row, on touch devices too.
 The menu turns **Mute**, **Favorite**, **Low priority**, and **Direct message** on or off, and **Copy link** copies a `matrix.to` link to the room.
+**Leave room** asks for confirmation first, and warns you when you are the only member left.
 Unmuting returns the room to your account's default, as `/unmute` does.
 
 When a room has pinned messages, use the pushpin beside its room information button to show or hide previews above the timeline.

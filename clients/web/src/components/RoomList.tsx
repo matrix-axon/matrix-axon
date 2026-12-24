@@ -50,6 +50,7 @@ import {
   type RoomFilter,
   type RoomSort,
 } from '../stores/settings'
+import { LeaveRoomPrompt } from './leave-room'
 import { RoomMenu } from './RoomMenu'
 import { RoomNotificationGlyph } from './RoomNotificationGlyph'
 import { useFlowLabels } from './use-flow-labels'
@@ -144,6 +145,13 @@ export function RoomList() {
   const focusAfterMove = useRef<string | null>(null)
   const [listDragging, setListDragging] = useState(false)
   const [roomMenu, setRoomMenu] = useState<RoomMenuTarget | null>(null)
+  // Its own copy of the room: leaving takes the row off the list while the
+  // prompt still has an answer to show.
+  const [leaving, setLeaving] = useState<{
+    room: RoomDto
+    title: string
+    target: RoomMenuTarget
+  } | null>(null)
   const roomMenuError = useSignal<string | null>(null)
   const roomMenuStatus = useSignal('')
   const focusAfterMenu = useRef<RoomMenuTarget | null>(null)
@@ -355,14 +363,16 @@ export function RoomList() {
   ]
   /**
    * The keyboard's way back from a room's menu: that room's row or, when the
-   * action moved it out of the rendered window, the row now in its place. The
-   * focus goes to the control that opened the menu, the row or its button.
+   * action moved it out of the rendered window, the row now in its place, or
+   * the last one when it was the end of the list. The focus goes to the
+   * control that opened the menu, the row or its button.
    */
   const focusMenuRow = ({ key, index, fromButton }: RoomMenuTarget) => {
     const links = renderedLinks()
     const link =
       links.find((candidate) => candidate.dataset.roomKey === key) ??
-      links.find((candidate) => candidate.dataset.index === String(index))
+      links.find((candidate) => candidate.dataset.index === String(index)) ??
+      links.at(-1)
     const button = fromButton
       ? link?.parentElement?.querySelector<HTMLElement>('.room-menu-button')
       : null
@@ -401,6 +411,16 @@ export function RoomList() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [roomMenu],
   )
+  const closeLeavePrompt = (left: boolean) => {
+    if (leaving === null) return
+    setLeaving(null)
+    if (!left) return
+    // The row that had the focus is gone, so the next one takes it.
+    if (leaving.target.anchor.touch !== true) {
+      focusAfterMenu.current = leaving.target
+    }
+    if (activeRoom.peek() === leaving.target.key) location.route('/', true)
+  }
 
   // ---- windowing (see `virtual-window.ts`). Geometry is measured, never
   // assumed: `pitch` comes from two live rows, the viewport from the scrolling
@@ -950,6 +970,21 @@ export function RoomList() {
           onClose={closeRoomMenu}
           onError={(message) => (roomMenuError.value = message)}
           onStatus={(message) => (roomMenuStatus.value = message)}
+          onLeave={() =>
+            setLeaving({
+              room: menuRoom,
+              title: roomTitle(menuRoom, rooms.titles.value),
+              target: roomMenu,
+            })
+          }
+        />
+      )}
+      {leaving !== null && (
+        <LeaveRoomPrompt
+          key={leaving.target.key}
+          room={leaving.room}
+          title={leaving.title}
+          onClose={closeLeavePrompt}
         />
       )}
       {/* Always here: a live region is only announced for a change to it, and

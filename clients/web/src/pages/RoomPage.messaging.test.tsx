@@ -4250,7 +4250,12 @@ describe('room command', () => {
 
   it('/leave asks for confirmation when this account is the only joined member', async () => {
     let leaveRequests = 0
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    // What the packaged apps make of it: a call the shell does not permit.
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockImplementation(
+        () => Promise.reject(new Error('not allowed')) as unknown as boolean,
+      )
     server.use(
       http.get(
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
@@ -4273,7 +4278,11 @@ describe('room command', () => {
         },
       ),
     )
-    const { findByLabelText } = renderRoom([event('$root', 100)])
+    const { findByLabelText, findByRole, queryByRole } = renderRoom(
+      [event('$root', 100)],
+      undefined,
+      RoomsIndexStub,
+    )
     const textarea = (await findByLabelText(
       'Message Ops',
     )) as HTMLTextAreaElement
@@ -4281,21 +4290,31 @@ describe('room command', () => {
     fireEvent.input(textarea, { target: { value: '/leave' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
 
-    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
-    expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining('only joined member'),
-    )
+    const dialog = await findByRole('dialog', { name: 'Leave Ops' })
+    expect(within(dialog).getByText(/only joined member/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(queryByRole('dialog')).toBeNull())
     expect(leaveRequests).toBe(0)
     expect(textarea.value).toBe('/leave')
     expect(window.location.pathname).toBe(
       `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
     )
+
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    fireEvent.click(
+      within(await findByRole('dialog', { name: 'Leave Ops' })).getByRole(
+        'button',
+        { name: 'Leave room' },
+      ),
+    )
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
+    expect(leaveRequests).toBe(1)
+    expect(confirm).not.toHaveBeenCalled()
     confirm.mockRestore()
   })
 
   it('/leave skips the last-member confirmation when another user is joined', async () => {
     let leaveRequests = 0
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     server.use(
       http.get(
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
@@ -4323,7 +4342,7 @@ describe('room command', () => {
         },
       ),
     )
-    const { findByLabelText } = renderRoom(
+    const { findByLabelText, queryByRole } = renderRoom(
       [event('$root', 100)],
       undefined,
       RoomsIndexStub,
@@ -4336,9 +4355,8 @@ describe('room command', () => {
     fireEvent.keyDown(textarea, { key: 'Enter' })
 
     await waitFor(() => expect(leaveRequests).toBe(1))
-    expect(confirm).not.toHaveBeenCalled()
+    expect(queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    confirm.mockRestore()
   })
 
   it('/part is a /leave alias', async () => {

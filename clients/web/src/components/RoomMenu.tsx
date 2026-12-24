@@ -22,7 +22,7 @@ const COPIED_VISIBLE_MS = 900
 
 /**
  * A room row's menu (ADR 0145 § 5): the settings Room Information and the
- * slash commands also write, and a matrix.to link to the room.
+ * slash commands also write, a matrix.to link to the room, and leaving it.
  *
  * A toggle closes the menu at once and the row shows the result. Favorite and
  * low priority are optimistic and report a failure through the favourites
@@ -34,6 +34,7 @@ export function RoomMenu({
   title,
   anchor,
   onClose,
+  onLeave,
   onError,
   onStatus,
 }: {
@@ -41,6 +42,8 @@ export function RoomMenu({
   title: string
   anchor: MenuAnchor
   onClose: (reason: MenuCloseReason) => void
+  /** Ask whether to leave. The menu has closed, so the caller asks. */
+  onLeave: () => void
   onError: (message: string | null) => void
   /**
    * Say `message` to a screen reader. The region is the caller's: a menu
@@ -195,6 +198,19 @@ export function RoomMenu({
               : 'Copy link'}
         </span>
       </button>
+      <div class="room-menu-separator" role="separator" />
+      <button
+        type="button"
+        class="ghost room-menu-item room-menu-leave"
+        role="menuitem"
+        onClick={() => {
+          onClose('done')
+          onLeave()
+        }}
+      >
+        <MenuIcon>{LEAVE_ICON}</MenuIcon>
+        <span class="room-menu-label">Leave room</span>
+      </button>
     </ContextMenu>
   )
 }
@@ -281,5 +297,14 @@ const LINK_ICON = (
   <>
     <path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.8 1.7" />
     <path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" />
+  </>
+)
+
+/** An arrow going out of a door. */
+const LEAVE_ICON = (
+  <>
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <path d="m16 17 5-5-5-5" />
+    <path d="M21 12H9" />
   </>
 )

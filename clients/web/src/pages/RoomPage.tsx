@@ -75,6 +75,7 @@ import { stateEventNotice, stateEventTier } from '../state-event-notice'
 import { inviteErrorMessage } from '../invite'
 import { useModalFocus } from '../components/use-modal-focus'
 import { MediaViewerProvider } from '../media/media-viewer'
+import { isOnlyJoinedMember, LeaveRoomDialog } from '../components/leave-room'
 import { MediaGalleryRow } from '../components/MediaGalleryRow'
 import {
   groupMediaRuns,
@@ -153,9 +154,6 @@ const REACTION_COMMAND_ALIASES = new Map([
   ['open_mouth', '😮'],
   ['cry', '😢'],
 ])
-
-const LAST_JOINED_MEMBER_LEAVE_CONFIRM =
-  'You are the only joined member in this room. If you leave, there may be no one left to invite you back. Leave this room?'
 
 // Coupled to the current M19 server error message. Prefer a typed room-entry
 // timeout code here if the `/rooms/{join,knock}` error envelope grows one.
@@ -372,6 +370,19 @@ export function RoomPage() {
     setUserInfo(null)
   }, [accountId, roomId])
   const [jumpOpen, setJumpOpen] = useState(false)
+  // `/leave` waiting for the last joined member to confirm. The page is reused
+  // across rooms, so a question about one room goes when another opens.
+  const [lastMemberLeave, setLastMemberLeave] = useState<{
+    answer: (leave: boolean) => void
+  } | null>(null)
+  const leaveScope = useRef({})
+  useLayoutEffect(
+    () => () => {
+      leaveScope.current = {}
+      setLastMemberLeave(null)
+    },
+    [accountId, roomId],
+  )
   const [dateJumpStart, setDateJumpStart] = useState<number | null>(null)
   const [roomEntryStatus, setRoomEntryStatus] = useState<string | null>(null)
   // A leave or forget of this room that axon timed out on, still running on
@@ -2402,7 +2413,11 @@ export function RoomPage() {
       timeline.error.value = 'room membership is still loading; try again'
       return false
     }
+    const scope = leaveScope.current
     await members.refresh()
+    if (scope !== leaveScope.current) {
+      return false
+    }
     if (members.error.value !== null) {
       timeline.error.value = `could not refresh room members: ${members.error.value}`
       return false
@@ -2410,7 +2425,7 @@ export function RoomPage() {
     if (!isOnlyJoinedMember(members.members.value.values(), ownUserId)) {
       return true
     }
-    return window.confirm(LAST_JOINED_MEMBER_LEAVE_CONFIRM)
+    return new Promise((answer) => setLastMemberLeave({ answer }))
   }
 
   const setThreadParam = useCallback(
@@ -2965,6 +2980,20 @@ export function RoomPage() {
               ? identityReviewOpener.current
               : (roomScroller() ?? heading.current)
           }
+        />
+      )}
+      {lastMemberLeave !== null && (
+        <LeaveRoomDialog
+          roomTitle={title}
+          onlyJoinedMember
+          onCancel={() => {
+            setLastMemberLeave(null)
+            lastMemberLeave.answer(false)
+          }}
+          onConfirm={() => {
+            setLastMemberLeave(null)
+            lastMemberLeave.answer(true)
+          }}
         />
       )}
       {jumpOpen && (
@@ -4553,25 +4582,6 @@ function splitCommandTarget(arg: string): [string, string | null] {
   const [target] = arg.split(/\s+/, 1)
   const rest = arg.slice(target.length).trim()
   return [target, rest === '' ? null : rest]
-}
-
-function isOnlyJoinedMember(
-  members: Iterable<MemberDto>,
-  ownUserId: string,
-): boolean {
-  let joinedCount = 0
-  let joinedUserId: string | null = null
-  for (const member of members) {
-    if (member.membership !== 'join') {
-      continue
-    }
-    joinedCount += 1
-    joinedUserId = member.user_id
-    if (joinedCount > 1) {
-      return false
-    }
-  }
-  return joinedCount === 1 && joinedUserId === ownUserId
 }
 
 function resolveCommandRoom(
