@@ -895,11 +895,18 @@ mod tests {
             panic!("expected password challenge");
         };
         lifecycle.manager.evict(account_id).await;
-        let client = timeout(Duration::from_secs(5), async {
+        // A cold reconnect opens four passphrase-protected SQLite stores.
+        // Each open runs 200_000 PBKDF2 rounds, and this current-thread test
+        // serializes those derivations, so five seconds is shorter than a
+        // reconnect on a slow runner (issue 1626).
+        const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+        let mut last_not_connected = None;
+        let client = timeout(RECONNECT_TIMEOUT, async {
             loop {
                 match lifecycle.manager.get_or_connect(account_id).await {
                     Ok(client) => break client,
-                    Err(crate::error::GatewayError::NotConnected(_)) => {
+                    Err(crate::error::GatewayError::NotConnected(msg)) => {
+                        last_not_connected = Some(msg);
                         tokio::time::sleep(Duration::from_millis(20)).await
                     }
                     Err(error) => panic!("{error}"),
@@ -907,7 +914,16 @@ mod tests {
             }
         })
         .await
-        .expect("the waiting SDK handle must release the retired client");
+        .unwrap_or_else(|_| {
+            panic!(
+                "account did not reconnect within {}s after eviction{}",
+                RECONNECT_TIMEOUT.as_secs(),
+                last_not_connected
+                    .as_deref()
+                    .map(|msg| format!(": {msg}"))
+                    .unwrap_or_default()
+            )
+        });
         assert_ne!(client.generation(), old_generation);
         drop(client);
         assert!(matches!(
