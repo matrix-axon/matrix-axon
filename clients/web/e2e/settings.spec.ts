@@ -208,18 +208,29 @@ test('account notifications are set per account and stay inside a phone screen',
   await signIn(page)
   // The mock keeps no write, so this keeps them, as a real server does.
   const both = (mode: string) => ({ encrypted: mode, unencrypted: mode })
-  const kept = new Map<string, { defaults: object; all_disabled: boolean }>()
+  const kept = new Map<
+    string,
+    { defaults: object; all_disabled: boolean; keywords: string[] }
+  >()
   await page.route('**/notification-settings', async (route) => {
     const url = route.request().url()
     const settings = kept.get(url) ?? {
       defaults: { group: both('all'), one_to_one: both('all') },
       all_disabled: false,
+      keywords: [],
     }
     if (route.request().method() === 'PUT') {
-      const change = route.request().postDataJSON() as Partial<typeof settings>
+      const change = route.request().postDataJSON() as Partial<
+        typeof settings
+      > & { add_keyword?: string; remove_keyword?: string }
+      const { add_keyword: added, remove_keyword: removed } = change
+      const others = settings.keywords.filter(
+        (keyword) => keyword !== added && keyword !== removed,
+      )
       kept.set(url, {
         defaults: { ...settings.defaults, ...change.defaults },
         all_disabled: change.all_disabled ?? settings.all_disabled,
+        keywords: added === undefined ? others : [...others, added],
       })
     }
     await route.fulfill({ json: { data: kept.get(url) ?? settings } })
@@ -293,6 +304,30 @@ test('account notifications are set per account and stay inside a phone screen',
       'mentions_and_keywords',
     )
   }
+
+  // A keyword as long as the server allows wraps inside its own row.
+  const long = 'w'.repeat(100)
+  const field = accounts.first().getByLabel('Add a keyword')
+  for (const keyword of ['release notes', long]) {
+    await field.fill(keyword)
+    await field.press('Enter')
+    await expect(
+      accounts.first().getByRole('button', { name: `Remove ${keyword}` }),
+    ).toBeEnabled()
+    // Ready for the next one without another tap.
+    await expect(field).toHaveValue('')
+    await expect(field).toBeFocused()
+  }
+  await expect(accounts.last().getByRole('listitem')).toHaveCount(0)
+  await all.getByLabel('Add a keyword to every account').fill('axon')
+  await all.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(accounts.last().getByRole('listitem')).toHaveText(['axon×'])
+  await expect(accounts.first().getByRole('listitem')).toHaveCount(3)
+  await accounts
+    .first()
+    .getByRole('button', { name: 'Remove release notes' })
+    .click()
+  await expect(accounts.first().getByRole('listitem')).toHaveCount(2)
 
   const overflow = await page.evaluate(
     () =>
