@@ -3,6 +3,22 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.15 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Features
+* feat(server): set up and reset account encryption recovery by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1599
+* feat(web): add a setting to sort favorites by recent activity by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1613
+#### Bug Fixes
+* fix(sync): place backfilled events before newer ones in arrival order by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1614
+* fix(web): close the open pop-up with Android's Back button by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1615
+* fix(sync): stop SAS verifications from being cancelled or left without an outcome by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1616
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.14...v0.3.15
+
 ## v0.3.14 - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
