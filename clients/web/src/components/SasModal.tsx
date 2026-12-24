@@ -1,10 +1,10 @@
 import { useServices } from '../services'
 import {
-  flowTitle,
   VERIFICATION_ENDED_BY_SERVER,
   type VerificationFlow,
 } from '../stores/verification'
 import { BodyPortal } from './BodyPortal'
+import { useFlowLabels } from './use-flow-labels'
 import { useModalFocus } from './use-modal-focus'
 import { useShortcuts } from '../shortcuts'
 
@@ -21,6 +21,7 @@ function targetLine(flow: VerificationFlow): string {
 export function SasModal() {
   const { verification } = useServices()
   const flow = verification.openFlow.value
+  const labels = useFlowLabels(verification.flows.value)
   const { containerRef } = useModalFocus<HTMLDivElement>()
 
   useShortcuts(
@@ -45,6 +46,7 @@ export function SasModal() {
   }
 
   const key = verification.openKey.value ?? ''
+  const account = labels.account(flow)
   const canConfirm =
     flow.stage === 'compare' && flow.emoji !== null && flow.emoji.length === 7
   const live =
@@ -72,7 +74,7 @@ export function SasModal() {
       >
         <div class="overlay-panel sas-modal">
           <div class="overlay-head">
-            <h2 id="sas-modal-title">{flowTitle(flow)}</h2>
+            <h2 id="sas-modal-title">{labels.title(flow)}</h2>
             <button type="button" class="ghost" onClick={closeOrPark}>
               Close
             </button>
@@ -80,6 +82,7 @@ export function SasModal() {
           {targetLine(flow) !== '' && (
             <p class="muted sas-target">{targetLine(flow)}</p>
           )}
+          {account !== null && <p class="muted">Verifying {account}</p>}
           {flow.error !== null && (
             <p class="error" role="alert">
               {flow.error}

@@ -2,20 +2,22 @@ import { useServices } from '../services'
 import {
   flowKey,
   flowStageLabel,
-  flowTitle,
   type VerificationFlow,
 } from '../stores/verification'
 import { BodyPortal } from './BodyPortal'
+import { useFlowLabels } from './use-flow-labels'
 import { useModalFocus } from './use-modal-focus'
 import { useShortcuts } from '../shortcuts'
 
 function FlowRow({
   flow,
-  showAccount,
+  title,
+  account,
   onClose,
 }: {
   flow: VerificationFlow
-  showAccount: boolean
+  title: string
+  account: string | null
   onClose: () => void
 }) {
   const { verification } = useServices()
@@ -30,13 +32,8 @@ function FlowRow({
           onClose()
         }}
       >
-        <span>{flowTitle(flow)}</span>
-        {showAccount && (
-          <span class="muted">
-            {' '}
-            {flow.userId !== '' ? flow.userId : flow.accountId}
-          </span>
-        )}
+        <span>{title}</span>
+        {account !== null && <span class="muted"> {account}</span>}{' '}
         <span class="badge">{flowStageLabel(flow)}</span>
       </button>
       {done ? (
@@ -61,12 +58,10 @@ function FlowRow({
 }
 
 export function VerificationInboxPanel({ onClose }: { onClose: () => void }) {
-  const { verification, accounts } = useServices()
+  const { verification } = useServices()
   const { containerRef } = useModalFocus<HTMLDivElement>()
   const inbox = verification.inbox.value
-  const showAccount =
-    accounts.accounts.value.filter((account) => account.state === 'active')
-      .length > 1
+  const labels = useFlowLabels(inbox)
 
   useShortcuts(
     {
@@ -102,7 +97,8 @@ export function VerificationInboxPanel({ onClose }: { onClose: () => void }) {
                 <FlowRow
                   key={flowKey(flow)}
                   flow={flow}
-                  showAccount={showAccount}
+                  title={labels.title(flow)}
+                  account={labels.account(flow)}
                   onClose={onClose}
                 />
               ))}
