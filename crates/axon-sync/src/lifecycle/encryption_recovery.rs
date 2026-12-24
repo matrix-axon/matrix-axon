@@ -895,10 +895,8 @@ mod tests {
             panic!("expected password challenge");
         };
         lifecycle.manager.evict(account_id).await;
-        // A cold reconnect opens four passphrase-protected SQLite stores.
-        // Each open runs 200_000 PBKDF2 rounds, and this current-thread test
-        // serializes those derivations, so five seconds is shorter than a
-        // reconnect on a slow runner (issue 1626).
+        // A cold reconnect derives keys for several encrypted SQLite stores,
+        // which can outlast a short wait on a slow runner (issues 1626 and 1627).
         const RECONNECT_TIMEOUT: Duration = Duration::from_secs(30);
         let mut last_not_connected = None;
         let client = timeout(RECONNECT_TIMEOUT, async {
