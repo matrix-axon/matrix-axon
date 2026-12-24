@@ -1057,7 +1057,7 @@ pub(crate) async fn on_incoming_request(
 ///
 /// * **Cross-user** (sender ≠ our user): the SDK stores the request normally and
 ///   `get_verification_request()` returns it; we accept it through [`drive_request`].
-/// * **Self-verification by room** (sender == our user, other device): the SDK's
+/// * **Self-verification by room** (sender and `to` == our user, other device): the SDK's
 ///   `event_sent_from_us` guard treats any room event from our own user as
 ///   sent-by-us and drops it, so `get_verification_request()` returns `None`. We
 ///   fall back to initiating a to-device request to the sending device, which that
@@ -1077,6 +1077,14 @@ pub(crate) async fn on_incoming_room_request(
 
     // Ignore our own request echoed back into the room timeline.
     if Some(content.from_device.as_ref()) == client.device_id() {
+        return;
+    }
+
+    // Every member of the room sees a request, but only the user named in `to`
+    // takes part. This includes a request that our user sent from another device
+    // to verify someone else: answering that one would start a second,
+    // unwanted verification with the sending device.
+    if Some(content.to.as_ref()) != client.user_id() {
         return;
     }
 

@@ -66,6 +66,8 @@ Cross-user is added *alongside* self-verification, not by relaxing the to-device
   with an outgoing to-device request to the sending device (the workaround documented in
   the superseded ADR 0035). The two handlers share one `VerificationListenerCtx`, with a
   `handled_room_events` set for room-event dedup.
+  A request whose `to` is another user is ignored, whoever sent it: when our user verifies
+  someone from another client, answering would start a second verification with that client.
 - The sender path (`VerificationEngine::start`) is generalized to accept a target
   *user* as well as a target *device*. A user target initiates via the SDK user-identity
   API (`get_user_identity(user)` → `request_verification_with_methods(sas_only())`),
