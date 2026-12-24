@@ -154,6 +154,7 @@ export function UserInfoPanel({
   members,
   selectedMember,
   onClose,
+  onBack,
   focusClose = false,
 }: {
   accountId: string
@@ -162,6 +163,8 @@ export function UserInfoPanel({
   members: MembersStore
   selectedMember?: MemberDto
   onClose: (reason: 'dismiss' | 'dm') => void
+  /** Return to Room Information. Absent when the panel was not opened there. */
+  onBack?: (fromKeyboard: boolean) => void
   /**
    * Move focus to Close. Set only for the keyboard activation that opened a
    * closed panel. A pointer open, and a switch to another person, leave focus
@@ -169,7 +172,10 @@ export function UserInfoPanel({
    */
   focusClose?: boolean
 }) {
-  useBackDismiss(true, () => onClose('dismiss'))
+  // Android's Back does what the Back button does, when there is one.
+  useBackDismiss(true, () =>
+    onBack === undefined ? onClose('dismiss') : onBack(false),
+  )
   const location = useLocation()
   const { api, live } = useServices()
   const reconnects = live.reconnects.value
@@ -323,14 +329,25 @@ export function UserInfoPanel({
     >
       <div class="overlay-head">
         <h2>User information</h2>
-        <button
-          ref={closeButton}
-          type="button"
-          class="ghost"
-          onClick={() => onClose('dismiss')}
-        >
-          Close
-        </button>
+        <div class="room-info-head-actions">
+          {onBack !== undefined && (
+            <button
+              type="button"
+              class="ghost"
+              onClick={(event) => onBack(event.detail === 0)}
+            >
+              Back
+            </button>
+          )}
+          <button
+            ref={closeButton}
+            type="button"
+            class="ghost"
+            onClick={() => onClose('dismiss')}
+          >
+            Close
+          </button>
+        </div>
       </div>
 
       <div class="user-info-intro">

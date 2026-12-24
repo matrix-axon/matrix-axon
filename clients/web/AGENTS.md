@@ -66,6 +66,8 @@ before starting a milestone.
   Closing the panel releases the list and reopening it starts at page one.
   Selecting a roster identity opens User Information in the same pane, where the user can choose **Direct message**.
   Close and Escape from a roster profile return focus to the room title, which opens Room Information.
+  Only a roster profile offers **Back**, which reopens Room Information from page one.
+  Android's Back button does the same, and closes a profile opened from anywhere else.
   The `/members` projection supplies display names and mentions.
   Opening a room and manually refreshing its member list both update that projection.
 - **State is @preact/signals** in plain store factories

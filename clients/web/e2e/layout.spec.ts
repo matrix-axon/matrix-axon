@@ -678,6 +678,14 @@ for (const width of [390, 1440]) {
     await expect(roomTitle).toBeFocused()
 
     await roomTitle.press('Enter')
+    await alice.press('Enter')
+    await userInfo.getByRole('button', { name: 'Back' }).press('Enter')
+    await expect(panel.getByRole('button', { name: 'Close' })).toBeFocused()
+    await expect(userInfo).toHaveCount(0)
+    await expectPaneCenterUncovered(page, '#room-info-panel')
+    await panel.getByRole('button', { name: 'Close' }).click()
+
+    await roomTitle.press('Enter')
     if (width === 390 && testInfo.project.use.hasTouch) {
       await alice.tap()
     } else {

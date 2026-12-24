@@ -812,6 +812,102 @@ describe('RoomPage', () => {
     expect(dmCalls).toBe(0)
   })
 
+  it('returns from a roster profile to room information', async () => {
+    const { findByLabelText, findByRole, queryByLabelText } = renderRoom(
+      [event('$1', T0)],
+      { roomMembers: [member('@alice:hs', 'join', 'Alice')] },
+    )
+
+    await findByLabelText('Message Ops')
+    fireEvent.click(
+      await findByRole('button', { name: 'Open room information' }),
+    )
+    const openAlice = async () => {
+      const panel = await findByLabelText('Room information')
+      fireEvent.click(
+        await within(panel).findByRole('button', {
+          name: 'View information for Alice (@alice:hs)',
+        }),
+        { detail: 1 },
+      )
+      return within(await findByLabelText('User information'))
+    }
+    const back = (await openAlice()).getByRole('button', { name: 'Back' })
+    fireEvent.click(back, { detail: 1 })
+
+    const panel = await findByLabelText('Room information')
+    expect(queryByLabelText('User information')).toBeNull()
+    // A pointer Back leaves focus alone.
+    expect(document.activeElement).not.toBe(
+      within(panel).getByRole('button', { name: 'Close' }),
+    )
+
+    // The keyboard activates a button with a click whose detail is 0.
+    fireEvent.click((await openAlice()).getByRole('button', { name: 'Back' }))
+    await waitFor(async () =>
+      expect(document.activeElement).toBe(
+        within(await findByLabelText('Room information')).getByRole('button', {
+          name: 'Close',
+        }),
+      ),
+    )
+  })
+
+  it('returns from a roster profile to room information on Android Back', async () => {
+    const back = fakeBackButton()
+    const { findByLabelText, findByRole, queryByLabelText } = renderRoom(
+      [event('$1', T0)],
+      { roomMembers: [member('@alice:hs', 'join', 'Alice')] },
+    )
+
+    await findByLabelText('Message Ops')
+    fireEvent.click(
+      await findByRole('button', { name: 'Open room information' }),
+    )
+    const panel = await findByLabelText('Room information')
+    fireEvent.click(
+      await within(panel).findByRole('button', {
+        name: 'View information for Alice (@alice:hs)',
+      }),
+    )
+    await findByLabelText('User information')
+    await waitFor(() => expect(back.listening()).toBe(true))
+
+    act(() => {
+      back.press()
+    })
+    await findByLabelText('Room information')
+    expect(queryByLabelText('User information')).toBeNull()
+
+    // A second press closes Room information, as it always has.
+    await waitFor(() => expect(back.listening()).toBe(true))
+    act(() => {
+      back.press()
+    })
+    await waitFor(() => expect(queryByLabelText('Room information')).toBeNull())
+    expect(queryByLabelText('User information')).toBeNull()
+  })
+
+  it('offers no Back on a profile opened from the timeline', async () => {
+    const back = fakeBackButton()
+    const { findByLabelText, findByRole, queryByLabelText } = renderRoom(
+      [event('$1', T0)],
+      { members: () => [member('@alice:hs', 'join', 'Alice')] },
+    )
+
+    fireEvent.click(await findByRole('button', { name: 'Alice' }))
+
+    const userInfo = within(await findByLabelText('User information'))
+    expect(userInfo.queryByRole('button', { name: 'Back' })).toBeNull()
+
+    await waitFor(() => expect(back.listening()).toBe(true))
+    act(() => {
+      back.press()
+    })
+    await waitFor(() => expect(queryByLabelText('User information')).toBeNull())
+    expect(queryByLabelText('Room information')).toBeNull()
+  })
+
   it('keeps member information open when DM creation fails', async () => {
     server.use(
       http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () =>

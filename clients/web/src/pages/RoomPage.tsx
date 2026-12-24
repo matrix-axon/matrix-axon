@@ -363,6 +363,8 @@ export function RoomPage() {
   const userInfoOpener = useRef<HTMLElement | null>(null)
   /** True only for the keyboard activation that opened a closed panel. */
   const [userInfoFocusClose, setUserInfoFocusClose] = useState(false)
+  /** True only after a keyboard Back from User information. */
+  const [roomInfoFocusClose, setRoomInfoFocusClose] = useState(false)
   // The page does not remount on a route change, so an open user panel would
   // otherwise keep describing the previous room's sender against this room's
   // roster (or another account's profile read).
@@ -2429,8 +2431,18 @@ export function RoomPage() {
   const openRoomInfo = useCallback(() => {
     setUserInfo(null)
     setThreadParam(null)
+    setRoomInfoFocusClose(false)
     setRoomInfoOpen(true)
   }, [setThreadParam])
+
+  // Offered for a profile opened from the roster, where Room information has
+  // already closed any thread, so there is no route change to make.
+  const backToRoomInfo = useCallback((fromKeyboard: boolean) => {
+    userInfoOpener.current = null
+    setUserInfo(null)
+    setRoomInfoFocusClose(fromKeyboard)
+    setRoomInfoOpen(true)
+  }, [])
 
   const closeUserInfo = useCallback(
     (reason: 'dismiss' | 'escape' | 'dm') => {
@@ -2921,6 +2933,7 @@ export function RoomPage() {
             selectedMember={currentUserInfo.selectedMember}
             focusClose={userInfoFocusClose}
             onClose={closeUserInfo}
+            onBack={userInfoFromRoster ? backToRoomInfo : undefined}
           />
         )}
         {roomInfoOpen && pinnedMessages !== null && (
@@ -2935,6 +2948,7 @@ export function RoomPage() {
             onOpenMember={(member, fromKeyboard) =>
               openUserInfo(member.user_id, undefined, fromKeyboard, member)
             }
+            focusClose={roomInfoFocusClose}
           />
         )}
       </div>
