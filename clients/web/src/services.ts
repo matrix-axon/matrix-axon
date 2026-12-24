@@ -193,6 +193,7 @@ export interface EncryptionRecoveryTarget {
   userId: string
   homeserverUrl: string
   mode: 'setup' | 'reset'
+  resumeAfterSignIn?: true
 }
 
 export interface AppServices {

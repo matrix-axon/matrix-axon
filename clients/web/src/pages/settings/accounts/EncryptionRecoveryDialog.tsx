@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -221,11 +222,12 @@ export function EncryptionRecoveryDialog({
     initialFocus: () => heading.current,
   })
   const submitting = useRef(false)
+  const resumed = useRef(false)
   const mounted = useRef(true)
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
-  const [axonSignIn, setAxonSignIn] = useState<'start' | 'pending' | null>(null)
+  const [axonSignIn, setAxonSignIn] = useState(false)
   const [stepExpiresAt, setStepExpiresAt] = useState<number | null>(null)
   const [retryAt, setRetryAt] = useState<number | null>(null)
   const [now, setNow] = useState(Date.now)
@@ -249,8 +251,7 @@ export function EncryptionRecoveryDialog({
     if (stepExpiresAt === null || pendingFor > 0 || busy) return
     setStepExpiresAt(null)
     setStep(null)
-    if (axonSignIn === null)
-      setProblem('This recovery step expired. Start again.')
+    if (!axonSignIn) setProblem('This recovery step expired. Start again.')
   }, [retryAt, retryAfter, stepExpiresAt, pendingFor, busy, axonSignIn])
   useEffect(() => {
     if ((!busy || axonSignIn) && step?.status !== 'complete') return
@@ -265,106 +266,112 @@ export function EncryptionRecoveryDialog({
     heading.current?.focus()
   }, [step, axonSignIn])
 
-  const close = () => {
+  const close = useCallback(() => {
     encryptionRecovery.value = null
-  }
+  }, [encryptionRecovery])
 
-  const initialAction = {
-    action: mode === 'setup' ? 'setup' : 'prepare_reset',
-  } as const
+  const initialAction = mode === 'setup' ? 'setup' : 'prepare_reset'
 
-  const send = async (body: EncryptionRecoveryRequest, renewed = false) => {
-    if (submitting.current) return
-    submitting.current = true
-    setBusy(true)
-    setProblem(null)
-    setRetryAt(null)
-    const ambiguous = () => {
-      setStepExpiresAt(null)
-      setStep(null)
-      setProblem(
-        body.action === 'prepare_reset' || body.action === 'cancel'
-          ? 'Axon could not confirm the recovery step. A pending step expires after five minutes.'
-          : 'Axon could not confirm the outcome. The change may have completed. Check the account and use another device with access to recovery before starting again.',
-      )
-      void accounts.refresh()
-    }
-    try {
-      const { data, error, response } = await api.POST(
-        ENCRYPTION_RECOVERY_PATH,
-        {
-          params: { path: { account_id: accountId } },
-          body,
-          cache: 'no-store',
-        },
-      )
-      if (!mounted.current) return
-      if (data !== undefined) {
-        if (data.data.status === 'cancelled') {
-          close()
-        } else {
-          const receivedAt = Date.now()
-          setStep(data.data)
-          setNow(receivedAt)
-          setStepExpiresAt(
-            data.data.status === 'complete'
-              ? null
-              : receivedAt + STEP_LIFETIME_MS,
-          )
-          if (data.data.status === 'complete') void accounts.refresh()
-        }
-        return
-      }
-      if (apiErrorCode(error) === 'recent_sign_in_required') {
-        if (renewed) {
-          setProblem(
-            'Axon still needs a recent sign-in. Sign out and sign back in, then start again.',
-          )
-        } else {
-          // The server checks freshness before reading the command, including Cancel.
-          // Keep the old session's reservation visible until its original expiry.
-          setAxonSignIn('flow_id' in body ? 'pending' : 'start')
-        }
-        return
-      }
-      const seconds = Number(response.headers.get('Retry-After'))
-      if (
-        (response.status === 409 || response.status === 503) &&
-        Number.isFinite(seconds) &&
-        seconds > 0
-      ) {
-        const wait = Math.min(Math.ceil(seconds), STEP_LIFETIME_MS / 1000)
-        const receivedAt = Date.now()
-        setNow(receivedAt)
-        setRetryAt(receivedAt + wait * 1000)
+  const send = useCallback(
+    async (body: EncryptionRecoveryRequest, renewed = false) => {
+      if (submitting.current) return
+      submitting.current = true
+      setBusy(true)
+      setProblem(null)
+      setRetryAt(null)
+      const ambiguous = () => {
+        setStepExpiresAt(null)
+        setStep(null)
         setProblem(
-          response.status === 409
-            ? 'An encryption recovery step is already waiting for input. Use the original window if it is still open.'
-            : 'The account is busy.',
+          body.action === 'prepare_reset' || body.action === 'cancel'
+            ? 'Axon could not confirm the recovery step. A pending step expires after five minutes.'
+            : 'Axon could not confirm the outcome. The change may have completed. Check the account and use another device with access to recovery before starting again.',
         )
-        return
+        void accounts.refresh()
       }
-      if (response.status >= 500) {
-        ambiguous()
-        return
+      try {
+        const { data, error, response } = await api.POST(
+          ENCRYPTION_RECOVERY_PATH,
+          {
+            params: { path: { account_id: accountId } },
+            body,
+            cache: 'no-store',
+          },
+        )
+        if (!mounted.current) return
+        if (data !== undefined) {
+          if (data.data.status === 'cancelled') {
+            close()
+          } else {
+            const receivedAt = Date.now()
+            setStep(data.data)
+            setNow(receivedAt)
+            setStepExpiresAt(
+              data.data.status === 'complete'
+                ? null
+                : receivedAt + STEP_LIFETIME_MS,
+            )
+            if (data.data.status === 'complete') void accounts.refresh()
+          }
+          return
+        }
+        if (apiErrorCode(error) === 'recent_sign_in_required') {
+          if (renewed) {
+            setProblem(
+              'Axon still needs a recent sign-in. Sign out and sign back in, then start again.',
+            )
+          } else {
+            // The server checks freshness before reading the command, including Cancel.
+            // Keep the old session's reservation visible until its original expiry.
+            setAxonSignIn(true)
+          }
+          return
+        }
+        const seconds = Number(response.headers.get('Retry-After'))
+        if (
+          (response.status === 409 || response.status === 503) &&
+          Number.isFinite(seconds) &&
+          seconds > 0
+        ) {
+          const wait = Math.min(Math.ceil(seconds), STEP_LIFETIME_MS / 1000)
+          const receivedAt = Date.now()
+          setNow(receivedAt)
+          setRetryAt(receivedAt + wait * 1000)
+          setProblem(
+            response.status === 409
+              ? 'An encryption recovery step is already waiting for input. Use the original window if it is still open.'
+              : 'The account is busy.',
+          )
+          return
+        }
+        if (response.status >= 500) {
+          ambiguous()
+          return
+        }
+        setProblem(refusedMessage(response.status, error, 'flow_id' in body))
+        setStepExpiresAt(null)
+        setStep(null)
+        if (response.status === 404) void accounts.refresh()
+      } catch {
+        if (mounted.current) ambiguous()
+      } finally {
+        submitting.current = false
+        if (mounted.current) setBusy(false)
       }
-      setProblem(refusedMessage(response.status, error, 'flow_id' in body))
-      setStepExpiresAt(null)
-      setStep(null)
-      if (response.status === 404) void accounts.refresh()
-    } catch {
-      if (mounted.current) ambiguous()
-    } finally {
-      submitting.current = false
-      if (mounted.current) setBusy(false)
-    }
-  }
+    },
+    [accountId, accounts, api, close],
+  )
 
   const cancel = () => {
     if (submitting.current || step?.status === 'complete') return
-    if (step === null || axonSignIn !== null) close()
+    if (step === null || axonSignIn) close()
     else void send({ action: 'cancel', flow_id: step.flow_id })
   }
+  useEffect(() => {
+    if (!target.resumeAfterSignIn || resumed.current) return
+    resumed.current = true
+    void send({ action: initialAction }, true)
+  }, [initialAction, send, target.resumeAfterSignIn])
   useShortcuts(
     {
       Escape: (event) => {
@@ -399,10 +406,10 @@ export function EncryptionRecoveryDialog({
       })
       if (!mounted.current) return
       if (outcome === 'signed-in') {
-        retryInitial = axonSignIn === 'start'
+        retryInitial = true
         setStepExpiresAt(null)
         setStep(null)
-        setAxonSignIn(null)
+        setAxonSignIn(false)
       } else {
         close()
       }
@@ -413,7 +420,8 @@ export function EncryptionRecoveryDialog({
       submitting.current = false
       if (mounted.current) setBusy(false)
     }
-    if (retryInitial && mounted.current) void send(initialAction, true)
+    if (retryInitial && mounted.current)
+      void send({ action: initialAction }, true)
   }
 
   const oauthUrl =
@@ -489,16 +497,34 @@ export function EncryptionRecoveryDialog({
             </>
           ) : step === null ? (
             <>
-              <p>
-                {mode === 'setup'
-                  ? 'Set up Matrix encryption recovery for this account. If you already have a recovery key, use Recover keys on the account card.'
-                  : 'Use reset if you cannot recover the current signing identity from a recovery key or another Matrix device.'}
-              </p>
+              {mode === 'setup' ? (
+                <p>
+                  Set up Matrix encryption recovery for this account. If you
+                  already have a recovery key, use Recover keys on the account
+                  card.
+                </p>
+              ) : (
+                <>
+                  <p>
+                    Use this reset if you lost your encryption recovery key and
+                    cannot recover your identity from another Matrix device. If
+                    you still have a verified device for this Matrix account,
+                    try Verify device on the account card first.
+                  </p>
+                  <p>
+                    People who previously verified you or whose clients remember
+                    your old identity may see that it changed. Depending on
+                    their client and settings, they may need to accept your new
+                    identity or verify you again before they can send you
+                    encrypted messages.
+                  </p>
+                </>
+              )}
               <button
                 type="button"
                 aria-disabled={wait}
                 onClick={() => {
-                  if (!wait) void send(initialAction)
+                  if (!wait) void send({ action: initialAction })
                 }}
               >
                 {mode === 'setup' ? 'Set up' : 'Review reset'}

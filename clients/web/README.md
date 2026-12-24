@@ -306,7 +306,9 @@ When several Matrix accounts are signed in, **Default account** on Settings → 
 
 On **Settings → Accounts**, use **Set up encryption recovery** to create signing keys and a recovery key for a Matrix account.
 On a phone, expand **Security & recovery** for that account.
-If you already have a recovery key or can verify from another Matrix device, use **Recover keys** or **Verify device**.
+If you have your current recovery key, use **Recover keys**.
+If you still have a verified device signed in to the same Matrix account, choose **Verify device**, select the other device, and compare the emojis in both clients.
+A compatible client that still holds the account’s signing keys can share them with Axon after verification.
 
 Use **Reset encryption recovery** only if you cannot recover the current identity.
 Reset replaces your Matrix signing identity and recovery key and deletes the homeserver's previous room-key backups.
@@ -314,10 +316,12 @@ Encrypted history may become inaccessible if its keys exist only in those backup
 Your homeserver may ask for your Matrix password or approval on its sign-in page.
 Axon may ask you to renew your Axon sign-in.
 If that happens while a recovery step is waiting, the step must expire before you can restart it.
+After you sign in again, Axon returns you to the recovery flow.
+A reset still requires confirmation.
 
 Keep Axon open while the request runs.
 Save the new recovery key before closing, then select **Verify saved key** and paste it from where you saved it.
-The client checks the pasted key locally.
+The client checks the pasted key locally after the homeserver has made the change.
 Room keys may still be uploading when the new recovery key appears.
 If the request was interrupted, check the account from another verified Matrix device before attempting another reset.
 

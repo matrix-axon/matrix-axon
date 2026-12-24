@@ -29,6 +29,7 @@ import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
 import { SINGLE_PANE_QUERY, useMediaQuery } from '../../layout'
 import { disconnectFromServer } from '../../server-url'
+import { encryptionRecoverySettingsPath } from '../../settings-paths'
 import { resolveApiBaseUrl, useServices } from '../../services'
 import {
   hasActiveAccount,
@@ -65,7 +66,49 @@ export function AccountsPage() {
   const compact = useMediaQuery(
     `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
   )
-  const { accounts, matrixOAuthQr, matrixOAuthBrowser } = useServices()
+  const {
+    accounts,
+    auth,
+    encryptionRecovery,
+    matrixOAuthQr,
+    matrixOAuthBrowser,
+  } = useServices()
+  const { oauth } = auth
+  const lastSignInAt = oauth.lastSignInAt.value
+  const accountList = accounts.accounts.value
+  useEffect(() => {
+    if (lastSignInAt === null) return
+    const mode = typeof resetRecovery === 'string' ? 'reset' : 'setup'
+    const accountId = mode === 'reset' ? resetRecovery : setupRecovery
+    if (typeof accountId !== 'string') return
+    const account = accountList.find(
+      (row) => row.account_id === accountId && row.state === 'active',
+    )
+    if (account === undefined) return
+    // The query also serves ordinary links. Only a redeemed sign-in
+    // can turn it into a request to resume, and only once.
+    if (
+      !oauth.consumeSignInReturnTo(
+        encryptionRecoverySettingsPath(accountId, mode),
+      )
+    )
+      return
+    if (encryptionRecovery.value !== null) return
+    encryptionRecovery.value = {
+      accountId,
+      userId: account.user_id,
+      homeserverUrl: account.homeserver_url,
+      mode,
+      resumeAfterSignIn: true,
+    }
+  }, [
+    accountList,
+    encryptionRecovery,
+    lastSignInAt,
+    oauth,
+    resetRecovery,
+    setupRecovery,
+  ])
   const [acquisition, setAcquisition] = useState<{
     reactivation: Account | null
     method: AcquisitionMethod

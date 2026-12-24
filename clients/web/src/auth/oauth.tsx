@@ -287,6 +287,8 @@ export interface OAuthAuthProvider extends AuthProvider {
    * another application and came back as a deep link.
    */
   lastSignInAt: ReadonlySignal<number | null>
+  /** Consume a destination supplied by the successfully redeemed redirect. */
+  consumeSignInReturnTo(path: string): boolean
   /**
    * Bind the Apple ID the user picks to the owner `bearer` authenticates, and
    * adopt the Apple session the server returns for it.
@@ -480,6 +482,7 @@ export function createOAuthAuthProvider({
     session.value === null ? null : (storedSession?.mode ?? 'persistent'),
   )
   const lastSignInAt = signal<number | null>(null)
+  let completedReturnTo: string | null = null
   const sessionGeneration = signal(0)
   let refreshInFlight: Promise<string | null> | null = null
   let notifyRefreshListeners = false
@@ -719,6 +722,7 @@ export function createOAuthAuthProvider({
     clearToken() {
       persist(null)
       pendingStorage.removeItem(PENDING_KEY)
+      completedReturnTo = null
     },
     signedIn: computed(() => session.value !== null),
     providers: computed(() => providerList.value),
@@ -726,6 +730,11 @@ export function createOAuthAuthProvider({
     canBindApple: computed(() => nativeAppleOffered.value),
     sessionProvider: computed(() => session.value?.provider ?? null),
     lastSignInAt: computed(() => lastSignInAt.value),
+    consumeSignInReturnTo(path) {
+      if (completedReturnTo !== path) return false
+      completedReturnTo = null
+      return true
+    },
     discoverProviders() {
       discovery ??= (async () => {
         const [names, nativeNames] = await Promise.all([
@@ -778,6 +787,7 @@ export function createOAuthAuthProvider({
       return discovery
     },
     async bindApple(bearer: string) {
+      completedReturnTo = null
       const next = await nativeApple('bind', bearer)
       persist(next, signInStorageMode())
       lastSignInAt.value = Date.now()
@@ -786,6 +796,7 @@ export function createOAuthAuthProvider({
       providerName: string,
       { returnTo }: { returnTo?: string } = {},
     ): Promise<SignInOutcome> {
+      completedReturnTo = null
       const entry = providerList.value.find(
         ({ provider }) => provider === providerName,
       )
@@ -868,6 +879,7 @@ export function createOAuthAuthProvider({
         )
         persist({ ...next, provider: pending.provider }, pending.storageMode)
         pendingStorage.removeItem(PENDING_KEY)
+        completedReturnTo = pending.returnTo ?? null
         lastSignInAt.value = Date.now()
         // `returnTo` is an app path, so the base goes back on here.
         navigateInApp(pending.returnTo ?? '/', { replace: true })

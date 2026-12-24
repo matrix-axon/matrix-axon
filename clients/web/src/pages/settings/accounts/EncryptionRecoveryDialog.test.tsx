@@ -343,11 +343,13 @@ it('keeps a stale step reserved until expiry and starts native sign-in without r
       { timeout: 2000 },
     )
     fireEvent.click(renew)
-    expect(
-      await screen.findByRole('button', { name: 'Review reset' }),
-    ).toBeTruthy()
+    expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
     expect(start).toHaveBeenCalledOnce()
-    expect(requests).toHaveLength(2)
+    expect(requests).toEqual([
+      { action: 'prepare_reset' },
+      { action: 'confirm_reset', ...flow },
+      { action: 'prepare_reset' },
+    ])
   } finally {
     clock.mockRestore()
   }
