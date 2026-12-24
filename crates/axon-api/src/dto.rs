@@ -3333,9 +3333,9 @@ impl From<crate::sync_status::AccountSyncSnapshot> for AccountSyncStatusDto {
 }
 
 /// One homeserver's load gate (ADR 0122): how many of axon's background
-/// requests (backfill, upstream room probes, key-backup downloads, DM
-/// auto-joins) it admits at once, and whether its circuit breaker has stopped
-/// them. In-memory state, reset on restart.
+/// requests (backfill, upstream room probes, key-backup downloads) it admits at
+/// once, and whether its circuit breaker has stopped them. In-memory state, reset
+/// on restart.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct HomeserverGateDto {
     /// The gate's key: the homeserver's base URL reduced to its origin, with the

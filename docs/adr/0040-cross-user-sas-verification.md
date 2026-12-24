@@ -6,6 +6,10 @@ Accepted. **Supersedes the "Self-verification only" decision of ADR 0027 §2**, 
 absorbs the abandoned ADR 0035 (incoming room-based verification), whose
 implementation was cut from PR 119 for blast radius.
 
+**Amended (#1384):** Axon no longer joins an invite to receive a verification
+request. See [Amendment: the user accepts the invite](#amendment-the-user-accepts-the-invite),
+which replaces the parts of §2 about joining and leaving.
+
 ## Context
 
 ADR 0027 (§2) scoped interactive SAS verification to **self-verification only**: axon
@@ -76,21 +80,18 @@ The blast radius that sank the prior attempt was subscribing the *whole* DM list
 subscribe **only the single room backing an active verification**, and tear it down when
 the flow ends.
 
-- When axon initiates a cross-user flow, or accepts a fresh verification DM invite, the
-  verification layer asks the sync engine to **join (if invited) and
-  `subscribe_to_rooms` for exactly that one room** so its timeline events are delivered
-  regardless of the room's rank in the selective sliding-sync window.
+- When axon initiates a cross-user flow, or the user accepts a DM invite, the
+  verification layer asks the sync engine to **`subscribe_to_rooms` for exactly that one
+  room** so its timeline events are delivered regardless of the room's rank in the
+  selective sliding-sync window.
 - When the flow reaches a terminal state (done / cancelled / expired), the engine
-  **unsubscribes** that room (and may leave a DM it joined solely for verification).
+  **unsubscribes** that room.
 - The set of explicitly-subscribed rooms is therefore bounded by the number of
   *concurrently active* verifications (normally 0–1), never the DM count. The rejected
   "subscribe all DMs" approach is not reintroduced.
 
-For an *incoming* request we cannot read event content before joining the room. The
-engine joins only invites that present as a verification DM (a small / freshly-created
-direct room) and **auto-leaves on a short timeout** if no
-`m.key.verification.request` event materializes, so an unsolicited invite cannot leave us
-parked in an arbitrary room.
+For an *incoming* request we cannot read event content before joining the room, and only
+the user joins it. See the amendment below.
 
 ### 3. Flow model carries the peer user id
 
@@ -116,6 +117,43 @@ the client immediately cancels the flow via the existing `cancel` verb. Self-ver
 (own-device) requests are never gated by this flag. The server keeps registering and
 emitting the `requested` frame regardless — the client is the gate. We revisit a
 server-side policy only if abuse surfaces.
+
+## Amendment: the user accepts the invite
+
+§2 first said that the engine joins an invite that looks like a verification DM, and leaves
+again if no request arrives.
+The implementation joined every direct invite from a user the account shared any joined room with, and never left (#1384).
+Anyone in a large public room could thus put the account into a DM, and the inviter saw the invite as accepted.
+
+**Axon never joins a room on its own to look for a verification request.**
+The invite stays in `room_invites` (ADR 0091) until the user accepts or declines it, in Axon or in any other client.
+
+When a pending DM invite turns into a joined room, the invite watcher (`watch_invites`) makes the room a candidate:
+it is explicitly subscribed for 90 seconds, or for as long as a flow is active in it.
+Without that, a DM outside the sliding-sync window delivers no timeline events, so the request would never reach the handler.
+The trigger is the membership change and not the join route, so accepting in another client works too.
+
+This is the behaviour the sources point to:
+
+- The spec has the receiving client prompt the user, and says nothing about joining for them.
+  MSC2241 has the requester create the DM when there is none.
+- Element Web shows an ordinary invite, and the verification prompt after the user accepts it.
+
+Alternatives we rejected:
+
+- **A narrower gate**, such as an existing DM or a small shared room.
+  It still joins without the user's consent, only for fewer inviters.
+- **Joining only on evidence of a request.**
+  A request to another user is a room event, so there is nothing to see before the join.
+- **Joining, then leaving on a timeout**, as §2 first said.
+  The inviter still sees a join, and the leave uses up an invite that may have been a real one.
+
+What this costs:
+
+- The first verification from a user without a DM takes one more step, and nothing in the invite says that it is about verification.
+- The SDK drops a request older than 10 minutes.
+  If the user accepts later than that, the peer has to ask again.
+- An invite that was accepted elsewhere before Axon ever saw it is an ordinary joined DM, and gets no subscription.
 
 ## Consequences
 

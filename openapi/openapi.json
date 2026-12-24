@@ -19161,7 +19161,7 @@
       },
       "HomeserverGateDto": {
         "type": "object",
-        "description": "One homeserver's load gate (ADR 0122): how many of axon's background\nrequests (backfill, upstream room probes, key-backup downloads, DM\nauto-joins) it admits at once, and whether its circuit breaker has stopped\nthem. In-memory state, reset on restart.",
+        "description": "One homeserver's load gate (ADR 0122): how many of axon's background\nrequests (backfill, upstream room probes, key-backup downloads) it admits at\nonce, and whether its circuit breaker has stopped them. In-memory state, reset\non restart.",
         "required": [
           "homeserver",
           "limit",

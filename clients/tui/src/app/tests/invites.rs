@@ -369,7 +369,7 @@ async fn invite_removed_ends_a_pending_reject_without_suppressing() {
 }
 
 #[tokio::test]
-async fn known_contact_add_then_remove_leaves_an_empty_inbox() {
+async fn add_then_remove_leaves_an_empty_inbox() {
     let mut app = fresh_app();
     let row = invite_row(Uuid::nil(), "!dm:example.com", Some("Ada"));
     app.handle_live_frame(LiveFrame::InviteAdded(row));
