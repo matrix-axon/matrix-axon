@@ -61,6 +61,7 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
  */
 export function AccountsPage() {
   const { query } = useLocation()
+  const { setupRecovery, resetRecovery } = query
   const compact = useMediaQuery(
     `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
   )
@@ -149,6 +150,13 @@ export function AccountsPage() {
                 account={account}
                 compact={compact}
                 openRecovery={query.recover === account.account_id}
+                focusEncryptionRecovery={
+                  setupRecovery === account.account_id
+                    ? 'setup'
+                    : resetRecovery === account.account_id
+                      ? 'reset'
+                      : null
+                }
                 onReactivate={beginReactivation}
               />
             ))}
@@ -339,16 +347,20 @@ function AccountCard({
   account,
   compact,
   openRecovery,
+  focusEncryptionRecovery,
   onReactivate,
 }: {
   account: Account
   compact: boolean
   openRecovery: boolean
+  focusEncryptionRecovery: 'setup' | 'reset' | null
   onReactivate: (account: Account) => void
 }) {
-  const { accounts, api, verification } = useServices()
+  const { accounts, api, encryptionRecovery, verification } = useServices()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const [securityOpen, setSecurityOpen] = useState(openRecovery)
+  const [securityOpen, setSecurityOpen] = useState(
+    openRecovery || focusEncryptionRecovery !== null,
+  )
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [secretForm, setSecretForm] = useState<'recover' | 'enable' | null>(
@@ -356,6 +368,19 @@ function AccountCard({
   )
   const [secretKey, setSecretKey] = useState('')
   const recoveryInput = useRef<HTMLInputElement>(null)
+  const setupRecoveryButton = useRef<HTMLButtonElement>(null)
+  const resetRecoveryButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (focusEncryptionRecovery !== null) setSecurityOpen(true)
+  }, [focusEncryptionRecovery])
+  useEffect(() => {
+    if (focusEncryptionRecovery === null || (compact && !securityOpen)) return
+    const button =
+      focusEncryptionRecovery === 'setup'
+        ? setupRecoveryButton
+        : resetRecoveryButton
+    button.current?.focus()
+  }, [focusEncryptionRecovery, compact, securityOpen])
   useEffect(() => {
     if (openRecovery) {
       setSecurityOpen(true)
@@ -587,6 +612,38 @@ function AccountCard({
     >
       Recover keys
     </button>
+  )
+  const openEncryptionRecovery = (mode: 'setup' | 'reset') => {
+    if (encryptionRecovery.value !== null) return
+    encryptionRecovery.value = {
+      accountId: id,
+      userId: account.user_id,
+      homeserverUrl: account.homeserver_url,
+      mode,
+    }
+  }
+  const encryptionRecoveryActions = active && (
+    <>
+      <button
+        ref={setupRecoveryButton}
+        type="button"
+        disabled={busy}
+        aria-haspopup="dialog"
+        onClick={() => openEncryptionRecovery('setup')}
+      >
+        Set up encryption recovery
+      </button>
+      <button
+        ref={resetRecoveryButton}
+        type="button"
+        class="ghost"
+        disabled={busy}
+        aria-haspopup="dialog"
+        onClick={() => openEncryptionRecovery('reset')}
+      >
+        Reset encryption recovery
+      </button>
+    </>
   )
   const enableBackup = active && account.verified === true && (
     <button
@@ -903,6 +960,7 @@ function AccountCard({
                         <>
                           {recoverKeys}
                           {recoverForm}
+                          {encryptionRecoveryActions}
                         </>
                       }
                     />
@@ -963,6 +1021,15 @@ function AccountCard({
           </div>
           {recoverForm}
           {enableForm}
+          {active && (
+            <div
+              class="account-recovery-actions"
+              role="group"
+              aria-label="Encryption recovery"
+            >
+              {encryptionRecoveryActions}
+            </div>
+          )}
         </>
       )}
       <NoticeBanner notice={notice} />

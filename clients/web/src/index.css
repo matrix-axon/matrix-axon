@@ -1562,7 +1562,8 @@ h2 {
   font-weight: 600;
 }
 
-.card-actions {
+.card-actions,
+.account-recovery-actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -6107,6 +6108,20 @@ span.composer-attachment-thumb {
 .sender-mismatch-dialog {
   max-width: 28rem;
   overflow-wrap: anywhere;
+}
+
+.encryption-recovery-dialog {
+  overflow-wrap: anywhere;
+}
+
+.encryption-recovery-dialog input {
+  display: block;
+  max-inline-size: 100%;
+  margin-block: 0.25rem 0.75rem;
+}
+
+.encryption-recovery-key {
+  user-select: all;
 }
 
 .insecure-devices-dialog {

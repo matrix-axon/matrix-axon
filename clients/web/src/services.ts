@@ -188,6 +188,13 @@ import { createBrowserQrAdapter, type BrowserQrAdapter } from './qr/browser-qr'
  * startup and provided via context. Tests build the same graph over msw and
  * an in-memory storage; components never construct services themselves.
  */
+export interface EncryptionRecoveryTarget {
+  accountId: string
+  userId: string
+  homeserverUrl: string
+  mode: 'setup' | 'reset'
+}
+
 export interface AppServices {
   incomingShares?: IncomingShareStore | null
   auth: CompositeAuthProvider
@@ -195,6 +202,8 @@ export interface AppServices {
   settings: SettingsStore
   /** Session-only timeline presentation, shared across rooms and threads. */
   timelineMediaExpanded: Signal<boolean>
+  /** The shell owns the dialog so navigation cannot lose its one-time response. */
+  encryptionRecovery: Signal<EncryptionRecoveryTarget | null>
   accounts: AccountsStore
   matrixOAuthQr: MatrixOAuthQrStore
   matrixOAuthQrGrant: MatrixOAuthQrGrantStore
@@ -2258,6 +2267,7 @@ export function createServices(
     capabilities,
     linkedEvents,
     settings,
+    encryptionRecovery: signal<EncryptionRecoveryTarget | null>(null),
     timelineMediaExpanded: signal(true),
     accounts,
     matrixOAuthQr,

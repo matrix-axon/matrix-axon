@@ -405,6 +405,22 @@ describe('the shell request bound', () => {
     expect(signal).not.toBe(request.signal)
   })
 
+  it('extends the shell backstop for a longer typed API deadline', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout')
+    try {
+      const request = new Request(
+        'https://axon.example/axon/v1/accounts/uuid/encryption/recovery',
+        { method: 'POST' },
+      )
+      await tauriPlatform().fetch(request, undefined, 450_000)
+      expect(timeout).toHaveBeenLastCalledWith(450_000)
+      await tauriPlatform().fetch(request, undefined, 20_000)
+      expect(timeout).toHaveBeenLastCalledWith(120_000)
+    } finally {
+      timeout.mockRestore()
+    }
+  })
+
   it('abandons a Request the plugin never answers', async () => {
     const signal = boundedSignal(
       new Request('https://axon.example/v1/rooms'),

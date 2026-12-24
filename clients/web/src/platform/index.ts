@@ -205,9 +205,14 @@ export interface Platform {
   /**
    * The HTTP transport. Signature-compatible with the global, because
    * `openapi-fetch` takes it as its `fetch` option and the media service calls
-   * it directly.
+   * it directly. The typed API client can also pass its deadline so a longer
+   * server operation outlives the shell's usual backstop.
    */
-  fetch: typeof globalThis.fetch
+  fetch: (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+    deadlineMs?: number,
+  ) => Promise<Response>
 
   /**
    * `POST` a file, reporting progress (ADR 0150). Only media staging uses it;
@@ -654,7 +659,10 @@ export function browserPlatform(): Platform {
   }
 
   return {
-    fetch: (...args) => globalThis.fetch(...args),
+    fetch: (input, init) =>
+      init === undefined
+        ? globalThis.fetch(input)
+        : globalThis.fetch(input, init),
     upload: browserUpload,
     openSocket: (url, token) => new WebSocket(url, bearerSubprotocols(token)),
     saveFile: saveInBrowser,

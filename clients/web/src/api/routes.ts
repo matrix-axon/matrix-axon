@@ -8,6 +8,7 @@
  * word as `timeline`. `satisfies` keeps each entry a real route;
  * `routes.test.ts` keeps the list complete.
  */
+import { ENCRYPTION_RECOVERY_PATH } from './encryption-recovery'
 import type { paths } from './schema'
 
 export const API_ROUTES = [
@@ -24,7 +25,7 @@ export const API_ROUTES = [
   '/v1/accounts/{account_id}/backup/enable',
   '/v1/accounts/{account_id}/devices',
   '/v1/accounts/{account_id}/directory/public_rooms',
-  '/v1/accounts/{account_id}/encryption/recovery',
+  ENCRYPTION_RECOVERY_PATH,
   '/v1/accounts/{account_id}/events/{event_id}',
   '/v1/accounts/{account_id}/events/{event_id}/edits',
   '/v1/accounts/{account_id}/events/{event_id}/reactions',
