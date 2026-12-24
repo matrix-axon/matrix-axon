@@ -4,6 +4,7 @@
 //! JSON, because none of these tests goes past the start of SAS.
 
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use matrix_sdk::authentication::matrix::MatrixSession;
@@ -43,6 +44,8 @@ struct Homeserver {
     sent: Mutex<Vec<(String, Value)>>,
     /// The event type whose sends never get a response.
     stalled: Mutex<Option<&'static str>>,
+    /// The event type whose sends are refused.
+    refused: Mutex<Option<&'static str>>,
 }
 
 impl Homeserver {
@@ -75,12 +78,17 @@ impl Homeserver {
                      Json(body): Json<Value>| async move {
                         let content =
                             body["messages"][own().as_str()][peer_device().as_str()].clone();
+                        let refused = *hs.refused.lock().unwrap() == Some(event_type.as_str());
                         let stalled = *hs.stalled.lock().unwrap() == Some(event_type.as_str());
                         hs.sent.lock().unwrap().push((event_type, content));
                         if stalled {
                             std::future::pending::<()>().await;
                         }
-                        Json(json!({}))
+                        if refused {
+                            let error = json!({ "errcode": "M_FORBIDDEN", "error": "refused" });
+                            return (StatusCode::FORBIDDEN, Json(error));
+                        }
+                        (StatusCode::OK, Json(json!({})))
                     },
                 ),
             )
@@ -567,4 +575,82 @@ async fn a_cancel_does_not_blame_the_user() {
         fixture.cancelled(&request).await,
         "The verification was cancelled."
     );
+}
+
+#[tokio::test]
+async fn a_sas_whose_start_cannot_be_sent_is_cancelled() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.answered_request(&["m.sas.v1"]).await;
+    *fixture.homeserver.refused.lock().unwrap() = Some(START);
+
+    fixture.drive(&request);
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "could not start SAS verification"
+    );
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+#[tokio::test]
+async fn a_request_whose_accept_cannot_be_sent_is_cancelled() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    *fixture.homeserver.refused.lock().unwrap() = Some(READY);
+
+    fixture.drive(&request);
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "could not accept the verification request"
+    );
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+#[tokio::test]
+async fn a_sas_whose_accept_cannot_be_sent_is_cancelled() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    *fixture.homeserver.refused.lock().unwrap() = Some(ACCEPT);
+    fixture.drive(&request);
+    fixture.wait_until_sent(READY).await;
+
+    fixture
+        .receive(START, start_from_peer(request.flow_id()))
+        .await;
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "could not accept SAS verification"
+    );
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+/// The SDK allows one verification per user at a time, so a request that stays
+/// open after its SAS failed would cancel the next one.
+#[tokio::test]
+async fn a_failed_sas_does_not_cancel_the_next_request() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.answered_request(&["m.sas.v1"]).await;
+    fixture.drive(&request);
+    fixture.wait_until_sent(START).await;
+
+    fixture
+        .receive(
+            ACCEPT,
+            json!({
+                "transaction_id": request.flow_id(),
+                "method": "m.sas.v1",
+                "key_agreement_protocol": "curve25519-hkdf-sha256",
+                "hash": "unknown",
+                "message_authentication_code": "hkdf-hmac-sha256.v2",
+                "short_authentication_string": ["emoji"],
+                "commitment": "",
+            }),
+        )
+        .await;
+    fixture.cancelled(&request).await;
+
+    // This asserts that the new request is ready.
+    fixture.answered_request(&["m.sas.v1"]).await;
 }

@@ -24,7 +24,8 @@ use axon_core::{LiveFrame, VerificationFrame, VerificationFrameKind};
 use axon_store::{Account, AccountState, Store};
 use futures_util::{pin_mut, Stream, StreamExt};
 use matrix_sdk::encryption::verification::{
-    CancelInfo, SasState, SasVerification, VerificationRequest, VerificationRequestState,
+    CancelInfo, SasState, SasVerification, Verification, VerificationRequest,
+    VerificationRequestState,
 };
 use matrix_sdk::event_handler::Ctx;
 use matrix_sdk::ruma::events::key::verification::cancel::CancelCode;
@@ -1346,6 +1347,14 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
             }
             Ok(Err(err)) => {
                 tracing::warn!(account_id = %ctx.account_id, %flow_id, error = %err, "failed to accept verification request");
+                abandon_request(
+                    &request,
+                    &ctx,
+                    &key,
+                    "could not accept the verification request",
+                )
+                .await;
+                return;
             }
             Err(_) => {
                 tracing::warn!(
@@ -1416,15 +1425,12 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                     }
                     match start_sas(&request, &ctx, &flow_id).await {
                         StartSas::Started(sas) => break sas,
-                        // Handle the new state. If only the send failed, the
-                        // request has a SAS, which times out if the peer does
-                        // not start one either.
                         StartSas::NoLongerReady => pending_state = Some(request.state()),
                         StartSas::Refused if failed_starts + 1 < START_SAS_ATTEMPTS => {
                             failed_starts += 1;
                             start_at = Some(tokio::time::Instant::now() + START_SAS_RETRY_DELAY);
                         }
-                        StartSas::Refused => {
+                        StartSas::Refused | StartSas::NotSent => {
                             abandon_request(&request, &ctx, &key, "could not start SAS verification")
                                 .await;
                             return;
@@ -1594,10 +1600,18 @@ enum StartSas {
     Refused,
     /// The request is ready, but the peer did not offer SAS.
     Unsupported,
-    /// The request has moved on: cancelled, or in a SAS whose start could not
-    /// be sent.
+    /// The request has moved on: it is cancelled, or the peer started SAS.
     NoLongerReady,
+    /// Our start could not be sent, so the peer knows nothing of this SAS.
+    NotSent,
     TimedOut,
+}
+
+fn sas_state(verification: &Verification) -> Option<SasState> {
+    match verification {
+        Verification::SasV1(sas) => Some(sas.state()),
+        _ => None,
+    }
 }
 
 /// Call `start_sas()` once, bounded by [`DRIVER_SEND_TIMEOUT`].
@@ -1627,8 +1641,17 @@ async fn start_sas(request: &VerificationRequest, ctx: &FlowDriverCtx, flow_id: 
                 %account_id, %flow_id, still_ready, error = %err,
                 "failed to start SAS"
             );
+            // Only the send is left to fail once the request has a SAS. If that
+            // is still `Created`, it is our own and the peer has not answered.
+            let unanswered = matches!(
+                request.state(),
+                VerificationRequestState::Transitioned { verification }
+                    if matches!(sas_state(&verification), Some(SasState::Created { .. }))
+            );
             if still_ready {
                 StartSas::Refused
+            } else if unanswered {
+                StartSas::NotSent
             } else {
                 StartSas::NoLongerReady
             }
@@ -1665,7 +1688,7 @@ async fn abandon_request(
 /// Stash `sas` on the registry entry and send the protocol-level accept (a
 /// no-op for the side that sent `m.key.verification.start`).
 ///
-/// Returns `false` if the accept timed out and this flow was cancelled.
+/// Returns `false` if the accept could not be sent and this flow was cancelled.
 async fn adopt_sas(
     sas: &SasVerification,
     flow_id: &str,
@@ -1681,7 +1704,7 @@ async fn adopt_sas(
     {
         entry.sas = Some(sas.clone());
     }
-    match tokio::time::timeout(DRIVER_SEND_TIMEOUT, sas.accept()).await {
+    let reason = match tokio::time::timeout(DRIVER_SEND_TIMEOUT, sas.accept()).await {
         Ok(Ok(())) => {
             tracing::debug!(
                 account_id = %ctx.account_id,
@@ -1689,7 +1712,7 @@ async fn adopt_sas(
                 state = sas_state_label(&sas.state()),
                 "accepted SAS verification"
             );
-            true
+            return true;
         }
         Ok(Err(err)) => {
             tracing::warn!(
@@ -1698,7 +1721,7 @@ async fn adopt_sas(
                 error = %err,
                 "failed to accept SAS"
             );
-            true
+            "could not accept SAS verification"
         }
         Err(_) => {
             tracing::warn!(
@@ -1707,16 +1730,17 @@ async fn adopt_sas(
                 timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
                 "timed out accepting SAS"
             );
-            cancel_verification_best_effort(ctx.account_id, flow_id, "sas", sas.cancel()).await;
-            finish_flow(
-                ctx,
-                key,
-                flow_id,
-                TerminalOutcome::Cancelled(Some("timed out accepting SAS verification".to_owned())),
-            );
-            false
+            "timed out accepting SAS verification"
         }
-    }
+    };
+    cancel_verification_best_effort(ctx.account_id, flow_id, "sas", sas.cancel()).await;
+    finish_flow(
+        ctx,
+        key,
+        flow_id,
+        TerminalOutcome::Cancelled(Some(reason.to_owned())),
+    );
+    false
 }
 
 /// Drive a SAS verification to a terminal state, publishing the `sas`, `done`,
