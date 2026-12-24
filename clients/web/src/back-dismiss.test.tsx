@@ -1,4 +1,4 @@
-import { fireEvent, render, waitFor } from '@testing-library/preact'
+import { act, fireEvent, render, waitFor } from '@testing-library/preact'
 import { useState } from 'preact/hooks'
 import { describe, expect, it, vi } from 'vitest'
 import { bindBackButton, useBackDismiss } from './back-dismiss'
@@ -79,6 +79,30 @@ describe('Android Back (#1590)', () => {
     await waitFor(() => expect(view.queryByText('first')).toBeNull())
     await waitFor(() => expect(back.listening()).toBe(false))
     expect(back.listens()).toBe(1)
+  })
+
+  it('closes a modal before a panel that mounted behind it later', async () => {
+    const back = fakeBackButton()
+    const panelClosed = vi.fn()
+    const modalClosed = vi.fn()
+    // A notification tap can mount the thread panel under an open dialog.
+    const page = (panel: boolean) => (
+      <>
+        <Modal busy={false} onClose={modalClosed} />
+        {panel && <Popup name="panel" onClose={panelClosed} />}
+      </>
+    )
+    const view = render(page(false))
+    await waitFor(() => expect(back.listening()).toBe(true))
+    view.rerender(page(true))
+    await view.findByText('panel')
+    // The panel registers in an effect, after its text is on screen.
+    await act(async () => {})
+
+    back.press()
+
+    expect(modalClosed).toHaveBeenCalledTimes(1)
+    expect(panelClosed).not.toHaveBeenCalled()
   })
 
   it('closes a modal through its own Escape, leaving what is behind alone', async () => {

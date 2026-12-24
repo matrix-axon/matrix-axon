@@ -93,7 +93,7 @@ export function useModalFocus<T extends HTMLElement = HTMLElement>(
   containerRef: RefObject<T>
 } {
   const containerRef = useRef<T>(null)
-  useBackDismiss(true, options.back)
+  useBackDismiss(true, options.back, { overlay: true })
   // Read through a ref so a caller can pass an inline closure without
   // remounting the trap effect — and so the resolver sees current state.
   // Written in an effect, never during render.

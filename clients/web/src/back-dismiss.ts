@@ -3,7 +3,7 @@
  *
  * The Android shell handles Back itself: it goes back in the web view's
  * history or, with none, backgrounds the app. Most pop-ups add no history entry,
- * so each one registers here while it is open, and Back closes the newest one
+ * so each one registers here while it is open, and Back closes the one on top
  * instead. The shell listens only while something is registered. With nothing
  * open, Back keeps its system behaviour.
  *
@@ -15,8 +15,14 @@ import { useEffect, useRef } from 'preact/hooks'
 /** Told whether the web view has history behind it. */
 type Dismiss = (canGoBack: boolean) => void
 
+interface Layer {
+  dismiss: Dismiss
+  /** Drawn over the whole page, so above anything that sits in it. */
+  overlay: boolean
+}
+
 /** Open pop-ups, newest last. */
-const layers: Dismiss[] = []
+const layers: Layer[] = []
 let changed: (() => void) | null = null
 
 /**
@@ -38,10 +44,14 @@ function pressEscape(): void {
 /**
  * Let Back close this pop-up while `open`. Pass `dismiss` for anything that is
  * not a modal: an Escape it does not claim would reach the handlers behind it.
+ *
+ * Pass `overlay` for what covers the page. The order of opening is not enough:
+ * a navigation can mount a side panel underneath a modal that is already up.
  */
 export function useBackDismiss(
   open: boolean,
   dismiss: Dismiss = pressEscape,
+  { overlay = false }: { overlay?: boolean } = {},
 ): void {
   const latest = useRef(dismiss)
   latest.current = dismiss
@@ -49,14 +59,17 @@ export function useBackDismiss(
     if (!open) {
       return
     }
-    const layer: Dismiss = (canGoBack) => latest.current(canGoBack)
+    const layer: Layer = {
+      dismiss: (canGoBack) => latest.current(canGoBack),
+      overlay,
+    }
     layers.push(layer)
     changed?.()
     return () => {
       layers.splice(layers.indexOf(layer), 1)
       changed?.()
     }
-  }, [open])
+  }, [open, overlay])
 }
 
 export interface BackListener {
@@ -89,9 +102,10 @@ export function bindBackButton(
     if (listener !== null) {
       return
     }
-    const starting: Promise<BackListener | null> = listen(({ canGoBack }) =>
-      layers.at(-1)?.(canGoBack),
-    ).catch((error: unknown) => {
+    const starting: Promise<BackListener | null> = listen(({ canGoBack }) => {
+      const top = layers.findLast((layer) => layer.overlay) ?? layers.at(-1)
+      top?.dismiss(canGoBack)
+    }).catch((error: unknown) => {
       report(error)
       // The next pop-up tries again.
       if (listener === starting) {

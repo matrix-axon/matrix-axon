@@ -105,7 +105,7 @@ export function ContextMenu({
     }
   }, [onClose, place, touch])
 
-  useBackDismiss(true, () => onClose('escape'))
+  useBackDismiss(true, () => onClose('escape'), { overlay: true })
 
   useShortcuts(
     {
