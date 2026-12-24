@@ -1,5 +1,6 @@
 import type { RefObject } from 'preact'
 import { useEffect, useRef } from 'preact/hooks'
+import { useBackDismiss } from '../back-dismiss'
 
 /** What a modal considers reachable by Tab. */
 const FOCUSABLE =
@@ -63,6 +64,9 @@ function isAttached(element: HTMLElement | null): element is HTMLElement {
  * (wrapping at both ends, and pulling focus back in if it ever ends up
  * outside); on unmount, restore focus to where it was.
  *
+ * A modal is also what Android's Back button closes, by pressing Escape unless
+ * it passes `back`.
+ *
  * Escape stays each modal's own binding (`useShortcuts` with `capture`), so
  * the staged-Escape ordering is unchanged. Attach the returned ref to the
  * modal's outermost element.
@@ -82,11 +86,14 @@ export function useModalFocus<T extends HTMLElement = HTMLElement>(
     /** A child modal owns Tab while this one is paused. */
     paused?: boolean
     restoreTo?: () => HTMLElement | null
+    /** What Back does instead of pressing Escape: see `back-dismiss.ts`. */
+    back?: (canGoBack: boolean) => void
   } = {},
 ): {
   containerRef: RefObject<T>
 } {
   const containerRef = useRef<T>(null)
+  useBackDismiss(true, options.back, { overlay: true })
   // Read through a ref so a caller can pass an inline closure without
   // remounting the trap effect — and so the resolver sees current state.
   // Written in an effect, never during render.

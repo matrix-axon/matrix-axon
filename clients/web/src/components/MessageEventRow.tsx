@@ -67,6 +67,7 @@ export {
   isStateEvent,
 } from './event-action-eligibility'
 import { appUrl } from '../app-base'
+import { useBackDismiss } from '../back-dismiss'
 
 /** The quick-react palette (a full picker is available behind `+`). */
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '😢']
@@ -856,6 +857,7 @@ export function ReadReceiptsSummary({
 }) {
   const [open, setOpen] = useState(false)
   const root = useRef<HTMLSpanElement>(null)
+  useBackDismiss(open, () => setOpen(false))
 
   // Dismissal must be ready when the popup becomes visible; a passive effect
   // can miss Escape or an outside press delivered before the next paint.
@@ -1124,6 +1126,8 @@ function ReactionChip({
   const longPressTimer = useRef<number | null>(null)
   const suppressNextClick = useRef(false)
   const tooltipId = `reaction-tooltip-${encodeURIComponent(emoji)}-${tally.count}`
+
+  useBackDismiss(tooltipOpen, () => onTooltipChange(emoji, false))
 
   const clearLongPress = () => {
     if (longPressTimer.current !== null) {

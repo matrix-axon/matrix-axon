@@ -2,6 +2,7 @@ import type { ComponentChildren } from 'preact'
 import { useCallback, useEffect, useRef } from 'preact/hooks'
 import { useShortcuts } from '../shortcuts'
 import { BodyPortal } from './BodyPortal'
+import { useBackDismiss } from '../back-dismiss'
 
 /** Kept clear between the menu and the viewport's edges. */
 const EDGE_GAP_PX = 4
@@ -103,6 +104,8 @@ export function ContextMenu({
       window.removeEventListener('resize', resized)
     }
   }, [onClose, place, touch])
+
+  useBackDismiss(true, () => onClose('escape'), { overlay: true })
 
   useShortcuts(
     {

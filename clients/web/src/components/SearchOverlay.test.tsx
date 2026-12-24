@@ -1,10 +1,19 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  vi,
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+} from 'vitest'
 import { App } from '../app'
 import type { components } from '../api/schema'
 import { TEST_BASE_URL, UNKNOWN_BACKUP, testServices } from '../test/services'
+import { fakeBackButton } from '../test/back-button'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const ROOM = '!ops:hs'
@@ -199,6 +208,35 @@ describe('SearchOverlay', () => {
       expect(queryByRole('dialog', { name: 'Search messages' })).toBeNull()
     })
     expect(window.location.search).toBe('')
+  })
+
+  it('leaves by history on Android’s Back, so a second Back cannot reopen it (#1590)', async () => {
+    const back = fakeBackButton()
+    history.replaceState(null, '', '/')
+    const { queryByRole } = render(<App services={testServices()} />)
+    fireEvent.keyDown(document, { key: '/' })
+    await waitFor(() => expect(back.listening()).toBe(true))
+    const historyBack = vi.spyOn(history, 'back')
+
+    back.press({ canGoBack: true })
+
+    expect(historyBack).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(queryByRole('dialog')).toBeNull())
+    expect(window.location.search).toBe('')
+    historyBack.mockRestore()
+  })
+
+  it('closes a search opened by a link, which has no history, on Back', async () => {
+    const back = fakeBackButton()
+    history.replaceState(null, '', '/?search=')
+    const { queryByRole } = render(<App services={testServices()} />)
+    await waitFor(() => expect(back.listening()).toBe(true))
+    const length = history.length
+
+    back.press({ canGoBack: false })
+
+    await waitFor(() => expect(queryByRole('dialog')).toBeNull())
+    expect(history.length).toBe(length)
   })
 
   it('opens with / and the topbar button', async () => {

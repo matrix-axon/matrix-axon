@@ -563,6 +563,13 @@ api.GET(...)`, a background `.then`) must attach a rejection handler: wrap
   The shell mounts at most one of picker, SAS, search, help, or inbox.
   SAS outranks the picker.
   Do not remount `DevicePicker` from `AccountsPage`.
+- **Android's Back button closes the pop-up on top** (#1590,
+  `src/back-dismiss.ts`): a modal or context menu first, otherwise the newest.
+  A modal gets this from `useModalFocus()`, which presses Escape for it, so its
+  Escape binding must close it from wherever focus is. Anything else that opens
+  over the page (menu, popover, side panel) calls `useBackDismiss(open, close)`,
+  or Back backgrounds the app with it still showing. Pass `{ overlay: true }` if
+  it covers the page.
 - **Mobile overlay exits need a real-browser hit-test.** When a mobile flow
   opens content from an overlay or drawer — for example Settings back to a
   room, search result to a timeline, or Room Information member actions to a

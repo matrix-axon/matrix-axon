@@ -56,6 +56,7 @@ import { useTouchHold, type TouchHold } from './use-touch-hold'
 import { rowWindow, scrollToReveal } from './virtual-window'
 import { scrollParentOf } from '../scroll-parent'
 import { appPathOf, appUrl } from '../app-base'
+import { useBackDismiss } from '../back-dismiss'
 
 const FILTERS: { value: RoomFilter; label: string; shortLabel: string }[] = [
   { value: 'all', label: 'All rooms', shortLabel: 'All' },
@@ -149,6 +150,12 @@ export function RoomList() {
   const coarsePointer = useMediaQuery('(pointer: coarse)')
   const actionsMenu = useRef<HTMLDetailsElement>(null)
   const firstRoomAction = useRef<HTMLAnchorElement>(null)
+  const [actionsMenuOpen, setActionsMenuOpen] = useState(false)
+  useBackDismiss(actionsMenuOpen, () => {
+    if (actionsMenu.current !== null) {
+      actionsMenu.current.open = false
+    }
+  })
 
   useEffect(() => {
     void rooms.refresh()
@@ -1076,6 +1083,7 @@ export function RoomList() {
           <details
             class="room-actions-menu"
             ref={actionsMenu}
+            onToggle={(event) => setActionsMenuOpen(event.currentTarget.open)}
             onKeyDown={(event) => {
               if (event.key === 'Escape' && actionsMenu.current?.open) {
                 event.preventDefault()

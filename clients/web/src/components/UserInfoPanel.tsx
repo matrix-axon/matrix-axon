@@ -17,6 +17,7 @@ import { Lightbox, LightboxImage } from './Lightbox'
 import { useModalFocus } from './use-modal-focus'
 import { useStartDm } from './use-start-dm'
 import { UserAvatar } from './UserAvatar'
+import { useBackDismiss } from '../back-dismiss'
 
 type MatrixProfileDto = components['schemas']['MatrixProfileDto']
 type DeviceDto = components['schemas']['DeviceDto']
@@ -168,6 +169,7 @@ export function UserInfoPanel({
    */
   focusClose?: boolean
 }) {
+  useBackDismiss(true, () => onClose('dismiss'))
   const location = useLocation()
   const { api, live } = useServices()
   const reconnects = live.reconnects.value

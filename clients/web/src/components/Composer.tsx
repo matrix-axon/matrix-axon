@@ -60,6 +60,7 @@ import {
   canonicalSlashCommandName,
   type SlashCommandSpec,
 } from '../slash-commands'
+import { useBackDismiss } from '../back-dismiss'
 
 export interface ComposerAutocompleteOption {
   value: string
@@ -487,6 +488,7 @@ export function Composer({
   const attachHoldTimer = useRef<number | null>(null)
   const suppressAttachClick = useRef(false)
   const attachMenu = useRef<HTMLDivElement>(null)
+  useBackDismiss(attachMenuOpen, () => setAttachMenuOpen(false))
 
   const clearAttachHold = () => {
     if (attachHoldTimer.current !== null) {
@@ -708,6 +710,13 @@ export function Composer({
       ? candidate
       : null
   const autocompleteOpen = autocomplete !== null
+  useBackDismiss(autocompleteOpen, () => {
+    if (autocomplete !== null) {
+      setAutocompleteDismissedFor(
+        dismissKey(autocomplete.kind, autocomplete.query),
+      )
+    }
+  })
   const autocompleteKind = autocomplete?.kind ?? null
   const selectedAutocompleteCommand =
     commandMatches[Math.min(selectedCommand, commandMatches.length - 1)]

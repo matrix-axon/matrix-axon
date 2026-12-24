@@ -221,6 +221,11 @@ export function navigate(
   window.dispatchEvent(new PopStateEvent('popstate'))
 }
 
+/** The browser's Back, for the Android button (`back-dismiss.ts`). */
+export function goBack(): void {
+  window.history.back()
+}
+
 /**
  * A page loaded at an address outside the base (the server browsed directly,
  * which serves the app at every path) is moved under it, keeping its path,

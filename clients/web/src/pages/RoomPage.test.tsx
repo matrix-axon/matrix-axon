@@ -37,6 +37,7 @@ import {
 } from '../test/room-details'
 import { TEST_BASE_URL, UNKNOWN_BACKUP, testServices } from '../test/services'
 import { RoomPage } from './RoomPage'
+import { fakeBackButton } from '../test/back-button'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const ROOM = '!room:hs'
@@ -2150,6 +2151,35 @@ describe('RoomPage', () => {
 
     expect(queryByLabelText('State events')).toBeNull()
     expect(queryByLabelText('Jump to date')).toBeNull()
+  })
+
+  it('closes a dialog, then room information, with Android’s Back button (#1590)', async () => {
+    const back = fakeBackButton()
+    const view = renderRoom([event('$1', T0)])
+    await view.findByText('body of $1')
+    const composer = await view.findByLabelText('Message Ops')
+    fireEvent.click(
+      await view.findByRole('button', { name: 'Open room information' }),
+    )
+    await view.findByRole('complementary', { name: 'Room information' })
+    fireEvent.input(composer, { target: { value: '/jump' } })
+    fireEvent.submit(composer.closest('form')!)
+    await view.findByRole('dialog', { name: 'Jump to date' })
+    await waitFor(() => expect(back.listening()).toBe(true))
+    const url = window.location.href
+
+    back.press()
+    await waitFor(() =>
+      expect(view.queryByRole('dialog', { name: 'Jump to date' })).toBeNull(),
+    )
+    expect(view.queryByLabelText('Room information')).not.toBeNull()
+
+    back.press()
+    await waitFor(() =>
+      expect(view.queryByLabelText('Room information')).toBeNull(),
+    )
+    expect(window.location.href).toBe(url)
+    await waitFor(() => expect(back.listening()).toBe(false))
   })
 
   it('jumps to the selected local calendar day from the shell action', async () => {
