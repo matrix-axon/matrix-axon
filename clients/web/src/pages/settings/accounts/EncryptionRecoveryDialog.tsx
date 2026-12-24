@@ -84,8 +84,11 @@ function RecoveryKeyConfirmation({
 }) {
   const { status, copy } = useCopyFeedback()
   const [verifying, setVerifying] = useState(false)
-  const [matches, setMatches] = useState<boolean | null>(null)
+  const [confirmation, setConfirmation] = useState<
+    'paste-required' | 'mismatch' | 'match'
+  >('paste-required')
   const [closing, setClosing] = useState(false)
+  const feedbackId = `recovery-key-feedback-${useId()}`
   const input = useRef<HTMLInputElement>(null)
   const keepOpen = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
@@ -121,7 +124,7 @@ function RecoveryKeyConfirmation({
       type="button"
       class="ghost"
       onClick={() => {
-        setMatches(null)
+        setConfirmation('paste-required')
         setClosing(true)
       }}
     >
@@ -160,9 +163,16 @@ function RecoveryKeyConfirmation({
     )
   }
 
+  function checkKey(value: string, pasted: boolean) {
+    const normalized = value.replace(/\s/g, '')
+    if (normalized === '') return setConfirmation('paste-required')
+    if (normalized !== recoveryKey.replace(/\s/g, ''))
+      return setConfirmation('mismatch')
+    setConfirmation(pasted ? 'match' : 'paste-required')
+  }
+
   return (
     <>
-      <p>Paste the recovery key from where you saved it.</p>
       <label>
         Saved recovery key
         <input
@@ -170,37 +180,44 @@ function RecoveryKeyConfirmation({
           type="password"
           autoComplete="off"
           spellcheck={false}
-          onInput={() => setMatches(null)}
+          aria-describedby={feedbackId}
+          aria-invalid={confirmation === 'mismatch'}
+          onInput={(event) => checkKey(event.currentTarget.value, false)}
           onPaste={(event) => {
             event.preventDefault()
             const pasted = event.clipboardData?.getData('text/plain') ?? ''
             event.currentTarget.value = pasted
-            const normalized = pasted.replace(/\s/g, '')
-            setMatches(
-              normalized !== '' &&
-                normalized === recoveryKey.replace(/\s/g, ''),
-            )
+            checkKey(pasted, true)
           }}
         />
       </label>
-      {matches !== null && (
-        <p role="status">
-          {matches
+      <p
+        id={feedbackId}
+        role="status"
+        class={confirmation === 'mismatch' ? 'field-hint error' : 'field-hint'}
+      >
+        {confirmation === 'mismatch'
+          ? 'The recovery key does not match. Paste the full new key and try again.'
+          : confirmation === 'match'
             ? 'The recovery keys match.'
-            : 'That key does not match. Paste the full new key and try again.'}
-        </p>
-      )}
+            : 'Paste the recovery key from where you saved it to enable Done.'}
+      </p>
       <div class="card-actions">
         <button
           type="button"
           onClick={() => {
-            setMatches(null)
+            setConfirmation('paste-required')
             setVerifying(false)
           }}
         >
           Show recovery key
         </button>
-        <button type="button" disabled={matches !== true} onClick={onDone}>
+        <button
+          type="button"
+          disabled={confirmation !== 'match'}
+          aria-describedby={feedbackId}
+          onClick={onDone}
+        >
           Done
         </button>
         {leave}
