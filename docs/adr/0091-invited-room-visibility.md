@@ -34,9 +34,10 @@ inbox source of truth; reject then sends the same
 successful leave also deletes the invite row (the watcher cannot observe
 positive absence when `get_room` stays `None`).
 
-`join_candidate_invites` (ADR 0040) still auto-joins direct invites from
-known contacts so cross-user SAS verification can proceed. This ADR does not
-change that. Those invites may appear for one poll tick and then vanish.
+At the time of this ADR, `join_candidate_invites` (ADR 0040) auto-joined direct
+invites from known contacts so cross-user SAS verification could proceed.
+ADR 0040 has since been amended (#1384): Axon joins no invite on its own, and
+every invite stays listed until the user accepts or declines it.
 
 ## Decision
 
@@ -132,6 +133,7 @@ Client inbox UI is a separate silo (web first). TUI is out of scope here.
 - A pending invite is listable after restart without mixing into
   `GET /v1/rooms`.
 - Accept/reject stay the existing join/leave verbs.
-- Known-contact DM auto-join is unchanged; those invites may flash in the
-  inbox and then disappear.
+- The invite watcher also feeds ADR 0040: when a pending DM invite turns into a
+  joined room, it has the room subscribed in case it carries a verification
+  request.
 - Stripped events never enter `events` or `room_state`.

@@ -9,7 +9,8 @@ Accept is the existing room join.
 Reject is the existing room leave.
 The web client already shows an Invites row and an `/invites` inbox.
 The TUI had no consumer, so a pending invite was invisible there.
-[ADR 0040](0040-known-contact-dm-auto-join.md) may still auto-join a known-contact DM, which can flash one invite and then remove it.
+When this ADR was written, [ADR 0040](0040-cross-user-sas-verification.md) auto-joined a known-contact DM, which could flash one invite and then remove it.
+That auto-join is gone (#1384), so a DM invite stays until the user answers it.
 This ADR is the TUI consumer.
 It does not change the server.
 
@@ -96,8 +97,7 @@ Live adds are a newest-first list.
 Ones the server also returned stay with the server rows.
 Ones the server omitted stay in front.
 A response that started before a local drop cannot put the row back.
-A known-contact add followed by a removal leaves the inbox empty.
-That flash is allowed.
+An add followed by a removal leaves the inbox empty, for example when another client answers the invite.
 
 ### A reject 504 uses the leave schedule and the invite list
 
@@ -143,6 +143,5 @@ A held repeat reject returns before that busy check and does not clear a join wa
 - A reject the homeserver has not answered yet stays visible and settles from the invite list on the leave schedule.
 - An accept the homeserver has not answered yet uses the room-list watch, re-reads the invite list, and leaves the composer alone.
 - A logged-out account's pending reject is not settled by a list that omits that account.
-- Known-contact DM invites may still appear for one update and then disappear.
 - Selectable room navigation is unchanged.
 - Reject is the `reject_invite` shortcut, `r` by default, and it asks before it sends the leave.

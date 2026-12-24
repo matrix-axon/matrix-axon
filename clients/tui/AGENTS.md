@@ -162,7 +162,6 @@
   A `504` closes the popup, watches the room list when the room is not listed yet, re-reads the invite list immediately and twice more on those same delays, and does not restore `/join` into the composer.
   `/join` does not issue those invite reads.
   The timed-out room-list follow-up is one helper for both `/join` and an inbox accept.
-- A known-contact DM invite may still flash and then disappear (ADR 0040).
 - The startup invite read is spawned beside the room fetch.
   Applying it does not advance bootstrap.
   Login, logout, recover, backup enable, and delete request the list again after they refresh accounts.

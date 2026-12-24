@@ -1,6 +1,7 @@
 # ADR 0122 — A load gate between axon's background work and the homeserver
 
-Status: accepted (#749); steps 1 and 2 implemented, as amended below
+Status: accepted (#749); steps 1 and 2 implemented, as amended below.
+The DM auto-join that this ADR lists as a caller no longer exists (#1384, ADR 0040).
 
 ## Context
 
@@ -369,7 +370,7 @@ precondition sits in the crypto store, which is not public API.
   back verification, invites and unread counts for as long as the gate stayed
   shut, so the sweep now runs as its own task, drained with the re-decryption
   queue.
-- **DM auto-join** runs inside the account's `select!` loop, so it waits for a
+- **DM auto-join** (since removed, #1384) runs inside the account's `select!` loop, so it waits for a
   permit only briefly: while the breaker is closed it queues for up to 10 s,
   and a busy gate admits it in turn behind the background requests already
   queued. A breaker that is not closed, or slots that stay full for those

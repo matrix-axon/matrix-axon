@@ -183,15 +183,14 @@ pub(crate) fn new_registry() -> FlowRegistry {
     Arc::new(Mutex::new(HashMap::new()))
 }
 
-/// How long a freshly-joined candidate invite room stays explicitly subscribed
-/// while we wait for a verification request to arrive in it. Element creates a DM
-/// and sends the `m.key.verification.request` within seconds; if none arrives in
-/// this window the room is dropped from the explicit subscription set (the Matrix
-/// spec allows a request up to 10 minutes, but a real verification DM produces the
-/// request immediately — a longer wait only keeps unrelated DMs subscribed).
+/// How long a DM stays explicitly subscribed after the user accepts its invite,
+/// while we wait for a verification request to arrive in it. A client that wants
+/// to verify someone creates the DM and sends the `m.key.verification.request`
+/// within seconds, so the request is normally there before the user accepts. A
+/// longer wait only keeps unrelated DMs subscribed.
 const CANDIDATE_TTL: Duration = Duration::from_secs(90);
 
-/// The Matrix verification request lifetime. Candidate invites can be dropped
+/// The Matrix verification request lifetime. Candidate rooms can be dropped
 /// from explicit subscriptions quickly, but a real request event that temporarily
 /// outruns device-key availability must keep its room subscribed for the protocol
 /// retry window.
@@ -256,16 +255,10 @@ const START_SAS_RETRY_DELAY: Duration = Duration::from_secs(2);
 #[cfg(test)]
 const START_SAS_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-/// How long a direct invite that failed the known-contact gate is remembered, so
-/// `join_candidate_invites` doesn't re-scan it (an `O(joined_rooms)` membership
-/// walk) on every 5s poll. Bounded so a membership change — we later share a room
-/// with the inviter — is eventually reconsidered.
-const REJECTED_INVITE_TTL: Duration = Duration::from_secs(300);
-
 /// A set of keys each carrying an expiry deadline; expired keys are pruned lazily
 /// on read, so membership reflects only un-expired entries with no background
 /// sweep. This collapses the otherwise-identical `Instant`-deadline maps in this
-/// module (candidate rooms, handled event ids, rejected invites) into one place.
+/// module (candidate rooms, pending requests, handled event ids) into one place.
 ///
 /// (The terminal-flow grace sweep in [`sweep_expired`] is intentionally *not* built
 /// on this: it retains domain entries of the flow registry by a `terminal_at`
@@ -326,11 +319,11 @@ impl<K: Eq + Hash + Clone> TtlSet<K> {
 /// outside the window receives no timeline events, so the verification request /
 /// ready / accept / mac events never reach the handlers.
 ///
-/// This holds only **candidate** rooms — DMs freshly joined from an invite that
-/// may carry an incoming verification request — each with a TTL. The rooms of
+/// This holds only **candidate** rooms — DMs whose invite the user just accepted,
+/// which may carry an incoming verification request — each with a TTL. The rooms of
 /// *active* flows are derived separately from the flow registry
 /// ([`active_flow_rooms`]); the loop subscribes the union of the two. The set is
-/// therefore bounded by concurrent verifications plus recently-invited DMs, never
+/// therefore bounded by concurrent verifications plus recently-accepted DMs, never
 /// the whole DM list (the blast radius that sank the earlier attempt).
 ///
 /// `RoomListService::set_room_subscriptions` *replaces* all prior explicit
@@ -343,7 +336,7 @@ pub(crate) struct VerificationRooms {
 
 #[derive(Default)]
 struct AccountRooms {
-    /// Candidate invite rooms, each expiring from the subscription set after
+    /// Candidate rooms, each expiring from the subscription set after
     /// [`CANDIDATE_TTL`].
     candidates: TtlSet<OwnedRoomId>,
     /// Rooms that have already delivered an in-room verification request, but the
@@ -351,10 +344,6 @@ struct AccountRooms {
     /// not arrived). Kept subscribed for the request lifetime, decoupled from the
     /// short candidate-invite window.
     pending_requests: TtlSet<OwnedRoomId>,
-    /// Invites recently rejected by the direct/known-contact gate, so
-    /// `join_candidate_invites` skips re-evaluating them every poll
-    /// ([`REJECTED_INVITE_TTL`]).
-    rejected: TtlSet<OwnedRoomId>,
     /// The current run's resubscribe waker, set by [`VerificationRooms::register`].
     waker: Option<RoomWaker>,
     next_run_id: u64,
@@ -391,12 +380,12 @@ impl VerificationRooms {
     }
 
     /// Drop the account's resubscribe waker (its run is tearing down) but **keep**
-    /// its candidate rooms. A candidate is a DM we've already *joined* from an
-    /// invite and are holding subscribed while we wait for its
-    /// `m.key.verification.request`; on a supervised restart inside that window the
-    /// room is in `joined_rooms()`, not `invited_rooms()`, so `join_candidate_invites`
-    /// can't re-add it — clearing it here would strand the verification with no
-    /// recovery. The candidates self-expire via their TTL, and the new run's
+    /// its candidate rooms. A candidate is a DM whose invite the user accepted and
+    /// that we are holding subscribed while we wait for its
+    /// `m.key.verification.request`; on a supervised restart inside that window its
+    /// `room_invites` row is already gone, so the invite watcher can't re-add it —
+    /// clearing it here would strand the verification with no recovery. The
+    /// candidates self-expire via their TTL, and the new run's
     /// [`register`](Self::register) re-attaches a waker and replays them.
     pub(crate) fn unregister(&self, account_id: Uuid, run_id: u64) {
         if let Some(entry) = self
@@ -419,33 +408,13 @@ impl VerificationRooms {
         }
     }
 
-    /// Add (or refresh the TTL of) a candidate invite room and wake the loop.
+    /// Add (or refresh the TTL of) a candidate room and wake the loop.
     pub(crate) fn add_candidate(&self, account_id: Uuid, room_id: OwnedRoomId) {
         let mut guard = self.inner.lock().expect("verification rooms poisoned");
         let entry = guard.entry(account_id).or_default();
         if entry.candidates.insert(room_id, CANDIDATE_TTL) {
             Self::wake_entry(entry);
         }
-    }
-
-    /// Whether `room_id` is a direct invite we recently rejected for failing the
-    /// known-contact gate, so the poll can skip re-scanning it until the memo
-    /// lapses (see [`REJECTED_INVITE_TTL`]).
-    pub(crate) fn is_recently_rejected(&self, account_id: Uuid, room_id: &RoomId) -> bool {
-        let mut guard = self.inner.lock().expect("verification rooms poisoned");
-        guard
-            .get_mut(&account_id)
-            .is_some_and(|entry| entry.rejected.contains(&room_id.to_owned()))
-    }
-
-    /// Memoize a direct invite as rejected by the known-contact gate.
-    pub(crate) fn mark_rejected(&self, account_id: Uuid, room_id: OwnedRoomId) {
-        let mut guard = self.inner.lock().expect("verification rooms poisoned");
-        guard
-            .entry(account_id)
-            .or_default()
-            .rejected
-            .insert(room_id, REJECTED_INVITE_TTL);
     }
 
     /// Keep a room subscribed after a real in-room request arrived but before the
@@ -2691,10 +2660,9 @@ mod tests {
 
     /// A supervised restart must not strand a joined-but-not-yet-requested candidate
     /// DM: `unregister` drops only the waker, leaving live candidates for the next
-    /// run to replay (ADR 0040). Rejected-invite memoization is also exercised. Pure
-    /// in-memory; no DB.
+    /// run to replay (ADR 0040). Pure in-memory; no DB.
     #[test]
-    fn verification_rooms_unregister_keeps_candidates_and_memoizes_rejects() {
+    fn verification_rooms_unregister_keeps_candidates() {
         let account_id = Uuid::new_v4();
         let room: OwnedRoomId = "!cand:localhost".try_into().unwrap();
         let rooms = VerificationRooms::new();
@@ -2705,13 +2673,7 @@ mod tests {
         rooms.unregister(account_id, run_id);
 
         // The candidate survives the teardown so the new run re-subscribes it.
-        assert_eq!(rooms.live_candidates(account_id), vec![room.clone()]);
-
-        // A rejected invite is remembered (skips the per-poll membership rescan).
-        let other: OwnedRoomId = "!noshare:localhost".try_into().unwrap();
-        assert!(!rooms.is_recently_rejected(account_id, &other));
-        rooms.mark_rejected(account_id, other.clone());
-        assert!(rooms.is_recently_rejected(account_id, &other));
+        assert_eq!(rooms.live_candidates(account_id), vec![room]);
     }
 
     #[test]

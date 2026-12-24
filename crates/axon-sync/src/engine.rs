@@ -29,14 +29,13 @@ use axon_store::{
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::deserialized_responses::EncryptionInfo;
 use matrix_sdk::event_handler::{Ctx, RawEvent};
-use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::events::room_key::withheld::ToDeviceRoomKeyWithheldEvent;
 use matrix_sdk::ruma::events::{
     AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, AnySyncEphemeralRoomEvent,
     AnySyncStateEvent, AnySyncTimelineEvent,
 };
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_ui::room_list_service::{RoomListService, State as RoomListState};
 use matrix_sdk_ui::sync_service::{State, SyncService};
@@ -1868,8 +1867,8 @@ async fn forward_ephemeral_event(
     let _ = ctx.live_tx.send(LiveFrame::Ephemeral(frame));
 }
 
-/// How often the sync loop polls for new verification candidate invites and
-/// re-derives the explicit subscription set (ADR 0040).
+/// How often the sync loop re-derives the explicit subscription set, which is
+/// what drops expired verification candidates from it (ADR 0040).
 const VERIFICATION_POLL: Duration = Duration::from_secs(5);
 
 /// How often [`watch_unread_counts`] re-walks every joined room as a
@@ -1889,15 +1888,10 @@ const UNREAD_COUNTS_SWEEP_CONCURRENCY: usize = 8;
 /// generous — but it is a background sweep, and nothing waits on it.
 const UPSTREAM_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How long a homeserver-gate caller inside a loop with other work (the DM
-/// auto-join and the upstream room probe) waits its turn at a busy gate before
-/// deferring to its next pass (ADR 0122). A shut gate defers it at once.
+/// How long the upstream room probe, whose loop has other work, waits its turn
+/// at a busy homeserver gate before deferring to its next pass (ADR 0122). A
+/// shut gate defers it at once.
 const GATE_TURN_WAIT: Duration = Duration::from_secs(10);
-
-/// Bound on one known-contact DM auto-join in [`join_candidate_invites`]. The
-/// SDK's own 30 s timeout is per attempt and it retries a 5xx, so without this
-/// the join could hold its gate permit (and the sync loop) for many minutes.
-const CANDIDATE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How many suspect rooms one reconcile pass probes. Each probe is an upstream
 /// round trip, and suspicion accrues only from a *failed* room-scoped call, so
@@ -2231,136 +2225,8 @@ fn unread_messages_increased(
     snapshot.messages > cached.unwrap_or_default().messages
 }
 
-/// Cap on candidate invites auto-joined per [`VERIFICATION_POLL`]. A backlog of
-/// direct invites must not translate into an unbounded join + explicit-subscribe
-/// spike — the blast radius ADR 0040 exists to avoid. Anything past the cap is
-/// left for a later poll. Sized well above the handful of concurrent verifications
-/// a real session runs.
-const MAX_CANDIDATE_JOINS_PER_POLL: usize = 8;
-
-/// Whether we currently share a joined room with `user_id`. Reads local state only
-/// (`get_member_no_sync`, no network) and short-circuits on the first shared room.
-///
-/// The `Join` membership check matters: `get_member_no_sync` returns a member for
-/// *any* user with a stored `m.room.member` event, including ones who have since
-/// left or been kicked/banned. Without it, a former co-member would still pass the
-/// consent gate and could make this account auto-join a DM by inviting it — the
-/// exact bypass the gate exists to prevent.
-async fn shares_joined_room(client: &Client, user_id: &UserId) -> bool {
-    for room in client.joined_rooms() {
-        if matches!(
-            room.get_member_no_sync(user_id).await,
-            Ok(Some(member)) if *member.membership() == MembershipState::Join
-        ) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Join pending direct invites **from known contacts** and register them as TTL'd
-/// candidate verification rooms (ADR 0040). Cross-user verification creates/uses a
-/// DM and invites us; until we join, the room's timeline — carrying the
-/// `m.key.verification.request` — is never delivered.
-///
-/// Two gates keep this from reintroducing the blast radius this PR exists to fix,
-/// and from being abusable. This mirrors how Element scopes verification: you
-/// verify a user from a room you already share, and Element does not silently
-/// auto-join an arbitrary invite to receive one.
-///
-///   * **Known-contact only.** We auto-join a direct invite only when we already
-///     share a joined room with the inviter — the only users a verification is
-///     meaningful with. This denies an arbitrary user the ability to make this
-///     account silently join a DM just by inviting it (the consent concern).
-///   * **Per-poll cap.** At most [`MAX_CANDIDATE_JOINS_PER_POLL`] invites are
-///     joined per poll, so a backlog can't produce an unbounded join + subscribe
-///     spike; the remainder is picked up on subsequent polls.
-///
-/// Each joined room is still tracked as a short-lived candidate, so a
-/// non-verification invite drops out of the explicit subscription set shortly
-/// after rather than being parked there forever. An invite that fails the
-/// direct/known-contact gates is memoized as rejected, so a standing non-candidate
-/// invite doesn't re-run the same checks every poll.
-async fn join_candidate_invites(
-    client: &Client,
-    gate: &Arc<HomeserverGate>,
-    account_id: Uuid,
-    rooms: &VerificationRooms,
-) {
-    let mut joined = 0usize;
-    for room in client.invited_rooms() {
-        if joined >= MAX_CANDIDATE_JOINS_PER_POLL {
-            tracing::debug!(
-                %account_id,
-                "candidate-invite join cap reached this poll; deferring remaining invites"
-            );
-            break;
-        }
-        let room_id = room.room_id().to_owned();
-        // Skip invites already rejected within the memo window — avoids re-running
-        // the membership scan on the same standing non-contact invite every poll.
-        if rooms.is_recently_rejected(account_id, &room_id) {
-            continue;
-        }
-        if !room.is_direct().await.unwrap_or(false) {
-            rooms.mark_rejected(account_id, room_id);
-            continue;
-        }
-        let inviter_id = match room.invite_details().await {
-            Ok(invite) => invite.inviter_id,
-            Err(err) => {
-                tracing::warn!(%account_id, %room_id, error = %err,
-                    "failed to read invite details; skipping candidate invite");
-                continue;
-            }
-        };
-        if !shares_joined_room(client, &inviter_id).await {
-            tracing::debug!(%account_id, %room_id, %inviter_id,
-                "ignoring direct invite from a user we share no room with (not a verification candidate)");
-            rooms.mark_rejected(account_id, room_id);
-            continue;
-        }
-        // This runs inside the account's select loop, so it waits for the
-        // homeserver gate (ADR 0122) only briefly: a busy gate admits it in
-        // turn, and a shut one defers the invite to a later poll.
-        let Some(permit) = gate
-            .acquire_briefly(CANDIDATE_JOIN_TIMEOUT, GATE_TURN_WAIT)
-            .await
-        else {
-            tracing::debug!(%account_id, %room_id,
-                "homeserver gate shut; deferring verification candidate invite");
-            break;
-        };
-        let result =
-            tokio::time::timeout(CANDIDATE_JOIN_TIMEOUT, client.join_room_by_id(&room_id)).await;
-        permit.finish(outcome_of(&result));
-        match result {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
-                tracing::warn!(%account_id, %room_id, error = %err, "failed to join verification candidate invite");
-                continue;
-            }
-            Err(_elapsed) => {
-                // The homeserver may still complete the join, and the room then
-                // leaves `invited_rooms()`, so this poll is the last chance to
-                // track it. A candidate that never joined is harmless: it only
-                // widens the subscription set until it expires, and a still
-                // standing invite is retried next poll.
-                tracing::warn!(%account_id, %room_id, timeout_secs = CANDIDATE_JOIN_TIMEOUT.as_secs(),
-                    "joining verification candidate invite timed out; tracking it in case the join completes");
-                rooms.add_candidate(account_id, room_id);
-                continue;
-            }
-        }
-        joined += 1;
-        tracing::info!(%account_id, %room_id, %inviter_id,
-            "joined direct invite from known contact as verification candidate");
-        rooms.add_candidate(account_id, room_id);
-    }
-}
-
 /// Re-derive the explicit subscription set (active-flow rooms ∪ live candidate
-/// invites) and, **only if it changed**, push it to the sliding-sync service (ADR
+/// rooms) and, **only if it changed**, push it to the sliding-sync service (ADR
 /// 0040). `set_room_subscriptions` makes the subscription set exactly the rooms
 /// it is given, so the loop re-sends the whole union rather than a delta. Under
 /// matrix-sdk 0.18 it also cleared and recreated every subscription and
@@ -2370,7 +2236,7 @@ async fn join_candidate_invites(
 /// actually moved, so the guard is now an optimization rather than the thing
 /// keeping sync alive; it stays because skipping the call entirely is still
 /// cheaper. The set is bounded by concurrent verifications plus
-/// recently-invited DMs, never the whole DM list.
+/// recently-accepted DM invites, never the whole DM list.
 async fn maybe_resubscribe_verification_rooms(
     rls: &RoomListService,
     registry: &FlowRegistry,
@@ -2894,14 +2760,15 @@ async fn run_account(
         account.account_id,
         account.user_id.clone(),
         live_tx.clone(),
+        verification_rooms.clone(),
         invites_cancel.clone(),
     ));
 
     // Cross-user verification room delivery (ADR 0040): register this run's
-    // resubscribe waker, and poll for new candidate invites. The sliding-sync
+    // resubscribe waker, and poll to expire candidates. The sliding-sync
     // selective window (rank 0..=19) delivers no timeline events to a DM outside
     // it, so a verification request in such a room never reaches the handlers; the
-    // explicit subscription (active-flow rooms ∪ candidate invites) forces delivery.
+    // explicit subscription (active-flow rooms ∪ candidate rooms) forces delivery.
     let rls = sync_service.room_list_service();
     let (verification_room_run_id, mut sub_rx) = verification_rooms.register(account.account_id);
     let mut subscribed: HashSet<OwnedRoomId> = HashSet::new();
@@ -2964,10 +2831,8 @@ async fn run_account(
                     &rls, verifications, verification_rooms, account.account_id, &mut subscribed,
                 ).await;
             }
-            // Periodically join fresh verification-DM invites and expire stale
-            // candidates from the subscription set.
+            // Periodically expire stale candidates from the subscription set.
             _ = verification_poll.tick() => {
-                join_candidate_invites(&client, &gate, account.account_id, verification_rooms).await;
                 maybe_resubscribe_verification_rooms(
                     &rls, verifications, verification_rooms, account.account_id, &mut subscribed,
                 ).await;
@@ -4348,6 +4213,10 @@ async fn watch_unread_counts(
 /// queued rather than missed. React to every notable update (no dedicated
 /// invite reason bit) and dedup on the display snapshot. A `Lagged` gap is
 /// self-healing via the next update or the periodic re-sweep.
+///
+/// It never joins a room. When the user accepts a DM invite, in any client, it
+/// makes the room a verification candidate (ADR 0040, [`settle_invite`]).
+#[allow(clippy::too_many_arguments)]
 async fn watch_invites(
     client: Client,
     store: Store,
@@ -4355,6 +4224,7 @@ async fn watch_invites(
     account_id: Uuid,
     account_user_id: String,
     live_tx: broadcast::Sender<LiveFrame>,
+    verification_rooms: VerificationRooms,
     cancel: CancellationToken,
 ) {
     let last: Mutex<InvitesCache> = Mutex::new(seed_invites_cache(&store, account_id).await);
@@ -4368,6 +4238,7 @@ async fn watch_invites(
         &account_user_id,
         &live_tx,
         &last,
+        &verification_rooms,
     )
     .await;
 
@@ -4389,6 +4260,7 @@ async fn watch_invites(
                     &account_user_id,
                     &live_tx,
                     &last,
+                    &verification_rooms,
                 )
                 .await;
             }
@@ -4403,6 +4275,7 @@ async fn watch_invites(
                             &account_user_id,
                             &live_tx,
                             &last,
+                            &verification_rooms,
                         )
                         .await;
                     }
@@ -4466,24 +4339,28 @@ fn parse_invite_rows(
 /// notable update or sweep sees `get_room` return a room whose
 /// `state() != Invited`. `get_room` returning `None` is **not** treated
 /// as withdrawn here (ADR 0091: that is a hydration miss, not absence).
+///
+/// Returns whether this dropped a DM invite. A deleted row the cache did not
+/// hold (it was unseeded) counts as one, since nothing says it was not.
 async fn drop_invite_if_known(
     store: &Store,
     account_id: Uuid,
     room_id: &RoomId,
     live_tx: &broadcast::Sender<LiveFrame>,
     last: &Mutex<InvitesCache>,
-) {
+) -> bool {
     {
         // Only a cache known to mirror the table can rule the delete out.
         // While unseeded, fall through and let the store answer.
         let cache = last.lock().expect("invites cache lock");
         if cache.seeded && !cache.rows.contains_key(room_id) {
-            return;
+            return false;
         }
     }
     match store.delete_room_invite(account_id, room_id.as_str()).await {
         Ok(deleted) => {
-            last.lock()
+            let cached = last
+                .lock()
                 .expect("invites cache lock")
                 .rows
                 .remove(room_id);
@@ -4494,13 +4371,44 @@ async fn drop_invite_if_known(
                     room_id: room_id.as_str().to_owned(),
                 }));
             }
+            cached.map_or(deleted, |invite| invite.is_direct)
         }
         Err(err) => {
             tracing::warn!(%account_id, %room_id, error = %err, "failed to delete pending invite");
+            false
         }
     }
 }
 
+/// Drop the pending invite of a `room` that is no longer `Invited`, and if it
+/// was a DM the user joined, hold the room subscribed for a while (ADR 0040).
+///
+/// To verify a user they have no DM with, a client creates one, invites them and
+/// sends the `m.key.verification.request` into it. That event is not readable
+/// before the join, and after it a room outside the sliding-sync window gets no
+/// timeline events. The `room_invites` row is what tells an accepted invite from
+/// any other joined room, and it survives a restart.
+async fn settle_invite(
+    room: &Room,
+    store: &Store,
+    account_id: Uuid,
+    live_tx: &broadcast::Sender<LiveFrame>,
+    last: &Mutex<InvitesCache>,
+    verification_rooms: &VerificationRooms,
+) {
+    let room_id = room.room_id();
+    let was_direct = drop_invite_if_known(store, account_id, room_id, live_tx, last).await;
+    if was_direct && room.state() == RoomState::Joined {
+        tracing::info!(
+            %account_id,
+            %room_id,
+            "DM invite accepted; subscribing to the room in case it carries a verification request"
+        );
+        verification_rooms.add_candidate(account_id, room_id.to_owned());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn capture_invite(
     room: &Room,
     store: &Store,
@@ -4509,10 +4417,11 @@ async fn capture_invite(
     account_user_id: &str,
     live_tx: &broadcast::Sender<LiveFrame>,
     last: &Mutex<InvitesCache>,
+    verification_rooms: &VerificationRooms,
 ) {
     let room_id = room.room_id().to_owned();
     if room.state() != RoomState::Invited {
-        drop_invite_if_known(store, account_id, &room_id, live_tx, last).await;
+        settle_invite(room, store, account_id, live_tx, last, verification_rooms).await;
         return;
     }
 
@@ -4629,6 +4538,7 @@ async fn capture_invite(
 /// the SDK has hydrated some but not all of them; the row is only re-created
 /// later with a fresh `invited_at`, re-sorting the user's inbox. Every delete
 /// here needs per-room evidence instead.
+#[allow(clippy::too_many_arguments)]
 async fn sweep_invites(
     client: &Client,
     store: &Store,
@@ -4637,6 +4547,7 @@ async fn sweep_invites(
     account_user_id: &str,
     live_tx: &broadcast::Sender<LiveFrame>,
     last: &Mutex<InvitesCache>,
+    verification_rooms: &VerificationRooms,
 ) {
     use futures_util::stream::{self, StreamExt};
 
@@ -4672,7 +4583,7 @@ async fn sweep_invites(
     for room_id in known_ids {
         match client.get_room(&room_id) {
             Some(room) if room.state() != RoomState::Invited => {
-                drop_invite_if_known(store, account_id, &room_id, live_tx, last).await;
+                settle_invite(&room, store, account_id, live_tx, last, verification_rooms).await;
             }
             Some(_) | None => {}
         }
@@ -4696,10 +4607,297 @@ async fn sweep_invites(
                 account_user_id,
                 live_tx,
                 last,
+                verification_rooms,
             )
             .await;
         })
         .await;
+}
+
+/// [`watch_invites`] against a real SDK client and a stub homeserver: only the
+/// user answers an invite, and accepting a DM makes it a verification candidate
+/// (#1384, ADR 0040).
+#[cfg(test)]
+mod invite_watcher_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use axon_core::LiveFrame;
+    use axon_store::{Account, Store};
+    use axum::{extract::Request, Json, Router};
+    use matrix_sdk::authentication::matrix::MatrixSession;
+    use matrix_sdk::config::SyncSettings;
+    use matrix_sdk::ruma::OwnedRoomId;
+    use matrix_sdk::store::RoomLoadSettings;
+    use matrix_sdk::{Client, RoomState, SessionMeta, SessionTokens};
+    use serde_json::{json, Value};
+    use tokio::sync::broadcast;
+    use tokio::task::JoinHandle;
+    use tokio_util::sync::CancellationToken;
+    use uuid::Uuid;
+
+    use super::watch_invites;
+    use crate::manager::ClientManager;
+    use crate::verification::VerificationRooms;
+    use axon_core::SyncConfig;
+
+    /// What the stub homeserver serves next and has received.
+    #[derive(Default)]
+    struct Homeserver {
+        rooms: Mutex<Value>,
+        requests: Mutex<Vec<String>>,
+    }
+
+    struct Fixture {
+        homeserver: Arc<Homeserver>,
+        client: Client,
+        store: Store,
+        account: Account,
+        room_id: OwnedRoomId,
+        live_tx: broadcast::Sender<LiveFrame>,
+        candidates: VerificationRooms,
+    }
+
+    struct Watcher {
+        frames: broadcast::Receiver<LiveFrame>,
+        cancel: CancellationToken,
+        handle: JoinHandle<()>,
+    }
+
+    impl Watcher {
+        async fn next_frame(&mut self) -> LiveFrame {
+            tokio::time::timeout(Duration::from_secs(10), self.frames.recv())
+                .await
+                .expect("the watcher announces the change")
+                .unwrap()
+        }
+
+        /// The watcher finishes the update it is on before it stops.
+        async fn stop(self) {
+            self.cancel.cancel();
+            self.handle.await.unwrap();
+        }
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let store = Store::connect(&std::env::var("DATABASE_URL").unwrap(), 5)
+                .await
+                .unwrap();
+            let user_id = format!("@invited-{}:localhost", Uuid::new_v4());
+
+            let homeserver = Arc::new(Homeserver::default());
+            let app = Router::new().fallback({
+                let homeserver = homeserver.clone();
+                move |request: Request| async move {
+                    let path = request.uri().path().to_owned();
+                    let body = if path.ends_with("/sync") {
+                        // The SDK skips a response whose token it has seen.
+                        json!({
+                            "next_batch": Uuid::new_v4().to_string(),
+                            "rooms": homeserver.rooms.lock().unwrap().take(),
+                        })
+                    } else {
+                        json!({})
+                    };
+                    homeserver.requests.lock().unwrap().push(path);
+                    Json(body)
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+            let account = store.upsert_account(&user_id, &url).await.unwrap();
+            let client = Client::builder()
+                .homeserver_url(url)
+                .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+                .request_config(matrix_sdk::config::RequestConfig::new().disable_retry())
+                .build()
+                .await
+                .unwrap();
+            client
+                .matrix_auth()
+                .restore_session(
+                    MatrixSession {
+                        meta: SessionMeta {
+                            user_id: user_id.parse().unwrap(),
+                            device_id: "INVITETEST".into(),
+                        },
+                        tokens: SessionTokens {
+                            access_token: "fixture-token".to_owned(),
+                            refresh_token: None,
+                        },
+                    },
+                    RoomLoadSettings::default(),
+                )
+                .await
+                .unwrap();
+            Self {
+                homeserver,
+                client,
+                store,
+                account,
+                room_id: "!invite:localhost".try_into().unwrap(),
+                live_tx: broadcast::channel(16).0,
+                candidates: VerificationRooms::new(),
+            }
+        }
+
+        fn watch(&self) -> Watcher {
+            let cancel = CancellationToken::new();
+            let config = SyncConfig {
+                data_dir: std::env::temp_dir().join("axon-invite-test"),
+                store_key: Some("test-key".to_owned()),
+                ..SyncConfig::default()
+            };
+            Watcher {
+                frames: self.live_tx.subscribe(),
+                handle: tokio::spawn(watch_invites(
+                    self.client.clone(),
+                    self.store.clone(),
+                    ClientManager::new(self.store.clone(), config),
+                    self.account.account_id,
+                    self.account.user_id.clone(),
+                    self.live_tx.clone(),
+                    self.candidates.clone(),
+                    cancel.clone(),
+                )),
+                cancel,
+            }
+        }
+
+        /// Sync a response in which our membership of the room is `membership`.
+        async fn sync_membership(&self, membership: &str, is_direct: bool) {
+            let member = json!({
+                "type": "m.room.member",
+                "state_key": self.account.user_id,
+                "sender": if membership == "invite" {
+                    "@peer:localhost"
+                } else {
+                    self.account.user_id.as_str()
+                },
+                "event_id": format!("${membership}"),
+                "origin_server_ts": 1,
+                "content": { "membership": membership, "is_direct": is_direct },
+            });
+            let (section, room) = match membership {
+                "invite" => ("invite", json!({ "invite_state": { "events": [member] } })),
+                _ => (
+                    membership,
+                    json!({ "timeline": { "events": [member] }, "state": { "events": [] } }),
+                ),
+            };
+            *self.homeserver.rooms.lock().unwrap() =
+                json!({ section: { self.room_id.as_str(): room } });
+            self.client
+                .sync_once(SyncSettings::new().timeout(Duration::ZERO))
+                .await
+                .unwrap();
+        }
+
+        fn state(&self) -> RoomState {
+            self.client.get_room(&self.room_id).unwrap().state()
+        }
+
+        fn candidates(&self) -> Vec<OwnedRoomId> {
+            self.candidates.live_candidates(self.account.account_id)
+        }
+
+        async fn is_listed(&self) -> bool {
+            let invites = self
+                .store
+                .room_invite_snapshots(self.account.account_id)
+                .await
+                .unwrap();
+            invites.iter().any(|(id, _)| id == self.room_id.as_str())
+        }
+
+        async fn finish(self) {
+            let requests = self.homeserver.requests.lock().unwrap().clone();
+            assert!(
+                !requests.iter().any(|path| path.contains("/join")),
+                "axon joined a room on its own: {requests:?}"
+            );
+            self.store
+                .delete_account_row(self.account.account_id)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// `answer` is how the invite is answered, in some other client.
+    async fn is_candidate_after(is_direct: bool, answer: &str) -> bool {
+        let fixture = Fixture::new().await;
+        let mut watcher = fixture.watch();
+
+        fixture.sync_membership("invite", is_direct).await;
+        assert!(matches!(
+            watcher.next_frame().await,
+            LiveFrame::InviteAdded(frame) if frame.is_direct == is_direct
+        ));
+        assert!(fixture.is_listed().await);
+        assert_eq!(fixture.state(), RoomState::Invited);
+        assert!(
+            fixture.candidates().is_empty(),
+            "a pending invite is not a candidate"
+        );
+
+        fixture.sync_membership(answer, is_direct).await;
+        assert!(matches!(
+            watcher.next_frame().await,
+            LiveFrame::InviteRemoved(_)
+        ));
+        watcher.stop().await;
+        assert!(!fixture.is_listed().await);
+        let candidates = fixture.candidates();
+        let is_candidate = candidates == std::slice::from_ref(&fixture.room_id);
+        assert!(is_candidate || candidates.is_empty());
+        fixture.finish().await;
+        is_candidate
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn an_accepted_dm_invite_becomes_a_verification_candidate() {
+        assert!(is_candidate_after(true, "join").await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn an_accepted_room_invite_is_no_candidate() {
+        assert!(!is_candidate_after(false, "join").await);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_declined_dm_invite_is_no_candidate() {
+        assert!(!is_candidate_after(true, "leave").await);
+    }
+
+    /// The user can accept in another client while Axon is down. The stored
+    /// invite is then what tells the room from any other joined one.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_dm_invite_accepted_between_runs_becomes_a_candidate() {
+        let fixture = Fixture::new().await;
+        let mut watcher = fixture.watch();
+        fixture.sync_membership("invite", true).await;
+        watcher.next_frame().await;
+        watcher.stop().await;
+
+        fixture.sync_membership("join", true).await;
+        assert!(fixture.candidates().is_empty());
+
+        let mut watcher = fixture.watch();
+        assert!(matches!(
+            watcher.next_frame().await,
+            LiveFrame::InviteRemoved(_)
+        ));
+        watcher.stop().await;
+        assert_eq!(fixture.candidates(), std::slice::from_ref(&fixture.room_id));
+        fixture.finish().await;
+    }
 }
 
 #[cfg(test)]
