@@ -19,11 +19,13 @@ import (
 	"go.etcd.io/bbolt"
 )
 
-const (
-	phoneToken  = "a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718a1b2c3d4e5f60718"
-	tabletToken = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	fcmToken    = "synthetic:fcm-registration_token"
+// Hex like a real APNs token, and visibly synthetic.
+var (
+	phoneToken  = strings.Repeat("a1", 32)
+	tabletToken = strings.Repeat("b2", 32)
 )
+
+const fcmToken = "synthetic:fcm-registration_token"
 
 // testGateway drives the whole v1 handler over a real store file. The provider
 // is a function, so a test can answer late or act while a push is in flight.
@@ -743,7 +745,7 @@ func TestRemoteSource(t *testing.T) {
 func TestEnrollmentRequestBoundary(t *testing.T) {
 	t.Parallel()
 	g := newTestGateway(t, nil)
-	const device = `"installation_id":"home","attempt_id":"a","provider":"apns","environment":"production","device_token":"` + phoneToken + `"`
+	device := `"installation_id":"home","attempt_id":"a","provider":"apns","environment":"production","device_token":"` + phoneToken + `"`
 	const fcm = `"installation_id":"home","attempt_id":"a","provider":"fcm","device_token":"token"`
 	for name, test := range map[string]struct{ path, authorization, body string }{
 		"unknown field":            {startPath, "", `{` + device + `,"proof":"synthetic-secret"}`},
