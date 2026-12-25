@@ -495,6 +495,22 @@ it('removes several keywords in turn, and only those the account lists', async (
   expect(h.of()?.saving).toBeNull()
 })
 
+it('stops removing keywords once the account is no longer shown', async () => {
+  const h = await shown()
+  h.listed.keywords = ['a', 'b', 'c']
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toHaveLength(3))
+  h.hold()
+  const write = h.store.set(ACCOUNT, { removeKeywords: ['a', 'b', 'c'] })
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  h.store.show([])
+  h.store.show([ACCOUNT])
+  h.release()
+  await write
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toEqual(['b', 'c']))
+  expect(h.bodies).toEqual([{ remove_keyword: 'a' }])
+})
+
 it('stops removing keywords at the first that fails', async () => {
   const h = await shown()
   h.listed.keywords = ['a', 'b', 'c']

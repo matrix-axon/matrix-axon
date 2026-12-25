@@ -58,6 +58,12 @@ export function NotificationKeywords({
           for any one character.
         </InfoPopover>
       </div>
+      {all && states.some((state) => state.value === null) && (
+        <p class="muted">
+          An account below could not be loaded. A keyword that only it has is
+          not listed here, and <strong>Remove all</strong> leaves it in place.
+        </p>
+      )}
       {entries.length === 0 ? (
         <p class="muted">No keywords.</p>
       ) : (
@@ -172,6 +178,7 @@ function AddKeyword({
   onChoose: (choice: NotificationDefaultsChoice) => void
 }) {
   const id = useId()
+  const field = useRef<HTMLInputElement>(null)
   const [text, setText] = useState('')
   // The choice this field last sent, until it lands or the text is edited.
   const [sent, setSent] = useState<NotificationDefaultsChoice | null>(null)
@@ -196,6 +203,8 @@ function AddKeyword({
         event.preventDefault()
         const keyword = text.trim()
         if (keyword === '' || saving) return
+        // The button is disabled while saving, and would drop focus.
+        field.current?.focus()
         const choice = { addKeyword: keyword }
         setSent(choice)
         onChoose(choice)
@@ -205,6 +214,7 @@ function AddKeyword({
       <div class="notification-keyword-field">
         <input
           id={id}
+          ref={field}
           type="text"
           value={text}
           // Not disabled, which would drop focus between two keywords.

@@ -663,6 +663,36 @@ it('lists a keyword spelled differently once and removes every spelling', async 
   )
 })
 
+it('returns focus to the field when the button adds a keyword', async () => {
+  await panel([account(ALICE, '@alice:hs')], ALL, { keywords: {} })
+  await screen.findByRole('textbox', { name: 'Add a keyword' })
+  const alice = group('Notifications for @alice:hs')
+  fireEvent.input(field(alice), { target: { value: 'axon' } })
+  const button = within(alice).getByRole('button', { name: 'Add' })
+  button.focus()
+  expect(document.activeElement).toBe(button)
+  fireEvent.click(button)
+  await waitFor(() => expect(field(alice).value).toBe(''))
+  expect(document.activeElement).toBe(field(alice))
+})
+
+it('says when an account that could not be loaded may keep keywords', async () => {
+  const keywords = { [ALICE]: ['x', 'y'], [BOB]: ['x', 'mine'] }
+  let unreachable = true
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+    unreachable: (id) => unreachable && id === BOB,
+  })
+  await screen.findByRole('textbox', { name: 'Add a keyword to every account' })
+  const all = within(group('All accounts'))
+  all.getByText(/An account below could not be loaded/)
+
+  unreachable = false
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await all.findByText('mine')
+  expect(all.queryByText(/could not be loaded/)).toBeNull()
+})
+
 it('adds a keyword to every account and replaces none', async () => {
   const keywords: Record<string, string[]> = { [ALICE]: ['axon'], [BOB]: [] }
   let refusing = true

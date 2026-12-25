@@ -330,6 +330,8 @@ test('account notifications are set per account and stay inside a phone screen',
   await expect(accounts.last().getByRole('listitem')).toHaveCount(0)
   await all.getByLabel('Add a keyword to every account').fill('axon')
   await all.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(all.getByLabel('Add a keyword to every account')).toHaveValue('')
+  await expect(all.getByLabel('Add a keyword to every account')).toBeFocused()
   await expect(accounts.last().getByRole('listitem')).toHaveText(['axon×'])
   await expect(accounts.first().getByRole('listitem')).toHaveCount(3)
   await accounts

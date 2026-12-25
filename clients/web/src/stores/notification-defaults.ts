@@ -54,7 +54,8 @@ export type NotificationDefaultsChoice =
   | { addKeyword: string }
   /**
    * Spelled as the server lists them. An account is only asked to remove those
-   * it lists, one request at a time, stopping at the first that fails.
+   * it lists, one request at a time, stopping at the first that fails, or
+   * when the account is no longer shown.
    */
   | { removeKeywords: readonly string[] }
 
@@ -296,7 +297,9 @@ export function createNotificationDefaultsStore(
     patch(entry, { saving: choice, failure: null })
     let result = await request(accountId, first)
     for (const body of rest) {
-      if (!result.ok) break
+      // Shown again, the account takes new choices, which a removal still
+      // going on unseen could undo.
+      if (!result.ok || !isShown(entry)) break
       patch(entry, { value: result.value })
       result = await request(accountId, body)
     }
