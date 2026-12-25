@@ -15,7 +15,9 @@
 //! Every call is logged with `account_id`, `room_id` where there is one, the
 //! requested setting on a write, elapsed time, and on failure the mapped
 //! error. A keyword is never logged, and is why adding and removing one are
-//! fields of the request body: the request log records every path.
+//! fields of the request body: the request log records every path. matrix-sdk
+//! puts the keyword in the path of its own requests; the vendored copy is
+//! patched to leave it out of the log (`crates/third-party/README.md`).
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -210,7 +212,7 @@ pub async fn get_notification_settings(
     request_body = SetNotificationSettingsRequest,
     responses(
         (status = 200, description = "Settings set", body = ApiResponse<NotificationSettingsDto>),
-        (status = 400, description = "Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword`", body = crate::response::ErrorResponse),
+        (status = 400, description = "Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, a keyword whose name another client used for a different one, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword`", body = crate::response::ErrorResponse),
         (status = 404, description = "Account not found", body = crate::response::ErrorResponse),
         (status = 409, description = "The write may have landed, but the account's push rules kept changing before it could be read back (`push_rules_changed`). Any of the settings named may already be written; read the settings again", body = crate::response::ErrorResponse),
         (status = 502, description = "Upstream homeserver error. Settings written before the failing one stay written; read the settings again", body = crate::response::ErrorResponse),

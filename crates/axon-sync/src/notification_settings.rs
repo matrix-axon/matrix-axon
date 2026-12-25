@@ -58,7 +58,7 @@ use axon_core::{
 use matrix_sdk::notification_settings::{
     IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode as SdkMode,
 };
-use matrix_sdk::ruma::push::{PredefinedOverrideRuleId, RuleKind};
+use matrix_sdk::ruma::push::{PatternedPushRule, PredefinedOverrideRuleId, RuleKind};
 use matrix_sdk::{Client, NotificationSettingsError, Room, RoomState};
 use tokio::sync::{Mutex as AsyncMutex, Notify, OnceCell};
 
@@ -189,6 +189,16 @@ fn map_settings_err(err: NotificationSettingsError) -> GatewayError {
     // The SDK logs the homeserver's error and returns only which write
     // failed, so there is nothing finer to map.
     GatewayError::Upstream(format!("push rules: {err}"))
+}
+
+/// As [`map_settings_err`], for a write to a keyword's rule, whose id is the
+/// keyword. The SDK names a rule it cannot find, so that error is replaced: it
+/// means sync took the rule away between choosing it and writing it.
+fn map_keyword_err(err: NotificationSettingsError) -> GatewayError {
+    if err.is_rule_not_found() {
+        return GatewayError::PushRulesChanged;
+    }
+    map_settings_err(err)
 }
 
 /// Notification settings are kept for joined rooms only, as matrix-sdk's own
@@ -353,13 +363,102 @@ pub(crate) async fn account(settings: &NotificationSettings) -> AccountNotificat
     }
 }
 
-/// The enabled keywords, in alphabetical order whatever the order of their
+/// The `content` rules the user or a client added, enabled or not.
+async fn keyword_rules(settings: &NotificationSettings) -> Vec<PatternedPushRule> {
+    let rules = settings.ruleset().await.content;
+    rules.into_iter().filter(|rule| !rule.default).collect()
+}
+
+fn notifies(rule: &PatternedPushRule) -> bool {
+    rule.actions.iter().any(|action| action.should_notify())
+}
+
+/// The keywords that notify, in alphabetical order whatever the order of their
 /// rules, which differs between a rule just written and one sync delivered.
-/// A rule another client disabled is left out, because it does not notify.
+/// A rule another client disabled, or made without a `notify` action, is left
+/// out.
 async fn keywords(settings: &NotificationSettings) -> Vec<String> {
-    let mut keywords: Vec<String> = settings.enabled_keywords().await.into_iter().collect();
+    let mut keywords: Vec<String> = keyword_rules(settings)
+        .await
+        .into_iter()
+        .filter(|rule| rule.enabled && notifies(rule))
+        .map(|rule| rule.pattern)
+        .collect();
     keywords.sort_by_cached_key(|keyword| (keyword.to_lowercase(), keyword.clone()));
+    keywords.dedup();
     keywords
+}
+
+/// What makes an added keyword notify.
+#[derive(Debug, PartialEq, Eq)]
+enum AddKeyword {
+    /// It does already.
+    Nothing,
+    /// Enable the rule with this id, which another client disabled.
+    Enable(String),
+    /// Write a new rule, once the rules for these patterns are gone. They are
+    /// the same keyword, but do not notify.
+    Write { replacing: Vec<String> },
+}
+
+/// How to add `added` to an account with these [`keyword_rules`]. The SDK
+/// compares patterns exactly and looks at neither the actions nor the id a new
+/// rule would take, so this decides instead of its `add_keyword`.
+///
+/// A new rule's id is the keyword. Refused when another client gave that id to
+/// a rule for a different keyword, which the write would replace.
+fn plan_add(rules: &[PatternedPushRule], added: &NewKeyword) -> Result<AddKeyword, GatewayError> {
+    let same: Vec<_> = rules
+        .iter()
+        .filter(|rule| added.is_same_as(&rule.pattern))
+        .collect();
+    if same.iter().any(|rule| rule.enabled && notifies(rule)) {
+        return Ok(AddKeyword::Nothing);
+    }
+    // An enabled rule that does not notify could still match first.
+    let silenced = same.iter().any(|rule| rule.enabled);
+    if let Some(rule) = same.iter().find(|rule| !silenced && notifies(rule)) {
+        return Ok(AddKeyword::Enable(rule.rule_id.clone()));
+    }
+    if rules
+        .iter()
+        .any(|rule| rule.rule_id == added.as_str() && !added.is_same_as(&rule.pattern))
+    {
+        return Err(GatewayError::Invalid(
+            "another Matrix app saved a different keyword under this name; \
+             remove or rename it in that app first"
+                .to_owned(),
+        ));
+    }
+    let mut replacing: Vec<String> = same.iter().map(|rule| rule.pattern.clone()).collect();
+    replacing.sort();
+    replacing.dedup();
+    Ok(AddKeyword::Write { replacing })
+}
+
+async fn add_keyword(
+    settings: &NotificationSettings,
+    added: &NewKeyword,
+) -> Result<(), GatewayError> {
+    match plan_add(&keyword_rules(settings).await, added)? {
+        AddKeyword::Nothing => Ok(()),
+        AddKeyword::Enable(rule_id) => settings
+            .set_push_rule_enabled(RuleKind::Content, rule_id, true)
+            .await
+            .map_err(map_keyword_err),
+        AddKeyword::Write { replacing } => {
+            for pattern in &replacing {
+                settings
+                    .remove_keyword(pattern)
+                    .await
+                    .map_err(map_keyword_err)?;
+            }
+            settings
+                .add_keyword(added.as_str().to_owned())
+                .await
+                .map_err(map_keyword_err)
+        }
+    }
 }
 
 /// Whether the master rule is enabled. A ruleset without the rule disables
@@ -459,14 +558,18 @@ fn ensure_room_for(keywords: &[String], change: &KeywordChange) -> Result<(), Ga
 
 /// Write each setting `change` names that the view does not already hold.
 /// What can be refused without asking the homeserver goes first, so a refusal
-/// leaves nothing half-applied: a keyword past the limit, then the master
-/// rule, whose write fails at once on a ruleset without one.
+/// leaves nothing half-applied: a keyword past the limit or one that would
+/// replace another, then the master rule, whose write fails at once on a
+/// ruleset without one.
 async fn write_account(
     settings: &NotificationSettings,
     change: &AccountNotificationSettingsChange,
 ) -> Result<(), GatewayError> {
     if let Some(change) = &change.keyword {
         ensure_room_for(&keywords(settings).await, change)?;
+        if let KeywordChange::Add(added) = change {
+            plan_add(&keyword_rules(settings).await, added)?;
+        }
     }
     if let Some(disabled) = change.all_disabled {
         if all_disabled(settings).await != disabled {
@@ -482,22 +585,13 @@ async fn write_account(
     }
     match &change.keyword {
         None => {}
-        // The SDK compares keywords exactly, so it would add a second rule
-        // for one that differs only in case.
-        Some(change @ KeywordChange::Add(added)) => {
-            if !keywords_show(&keywords(settings).await, change) {
-                settings
-                    .add_keyword(added.as_str().to_owned())
-                    .await
-                    .map_err(map_settings_err)?;
-            }
-        }
+        Some(KeywordChange::Add(added)) => add_keyword(settings, added).await?,
         // Not skipped when the keyword is not listed: a disabled rule for it
         // goes too. The SDK writes nothing when there is no rule at all.
         Some(KeywordChange::Remove(removed)) => settings
             .remove_keyword(removed)
             .await
-            .map_err(map_settings_err)?,
+            .map_err(map_keyword_err)?,
     }
     for kind in RoomKind::ALL {
         let Some(mode) = change.defaults.get(kind) else {

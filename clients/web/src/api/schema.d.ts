@@ -3823,8 +3823,8 @@ export interface components {
                 /**
                  * @description The account's notification keywords, in alphabetical order. A message
                  *     containing one notifies in every room that is not muted. `*` and `?`
-                 *     are wildcards, and case is ignored. A keyword another client disabled
-                 *     is left out.
+                 *     are wildcards, and case is ignored. A keyword another client disabled,
+                 *     or set not to notify, is left out.
                  */
                 keywords: string[];
             };
@@ -6833,8 +6833,8 @@ export interface components {
             /**
              * @description The account's notification keywords, in alphabetical order. A message
              *     containing one notifies in every room that is not muted. `*` and `?`
-             *     are wildcards, and case is ignored. A keyword another client disabled
-             *     is left out.
+             *     are wildcards, and case is ignored. A keyword another client disabled,
+             *     or set not to notify, is left out.
              */
             keywords: string[];
         };
@@ -7937,7 +7937,8 @@ export interface components {
              *     backslash, not starting with a period, and not made of the wildcards
              *     `*` and `?` alone. An account with 100 or more keywords cannot add
              *     another. Adding one the account has, whatever its case, changes
-             *     nothing.
+             *     nothing. Refused if another client used this name for a rule with a
+             *     different keyword, which adding would replace.
              */
             add_keyword?: string | null;
             /**
@@ -10678,7 +10679,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiResponse_NotificationSettingsDto"];
                 };
             };
-            /** @description Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword` */
+            /** @description Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, a keyword whose name another client used for a different one, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword` */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -283,7 +283,8 @@ pub struct AccountNotificationSettings {
     /// `.m.rule.master` push rule is enabled.
     pub all_disabled: bool,
     /// The keywords that notify, in alphabetical order: the patterns of the
-    /// enabled `content` push rules the user or a client added.
+    /// enabled `content` push rules with a `notify` action that the user or a
+    /// client added.
     pub keywords: Vec<String>,
 }
 

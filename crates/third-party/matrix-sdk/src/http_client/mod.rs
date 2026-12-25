@@ -219,10 +219,14 @@ impl HttpClient {
             let mut uri_parts = request.uri().clone().into_parts();
 
             // Erase the query parameters for the sake of secrecy (in case a
-            // token is present).
+            // token is present), and a notification keyword in the path.
             if let Some(path_and_query) = &mut uri_parts.path_and_query {
-                *path_and_query =
-                    path_and_query.path().try_into().expect("path is valid PathAndQuery");
+                let path = path_and_query.path();
+                *path_and_query = match without_keyword(path) {
+                    Some(redacted) => redacted.as_str().try_into(),
+                    None => path.try_into(),
+                }
+                .expect("path is valid PathAndQuery");
             }
 
             let uri = http::Uri::from_parts(uri_parts).expect("created from valid URI");
@@ -272,6 +276,21 @@ impl HttpClient {
             }
         }
     }
+}
+
+/// `path` with the rule ID of a `content` push rule replaced by `***`, or
+/// `None` if it has none. That ID is the user's keyword, which is private.
+fn without_keyword(path: &str) -> Option<String> {
+    let (base, rule) = path.split_once("/pushrules/")?;
+    let mut segments = rule.splitn(4, '/');
+    let scope = segments.next()?;
+    if segments.next()? != "content" {
+        return None;
+    }
+    segments.next()?;
+    // `/enabled` or `/actions`.
+    let attribute = segments.next().map(|name| format!("/{name}")).unwrap_or_default();
+    Some(format!("{base}/pushrules/{scope}/content/***{attribute}"))
 }
 
 // Split out so it only gets compiled once, not monomorphized per request type.

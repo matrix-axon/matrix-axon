@@ -31,7 +31,7 @@ use tracing::{debug, info, warn};
 
 use super::{
     DEFAULT_REQUEST_TIMEOUT, HttpClient, PROGRESS_GRANULARITY_BYTES, RequestObserver,
-    response_to_http_response,
+    response_to_http_response, without_keyword,
 };
 use crate::{
     HttpResult,
@@ -343,8 +343,13 @@ pub(super) async fn execute_request(
         request
     };
 
-    let response = client.execute(request).await?;
-    Ok(response_to_http_response(response, observer.recv).await?)
+    // A `reqwest::Error` prints its URL, and callers log the error.
+    let has_keyword = without_keyword(request.url().path()).is_some();
+    let response = async {
+        response_to_http_response(client.execute(request).await?, observer.recv).await
+    }
+    .await;
+    Ok(response.map_err(|error| if has_keyword { error.without_url() } else { error })?)
 }
 
 struct BytesChunks {

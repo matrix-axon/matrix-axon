@@ -2112,8 +2112,8 @@ pub struct NotificationSettingsDto {
     pub all_disabled: bool,
     /// The account's notification keywords, in alphabetical order. A message
     /// containing one notifies in every room that is not muted. `*` and `?`
-    /// are wildcards, and case is ignored. A keyword another client disabled
-    /// is left out.
+    /// are wildcards, and case is ignored. A keyword another client disabled,
+    /// or set not to notify, is left out.
     pub keywords: Vec<String>,
 }
 
@@ -2177,7 +2177,8 @@ pub struct SetNotificationSettingsRequest {
     /// backslash, not starting with a period, and not made of the wildcards
     /// `*` and `?` alone. An account with 100 or more keywords cannot add
     /// another. Adding one the account has, whatever its case, changes
-    /// nothing.
+    /// nothing. Refused if another client used this name for a rule with a
+    /// different keyword, which adding would replace.
     #[serde(default)]
     pub add_keyword: Option<String>,
     /// Remove this keyword and keep the others. It must be spelled as the
