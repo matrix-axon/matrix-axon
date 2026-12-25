@@ -231,6 +231,7 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::verify::start_verification,
         crate::routes::verify::list_flows,
         crate::routes::verify::get_flow,
+        crate::routes::verify::accept,
         crate::routes::verify::confirm,
         crate::routes::verify::cancel,
         crate::routes::devices::list_devices,

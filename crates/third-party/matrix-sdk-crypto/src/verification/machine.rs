@@ -163,6 +163,29 @@ impl VerificationMachine {
         self.requests.read().get(user_id)?.get(flow_id.as_ref()).cloned()
     }
 
+    /// Get the in-room request that `event`, sent by our own user, belongs to.
+    ///
+    /// Requests are stored under the other user, but when one of our other
+    /// devices answers an in-room request, the event carries our own user ID.
+    ///
+    /// Never returns a request that we sent: only the other user may answer it.
+    fn get_request_answered_by_us(
+        &self,
+        event: &AnyEvent<'_>,
+        flow_id: &FlowId,
+    ) -> Option<VerificationRequest> {
+        if !event.is_room_event() || event.sender() != self.own_user_id() {
+            return None;
+        }
+
+        self.requests
+            .read()
+            .values()
+            .filter_map(|requests| requests.get(flow_id.as_str()))
+            .find(|request| request.flow_id() == flow_id && !request.we_started())
+            .cloned()
+    }
+
     pub fn get_requests(&self, user_id: &UserId) -> Vec<VerificationRequest> {
         self.requests.read().get(user_id).map(|v| v.values().cloned().collect()).unwrap_or_default()
     }
@@ -181,10 +204,11 @@ impl VerificationMachine {
 
         // Cancel all the old verifications requests as well as the new one we
         // have for this user if someone tries to have two verifications going
-        // on at once. Requests which are done or cancelled stay in the cache
-        // for a while, but they aren't going on anymore.
+        // on at once. Requests which are done, cancelled or answered by another
+        // of our devices stay in the cache for a while, but they aren't going
+        // on here anymore.
         for old_verification in user_requests.values_mut() {
-            if !old_verification.is_cancelled() && !old_verification.is_done() {
+            if !old_verification.is_finished() {
                 warn!(
                     user_id = ?request.other_user(),
                     old_flow_id = old_verification.flow_id().as_str(),
@@ -261,8 +285,7 @@ impl VerificationMachine {
             // like a start event without a request, and would create a new
             // `Sas` object for the finished flow.
             for user_verification in requests.values_mut() {
-                user_verification
-                    .retain(|_, v| !(v.is_done() || v.is_cancelled()) || !v.timed_out());
+                user_verification.retain(|_, v| !v.is_finished() || !v.timed_out());
             }
             requests.retain(|_, v| !v.is_empty());
 
@@ -420,6 +443,8 @@ impl VerificationMachine {
             AnyVerificationContent::Cancel(c) => {
                 if let Some(verification) = self.get_request(event.sender(), flow_id.as_str()) {
                     verification.receive_cancel(event.sender(), c);
+                } else if let Some(request) = self.get_request_answered_by_us(&event, &flow_id) {
+                    request.receive_cancel_from_our_other_device(c);
                 }
 
                 if let Some(verification) = self.get_verification(event.sender(), flow_id.as_str())
@@ -435,7 +460,10 @@ impl VerificationMachine {
                 }
             }
             AnyVerificationContent::Ready(c) => {
-                let Some(request) = self.get_request(event.sender(), flow_id.as_str()) else {
+                let Some(request) = self
+                    .get_request(event.sender(), flow_id.as_str())
+                    .or_else(|| self.get_request_answered_by_us(&event, &flow_id))
+                else {
                     return Ok(());
                 };
 
@@ -583,31 +611,41 @@ mod tests {
 
     use matrix_sdk_test::{async_test, event_factory::EventFactory};
     use ruma::{
-        MilliSecondsSinceUnixEpoch, TransactionId, UserId, event_id,
+        MilliSecondsSinceUnixEpoch, TransactionId, UserId, device_id, event_id,
         events::{
-            AnyMessageLikeEvent, AnyToDeviceEventContent, ToDeviceEvent,
+            AnyMessageLikeEvent, AnyToDeviceEventContent, False, StaticEventContent, ToDeviceEvent,
             key::verification::{
                 HashAlgorithm, KeyAgreementProtocol, MessageAuthenticationCode,
-                ShortAuthenticationString,
+                ShortAuthenticationString, VerificationMethod,
                 accept::{
                     AcceptMethod, SasV1ContentInit, ToDeviceKeyVerificationAcceptEventContent,
                 },
-                cancel::{CancelCode, ToDeviceKeyVerificationCancelEventContent},
+                cancel::{
+                    CancelCode, KeyVerificationCancelEventContent,
+                    ToDeviceKeyVerificationCancelEventContent,
+                },
                 done::ToDeviceKeyVerificationDoneEventContent,
+                ready::KeyVerificationReadyEventContent,
+                request::ToDeviceKeyVerificationRequestEventContent,
             },
+            relation::Reference,
             room::message::{MessageType, RoomMessageEventContent},
         },
         room_id,
         serde::Base64,
         user_id,
     };
+    use serde::Serialize;
     use tokio::sync::Mutex;
 
     use super::{Sas, VerificationMachine};
     use crate::{
-        Account, VerificationRequest,
+        Account, DeviceData, VerificationRequest,
         olm::PrivateCrossSigningIdentity,
-        store::{CryptoStoreWrapper, MemoryStore},
+        store::{
+            CryptoStoreWrapper, MemoryStore,
+            types::{Changes, DeviceChanges},
+        },
         types::events::ToDeviceEvents,
         verification::{
             FlowId, VerificationStore,
@@ -1215,5 +1253,122 @@ mod tests {
         machine.receive_any_event(&event).await.unwrap();
 
         assert!(machine.get_requests(bob_id()).is_empty());
+    }
+
+    /// Build an event that another device of Alice sent to the room of
+    /// [`in_room_request_from_bob`], in answer to the request `$request`.
+    fn in_room_answer_from_alice(
+        content: impl StaticEventContent<IsPrefix = False> + Serialize,
+    ) -> AnyMessageLikeEvent {
+        EventFactory::new()
+            .room(room_id!("!test:localhost"))
+            .sender(alice_id())
+            .event(content)
+            .event_id(event_id!("$answer"))
+            .server_ts(MilliSecondsSinceUnixEpoch::now())
+            .into_raw::<AnyMessageLikeEvent>()
+            .deserialize()
+            .unwrap()
+    }
+
+    /// Have `machine` learn about another device of Alice, and build the event
+    /// with which that device accepts the request `$request`.
+    async fn in_room_ready_from_alice(machine: &VerificationMachine) -> AnyMessageLikeEvent {
+        let other_device =
+            DeviceData::from_account(&Account::with_device_id(alice_id(), device_id!("ALICE2")));
+        machine
+            .store
+            .save_changes(Changes {
+                devices: DeviceChanges { new: vec![other_device], ..Default::default() },
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        in_room_answer_from_alice(KeyVerificationReadyEventContent::new(
+            device_id!("ALICE2").to_owned(),
+            vec![VerificationMethod::SasV1],
+            Reference::new(event_id!("$request").to_owned()),
+        ))
+    }
+
+    /// Ensure that an in-room request which another of our devices accepted
+    /// doesn't count as ongoing here, so that it can't cancel the next one.
+    #[async_test]
+    async fn test_in_room_request_accepted_by_our_other_device() {
+        let (machine, _) = verification_machine().await;
+        machine.receive_any_event(&in_room_request_from_bob(alice_id())).await.unwrap();
+        let request = machine.get_request(bob_id(), "$request").unwrap();
+
+        let ready = in_room_ready_from_alice(&machine).await;
+        machine.receive_any_event(&ready).await.unwrap();
+
+        assert!(request.is_passive());
+
+        let next = VerificationRequest::from_request(
+            machine.verifications.clone(),
+            machine.store.clone(),
+            bob_id(),
+            TransactionId::new().into(),
+            &(&ToDeviceKeyVerificationRequestEventContent::new(
+                bob_device_id().to_owned(),
+                TransactionId::new(),
+                vec![VerificationMethod::SasV1],
+                MilliSecondsSinceUnixEpoch::now(),
+            ))
+                .into(),
+            machine.store.get_device(bob_id(), bob_device_id()).await.unwrap().unwrap(),
+        );
+        machine.insert_request(next.clone());
+        assert!(!next.is_cancelled());
+        assert!(machine.verifications.outgoing_requests().is_empty());
+    }
+
+    /// Ensure that declining an in-room request on another of our devices ends
+    /// it here, unless this device has accepted it.
+    #[async_test]
+    async fn test_in_room_request_declined_by_our_other_device() {
+        for accepted in [false, true] {
+            let (machine, _) = verification_machine().await;
+            machine.receive_any_event(&in_room_request_from_bob(alice_id())).await.unwrap();
+            let request = machine.get_request(bob_id(), "$request").unwrap();
+            if accepted {
+                request.accept().unwrap();
+            }
+
+            let cancel = in_room_answer_from_alice(KeyVerificationCancelEventContent::new(
+                "declined".to_owned(),
+                CancelCode::User,
+                Reference::new(event_id!("$request").to_owned()),
+            ));
+            machine.receive_any_event(&cancel).await.unwrap();
+
+            assert_eq!(request.is_cancelled(), !accepted);
+        }
+    }
+
+    /// Ensure that another of our devices can't answer a request that we sent
+    /// to someone else.
+    #[async_test]
+    async fn test_our_other_device_cannot_answer_our_in_room_request() {
+        let (machine, _) = verification_machine().await;
+        let request = VerificationRequest::new(
+            machine.verifications.clone(),
+            machine.store.clone(),
+            FlowId::InRoom(
+                room_id!("!test:localhost").to_owned(),
+                event_id!("$request").to_owned(),
+            ),
+            bob_id(),
+            vec![],
+            None,
+        );
+        machine.insert_request(request.clone());
+
+        let ready = in_room_ready_from_alice(&machine).await;
+        machine.receive_any_event(&ready).await.unwrap();
+
+        assert!(!request.is_ready());
+        assert!(!request.is_passive());
     }
 }

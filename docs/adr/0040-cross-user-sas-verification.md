@@ -10,6 +10,11 @@ implementation was cut from PR 119 for blast radius.
 request. See [Amendment: the user accepts the invite](#amendment-the-user-accepts-the-invite),
 which replaces the parts of §2 about joining and leaving.
 
+**Amended (#306):** §4's "accept by default" no longer holds.
+An incoming request waits until the user accepts it in a client, like any other
+([ADR 0027, amendment](0027-interactive-sas-verification-boundary-and-contract.md#amendment-the-user-accepts-the-request)).
+A client that hides requests from other users must not cancel them, because the user may want to accept on another device.
+
 ## Context
 
 ADR 0027 (§2) scoped interactive SAS verification to **self-verification only**: axon

@@ -148,6 +148,10 @@ struct VerificationFramePayload {
     decimals: Option<[u16; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<String>,
+    /// Only on `verification.requested`: the peer made the request and it waits
+    /// for `POST …/verify/{flow_id}/accept`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needs_accept: Option<bool>,
 }
 
 /// The `type` tag for an account master-key replacement or warning clearance (ADR 0136).
@@ -485,7 +489,7 @@ impl From<PreferencesFrame> for PreferencesFramePayload {
 /// The `type` tag for a verification frame of the given kind.
 fn verification_type(kind: VerificationFrameKind) -> &'static str {
     match kind {
-        VerificationFrameKind::Requested => "verification.requested",
+        VerificationFrameKind::Requested { .. } => "verification.requested",
         VerificationFrameKind::Sas => "verification.sas",
         VerificationFrameKind::Done => "verification.done",
         VerificationFrameKind::Cancelled => "verification.cancelled",
@@ -509,6 +513,10 @@ impl From<VerificationFrame> for VerificationFramePayload {
             }),
             decimals: frame.decimals.map(|(a, b, c)| [a, b, c]),
             reason: frame.outcome,
+            needs_accept: match frame.kind {
+                VerificationFrameKind::Requested { needs_accept } => Some(needs_accept),
+                _ => None,
+            },
         }
     }
 }
@@ -963,7 +971,7 @@ mod tests {
         let requested = decode(LiveFrame::Verification(VerificationFrame {
             account_id,
             flow_id: "$f".to_owned(),
-            kind: VerificationFrameKind::Requested,
+            kind: VerificationFrameKind::Requested { needs_accept: true },
             target_user_id: "@u:hs".to_owned(),
             target_device_id: Some("DEV".to_owned()),
             emoji: None,
@@ -974,6 +982,7 @@ mod tests {
         // No SAS yet → emoji/decimals omitted.
         assert!(requested["payload"].get("emoji").is_none());
         assert!(requested["payload"].get("decimals").is_none());
+        assert_eq!(requested["payload"]["needs_accept"], true);
 
         let cancelled = decode(LiveFrame::Verification(VerificationFrame {
             account_id,
@@ -987,6 +996,7 @@ mod tests {
         }));
         assert_eq!(cancelled["type"], "verification.cancelled");
         assert_eq!(cancelled["payload"]["reason"], "user cancelled");
+        assert!(cancelled["payload"].get("needs_accept").is_none());
 
         let done = decode(LiveFrame::Verification(VerificationFrame {
             account_id,

@@ -1847,6 +1847,10 @@ pub enum VerifyCall {
         account_id: Uuid,
         flow_id: String,
     },
+    Accept {
+        account_id: Uuid,
+        flow_id: String,
+    },
     Confirm {
         account_id: Uuid,
         flow_id: String,
@@ -1915,6 +1919,7 @@ impl StubVerification {
                 ]),
                 decimals: Some((1234, 5678, 9012)),
                 cancel_reason: None,
+                needs_accept: false,
             },
             calls: Mutex::new(Vec::new()),
         }
@@ -1971,6 +1976,17 @@ impl VerificationService for StubVerification {
         match self.outcome.as_error() {
             Some(err) => Err(err),
             None => Ok(self.summary.clone()),
+        }
+    }
+
+    async fn accept(&self, account_id: Uuid, flow_id: &str) -> Result<(), VerifyError> {
+        self.calls.lock().unwrap().push(VerifyCall::Accept {
+            account_id,
+            flow_id: flow_id.to_owned(),
+        });
+        match self.outcome.as_error() {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 

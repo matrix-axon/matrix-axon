@@ -317,6 +317,14 @@ impl VerificationRequest {
         matches!(*self.inner.read(), InnerRequest::Passive(_))
     }
 
+    /// Is there nothing left for this device to do in the verification flow?
+    ///
+    /// Besides a request that is done or cancelled, that is one which another
+    /// of our devices has answered.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.is_done() || self.is_cancelled() || self.is_passive()
+    }
+
     /// Is the verification request ready to start a verification flow.
     pub fn is_ready(&self) -> bool {
         matches!(*self.inner.read(), InnerRequest::Ready(_))
@@ -781,6 +789,18 @@ impl VerificationRequest {
             if let Some(updated) = guard.receive_done(content) {
                 ObservableWriteGuard::set(&mut guard, updated);
             }
+        }
+    }
+
+    /// Another of our devices declined the request. That ends it for the other
+    /// user too, unless we have already accepted it.
+    pub(crate) fn receive_cancel_from_our_other_device(&self, content: &CancelContent<'_>) {
+        let mut guard = self.inner.write();
+
+        if matches!(*guard, InnerRequest::Requested(_))
+            && let Some(updated) = guard.cancel(true, content.cancel_code())
+        {
+            ObservableWriteGuard::set(&mut guard, updated);
         }
     }
 

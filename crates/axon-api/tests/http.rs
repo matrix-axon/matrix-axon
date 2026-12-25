@@ -4665,6 +4665,7 @@ async fn verify_get_returns_flow_state_dto() {
     assert_eq!(flow["decimals"][0], 1234);
     assert_eq!(flow["decimals"][2], 9012);
     assert!(flow["cancel_reason"].is_null());
+    assert_eq!(flow["needs_accept"], false);
 
     assert_eq!(
         verify.calls(),
@@ -4694,11 +4695,21 @@ async fn verify_list_returns_flows() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn verify_confirm_and_cancel_return_204_and_route() {
+async fn verify_accept_confirm_and_cancel_return_204_and_route() {
     let store = store().await;
     let verify = Arc::new(StubVerification::ok("$flow-2"));
     let app = verify_app(store, verify.clone());
     let account_id = Uuid::new_v4();
+
+    let (status, _) = request(
+        &app,
+        "POST",
+        &format!("/v1/accounts/{account_id}/verify/$flow-2/accept"),
+        None,
+        Some(&bearer()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 
     let (status, _) = request(
         &app,
@@ -4723,6 +4734,10 @@ async fn verify_confirm_and_cancel_return_204_and_route() {
     assert_eq!(
         verify.calls(),
         vec![
+            VerifyCall::Accept {
+                account_id,
+                flow_id: "$flow-2".to_owned(),
+            },
             VerifyCall::Confirm {
                 account_id,
                 flow_id: "$flow-2".to_owned(),

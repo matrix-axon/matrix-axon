@@ -98,6 +98,7 @@ export const API_ROUTES = [
   '/v1/accounts/{account_id}/utds/redecrypt',
   '/v1/accounts/{account_id}/verify',
   '/v1/accounts/{account_id}/verify/{flow_id}',
+  '/v1/accounts/{account_id}/verify/{flow_id}/accept',
   '/v1/accounts/{account_id}/verify/{flow_id}/cancel',
   '/v1/accounts/{account_id}/verify/{flow_id}/confirm',
   '/v1/capabilities',

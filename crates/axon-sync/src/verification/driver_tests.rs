@@ -35,6 +35,10 @@ fn peer_device() -> &'static DeviceId {
     device_id!("PEER")
 }
 
+fn bob() -> &'static UserId {
+    user_id!("@bob:localhost")
+}
+
 fn room() -> &'static RoomId {
     room_id!("!dm:localhost")
 }
@@ -47,7 +51,7 @@ struct Homeserver {
     inbox: Mutex<Vec<Value>>,
     /// Timeline events of [`room`] for the next sync response.
     timeline: Mutex<Vec<Value>>,
-    /// The to-device events the client sent: type and content.
+    /// The to-device and room events the client sent: type and content.
     sent: Mutex<Vec<(String, Value)>>,
     /// The event type whose sends never get a response.
     stalled: Mutex<Option<&'static str>>,
@@ -96,6 +100,17 @@ impl Homeserver {
                             return (StatusCode::FORBIDDEN, Json(error));
                         }
                         (StatusCode::OK, Json(json!({})))
+                    },
+                ),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn_id}",
+                put(
+                    |State(hs): Hs,
+                     Path((_, event_type, _)): Path<(String, String, String)>,
+                     Json(content): Json<Value>| async move {
+                        hs.sent.lock().unwrap().push((event_type, content));
+                        Json(json!({ "event_id": "$sent" }))
                     },
                 ),
             )
@@ -229,7 +244,7 @@ impl Fixture {
         request
     }
 
-    /// A request from the peer, which the driver has yet to accept.
+    /// A request from the peer, which the user has yet to accept.
     async fn incoming_request(&self) -> VerificationRequest {
         self.receive(
             REQUEST,
@@ -248,9 +263,9 @@ impl Fixture {
             .expect("incoming request")
     }
 
-    /// Deliver a room request from `sender`'s device `PEER` to `to`, through the
-    /// handler that the engine registers. Returns the rooms it tracks.
-    async fn receive_in_room(&self, sender: &UserId, to: &UserId) -> VerificationRooms {
+    /// Register the handler for room requests, like the engine does. Returns the
+    /// rooms it tracks.
+    fn listen(&self) -> VerificationRooms {
         let rooms = VerificationRooms::new();
         self.client
             .add_event_handler_context(VerificationListenerCtx {
@@ -263,29 +278,76 @@ impl Fixture {
                 handled_room_events: HandledRoomEvents::default(),
             });
         self.client.add_event_handler(on_incoming_room_request);
+        rooms
+    }
+
+    /// Deliver a timeline event of [`room`].
+    async fn receive_room_event(
+        &self,
+        event_type: &str,
+        event_id: &str,
+        sender: &UserId,
+        content: Value,
+    ) {
         self.homeserver.timeline.lock().unwrap().push(json!({
-            "type": "m.room.message",
-            "event_id": "$request",
+            "type": event_type,
+            "event_id": event_id,
             "sender": sender,
             "origin_server_ts": MilliSecondsSinceUnixEpoch::now(),
-            "content": {
-                "msgtype": REQUEST,
-                "body": "verification request",
-                "from_device": peer_device(),
-                "methods": ["m.sas.v1"],
-                "to": to,
-            },
+            "content": content,
         }));
         self.client
             .sync_once(SyncSettings::new().timeout(Duration::ZERO))
             .await
             .unwrap();
-        rooms
+    }
+
+    /// Deliver a room request from `sender`'s device `PEER` to `to`.
+    async fn receive_room_request(&self, event_id: &str, sender: &UserId, to: &UserId) {
+        self.receive_room_event(
+            "m.room.message",
+            event_id,
+            sender,
+            json!({
+                "msgtype": REQUEST,
+                "body": "verification request",
+                "from_device": peer_device(),
+                "methods": ["m.sas.v1"],
+                "to": to,
+            }),
+        )
+        .await;
+    }
+
+    /// Our user's device `PEER` answers the room request `flow_id`.
+    async fn answer_on_other_device(&self, event_type: &str, flow_id: &str, mut content: Value) {
+        content["m.relates_to"] = json!({ "rel_type": "m.reference", "event_id": flow_id });
+        self.receive_room_event(event_type, &format!("{flow_id}-answer"), own(), content)
+            .await;
+    }
+
+    /// Make the client know [`bob`] and his device `PEER`.
+    async fn meet_bob(&self) {
+        let machine = OlmMachine::new(bob(), peer_device()).await;
+        let (_, upload) = machine.upload_device_keys().await.unwrap().unwrap();
+        self.homeserver.keys.lock().unwrap()["device_keys"][bob().as_str()] =
+            json!({ peer_device(): upload.device_keys.unwrap() });
+        self.client
+            .encryption()
+            .request_user_identity(bob())
+            .await
+            .unwrap();
+    }
+
+    /// The events the client sent, to devices and to rooms.
+    fn sent_anything(&self) -> bool {
+        !self.homeserver.sent.lock().unwrap().is_empty()
     }
 
     /// Register `request` and spawn its driver.
     fn drive(&self, request: &VerificationRequest) {
         let cancel = CancellationToken::new();
+        let (accepts, accept_requests) = mpsc::channel(1);
         self.registry.lock().unwrap().insert(
             (self.account_id, request.flow_id().to_owned()),
             FlowEntry {
@@ -296,11 +358,12 @@ impl Fixture {
                 room_id: None,
                 terminal: None,
                 terminal_at: None,
+                accepts,
                 driver_cancel: cancel.clone(),
                 driver_handle: None,
             },
         );
-        tokio::spawn(drive_request(
+        let driver = tokio::spawn(drive_request(
             request.clone(),
             FlowDriverCtx {
                 account_id: self.account_id,
@@ -312,7 +375,54 @@ impl Fixture {
                 cancel,
                 client: self.client.clone(),
             },
+            accept_requests,
         ));
+        self.registry
+            .lock()
+            .unwrap()
+            .get_mut(&(self.account_id, request.flow_id().to_owned()))
+            .expect("registered above")
+            .driver_handle = Some(driver);
+    }
+
+    /// The user accepts `request` in an Axon client.
+    async fn accept(&self, request: &VerificationRequest) -> Result<(), VerifyError> {
+        accept_flow(&self.registry, self.account_id, request.flow_id()).await
+    }
+
+    /// What a client reads about the flow.
+    fn flow(&self, flow_id: &str) -> FlowState {
+        let registry = self.registry.lock().unwrap();
+        snapshot(flow_id, &registry[&(self.account_id, flow_id.to_owned())])
+    }
+
+    async fn wait_for_stage(&self, flow_id: &str, stage: FlowStage) -> FlowState {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let flow = self.flow(flow_id);
+                if flow.stage == stage {
+                    return flow;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{flow_id} did not reach {stage:?}"))
+    }
+
+    /// The next `verification.requested` frame, as its `needs_accept`.
+    async fn requested(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let LiveFrame::Verification(frame) = self.frames.recv().await.unwrap() {
+                    if let VerificationFrameKind::Requested { needs_accept } = frame.kind {
+                        return needs_accept;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("a requested frame")
     }
 
     /// Store `identity` as our public identity, behind the running client's
@@ -466,7 +576,7 @@ async fn a_responder_does_not_start_a_flow_it_lost() {
     let mut fixture = Fixture::new().await;
     let request = fixture.incoming_request().await;
     fixture.drive(&request);
-    fixture.wait_until_sent(READY).await;
+    fixture.accept(&request).await.unwrap();
 
     fixture
         .receive(
@@ -489,7 +599,7 @@ async fn a_responder_uses_the_start_of_the_requester() {
     let fixture = Fixture::new().await;
     let request = fixture.incoming_request().await;
     fixture.drive(&request);
-    fixture.wait_until_sent(READY).await;
+    fixture.accept(&request).await.unwrap();
 
     fixture
         .receive(START, start_from_peer(request.flow_id()))
@@ -507,7 +617,7 @@ async fn a_responder_starts_when_the_requester_does_not() {
     let fixture = Fixture::new().await;
     let request = fixture.incoming_request().await;
     fixture.drive(&request);
-    fixture.wait_until_sent(READY).await;
+    fixture.accept(&request).await.unwrap();
 
     let ready = std::time::Instant::now();
     fixture.wait_until_sent(START).await;
@@ -522,6 +632,8 @@ async fn a_request_whose_accept_times_out_is_cancelled() {
     *fixture.homeserver.stalled.lock().unwrap() = Some(READY);
 
     fixture.drive(&request);
+    let error = fixture.accept(&request).await.unwrap_err();
+    assert!(matches!(error, VerifyError::Upstream(_)), "got {error:?}");
 
     assert_eq!(
         fixture.cancelled(&request).await,
@@ -536,7 +648,7 @@ async fn a_sas_whose_accept_times_out_is_cancelled() {
     let request = fixture.incoming_request().await;
     *fixture.homeserver.stalled.lock().unwrap() = Some(ACCEPT);
     fixture.drive(&request);
-    fixture.wait_until_sent(READY).await;
+    fixture.accept(&request).await.unwrap();
 
     fixture
         .receive(START, start_from_peer(request.flow_id()))
@@ -605,7 +717,7 @@ async fn a_cancel_does_not_blame_the_user() {
     let mut fixture = Fixture::new().await;
     let request = fixture.incoming_request().await;
     fixture.drive(&request);
-    fixture.wait_until_sent(READY).await;
+    fixture.accept(&request).await.unwrap();
 
     fixture
         .receive(
@@ -646,6 +758,8 @@ async fn a_request_whose_accept_cannot_be_sent_is_cancelled() {
     *fixture.homeserver.refused.lock().unwrap() = Some(READY);
 
     fixture.drive(&request);
+    let error = fixture.accept(&request).await.unwrap_err();
+    assert!(matches!(error, VerifyError::Upstream(_)), "got {error:?}");
 
     assert_eq!(
         fixture.cancelled(&request).await,
@@ -660,7 +774,7 @@ async fn a_sas_whose_accept_cannot_be_sent_is_cancelled() {
     let request = fixture.incoming_request().await;
     *fixture.homeserver.refused.lock().unwrap() = Some(ACCEPT);
     fixture.drive(&request);
-    fixture.wait_until_sent(READY).await;
+    fixture.accept(&request).await.unwrap();
 
     fixture
         .receive(START, start_from_peer(request.flow_id()))
@@ -707,9 +821,9 @@ async fn a_failed_sas_does_not_cancel_the_next_request() {
 #[tokio::test]
 async fn our_own_request_to_someone_else_is_ignored() {
     let fixture = Fixture::new().await;
-    let bob = user_id!("@bob:localhost");
+    fixture.listen();
 
-    fixture.receive_in_room(own(), bob).await;
+    fixture.receive_room_request("$request", own(), bob()).await;
 
     assert_eq!(fixture.sent(REQUEST), 0, "no request to our own device");
     assert!(fixture.registry.lock().unwrap().is_empty());
@@ -719,8 +833,9 @@ async fn our_own_request_to_someone_else_is_ignored() {
 #[tokio::test]
 async fn our_own_request_to_ourselves_is_answered() {
     let fixture = Fixture::new().await;
+    fixture.listen();
 
-    fixture.receive_in_room(own(), own()).await;
+    fixture.receive_room_request("$request", own(), own()).await;
 
     assert_eq!(fixture.sent(REQUEST), 1);
     assert_eq!(fixture.registry.lock().unwrap().len(), 1);
@@ -730,10 +845,149 @@ async fn our_own_request_to_ourselves_is_answered() {
 #[tokio::test]
 async fn a_request_between_other_users_does_not_track_the_room() {
     let fixture = Fixture::new().await;
-    let (bob, carol) = (user_id!("@bob:localhost"), user_id!("@carol:localhost"));
+    let carol = user_id!("@carol:localhost");
+    let rooms = fixture.listen();
 
-    let rooms = fixture.receive_in_room(bob, carol).await;
+    fixture.receive_room_request("$request", bob(), carol).await;
 
     assert!(rooms.live_candidates(fixture.account_id).is_empty());
     assert!(fixture.registry.lock().unwrap().is_empty());
+}
+
+/// A request goes to all of the user's devices. Axon is always on, so if it
+/// accepted by itself, no other device would ever get one (issue 306).
+#[tokio::test]
+async fn an_incoming_request_waits_for_the_user() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+
+    assert!(fixture.requested().await);
+    tokio::time::sleep(RESPONDER_START_DELAY * 2).await;
+    assert!(!fixture.sent_anything());
+    let flow = fixture.flow(request.flow_id());
+    assert_eq!(flow.stage, FlowStage::Requested);
+    assert!(flow.needs_accept);
+
+    fixture.accept(&request).await.unwrap();
+
+    assert_eq!(fixture.sent(READY), 1);
+    assert!(!fixture.requested().await, "other clients stop asking");
+    assert!(!fixture.flow(request.flow_id()).needs_accept);
+
+    // A second client, or a retry.
+    fixture.accept(&request).await.unwrap();
+    assert_eq!(fixture.sent(READY), 1);
+}
+
+#[tokio::test]
+async fn a_request_that_another_device_accepted_is_gone() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+
+    fixture
+        .receive(
+            CANCEL,
+            json!({
+                "transaction_id": request.flow_id(),
+                "code": "m.accepted",
+                "reason": "accepted by a different device",
+            }),
+        )
+        .await;
+
+    assert_eq!(
+        fixture.cancelled(&request).await,
+        "Another device accepted the verification."
+    );
+    let error = fixture.accept(&request).await.unwrap_err();
+    assert!(matches!(error, VerifyError::WrongStage(_)), "got {error:?}");
+    assert!(!fixture.sent_anything());
+}
+
+#[tokio::test]
+async fn a_request_we_made_is_not_ours_to_accept() {
+    let fixture = Fixture::new().await;
+    let request = fixture.answered_request(&["m.sas.v1"]).await;
+    fixture.drive(&request);
+
+    assert!(!fixture.flow(request.flow_id()).needs_accept);
+    let error = fixture.accept(&request).await.unwrap_err();
+    assert!(matches!(error, VerifyError::WrongStage(_)), "got {error:?}");
+}
+
+/// The sync engine restarts after an error. The user may be about to accept on
+/// another device, and a cancel from us would end that verification.
+#[tokio::test]
+async fn stopping_leaves_an_unanswered_request_alone() {
+    let mut fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.requested().await;
+
+    cancel_account_flows(&fixture.registry, fixture.account_id).await;
+
+    assert!(!fixture.sent_anything());
+    assert!(fixture.registry.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn stopping_cancels_a_request_that_was_accepted_here() {
+    let fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.accept(&request).await.unwrap();
+
+    cancel_account_flows(&fixture.registry, fixture.account_id).await;
+
+    assert_eq!(fixture.sent(CANCEL), 1, "the peer is told");
+}
+
+/// In a room there is no `m.accepted` from the peer: all devices see the answer.
+/// The request must not stay open, or it would cancel the next one.
+#[tokio::test]
+async fn a_room_request_answered_on_another_device_ends_here() {
+    let fixture = Fixture::new().await;
+    fixture.meet_bob().await;
+    fixture.listen();
+    fixture.receive_room_request("$first", bob(), own()).await;
+    assert!(fixture.flow("$first").needs_accept);
+
+    fixture
+        .answer_on_other_device(
+            READY,
+            "$first",
+            json!({ "from_device": peer_device(), "methods": ["m.sas.v1"] }),
+        )
+        .await;
+
+    let flow = fixture.wait_for_stage("$first", FlowStage::Cancelled).await;
+    assert_eq!(
+        flow.cancel_reason.as_deref(),
+        Some("Another device accepted the verification.")
+    );
+
+    fixture.receive_room_request("$second", bob(), own()).await;
+    assert!(fixture.flow("$second").needs_accept);
+    assert!(!fixture.sent_anything());
+}
+
+#[tokio::test]
+async fn a_room_request_declined_on_another_device_ends_here() {
+    let fixture = Fixture::new().await;
+    fixture.meet_bob().await;
+    fixture.listen();
+    fixture.receive_room_request("$first", bob(), own()).await;
+
+    fixture
+        .answer_on_other_device(
+            CANCEL,
+            "$first",
+            json!({ "code": "m.user", "reason": "declined" }),
+        )
+        .await;
+
+    fixture.wait_for_stage("$first", FlowStage::Cancelled).await;
+    assert!(!fixture.sent_anything());
 }

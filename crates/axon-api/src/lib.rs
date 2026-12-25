@@ -441,7 +441,7 @@ fn routes(state: AppState) -> Router {
             get(routes::insecure_devices::impact),
         )
         // Interactive SAS verification: start/list on one path, per-flow read +
-        // confirm/cancel below.
+        // accept/confirm/cancel below.
         .route(
             "/v1/accounts/{account_id}/verify",
             get(routes::verify::list_flows).post(routes::verify::start_verification),
@@ -449,6 +449,10 @@ fn routes(state: AppState) -> Router {
         .route(
             "/v1/accounts/{account_id}/verify/{flow_id}",
             get(routes::verify::get_flow),
+        )
+        .route(
+            "/v1/accounts/{account_id}/verify/{flow_id}/accept",
+            post(routes::verify::accept),
         )
         .route(
             "/v1/accounts/{account_id}/verify/{flow_id}/confirm",

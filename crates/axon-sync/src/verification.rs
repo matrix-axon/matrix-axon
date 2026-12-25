@@ -35,7 +35,7 @@ use matrix_sdk::ruma::events::room::message::{MessageType, RoomMessageEventConte
 use matrix_sdk::ruma::events::OriginalSyncMessageLikeEvent;
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room};
-use tokio::sync::{broadcast, mpsc, OwnedMutexGuard};
+use tokio::sync::{broadcast, mpsc, oneshot, OwnedMutexGuard};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -91,6 +91,9 @@ pub struct FlowState {
     pub emoji: Option<Vec<(String, String)>>,
     pub decimals: Option<(u16, u16, u16)>,
     pub cancel_reason: Option<String>,
+    /// The peer made this request and it waits for the user to accept it, here
+    /// or on another device.
+    pub needs_accept: bool,
 }
 
 /// What can go wrong driving a verification flow, axon-sync-side. The
@@ -142,6 +145,9 @@ enum TerminalOutcome {
     Cancelled(Option<String>),
 }
 
+/// Where the driver reports what came of an accept.
+type AcceptReply = oneshot::Sender<Result<(), VerifyError>>;
+
 /// One tracked flow: the live SDK request, its SAS object once it exists, and —
 /// once terminal — the retained outcome plus when it became terminal (for TTL
 /// eviction). The live objects are what `get`/`list` re-derive state from.
@@ -160,6 +166,8 @@ pub(crate) struct FlowEntry {
     room_id: Option<OwnedRoomId>,
     terminal: Option<TerminalOutcome>,
     terminal_at: Option<Instant>,
+    /// Hands the user's accept to the driver, which listens until SAS begins.
+    accepts: mpsc::Sender<AcceptReply>,
     /// The token the flow's driver runs under. Held here so a sync-run teardown can
     /// cancel every in-flight flow of an account ([`cancel_account_flows`]) — a
     /// driver must never outlive the SDK client it was attached to (a supervised
@@ -762,6 +770,15 @@ fn flow_stage_from_request_without_sas(state: &VerificationRequestState) -> Flow
     }
 }
 
+/// Whether the peer waits for the user to accept this request.
+///
+/// A request usually goes to all of the user's devices, and the first one to
+/// accept it gets it. Axon therefore never accepts on its own: it would always
+/// be first, also when nobody is there to compare the emoji.
+fn needs_accept(request: &VerificationRequest) -> bool {
+    !request.we_started() && matches!(request.state(), VerificationRequestState::Requested { .. })
+}
+
 /// SAS currently attached to this request, if the request is still
 /// `Transitioned`. Once the request itself is `Done` the SDK drops that object
 /// from the request state; it then lives on [`FlowEntry::sas`] (if we already
@@ -821,6 +838,7 @@ fn snapshot_from_sas(
         emoji: emoji_pairs(sas),
         decimals: sas.decimals(),
         cancel_reason: sas.cancel_info().map(|c| cancel_reason(&c).to_owned()),
+        needs_accept: false,
     }
 }
 
@@ -844,6 +862,7 @@ fn snapshot(flow_id: &str, entry: &FlowEntry) -> FlowState {
             emoji: None,
             decimals: None,
             cancel_reason,
+            needs_accept: false,
         };
     }
 
@@ -861,6 +880,7 @@ fn snapshot(flow_id: &str, entry: &FlowEntry) -> FlowState {
             emoji: None,
             decimals: None,
             cancel_reason: request.cancel_info().map(|c| cancel_reason(&c).to_owned()),
+            needs_accept: needs_accept(request),
         }
     }
 }
@@ -896,12 +916,15 @@ fn publish(
 
 /// The reason we show for a cancelled verification.
 ///
+/// `m.accepted` is no failure: the user went on with another device.
+///
 /// The SDK says "The user cancelled the verification." for `m.user`. The code
 /// does not prove that: the SDK also uses it when it cancels two verifications
 /// that overlap, and Element Classic when it gives up on one.
 fn cancel_reason(info: &CancelInfo) -> &'static str {
     match info.cancel_code() {
         CancelCode::User => "The verification was cancelled.",
+        CancelCode::Accepted => "Another device accepted the verification.",
         _ => info.reason(),
     }
 }
@@ -993,6 +1016,7 @@ pub(crate) async fn on_incoming_request(
     let target_device_id = ev.content.from_device.to_string();
     let key = (ctx.account_id, flow_id);
     let driver_cancel = ctx.cancel.child_token();
+    let (accepts, accept_requests) = mpsc::channel(1);
 
     {
         let mut reg = ctx.registry.lock().expect("flow registry poisoned");
@@ -1011,6 +1035,7 @@ pub(crate) async fn on_incoming_request(
                 room_id: None,
                 terminal: None,
                 terminal_at: None,
+                accepts,
                 driver_cancel: driver_cancel.clone(),
                 driver_handle: None,
             },
@@ -1032,6 +1057,7 @@ pub(crate) async fn on_incoming_request(
                 cancel: driver_cancel,
                 client: client.clone(),
             },
+            accept_requests,
         ));
         reg.get_mut(&key)
             .expect("just inserted above")
@@ -1056,7 +1082,8 @@ pub(crate) async fn on_incoming_request(
 /// Two cases need different handling:
 ///
 /// * **Cross-user** (sender ≠ our user): the SDK stores the request normally and
-///   `get_verification_request()` returns it; we accept it through [`drive_request`].
+///   `get_verification_request()` returns it; [`drive_request`] waits for the user
+///   to accept it.
 /// * **Self-verification by room** (sender and `to` == our user, other device): the SDK's
 ///   `event_sent_from_us` guard treats any room event from our own user as
 ///   sent-by-us and drops it, so `get_verification_request()` returns `None`. We
@@ -1166,6 +1193,7 @@ pub(crate) async fn on_incoming_room_request(
     let target_device_id = request.is_self_verification().then(|| from_device.clone());
     let registry_key = (ctx.account_id, request.flow_id().to_owned());
     let driver_cancel = ctx.cancel.child_token();
+    let (accepts, accept_requests) = mpsc::channel(1);
 
     {
         let mut reg = ctx.registry.lock().expect("flow registry poisoned");
@@ -1182,6 +1210,7 @@ pub(crate) async fn on_incoming_room_request(
                 room_id: request_room_id,
                 terminal: None,
                 terminal_at: None,
+                accepts,
                 driver_cancel: driver_cancel.clone(),
                 driver_handle: None,
             },
@@ -1200,6 +1229,7 @@ pub(crate) async fn on_incoming_room_request(
                 cancel: driver_cancel,
                 client: client.clone(),
             },
+            accept_requests,
         ));
         reg.get_mut(&registry_key)
             .expect("just inserted above")
@@ -1271,10 +1301,17 @@ fn finish_flow(ctx: &FlowDriverCtx, key: &(Uuid, String), flow_id: &str, outcome
 
 /// Drive one verification request from its current state through to a
 /// `SasVerification`, then hand off to [`drive_sas`]. Publishes the
-/// `verification.requested` frame, accepts a peer-initiated request, and starts
-/// SAS once ready. [`drive_sas`] keeps watching this request so a peer `start`
-/// that wins the spec tie-break replaces the SAS object we drive.
-async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
+/// `verification.requested` frame, waits for the user to accept a peer-initiated
+/// request ([`needs_accept`]), and starts SAS once ready. [`drive_sas`] keeps
+/// watching this request so a peer `start` that wins the spec tie-break replaces
+/// the SAS object we drive.
+///
+/// `accept_requests` carries the accepts from [`VerificationEngine::accept`].
+async fn drive_request(
+    request: VerificationRequest,
+    ctx: FlowDriverCtx,
+    mut accept_requests: mpsc::Receiver<AcceptReply>,
+) {
     let flow_id = request.flow_id().to_owned();
     let key = (ctx.account_id, flow_id.clone());
 
@@ -1287,17 +1324,7 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
         "driving verification request"
     );
 
-    publish(
-        &ctx.live_tx,
-        ctx.account_id,
-        &flow_id,
-        &ctx.target_user_id,
-        ctx.target_device_id.as_deref(),
-        VerificationFrameKind::Requested,
-        None,
-        None,
-        None,
-    );
+    publish_requested(&request, &ctx);
 
     // Subscribe before sending our accept/start response. Some peers answer
     // quickly enough that creating the stream after the send can miss the
@@ -1307,50 +1334,6 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
     // Boxed rather than `pin_mut!`ed so the *same* subscription can be handed
     // to `drive_sas` instead of it opening a second one — see the note there.
     let mut changes = Box::pin(request.changes());
-
-    // A peer-initiated request must be accepted to advance. Advertise SAS only —
-    // never the SDK default set (which includes QR) — so the peer can't steer the
-    // flow to a method this driver doesn't implement.
-    if !request.we_started() {
-        match tokio::time::timeout(DRIVER_SEND_TIMEOUT, request.accept_with_methods(sas_only()))
-            .await
-        {
-            Ok(Ok(())) => {
-                tracing::debug!(
-                    account_id = %ctx.account_id,
-                    %flow_id,
-                    "accepted incoming verification request"
-                );
-            }
-            Ok(Err(err)) => {
-                tracing::warn!(account_id = %ctx.account_id, %flow_id, error = %err, "failed to accept verification request");
-                abandon_request(
-                    &request,
-                    &ctx,
-                    &key,
-                    "could not accept the verification request",
-                )
-                .await;
-                return;
-            }
-            Err(_) => {
-                tracing::warn!(
-                    account_id = %ctx.account_id,
-                    %flow_id,
-                    timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
-                    "timed out accepting verification request"
-                );
-                abandon_request(
-                    &request,
-                    &ctx,
-                    &key,
-                    "timed out accepting the verification request",
-                )
-                .await;
-                return;
-            }
-        }
-    }
 
     let mut pending_state = Some(request.state());
     // When to call `start_sas()`. Set while the request is ready.
@@ -1373,15 +1356,42 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
                     // effort cancel upstream, then drop the entry — it has no terminal
                     // outcome to retain, and leaving it would leak (the TTL sweep only
                     // reclaims entries with `terminal_at` set).
-                    cancel_verification_best_effort(
-                        ctx.account_id,
-                        &flow_id,
-                        "request",
-                        request.cancel(),
-                    )
-                    .await;
+                    //
+                    // A request nobody accepted here is not ours to cancel: the user
+                    // may be about to accept it on another device.
+                    if !needs_accept(&request) {
+                        cancel_verification_best_effort(
+                            ctx.account_id,
+                            &flow_id,
+                            "request",
+                            request.cancel(),
+                        )
+                        .await;
+                    }
                     remove_flow(&ctx.registry, &key);
                     return;
+                }
+                Some(reply) = accept_requests.recv() => {
+                    if let Err(reason) = accept_request(&request, &ctx, &flow_id).await {
+                        abandon_request(&request, &ctx, &key, reason).await;
+                        let _ = reply.send(Err(VerifyError::Upstream(reason.to_owned())));
+                        return;
+                    }
+                    let state = request.state();
+                    let outcome = match &state {
+                        // Another device was faster, or the peer gave up.
+                        VerificationRequestState::Cancelled(info) => {
+                            Err(cancelled_err(Some(cancel_reason(info))))
+                        }
+                        _ => {
+                            // The other clients can stop asking the user.
+                            publish_requested(&request, &ctx);
+                            Ok(())
+                        }
+                    };
+                    let _ = reply.send(outcome);
+                    pending_state = Some(state);
+                    continue;
                 }
                 next = changes.next() => match next {
                 None => {
@@ -1568,6 +1578,108 @@ async fn drive_request(request: VerificationRequest, ctx: FlowDriverCtx) {
         return;
     }
     drive_sas(request, sas, flow_id, ctx, changes).await;
+}
+
+/// Publish the `verification.requested` frame for the request as it is now.
+fn publish_requested(request: &VerificationRequest, ctx: &FlowDriverCtx) {
+    publish(
+        &ctx.live_tx,
+        ctx.account_id,
+        request.flow_id(),
+        &ctx.target_user_id,
+        ctx.target_device_id.as_deref(),
+        VerificationFrameKind::Requested {
+            needs_accept: needs_accept(request),
+        },
+        None,
+        None,
+        None,
+    );
+}
+
+/// Tell the peer that the user accepted its request, bounded by
+/// [`DRIVER_SEND_TIMEOUT`]. Does nothing if the request no longer waits for that.
+///
+/// Advertises SAS only — never the SDK default set (which includes QR) — so the
+/// peer can't steer the flow to a method this driver doesn't implement.
+///
+/// On failure, returns the reason to show. The peer may not know that we
+/// accepted, so the flow cannot go on.
+async fn accept_request(
+    request: &VerificationRequest,
+    ctx: &FlowDriverCtx,
+    flow_id: &str,
+) -> Result<(), &'static str> {
+    let account_id = ctx.account_id;
+    match tokio::time::timeout(DRIVER_SEND_TIMEOUT, request.accept_with_methods(sas_only())).await {
+        Ok(Ok(())) => {
+            tracing::info!(
+                %account_id,
+                %flow_id,
+                state = request_state_label(&request.state()),
+                "accepted incoming verification request"
+            );
+            Ok(())
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(%account_id, %flow_id, error = %err, "failed to accept verification request");
+            Err("could not accept the verification request")
+        }
+        Err(_) => {
+            tracing::warn!(
+                %account_id,
+                %flow_id,
+                timeout_secs = DRIVER_SEND_TIMEOUT.as_secs(),
+                "timed out accepting verification request"
+            );
+            Err("timed out accepting the verification request")
+        }
+    }
+}
+
+/// Ask the flow's driver to accept the request, and wait for the outcome. See
+/// [`VerificationEngine::accept`].
+async fn accept_flow(
+    registry: &FlowRegistry,
+    account_id: Uuid,
+    flow_id: &str,
+) -> Result<(), VerifyError> {
+    let (request, accepts) = {
+        let reg = registry.lock().expect("flow registry poisoned");
+        let entry = reg
+            .get(&(account_id, flow_id.to_owned()))
+            .ok_or_else(|| VerifyError::FlowNotFound(flow_id.to_owned()))?;
+        match &entry.terminal {
+            Some(TerminalOutcome::Done) => return Ok(()),
+            Some(TerminalOutcome::Cancelled(reason)) => {
+                return Err(cancelled_err(reason.as_deref()))
+            }
+            None => {}
+        }
+        (
+            entry.request.clone().expect("live verification request"),
+            entry.accepts.clone(),
+        )
+    };
+    if request.we_started() {
+        return Err(VerifyError::WrongStage(
+            "this account sent the request, so the other side has to accept it".to_owned(),
+        ));
+    }
+    match request.state() {
+        VerificationRequestState::Requested { .. } => {}
+        VerificationRequestState::Cancelled(info) => {
+            return Err(cancelled_err(Some(cancel_reason(&info))))
+        }
+        _ => return Ok(()),
+    }
+
+    // The driver sends the accept, so that it cannot start SAS before the
+    // peer has it. It bounds every send, so the wait is bounded too.
+    let ended = || VerifyError::WrongStage("the verification has ended".to_owned());
+    let (reply, outcome) = oneshot::channel();
+    accepts.send(reply).await.map_err(|_| ended())?;
+    outcome.await.unwrap_or_else(|_| Err(ended()))
 }
 
 /// What came of one `start_sas()` call on a ready request.
@@ -2170,6 +2282,7 @@ impl VerificationEngine {
         let driver_cancel = self.cancel.child_token();
         let is_room_flow = room_id.is_some();
         let key = (account_id, flow_id.clone());
+        let (accepts, accept_requests) = mpsc::channel(1);
         {
             let mut reg = self.registry.lock().expect("flow registry poisoned");
             reg.insert(
@@ -2182,6 +2295,7 @@ impl VerificationEngine {
                     room_id,
                     terminal: None,
                     terminal_at: None,
+                    accepts,
                     driver_cancel: driver_cancel.clone(),
                     driver_handle: None,
                 },
@@ -2200,6 +2314,7 @@ impl VerificationEngine {
                     cancel: driver_cancel,
                     client,
                 },
+                accept_requests,
             ));
             reg.get_mut(&key)
                 .expect("just inserted above")
@@ -2255,6 +2370,19 @@ impl VerificationEngine {
         reg.get(&(account_id, flow_id.to_owned()))
             .map(|entry| snapshot(flow_id, entry))
             .ok_or_else(|| VerifyError::FlowNotFound(flow_id.to_owned()))
+    }
+
+    /// Accept a request that the peer made, on behalf of the user. From then on
+    /// this device is the one that shows the emoji.
+    ///
+    /// Accepting twice is an idempotent success. Accepting a request that ended,
+    /// or that another device accepted first, is an error, and so is accepting
+    /// one that we made.
+    pub async fn accept(&self, account_id: Uuid, flow_id: &str) -> Result<(), VerifyError> {
+        // Same lifecycle serialization as `confirm`. It also means that only one
+        // accept is in flight per account.
+        let _guard = self.lock_active(account_id).await?;
+        accept_flow(&self.registry, account_id, flow_id).await
     }
 
     /// Confirm that the SAS matches. Requires the flow to have reached the

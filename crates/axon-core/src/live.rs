@@ -424,8 +424,11 @@ pub struct VerificationFrame {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationFrameKind {
     /// A verification was requested (including peer-initiated requests, which
-    /// have no HTTP kickoff).
-    Requested,
+    /// have no HTTP kickoff). Sent again when the user accepts such a request.
+    Requested {
+        /// The peer made the request and it waits for the user to accept it.
+        needs_accept: bool,
+    },
     /// The SAS is ready to compare — `emoji`/`decimals` are populated.
     Sas,
     /// The flow completed successfully; the device is now cross-signed.
