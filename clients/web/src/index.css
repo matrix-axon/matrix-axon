@@ -6989,6 +6989,19 @@ input[type='checkbox'] {
   color: var(--fg);
 }
 
+.notification-keyword-remove-all {
+  margin-top: 0.6rem;
+}
+
+.confirm.notification-keyword-remove-all {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.confirm.notification-keyword-remove-all > span {
+  flex-basis: 100%;
+}
+
 .notification-keyword-form {
   margin-top: 0.75rem;
 }

@@ -331,8 +331,20 @@ test('account notifications are set per account and stay inside a phone screen',
   await all.getByRole('button', { name: 'Remove axon from every' }).click()
   await expect(accounts.last().getByRole('listitem')).toHaveCount(0)
   await expect(accounts.first().getByRole('listitem')).toHaveCount(1)
-  // Still listed for every account, so it is part of the width check below.
-  await expect(all.getByRole('listitem')).toHaveCount(1)
+  await all.getByLabel('Add a keyword to every account').fill('deploy')
+  await all.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(accounts.last().getByRole('listitem')).toHaveCount(1)
+  await accounts.first().getByRole('button', { name: 'Remove all' }).click()
+  await accounts.first().getByRole('button', { name: 'Confirm' }).click()
+  await expect(accounts.first().getByRole('listitem')).toHaveCount(0)
+  await expect(accounts.last().getByRole('listitem')).toHaveCount(1)
+  await field.fill(long)
+  await field.press('Enter')
+  await expect(accounts.first().getByRole('listitem')).toHaveCount(1)
+  // The question is open, and the long keyword in both lists, for the width
+  // check below.
+  await all.getByRole('button', { name: 'Remove all' }).click()
+  await expect(all.getByRole('listitem')).toHaveCount(2)
 
   const overflow = await page.evaluate(
     () =>

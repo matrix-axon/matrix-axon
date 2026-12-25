@@ -53,7 +53,7 @@ export function NotificationKeywords({
                 onClick={() => {
                   // The button goes away with its keyword, and focus with it.
                   name.current?.focus()
-                  onChoose({ removeKeyword: keyword })
+                  onChoose({ removeKeywords: [keyword] })
                 }}
               >
                 ×
@@ -62,11 +62,77 @@ export function NotificationKeywords({
           ))}
         </ul>
       )}
+      {keywords.length > 1 && (
+        <RemoveAll
+          count={keywords.length}
+          all={all}
+          saving={saving}
+          onDone={(confirmed) => {
+            name.current?.focus()
+            if (confirmed) onChoose({ removeKeywords: keywords })
+          }}
+        />
+      )}
       <AddKeyword
         label={all ? 'Add a keyword to every account' : 'Add a keyword'}
         states={states}
         onChoose={onChoose}
       />
+    </div>
+  )
+}
+
+/** For a ref: runs once, when the element appears. */
+function focus(element: HTMLElement | null) {
+  element?.focus()
+}
+
+/** Removes every keyword listed above it, after asking. */
+function RemoveAll({
+  count,
+  all,
+  saving,
+  onDone,
+}: {
+  count: number
+  all: boolean
+  saving: boolean
+  /** The question was answered, and its buttons are about to go away. */
+  onDone: (confirmed: boolean) => void
+}) {
+  const [asking, setAsking] = useState(false)
+  if (!asking) {
+    return (
+      <button
+        type="button"
+        class="danger notification-keyword-remove-all"
+        disabled={saving}
+        onClick={() => setAsking(true)}
+      >
+        Remove all
+      </button>
+    )
+  }
+  const answer = (confirmed: boolean) => {
+    setAsking(false)
+    onDone(confirmed)
+  }
+  return (
+    <div class="confirm notification-keyword-remove-all">
+      <span>
+        Remove all {count} keywords{all && ' from every account'}?
+      </span>
+      <button
+        type="button"
+        class="danger"
+        disabled={saving}
+        onClick={() => answer(true)}
+      >
+        Confirm remove all
+      </button>
+      <button type="button" ref={focus} onClick={() => answer(false)}>
+        Cancel
+      </button>
     </div>
   )
 }

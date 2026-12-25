@@ -531,7 +531,7 @@ function field(scope: HTMLElement, name = 'Add a keyword'): HTMLInputElement {
 
 function listed(scope: HTMLElement): string[] {
   return within(scope)
-    .queryAllByRole('button', { name: /^Remove / })
+    .queryAllByRole('button', { name: /^Remove (?!all$)/ })
     .map((button) => button.getAttribute('aria-label')!.slice('Remove '.length))
 }
 
@@ -642,6 +642,52 @@ it('removes a keyword from every account, one with everything off included', asy
   await remove('deploy')
   await remove('bob only')
   expect(keywords).toEqual({ [ALICE]: ['axon'], [BOB]: [] })
+})
+
+it("removes all of an account's keywords only after asking", async () => {
+  const keywords = { [ALICE]: ['axon', 'deploy'], [BOB]: ['axon'] }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  await screen.findByRole('textbox', { name: 'Add a keyword to every account' })
+  const alice = within(group('Notifications for @alice:hs'))
+  // One keyword has its own button already.
+  const bob = within(group('Notifications for @bob:hs'))
+  expect(bob.queryByRole('button', { name: 'Remove all' })).toBeNull()
+
+  fireEvent.click(alice.getByRole('button', { name: 'Remove all' }))
+  alice.getByText('Remove all 2 keywords?')
+  const cancel = alice.getByRole('button', { name: 'Cancel' })
+  expect(document.activeElement).toBe(cancel)
+  fireEvent.click(cancel)
+  expect(keywords[ALICE]).toEqual(['axon', 'deploy'])
+
+  fireEvent.click(await alice.findByRole('button', { name: 'Remove all' }))
+  fireEvent.click(alice.getByRole('button', { name: 'Confirm remove all' }))
+  await alice.findByText('No keywords.')
+  expect(keywords).toEqual({ [ALICE]: [], [BOB]: ['axon'] })
+})
+
+it('removes all keywords from every account, one with everything off included', async () => {
+  const keywords = { [ALICE]: ['axon', 'alice only'], [BOB]: ['axon', 'bob'] }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  const bob = within(group('Notifications for @bob:hs'))
+  fireEvent.click(bob.getByLabelText('Disable all notifications'))
+  await waitFor(() => expect(bob.queryByText('Keywords')).toBeNull())
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+
+  fireEvent.click(within(all).getByRole('button', { name: 'Remove all' }))
+  within(all).getByText('Remove all 3 keywords from every account?')
+  fireEvent.click(
+    within(all).getByRole('button', { name: 'Confirm remove all' }),
+  )
+  await within(all).findByText('No keywords.')
+  expect(keywords).toEqual({ [ALICE]: [], [BOB]: [] })
 })
 
 it('hides the keywords while everything is off', async () => {

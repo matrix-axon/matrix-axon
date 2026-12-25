@@ -467,7 +467,7 @@ it('sends one keyword at a time, never the list it holds', async () => {
   h.listed.keywords = ['added elsewhere']
   await h.store.set(ACCOUNT, { addKeyword: 'axon' })
   expect(h.of()?.value?.keywords).toEqual(['added elsewhere', 'axon'])
-  await h.store.set(ACCOUNT, { removeKeyword: 'axon' })
+  await h.store.set(ACCOUNT, { removeKeywords: ['axon'] })
   expect(h.of()?.value?.keywords).toEqual(['added elsewhere'])
   expect(h.bodies).toEqual([
     { add_keyword: 'axon' },
@@ -475,15 +475,63 @@ it('sends one keyword at a time, never the list it holds', async () => {
   ])
 })
 
+it('removes several keywords in turn, and only those the account lists', async () => {
+  const h = await shown()
+  h.listed.keywords = ['axon', 'Deploy', 'kept']
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toHaveLength(3))
+  await h.store.set(ACCOUNT, {
+    removeKeywords: ['axon', 'elsewhere', 'Deploy'],
+  })
+  expect(h.of()).toMatchObject({ value: { keywords: ['kept'] }, saving: null })
+  expect(h.bodies).toEqual([
+    { remove_keyword: 'axon' },
+    { remove_keyword: 'Deploy' },
+  ])
+
+  // Nothing here to remove, so nothing is sent.
+  await h.store.set(ACCOUNT, { removeKeywords: ['elsewhere'] })
+  expect(h.bodies).toHaveLength(2)
+  expect(h.of()?.saving).toBeNull()
+})
+
+it('stops removing keywords at the first that fails', async () => {
+  const h = await shown()
+  h.listed.keywords = ['a', 'b', 'c']
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toHaveLength(3))
+  h.hold()
+  const choice = { removeKeywords: ['a', 'b', 'c'] }
+  const write = h.store.set(ACCOUNT, choice)
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The first has been made, so this fails the second.
+  h.failWrites(502, 'upstream')
+  h.releaseOne(0)
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The first is gone from the list while the second is still out.
+  expect(h.of()?.value?.keywords).toEqual(['b', 'c'])
+  expect(h.of()?.saving).toBe(choice)
+  h.release()
+  await write
+  expect(h.of()).toMatchObject({
+    value: { keywords: ['b', 'c'] },
+    saving: null,
+    failure: { choice },
+  })
+  expect(h.bodies).not.toContainEqual({ remove_keyword: 'c' })
+})
+
 it.each([
   // The account may hold the keyword in another case, which matches the same.
   { choice: { addKeyword: 'AXON' }, before: [], after: ['axon'] },
-  { choice: { removeKeyword: 'axon' }, before: ['axon'], after: [] },
+  { choice: { removeKeywords: ['axon'] }, before: ['axon'], after: [] },
 ])(
   'tells whether a failed keyword write landed: $choice',
   async ({ choice, before, after }) => {
     const h = await shown()
     h.listed.keywords = before
+    h.frame()
+    await vi.waitFor(() => expect(h.of()?.value?.keywords).toEqual(before))
     h.failWrites(504, 'timeout')
     await h.store.set(ACCOUNT, choice)
     await vi.waitFor(() => expect(h.of()?.value?.keywords).toEqual(before))
