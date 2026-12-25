@@ -214,6 +214,12 @@ pub trait EphemeralSender: Send + Sync {
         event_id: &str,
     ) -> Result<(), SendError>;
 
+    /// Mark a whole room read without naming an event, because the user asked to
+    /// clear it unopened (ADR 0153). Sends the same receipts as
+    /// [`send_read_receipt`](Self::send_read_receipt) for the newest event the
+    /// server holds, and returns that event's id.
+    async fn mark_room_read(&self, account_id: Uuid, room_id: &str) -> Result<String, SendError>;
+
     /// Set (or clear) this account's typing indicator in a room.
     async fn send_typing_notice(
         &self,

@@ -200,3 +200,10 @@ Consequences:
 
 Rejected: giving backfilled events negative positions, as Synapse's own stream order does.
 Released clients would never send a receipt for a room whose displayed events were all backfilled.
+
+## Amendment — clearing a room unopened (2026-12-25, ADR 0153)
+
+`POST /v1/rooms/read` marks rooms read that the user asked to clear without opening them, and there the server chooses the event.
+The rule above rests on respecting what the client displayed, and that request displays nothing.
+`POST …/rooms/{room_id}/read` is unchanged.
+See [ADR 0153](0153-mark-rooms-read-without-opening-them.md).

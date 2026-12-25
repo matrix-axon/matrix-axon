@@ -37,6 +37,9 @@ fn position_before_sql(alias: &str) -> String {
     format!("COALESCE({alias}.arrival_order, {alias}.id - 1)")
 }
 
+/// How many of a room's newest events [`Store::newest_arrival`] considers.
+const NEWEST_ARRIVAL_WINDOW: i64 = 200;
+
 /// Result of ingesting a timeline event and any crypto provenance.
 pub enum TimelineWriteOutcome {
     /// A committed projection and the immutable trust verdict to publish.
@@ -964,6 +967,37 @@ impl Store {
             .bind(room_id)
             .fetch_one(&self.pool)
             .await?)
+    }
+
+    /// The event that arrived last in a room, among its [`NEWEST_ARRIVAL_WINDOW`]
+    /// newest by `origin_ts`. `None` when nothing is stored.
+    ///
+    /// The fallback receipt target when a room is marked read without being
+    /// opened and matrix-sdk holds none of its events (ADR 0153). The window
+    /// keeps the read on `events_room_timeline_idx`, since no index covers
+    /// arrival order. An event that arrived last but is stamped older than the
+    /// whole window is missed, and the receipt then stops short of it.
+    ///
+    /// Backfilled events can share a position (ADR 0089, #1612), so the newest
+    /// by `origin_ts` wins a tie.
+    pub async fn newest_arrival(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(sqlx_core::query_scalar::query_scalar(
+            "SELECT event_id FROM ( \
+                 SELECT event_id, origin_ts, id, COALESCE(arrival_order, id) AS position \
+                 FROM events WHERE account_id = $1 AND room_id = $2 \
+                 ORDER BY origin_ts DESC LIMIT $3 \
+             ) recent \
+             ORDER BY position DESC, origin_ts DESC, id DESC LIMIT 1",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(NEWEST_ARRIVAL_WINDOW)
+        .fetch_optional(&self.read_pool)
+        .await?)
     }
 
     /// The arrival position of an event missing from a limited sync: before the

@@ -2247,3 +2247,46 @@ async fn a_backfilled_event_reports_its_arrival_position() {
 
     common::cleanup_account(&pool, account_id).await;
 }
+
+/// The fallback receipt target is the last arrival, not the newest by
+/// timestamp: a late event with an old stamp still counts as unread (ADR 0153).
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn newest_arrival_follows_arrival_order_and_ignores_backfill() {
+    let store = common::migrated_store().await;
+    let account_id = common::test_account(&store, "newest").await;
+    let room_id = format!("!room-{}:localhost", Uuid::new_v4());
+    let newest = || async {
+        store
+            .newest_arrival(account_id, &room_id)
+            .await
+            .expect("newest_arrival")
+    };
+    assert_eq!(newest().await, None);
+
+    insert_message(&store, account_id, &room_id, 5_000, "newest by timestamp").await;
+    let late = insert_message(&store, account_id, &room_id, 1_000, "late").await;
+    assert_eq!(newest().await, Some(late.clone()));
+
+    // Stored last, but placed before what was already there.
+    let backfilled = format!("$backfilled-{}:localhost", Uuid::new_v4());
+    let event = NewEvent {
+        event_id: &backfilled,
+        room_id: &room_id,
+        account_id,
+        sender: "@alice:localhost",
+        origin_ts: 9_000,
+        event_type: "m.room.message",
+        content: Some(json!({ "msgtype": "m.text", "body": "old" })),
+        raw_event: json!({ "type": "m.room.message", "event_id": backfilled }),
+        megolm_session_id: None,
+        redacts: None,
+        relates_to: None,
+        decrypted_body_text: Some("old"),
+    };
+    store
+        .upsert_event_outcome(&event, Some(1))
+        .await
+        .expect("backfilled");
+    assert_eq!(newest().await, Some(late));
+}

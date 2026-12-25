@@ -846,6 +846,16 @@ impl EphemeralSender for NoopEphemeralSender {
         ))
     }
 
+    async fn mark_room_read(
+        &self,
+        _account_id: uuid::Uuid,
+        _room_id: &str,
+    ) -> Result<String, SendError> {
+        Err(SendError::Unavailable(
+            "ephemeral-outbound port is not configured".to_owned(),
+        ))
+    }
+
     async fn send_typing_notice(
         &self,
         _account_id: uuid::Uuid,

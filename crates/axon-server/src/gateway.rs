@@ -428,6 +428,16 @@ impl EphemeralSender for GatewayAdapter {
         .await
     }
 
+    async fn mark_room_read(&self, account_id: Uuid, room_id: &str) -> Result<String, SendError> {
+        self.bounded(
+            account_id,
+            self.read_receipt_timeout,
+            "mark room read",
+            self.gateway.mark_room_read(account_id, room_id),
+        )
+        .await
+    }
+
     async fn send_typing_notice(
         &self,
         account_id: Uuid,

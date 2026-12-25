@@ -96,6 +96,11 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// The wire error alone, for a batch that reports one per item.
+    pub(crate) fn into_body(self) -> ErrorBody {
+        self.body.error
+    }
+
     /// Secret-safe structured diagnostics; messages can contain private input.
     pub(crate) fn diagnostics(&self) -> (u16, &str) {
         (self.status.as_u16(), &self.body.error.code)

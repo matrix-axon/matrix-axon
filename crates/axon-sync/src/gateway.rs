@@ -72,7 +72,7 @@ use axon_core::insecure_devices::SendTrustRefusal;
 use matrix_sdk::encryption::OlmError;
 use matrix_sdk_base::crypto::SessionRecipientCollectionError;
 
-use crate::error::GatewayError;
+use crate::error::{GatewayError, SyncError};
 use crate::homeserver_gate::{GateError, InteractiveCall, Outcome};
 use crate::manager::{ClientManager, ClientRequest};
 use crate::media_upload::{self, OriginalUploads};
@@ -433,6 +433,30 @@ fn check_self_demotion_guardrail(
         )));
     }
     Ok(())
+}
+
+/// The newest event matrix-sdk has loaded for `room`, which is the last one its
+/// unread counts cover. In memory only: that is what the counts are computed
+/// over. `None` when nothing is loaded or the cache cannot be read.
+async fn newest_cached_event(account_id: Uuid, room: &Room) -> Option<OwnedEventId> {
+    let room_id = room.room_id();
+    let client = room.client();
+    // `None` only when the client was built without the event cache, which
+    // Axon's builders never do.
+    let event_cache = client.event_cache()?;
+    let newest = async {
+        let (cache, _drop_handles) = event_cache.room(room_id).await?;
+        cache
+            .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
+            .await
+    };
+    match newest.await {
+        Ok(event_id) => event_id,
+        Err(err) => {
+            tracing::warn!(%account_id, %room_id, error = %err, "failed to read room event cache");
+            None
+        }
+    }
 }
 
 /// Parse a Matrix event id targeted by a mutation, mapping a malformed one to
@@ -2443,6 +2467,56 @@ impl SdkGateway {
     ) -> Result<(), GatewayError> {
         let room = self.room(account_id, room_id).await?;
         let event_id = parse_event_id(event_id)?;
+        self.send_receipts(account_id, room_id, &room, event_id)
+            .await
+    }
+
+    /// Mark a room read without a client having displayed it, and return the
+    /// event the receipt named (ADR 0153).
+    ///
+    /// The user asked to clear the room whatever is in it, so there is nothing
+    /// displayed to respect and the target is the room's newest event. That is
+    /// the newest one in matrix-sdk's event cache, because the unread counts
+    /// are computed over the same events in the same order: a receipt there
+    /// leaves nothing after it to count. A room whose events matrix-sdk has not
+    /// loaded falls back to the last arrival Axon stored.
+    pub async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<String, GatewayError> {
+        let room = self.room(account_id, room_id).await?;
+        let event_id = match newest_cached_event(account_id, &room).await {
+            Some(event_id) => event_id,
+            None => {
+                let stored = self
+                    .store
+                    .newest_arrival(account_id, room_id)
+                    .await
+                    .map_err(SyncError::from)?
+                    .ok_or_else(|| {
+                        GatewayError::RoomNotFound(format!("{room_id} has no stored events"))
+                    })?;
+                tracing::debug!(
+                    %account_id, %room_id, event_id = %stored,
+                    "marking a room read from stored events; matrix-sdk holds none"
+                );
+                parse_event_id(&stored)?
+            }
+        };
+        self.send_receipts(account_id, room_id, &room, event_id.clone())
+            .await?;
+        Ok(event_id.to_string())
+    }
+
+    /// Send the public read receipt and the fully-read marker for `event_id`.
+    async fn send_receipts(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        room: &Room,
+        event_id: OwnedEventId,
+    ) -> Result<(), GatewayError> {
         let receipts = Receipts::new()
             .fully_read_marker(event_id.clone())
             .public_read_receipt(event_id);
@@ -8054,5 +8128,140 @@ mod direct_tests {
         assert!(matches!(err, GatewayError::RoomNotFound(_)), "{err:?}");
         assert_eq!(f.upstream(), (None, 0));
         f.store.delete_account_row(f.account_id).await.unwrap();
+    }
+}
+
+/// Marking a room read unopened (ADR 0153) through a real [`SdkGateway`],
+/// against a stand-in homeserver that serves one sync and records the receipts.
+#[cfg(test)]
+mod mark_room_read_tests {
+    use std::sync::{Arc, Mutex};
+
+    use axon_store::NewEvent;
+    use axum::body::Bytes;
+    use axum::http::{StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router};
+    use matrix_sdk::config::SyncSettings;
+    use serde_json::{json, Value};
+
+    use super::disowned_room_tests::{gateway_for, serve};
+    use super::*;
+
+    const ROOM: &str = "!unread:localhost";
+    const BOB: &str = "@bob:localhost";
+
+    /// Joins [`ROOM`], syncs `timeline` in it once, and accepts read markers.
+    fn homeserver(timeline: Vec<Value>, receipts: Arc<Mutex<Vec<Value>>>) -> Router {
+        Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let receipts = receipts.clone();
+            let timeline = timeline.clone();
+            async move {
+                let path = uri.path();
+                if path.ends_with("/read_markers") {
+                    let body = serde_json::from_slice(&body).expect("receipt body");
+                    receipts.lock().unwrap().push(body);
+                    Json(json!({})).into_response()
+                } else if path.ends_with("/sync") {
+                    Json(json!({
+                        "next_batch": "1",
+                        "rooms": { "join": { ROOM: { "timeline": { "events": timeline } } } },
+                    }))
+                    .into_response()
+                } else {
+                    let error = json!({ "errcode": "M_NOT_FOUND", "error": "absent" });
+                    (StatusCode::NOT_FOUND, Json(error)).into_response()
+                }
+            }
+        })
+    }
+
+    fn message(id: &str, origin_ts: i64) -> Value {
+        json!({
+            "type": "m.room.message", "event_id": id, "sender": BOB,
+            "origin_server_ts": origin_ts,
+            "content": { "msgtype": "m.text", "body": "hi" },
+        })
+    }
+
+    /// A gateway for a new account that has synced `timeline`, and its receipts.
+    async fn synced(timeline: Vec<Value>) -> (SdkGateway, Uuid, Arc<Mutex<Vec<Value>>>) {
+        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let events = timeline.len();
+        let addr = serve(homeserver(timeline, receipts.clone())).await;
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
+        let store = Store::connect(&url, 2).await.expect("connect + migrate");
+        let user = format!("@unread-{}:localhost", Uuid::new_v4());
+        let account = store.upsert_account(&user, "http://hs").await.unwrap();
+        let account_id = account.account_id;
+        let (gateway, manager) = gateway_for(addr, account_id).await;
+        let client = manager.cached(account_id).expect("injected client");
+        assert!(client.event_cache().is_some());
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+        // The cache takes the sync's events in a task of its own.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while events > 0 && newest_cached_event(account_id, &room).await.is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the synced events reach the event cache");
+        (gateway, account_id, receipts)
+    }
+
+    fn both_receipts(event_id: &str) -> Value {
+        json!({ "m.fully_read": event_id, "m.read": event_id })
+    }
+
+    /// The last delivered event is a hidden kind and stamped older than the
+    /// message before it. The room list's `last_event_id` names neither fact,
+    /// and a receipt on the message would leave the event unread.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn the_receipt_names_the_last_delivered_event_whatever_it_is() {
+        let topic = json!({
+            "type": "m.room.topic", "state_key": "", "event_id": "$topic", "sender": BOB,
+            "origin_server_ts": 1, "content": { "topic": "new" },
+        });
+        let timeline = vec![message("$first", 10), message("$second", 20), topic];
+        let (gateway, account_id, receipts) = synced(timeline).await;
+
+        let named = gateway.mark_room_read(account_id, ROOM).await.unwrap();
+
+        assert_eq!(named, "$topic");
+        assert_eq!(*receipts.lock().unwrap(), vec![both_receipts("$topic")]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_room_matrix_sdk_has_no_events_for_uses_the_last_stored_one() {
+        let (gateway, account_id, receipts) = synced(vec![]).await;
+        // Nothing anywhere to name.
+        let refused = gateway.mark_room_read(account_id, ROOM).await;
+        assert!(matches!(refused, Err(GatewayError::RoomNotFound(_))));
+        assert!(receipts.lock().unwrap().is_empty());
+
+        let raw = message("$stored", 5);
+        let event = NewEvent {
+            event_id: "$stored",
+            room_id: ROOM,
+            account_id,
+            sender: BOB,
+            origin_ts: 5,
+            event_type: "m.room.message",
+            content: Some(raw["content"].clone()),
+            raw_event: raw,
+            megolm_session_id: None,
+            redacts: None,
+            relates_to: None,
+            decrypted_body_text: Some("hi"),
+        };
+        gateway.store.upsert_event(&event).await.unwrap();
+
+        let named = gateway.mark_room_read(account_id, ROOM).await.unwrap();
+
+        assert_eq!(named, "$stored");
+        assert_eq!(*receipts.lock().unwrap(), vec![both_receipts("$stored")]);
     }
 }

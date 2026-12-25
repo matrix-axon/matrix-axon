@@ -12859,6 +12859,76 @@
         }
       }
     },
+    "/v1/rooms/read": {
+      "post": {
+        "tags": [
+          "ephemeral"
+        ],
+        "summary": "Mark many rooms read",
+        "description": "Mark up to 100 rooms read without opening them, for a user who asks to\nclear their unread rooms. Each room gets the public read receipt and the\nprivate fully-read marker, as from `POST …/rooms/{room_id}/read`.\n\nUnlike that route, the client names no event: the server uses the newest\none it holds, so everything in the room when the request is handled is\nmarked read, displayed or not (ADR 0153). Send only rooms the user asked to\nclear.\n\nRooms succeed or fail one by one, in request order, and a room named twice\nis answered once. The request answers within about 30 seconds; rooms not\nfinished by then report `gateway_timeout`. It keeps going if the client\ndisconnects.",
+        "operationId": "mark_rooms_read",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MarkRoomsReadRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "One result per room, in request order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_Vec_MarkRoomReadResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "More than 100 rooms, or a malformed body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than 64 KiB",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/search": {
       "get": {
         "tags": [
@@ -16198,6 +16268,55 @@
                     "null"
                   ],
                   "description": "When it was revoked, RFC 3339; null while it has not been."
+                }
+              }
+            }
+          }
+        }
+      },
+      "ApiResponse_Vec_MarkRoomReadResultDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "What marking one room read came to (`POST /v1/rooms/read`; ADR 0153).\nExactly one of `event_id` and `error` is present.",
+              "required": [
+                "account_id",
+                "room_id"
+              ],
+              "properties": {
+                "account_id": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Axon account the room belongs to."
+                },
+                "error": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody",
+                      "description": "Why the room was not marked read, with the codes `POST …/read` answers.\nAfter `gateway_timeout` the receipt may still have landed."
+                    }
+                  ]
+                },
+                "event_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The event the receipt named, once the homeserver accepted it."
+                },
+                "room_id": {
+                  "type": "string",
+                  "description": "Matrix room ID."
                 }
               }
             }
@@ -19810,6 +19929,61 @@
             "description": "When it was revoked, RFC 3339; null while it has not been."
           }
         }
+      },
+      "MarkRoomReadResultDto": {
+        "type": "object",
+        "description": "What marking one room read came to (`POST /v1/rooms/read`; ADR 0153).\nExactly one of `event_id` and `error` is present.",
+        "required": [
+          "account_id",
+          "room_id"
+        ],
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Axon account the room belongs to."
+          },
+          "error": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ErrorBody",
+                "description": "Why the room was not marked read, with the codes `POST …/read` answers.\nAfter `gateway_timeout` the receipt may still have landed."
+              }
+            ]
+          },
+          "event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event the receipt named, once the homeserver accepted it."
+          },
+          "room_id": {
+            "type": "string",
+            "description": "Matrix room ID."
+          }
+        }
+      },
+      "MarkRoomsReadRequest": {
+        "type": "object",
+        "description": "Body of `POST /v1/rooms/read`: the rooms to mark read (ADR 0153).",
+        "required": [
+          "rooms"
+        ],
+        "properties": {
+          "rooms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoomRefDto"
+            },
+            "description": "The rooms, at most 100. Repeats are answered once.",
+            "maxItems": 100
+          }
+        },
+        "additionalProperties": false
       },
       "MatrixOAuthBrowserFlowDto": {
         "type": "object",
