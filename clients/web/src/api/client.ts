@@ -93,7 +93,10 @@ export type RouteDeadlines = Readonly<Partial<Record<RouteKey, number>>>
 // cannot follow until axon advertises its own (issue 899).
 /** `default_send_mutation_timeout_secs`: sends, edits, redactions, reactions. */
 const AXON_SEND_MUTATION_MS = 30_000
-/** `default_read_receipt_timeout_secs`. */
+/**
+ * `default_read_receipt_timeout_secs`, and the fixed bound on a whole
+ * `POST /v1/rooms/read` (`crates/axon-api/src/routes/ephemeral.rs`).
+ */
 const AXON_READ_RECEIPT_MS = 30_000
 /**
  * `default_room_entry_timeout_secs`: join, knock, create, DM, leave, forget,
@@ -184,6 +187,7 @@ export const AXON_DEADLINES_MS: RouteDeadlines = {
     AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/read':
     AXON_READ_RECEIPT_MS + PAST_AXON_MS,
+  'POST /v1/rooms/read': AXON_READ_RECEIPT_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms': AXON_ROOM_ENTRY_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/dm': AXON_ROOM_ENTRY_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/join':

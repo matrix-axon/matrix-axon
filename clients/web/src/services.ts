@@ -80,6 +80,7 @@ import {
   createEphemeralSender,
   type EphemeralSender,
 } from './stores/ephemeral-sender'
+import { createMarkReadStore, type MarkReadStore } from './stores/mark-read'
 import { createMediaService, type MediaService } from './media/media-service'
 import { createStreamTickets, type StreamTickets } from './media/stream-ticket'
 import {
@@ -235,6 +236,8 @@ export interface AppServices {
   ephemeral: EphemeralStore
   /** Outbound read receipts + typing notices to the homeserver (ADR 0067/0068). */
   ephemeralSender: EphemeralSender
+  /** Marks rooms read that the user cleared without opening them (ADR 0153). */
+  markRead: MarkReadStore
   media: MediaService
   /** Stream tickets for video and audio previews (ADR 0139 § 6). */
   streamTickets: StreamTickets
@@ -1624,6 +1627,18 @@ export function connectEphemeralSenderSessionReset(
   })
 }
 
+/** Stop marking rooms read when the Axon session ends. */
+export function connectMarkReadSessionReset(
+  auth: CompositeAuthProvider,
+  markRead: MarkReadStore,
+): () => void {
+  return effect(() => {
+    if (!auth.signedIn.value) {
+      markRead.resetSession()
+    }
+  })
+}
+
 /** Wipe SAS flows when the Axon session ends. */
 export function connectVerificationSessionReset(
   auth: CompositeAuthProvider,
@@ -2095,6 +2110,12 @@ export function createServices(
     }),
     beforeFullRead: deviceStateFullReadGate(rooms),
   })
+  const markRead = createMarkReadStore({
+    api,
+    rooms,
+    deviceState,
+    threadUnread,
+  })
   const messageGestures = createMessageGestureStore(
     api,
     live,
@@ -2133,6 +2154,7 @@ export function createServices(
   connectLiveInvites(live, invites)
   connectInvitesSessionReset(auth, invites)
   connectEphemeralSenderSessionReset(auth, ephemeralSender)
+  connectMarkReadSessionReset(auth, markRead)
   connectLiveVerification(live, verification, accounts)
   connectVerificationSessionReset(auth, verification)
   connectMessageGestureSession(auth, messageGestures)
@@ -2293,6 +2315,7 @@ export function createServices(
     spaceOrder,
     ephemeral,
     ephemeralSender,
+    markRead,
     activeRoom,
     activeThread,
     composerFocus,

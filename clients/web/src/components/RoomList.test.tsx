@@ -1186,6 +1186,120 @@ describe('RoomList', () => {
     expect(queryByText('Bob')).toBeNull()
   })
 
+  describe('marking the shown rooms as read (ADR 0153)', () => {
+    const NAME = 'Mark shown rooms as read'
+    const unread = (room: Record<string, unknown>) => ({
+      ...room,
+      notification_count: 2,
+    })
+    const ref = (room: Record<string, unknown>) => ({
+      account_id: room.account_id,
+      room_id: room.room_id,
+    })
+
+    /** Record the rooms asked for, failing those in `failing`. */
+    function captureMarked(failing: unknown[] = []) {
+      const sent: unknown[] = []
+      server.use(
+        http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+          const { rooms } = (await request.json()) as {
+            rooms: { account_id: string; room_id: string }[]
+          }
+          sent.push(...rooms)
+          return HttpResponse.json({
+            data: rooms.map((room) =>
+              failing.includes(room.room_id)
+                ? { ...room, error: { code: 'bad_gateway', message: 'no' } }
+                : { ...room, event_id: '$newest' },
+            ),
+          })
+        }),
+      )
+      return sent
+    }
+
+    it('clears every room the Unread filter shows, once confirmed', async () => {
+      const page = renderPage([unread(OPS), LOUNGE, DM, unread(OTHER)])
+      const sent = captureMarked()
+      await page.findByText('Ops')
+      // The All filter shows unread rooms among read ones: no button there.
+      expect(page.queryByRole('button', { name: NAME })).toBeNull()
+
+      fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+      fireEvent.click(await page.findByRole('button', { name: NAME }))
+      const dialog = await page.findByRole('dialog', {
+        name: 'Mark 2 rooms as read?',
+      })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(page.queryByRole('dialog')).toBeNull()
+      expect(sent).toEqual([])
+
+      fireEvent.click(page.getByRole('button', { name: NAME }))
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+      expect(await page.findByText('Marked 2 rooms as read')).toBeTruthy()
+      expect(sent).toHaveLength(2)
+      expect(sent).toEqual(expect.arrayContaining([ref(OPS), ref(OTHER)]))
+      expect(page.queryByRole('button', { name: NAME })).toBeNull()
+      expect(page.queryByText('Ops')).toBeNull()
+      // The button that opened the dialog is gone; the focus is not lost.
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Rooms')
+    })
+
+    it('leaves the other accounts alone when one is selected', async () => {
+      const page = renderPage([unread(OPS), unread(OTHER)])
+      const sent = captureMarked()
+      await page.findByText('Ops')
+      fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+      changeSelect(page.getByRole('combobox', { name: 'Account' }), ACCOUNT)
+      await waitFor(() => expect(page.queryByText('Work')).toBeNull())
+
+      fireEvent.click(await page.findByRole('button', { name: NAME }))
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+      await waitFor(() => expect(sent).toEqual([ref(OPS)]))
+    })
+
+    it('clears the unread matches of a name search, which replaces the filter', async () => {
+      const quiet = makeRoom({ room_id: '!ops2:hs', name: 'Ops archive' })
+      const page = renderPage([unread(OPS), quiet, unread(OTHER)])
+      const sent = captureMarked()
+      await page.findByText('Ops')
+      const search = page.getByRole('searchbox', { name: 'Filter by name' })
+      const type = (value: string) =>
+        fireEvent.input(search, { target: { value } })
+
+      // Blank text matches every room, and is no search.
+      type(' ')
+      expect(page.queryByRole('button', { name: NAME })).toBeNull()
+      type('archive')
+      await waitFor(() => expect(page.queryByText('Work')).toBeNull())
+      expect(page.queryByRole('button', { name: NAME })).toBeNull()
+
+      type('ops')
+      fireEvent.click(await page.findByRole('button', { name: NAME }))
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+      await waitFor(() => expect(sent).toEqual([ref(OPS)]))
+      // Both matches stay listed; only the button goes.
+      expect(page.getByText('Ops archive')).toBeTruthy()
+      expect(page.queryByRole('button', { name: NAME })).toBeNull()
+    })
+
+    it('brings back a room that failed, and says so', async () => {
+      const page = renderPage([unread(OPS), unread(LOUNGE)])
+      captureMarked([OPS.room_id])
+      await page.findByText('Ops')
+      fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+      fireEvent.click(await page.findByRole('button', { name: NAME }))
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+
+      expect((await page.findByRole('alert')).textContent).toContain(
+        'Marked 1 room as read, but 1 failed. Try again.',
+      )
+      expect(page.getByText('Ops')).toBeTruthy()
+      expect(page.queryByText('#lounge:hs')).toBeNull()
+      expect(page.getByRole('button', { name: NAME })).toBeTruthy()
+    })
+  })
+
   it('does not treat recent rooms with zero server counts as unread', async () => {
     const freshOps = {
       ...OPS,

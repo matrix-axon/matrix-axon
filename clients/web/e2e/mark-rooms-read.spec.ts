@@ -1,0 +1,85 @@
+import { expect, test, type Page } from '@playwright/test'
+import { ACCOUNT_ID, signIn } from './helpers'
+
+/**
+ * The button that marks the shown rooms read (ADR 0153): where it sits, and
+ * that a clear outlasts a reload (#105). Which rooms it sends is covered in
+ * `RoomList.test.tsx`.
+ */
+
+const NAME = 'Mark shown rooms as read'
+
+/** A server whose counts fall only when a room is marked read through it. */
+async function serveUnreadRooms(page: Page): Promise<void> {
+  const unread = new Set(['!a:hs', '!b:hs'])
+  await page.route(
+    (url) => url.pathname === '/v1/rooms',
+    (route) =>
+      route.fulfill({
+        json: {
+          data: ['!a:hs', '!b:hs', '!c:hs'].map((room_id, index) => ({
+            account_id: ACCOUNT_ID,
+            account_user_id: '@e2e:hs',
+            room_id,
+            name: `Room ${'ABC'[index]}`,
+            last_activity_ts: index + 1,
+            notification_count: unread.has(room_id) ? 3 : 0,
+            highlight_count: 0,
+          })),
+        },
+      }),
+  )
+  await page.route(
+    (url) => url.pathname === '/v1/rooms/read',
+    async (route) => {
+      const { rooms } = route.request().postDataJSON() as {
+        rooms: { account_id: string; room_id: string }[]
+      }
+      for (const room of rooms) unread.delete(room.room_id)
+      await route.fulfill({
+        json: { data: rooms.map((room) => ({ ...room, event_id: '$new' })) },
+      })
+    },
+  )
+}
+
+test('clears the unread rooms, and they stay read after a reload', async ({
+  page,
+}) => {
+  await signIn(page)
+  await serveUnreadRooms(page)
+  await page.goto('/')
+  const names = page.locator('.room-row .room-name')
+  await expect(names).toHaveCount(3)
+  const button = page.getByRole('button', { name: NAME })
+  await expect(button).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Unread', exact: true }).click()
+  await expect(names).toHaveCount(2)
+
+  // Just left of the Rooms menu, on its line, and inside the sidebar.
+  const box = (await button.boundingBox())!
+  const rooms = (await page.locator('.room-actions-menu').boundingBox())!
+  expect(box.x + box.width).toBeLessThanOrEqual(rooms.x)
+  expect(rooms.x - (box.x + box.width)).toBeLessThan(12)
+  expect(
+    Math.abs(box.y + box.height / 2 - (rooms.y + rooms.height / 2)),
+  ).toBeLessThan(2)
+  expect(box.x).toBeGreaterThanOrEqual(0)
+  expect(rooms.x + rooms.width).toBeLessThanOrEqual(page.viewportSize()!.width)
+
+  await button.click()
+  const dialog = page.getByRole('dialog', { name: 'Mark 2 rooms as read?' })
+  await dialog.getByRole('button', { name: 'Mark as read' }).click()
+  await expect(names).toHaveCount(0)
+  await expect(button).toHaveCount(0)
+  await expect(page.locator('.room-actions-menu summary')).toBeFocused()
+
+  await page.evaluate(() => location.reload())
+  await expect(
+    page.getByText('No rooms match the current filter.'),
+  ).toBeVisible()
+  await page.getByRole('button', { name: 'All rooms', exact: true }).click()
+  await expect(names).toHaveCount(3)
+  await expect(page.locator('.unread-count')).toHaveCount(0)
+})

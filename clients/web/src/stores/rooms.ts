@@ -1,4 +1,5 @@
 import {
+  batch,
   computed,
   signal,
   type ReadonlySignal,
@@ -361,6 +362,14 @@ export interface RoomsStore {
     highlightCount: number,
     messageCount?: number,
   ): void
+  /**
+   * Zero the counts of many rooms ahead of the server, and return how to put
+   * some of them back should it refuse. A room whose count the server has
+   * reported since keeps the newer one.
+   */
+  clearUnreadCounts(
+    rooms: readonly RoomDto[],
+  ): (failed: readonly RoomDto[]) => void
   /** Apply a live `room_display_name.changed` value for one room (ADR 0118). */
   noteDisplayName(accountId: string, roomId: string, displayName: string): void
   /** Persist live patches still waiting on the cache-write delay, now. */
@@ -1050,6 +1059,11 @@ export function createRoomsStore(
    * after a list read was issued is newer than the one its response carries.
    */
   const countsPatchedAt = new Map<string, number>()
+  /**
+   * The newest list read whose counts were applied, as the `metadataPatchSeq`
+   * it was issued at. It has replaced every count patched before then.
+   */
+  let countsReadAt = -1
 
   /**
    * Rebuild every room's counts from list rows, except those set after
@@ -1062,6 +1076,7 @@ export function createRoomsStore(
    * lists it. A room hidden here has been left, so it never keeps them.
    */
   function syncUnreadCounts(current: RoomDto[], seqAtStart: number): void {
+    countsReadAt = Math.max(countsReadAt, seqAtStart)
     const next: NextKeySets = { unread: new Set(), activity: new Set() }
     const liveKeys = new Set<string>()
     const patchedSince = (key: string) =>
@@ -2776,6 +2791,49 @@ export function createRoomsStore(
     }
   }
 
+  function clearUnreadCounts(
+    cleared: readonly RoomDto[],
+  ): (failed: readonly RoomDto[]) => void {
+    const before = new Map<
+      string,
+      { counts: RoomUnreadCounts; stamp: number | undefined }
+    >()
+    batch(() => {
+      for (const room of cleared) {
+        const key = roomKey(room)
+        const counts = unreadSlot(key).peek()
+        noteUnreadCounts(room.account_id, room.room_id, 0, 0)
+        before.set(key, { counts, stamp: countsPatchedAt.get(key) })
+      }
+    })
+    return (failed) =>
+      batch(() => {
+        for (const room of failed) {
+          const key = roomKey(room)
+          const entry = before.get(key)
+          // A later stamp is a live count, and a later read has replaced the
+          // zero with its own. `resetSession` drops the stamps, so nothing
+          // comes back into the next session.
+          if (
+            entry?.stamp === undefined ||
+            countsPatchedAt.get(key) !== entry.stamp ||
+            countsReadAt >= entry.stamp
+          ) {
+            continue
+          }
+          noteUnreadCounts(
+            room.account_id,
+            room.room_id,
+            entry.counts.notificationCount,
+            entry.counts.highlightCount,
+            entry.counts.messageCount,
+          )
+          // The cache took the zero (`noteUnreadCounts` writes only clears).
+          scheduleCacheWrite()
+        }
+      })
+  }
+
   function peekRooms(): readonly RoomDto[] {
     return rooms.value
   }
@@ -2903,6 +2961,7 @@ export function createRoomsStore(
     noteActivity,
     noteTimelineEvent,
     noteUnreadCounts,
+    clearUnreadCounts,
     noteDisplayName,
     flushCacheWrite,
     peekRooms,

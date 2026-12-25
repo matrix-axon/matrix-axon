@@ -41,6 +41,7 @@ import {
   type ActiveFilter,
   type RoomDto,
 } from '../stores/room-list'
+import { markReadMessage } from '../stores/mark-read'
 import { flowKey, flowStageLabel } from '../stores/verification'
 import { relativeTime } from '../relative-time'
 import {
@@ -51,6 +52,7 @@ import {
   type RoomSort,
 } from '../stores/settings'
 import { LeaveRoomPrompt } from './leave-room'
+import { MarkRoomsReadDialog } from './MarkRoomsReadDialog'
 import { RoomMenu } from './RoomMenu'
 import { RoomNotificationGlyph } from './RoomNotificationGlyph'
 import { useFlowLabels } from './use-flow-labels'
@@ -126,6 +128,7 @@ export function RoomList() {
     spaces,
     activeRoom,
     composerFocus,
+    markRead,
   } = useServices()
   const location = useLocation()
   // Browser-local name filter. `null` = category
@@ -154,10 +157,19 @@ export function RoomList() {
   } | null>(null)
   const roomMenuError = useSignal<string | null>(null)
   const roomMenuStatus = useSignal('')
+  // The rooms the open question is about: those shown when it was asked, so a
+  // room that turns up behind the dialog is not cleared with them.
+  const [markingRead, setMarkingRead] = useState<readonly RoomDto[] | null>(
+    null,
+  )
+  const markReadError = useSignal<string | null>(null)
   const focusAfterMenu = useRef<RoomMenuTarget | null>(null)
   const hold = useTouchHold()
   const coarsePointer = useMediaQuery('(pointer: coarse)')
   const actionsMenu = useRef<HTMLDetailsElement>(null)
+  const markReadButton = useRef<HTMLButtonElement>(null)
+  /** The open question was confirmed, so the button that asked it is going. */
+  const markReadConfirmed = useRef(false)
   const firstRoomAction = useRef<HTMLAnchorElement>(null)
   const [actionsMenuOpen, setActionsMenuOpen] = useState(false)
   useBackDismiss(actionsMenuOpen, () => {
@@ -335,6 +347,33 @@ export function RoomList() {
     selectedRooms,
     spaceScope,
   ])
+  // The button clears what the user has asked to see: the unread rooms, or the
+  // unread ones among a name search's matches (ADR 0153). A name search
+  // replaces the category filter, so there the read matches are shown too. Not
+  // before the server has confirmed the list: a cached count can stand for
+  // many messages the user has not been told about.
+  const searchingByName = nameQuery !== null && nameQuery.trim() !== ''
+  const canMarkRead =
+    rooms.confirmed.value && (filteringUnread || searchingByName)
+  const unreadShown = canMarkRead
+    ? visible.filter((room) => {
+        const key = roomKey(room)
+        return (
+          rooms.unreadKeys.value.has(key) || rooms.activityKeys.value.has(key)
+        )
+      })
+    : []
+  const markShownRead = async (shown: readonly RoomDto[]) => {
+    markReadConfirmed.current = true
+    setMarkingRead(null)
+    markReadError.value = null
+    roomMenuStatus.value = ''
+    const outcome = await markRead.markRoomsRead(shown)
+    if (outcome === null) return
+    const { text, failed } = markReadMessage(outcome)
+    if (failed) markReadError.value = text
+    else roomMenuStatus.value = text
+  }
   const visibleKeys = useMemo(() => visible.map(roomKey), [visible])
   const favouriteCount = useMemo(
     () =>
@@ -955,6 +994,7 @@ export function RoomList() {
     <>
       <ErrorBanner error={rooms.error} />
       <ErrorBanner error={favourites.error} />
+      <ErrorBanner error={markReadError} />
       {/* The menu opens from any row, so its error follows the scroll. */}
       {roomMenuError.value !== null && (
         <div class="room-menu-error">
@@ -985,6 +1025,20 @@ export function RoomList() {
           room={leaving.room}
           title={leaving.title}
           onClose={closeLeavePrompt}
+        />
+      )}
+      {markingRead !== null && (
+        <MarkRoomsReadDialog
+          count={markingRead.length}
+          // The Rooms menu beside the button is always there. When this runs
+          // the button is too, even if this same render is about to remove it.
+          restoreTo={() =>
+            markReadConfirmed.current
+              ? (actionsMenu.current?.querySelector('summary') ?? null)
+              : markReadButton.current
+          }
+          onCancel={() => setMarkingRead(null)}
+          onConfirm={() => void markShownRead(markingRead)}
         />
       )}
       {/* Always here: a live region is only announced for a change to it, and
@@ -1117,34 +1171,60 @@ export function RoomList() {
               ))}
             </select>
           </label>
-          <details
-            class="room-actions-menu"
-            ref={actionsMenu}
-            onToggle={(event) => setActionsMenuOpen(event.currentTarget.open)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && actionsMenu.current?.open) {
-                event.preventDefault()
-                actionsMenu.current.open = false
-              }
-            }}
-          >
-            <summary
-              title={`Room actions (${keyLabel(KEYS.roomActions)}; ${SLASH_COMMAND.join}, ${SLASH_COMMAND.dm}, ${SLASH_COMMAND.create}, ${SLASH_COMMAND.find})`}
-              aria-label="Rooms"
-              aria-keyshortcuts={keyAria(KEYS.roomActions)}
+          <div class="room-control-end">
+            {unreadShown.length > 0 && (
+              <button
+                ref={markReadButton}
+                type="button"
+                class="room-mark-read"
+                title="Mark shown rooms as read"
+                aria-label="Mark shown rooms as read"
+                onClick={() => {
+                  markReadConfirmed.current = false
+                  setMarkingRead(unreadShown)
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path
+                    d="m2 13 4.5 4.5L15 8m-4 8 1.5 1.5L22 8"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    stroke-width="2"
+                  />
+                </svg>
+              </button>
+            )}
+            <details
+              class="room-actions-menu"
+              ref={actionsMenu}
+              onToggle={(event) => setActionsMenuOpen(event.currentTarget.open)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && actionsMenu.current?.open) {
+                  event.preventDefault()
+                  actionsMenu.current.open = false
+                }
+              }}
             >
-              <span class="room-actions-plus" aria-hidden="true" />
-              <span class="room-actions-label">Rooms</span>
-            </summary>
-            <div class="room-actions-popover">
-              <a ref={firstRoomAction} href={appUrl('/rooms/discover#join')}>
-                Join
-              </a>
-              <a href={appUrl('/rooms/dm#dm')}>DM</a>
-              <a href={appUrl('/rooms/create#create')}>Create</a>
-              <a href={appUrl('/rooms/discover#find')}>Find</a>
-            </div>
-          </details>
+              <summary
+                title={`Room actions (${keyLabel(KEYS.roomActions)}; ${SLASH_COMMAND.join}, ${SLASH_COMMAND.dm}, ${SLASH_COMMAND.create}, ${SLASH_COMMAND.find})`}
+                aria-label="Rooms"
+                aria-keyshortcuts={keyAria(KEYS.roomActions)}
+              >
+                <span class="room-actions-plus" aria-hidden="true" />
+                <span class="room-actions-label">Rooms</span>
+              </summary>
+              <div class="room-actions-popover">
+                <a ref={firstRoomAction} href={appUrl('/rooms/discover#join')}>
+                  Join
+                </a>
+                <a href={appUrl('/rooms/dm#dm')}>DM</a>
+                <a href={appUrl('/rooms/create#create')}>Create</a>
+                <a href={appUrl('/rooms/discover#find')}>Find</a>
+              </div>
+            </details>
+          </div>
         </div>
         {showAccountFilter && (
           <AccountSelect

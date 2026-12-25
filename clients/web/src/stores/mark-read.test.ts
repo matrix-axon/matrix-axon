@@ -1,0 +1,262 @@
+import { HttpResponse, http } from 'msw'
+import { setupServer } from 'msw/node'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { TEST_BASE_URL, testServices } from '../test/services'
+import { MARK_READ_BATCH_ROOMS, markReadMessage } from './mark-read'
+import { roomKey, type RoomDto } from './room-list'
+
+const ACCT = '6b53f7f0-0000-4000-8000-000000000001'
+const OTHER = '6b53f7f0-0000-4000-8000-000000000002'
+
+const server = setupServer()
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+afterEach(() => server.resetHandlers())
+afterAll(() => server.close())
+
+type Ref = { account_id: string; room_id: string }
+
+function room(name: string, overrides: Partial<RoomDto> = {}): RoomDto {
+  return {
+    account_id: ACCT,
+    account_user_id: '@me:hs',
+    room_id: `!${name}:hs`,
+    last_activity_ts: 200,
+    last_event_id: `$${name}`,
+    notification_count: 2,
+    highlight_count: 1,
+    unread_message_count: 3,
+    is_direct: false,
+    ...overrides,
+  }
+}
+
+const read = (rooms: Ref[]) =>
+  HttpResponse.json({
+    data: rooms.map(({ account_id, room_id }) => ({
+      account_id,
+      room_id,
+      event_id: '$newest',
+    })),
+  })
+
+/** Services holding `rows`, and the batches `answer` was asked to mark. */
+async function setup(
+  rows: RoomDto[],
+  answer: (rooms: Ref[], call: number) => Response | Promise<Response>,
+) {
+  const batches: Ref[][] = []
+  let listed = rows
+  server.use(
+    http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+      HttpResponse.json({ data: listed }),
+    ),
+    http.get(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () =>
+      HttpResponse.json({ data: { entries: {} } }),
+    ),
+    http.put(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () =>
+      HttpResponse.json({ data: { updated_at: '2026-07-20T12:00:00Z' } }),
+    ),
+    http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+      const { rooms } = (await request.json()) as { rooms: Ref[] }
+      batches.push(rooms)
+      return answer(rooms, batches.length)
+    }),
+  )
+  const services = testServices()
+  await services.rooms.refresh()
+  return {
+    ...services,
+    batches,
+    list: (next: RoomDto[]) => (listed = next),
+    counts: (row: RoomDto) => [
+      services.rooms.unreadCount(roomKey(row)),
+      services.rooms.unreadMessageCount(roomKey(row)),
+    ],
+  }
+}
+
+describe('markRoomsRead', () => {
+  it('sends only the unread rooms, a muted one and each account included', async () => {
+    const ops = room('ops')
+    const elsewhere = room('ops', { account_id: OTHER })
+    const muted = room('muted', { notification_count: 0, highlight_count: 0 })
+    const quiet = room('quiet', {
+      notification_count: 0,
+      highlight_count: 0,
+      unread_message_count: 0,
+    })
+    const rows = [ops, elsewhere, muted, quiet]
+    const { markRead, batches, counts, rooms } = await setup(rows, read)
+
+    const marking = markRead.markRoomsRead(rows)
+    // Before the server answers.
+    expect(rows.map(counts)).toEqual([
+      [0, 0],
+      [0, 0],
+      [0, 0],
+      [0, 0],
+    ])
+    expect(await marking).toEqual({ marked: 3, failed: 0, unsupported: false })
+
+    const refs = [ops, elsewhere, muted].map(({ account_id, room_id }) => ({
+      account_id,
+      room_id,
+    }))
+    expect(batches).toEqual([refs])
+    expect(rooms.unreadTotal.value).toBe(0)
+  })
+
+  it('puts back the badges of the rooms that failed, and moves no marker for them', async () => {
+    const [good, bad] = [room('good'), room('bad')]
+    const { markRead, counts, deviceState } = await setup([good, bad], () =>
+      HttpResponse.json({
+        data: [
+          { account_id: ACCT, room_id: good.room_id, event_id: '$newest' },
+          {
+            account_id: ACCT,
+            room_id: bad.room_id,
+            error: { code: 'gateway_timeout', message: 'slow' },
+          },
+        ],
+      }),
+    )
+
+    expect(await markRead.markRoomsRead([good, bad])).toEqual({
+      marked: 1,
+      failed: 1,
+      unsupported: false,
+    })
+
+    expect(counts(good)).toEqual([0, 0])
+    expect(counts(bad)).toEqual([2, 3])
+    expect(deviceState.readMarker(ACCT, good.room_id)?.eventId).toBe('$good')
+    expect(deviceState.readMarker(ACCT, bad.room_id)).toBeNull()
+  })
+
+  it('keeps a live count that arrived while the request ran', async () => {
+    const ops = room('ops')
+    const store = await setup([ops], () => {
+      store.rooms.noteUnreadCounts(ACCT, ops.room_id, 5, 0, 6)
+      return HttpResponse.error()
+    })
+
+    expect(await store.markRead.markRoomsRead([ops])).toMatchObject({
+      failed: 1,
+    })
+    expect(store.counts(ops)).toEqual([5, 6])
+  })
+
+  it('keeps the count of a list read made while the request ran', async () => {
+    const ops = room('ops')
+    const store = await setup([ops], async () => {
+      // Read on another device in the meantime.
+      store.list([{ ...ops, notification_count: 0, unread_message_count: 0 }])
+      await store.rooms.refresh()
+      return HttpResponse.error()
+    })
+
+    expect(await store.markRead.markRoomsRead([ops])).toMatchObject({
+      failed: 1,
+    })
+    expect(store.counts(ops)).toEqual([0, 0])
+  })
+
+  it('splits a long list, and stops at a batch that gets no answer', async () => {
+    const rows = Array.from(
+      { length: 2 * MARK_READ_BATCH_ROOMS + 50 },
+      (_, i) => room(`r${i}`),
+    )
+    const { markRead, batches, counts } = await setup(rows, (rooms, call) =>
+      call === 1 ? read(rooms) : new HttpResponse(null, { status: 503 }),
+    )
+
+    expect(await markRead.markRoomsRead(rows)).toEqual({
+      marked: MARK_READ_BATCH_ROOMS,
+      failed: MARK_READ_BATCH_ROOMS + 50,
+      unsupported: false,
+    })
+
+    expect(batches.map((batch) => batch.length)).toEqual([100, 100])
+    expect(counts(rows[99])).toEqual([0, 0])
+    expect(counts(rows[100])).toEqual([2, 3])
+    expect(counts(rows[249])).toEqual([2, 3])
+  })
+
+  it.each([404, 405])('names an older server by its %i', async (status) => {
+    const ops = room('ops')
+    const { markRead, counts } = await setup(
+      [ops],
+      () => new HttpResponse(null, { status }),
+    )
+    const outcome = await markRead.markRoomsRead([ops])
+    expect(outcome).toEqual({ marked: 0, failed: 1, unsupported: true })
+    expect(counts(ops)).toEqual([2, 3])
+  })
+
+  it('clears the unread threads of the rooms it marked, and only those', async () => {
+    const [ops, other] = [room('ops'), room('other')]
+    const { markRead, threadUnread, deviceState } = await setup(
+      [ops, other],
+      read,
+    )
+    for (const { room_id } of [ops, other]) {
+      threadUnread.recordLiveEvent(
+        {
+          account_id: ACCT,
+          room_id,
+          event_id: '$reply',
+          sender: '@bob:hs',
+          origin_ts: 300,
+          relates_to: { rel_type: 'm.thread', event_id: '$root' },
+        } as unknown as Parameters<typeof threadUnread.recordLiveEvent>[0],
+        { roomTitle: 'Room' },
+      )
+    }
+    expect(threadUnread.count.value).toBe(2)
+
+    await markRead.markRoomsRead([ops])
+
+    expect(threadUnread.entries.value.map((entry) => entry.roomId)).toEqual([
+      other.room_id,
+    ])
+    expect(
+      deviceState.threadReadMarker(ACCT, ops.room_id, '$root')?.eventId,
+    ).toBe('$reply')
+  })
+
+  it('sends no further batch, and moves no marker, once the session ends', async () => {
+    const rows = Array.from({ length: MARK_READ_BATCH_ROOMS + 1 }, (_, i) =>
+      room(`r${i}`),
+    )
+    const store = await setup(rows, (rooms) => {
+      store.markRead.resetSession()
+      return read(rooms)
+    })
+    expect(await store.markRead.markRoomsRead(rows)).toBeNull()
+    expect(store.batches).toHaveLength(1)
+    expect(store.deviceState.readMarker(ACCT, rows[0].room_id)).toBeNull()
+  })
+})
+
+describe('markReadMessage', () => {
+  it.each([
+    [{ marked: 1, failed: 0, unsupported: false }, 'Marked 1 room as read'],
+    [
+      { marked: 0, failed: 2, unsupported: false },
+      'Could not mark 2 rooms as read. Try again.',
+    ],
+    [
+      { marked: 3, failed: 1, unsupported: false },
+      'Marked 3 rooms as read, but 1 failed. Try again.',
+    ],
+    [
+      { marked: 0, failed: 4, unsupported: true },
+      'This Axon server is too old to mark rooms as read. Update it and try again.',
+    ],
+  ])('%j', (outcome, text) => {
+    expect(markReadMessage(outcome)).toEqual({
+      text,
+      failed: outcome.failed > 0,
+    })
+  })
+})

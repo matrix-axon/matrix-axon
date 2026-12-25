@@ -731,6 +731,7 @@ describe("deadlines that wait past axon's own (issues 872 and 879)", () => {
       'DELETE /v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}': 35_000,
       'POST /v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}/reactions': 35_000,
       'POST /v1/accounts/{account_id}/rooms/{room_id}/read': 35_000,
+      'POST /v1/rooms/read': 35_000,
       'POST /v1/accounts/{account_id}/rooms': 35_000,
       'POST /v1/accounts/{account_id}/rooms/dm': 35_000,
       'POST /v1/accounts/{account_id}/rooms/join': 35_000,

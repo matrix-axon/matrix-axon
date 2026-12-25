@@ -847,112 +847,87 @@ describe('SettingsPage', () => {
     restoreUserAgent()
   })
 
-  it('marks all room summaries read after the device-state write lands', async () => {
-    let putRequested = false
-    let resolvePut!: () => void
-    const putGate = new Promise<void>((resolve) => {
-      resolvePut = resolve
-    })
-    server.use(
-      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({
-          data: [
-            {
-              account_id: ACCOUNT,
-              account_user_id: '@me:hs',
-              room_id: ROOM,
-              name: 'Ops',
-              last_activity_ts: 200,
-              last_event_id: '$latest',
-              notification_count: 7,
-              highlight_count: 0,
-            },
-          ],
-        }),
-      ),
-      http.put(
-        `${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`,
-        () =>
-          new Promise<Response>((resolve) => {
-            putRequested = true
-            void putGate.then(() =>
-              resolve(
-                HttpResponse.json({
-                  data: { updated_at: '2026-07-20T12:00:00Z' },
-                }),
-              ),
-            )
+  describe('Mark all as read', () => {
+    /** `Ops` has 7 unread and `Quiet` none; `answer` is the server's. */
+    function unreadRooms(answer: () => Response) {
+      const row = {
+        account_id: ACCOUNT,
+        account_user_id: '@me:hs',
+        last_activity_ts: 200,
+        last_event_id: '$latest',
+        highlight_count: 0,
+      }
+      const sent: unknown[] = []
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              { ...row, room_id: ROOM, name: 'Ops', notification_count: 7 },
+              {
+                ...row,
+                room_id: '!quiet:hs',
+                name: 'Quiet',
+                notification_count: 0,
+              },
+            ],
           }),
-      ),
-    )
-    const services = testServices()
-    const { findByRole } = settingsAt('/settings/general', services)
-
-    fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
-
-    expect(await findByRole('button', { name: 'Marking…' })).toBeTruthy()
-    await waitFor(() => expect(putRequested).toBe(true))
-    expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
-    resolvePut()
-    await waitFor(() =>
-      expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toEqual({
-        eventId: '$latest',
-        originTs: 200,
-      }),
-    )
-    await waitFor(() =>
-      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0),
-    )
-    expect(
-      await findByRole('button', { name: 'Mark all as read' }),
-    ).toBeTruthy()
-  })
-
-  it('clears unread badges when the mark-read write is requeued', async () => {
-    vi.useFakeTimers()
-    let puts = 0
-    server.use(
-      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({
-          data: [
-            {
-              account_id: ACCOUNT,
-              account_user_id: '@me:hs',
-              room_id: ROOM,
-              name: 'Ops',
-              last_activity_ts: 200,
-              last_event_id: '$latest',
-              notification_count: 4,
-              highlight_count: 0,
-            },
-          ],
+        ),
+        http.put(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () =>
+          HttpResponse.json({ data: { updated_at: '2026-07-20T12:00:00Z' } }),
+        ),
+        http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+          sent.push(await request.json())
+          return answer()
         }),
-      ),
-      http.put(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () => {
-        puts += 1
-        return HttpResponse.error()
-      }),
-    )
-    const services = testServices()
-    const { findByRole } = settingsAt('/settings/general', services)
+      )
+      return sent
+    }
+    const ref = { account_id: ACCOUNT, room_id: ROOM }
 
-    fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+    it('asks, then sends a receipt for the unread rooms only (#105)', async () => {
+      const sent = unreadRooms(() =>
+        HttpResponse.json({ data: [{ ...ref, event_id: '$latest' }] }),
+      )
+      const services = testServices()
+      const { findByRole, findByText } = settingsAt(
+        '/settings/general',
+        services,
+      )
 
-    await waitFor(() =>
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      const dialog = await findByRole('dialog', {
+        name: 'Mark 1 room as read?',
+      })
+      expect(sent).toEqual([])
+      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
+
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Mark as read' }),
+      )
+      expect(await findByText('Marked 1 room as read')).toBeTruthy()
+      expect(sent).toEqual([{ rooms: [ref] }])
+      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0)
       expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toEqual({
         eventId: '$latest',
         originTs: 200,
-      }),
-    )
-    await waitFor(() =>
-      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0),
-    )
-    expect(puts).toBe(1)
-    expect(
-      await findByRole('button', { name: 'Mark all as read' }),
-    ).toBeTruthy()
-    vi.clearAllTimers()
-    vi.useRealTimers()
+      })
+    })
+
+    it('says so and keeps the badge when the room fails', async () => {
+      const error = { code: 'bad_gateway', message: 'no' }
+      unreadRooms(() => HttpResponse.json({ data: [{ ...ref, error }] }))
+      const services = testServices()
+      const { findByRole } = settingsAt('/settings/general', services)
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      fireEvent.click(await findByRole('button', { name: 'Mark as read' }))
+
+      expect((await findByRole('alert')).textContent).toBe(
+        'Could not mark 1 room as read. Try again.',
+      )
+      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
+      expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toBeNull()
+    })
   })
 
   it('shows the web client build version', () => {

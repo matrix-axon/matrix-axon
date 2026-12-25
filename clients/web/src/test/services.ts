@@ -14,6 +14,7 @@ import {
   connectRoomsSessionReset,
   connectMatrixOAuthQrSessionReset,
   connectEphemeralSenderSessionReset,
+  connectMarkReadSessionReset,
   connectInvitesSessionReset,
   connectLiveInvites,
   connectLiveVerification,
@@ -44,6 +45,7 @@ import {
 import { createDeviceStateStore } from '../stores/device-state'
 import { createEphemeralStore } from '../stores/ephemeral'
 import { createEphemeralSender } from '../stores/ephemeral-sender'
+import { createMarkReadStore } from '../stores/mark-read'
 import { createMediaService } from '../media/media-service'
 import { createStreamTickets } from '../media/stream-ticket'
 import { createLiveConnection } from '../stores/live-connection'
@@ -241,6 +243,12 @@ export function testServices(
   const activeThread = signal<ActiveThread | null>(null)
   const composerFocus = signal(0)
   const deviceState = createDeviceStateStore(api, live, storage)
+  const markRead = createMarkReadStore({
+    api,
+    rooms,
+    deviceState,
+    threadUnread,
+  })
   const messageGestures = createMessageGestureStore(
     api,
     live,
@@ -289,6 +297,7 @@ export function testServices(
   connectLiveInvites(live, invites)
   connectInvitesSessionReset(auth, invites)
   connectEphemeralSenderSessionReset(auth, ephemeralSender)
+  connectMarkReadSessionReset(auth, markRead)
   connectLiveVerification(live, verification, accounts)
   connectVerificationSessionReset(auth, verification)
   // `() => 0`: the replay gate is off in the shared harness so a test can emit a
@@ -369,6 +378,7 @@ export function testServices(
     spaceOrder,
     ephemeral,
     ephemeralSender,
+    markRead,
     activeRoom,
     activeThread,
     composerFocus,
