@@ -64,7 +64,7 @@ before starting a milestone.
   Long rosters window their rows inside the panel's scrollport.
   The panel replays its loaded pages on a matching `members` frame, on reconnect, and after invite and cancel-invite.
   Closing the panel releases the list and reopening it starts at page one.
-  Selecting a roster identity opens User Information in the same pane, where the user can choose **Direct message**.
+  Selecting a roster identity opens User Information in the same pane, where the user can choose **Direct message** or **Verify**.
   Close and Escape from a roster profile return focus to the room title, which opens Room Information.
   Only a roster profile offers **Back**, which reopens Room Information from page one.
   Android's Back button does the same, and closes a profile opened from anywhere else.
@@ -562,6 +562,7 @@ api.GET(...)`, a background `.then`) must attach a rejection handler: wrap
   `Lightbox.tsx` shows both together. (WCR-14.)
   Encryption recovery, `SasModal`, and `DevicePicker` are ShellChrome overlays.
   Accounts requests the picker with `verification.openPicker` and requests recovery with the account-scoped `encryptionRecovery` signal.
+  User Information starts a cross-user flow (`verification.startUser`) and opens it in the shell's modal.
   The shell gives encryption recovery priority, then SAS, then the device picker.
   These dialogs take priority over search, help, and the inbox.
   Do not remount `DevicePicker` from `AccountsPage`.
@@ -940,8 +941,8 @@ not set` — it archives for `iphoneos` while you asked for a simulator. The
 M-W1–M-W8.5 are done (M-W7 was built before M-W6
 deliberately — messaging is pure HTTP; M-W8.5, media send, was unblocked late
 by M15's upload API and so sits between M-W8 and M-W9). Remaining: **M-W9**
-(sender-trust glyphs / bundle inspector, plus optional cross-user outbound SAS;
-self-verification SAS has landed), **M-W10** (search UI over `GET /v1/search`, deep-linking via
+(sender-trust glyphs / bundle inspector;
+self-verification and cross-user SAS have landed), **M-W10** (search UI over `GET /v1/search`, deep-linking via
 `?event=`), **M-W11** (hardening/a11y/parity audit), **M-W12** (Tauri —
 no service workers, `document.cookie`, or `window.open` anywhere, ever).
 
