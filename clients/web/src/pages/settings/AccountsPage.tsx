@@ -420,16 +420,28 @@ function AccountCard({
   const recoveryInput = useRef<HTMLInputElement>(null)
   const setupRecoveryButton = useRef<HTMLButtonElement>(null)
   const resetRecoveryButton = useRef<HTMLButtonElement>(null)
+  const focusedRecoveryLink = useRef<typeof focusEncryptionRecovery>(null)
   useEffect(() => {
     if (focusEncryptionRecovery !== null) setSecurityOpen(true)
   }, [focusEncryptionRecovery])
   useEffect(() => {
-    if (focusEncryptionRecovery === null || (compact && !securityOpen)) return
+    if (focusEncryptionRecovery === null) {
+      focusedRecoveryLink.current = null
+      return
+    }
+    if (
+      focusedRecoveryLink.current === focusEncryptionRecovery ||
+      (compact && !securityOpen)
+    )
+      return
     const button =
       focusEncryptionRecovery === 'setup'
         ? (setupRecoveryButton.current ?? resetRecoveryButton.current)
         : (resetRecoveryButton.current ?? setupRecoveryButton.current)
-    button?.focus()
+    if (button !== null) {
+      focusedRecoveryLink.current = focusEncryptionRecovery
+      button.focus()
+    }
   }, [focusEncryptionRecovery, compact, securityOpen])
   useEffect(() => {
     if (openRecovery) {

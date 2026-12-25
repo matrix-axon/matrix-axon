@@ -12,6 +12,7 @@ import type {
   EncryptionRecoveryRequest,
   EncryptionRecoveryResponse,
 } from '../../../api/encryption-recovery'
+import { NativeSignInCancelled } from '../../../platform'
 import {
   ServicesContext,
   type EncryptionRecoveryTarget,
@@ -86,9 +87,7 @@ it('presents the key before account refresh and accepts a matching input event',
   const saved = screen.getByLabelText('Saved recovery key')
   expect(saved.getAttribute('type')).toBe('password')
   const done = screen.getByRole('button', { name: 'Done' })
-  fireEvent.paste(saved, {
-    clipboardData: { getData: () => key.toLowerCase() },
-  })
+  fireEvent.input(saved, { target: { value: key.toLowerCase() } })
   expect((done as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByText(/does not match/)).toBeTruthy()
   fireEvent.input(saved, { target: { value: key } })
@@ -282,6 +281,37 @@ it('starts a fresh Axon sign-in without replaying the reset', async () => {
     returnTo: `/settings/accounts?resetRecovery=${target.accountId}`,
   })
   expect(requests).toEqual([{ action: 'prepare_reset' }])
+})
+
+it('keeps recovery open without an error when native sign-in is cancelled', async () => {
+  let needsSignIn = true
+  const { requests, services } = openDialog(
+    () =>
+      needsSignIn
+        ? refusal(403, 'recent_sign_in_required', 'recent sign-in is required')
+        : result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  const { start } = renewal(services, 'signed-in')
+  start.mockRejectedValueOnce(new NativeSignInCancelled('cancelled'))
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  const signIn = await screen.findByRole('button', {
+    name: 'Sign in to Axon again',
+  })
+  fireEvent.click(signIn)
+  await waitFor(() => expect(start).toHaveBeenCalledOnce())
+  await waitFor(() =>
+    expect(signIn.getAttribute('aria-disabled')).toBe('false'),
+  )
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(requests).toEqual([{ action: 'prepare_reset' }])
+  needsSignIn = false
+  fireEvent.click(signIn)
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(requests).toEqual([
+    { action: 'prepare_reset' },
+    { action: 'prepare_reset' },
+  ])
 })
 
 it.each([404, 405])(

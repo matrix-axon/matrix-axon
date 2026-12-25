@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import type { EncryptionRecoveryRequest } from '../src/api/encryption-recovery'
 import {
   ACCOUNT_ID,
@@ -10,22 +10,7 @@ import {
 
 const key = 'EsT1 t3bE JPZs Bz9H xApv jfQh PY9X gmGM bhbN Kz2L 2t9n aeKB'
 
-async function paste(input: Locator, text: string) {
-  await input.evaluate((node, value) => {
-    const clipboard = new DataTransfer()
-    clipboard.setData('text/plain', value)
-    // Firefox withholds clipboard data on synthetic ClipboardEvents. Supply
-    // the payload that a native paste exposes to the input handler.
-    const event = new ClipboardEvent('paste', {
-      bubbles: true,
-      cancelable: true,
-    })
-    Object.defineProperty(event, 'clipboardData', { value: clipboard })
-    node.dispatchEvent(event)
-  }, text)
-}
-
-test('keeps the one-time key on screen until it is correctly pasted back', async ({
+test('keeps the one-time key on screen until the saved key matches', async ({
   page,
 }) => {
   const actions: EncryptionRecoveryRequest[] = []
@@ -62,6 +47,14 @@ test('keeps the one-time key on screen until it is correctly pasted back', async
   const setup = card.getByRole('button', { name: 'Set up encryption recovery' })
   await expect(setup).toBeVisible()
   await expect(setup).toBeFocused()
+  const security = card.getByRole('button', { name: 'Security & recovery' })
+  if (await security.isVisible()) {
+    await security.press('Enter')
+    await expect(setup).toBeHidden()
+    await security.press('Enter')
+    await expect(setup).toBeVisible()
+    await expect(security).toBeFocused()
+  }
   await setup.click()
 
   const dialog = page.getByRole('dialog', {
@@ -83,14 +76,25 @@ test('keeps the one-time key on screen until it is correctly pasted back', async
   const done = keyDialog.getByRole('button', { name: 'Done' })
   await expect(done).toBeDisabled()
   await expect(done).toHaveAccessibleDescription(/enter.*to enable Done/i)
-  await paste(saved, key.toLowerCase())
+  await saved.fill(key.toLowerCase())
   await expect(keyDialog.getByRole('status')).toContainText('does not match')
   await expect(saved).toHaveAttribute('aria-invalid', 'true')
   await expect(done).toHaveAccessibleDescription(/does not match/)
-  await saved.fill(key.slice(0, -1))
-  await expect(done).toHaveAccessibleDescription(/does not match/)
+  const splitAt = key.indexOf(' gmGM')
+  await saved.fill(key.slice(0, splitAt))
+  await expect(done).toHaveAccessibleDescription(/enter.*to enable Done/i)
+  await expect(saved).toHaveAttribute('aria-invalid', 'false')
   await expect(done).toBeDisabled()
-  await paste(saved, key.replaceAll(' ', '\n'))
+  // A synthetic paste cannot insert into the native field. Check that the
+  // dialog allows the default action, then insert the suffix at the caret.
+  expect(
+    await saved.evaluate((input) =>
+      input.dispatchEvent(
+        new Event('paste', { bubbles: true, cancelable: true }),
+      ),
+    ),
+  ).toBe(true)
+  await page.keyboard.insertText(key.slice(splitAt))
   await expect(keyDialog.getByRole('status')).toContainText('keys match')
   await expect(saved).toHaveAttribute('aria-invalid', 'false')
   recoveryState = 'enabled'

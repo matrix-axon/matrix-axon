@@ -19,6 +19,7 @@ import {
 import { BodyPortal } from '../../../components/BodyPortal'
 import { useCopyFeedback } from '../../../components/CopyableText'
 import { useModalFocus } from '../../../components/use-modal-focus'
+import { NativeSignInCancelled } from '../../../platform'
 import { useServices, type EncryptionRecoveryTarget } from '../../../services'
 import { encryptionRecoverySettingsPath } from '../../../settings-paths'
 import { useShortcuts } from '../../../shortcuts'
@@ -99,8 +100,8 @@ function RecoveryKeyConfirmation({
   const { status, copy } = useCopyFeedback()
   const [verifying, setVerifying] = useState(false)
   const [confirmation, setConfirmation] = useState<
-    'empty' | 'mismatch' | 'match'
-  >('empty')
+    'incomplete' | 'mismatch' | 'match'
+  >('incomplete')
   const [closing, setClosing] = useState(false)
   const feedbackId = `recovery-key-feedback-${useId()}`
   const input = useRef<HTMLInputElement>(null)
@@ -138,7 +139,7 @@ function RecoveryKeyConfirmation({
       type="button"
       class="ghost"
       onClick={() => {
-        setConfirmation('empty')
+        setConfirmation('incomplete')
         setClosing(true)
       }}
     >
@@ -179,10 +180,12 @@ function RecoveryKeyConfirmation({
 
   function checkKey(value: string) {
     const normalized = value.replace(/\s/g, '')
-    if (normalized === '') return setConfirmation('empty')
-    if (normalized !== recoveryKey.replace(/\s/g, ''))
-      return setConfirmation('mismatch')
-    setConfirmation('match')
+    const expected = recoveryKey.replace(/\s/g, '')
+    if (normalized.length < expected.length) {
+      setConfirmation('incomplete')
+      return
+    }
+    setConfirmation(normalized === expected ? 'match' : 'mismatch')
   }
 
   return (
@@ -197,13 +200,6 @@ function RecoveryKeyConfirmation({
           aria-describedby={feedbackId}
           aria-invalid={confirmation === 'mismatch'}
           onInput={(event) => checkKey(event.currentTarget.value)}
-          onPaste={(event) => {
-            event.preventDefault()
-            const pasted = event.clipboardData?.getData('text/plain') ?? ''
-            // A password input strips line breaks. Normalize before setting it.
-            event.currentTarget.value = pasted.replace(/\s/g, '')
-            checkKey(event.currentTarget.value)
-          }}
         />
       </label>
       <p
@@ -215,13 +211,13 @@ function RecoveryKeyConfirmation({
           ? 'The recovery key does not match. Enter the full new key and try again.'
           : confirmation === 'match'
             ? 'The recovery keys match.'
-            : 'Enter the recovery key from where you saved it to enable Done.'}
+            : 'Enter the full recovery key to enable Done.'}
       </p>
       <div class="card-actions">
         <button
           type="button"
           onClick={() => {
-            setConfirmation('empty')
+            setConfirmation('incomplete')
             setVerifying(false)
           }}
         >
@@ -480,8 +476,8 @@ export function EncryptionRecoveryDialog({
       } else {
         close()
       }
-    } catch {
-      if (mounted.current)
+    } catch (error) {
+      if (mounted.current && !(error instanceof NativeSignInCancelled))
         setProblem('Could not start Axon sign-in. Try again.')
     } finally {
       submitting.current = false
