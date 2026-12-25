@@ -33,7 +33,11 @@ export interface MembersStore {
    */
   profile(userId: string): MemberDto | undefined
 
-  /** Fetch the room's current member list. */
+  /**
+   * Fetch the room's current member list. If a newer refresh overtakes this
+   * one, it resolves with that one, so `members` and `error` are never still
+   * waiting for an answer when a caller reads them.
+   */
   refresh(): Promise<void>
 
   /** Invite one or more Matrix users to this room, then refresh the roster. */
@@ -78,7 +82,19 @@ export function createMembersStore(
    */
   let refreshes = 0
 
+  /** The newest refresh, which overtaken ones wait for. */
+  let newest = Promise.resolve()
+
   async function refresh() {
+    let followed = (newest = read())
+    await followed
+    while (followed !== newest) {
+      followed = newest
+      await followed
+    }
+  }
+
+  async function read() {
     // The member list is unpaginated, so on a weak link it is one of the two
     // large bodies a room open puts on the wire alongside the timeline page
     // that actually gates first paint. `members` is the size that matters.

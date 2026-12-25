@@ -1,5 +1,11 @@
 import { useLocation } from 'preact-iso'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { timelineEvent } from '../api/frames'
 import type { components } from '../api/schema'
 import {
@@ -64,6 +70,7 @@ import {
 import { Lightbox, LightboxImage } from './Lightbox'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
 import { PinnedMessageList } from './PinnedMessages'
+import { isOnlyJoinedMember, LeaveRoomDialog } from './leave-room'
 import { useLinkedRoomEntry } from './linked-room-entry'
 import { RoomMemberList } from './RoomMemberList'
 import { RoomListTagsSection } from './RoomListTagsSection'
@@ -123,8 +130,16 @@ export function RoomInfoPanel({
   focusClose?: boolean
 }) {
   const location = useLocation()
-  const { rooms, search, spaces, api, live, roomDetails, roomMembers } =
-    useServices()
+  const {
+    activeRoom,
+    rooms,
+    search,
+    spaces,
+    api,
+    live,
+    roomDetails,
+    roomMembers,
+  } = useServices()
   const inviteInput = useRef<HTMLInputElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const { status: copyStatus, copy } = useCopyFeedback()
@@ -519,6 +534,14 @@ export function RoomInfoPanel({
     setCancelInviteStatus(`Canceled invite for ${memberDisplay(member)}.`)
   }
 
+  // The panel stays open across a room switch, and its question does not.
+  useLayoutEffect(() => {
+    setLeaveConfirmOpen(false)
+    setLeaveStatus(null)
+  }, [detailsKey])
+  const isOpenRoom = () =>
+    activeRoom.peek() === roomKey({ account_id: accountId, room_id: roomId })
+
   const confirmLeave = async () => {
     if (ownUserId === null) {
       setLeaveStatus('Room membership is still loading; try again.')
@@ -528,6 +551,7 @@ export function RoomInfoPanel({
     setLeaveBusy(true)
     await members.refresh()
     setLeaveBusy(false)
+    if (!isOpenRoom()) return
     if (members.error.value !== null) {
       setLeaveStatus(`Could not refresh room members: ${members.error.value}`)
       return
@@ -539,6 +563,13 @@ export function RoomInfoPanel({
     setLeaveBusy(true)
     const result = await rooms.leaveRoom(accountId, roomId)
     setLeaveBusy(false)
+    if (!isOpenRoom()) {
+      // This panel is about another room by now, so the banner reports it.
+      if (!result.ok && result.pending !== true) {
+        rooms.error.value = `Could not leave ${displayTitle}: ${result.message}`
+      }
+      return
+    }
     if (!result.ok) {
       setLeaveConfirmOpen(false)
       // A leave still running on the homeserver is shown from the store
@@ -1204,11 +1235,7 @@ export function RoomInfoPanel({
           roomTitle={displayTitle}
           onlyJoinedMember={onlyJoinedMember}
           busy={leaveBusy}
-          onCancel={() => {
-            if (!leaveBusy) {
-              setLeaveConfirmOpen(false)
-            }
-          }}
+          onCancel={() => setLeaveConfirmOpen(false)}
           onConfirm={() => void leaveRoom()}
         />
       )}
@@ -1611,75 +1638,4 @@ function DiscardSettingsDialog({
       </div>
     </BodyPortal>
   )
-}
-
-function LeaveRoomDialog({
-  roomTitle,
-  onlyJoinedMember,
-  busy,
-  onCancel,
-  onConfirm,
-}: {
-  roomTitle: string
-  onlyJoinedMember: boolean
-  busy: boolean
-  onCancel: () => void
-  onConfirm: () => void
-}) {
-  const { containerRef } = useModalFocus<HTMLDivElement>()
-  useShortcuts(
-    {
-      Escape: (event) => {
-        event.preventDefault()
-        onCancel()
-      },
-    },
-    { whileTyping: true, capture: true },
-  )
-  return (
-    <BodyPortal>
-      <div
-        ref={containerRef}
-        class="overlay"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Leave ${roomTitle}`}
-      >
-        <div class="overlay-panel leave-room-dialog">
-          <h2>Leave {roomTitle}?</h2>
-          <p>
-            {onlyJoinedMember
-              ? 'You are the only joined member in this room. If you leave, there may be no one left to invite you back.'
-              : 'You will stop receiving messages from this room. You may need another invite to return.'}
-          </p>
-          <div class="dialog-actions">
-            <button
-              type="button"
-              class="ghost"
-              disabled={busy}
-              onClick={onCancel}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              class="danger"
-              disabled={busy}
-              onClick={onConfirm}
-            >
-              {busy ? 'Leaving…' : 'Leave room'}
-            </button>
-          </div>
-        </div>
-      </div>
-    </BodyPortal>
-  )
-}
-
-function isOnlyJoinedMember(
-  members: Iterable<MemberDto>,
-  ownUserId: string,
-): boolean {
-  const joined = [...members].filter((member) => member.membership === 'join')
-  return joined.length === 1 && joined[0]?.user_id === ownUserId
 }

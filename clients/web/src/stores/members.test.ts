@@ -288,6 +288,31 @@ describe('createMembersStore', () => {
     )
   })
 
+  it('resolves an overtaken refresh with the newest list', async () => {
+    const members = heldMembers(ROOM)
+    const store = createMembersStore(makeApi(), ACCOUNT, ROOM)
+
+    let arrived = members.arrived()
+    let settled = false
+    const older = store.refresh().then(() => {
+      settled = true
+    })
+    await arrived
+    arrived = members.arrived()
+    const newer = store.refresh()
+    await arrived
+
+    members.release(0, [named('@alice:example.org', 'Alice')])
+    // Long enough for the overtaken answer to be read and dropped.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+
+    members.release(1, [named('@alice:example.org', 'Alice B.')])
+    await older
+    expect(store.displayName('@alice:example.org')).toBe('Alice B.')
+    await newer
+  })
+
   it('ends the read once, for the newest of two overlapping refreshes', async () => {
     const members = heldMembers(ROOM)
     const store = createMembersStore(makeApi(), ACCOUNT, ROOM)

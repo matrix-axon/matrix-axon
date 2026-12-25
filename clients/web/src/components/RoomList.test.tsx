@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   waitFor,
+  within,
 } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
@@ -24,6 +25,7 @@ import { NOTIFICATION_SETTINGS_CHANGED, type LiveFrame } from '../api/frames'
 import { SINGLE_PANE_QUERY } from '../layout'
 import { ServicesContext } from '../services'
 import { roomKey } from '../stores/room-list'
+import { LEAVE_PENDING_MESSAGE } from '../stores/rooms'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { RoomList } from './RoomList'
 import { SpaceList } from './SpaceList'
@@ -1737,7 +1739,7 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     const menu = await view.findByRole('menu')
     expect(document.activeElement).toBe(item(menu, 'Mute'))
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowUp' })
-    expect(document.activeElement).toBe(item(menu, 'Copy link'))
+    expect(document.activeElement).toBe(item(menu, 'Leave room'))
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
     expect(document.activeElement).toBe(item(menu, 'Favorite'))
@@ -1751,6 +1753,183 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     await waitFor(() => expect(view.queryByRole('menu')).toBeNull())
     expect(row.dataset.index).toBe('1')
     expect(document.activeElement).toBe(row)
+  })
+
+  describe('Leave room', () => {
+    /** Count the leaves sent, answering each with `answer`. */
+    function serveLeave(
+      answer: () => Response = () => HttpResponse.json({ data: {} }),
+    ): string[] {
+      const left: string[] = []
+      server.use(
+        http.post(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/leave`,
+          ({ params }) => {
+            left.push(String(params.roomId))
+            return answer()
+          },
+        ),
+      )
+      return left
+    }
+
+    const ROOMS = [
+      { ...OPS, notification_mode: 'default' as const },
+      { ...DM, notification_mode: 'default' as const },
+    ]
+
+    const ready = (button: HTMLElement) =>
+      button.getAttribute('aria-disabled') !== 'true'
+
+    async function choose(view: ReturnType<typeof renderPage>) {
+      fireEvent.click(item(await openMenu(view, 'Ops'), 'Leave room'))
+      const dialog = await view.findByRole('dialog', { name: 'Leave Ops' })
+      const confirm = within(dialog).getByRole('button', {
+        name: 'Leave room',
+      })
+      return { dialog, confirm }
+    }
+
+    it('asks first, and Cancel leaves nothing', async () => {
+      const left = serveLeave()
+      const view = renderPage(ROOMS)
+      const { dialog, confirm } = await choose(view)
+      expect(view.queryByRole('menu')).toBeNull()
+      // Not before it is known whether anyone else is in the room.
+      expect(ready(confirm)).toBe(false)
+      fireEvent.click(confirm)
+      await waitFor(() => expect(ready(confirm)).toBe(true))
+      expect(
+        within(dialog).getByText(/stop receiving messages from this room/),
+      ).toBeTruthy()
+
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(view.queryByRole('dialog')).toBeNull())
+      expect(document.activeElement).toBe(await rowOf(view, 'Ops'))
+      expect(left).toEqual([])
+    })
+
+    it('leaves a room this account is the last member of', async () => {
+      const left = serveLeave()
+      const view = renderPage(ROOMS, undefined, {
+        members: [{ user_id: '@me:example.org', membership: 'join' }],
+      })
+      const { dialog, confirm } = await choose(view)
+      await waitFor(() => expect(ready(confirm)).toBe(true))
+      expect(within(dialog).getByText(/only joined member/)).toBeTruthy()
+
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: ROOMS.slice(1) }),
+        ),
+      )
+      fireEvent.click(confirm)
+      await waitFor(() => expect(view.queryByRole('dialog')).toBeNull())
+      expect(left).toEqual([OPS.room_id])
+      expect(view.queryByText('Ops')).toBeNull()
+      // The next row takes the focus the departed one had.
+      expect(document.activeElement?.closest('.room-row')).not.toBeNull()
+    })
+
+    it('says a leave axon timed out on is still running', async () => {
+      serveLeave(() =>
+        HttpResponse.json(
+          { error: { code: 'gateway_timeout', message: 'timed out' } },
+          { status: 504 },
+        ),
+      )
+      const view = renderPage(ROOMS)
+      const { dialog, confirm } = await choose(view)
+      await waitFor(() => expect(ready(confirm)).toBe(true))
+      confirm.focus()
+      fireEvent.click(confirm)
+
+      expect(
+        await within(dialog).findByText(LEAVE_PENDING_MESSAGE),
+      ).toBeTruthy()
+      expect(
+        within(dialog).queryByRole('button', { name: 'Leave room' }),
+      ).toBeNull()
+      // The button that had the focus is gone.
+      const close = within(dialog).getByRole('button', { name: 'Close' })
+      await waitFor(() => expect(document.activeElement).toBe(close))
+      fireEvent.click(close)
+      await waitFor(() => expect(view.queryByRole('dialog')).toBeNull())
+    })
+
+    it('keeps the question open when the leave fails', async () => {
+      serveLeave(() =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      )
+      const view = renderPage(ROOMS)
+      const { dialog, confirm } = await choose(view)
+      await waitFor(() => expect(ready(confirm)).toBe(true))
+      fireEvent.click(confirm)
+
+      expect((await within(dialog).findByRole('alert')).textContent).toBe(
+        'Could not leave room: homeserver said no',
+      )
+      // Said once: not in the list's banner behind the dialog as well.
+      expect(view.getAllByText(/homeserver said no/)).toHaveLength(1)
+      expect(ready(confirm)).toBe(true)
+    })
+
+    it('returns to the room list when the room left is the open one', async () => {
+      serveLeave()
+      const view = renderPage(ROOMS)
+      const path = `/${OPS.account_id}/rooms/${encodeURIComponent(String(OPS.room_id))}`
+      window.history.replaceState(null, '', path)
+      // `RoomPage`, not mounted here, is what marks the open room.
+      view.services.activeRoom.value = roomKey(OPS as never)
+      const { confirm } = await choose(view)
+      await waitFor(() => expect(ready(confirm)).toBe(true))
+      expect(window.location.pathname).toBe(path)
+      fireEvent.click(confirm)
+      await waitFor(() => expect(window.location.pathname).toBe('/'))
+    })
+
+    it('offers another try when the member list cannot be read', async () => {
+      const left = serveLeave()
+      const view = renderPage(ROOMS)
+      await rowOf(view, 'Ops')
+      let down = true
+      server.use(
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/members`,
+          () =>
+            down
+              ? HttpResponse.json(
+                  { error: { code: 'internal', message: 'db down' } },
+                  { status: 500 },
+                )
+              : HttpResponse.json({
+                  data: [{ user_id: '@me:example.org', membership: 'join' }],
+                }),
+        ),
+      )
+      const { dialog, confirm } = await choose(view)
+      expect((await within(dialog).findByRole('alert')).textContent).toBe(
+        'Could not check who else is in this room: db down',
+      )
+      expect(within(dialog).queryByText(/Checking/)).toBeNull()
+      expect(ready(confirm)).toBe(false)
+      fireEvent.click(confirm)
+      expect(left).toEqual([])
+
+      down = false
+      const again = within(dialog).getByRole('button', { name: 'Try again' })
+      again.focus()
+      fireEvent.click(again)
+      expect(await within(dialog).findByText(/only joined member/)).toBeTruthy()
+      expect(within(dialog).queryByRole('alert')).toBeNull()
+      expect(ready(confirm)).toBe(true)
+      expect(document.activeElement).toBe(
+        within(dialog).getByRole('button', { name: 'Cancel' }),
+      )
+    })
   })
 
   it('opens from the row’s button, and a second press closes it', async () => {

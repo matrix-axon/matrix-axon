@@ -108,6 +108,11 @@ export default tseslint.config(
       // — caught in review, not by any gate. `info`/`warn`/`error` stay allowed:
       // `reload.ts` and `app-badge.ts` use them as deliberate diagnostics.
       'no-console': ['error', { allow: ['info', 'warn', 'error'] }],
+      // The packaged apps other than Android replace `window.confirm` and
+      // `window.alert` with a call the shell does not permit, so they reject
+      // without showing anything: `/leave` did nothing for a room's last
+      // member. Show a dialog of the app's own instead.
+      'no-alert': 'error',
     },
   },
   {

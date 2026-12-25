@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -4250,7 +4251,12 @@ describe('room command', () => {
 
   it('/leave asks for confirmation when this account is the only joined member', async () => {
     let leaveRequests = 0
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    // What the packaged apps make of it: a call the shell does not permit.
+    const confirm = vi
+      .spyOn(window, 'confirm')
+      .mockImplementation(
+        () => Promise.reject(new Error('not allowed')) as unknown as boolean,
+      )
     server.use(
       http.get(
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
@@ -4273,7 +4279,11 @@ describe('room command', () => {
         },
       ),
     )
-    const { findByLabelText } = renderRoom([event('$root', 100)])
+    const { findByLabelText, findByRole, queryByRole } = renderRoom(
+      [event('$root', 100)],
+      undefined,
+      RoomsIndexStub,
+    )
     const textarea = (await findByLabelText(
       'Message Ops',
     )) as HTMLTextAreaElement
@@ -4281,21 +4291,269 @@ describe('room command', () => {
     fireEvent.input(textarea, { target: { value: '/leave' } })
     fireEvent.keyDown(textarea, { key: 'Enter' })
 
-    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
-    expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining('only joined member'),
-    )
+    const dialog = await findByRole('dialog', { name: 'Leave Ops' })
+    expect(within(dialog).getByText(/only joined member/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(queryByRole('dialog')).toBeNull())
     expect(leaveRequests).toBe(0)
     expect(textarea.value).toBe('/leave')
     expect(window.location.pathname).toBe(
       `/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}`,
     )
+
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    fireEvent.click(
+      within(await findByRole('dialog', { name: 'Leave Ops' })).getByRole(
+        'button',
+        { name: 'Leave room' },
+      ),
+    )
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
+    expect(leaveRequests).toBe(1)
+    expect(confirm).not.toHaveBeenCalled()
     confirm.mockRestore()
+  })
+
+  describe('/leave when another room is opened meanwhile', () => {
+    const otherPath = `/${ACCOUNT}/rooms/${encodeURIComponent(OTHER_ROOM)}`
+    const listed = (roomId: string, name: string) => ({
+      account_id: ACCOUNT,
+      account_user_id: OWN_USER,
+      room_id: roomId,
+      name,
+      canonical_alias: null,
+      topic: null,
+      last_activity_ts: 0,
+    })
+
+    function gate() {
+      let open = () => {}
+      const promise = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      return { promise, open }
+    }
+
+    /** Type `/leave` in Ops, which this account is the only member of. */
+    async function leaveOps(refusal: string | null = null) {
+      const left: string[] = []
+      const gates: {
+        members: Promise<void> | null
+        leave: Promise<void> | null
+      } = { members: null, leave: null }
+      let memberReads = 0
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [listed(ROOM, 'Ops'), listed(OTHER_ROOM, 'axontest')],
+          }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/timeline`,
+          () => HttpResponse.json({ data: { events: [], next_cursor: null } }),
+        ),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+          async ({ params }) => {
+            if (params.roomId === ROOM) {
+              memberReads += 1
+              await gates.members
+            }
+            return HttpResponse.json({
+              data: [
+                { user_id: OWN_USER, membership: 'join', display_name: 'Me' },
+              ],
+            })
+          },
+        ),
+        http.post(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/leave`,
+          async ({ params }) => {
+            left.push(String(params.roomId))
+            await gates.leave
+            return refusal === null
+              ? HttpResponse.json({ data: {} })
+              : HttpResponse.json(
+                  { error: { code: 'upstream_error', message: refusal } },
+                  { status: 502 },
+                )
+          },
+        ),
+      )
+      const view = renderRoom([], undefined, RoomsIndexStub)
+      const textarea = await view.findByLabelText('Message Ops')
+      await waitFor(() => expect(memberReads).toBe(1))
+      return {
+        ...view,
+        left,
+        gates,
+        memberReads: () => memberReads,
+        send: () => {
+          fireEvent.input(textarea, { target: { value: '/leave' } })
+          fireEvent.keyDown(textarea, { key: 'Enter' })
+        },
+        openOther: async () => {
+          act(() => {
+            window.history.pushState(null, '', otherPath)
+            window.dispatchEvent(new PopStateEvent('popstate'))
+          })
+          await view.findByLabelText('Message axontest')
+        },
+      }
+    }
+
+    /** Long enough for an answer just released to be acted on. */
+    const settle = () => act(() => new Promise((done) => setTimeout(done, 50)))
+
+    it('drops the question', async () => {
+      const page = await leaveOps()
+      page.send()
+      await page.findByRole('dialog', { name: 'Leave Ops' })
+      await page.openOther()
+      expect(page.queryByRole('dialog')).toBeNull()
+      await settle()
+      expect(page.left).toEqual([])
+      expect(window.location.pathname).toBe(otherPath)
+    })
+
+    it('does not ask once the member list answers', async () => {
+      const page = await leaveOps()
+      const members = gate()
+      page.gates.members = members.promise
+      page.send()
+      await waitFor(() => expect(page.memberReads()).toBe(2))
+      await page.openOther()
+      members.open()
+      await settle()
+      expect(page.queryByRole('dialog')).toBeNull()
+      expect(page.left).toEqual([])
+    })
+
+    it('stays in the other room when the leave finishes', async () => {
+      const page = await leaveOps()
+      const leave = gate()
+      page.gates.leave = leave.promise
+      page.send()
+      const dialog = await page.findByRole('dialog', { name: 'Leave Ops' })
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Leave room' }),
+      )
+      await waitFor(() => expect(page.left).toEqual([ROOM]))
+      await page.openOther()
+      leave.open()
+      await waitFor(() =>
+        expect(page.services.rooms.rooms.value.map((r) => r.room_id)).toEqual([
+          OTHER_ROOM,
+        ]),
+      )
+      await settle()
+      expect(window.location.pathname).toBe(otherPath)
+    })
+
+    it.each(['/leave', 'Room Information'])(
+      'reports a %s that fails by then in the room list',
+      async (from) => {
+        const page = await leaveOps('homeserver said no')
+        const leave = gate()
+        page.gates.leave = leave.promise
+        if (from === '/leave') {
+          page.send()
+        } else {
+          fireEvent.click(
+            await page.findByRole('button', { name: 'Open room information' }),
+          )
+          const panel = await page.findByLabelText('Room information')
+          fireEvent.click(within(panel).getByRole('button', { name: 'Leave' }))
+        }
+        const dialog = await page.findByRole('dialog', { name: 'Leave Ops' })
+        fireEvent.click(
+          within(dialog).getByRole('button', { name: 'Leave room' }),
+        )
+        await waitFor(() => expect(page.left).toEqual([ROOM]))
+        await page.openOther()
+        leave.open()
+        // `RoomList`, not mounted here, shows this in its banner.
+        await waitFor(() =>
+          expect(page.services.rooms.error.value).toBe(
+            'Could not leave Ops: homeserver said no',
+          ),
+        )
+        expect(window.location.pathname).toBe(otherPath)
+      },
+    )
+
+    it('stays there after leaving from Room Information, too', async () => {
+      const page = await leaveOps()
+      const leave = gate()
+      page.gates.leave = leave.promise
+      fireEvent.click(
+        await page.findByRole('button', { name: 'Open room information' }),
+      )
+      const panel = await page.findByLabelText('Room information')
+      fireEvent.click(within(panel).getByRole('button', { name: 'Leave' }))
+      const dialog = await page.findByRole('dialog', { name: 'Leave Ops' })
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Leave room' }),
+      )
+      await waitFor(() => expect(page.left).toEqual([ROOM]))
+      await page.openOther()
+      // The panel stays, for the new room, without the old room's question.
+      expect(page.queryByRole('dialog', { name: /^Leave / })).toBeNull()
+      leave.open()
+      await settle()
+      expect(window.location.pathname).toBe(otherPath)
+    })
+  })
+
+  it('/leave sent twice during the member check leaves once', async () => {
+    let memberReads = 0
+    let leaveRequests = 0
+    let answer = () => {}
+    let held: Promise<void> | null = null
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        async () => {
+          memberReads += 1
+          await held
+          return HttpResponse.json({
+            data: [
+              { user_id: OWN_USER, membership: 'join', display_name: 'Me' },
+              { user_id: '@bob:hs', membership: 'join', display_name: 'Bob' },
+            ],
+          })
+        },
+      ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/leave`,
+        () => {
+          leaveRequests += 1
+          return HttpResponse.json({ data: {} })
+        },
+      ),
+    )
+    const { findByLabelText } = renderRoom(
+      [event('$root', 100)],
+      undefined,
+      RoomsIndexStub,
+    )
+    const textarea = await findByLabelText('Message Ops')
+    await waitFor(() => expect(memberReads).toBe(1))
+    held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    fireEvent.input(textarea, { target: { value: '/leave' } })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(memberReads).toBe(2))
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(memberReads).toBe(3))
+    answer()
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
+    expect(leaveRequests).toBe(1)
   })
 
   it('/leave skips the last-member confirmation when another user is joined', async () => {
     let leaveRequests = 0
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     server.use(
       http.get(
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
@@ -4323,7 +4581,7 @@ describe('room command', () => {
         },
       ),
     )
-    const { findByLabelText } = renderRoom(
+    const { findByLabelText, queryByRole } = renderRoom(
       [event('$root', 100)],
       undefined,
       RoomsIndexStub,
@@ -4336,9 +4594,8 @@ describe('room command', () => {
     fireEvent.keyDown(textarea, { key: 'Enter' })
 
     await waitFor(() => expect(leaveRequests).toBe(1))
-    expect(confirm).not.toHaveBeenCalled()
+    expect(queryByRole('dialog')).toBeNull()
     await waitFor(() => expect(window.location.pathname).toBe('/'))
-    confirm.mockRestore()
   })
 
   it('/part is a /leave alias', async () => {

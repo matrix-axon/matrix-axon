@@ -72,6 +72,86 @@ test.describe('with a mouse', () => {
     expect(page.url()).toBe(url)
   })
 
+  test('Leave room asks in the app, then sends the leave', async ({ page }) => {
+    // Answered here, so the shared fixture keeps the room.
+    const left: string[] = []
+    await page.route('**/v1/accounts/*/rooms/*/leave', (route) => {
+      left.push(route.request().method())
+      return route.fulfill({ json: { data: {} } })
+    })
+    await signIn(page)
+    await page.goto('/')
+    await expectRoomListReady(page)
+    const dialog = page.getByRole('dialog', { name: /^Leave / })
+
+    await rows(page).first().click({ button: 'right' })
+    await menu(page).getByRole('menuitem', { name: 'Leave room' }).click()
+    await expect(menu(page)).toHaveCount(0)
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    expect(left).toEqual([])
+
+    await rows(page).first().click({ button: 'right' })
+    await menu(page).getByRole('menuitem', { name: 'Leave room' }).click()
+    await dialog.getByRole('button', { name: 'Leave room' }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(left).toEqual(['POST'])
+  })
+
+  for (const outcome of ['pending', 'failed'] as const) {
+    test(`Leave room keeps the focus in the dialog while leaving, then when ${outcome}`, async ({
+      page,
+    }) => {
+      let answer = () => {}
+      const held = new Promise<void>((resolve) => {
+        answer = resolve
+      })
+      await page.route('**/v1/accounts/*/rooms/*/leave', async (route) => {
+        await held
+        await route.fulfill({
+          status: outcome === 'pending' ? 504 : 502,
+          json: { error: { code: 'upstream', message: 'no answer' } },
+        })
+      })
+      await signIn(page)
+      await page.goto('/')
+      await expectRoomListReady(page)
+      const dialog = page.getByRole('dialog', { name: /^Leave / })
+      const cancel = dialog.getByRole('button', { name: 'Cancel' })
+
+      await rows(page).first().click({ button: 'right' })
+      await menu(page).getByRole('menuitem', { name: 'Leave room' }).click()
+      const confirm = dialog.locator('button.danger')
+      await expect(confirm).not.toHaveAttribute('aria-disabled', 'true')
+      await expect(cancel).toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(confirm).toBeFocused()
+      await page.keyboard.press('Enter')
+
+      await expect(confirm).toHaveText('Leaving…')
+      await expect(confirm).toBeFocused()
+      await page.keyboard.press('Tab')
+      await expect(cancel).toBeFocused()
+      // Neither key gives up on a leave that is already out.
+      await page.keyboard.press('Enter')
+      await page.keyboard.press('Escape')
+      await page.keyboard.press('Tab')
+      await expect(confirm).toBeFocused()
+
+      answer()
+      if (outcome === 'pending') {
+        await expect(dialog.getByRole('status')).toBeVisible()
+        await expect(
+          dialog.getByRole('button', { name: 'Close' }),
+        ).toBeFocused()
+      } else {
+        await expect(dialog.getByRole('alert')).toBeVisible()
+        await expect(confirm).toBeFocused()
+      }
+    })
+  }
+
   test('the hover button toggles the menu and does not move the row', async ({
     page,
     hasTouch,

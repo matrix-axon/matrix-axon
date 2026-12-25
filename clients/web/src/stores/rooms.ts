@@ -222,7 +222,11 @@ export interface RoomsStore {
    * success (issue #102).
    */
   ensureLoaded(): Promise<void>
-  /** Leave one room through M19b, then refresh authoritative room state. */
+  /**
+   * Leave one room through M19b, then refresh authoritative room state. A
+   * failure is the caller's to report, here and in `forgetRoom`: `error`, and
+   * so the room list's banner, is left alone.
+   */
   leaveRoom(accountId: string, roomId: string): Promise<RoomMembershipResult>
   /** Forget one left/banned room through M19b, then refresh room state. */
   forgetRoom(accountId: string, roomId: string): Promise<RoomMembershipResult>
@@ -2068,15 +2072,13 @@ export function createRoomsStore(
     try {
       const { error: apiError, response } = await call()
       // A 504 is axon, or a proxy in front of it, giving up on waiting. The
-      // homeserver has not refused, so this is not an error for the banner.
+      // homeserver has not refused, so this is not a failure.
       if (apiError !== undefined && response.status === 504) {
         awaitPendingMembership(verb, key)
         return pending
       }
       if (apiError !== undefined) {
-        const message = apiErrorMessage(apiError)
-        error.value = message
-        return { ok: false, message }
+        return { ok: false, message: apiErrorMessage(apiError) }
       }
       // An answer settles whatever an earlier timeout left pending.
       endPendingMembership(key, 'leave')
@@ -2090,7 +2092,6 @@ export function createRoomsStore(
       return { ok: true }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
-      error.value = message
       return { ok: false, message }
     }
   }
@@ -2199,7 +2200,7 @@ export function createRoomsStore(
     call: () => Promise<{ error?: unknown }>,
   ): Promise<RoomSettingsResult> {
     // Deliberately does not touch the shared `error` signal, unlike the
-    // membership and room-entry mutations beside it. That signal drives the
+    // room-entry mutations beside it. That signal drives the
     // app-wide banner in `RoomList`, and a room-settings save is reported
     // inline by the form that issued it — so writing there would duplicate
     // the message, and *clearing* there would erase somebody else's: a topic
