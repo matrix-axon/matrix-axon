@@ -163,8 +163,11 @@ export function UserInfoPanel({
   members: MembersStore
   selectedMember?: MemberDto
   onClose: (reason: 'dismiss' | 'dm') => void
-  /** Return to Room Information. Absent when the panel was not opened there. */
-  onBack?: (fromKeyboard: boolean) => void
+  /**
+   * Return to Room Information. Absent when the panel was not opened there.
+   * `moveFocus` asks Room Information to take the focus this panel loses.
+   */
+  onBack?: (moveFocus: boolean) => void
   /**
    * Move focus to Close. Set only for the keyboard activation that opened a
    * closed panel. A pointer open, and a switch to another person, leave focus
@@ -172,9 +175,13 @@ export function UserInfoPanel({
    */
   focusClose?: boolean
 }) {
-  // Android's Back does what the Back button does, when there is one.
+  const panel = useRef<HTMLElement>(null)
+  // Android's Back does what the Back button does, when there is one. A tap
+  // leaves focus outside the panel; a hardware keyboard may not.
   useBackDismiss(true, () =>
-    onBack === undefined ? onClose('dismiss') : onBack(false),
+    onBack === undefined
+      ? onClose('dismiss')
+      : onBack(panel.current?.contains(document.activeElement) ?? false),
   )
   const location = useLocation()
   const { api, live } = useServices()
@@ -323,6 +330,7 @@ export function UserInfoPanel({
 
   return (
     <aside
+      ref={panel}
       id="user-info-panel"
       class="side-panel room-info-panel user-info-panel"
       aria-label="User information"

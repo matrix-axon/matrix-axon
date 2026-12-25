@@ -851,6 +851,21 @@ describe('RoomPage', () => {
         }),
       ),
     )
+
+    fireEvent.click(
+      within(await findByLabelText('Room information')).getByRole('button', {
+        name: 'Close',
+      }),
+    )
+    await waitFor(() => expect(queryByLabelText('Room information')).toBeNull())
+    fireEvent.click(
+      await findByRole('button', { name: 'Open room information' }),
+      { detail: 1 },
+    )
+    const reopened = await findByLabelText('Room information')
+    expect(document.activeElement).not.toBe(
+      within(reopened).getByRole('button', { name: 'Close' }),
+    )
   })
 
   it('returns from a roster profile to room information on Android Back', async () => {
@@ -886,6 +901,42 @@ describe('RoomPage', () => {
     })
     await waitFor(() => expect(queryByLabelText('Room information')).toBeNull())
     expect(queryByLabelText('User information')).toBeNull()
+  })
+
+  it('keeps keyboard focus on Android Back from a roster profile', async () => {
+    const back = fakeBackButton()
+    const { findByLabelText, findByRole } = renderRoom([event('$1', T0)], {
+      roomMembers: [member('@alice:hs', 'join', 'Alice')],
+    })
+
+    await findByLabelText('Message Ops')
+    fireEvent.click(
+      await findByRole('button', { name: 'Open room information' }),
+    )
+    const panel = await findByLabelText('Room information')
+    // A keyboard open lands focus on User Information's Close.
+    fireEvent.click(
+      await within(panel).findByRole('button', {
+        name: 'View information for Alice (@alice:hs)',
+      }),
+    )
+    const close = within(await findByLabelText('User information')).getByRole(
+      'button',
+      { name: 'Close' },
+    )
+    await waitFor(() => expect(document.activeElement).toBe(close))
+    await waitFor(() => expect(back.listening()).toBe(true))
+
+    act(() => {
+      back.press()
+    })
+    await waitFor(async () =>
+      expect(document.activeElement).toBe(
+        within(await findByLabelText('Room information')).getByRole('button', {
+          name: 'Close',
+        }),
+      ),
+    )
   })
 
   it('offers no Back on a profile opened from the timeline', async () => {
