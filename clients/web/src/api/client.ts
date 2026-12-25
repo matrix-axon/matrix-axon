@@ -11,6 +11,10 @@ import {
   transportFailureOf,
   transportVersion,
 } from '../platform/transport-report'
+import {
+  ENCRYPTION_RECOVERY_PATH,
+  ENCRYPTION_RECOVERY_TIMEOUT_MS,
+} from './encryption-recovery'
 import type { paths } from './schema'
 
 /**
@@ -161,6 +165,7 @@ const AXON_LINKED_EVENT_MS = 5_000 + 15_000
  * {@link AXON_PREVIEW_SEND_MS}.
  */
 export const AXON_DEADLINES_MS: RouteDeadlines = {
+  [`POST ${ENCRYPTION_RECOVERY_PATH}`]: ENCRYPTION_RECOVERY_TIMEOUT_MS,
   // The policy write can drain requests (30 s), recompute impact (30 s),
   // stop the sync task (35 s), then retire the old SDK client (15 s).
   'GET /v1/accounts/{account_id}/exclude_insecure_devices/impact':
@@ -375,7 +380,7 @@ async function fetchWithinDeadline(
     throw error
   }
   trace?.sent()
-  const pending = fetch(request)
+  const pending = fetch(request, undefined, flight?.deadlineMs)
   let response: Response
   try {
     response = await bounded(pending)
@@ -459,6 +464,7 @@ function rebuilt(response: Response, body: Uint8Array<ArrayBuffer>): Response {
 
 /** What `createApiClient` keeps per in-flight request. */
 interface Flight {
+  deadlineMs: number
   deadline: AbortSignal | null
   /** `null` while perf marks are off. */
   trace: RequestTrace | null
@@ -681,7 +687,7 @@ export function createApiClient(
         }
         // Last, so the rebuilt request carries the header just set on it.
         const signed = withDeadline(request, deadline)
-        flights.set(signed, { deadline, trace })
+        flights.set(signed, { deadline, deadlineMs: ms, trace })
         return signed
       } catch (error) {
         // Everything between the trace starting and the request reaching

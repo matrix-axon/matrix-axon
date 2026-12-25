@@ -29,6 +29,7 @@ import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
 import { SINGLE_PANE_QUERY, useMediaQuery } from '../../layout'
 import { disconnectFromServer } from '../../server-url'
+import { encryptionRecoverySettingsPath } from '../../settings-paths'
 import { resolveApiBaseUrl, useServices } from '../../services'
 import {
   hasActiveAccount,
@@ -61,10 +62,53 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
  */
 export function AccountsPage() {
   const { query } = useLocation()
+  const { setupRecovery, resetRecovery } = query
   const compact = useMediaQuery(
     `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
   )
-  const { accounts, matrixOAuthQr, matrixOAuthBrowser } = useServices()
+  const {
+    accounts,
+    auth,
+    encryptionRecovery,
+    matrixOAuthQr,
+    matrixOAuthBrowser,
+  } = useServices()
+  const { oauth } = auth
+  const lastSignInAt = oauth.lastSignInAt.value
+  const accountList = accounts.accounts.value
+  useEffect(() => {
+    if (lastSignInAt === null) return
+    const mode = typeof resetRecovery === 'string' ? 'reset' : 'setup'
+    const accountId = mode === 'reset' ? resetRecovery : setupRecovery
+    if (typeof accountId !== 'string') return
+    const account = accountList.find(
+      (row) => row.account_id === accountId && row.state === 'active',
+    )
+    if (account === undefined) return
+    // The query also serves ordinary links. Only a redeemed sign-in
+    // can turn it into a request to resume, and only once.
+    if (
+      !oauth.consumeSignInReturnTo(
+        encryptionRecoverySettingsPath(accountId, mode),
+      )
+    )
+      return
+    if (encryptionRecovery.value !== null) return
+    encryptionRecovery.value = {
+      accountId,
+      userId: account.user_id,
+      homeserverUrl: account.homeserver_url,
+      mode,
+      resumeAfterSignIn: true,
+    }
+  }, [
+    accountList,
+    encryptionRecovery,
+    lastSignInAt,
+    oauth,
+    resetRecovery,
+    setupRecovery,
+  ])
   const [acquisition, setAcquisition] = useState<{
     reactivation: Account | null
     method: AcquisitionMethod
@@ -149,6 +193,13 @@ export function AccountsPage() {
                 account={account}
                 compact={compact}
                 openRecovery={query.recover === account.account_id}
+                focusEncryptionRecovery={
+                  setupRecovery === account.account_id
+                    ? 'setup'
+                    : resetRecovery === account.account_id
+                      ? 'reset'
+                      : null
+                }
                 onReactivate={beginReactivation}
               />
             ))}
@@ -339,23 +390,59 @@ function AccountCard({
   account,
   compact,
   openRecovery,
+  focusEncryptionRecovery,
   onReactivate,
 }: {
   account: Account
   compact: boolean
   openRecovery: boolean
+  focusEncryptionRecovery: 'setup' | 'reset' | null
   onReactivate: (account: Account) => void
 }) {
-  const { accounts, api, verification } = useServices()
+  const { accounts, api, encryptionRecovery, verification } = useServices()
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const [securityOpen, setSecurityOpen] = useState(openRecovery)
+  const [securityOpen, setSecurityOpen] = useState(
+    openRecovery || focusEncryptionRecovery !== null,
+  )
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
   const [secretForm, setSecretForm] = useState<'recover' | 'enable' | null>(
     null,
   )
   const [secretKey, setSecretKey] = useState('')
+  const snapshot = account.backup
+  const recoveryState = snapshot?.recovery_state
+  // Incomplete still means Secret Storage exists. Unknown is not evidence
+  // that either action is unavailable.
+  const showSetup =
+    recoveryState !== 'enabled' && recoveryState !== 'incomplete'
+  const showReset = recoveryState !== 'disabled'
   const recoveryInput = useRef<HTMLInputElement>(null)
+  const setupRecoveryButton = useRef<HTMLButtonElement>(null)
+  const resetRecoveryButton = useRef<HTMLButtonElement>(null)
+  const focusedRecoveryLink = useRef<typeof focusEncryptionRecovery>(null)
+  useEffect(() => {
+    if (focusEncryptionRecovery !== null) setSecurityOpen(true)
+  }, [focusEncryptionRecovery])
+  useEffect(() => {
+    if (focusEncryptionRecovery === null) {
+      focusedRecoveryLink.current = null
+      return
+    }
+    if (
+      focusedRecoveryLink.current === focusEncryptionRecovery ||
+      (compact && !securityOpen)
+    )
+      return
+    const button =
+      focusEncryptionRecovery === 'setup'
+        ? (setupRecoveryButton.current ?? resetRecoveryButton.current)
+        : (resetRecoveryButton.current ?? setupRecoveryButton.current)
+    if (button !== null) {
+      focusedRecoveryLink.current = focusEncryptionRecovery
+      button.focus()
+    }
+  }, [focusEncryptionRecovery, compact, securityOpen])
   useEffect(() => {
     if (openRecovery) {
       setSecurityOpen(true)
@@ -412,7 +499,6 @@ function AccountCard({
   const enabling = pending?.kind === 'enable-backup' && pending.accountId === id
   const keyValid = isValidRecoveryKey(secretKey)
   const enableKeyOk = secretKey.trim() === '' || keyValid
-  const snapshot = account.backup
   const badge = snapshot !== undefined ? backupBadge(snapshot) : null
   const alreadyUploading = snapshot?.this_device_uploading === true
 
@@ -587,6 +673,37 @@ function AccountCard({
     >
       Recover keys
     </button>
+  )
+  const openEncryptionRecovery = (mode: 'setup' | 'reset') => {
+    if (encryptionRecovery.value !== null) return
+    encryptionRecovery.value = {
+      accountId: id,
+      userId: account.user_id,
+      homeserverUrl: account.homeserver_url,
+      mode,
+    }
+  }
+  const recoveryButton = (mode: 'setup' | 'reset') => (
+    <button
+      ref={mode === 'setup' ? setupRecoveryButton : resetRecoveryButton}
+      type="button"
+      class={mode === 'reset' ? 'ghost' : undefined}
+      disabled={busy}
+      aria-haspopup="dialog"
+      data-recovery-action={mode}
+      onClick={() => openEncryptionRecovery(mode)}
+    >
+      {mode === 'setup'
+        ? 'Set up encryption recovery'
+        : 'Reset encryption recovery'}
+    </button>
+  )
+  // Keep the first button mounted when an account refresh switches its action.
+  const encryptionRecoveryActions = active && (
+    <>
+      {recoveryButton(showSetup ? 'setup' : 'reset')}
+      {showSetup && showReset && recoveryButton('reset')}
+    </>
   )
   const enableBackup = active && account.verified === true && (
     <button
@@ -767,6 +884,7 @@ function AccountCard({
 
   return (
     <li
+      id={`matrix-account-card-${id}`}
       class={`card account-${account.state}${compact ? ' account-card-mobile' : ''}`}
       aria-busy={recovering || enabling || savingProfile}
     >
@@ -903,6 +1021,7 @@ function AccountCard({
                         <>
                           {recoverKeys}
                           {recoverForm}
+                          {encryptionRecoveryActions}
                         </>
                       }
                     />
@@ -963,6 +1082,15 @@ function AccountCard({
           </div>
           {recoverForm}
           {enableForm}
+          {active && (
+            <div
+              class="account-recovery-actions"
+              role="group"
+              aria-label="Encryption recovery"
+            >
+              {encryptionRecoveryActions}
+            </div>
+          )}
         </>
       )}
       <NoticeBanner notice={notice} />

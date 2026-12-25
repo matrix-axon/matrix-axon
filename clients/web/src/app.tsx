@@ -17,6 +17,7 @@ import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { UnreadThreadsPanel } from './components/UnreadThreadsPanel'
 import { SasModal } from './components/SasModal'
 import { DevicePicker } from './components/DevicePicker'
+import { EncryptionRecoveryDialog } from './pages/settings/accounts/EncryptionRecoveryDialog'
 import { VerificationInboxPanel } from './components/VerificationInboxPanel'
 import { UpdateBanner } from './components/UpdateBanner'
 import { useModalFocus } from './components/use-modal-focus'
@@ -228,7 +229,8 @@ export function App({
       updates: svc.updates,
       currentVersion: BUILD_INFO.version,
       flush: () => svc.deviceState.flushPending(),
-      hasUnsentWork: () => svc.timelines.hasUnsentWork,
+      hasUnsentWork: () =>
+        svc.timelines.hasUnsentWork || svc.encryptionRecovery.value !== null,
     })
   }, [svc])
 
@@ -846,6 +848,7 @@ function ShellChrome() {
     verification,
     platform: svcPlatform,
     timelineMediaExpanded,
+    encryptionRecovery,
   } = useServices()
   const pendingShareCount = incomingShares?.pending.value.length ?? 0
   const pendingSharesUnavailable = incomingShares?.unavailable.value ?? false
@@ -878,7 +881,14 @@ function ShellChrome() {
   const sasOpen = verification.openFlow.value !== null
   const pickerTarget = verification.picker.value
   const pickerOpen = pickerTarget !== null
-  const exclusiveModal = sasOpen || pickerOpen
+  const recovery = encryptionRecovery.value
+  const exclusiveModal = sasOpen || pickerOpen || recovery !== null
+  useEffect(
+    () => () => {
+      encryptionRecovery.value = null
+    },
+    [encryptionRecovery],
+  )
   const verificationInboxCount = verification.inboxCount.value
 
   // A second tap on the same URL is a fresh request too. Keep the retry
@@ -1733,15 +1743,19 @@ function ShellChrome() {
           </main>
         </div>
 
-        {sasOpen && <SasModal />}
-        {pickerOpen && !sasOpen && pickerTarget !== null && (
-          <DevicePicker
-            accountId={pickerTarget.accountId}
-            ownDeviceId={pickerTarget.ownDeviceId}
-            onClose={() => verification.closePicker()}
-            onStarted={(key) => verification.open(key)}
-          />
-        )}
+        {recovery !== null && <EncryptionRecoveryDialog target={recovery} />}
+        {sasOpen && recovery === null && <SasModal />}
+        {pickerOpen &&
+          !sasOpen &&
+          pickerTarget !== null &&
+          recovery === null && (
+            <DevicePicker
+              accountId={pickerTarget.accountId}
+              ownDeviceId={pickerTarget.ownDeviceId}
+              onClose={() => verification.closePicker()}
+              onStarted={(key) => verification.open(key)}
+            />
+          )}
         {searchOpen && !exclusiveModal && <SearchOverlay />}
         {unreadThreadsOpen && !exclusiveModal && (
           <UnreadThreadsPanel onClose={() => setUnreadThreadsOpen(false)} />

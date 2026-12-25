@@ -558,10 +558,10 @@ api.GET(...)`, a background `.then`) must attach a rejection handler: wrap
   `useModalFocus()` (`src/components/use-modal-focus.ts`) for the focus
   half and a capture-phase `useShortcuts` Escape binding for the other;
   `Lightbox.tsx` shows both together. (WCR-14.)
-  `SasModal` and `DevicePicker` are ShellChrome overlays, not page-local.
-  Accounts only requests the picker (`verification.openPicker`).
-  The shell mounts at most one of picker, SAS, search, help, or inbox.
-  SAS outranks the picker.
+  Encryption recovery, `SasModal`, and `DevicePicker` are ShellChrome overlays.
+  Accounts requests the picker with `verification.openPicker` and requests recovery with the account-scoped `encryptionRecovery` signal.
+  The shell gives encryption recovery priority, then SAS, then the device picker.
+  These dialogs take priority over search, help, and the inbox.
   Do not remount `DevicePicker` from `AccountsPage`.
 - **Android's Back button closes the pop-up on top** (#1590,
   `src/back-dismiss.ts`): a modal or context menu first, otherwise the newest.
@@ -613,8 +613,9 @@ ADR 0087:
   (a deploy restarts the server, so this is the fast path), on
   `visibilitychange` to visible, on `online`, and every 15 minutes as a
   backstop. Every failure means "learned nothing", never "the build changed".
-- `src/update-refresh.ts` owns the policy: reload silently only when the user is
-  away and has no unsent echo, otherwise show `UpdateBanner`.
+- `src/update-refresh.ts` owns the policy.
+  Reload silently only when the user is away, has no unsent echo, and has no active encryption recovery dialog.
+  Otherwise show `UpdateBanner`.
 - `src/reload.ts` is the loop guard, and it is load-bearing. **Any new code path
   that reloads the document automatically must go through `reloadOnce`, with a
   target that names what it is reloading toward.** An origin whose
@@ -624,8 +625,8 @@ ADR 0087:
   refresh for the session, and caps total automatic reloads at `MAX_ATTEMPTS`
   per tab. `reloadNow` is for user-initiated reloads only.
 - Adding a check trigger is cheap; adding an _automatic reload_ trigger means
-  re-answering "what would this destroy?" — `timelines.hasUnsentWork` and
-  `deviceState.flushPending()` are the two existing answers.
+  re-answering "what would this destroy?"
+  Check `timelines.hasUnsentWork` and active encryption recovery before and after `deviceState.flushPending()`.
 - **The whole mechanism is off under `vite dev`** (guarded in `app.tsx`). A dev
   stamp is a git hash plus `-dirty`, read once at server start, so it moves with
   your working tree; without the guard, restarting the dev server after a commit

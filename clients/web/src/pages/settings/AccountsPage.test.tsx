@@ -158,6 +158,43 @@ function renderPage(
   return { services, ...utils }
 }
 
+it.each([
+  ['enabled', 'reset'],
+  ['incomplete', 'reset'],
+  ['disabled', 'setup'],
+  ['unknown', 'both'],
+] as const)(
+  'offers the applicable recovery action when recovery is %s',
+  async (state, action) => {
+    const otherActive = {
+      ...CAROL,
+      state: 'active',
+      backup: { ...UNKNOWN_BACKUP, recovery_state: state },
+    }
+    const { findByText, services } = renderPage([ALICE, BOB, otherActive])
+    const other = within(
+      (await findByText(CAROL.user_id, { selector: 'li.card *' })).closest(
+        'li',
+      )!,
+    )
+    const inactive = within((await findByText(BOB.user_id)).closest('li')!)
+    const setup = { name: 'Set up encryption recovery' }
+    const reset = { name: 'Reset encryption recovery' }
+    expect(inactive.queryByRole('button', setup)).toBeNull()
+    expect(inactive.queryByRole('button', reset)).toBeNull()
+    expect(other.queryByRole('button', setup) !== null).toBe(action !== 'reset')
+    expect(other.queryByRole('button', reset) !== null).toBe(action !== 'setup')
+    const mode = action === 'setup' ? 'setup' : 'reset'
+    fireEvent.click(other.getByRole('button', mode === 'setup' ? setup : reset))
+    expect(services.encryptionRecovery.value).toEqual({
+      accountId: CAROL.account_id,
+      userId: CAROL.user_id,
+      homeserverUrl: CAROL.homeserver_url,
+      mode,
+    })
+  },
+)
+
 describe('Exclude insecure devices', () => {
   const path = `${TEST_BASE_URL}/v1/accounts/${ALICE.account_id}/exclude_insecure_devices`
 

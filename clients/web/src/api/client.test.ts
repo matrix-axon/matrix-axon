@@ -722,6 +722,7 @@ describe("deadlines that wait past axon's own (issues 872 and 879)", () => {
    */
   it("gives each loosely bounded route axon's default plus a margin", () => {
     expect(AXON_DEADLINES_MS).toEqual({
+      'POST /v1/accounts/{account_id}/encryption/recovery': 450_000,
       'GET /v1/accounts/{account_id}/exclude_insecure_devices/impact': 35_000,
       'PUT /v1/accounts/{account_id}/exclude_insecure_devices': 115_000,
       'POST /v1/accounts/{account_id}/rooms/{room_id}/send': 35_000,
@@ -747,6 +748,24 @@ describe("deadlines that wait past axon's own (issues 872 and 879)", () => {
     for (const ms of Object.values(AXON_DEADLINES_MS)) {
       expect(ms).toBeGreaterThan(API_REQUEST_TIMEOUT_MS)
     }
+  })
+
+  it('forwards the recovery deadline to the transport', async () => {
+    const fetch = vi.fn(async () =>
+      Response.json({ data: { status: 'cancelled' } }),
+    )
+    const api = createApiClient(
+      stubAuth('test-token'),
+      'https://axon.example/axon',
+      {
+        fetch,
+      },
+    )
+    await api.POST('/v1/accounts/{account_id}/encryption/recovery', {
+      params: { path: { account_id: 'account' } },
+      body: { action: 'cancel', flow_id: 'flow' },
+    })
+    expect(fetch).toHaveBeenCalledWith(expect.any(Request), undefined, 450_000)
   })
 
   it('lets a listed route outlive the floor', async () => {

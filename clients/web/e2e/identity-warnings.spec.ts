@@ -497,6 +497,15 @@ test('the account impact review wraps long Matrix IDs and keeps confirmation rea
     })
     expect(bounds.overflow).toBe(0)
     if (page.viewportSize()!.width >= 1024) expect(bounds.lines).toBe(1)
+    const recovery = card.getByRole('group', { name: 'Encryption recovery' })
+    await expect(
+      recovery.getByRole('button', { name: 'Set up encryption recovery' }),
+    ).toBeVisible()
+    const actionBounds = (await actions.boundingBox())!
+    const recoveryBounds = (await recovery.boundingBox())!
+    expect(
+      recoveryBounds.y - (actionBounds.y + actionBounds.height),
+    ).toBeGreaterThanOrEqual(6)
     test.info().annotations.push({
       type: 'account action row',
       description: `${bounds.width}px wide, ${bounds.lines} lines for the account buttons`,
