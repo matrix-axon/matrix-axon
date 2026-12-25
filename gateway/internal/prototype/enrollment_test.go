@@ -820,7 +820,7 @@ func TestRateLimits(t *testing.T) {
 	})
 
 	t.Run("pending attempts", func(t *testing.T) {
-		g := newTestGateway(t, func(l *limits) { l.pendingUnverified = 2 })
+		g := newTestGateway(t, func(l *limits) { l.pendingUnverified = 1 })
 		b := g.enroll(phone("home", "one"))
 		g.start(accepted, startRequest{deviceFields: phone("other", "two")}, "")
 		g.limited(startPath, "", startRequest{deviceFields: phone("third", "three")})
@@ -1016,8 +1016,7 @@ func TestOneDeviceCannotFillTheVerifiedPool(t *testing.T) {
 			}
 		}
 	}
-	// The renewal took one place in its group.
-	if want := len(held)*g.limits.pendingPerInstallation - 1; made != want || g.attempts(verifiedCount) != want+1 {
+	if want := len(held) * g.limits.pendingPerInstallation; made != want || g.attempts(verifiedCount) != want {
 		t.Fatalf("one device started %d attempts and %d are pending, want %d", made, g.attempts(verifiedCount), want)
 	}
 	g.enrollWith(phone("home", "home-renewal"), home, true)
@@ -1025,6 +1024,33 @@ func TestOneDeviceCannotFillTheVerifiedPool(t *testing.T) {
 	// Revoking a binding frees the device's place.
 	g.revoke(revoked, "attacker", held[1])
 	g.complete(enrolled, over, g.proofs["over"])
+}
+
+func TestCompletedAttemptsHoldNoPlace(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, func(l *limits) {
+		l.pendingUnverified, l.pendingVerified, l.pendingPerInstallation = 1, 1, 1
+	})
+	g.enroll(tablet("other", "other"))
+	b := g.enroll(phone("home", "first"))
+	for i := range g.limits.deviceStarts.count {
+		b = g.enrollWith(phone("home", fmt.Sprint("renewal", i)), b, true)
+	}
+	last := fmt.Sprint("renewal", g.limits.deviceStarts.count-1)
+	if again := g.complete(enrolled, phone("home", last), g.proofs[last]); again != b {
+		t.Fatal("a completed attempt no longer recovers its binding")
+	}
+
+	// The completed attempts expire before these two, which keep their places.
+	g.advance(g.limits.replayWindow / 2)
+	g.start(accepted, startRequest{tablet("home", "pending"), b.BindingID, false}, b.Capability)
+	g.start(accepted, startRequest{deviceFields: tablet("third", "pending")}, "")
+	g.advance(g.limits.replayWindow / 2)
+	g.limited(startPath, b.Capability, startRequest{tablet("home", "over"), b.BindingID, false})
+	g.limited(startPath, "", startRequest{deviceFields: tablet("fourth", "over")})
+	if n := g.records(enrollmentBucket); n != 2 {
+		t.Fatalf("%d attempts left, want the 2 pending ones", n)
+	}
 }
 
 func TestExpiredAttemptsNeverHoldThePool(t *testing.T) {

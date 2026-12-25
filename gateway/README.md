@@ -104,9 +104,11 @@ After `temporary_failure` or `provider_failure`, the device may still receive th
   A stranger who claims an installation ID cannot fill its quota, use its rate limits, or replace its bindings.
 - **Separate allowances.** A request with a valid capability or challenge counts only against its own binding, installation, or attempt.
   Every other well-formed request counts against its source, so a flood of forged requests can delay first enrollments but not sends, renewals, or revocations.
+  A stranger who knows a device token can also delay that device's first enrollment, because all unverified starts for a device share one limit.
   At the provisional limits, about 100 IPv4 addresses can fill the pool of unverified attempts. The private pilot accepts that, and step 7 must revisit it before public enrollment.
 - **Devices.** A device can hold a limited number of live bindings across all installations, which also bounds its sends and the quota groups its holder can create.
   Only completion checks that limit, so a stranger who knows a token cannot use it up or learn how close it is.
+  A device at the limit whose old capabilities are all lost cannot enroll until a binding expires. [#1653](https://github.com/matrix-axon/matrix-axon/issues/1653) must settle that before the pilot.
 - **Supersession.** Each group has one live binding per device.
   Completion fails if the device has gained or lost a binding in the group since the attempt started, or if the authorizing binding is no longer live.
   A late attempt in the group therefore cannot undo a newer enrollment or a sign-out.
@@ -134,8 +136,8 @@ After `temporary_failure` or `provider_failure`, the device may still receive th
 | Binding lifetime                                                          | 90 days        |
 | Live bindings per verified installation                                   | 100            |
 | Live bindings per device, across installations                            | 10             |
-| Retained attempts, unverified and verified                                | 2,000 each     |
-| Retained attempts per verified installation                               | 20             |
+| Pending attempts, unverified and verified                                 | 2,000 each     |
+| Pending attempts per verified installation                                | 20             |
 | Requests without a valid capability or challenge, per source and endpoint | 600 per minute |
 | Unverified starts per source                                              | 20 per 10 min  |
 | Verified starts per installation                                          | 60 per 10 min  |
@@ -147,6 +149,7 @@ A source is an IPv4 address or an IPv6 /64.
 An IPv6 /48 as a whole gets four times the allowance of one source.
 Rate counts are in memory and reset when the process restarts.
 Attempts, bindings, and quotas are durable.
+An attempt is pending until it completes or expires.
 
 ### Left for deployment
 

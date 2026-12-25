@@ -186,8 +186,10 @@ func (a *authority) handleStart(w http.ResponseWriter, r *http.Request) {
 }
 
 // admitStart applies the rate limits. Verified and unverified callers never
-// share an allowance. A stranger who learns a device token or an installation
-// ID cannot use up the owner's.
+// share an allowance, so a stranger who learns a device token or an
+// installation ID cannot use up a verified caller's. A first enrollment has no
+// such protection: it shares the device's unverified allowance with anyone who
+// knows the token, which also limits the challenges strangers can send it.
 func (a *authority) admitStart(r *http.Request, request attempt) error {
 	device := string(a.store.keys.deviceKey(request.device))
 	if request.authorizer == "" {

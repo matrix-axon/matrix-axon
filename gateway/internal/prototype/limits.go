@@ -23,7 +23,7 @@ type limits struct {
 
 	bindingsPerInstallation int // live bindings in one verified installation
 	bindingsPerDevice       int // live bindings to one device, across installations
-	pendingUnverified       int // retained attempts, across all sources
+	pendingUnverified       int // attempts not yet completed, across all sources
 	pendingVerified         int // the same, across all verified installations
 	pendingPerInstallation  int // the same, in one verified installation
 

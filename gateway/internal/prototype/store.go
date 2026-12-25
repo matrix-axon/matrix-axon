@@ -34,8 +34,8 @@ var (
 	bindingBucket    = []byte("bindings")    // binding ID -> binding
 	memberBucket     = []byte("members")     // group NUL device key -> latest binding ID, or its tombstone
 	deviceBucket     = []byte("devices")     // device key, binding ID -> nothing, for unrevoked bindings
-	countBucket      = []byte("counts")      // unverified, verified, or verified NUL group -> retained attempts
-	expiryBucket     = []byte("expiry")      // big-endian ms, record kind, record key -> attempt's verified group
+	countBucket      = []byte("counts")      // unverified, verified, or verified NUL group -> pending attempts
+	expiryBucket     = []byte("expiry")      // big-endian ms, record kind, record key -> count a pending attempt is in
 )
 
 const (
@@ -62,12 +62,17 @@ type enrollment struct {
 	ExpiresAtMS int64  `json:"expires_at_ms"`
 }
 
-// verifiedGroup is empty for an unverified attempt.
-func (e *enrollment) verifiedGroup() string {
-	if e.Verified {
-		return e.Group
+// pool names the count the attempt is in, or is nil once it has completed. A
+// completed attempt stays only so that its proof can recover the binding.
+func (e *enrollment) pool() []byte {
+	switch {
+	case e.BindingID != "":
+		return nil
+	case e.Verified:
+		return groupCount(e.Group)
+	default:
+		return unverifiedCount
 	}
-	return ""
 }
 
 // replaces is the binding the installation asked to supersede, or empty.
@@ -244,7 +249,7 @@ func (s *bindingStore) begin(a attempt, proof string) (record enrollment, create
 		if s.overQuota(members, &record) {
 			return errQuotaExceeded
 		}
-		if s.poolFull(tx, record.verifiedGroup()) {
+		if s.poolFull(tx, record.pool()) {
 			return rateLimited{s.limits.challengeLifetime}
 		}
 		created = true
@@ -400,13 +405,13 @@ func (s *bindingStore) overQuota(members map[string]string, e *enrollment) bool 
 	return remaining >= s.limits.bindingsPerInstallation
 }
 
-// poolFull applies the limits on retained attempts.
-func (s *bindingStore) poolFull(tx *bbolt.Tx, verifiedGroup string) bool {
-	if verifiedGroup == "" {
-		return attemptCount(tx, unverifiedCount) >= s.limits.pendingUnverified
+// poolFull applies the limits on pending attempts.
+func (s *bindingStore) poolFull(tx *bbolt.Tx, pool []byte) bool {
+	if bytes.Equal(pool, unverifiedCount) {
+		return attemptCount(tx, pool) >= s.limits.pendingUnverified
 	}
 	return attemptCount(tx, verifiedCount) >= s.limits.pendingVerified ||
-		attemptCount(tx, groupCount(verifiedGroup)) >= s.limits.pendingPerInstallation
+		attemptCount(tx, pool) >= s.limits.pendingPerInstallation
 }
 
 func (s *bindingStore) update(change func(*bbolt.Tx, time.Time) error) error {
@@ -461,9 +466,9 @@ func removeExpired(tx *bbolt.Tx, k []byte) error {
 	bucket := bindingBucket
 	if kind == enrollmentKind {
 		bucket = enrollmentBucket
-		// The index names the group, so even a corrupt attempt gives back its
-		// place in the pool.
-		if err := addAttempts(tx, string(index.Get(k)), -1); err != nil {
+		// The index names the pool, so even a corrupt attempt gives back its
+		// place in it.
+		if err := addAttempts(tx, bytes.Clone(index.Get(k)), -1); err != nil {
 			return err
 		}
 	} else if b, err := getRecord[binding](tx, bindingBucket, key); err == nil && b != nil {
@@ -565,17 +570,17 @@ func putEnrollment(tx *bbolt.Tx, key []byte, old, changed *enrollment) error {
 		if err := tx.Bucket(expiryBucket).Delete(expiryKey(old.ExpiresAtMS, enrollmentKind, key)); err != nil {
 			return err
 		}
-		if err := addAttempts(tx, old.verifiedGroup(), -1); err != nil {
+		if err := addAttempts(tx, old.pool(), -1); err != nil {
 			return err
 		}
 	}
 	if changed == nil {
 		return tx.Bucket(enrollmentBucket).Delete(key)
 	}
-	if err := tx.Bucket(expiryBucket).Put(expiryKey(changed.ExpiresAtMS, enrollmentKind, key), []byte(changed.verifiedGroup())); err != nil {
+	if err := tx.Bucket(expiryBucket).Put(expiryKey(changed.ExpiresAtMS, enrollmentKind, key), changed.pool()); err != nil {
 		return err
 	}
-	if err := addAttempts(tx, changed.verifiedGroup(), 1); err != nil {
+	if err := addAttempts(tx, changed.pool(), 1); err != nil {
 		return err
 	}
 	return putRecord(tx, enrollmentBucket, key, changed)
@@ -596,10 +601,16 @@ func attemptCount(tx *bbolt.Tx, key []byte) int {
 	return int(binary.BigEndian.Uint64(raw))
 }
 
-func addAttempts(tx *bbolt.Tx, verifiedGroup string, delta int) error {
-	keys := [][]byte{unverifiedCount}
-	if verifiedGroup != "" {
-		keys = [][]byte{verifiedCount, groupCount(verifiedGroup)}
+// addAttempts changes a pool's count, and the verified total for a verified
+// group's pool. An empty pool changes nothing.
+func addAttempts(tx *bbolt.Tx, pool []byte, delta int) error {
+	var keys [][]byte
+	switch {
+	case len(pool) == 0:
+	case bytes.Equal(pool, unverifiedCount):
+		keys = [][]byte{unverifiedCount}
+	default:
+		keys = [][]byte{verifiedCount, pool}
 	}
 	for _, key := range keys {
 		count := attemptCount(tx, key) + delta
