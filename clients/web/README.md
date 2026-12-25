@@ -323,8 +323,8 @@ After you sign in again, Axon returns you to the recovery flow.
 A reset still requires confirmation.
 
 Keep Axon open while the request runs.
-Save the new recovery key before closing, then select **Verify saved key** and paste it from where you saved it.
-The client checks the pasted key locally after the homeserver has made the change.
+Save the new recovery key before closing, then select **Verify saved key** and enter it from where you saved it.
+The client checks the entered key locally after the homeserver has made the change.
 Room keys may still be uploading when the new recovery key appears.
 If the request was interrupted, check the account from another verified Matrix device before attempting another reset.
 

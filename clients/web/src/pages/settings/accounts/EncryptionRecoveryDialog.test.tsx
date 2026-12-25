@@ -69,10 +69,11 @@ function openDialog(
   return { requests, services }
 }
 
-it('presents the key before account refresh and requires a correct paste', async () => {
-  const { requests } = openDialog(() =>
+it('presents the key before account refresh and accepts a matching input event', async () => {
+  const { requests, services } = openDialog(() =>
     result({ status: 'complete', recovery_key: key }),
   )
+  const refresh = vi.spyOn(services.accounts, 'refresh')
   server.use(http.get(accountsUrl, () => HttpResponse.error()))
   fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
   expect(await screen.findByText(key)).toBeTruthy()
@@ -85,21 +86,59 @@ it('presents the key before account refresh and requires a correct paste', async
   const saved = screen.getByLabelText('Saved recovery key')
   expect(saved.getAttribute('type')).toBe('password')
   const done = screen.getByRole('button', { name: 'Done' })
-  fireEvent.input(saved, { target: { value: key } })
-  expect((done as HTMLButtonElement).disabled).toBe(true)
   fireEvent.paste(saved, {
     clipboardData: { getData: () => key.toLowerCase() },
   })
   expect((done as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByText(/does not match/)).toBeTruthy()
-  fireEvent.paste(saved, {
-    clipboardData: { getData: () => key.replaceAll(' ', '\n\t') },
-  })
+  fireEvent.input(saved, { target: { value: key } })
   expect((done as HTMLButtonElement).disabled).toBe(false)
   fireEvent.click(done)
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(requests).toEqual([{ action: 'setup' }])
+  expect(refresh).toHaveBeenCalledTimes(2)
+  await Promise.all(refresh.mock.results.map((call) => call.value))
 })
+
+it.each(['prepare_reset', 'confirm_reset', 'authenticate'] as const)(
+  'explains an unavailable signing identity during %s',
+  async (action) => {
+    openDialog((request) => {
+      if (request.action === action)
+        return refusal(
+          409,
+          'conflict',
+          'the required cross-signing identity is unavailable',
+        )
+      if (request.action === 'prepare_reset')
+        return result({ status: 'confirm_reset', ...flow })
+      return result({ status: 'password', ...flow })
+    }, 'reset')
+    fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+    if (action !== 'prepare_reset') {
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name: 'Reset encryption recovery',
+        }),
+      )
+    }
+    if (action === 'authenticate') {
+      fireEvent.input(await screen.findByLabelText('Matrix password'), {
+        target: { value: 'test-password' },
+      })
+      fireEvent.submit(
+        screen
+          .getByRole('button', { name: 'Authorize with Matrix password' })
+          .closest('form')!,
+      )
+    }
+    expect((await screen.findByRole('alert')).textContent).toMatch(
+      action === 'prepare_reset'
+        ? /no usable signing identity to reset/
+        : /may already have replaced your signing identity/,
+    )
+  },
+)
 
 it('offers reset review after setup finds an unusable existing identity', async () => {
   const { requests } = openDialog((request) =>

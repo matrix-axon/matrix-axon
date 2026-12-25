@@ -229,7 +229,8 @@ export function App({
       updates: svc.updates,
       currentVersion: BUILD_INFO.version,
       flush: () => svc.deviceState.flushPending(),
-      hasUnsentWork: () => svc.timelines.hasUnsentWork,
+      hasUnsentWork: () =>
+        svc.timelines.hasUnsentWork || svc.encryptionRecovery.value !== null,
     })
   }, [svc])
 

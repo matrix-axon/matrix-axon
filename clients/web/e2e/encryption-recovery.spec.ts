@@ -30,6 +30,22 @@ test('keeps the one-time key on screen until it is correctly pasted back', async
 }) => {
   const actions: EncryptionRecoveryRequest[] = []
   const accountPath = '/settings/accounts'
+  let recoveryState = 'disabled'
+  await page.route('**/v1/accounts', async (route) => {
+    const response = await route.fetch()
+    const body = await response.json()
+    for (const account of body.data) {
+      if (account.account_id === ACCOUNT_ID) {
+        account.backup = {
+          recovery_state: recoveryState,
+          backup_state: 'enabled',
+          exists_on_server: true,
+          this_device_uploading: true,
+        }
+      }
+    }
+    await route.fulfill({ response, json: body })
+  })
   await page.route(
     `**/v1/accounts/${ACCOUNT_ID}/encryption/recovery`,
     (route) => {
@@ -51,7 +67,10 @@ test('keeps the one-time key on screen until it is correctly pasted back', async
   const dialog = page.getByRole('dialog', {
     name: 'Set up encryption recovery',
   })
-  await dialog.getByRole('button', { name: 'Set up', exact: true }).click()
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/v1/accounts')),
+    dialog.getByRole('button', { name: 'Set up', exact: true }).click(),
+  ])
   const keyDialog = page.getByRole('dialog', { name: 'Save your recovery key' })
   await expect(keyDialog.getByText(key)).toBeVisible()
   await page.keyboard.press('Escape')
@@ -63,7 +82,7 @@ test('keeps the one-time key on screen until it is correctly pasted back', async
   await expect(keyDialog.getByText(key)).toHaveCount(0)
   const done = keyDialog.getByRole('button', { name: 'Done' })
   await expect(done).toBeDisabled()
-  await expect(done).toHaveAccessibleDescription(/paste.*to enable Done/i)
+  await expect(done).toHaveAccessibleDescription(/enter.*to enable Done/i)
   await paste(saved, key.toLowerCase())
   await expect(keyDialog.getByRole('status')).toContainText('does not match')
   await expect(saved).toHaveAttribute('aria-invalid', 'true')
@@ -74,9 +93,12 @@ test('keeps the one-time key on screen until it is correctly pasted back', async
   await paste(saved, key.replaceAll(' ', '\n'))
   await expect(keyDialog.getByRole('status')).toContainText('keys match')
   await expect(saved).toHaveAttribute('aria-invalid', 'false')
+  recoveryState = 'enabled'
   await done.click()
   await expect(keyDialog).toBeHidden()
-  await expect(setup).toBeFocused()
+  await expect(
+    card.getByRole('button', { name: 'Reset encryption recovery' }),
+  ).toBeFocused()
   expect(actions).toEqual([{ action: 'setup' }])
 })
 

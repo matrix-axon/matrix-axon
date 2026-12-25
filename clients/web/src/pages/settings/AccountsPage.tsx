@@ -671,31 +671,26 @@ function AccountCard({
       mode,
     }
   }
+  const recoveryButton = (mode: 'setup' | 'reset') => (
+    <button
+      ref={mode === 'setup' ? setupRecoveryButton : resetRecoveryButton}
+      type="button"
+      class={mode === 'reset' ? 'ghost' : undefined}
+      disabled={busy}
+      aria-haspopup="dialog"
+      data-recovery-action={mode}
+      onClick={() => openEncryptionRecovery(mode)}
+    >
+      {mode === 'setup'
+        ? 'Set up encryption recovery'
+        : 'Reset encryption recovery'}
+    </button>
+  )
+  // Keep the first button mounted when an account refresh switches its action.
   const encryptionRecoveryActions = active && (
     <>
-      {showSetup && (
-        <button
-          ref={setupRecoveryButton}
-          type="button"
-          disabled={busy}
-          aria-haspopup="dialog"
-          onClick={() => openEncryptionRecovery('setup')}
-        >
-          Set up encryption recovery
-        </button>
-      )}
-      {showReset && (
-        <button
-          ref={resetRecoveryButton}
-          type="button"
-          class="ghost"
-          disabled={busy}
-          aria-haspopup="dialog"
-          onClick={() => openEncryptionRecovery('reset')}
-        >
-          Reset encryption recovery
-        </button>
-      )}
+      {recoveryButton(showSetup ? 'setup' : 'reset')}
+      {showSetup && showReset && recoveryButton('reset')}
     </>
   )
   const enableBackup = active && account.verified === true && (
@@ -877,6 +872,7 @@ function AccountCard({
 
   return (
     <li
+      id={`matrix-account-card-${id}`}
       class={`card account-${account.state}${compact ? ' account-card-mobile' : ''}`}
       aria-busy={recovering || enabling || savingProfile}
     >

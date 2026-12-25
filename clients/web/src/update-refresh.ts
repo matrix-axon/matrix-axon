@@ -103,8 +103,8 @@ export function startAutoRefresh(options: AutoRefreshOptions): () => void {
     if (reloading || !updates.available.peek()) {
       return
     }
-    // An unsent echo lives only in memory; a reload would take the user's
-    // message (or the `File` behind an upload) with it. Let the banner ask.
+    // Leave the update behind the banner while a reload would discard work
+    // held only in memory, including an unsent message or a recovery key.
     if (hasUnsentWork()) {
       return
     }
@@ -119,6 +119,10 @@ export function startAutoRefresh(options: AutoRefreshOptions): () => void {
     }
     reloading = true
     await settleWithin(flush(), FLUSH_TIMEOUT_MS)
+    if (hasUnsentWork()) {
+      reloading = false
+      return
+    }
     if (!reloadOnce(currentVersion, target, env)) {
       // Guard refused (this exact attempt was already made from this build, the
       // session is out of budget, or sessionStorage is unusable). Leave the

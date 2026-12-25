@@ -50,12 +50,15 @@ function safeApprovalUrl(value: string, homeserverUrl: string): string | null {
 function refusedMessage(
   status: number,
   error: unknown,
-  waiting: boolean,
+  action: EncryptionRecoveryRequest['action'],
+  mode: EncryptionRecoveryTarget['mode'],
 ): string {
   if (status === 405 || isMissingRoute(status, error))
     return 'This Axon server needs an update to set up or reset encryption recovery.'
   if (status === 404)
-    return waiting
+    return action === 'confirm_reset' ||
+      action === 'authenticate' ||
+      action === 'cancel'
       ? 'This recovery step expired or is no longer available. Start again.'
       : 'This Matrix account is no longer available.'
   if (status === 403)
@@ -64,6 +67,13 @@ function refusedMessage(
     case SECRET_STORAGE_EXISTS:
       return 'Encryption recovery is already configured. Use Recover keys if you have the existing key, or verify from another device.'
     case IDENTITY_UNAVAILABLE:
+      if (action === 'prepare_reset')
+        return 'Axon found no usable signing identity to reset. Check your encryption settings in another Matrix client.'
+      if (
+        action === 'confirm_reset' ||
+        (mode === 'reset' && action === 'authenticate')
+      )
+        return 'The reset may already have replaced your signing identity. Check the account in another Matrix client before trying again.'
       return 'Axon cannot use the current signing identity. Try your existing recovery key or verify from another device.'
     case BACKUP_UNAVAILABLE:
       return 'Axon cannot use the existing room-key backup. Recover from another Matrix client and check the account before starting again.'
@@ -89,8 +99,8 @@ function RecoveryKeyConfirmation({
   const { status, copy } = useCopyFeedback()
   const [verifying, setVerifying] = useState(false)
   const [confirmation, setConfirmation] = useState<
-    'paste-required' | 'mismatch' | 'match'
-  >('paste-required')
+    'empty' | 'mismatch' | 'match'
+  >('empty')
   const [closing, setClosing] = useState(false)
   const feedbackId = `recovery-key-feedback-${useId()}`
   const input = useRef<HTMLInputElement>(null)
@@ -128,7 +138,7 @@ function RecoveryKeyConfirmation({
       type="button"
       class="ghost"
       onClick={() => {
-        setConfirmation('paste-required')
+        setConfirmation('empty')
         setClosing(true)
       }}
     >
@@ -167,12 +177,12 @@ function RecoveryKeyConfirmation({
     )
   }
 
-  function checkKey(value: string, pasted: boolean) {
+  function checkKey(value: string) {
     const normalized = value.replace(/\s/g, '')
-    if (normalized === '') return setConfirmation('paste-required')
+    if (normalized === '') return setConfirmation('empty')
     if (normalized !== recoveryKey.replace(/\s/g, ''))
       return setConfirmation('mismatch')
-    setConfirmation(pasted ? 'match' : 'paste-required')
+    setConfirmation('match')
   }
 
   return (
@@ -186,12 +196,13 @@ function RecoveryKeyConfirmation({
           spellcheck={false}
           aria-describedby={feedbackId}
           aria-invalid={confirmation === 'mismatch'}
-          onInput={(event) => checkKey(event.currentTarget.value, false)}
+          onInput={(event) => checkKey(event.currentTarget.value)}
           onPaste={(event) => {
             event.preventDefault()
             const pasted = event.clipboardData?.getData('text/plain') ?? ''
-            event.currentTarget.value = pasted
-            checkKey(pasted, true)
+            // A password input strips line breaks. Normalize before setting it.
+            event.currentTarget.value = pasted.replace(/\s/g, '')
+            checkKey(event.currentTarget.value)
           }}
         />
       </label>
@@ -201,16 +212,16 @@ function RecoveryKeyConfirmation({
         class={confirmation === 'mismatch' ? 'field-hint error' : 'field-hint'}
       >
         {confirmation === 'mismatch'
-          ? 'The recovery key does not match. Paste the full new key and try again.'
+          ? 'The recovery key does not match. Enter the full new key and try again.'
           : confirmation === 'match'
             ? 'The recovery keys match.'
-            : 'Paste the recovery key from where you saved it to enable Done.'}
+            : 'Enter the recovery key from where you saved it to enable Done.'}
       </p>
       <div class="card-actions">
         <button
           type="button"
           onClick={() => {
-            setConfirmation('paste-required')
+            setConfirmation('empty')
             setVerifying(false)
           }}
         >
@@ -241,6 +252,20 @@ export function EncryptionRecoveryDialog({
   const heading = useRef<HTMLHeadingElement>(null)
   const { containerRef } = useModalFocus<HTMLDivElement>({
     initialFocus: () => heading.current,
+    restoreTo: () => {
+      const card = document.getElementById(
+        `matrix-account-card-${target.accountId}`,
+      )
+      return (
+        card?.querySelector<HTMLButtonElement>(
+          `button[data-recovery-action="${target.mode}"]:enabled`,
+        ) ??
+        card?.querySelector<HTMLButtonElement>(
+          'button[data-recovery-action]:enabled',
+        ) ??
+        null
+      )
+    },
   })
   const submitting = useRef(false)
   const resumed = useRef(false)
@@ -372,7 +397,7 @@ export function EncryptionRecoveryDialog({
           ambiguous()
           return
         }
-        setProblem(refusedMessage(response.status, error, 'flow_id' in body))
+        setProblem(refusedMessage(response.status, error, body.action, mode))
         // Setup can be refused even when the account's last snapshot shows
         // recovery off. Let the user ask the server to prepare a reset.
         if (mode === 'setup' && response.status === 409) {
@@ -386,7 +411,14 @@ export function EncryptionRecoveryDialog({
         }
         setStepExpiresAt(null)
         setStep(null)
-        if (response.status === 404) void accounts.refresh()
+        if (
+          response.status === 404 ||
+          (mode === 'reset' &&
+            (body.action === 'confirm_reset' ||
+              body.action === 'authenticate') &&
+            apiErrorMessage(error) === IDENTITY_UNAVAILABLE)
+        )
+          void accounts.refresh()
       } catch {
         if (mounted.current) ambiguous()
       } finally {
@@ -688,7 +720,11 @@ export function EncryptionRecoveryDialog({
           ) : (
             <RecoveryKeyConfirmation
               recoveryKey={step.recovery_key}
-              onDone={close}
+              onDone={() => {
+                close()
+                // Sync may still have reported the old state on completion.
+                void accounts.refresh()
+              }}
             />
           )}
         </div>
