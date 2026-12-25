@@ -417,17 +417,17 @@ impl App {
         true
     }
 
-    /// `/keyword` completes `add` and `remove`, and cycles them when nothing
-    /// is typed yet. A keyword itself is free text and is left alone.
+    /// `/keyword` completes `add` and `remove`. Once a verb has the space that
+    /// Tab puts after it, and nothing else, Tab goes on to the other. A keyword
+    /// itself is free text and is left alone.
     fn complete_keyword_command_input(&mut self, reverse: bool) -> bool {
         let Some(target) = command_target_prefix(&self.input.buffer, "/keyword") else {
             return false;
         };
         let current = KEYWORD_ACTIONS
             .iter()
-            .position(|action| target.trim_end() == *action);
+            .position(|action| target.strip_suffix(' ') == Some(*action));
         let action = match current {
-            // A completed verb with nothing after it: go on to the next one.
             Some(index) => KEYWORD_ACTIONS[cycle_index(index, KEYWORD_ACTIONS.len(), reverse)],
             None => {
                 let mut matches = KEYWORD_ACTIONS

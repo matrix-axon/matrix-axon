@@ -972,8 +972,12 @@ pub(crate) struct App {
     pub(crate) room_choice: u64,
     /// A `/keyword` request is in flight, so another waits its turn.
     pub(crate) keyword_busy: bool,
-    /// A `/keyword` result that arrived while a prompt owned the entry line.
+    /// A `/keyword` result the entry line could not show yet: a prompt owned
+    /// it, or a list arrived while the composer was not in use.
     pub(crate) held_keyword_outcome: Option<keywords::KeywordOutcome>,
+    /// A failed `/keyword` command and its account, until the composer can
+    /// take it back.
+    pub(crate) keyword_retry: Option<(Uuid, crate::command::KeywordCommand)>,
     /// Sender for results of in-flight M19 room actions spawned off the event
     /// loop. `None` until the main loop wires up the channel (and in unit tests).
     pub(crate) room_action_tx: Option<mpsc::UnboundedSender<RoomActionOutcome>>,
@@ -1436,6 +1440,7 @@ impl App {
             room_choice: 0,
             keyword_busy: false,
             held_keyword_outcome: None,
+            keyword_retry: None,
             room_action_tx: None,
             tag_write_tx: None,
             tag_write_busy: false,
@@ -1745,7 +1750,6 @@ impl App {
             || self.media_send_busy
             || self.room_action_busy
             || self.tag_write_busy
-            || self.keyword_busy
             || self.prompt_owns_entry_line()
     }
 
@@ -2149,8 +2153,11 @@ impl App {
     }
 
     pub(crate) async fn handle_command(&mut self, command: Command) {
-        let tracks_response =
-            !matches!(&command, Command::Send(_) | Command::Empty | Command::Quit);
+        // `/keyword` answers later, and queues that answer itself.
+        let tracks_response = !matches!(
+            &command,
+            Command::Send(_) | Command::Empty | Command::Quit | Command::Keyword(_)
+        );
         self.pending_command_response = None;
         self.handle_command_inner(command).await;
         if tracks_response {

@@ -245,6 +245,148 @@ async fn a_result_waits_for_a_prompt_to_end() {
     assert!(harness.app.status.text(false).starts_with("Keywords for "));
 }
 
+/// Another command in flight neither holds a result nor lets a held one
+/// replace what that command says when it ends.
+#[tokio::test]
+async fn a_result_is_shown_during_another_command() {
+    let mut harness = Harness::new(vec![
+        settings(&[], false),
+        refused(400, "a keyword cannot start with a period"),
+    ])
+    .await;
+    harness.app.media_send_busy = true;
+    let text = harness.run("/keyword add .net").await;
+    assert!(text.contains("cannot start with a period"), "{text}");
+    assert_eq!(harness.app.input.buffer, "/keyword add .net");
+    assert_eq!(harness.app.pending_command_response, Some(text));
+
+    harness.app.media_send_busy = false;
+    harness.app.status = Status::from("send failed: too large");
+    harness.app.release_held_keyword_outcome();
+    assert_eq!(harness.app.status.text(false), "send failed: too large");
+}
+
+#[tokio::test]
+async fn a_request_in_flight_does_not_hold_up_other_commands() {
+    let mut harness = Harness::new(vec![settings(&[], false)]).await;
+    harness.app.handle_command(parse("/keyword")).await;
+    assert!(harness.app.keyword_busy);
+    assert!(!harness.app.is_mid_command());
+    assert_eq!(harness.app.pending_command_response, None);
+}
+
+/// Running `/keyword` again must not drop a result nobody has read.
+#[tokio::test]
+async fn a_held_result_is_not_dropped_by_the_next_command() {
+    let mut harness = Harness::new(vec![
+        settings(&[], false),
+        refused(400, "a keyword cannot start with a period"),
+    ])
+    .await;
+    harness.app.handle_command(parse("/keyword add .net")).await;
+    harness.app.mode = Mode::LoginUsername;
+    harness.finish().await;
+    harness.app.mode = Mode::Compose;
+    harness.app.handle_command(parse("/keyword")).await;
+    assert!(!harness.app.keyword_busy);
+
+    harness.app.release_held_keyword_outcome();
+    let text = harness.app.status.text(false);
+    assert!(text.contains("cannot start with a period"), "{text}");
+    assert_eq!(harness.app.input.buffer, "/keyword add .net");
+}
+
+/// A list opens as a popup, which only the composer can show.
+#[tokio::test]
+async fn a_list_waits_for_the_composer() {
+    let mut harness = Harness::new(vec![settings(&["axon"], false)]).await;
+    harness.app.handle_command(parse("/keyword")).await;
+    harness.app.mode = Mode::RoomList;
+    harness.finish().await;
+    assert_eq!(harness.app.status.text(false), "reading keywords…");
+
+    harness.app.mode = Mode::Compose;
+    harness.app.release_held_keyword_outcome();
+    let text = harness.app.status.text(false);
+    assert!(text.starts_with("Keywords for "), "{text}");
+    assert_eq!(harness.app.pending_command_response, Some(text));
+}
+
+/// A failure is reported at once, and the command goes back when the composer
+/// is in use again.
+#[tokio::test]
+async fn a_failure_outside_the_composer_is_shown_and_then_restored() {
+    let mut harness = Harness::new(vec![settings(&[], false), refused(400, "no")]).await;
+    harness.app.handle_command(parse("/keyword add axon")).await;
+    harness.app.mode = Mode::RoomList;
+    harness.finish().await;
+    let text = harness.app.status.text(false);
+    assert!(text.contains("failed"), "{text}");
+    assert_eq!(harness.app.input.buffer, "");
+
+    harness.app.mode = Mode::Compose;
+    harness.app.release_held_keyword_outcome();
+    assert_eq!(harness.app.input.buffer, "/keyword add axon");
+}
+
+/// Enter must not repeat a change on whichever account is selected by then.
+#[tokio::test]
+async fn a_failed_change_is_not_offered_for_another_account() {
+    let alice = account(ALICE, AccountState::Active);
+    let bob = account_with_id(Uuid::from_u128(2), "@bob:example.com", AccountState::Active);
+    let mut harness = Harness::new(vec![
+        settings(&[], false),
+        refused(400, "no"),
+        settings(&[], false),
+        refused(400, "no"),
+    ])
+    .await;
+    harness.app.set_accounts(vec![alice, bob]);
+    for (selected_later, restored) in [(1, ""), (0, "/keyword add axon")] {
+        harness.app.accounts.selected = AccountSelection::Account(0);
+        harness.app.handle_command(parse("/keyword add axon")).await;
+        assert!(
+            harness.app.keyword_busy,
+            "{}",
+            harness.app.status.text(false)
+        );
+        harness.app.accounts.selected = AccountSelection::Account(selected_later);
+        harness.finish().await;
+        let text = harness.app.status.text(false);
+        assert!(text.contains(ALICE), "{text}");
+        assert_eq!(harness.app.input.buffer, restored);
+    }
+}
+
+#[tokio::test]
+async fn a_timeout_before_the_change_does_not_say_it_may_land() {
+    let mut harness = Harness::new(vec![refused(504, "timed out")]).await;
+    let text = harness.run("/keyword add axon").await;
+    assert!(text.contains("timed out"), "{text}");
+    assert!(!text.contains("may still take effect"), "{text}");
+    assert!(harness.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_removal_that_stops_partway_says_so() {
+    let mut harness = Harness::new(vec![
+        settings(&["AXON", "Axon"], false),
+        settings(&["Axon"], false),
+        refused(502, "no"),
+    ])
+    .await;
+    let text = harness.run("/keyword remove axon").await;
+    assert!(
+        text.contains("some of its spellings were removed"),
+        "{text}"
+    );
+
+    let mut harness =
+        Harness::new(vec![settings(&["AXON", "Axon"], false), refused(502, "no")]).await;
+    let text = harness.run("/keyword remove axon").await;
+    assert!(!text.contains("spellings"), "{text}");
+}
+
 #[tokio::test]
 async fn a_second_request_waits_and_keeps_its_text() {
     let mut harness = Harness::new(vec![settings(&[], false)]).await;
@@ -280,8 +422,11 @@ fn tab_completes_the_verbs_and_leaves_a_keyword_alone() {
     for (typed, completed) in [
         ("/keyword", "/keyword add "),
         ("/keyword add ", "/keyword remove "),
-        ("/keyword remove", "/keyword add "),
+        ("/keyword remove ", "/keyword add "),
         ("/keyword re", "/keyword remove "),
+        // Typed in full, a verb only gets its space.
+        ("/keyword add", "/keyword add "),
+        ("/keyword remove", "/keyword remove "),
         ("/keyword add axon", "/keyword add axon"),
     ] {
         app.input.buffer = typed.to_owned();

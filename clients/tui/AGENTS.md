@@ -38,8 +38,10 @@
   Every command reads the list from Axon first and nothing is cached, so no live frame or reconnect has to refresh it.
   `remove` sends the spelling the server lists, for every listed spelling that differs only in case.
   A response without `keywords` is an older server: say so and send no change.
-  A result that arrives while a prompt owns the entry line waits for that prompt to end.
-  A failed change goes back to the composer when the composer is empty.
+  A result that arrives while a prompt owns the entry line waits for that prompt to end, and a list also waits for the composer, where it can open as a popup.
+  Another command in flight holds nothing, and a `/keyword` request does not count as mid-command for anything else.
+  A failed change goes back to the composer when the composer is empty and Enter would still use the same account.
+  Name the account in every result, failures included.
 - `/whereami` paints the room summary immediately, then fills in Axon's cached `/metadata`, `/homeserver_details`, `/info` member counts, `/upgrade`, and `/members/page` reads off the event loop (ADR 0114, `app/room_info.rs`).
   Keep the wording honest: an unknown snapshot without `absence_confirmed_at` is never rendered as unset or unencrypted, null counts are never zero, and the separate power-level settings are labeled as configured values.
   A confirmed absence overrides a stale canonical-alias summary; redacted or invalid state never acquires an absence default.

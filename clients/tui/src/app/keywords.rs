@@ -17,7 +17,27 @@ use super::{is_bidi_control, App, Mode, Status};
 pub(crate) struct KeywordOutcome {
     account_id: Uuid,
     command: KeywordCommand,
-    result: Result<KeywordReply, ApiError>,
+    result: Result<KeywordReply, KeywordFailure>,
+}
+
+#[derive(Debug)]
+struct KeywordFailure {
+    error: ApiError,
+    /// A change was sent, so it may have landed all the same.
+    sent: bool,
+    /// Some spellings of the keyword were removed before this.
+    partly_removed: bool,
+}
+
+impl KeywordFailure {
+    /// The settings could not be read, so nothing was sent.
+    fn before_change(error: ApiError) -> Self {
+        Self {
+            error,
+            sent: false,
+            partly_removed: false,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,7 +58,8 @@ enum KeywordReply {
 
 impl App {
     pub(crate) fn start_keyword_command(&mut self, command: KeywordCommand) {
-        if self.keyword_busy {
+        // A held result has not been read yet, so it counts as in progress.
+        if self.keyword_busy || self.held_keyword_outcome.is_some() {
             self.status = Status::from("a /keyword request is already in progress");
             self.restore_keyword_line(&command);
             return;
@@ -51,7 +72,7 @@ impl App {
                 return;
             }
         };
-        self.held_keyword_outcome = None;
+        self.keyword_retry = None;
         self.status = Status::from(match &command {
             KeywordCommand::List => "reading keywords…".to_owned(),
             KeywordCommand::Add(keyword) => format!("adding keyword \"{}\"…", shown(keyword)),
@@ -70,7 +91,11 @@ impl App {
             let result = tokio::spawn(async move { run(&client, account_id, &request).await })
                 .await
                 .unwrap_or_else(|_| {
-                    Err(ApiError::Request("keyword request task stopped".to_owned()))
+                    Err(KeywordFailure {
+                        error: ApiError::Request("keyword request task stopped".to_owned()),
+                        sent: true,
+                        partly_removed: false,
+                    })
                 });
             BootstrapOutcome::Keyword(KeywordOutcome {
                 account_id,
@@ -80,34 +105,56 @@ impl App {
         });
     }
 
-    /// Show a finished request, or hold it while a prompt owns the entry line.
+    /// Show a finished request, or hold it until the entry line can.
     pub(super) fn apply_keyword_outcome(&mut self, outcome: KeywordOutcome) {
         self.keyword_busy = false;
         self.held_keyword_outcome = Some(outcome);
         self.release_held_keyword_outcome();
     }
 
-    /// Show a held result once no prompt or other command needs the entry
-    /// line. Called from the main-loop tick.
+    /// Show a held result once no prompt owns the entry line. A list also
+    /// waits for the composer, because only there can it open as a popup. Other
+    /// commands in flight hold nothing: whichever finishes last is shown last.
+    /// Called from the main-loop tick.
     pub(crate) fn release_held_keyword_outcome(&mut self) {
-        if self.is_mid_command() {
+        self.restore_failed_keyword_line();
+        if self.prompt_owns_entry_line() {
             return;
         }
-        let Some(outcome) = self.held_keyword_outcome.take() else {
+        let composing = self.mode == Mode::Compose;
+        let Some(outcome) = self.held_keyword_outcome.take_if(|outcome| {
+            composing || !matches!(outcome.result, Ok(KeywordReply::Listed { .. }))
+        }) else {
             return;
         };
-        let failed = outcome.result.is_err();
         let account = self
             .accounts
             .accounts
             .iter()
             .find(|account| account.account_id == outcome.account_id)
             .map_or("this account", |account| account.user_id.as_str());
-        self.status = Status::from(message(&outcome, account));
-        if failed {
-            self.restore_keyword_line(&outcome.command);
+        let text = message(&outcome, account);
+        self.status = Status::from(text.clone());
+        if composing {
+            self.pending_command_response = Some(text);
         }
-        self.queue_completed_command_response();
+        if outcome.result.is_err() {
+            self.keyword_retry = Some((outcome.account_id, outcome.command));
+            self.restore_failed_keyword_line();
+        }
+    }
+
+    /// Put a failed command back once the composer is there to take it, unless
+    /// Enter would now run it for a different account.
+    fn restore_failed_keyword_line(&mut self) {
+        if self.mode != Mode::Compose {
+            return;
+        }
+        if let Some((account_id, command)) = self.keyword_retry.take() {
+            if self.single_account_id("/keyword") == Ok(account_id) {
+                self.restore_keyword_line(&command);
+            }
+        }
     }
 
     /// Put the command back so Enter retries it. Text typed since stays.
@@ -128,11 +175,14 @@ async fn run(
     client: &AxonClient,
     account_id: Uuid,
     command: &KeywordCommand,
-) -> Result<KeywordReply, ApiError> {
+) -> Result<KeywordReply, KeywordFailure> {
     let NotificationSettingsDto {
         keywords,
         all_disabled,
-    } = client.notification_settings(account_id).await?;
+    } = client
+        .notification_settings(account_id)
+        .await
+        .map_err(KeywordFailure::before_change)?;
     let Some(keywords) = keywords else {
         return Ok(KeywordReply::Unsupported);
     };
@@ -146,7 +196,14 @@ async fn run(
                 return Ok(KeywordReply::AlreadyPresent);
             }
             let change = KeywordChangeRequest::AddKeyword(keyword.clone());
-            let settings = client.change_keyword(account_id, &change).await?;
+            let settings = client
+                .change_keyword(account_id, &change)
+                .await
+                .map_err(|error| KeywordFailure {
+                    error,
+                    sent: true,
+                    partly_removed: false,
+                })?;
             Ok(KeywordReply::Added {
                 all_disabled: settings.all_disabled,
             })
@@ -159,9 +216,16 @@ async fn run(
             if spellings.is_empty() {
                 return Ok(KeywordReply::NotPresent);
             }
-            for spelling in spellings {
+            for (removed, spelling) in spellings.into_iter().enumerate() {
                 let change = KeywordChangeRequest::RemoveKeyword(spelling);
-                client.change_keyword(account_id, &change).await?;
+                client
+                    .change_keyword(account_id, &change)
+                    .await
+                    .map_err(|error| KeywordFailure {
+                        error,
+                        sent: true,
+                        partly_removed: removed > 0,
+                    })?;
             }
             Ok(KeywordReply::Removed)
         }
@@ -218,18 +282,32 @@ fn message(outcome: &KeywordOutcome, account: &str) -> String {
         Ok(KeywordReply::Unsupported) => {
             "this Axon server does not support keywords yet; update it to use /keyword".to_owned()
         }
-        Err(err) => {
+        Err(KeywordFailure {
+            error,
+            sent,
+            partly_removed,
+        }) => {
             let what = match outcome.command {
-                KeywordCommand::List => "keyword list failed".to_owned(),
-                KeywordCommand::Add(_) => format!("adding keyword \"{keyword}\" failed"),
-                KeywordCommand::Remove(_) => format!("removing keyword \"{keyword}\" failed"),
+                KeywordCommand::List => format!("keyword list failed for {account}"),
+                KeywordCommand::Add(_) => {
+                    format!("adding keyword \"{keyword}\" failed for {account}")
+                }
+                KeywordCommand::Remove(_) => {
+                    format!("removing keyword \"{keyword}\" failed for {account}")
+                }
             };
-            let landed = if err.is_gateway_timeout() && outcome.command != KeywordCommand::List {
-                "; it may still take effect, and /keyword shows the current list"
-            } else {
-                ""
-            };
-            format!("{what}: {err}{landed}")
+            let mut notes = Vec::new();
+            if *partly_removed {
+                notes.push("some of its spellings were removed");
+            }
+            if *sent && error.is_gateway_timeout() {
+                notes.push("it may still take effect");
+            }
+            if !notes.is_empty() {
+                notes.push("/keyword shows the current list");
+            }
+            let notes: String = notes.iter().map(|note| format!("; {note}")).collect();
+            format!("{what}: {error}{notes}")
         }
     }
 }
