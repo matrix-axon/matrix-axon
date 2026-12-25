@@ -47,6 +47,7 @@
 //! ([`room_modes`](crate::room_modes)) then follows at once instead of
 //! waiting for the echo.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -376,12 +377,21 @@ fn notifies(rule: &PatternedPushRule) -> bool {
 /// The keywords that notify, in alphabetical order whatever the order of their
 /// rules, which differs between a rule just written and one sync delivered.
 /// A rule another client disabled, or made without a `notify` action, is left
-/// out.
+/// out. So is one behind an enabled rule for the same keyword that does not
+/// notify: the first rule that matches a message decides.
 async fn keywords(settings: &NotificationSettings) -> Vec<String> {
+    let mut decided = HashMap::new();
     let mut keywords: Vec<String> = keyword_rules(settings)
         .await
         .into_iter()
-        .filter(|rule| rule.enabled && notifies(rule))
+        .filter(|rule| rule.enabled)
+        .filter(|rule| {
+            let notifies = notifies(rule);
+            *decided
+                .entry(rule.pattern.to_lowercase())
+                .or_insert(notifies)
+                && notifies
+        })
         .map(|rule| rule.pattern)
         .collect();
     keywords.sort_by_cached_key(|keyword| (keyword.to_lowercase(), keyword.clone()));
@@ -390,12 +400,11 @@ async fn keywords(settings: &NotificationSettings) -> Vec<String> {
 }
 
 /// What makes an added keyword notify.
-#[derive(Debug, PartialEq, Eq)]
 enum AddKeyword {
     /// It does already.
     Nothing,
-    /// Enable the rule with this id, which another client disabled.
-    Enable(String),
+    /// Enable this rule, which another client disabled.
+    Enable(PatternedPushRule),
     /// Write a new rule, once the rules for these patterns are gone. They are
     /// the same keyword, but do not notify.
     Write { replacing: Vec<String> },
@@ -412,13 +421,15 @@ fn plan_add(rules: &[PatternedPushRule], added: &NewKeyword) -> Result<AddKeywor
         .iter()
         .filter(|rule| added.is_same_as(&rule.pattern))
         .collect();
-    if same.iter().any(|rule| rule.enabled && notifies(rule)) {
-        return Ok(AddKeyword::Nothing);
-    }
-    // An enabled rule that does not notify could still match first.
-    let silenced = same.iter().any(|rule| rule.enabled);
-    if let Some(rule) = same.iter().find(|rule| !silenced && notifies(rule)) {
-        return Ok(AddKeyword::Enable(rule.rule_id.clone()));
+    // The first enabled rule decides whether a message with it notifies.
+    match same.iter().find(|rule| rule.enabled) {
+        Some(rule) if notifies(rule) => return Ok(AddKeyword::Nothing),
+        Some(_) => {}
+        None => {
+            if let Some(rule) = same.iter().find(|rule| notifies(rule)) {
+                return Ok(AddKeyword::Enable((*rule).clone()));
+            }
+        }
     }
     if rules
         .iter()
@@ -442,10 +453,19 @@ async fn add_keyword(
 ) -> Result<(), GatewayError> {
     match plan_add(&keyword_rules(settings).await, added)? {
         AddKeyword::Nothing => Ok(()),
-        AddKeyword::Enable(rule_id) => settings
-            .set_push_rule_enabled(RuleKind::Content, rule_id, true)
+        AddKeyword::Enable(rule) => match settings
+            .set_push_rule_enabled(RuleKind::Content, &rule.rule_id, true)
             .await
-            .map_err(map_keyword_err),
+        {
+            // Another client deleted it and sync has not said so yet. Drop it
+            // from the view too: the change has not landed then, so the next
+            // attempt plans without it.
+            Err(err) if err.is_rule_not_found() => settings
+                .remove_keyword(&rule.pattern)
+                .await
+                .map_err(map_keyword_err),
+            enabled => enabled.map_err(map_keyword_err),
+        },
         AddKeyword::Write { replacing } => {
             for pattern in &replacing {
                 settings

@@ -228,8 +228,9 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
   - A removed keyword is matched exactly as listed and is not checked against these rules, so one that another client made can always be removed.
   - A removed keyword that the homeserver no longer has counts as removed.
   - A rule that another client disabled is not listed.
-    Adding its keyword, in any case, enables it.
+    Adding its keyword, in any case, enables it, or writes a new rule if the homeserver no longer has it.
   - A rule without a `notify` action is not listed either, and adding its keyword replaces it.
+    The first rule that matches decides, so an enabled one also hides later rules for the same keyword.
   - A new rule's id is its keyword.
     If another client gave that id to a rule for a different keyword, adding is refused with `400`, because the write would replace that rule.
   - The SDK's keyword rule notifies without a highlight, so a match raises the notification count and not the mention count.

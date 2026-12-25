@@ -6819,6 +6819,8 @@ mod notification_settings_tests {
         encryption_lookup_fails: bool,
         /// Answer every push-rule write so, instead of accepting it.
         refusal: Option<Refusal>,
+        /// Have no push rules: enabling or deleting one is a `404`.
+        rules_gone: bool,
     }
 
     #[derive(Clone, Copy)]
@@ -6842,9 +6844,12 @@ mod notification_settings_tests {
                     return Json(json!({ "room_id": ROOM })).into_response();
                 }
                 if path.contains("/pushrules/") {
+                    let needs_rule = method == Method::DELETE || path.ends_with("/enabled");
                     writes.lock().unwrap().push((method, path));
                     tokio::time::sleep(behavior.write_delay).await;
-                    return match behavior.refusal {
+                    let absent = Refusal::Status(StatusCode::NOT_FOUND, "M_NOT_FOUND");
+                    let gone = (behavior.rules_gone && needs_rule).then_some(absent);
+                    return match behavior.refusal.or(gone) {
                         None => Json(json!({})).into_response(),
                         Some(Refusal::Status(status, errcode)) => {
                             (status, Json(json!({ "errcode": errcode, "error": "no" })))
@@ -7362,6 +7367,75 @@ mod notification_settings_tests {
                 (Method::DELETE, content_path("rule-1")),
                 (Method::DELETE, content_path("quiet")),
                 (Method::PUT, content_path("quiet")),
+            ]
+        );
+    }
+
+    /// The first rule that matches a message decides. A keyword behind an
+    /// enabled rule that does not notify is therefore not listed, and adding
+    /// it replaces both; one in front of such a rule already notifies.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn the_first_rule_for_a_keyword_decides_whether_it_notifies() {
+        let mut silent = content_rule("rule-1", "Quiet", true);
+        silent["actions"] = json!([]);
+        let notifying = content_rule("quiet", "quiet", true);
+        for (rules, listed, written) in [
+            (
+                [silent.clone(), notifying.clone()],
+                vec![],
+                vec![
+                    (Method::DELETE, content_path("rule-1")),
+                    (Method::DELETE, content_path("quiet")),
+                    (Method::PUT, content_path("quiet")),
+                ],
+            ),
+            ([notifying, silent], vec!["quiet"], vec![]),
+        ] {
+            let writes = Writes::default();
+            let (gateway, manager, account_id) = joined(writes.clone()).await;
+            store_push_rules(&manager, account_id, json!({ "content": rules })).await;
+            let before = gateway.notification_settings(account_id).await.unwrap();
+            assert_eq!(before.keywords, listed);
+
+            let after = gateway
+                .set_notification_settings(account_id, adding("quiet"))
+                .await
+                .unwrap();
+            assert_eq!(after.keywords, ["quiet"]);
+            assert_eq!(writes.lock().unwrap().as_slice(), written);
+        }
+    }
+
+    /// The view can still hold a disabled rule another client has deleted.
+    /// Enabling it finds nothing, so the keyword gets a new rule.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn adding_a_keyword_whose_disabled_rule_is_gone_writes_a_new_one() {
+        let writes = Writes::default();
+        let behavior = Behavior {
+            rules_gone: true,
+            ..Default::default()
+        };
+        let (gateway, manager, account_id) =
+            joined_with(writes.clone(), behavior, Arc::default()).await;
+        store_push_rules(
+            &manager,
+            account_id,
+            json!({ "content": [content_rule("rule-1", "Axon", false)] }),
+        )
+        .await;
+        let after = gateway
+            .set_notification_settings(account_id, adding("axon"))
+            .await
+            .unwrap();
+        assert_eq!(after.keywords, ["axon"]);
+        assert_eq!(
+            writes.lock().unwrap().as_slice(),
+            [
+                (Method::PUT, content_path("rule-1/enabled")),
+                (Method::DELETE, content_path("rule-1")),
+                (Method::PUT, content_path("axon")),
             ]
         );
     }

@@ -72,7 +72,7 @@ index 95bd124a79..4cf24e3c08 100644
  
  struct BytesChunks {
 diff --git a/src/notification_settings/mod.rs b/src/notification_settings/mod.rs
-index e892ea581c..c2e02892b3 100644
+index e892ea581c..414298bbd2 100644
 --- a/src/notification_settings/mod.rs
 +++ b/src/notification_settings/mod.rs
 @@ -19,8 +19,11 @@
@@ -132,15 +132,20 @@ index e892ea581c..c2e02892b3 100644
                  }
                  Command::SetRoomPushRule { room_id, notify: _ } => {
                      let push_rule = command.to_push_rule()?;
-@@ -536,6 +557,7 @@ async fn run_server_commands(
+@@ -536,6 +557,12 @@ async fn run_server_commands(
                      );
                      self.client.send(request).with_request_config(request_config).await.map_err(
                          |error| {
++                            // The rule is gone and sync hasn't said so yet.
++                            if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) {
++                                debug!("The {kind} push rule to set enabled was gone");
++                                return NotificationSettingsError::RuleNotFound(rule_id.clone());
++                            }
 +                            let rule_id = loggable_rule_id(kind, rule_id);
                              error!("Unable to set {kind} push rule `{rule_id}` enabled: {error}");
                              NotificationSettingsError::UnableToUpdatePushRule
                          },
-@@ -549,6 +571,7 @@ async fn run_server_commands(
+@@ -549,6 +576,7 @@ async fn run_server_commands(
                      );
                      self.client.send(request).with_request_config(request_config).await.map_err(
                          |error| {

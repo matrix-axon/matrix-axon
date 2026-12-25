@@ -276,7 +276,7 @@ impl std::fmt::Debug for KeywordChange {
 
 /// The account's notification settings (ADR 0145 § 1). Phase 3 adds the
 /// thread default and the auto-watch setting beside `defaults`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountNotificationSettings {
     pub defaults: NotificationDefaults,
     /// Nothing notifies, whatever the defaults and the room modes say: the
@@ -286,6 +286,18 @@ pub struct AccountNotificationSettings {
     /// enabled `content` push rules with a `notify` action that the user or a
     /// client added.
     pub keywords: Vec<String>,
+}
+
+/// Gives only the number of keywords, so that logging the settings does not
+/// record them.
+impl std::fmt::Debug for AccountNotificationSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountNotificationSettings")
+            .field("defaults", &self.defaults)
+            .field("all_disabled", &self.all_disabled)
+            .field("keywords", &self.keywords.len())
+            .finish()
+    }
 }
 
 /// A change to the account's notification settings. An absent field keeps
@@ -366,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_does_not_print_its_keyword() {
+    fn nothing_prints_a_keyword() {
         for keyword in [
             KeywordChange::Add(NewKeyword::parse("secret").unwrap()),
             KeywordChange::Remove("secret".to_owned()),
@@ -378,6 +390,12 @@ mod tests {
             assert!(!format!("{change:?}").contains("secret"), "{change:?}");
         }
         assert!(!format!("{:?}", NewKeyword::parse("secret").unwrap()).contains("secret"));
+        let settings = AccountNotificationSettings {
+            defaults: NotificationDefaults::uniform(DefaultNotificationMode::AllMessages),
+            all_disabled: false,
+            keywords: vec!["secret".to_owned()],
+        };
+        assert!(!format!("{settings:?}").contains("secret"), "{settings:?}");
     }
 
     #[test]

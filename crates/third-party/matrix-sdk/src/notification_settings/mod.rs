@@ -557,6 +557,11 @@ impl NotificationSettings {
                     );
                     self.client.send(request).with_request_config(request_config).await.map_err(
                         |error| {
+                            // The rule is gone and sync hasn't said so yet.
+                            if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) {
+                                debug!("The {kind} push rule to set enabled was gone");
+                                return NotificationSettingsError::RuleNotFound(rule_id.clone());
+                            }
                             let rule_id = loggable_rule_id(kind, rule_id);
                             error!("Unable to set {kind} push rule `{rule_id}` enabled: {error}");
                             NotificationSettingsError::UnableToUpdatePushRule

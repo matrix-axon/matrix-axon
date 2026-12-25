@@ -2103,7 +2103,8 @@ pub struct NotificationDefaultsDto {
 }
 
 /// Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+// No `Debug`: keywords are private, so nothing may log them.
+#[derive(Clone, PartialEq, Eq, Serialize, ToSchema)]
 pub struct NotificationSettingsDto {
     pub defaults: NotificationDefaultsDto,
     /// Nothing notifies, whatever the defaults and the room modes say (the
@@ -2161,7 +2162,8 @@ pub struct NotificationDefaultsChangeRequest {
 /// Request body for `PUT …/notification-settings` (ADR 0145 § 1): only the
 /// settings named change. Unknown fields are a `400`, so a setting this server
 /// does not know is refused rather than dropped.
-#[derive(Debug, Default, Deserialize, ToSchema)]
+// No `Debug`: keywords are private, so nothing may log them.
+#[derive(Default, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetNotificationSettingsRequest {
     #[serde(default)]
