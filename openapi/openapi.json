@@ -21382,7 +21382,7 @@
           "highlight_count": {
             "type": "integer",
             "format": "int64",
-            "description": "SDK-derived highlight count (issue #313, ADR 0070), from\n`Room::num_unread_mentions()`."
+            "description": "SDK-derived highlight count (issue #313, ADR 0070), from\n`Room::num_unread_mentions()`. It leaves out the same events as\n`notification_count`."
           },
           "is_direct": {
             "type": "boolean",
@@ -21410,7 +21410,7 @@
           "notification_count": {
             "type": "integer",
             "format": "int64",
-            "description": "SDK-derived unread notification count (issue #313, ADR 0070). This is\nmatrix-sdk's client-side read-receipt-derived\n`Room::num_unread_notifications()` value, cached by Axon so a fresh\nclient load can show a real number without first observing a live event\nthis session. `0` until the sync engine has captured a value for this\nroom."
+            "description": "SDK-derived unread notification count (issue #313, ADR 0070). This is\nmatrix-sdk's client-side read-receipt-derived\n`Room::num_unread_notifications()` value, cached by Axon so a fresh\nclient load can show a real number without first observing a live event\nthis session. `0` until the sync engine has captured a value for this\nroom. Reactions, poll votes and redactions never count, whatever the\npush rules say, so this can be lower than another client's count\n(issue #1639)."
           },
           "notification_mode": {
             "oneOf": [

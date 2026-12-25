@@ -211,10 +211,10 @@ impl ReadReceiptsExt for ReadReceipts {
     /// Returns whether a new event triggered a new unread/notification/mention.
     #[inline(always)]
     fn process_event(&mut self, event: &TimelineEvent, user_id: &UserId) {
-        // Reactions and redactions change an event the user may already have
-        // read; they're never something new to read. Push rules don't settle
-        // this: a room rule matches every event type, redactions included.
-        if is_reaction_or_redaction(event.raw()) {
+        // Reactions, poll votes and redactions change an event the user may
+        // already have read; they're never something new to read. Push rules
+        // don't settle this: a room rule matches every event type.
+        if is_reaction_vote_or_redaction(event.raw()) {
             return;
         }
 
@@ -727,12 +727,19 @@ fn marks_as_unread(event: &Raw<AnySyncTimelineEvent>, user_id: &UserId) -> bool 
     true
 }
 
-/// Is the event a reaction (still encrypted or not), or a redaction?
-fn is_reaction_or_redaction(event: &Raw<AnySyncTimelineEvent>) -> bool {
+/// Is the event a reaction (still encrypted or not), a poll vote, or a
+/// redaction?
+fn is_reaction_vote_or_redaction(event: &Raw<AnySyncTimelineEvent>) -> bool {
     match event.get_field::<MessageLikeEventType>("type").ok().flatten() {
-        Some(MessageLikeEventType::Reaction | MessageLikeEventType::RoomRedaction) => true,
+        Some(
+            MessageLikeEventType::Reaction
+            | MessageLikeEventType::PollResponse
+            | MessageLikeEventType::UnstablePollResponse
+            | MessageLikeEventType::RoomRedaction,
+        ) => true,
         // Relations are sent in the clear, so an encrypted reaction can be
-        // recognized without its room key.
+        // recognized without its room key. A vote can't: its `m.reference`
+        // relation is used by other events too.
         Some(MessageLikeEventType::RoomEncrypted) => {
             matches!(extract_relation(event), Some((RelationType::Annotation, _)))
         }
@@ -985,43 +992,47 @@ mod tests {
     }
 
     #[test]
-    fn test_reactions_and_redactions_do_not_count_whatever_the_push_actions() {
+    fn test_reactions_votes_and_redactions_do_not_count_whatever_the_push_actions() {
         let user_id = User::Alice;
         let other_user_id = User::Bob;
         let factory = EventFactory::new().sender(other_user_id);
 
-        let encrypted_reaction = Raw::new(&json!({
-            "type": "m.room.encrypted",
-            "event_id": "$encrypted",
-            "sender": user_id!("@bob:localhost"),
-            "origin_server_ts": 1,
-            "content": {
-                "algorithm": "m.megolm.v1.aes-sha2",
-                "m.relates_to": {
-                    "rel_type": "m.annotation",
-                    "event_id": "$target",
-                    "key": "👍",
+        let related = |event_type: &str, rel_type: &str| {
+            let event = json!({
+                "type": event_type,
+                "event_id": "$related",
+                "sender": user_id!("@bob:localhost"),
+                "origin_server_ts": 1,
+                "content": {
+                    "m.relates_to": { "rel_type": rel_type, "event_id": "$target" },
                 },
-            },
-        }))
-        .unwrap()
-        .cast_unchecked();
-
-        for mut event in [
-            factory.reaction(event_id!("$target"), "👍").event_id(event_id!("$a")).into_event(),
-            factory.redaction(event_id!("$a")).event_id(event_id!("$b")).into_event(),
-            TimelineEvent::from_plaintext(encrypted_reaction),
-        ] {
+            });
+            TimelineEvent::from_plaintext(Raw::new(&event).unwrap().cast_unchecked())
+        };
+        let count = |mut event: TimelineEvent| {
             event.set_push_actions(vec![
                 Action::Notify,
                 Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)),
             ]);
-
             let mut receipts = ReadReceipts::default();
             receipts.process_event(&event, user_id.into());
-            assert_eq!(receipts.num_unread, 0);
-            assert_eq!(receipts.num_notifications, 0);
-            assert_eq!(receipts.num_mentions, 0);
+            (receipts.num_unread, receipts.num_notifications, receipts.num_mentions)
+        };
+
+        for event in [
+            factory.reaction(event_id!("$target"), "👍").event_id(event_id!("$a")).into_event(),
+            factory.redaction(event_id!("$a")).event_id(event_id!("$b")).into_event(),
+            related("m.room.encrypted", "m.annotation"),
+            related("m.poll.response", "m.reference"),
+            related("org.matrix.msc3381.poll.response", "m.reference"),
+        ] {
+            let raw = event.raw().clone();
+            assert_eq!(count(event), (0, 0, 0), "{raw:?}");
+        }
+
+        // Only an annotation marks an encrypted event as a reaction.
+        for rel_type in ["m.thread", "m.reference"] {
+            assert_eq!(count(related("m.room.encrypted", rel_type)), (1, 1, 1), "{rel_type}");
         }
     }
 

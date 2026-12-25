@@ -7320,7 +7320,8 @@ export interface components {
             /**
              * Format: int64
              * @description SDK-derived highlight count (issue #313, ADR 0070), from
-             *     `Room::num_unread_mentions()`.
+             *     `Room::num_unread_mentions()`. It leaves out the same events as
+             *     `notification_count`.
              */
             highlight_count: number;
             /**
@@ -7350,7 +7351,9 @@ export interface components {
              *     `Room::num_unread_notifications()` value, cached by Axon so a fresh
              *     client load can show a real number without first observing a live event
              *     this session. `0` until the sync engine has captured a value for this
-             *     room.
+             *     room. Reactions, poll votes and redactions never count, whatever the
+             *     push rules say, so this can be lower than another client's count
+             *     (issue #1639).
              */
             notification_count: number;
             notification_mode?: null | components["schemas"]["RoomNotificationSettingDto"];

@@ -49,9 +49,10 @@ SDK's client-side counters made Axon's `/v1/rooms` counts and
 `unread_counts.changed` frames match those clients.
 
 *(Amended by issue #1639.)* Axon's vendored matrix-sdk never counts reactions,
-encrypted or not, or redactions, whatever the push rules say.
+encrypted or not, decrypted poll votes, or redactions, whatever the push rules say.
 The "All messages" setting is a room rule that matches every event type, so removing a reaction, which sends an `m.room.redaction`, raised the badge with nothing new to read.
 Other events that a rule matches still count, such as a change of pinned messages.
+The web client hides most of those by default and cannot name a hidden event in a receipt, so opening the room may not clear the badge they raise (issue #1651).
 The counts can therefore be lower than another client's.
 
 ### Capture mechanism: a watcher task, not a request-time query

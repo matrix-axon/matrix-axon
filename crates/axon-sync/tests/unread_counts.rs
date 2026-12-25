@@ -1,4 +1,4 @@
-//! Reactions and redactions must not count as unread (#1639).
+//! Reactions, poll votes and redactions must not count as unread (#1639).
 //!
 //! The "All messages" setting is a room push rule, which matches every event
 //! type in the room. Removing a reaction sends an `m.room.redaction`, which no
@@ -65,6 +65,12 @@ fn cases() -> Vec<Case> {
         }
         content
     };
+    // A vote that doesn't parse gets no push actions, so it needs its answers.
+    let vote = |event_type: &str, answers_key: &str, answers: Value| {
+        let relates_to = json!({ "rel_type": "m.reference", "event_id": "$mine" });
+        let content = json!({ "m.relates_to": relates_to, answers_key: answers });
+        event("$case", event_type, content)
+    };
     let redaction = |target: &str| {
         let mut event = event("$case", "m.room.redaction", json!({ "redacts": target }));
         event["redacts"] = json!(target);
@@ -83,6 +89,18 @@ fn cases() -> Vec<Case> {
         Case {
             name: "undecryptable-message",
             events: vec![event("$case", "m.room.encrypted", encrypted(None))],
+            counts: (1, 0, 1),
+        },
+        // Only an annotation marks an encrypted event as a reaction.
+        Case {
+            name: "undecryptable-thread-reply",
+            events: vec![event(
+                "$case",
+                "m.room.encrypted",
+                encrypted(Some(
+                    &json!({ "rel_type": "m.thread", "event_id": "$mine" }),
+                )),
+            )],
             counts: (1, 0, 1),
         },
         Case {
@@ -124,6 +142,20 @@ fn cases() -> Vec<Case> {
             ],
             counts: (0, 0, 0),
         },
+        Case {
+            name: "poll-vote",
+            events: vec![vote("m.poll.response", "m.selections", json!(["yes"]))],
+            counts: (0, 0, 0),
+        },
+        Case {
+            name: "unstable-poll-vote",
+            events: vec![vote(
+                "org.matrix.msc3381.poll.response",
+                "org.matrix.msc3381.poll.response",
+                json!({ "answers": ["yes"] }),
+            )],
+            counts: (0, 0, 0),
+        },
         // Deleting a message leaves nothing to read, and the target need not
         // be loaded.
         Case {
@@ -159,9 +191,14 @@ fn room(case: &Case) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reactions_and_redactions_are_not_unread_in_an_all_messages_room() {
+async fn reactions_votes_and_redactions_are_not_unread_in_an_all_messages_room() {
     let cases = cases();
     let mut rules = Ruleset::server_default(user_id!("@me:localhost"));
+    // Not every homeserver supplies the MSC3930 rule, which silences votes
+    // that use the unstable event type.
+    rules
+        .override_
+        .retain(|rule| !rule.rule_id.contains("poll_response"));
     for case in &cases {
         // What `set_room_notification_mode(AllMessages)` writes.
         let rule = NewSimplePushRule::new(room_id(case), vec![Action::Notify]);
