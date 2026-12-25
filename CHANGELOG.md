@@ -3,6 +3,27 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.3.16 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* fix(sync): never join a DM invite to look for a verification request by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1623
+#### Features
+* feat(web): set up and reset Matrix encryption recovery by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1622
+* feat(web): add Leave room to the room menu, and fix /leave for the last member by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1641
+* feat(web): verify another user from User information by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1648
+* feat(gateway): authorize devices with durable, revocable bindings by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1646
+#### Bug Fixes
+* fix(sync): ignore verification requests addressed to someone else by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1631
+* fix(web): name the device and the account in verifications by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1632
+* fix(web): add Back to User Information opened from the member list by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1638
+* fix(server): stop counting reactions, poll votes and redactions as unread by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1640
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.15...v0.3.16
+
 ## v0.3.15 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
