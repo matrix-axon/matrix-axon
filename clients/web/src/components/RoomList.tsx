@@ -42,7 +42,7 @@ import {
   type RoomDto,
 } from '../stores/room-list'
 import { markReadMessage } from '../stores/mark-read'
-import { flowKey, flowStageLabel } from '../stores/verification'
+import { flowKey } from '../stores/verification'
 import { relativeTime } from '../relative-time'
 import {
   nextIn,
@@ -56,6 +56,7 @@ import { MarkRoomsReadDialog } from './MarkRoomsReadDialog'
 import { RoomMenu } from './RoomMenu'
 import { RoomNotificationGlyph } from './RoomNotificationGlyph'
 import { useFlowLabels } from './use-flow-labels'
+import { VerificationCard } from './VerificationCard'
 import { useTouchHold, type TouchHold } from './use-touch-hold'
 import { rowWindow, scrollToReveal } from './virtual-window'
 import { scrollParentOf } from '../scroll-parent'
@@ -1310,48 +1311,19 @@ export function RoomList() {
         <div class="verification-band">
           {verification.inbox.value.map((flow) => {
             const key = flowKey(flow)
-            const done = flow.stage === 'done'
-            const account = flowLabels.account(flow)
             return (
-              <div class="verification-row" key={key}>
-                <button
-                  type="button"
-                  class="verification-link"
-                  data-verification-row
-                  data-verification-key={key}
-                  onClick={() => verification.open(key)}
-                  onKeyDown={onListKeyDown}
-                >
-                  <span class="room-copy">
-                    <span class="room-title">
-                      <span class="room-title-main">
-                        <span class="room-name">{flowLabels.title(flow)}</span>
-                        <span class="badge">{flowStageLabel(flow)}</span>
-                      </span>
-                    </span>
-                    {account !== null && (
-                      <span class="verification-account muted">{account}</span>
-                    )}
-                  </span>
-                </button>
-                {done ? (
-                  <button
-                    type="button"
-                    class="ghost verification-decline"
-                    onClick={() => verification.dismissTerminal(key)}
-                  >
-                    Dismiss
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    class="ghost verification-decline"
-                    onClick={() => void verification.requestCancel(key)}
-                  >
-                    Decline
-                  </button>
-                )}
-              </div>
+              <VerificationCard
+                key={key}
+                flow={flow}
+                title={flowLabels.title(flow)}
+                account={flowLabels.account(flow)}
+                onOpen={() => verification.open(key)}
+                linkProps={{
+                  'data-verification-row': true,
+                  'data-verification-key': key,
+                  onKeyDown: onListKeyDown,
+                }}
+              />
             )
           })}
         </div>
