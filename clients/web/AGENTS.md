@@ -89,9 +89,12 @@ before starting a milestone.
   of `EventDto` — not server-driven, same pattern as `sync_state` below) with
   a synthetic `local:<uuid>` event id, then reconcile by re-fetching the
   confirmed event and patching it in place, or marking the echo `failed`
-  (retryable via `retrySend`/discardable via `discardSend`) on error;
+  (retryable via `retrySend`/discardable via `discardSend`) on a definite error;
   edit/redact/react use the same re-fetch-and-patch shape against a real
   event id (scroll position survives throughout — no full reload).
+  A `5xx`, a timeout or a lost connection does not say whether the message was sent (issue #1379), so that echo is `unknown`, not `failed`, for `UNKNOWN_SEND_GRACE_MS`.
+  Its event settles it whenever it arrives, even after it reads as failed or was retried (`mayHaveSent`); `confirmedEchoIndex` is the one matching rule, and gives a pending send first claim.
+  Never put an unknown outcome in `error`: the banner would outlive the event that settles it.
   The room timeline requests portal history placement and uses the returned setup boundary for live inserts.
   Forward paging in a portal anchors on the last confirmed event ID because imported timestamps can precede room creation.
 - **Staged attachments outlive the room switch too**

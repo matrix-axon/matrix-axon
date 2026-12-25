@@ -128,7 +128,10 @@ describe('createTimelineStore', () => {
         http.post(SEND_PATH, async () => {
           await sendGate
           return status === 'failed'
-            ? new HttpResponse(null, { status: 500 })
+            ? HttpResponse.json(
+                { error: { code: 'forbidden', message: 'nope' } },
+                { status: 403 },
+              )
             : HttpResponse.json({ data: { event_id: '$mine' } })
         }),
         http.get(EVENT_PATH, () =>
@@ -511,7 +514,12 @@ describe('createTimelineStore', () => {
     it('keeps unsent work through a notification jump', async () => {
       server.use(
         http.get(TIMELINE_PATH, () => page([event('$target', 100)])),
-        http.post(SEND_PATH, () => HttpResponse.json({}, { status: 503 })),
+        http.post(SEND_PATH, () =>
+          HttpResponse.json(
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
+          ),
+        ),
       )
       const store = makeStore()
       await store.send('unsent', { senderId: '@alice:hs' })
@@ -699,8 +707,8 @@ describe('createTimelineStore', () => {
           }),
           http.post(SEND_PATH, () =>
             HttpResponse.json(
-              { error: { code: 'x', message: 'nope' } },
-              { status: 500 },
+              { error: { code: 'forbidden', message: 'nope' } },
+              { status: 403 },
             ),
           ),
         )
@@ -1229,8 +1237,8 @@ describe('createTimelineStore', () => {
         pagedTimeline(all),
         http.post(SEND_PATH, () =>
           HttpResponse.json(
-            { error: { code: 'x', message: 'nope' } },
-            { status: 500 },
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
           ),
         ),
       )
@@ -1559,8 +1567,8 @@ describe('createTimelineStore', () => {
         }),
         http.post(SEND_PATH, () =>
           HttpResponse.json(
-            { error: { code: 'bad_gateway', message: 'homeserver down' } },
-            { status: 502 },
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
           ),
         ),
       )

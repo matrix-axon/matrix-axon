@@ -407,29 +407,57 @@ export function EventTime({
   )
 }
 
-/** The failed-send notice with its Retry/Discard controls. */
-export function FailedSend({
+/**
+ * What a send that was not confirmed says, with its controls: a failure offers
+ * Retry first, while an unknown outcome waits, and offers to send again last,
+ * since that can post a second copy (issue #1379).
+ */
+export function UnsentStatus({
   event,
   timeline,
 }: {
   event: TimelineEvent
   timeline: TimelineStore
 }) {
-  if (event.localEcho?.status !== 'failed') {
+  const echo = event.localEcho
+  if (echo === undefined || echo.status === 'pending') {
     return null
   }
+  if (echo.status === 'unknown') {
+    return (
+      <span class="local-echo-status unsettled muted">
+        May not have been sent. Waiting to see if it arrives…
+        <button
+          type="button"
+          class="ghost"
+          onClick={() => timeline.discardSend(event.event_id)}
+        >
+          Discard
+        </button>
+        <button
+          type="button"
+          class="ghost"
+          onClick={() => void timeline.retrySend(event.event_id)}
+        >
+          Send again anyway
+        </button>
+      </span>
+    )
+  }
   return (
-    <span class="local-echo-status error">
-      {event.localEcho.previewsRejected
+    <span class="local-echo-status unsettled error">
+      {echo.previewsRejected
         ? 'Failed to send: the server refused its link previews. Retry sends it without them.'
-        : event.localEcho.uploadStalled
+        : echo.uploadStalled
           ? UPLOAD_STALLED_MESSAGE
-          : 'Failed to send'}
-      {event.localEcho.trustFailure !== undefined && (
+          : echo.unknownReason
+            ? `Failed to send: ${echo.unknownReason}`
+            : 'Failed to send'}
+      {echo.trustFailure !== undefined && (
         <SendTrustRecovery
           accountId={event.account_id}
           roomId={event.room_id}
-          failure={event.localEcho.trustFailure}
+          failure={echo.trustFailure}
           onRetry={() => timeline.retrySend(event.event_id)}
         />
       )}

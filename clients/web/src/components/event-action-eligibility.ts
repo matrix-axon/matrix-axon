@@ -7,10 +7,7 @@ export function isStateEvent(event: EventDto): boolean {
 /** Confirmed, visible events that can use the normal message actions. */
 export function isMessageActionable(event: TimelineEvent): boolean {
   return (
-    !isStateEvent(event) &&
-    !event.redacted &&
-    event.localEcho?.status !== 'pending' &&
-    event.localEcho?.status !== 'failed'
+    !isStateEvent(event) && !event.redacted && event.localEcho === undefined
   )
 }
 
