@@ -35,6 +35,9 @@ pub enum SendError {
     PushRulesChanged,
     /// The addressed account or room doesn't exist / isn't joined. → `404`.
     NotFound(String),
+    /// The account is in the room, but the server holds none of its events, so
+    /// there is nothing to mark read (ADR 0153). → `409`.
+    NoEvents,
     /// The operation isn't permitted (e.g. editing a message the account didn't
     /// author, or a homeserver permission denial). → `403`.
     Forbidden(String),
@@ -43,6 +46,9 @@ pub enum SendError {
     Unavailable(String),
     /// A malformed parameter (e.g. an unparseable room or event id). → `400`.
     Invalid(String),
+    /// The server failed on its own side, such as a database read. The text is
+    /// logged and never sent to the client. → `500`.
+    Internal(String),
     /// The upstream homeserver rejected or failed the operation. → `502`.
     Upstream(String),
     /// The call didn't complete within its configured timeout (ADR 0030

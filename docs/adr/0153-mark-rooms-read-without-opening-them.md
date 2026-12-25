@@ -39,6 +39,10 @@ If the SDK holds no events for the room, the target is the last arrival among th
 The window keeps that read on an existing index.
 It misses an event that arrived last but is stamped older than all 200, and the receipt then stops short.
 
+If the SDK's event cache cannot be read, the room fails with `internal` instead of using that fallback.
+The unread count may cover events newer than the ones Axon stored, and a receipt on an older event would report the room read while its badge stays.
+A room with no event anywhere to name fails with `no_events`, because the account is in the room and `not_found` would say otherwise.
+
 The receipts are the ones ADR 0067 sends: the public `m.read` and the private `m.fully_read`, on the same event.
 Other people in the room see that it was read, as they do when the user opens it.
 

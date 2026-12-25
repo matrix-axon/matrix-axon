@@ -976,7 +976,8 @@ impl Store {
     /// opened and matrix-sdk holds none of its events (ADR 0153). The window
     /// keeps the read on `events_room_timeline_idx`, since no index covers
     /// arrival order. An event that arrived last but is stamped older than the
-    /// whole window is missed, and the receipt then stops short of it.
+    /// whole window is missed, and the receipt then stops short of it. Among
+    /// events sharing the window's oldest timestamp, the last to arrive are kept.
     ///
     /// Backfilled events can share a position (ADR 0089, #1612), so the newest
     /// by `origin_ts` wins a tie.
@@ -989,7 +990,7 @@ impl Store {
             "SELECT event_id FROM ( \
                  SELECT event_id, origin_ts, id, COALESCE(arrival_order, id) AS position \
                  FROM events WHERE account_id = $1 AND room_id = $2 \
-                 ORDER BY origin_ts DESC LIMIT $3 \
+                 ORDER BY origin_ts DESC, position DESC, id DESC LIMIT $3 \
              ) recent \
              ORDER BY position DESC, origin_ts DESC, id DESC LIMIT 1",
         )

@@ -42,6 +42,11 @@ pub enum GatewayError {
     #[error("room not found: {0}")]
     RoomNotFound(String),
 
+    /// The account is in the room, but neither matrix-sdk nor Axon holds an
+    /// event of it, so there is nothing for a read receipt to name (ADR 0153).
+    #[error("no events held for room: {0}")]
+    NoEvents(String),
+
     /// The addressed media object no longer exists on the homeserver.
     #[error("media not found: {0}")]
     MediaNotFound(String),
@@ -81,6 +86,13 @@ pub enum GatewayError {
     /// take effect.
     #[error("homeserver did not answer in time: {0}")]
     Timeout(String),
+
+    /// A read of Axon's own state failed on an account that is connected.
+    /// Deliberately *not* [`NotConnected`](Self::NotConnected), which
+    /// `From<SyncError>` would make of a store error. The text can carry SQL
+    /// detail, so it is for the log and never for a client.
+    #[error("internal error: {0}")]
+    Internal(String),
 
     /// An encrypted attachment was downloaded intact but could not be
     /// decrypted: the ciphertext failed its `hashes.sha256` check, or the

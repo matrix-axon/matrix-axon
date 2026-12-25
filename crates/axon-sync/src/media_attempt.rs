@@ -657,6 +657,7 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
         GatewayError::Invalid(_)
         | GatewayError::PreviewsChanged
         | GatewayError::PushRulesChanged
+        | GatewayError::NoEvents(_)
         | GatewayError::MediaNotFound(_) => F::permanent(code::INVALID),
         GatewayError::EventTooLarge => F::permanent(code::EVENT_TOO_LARGE),
         GatewayError::UploadTooLarge(_) => F::permanent(code::UPLOAD_TOO_LARGE),
@@ -670,6 +671,7 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
         GatewayError::TrustRefused(_) => F::retryable(code::TRUST_REFUSED),
         GatewayError::Upstream(_)
         | GatewayError::Overloaded(_)
+        | GatewayError::Internal(_)
         | GatewayError::Undecryptable(_) => F::retryable(code::UPSTREAM_ERROR),
     }
 }

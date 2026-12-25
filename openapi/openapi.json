@@ -16303,7 +16303,7 @@
                     },
                     {
                       "$ref": "#/components/schemas/ErrorBody",
-                      "description": "Why the room was not marked read, with the codes `POST …/read` answers.\nAfter `gateway_timeout` the receipt may still have landed."
+                      "description": "Why the room was not marked read, with the codes `POST …/read` answers.\nAlso `no_events` when the server holds no event of the room to name, and\n`internal` when it could not read its own copy. After `gateway_timeout`\nthe receipt may still have landed."
                     }
                   ]
                 },
@@ -19950,7 +19950,7 @@
               },
               {
                 "$ref": "#/components/schemas/ErrorBody",
-                "description": "Why the room was not marked read, with the codes `POST …/read` answers.\nAfter `gateway_timeout` the receipt may still have landed."
+                "description": "Why the room was not marked read, with the codes `POST …/read` answers.\nAlso `no_events` when the server holds no event of the room to name, and\n`internal` when it could not read its own copy. After `gateway_timeout`\nthe receipt may still have landed."
               }
             ]
           },

@@ -214,6 +214,8 @@ fn map_err(err: GatewayError) -> SendError {
             SendError::Forbidden(format!("account not active: {id}"))
         }
         GatewayError::RoomNotFound(room) => SendError::NotFound(format!("room not found: {room}")),
+        GatewayError::NoEvents(_) => SendError::NoEvents,
+        GatewayError::Internal(msg) => SendError::Internal(msg),
         GatewayError::MediaNotFound(media) => {
             SendError::NotFound(format!("media not found: {media}"))
         }
@@ -1020,6 +1022,16 @@ mod tests {
 
     /// ADR 0136 decision 7: the refusal crosses the adapter intact, so the
     /// API answers its own 409 code instead of the generic 502.
+    /// A failed local read is not `Unavailable`, which clients retry and whose
+    /// text they are shown; an empty room is not a missing one.
+    #[test]
+    fn local_failures_keep_their_own_kind() {
+        let internal = super::map_err(GatewayError::Internal("sql".to_owned()));
+        assert!(matches!(internal, SendError::Internal(_)), "{internal:?}");
+        let empty = super::map_err(GatewayError::NoEvents("!r:localhost".to_owned()));
+        assert!(matches!(empty, SendError::NoEvents), "{empty:?}");
+    }
+
     #[test]
     fn a_trust_refusal_keeps_its_code_across_the_adapter() {
         use axon_core::insecure_devices::SendTrustRefusal;

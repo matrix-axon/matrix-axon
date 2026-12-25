@@ -1675,7 +1675,9 @@ pub struct MarkRoomReadResultDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
     /// Why the room was not marked read, with the codes `POST …/read` answers.
-    /// After `gateway_timeout` the receipt may still have landed.
+    /// Also `no_events` when the server holds no event of the room to name, and
+    /// `internal` when it could not read its own copy. After `gateway_timeout`
+    /// the receipt may still have landed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<crate::response::ErrorBody>,
 }

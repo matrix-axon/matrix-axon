@@ -2269,16 +2269,27 @@ async fn newest_arrival_follows_arrival_order_and_ignores_backfill() {
     assert_eq!(newest().await, Some(late.clone()));
 
     // Stored last, but placed before what was already there.
-    let backfilled = format!("$backfilled-{}:localhost", Uuid::new_v4());
+    insert_backfilled(&store, account_id, &room_id, 9_000).await;
+    assert_eq!(newest().await, Some(late));
+}
+
+/// Store an event that backfill placed before everything already in the room.
+async fn insert_backfilled(
+    store: &axon_store::Store,
+    account_id: Uuid,
+    room_id: &str,
+    origin_ts: i64,
+) {
+    let event_id = format!("$backfilled-{}:localhost", Uuid::new_v4());
     let event = NewEvent {
-        event_id: &backfilled,
-        room_id: &room_id,
+        event_id: &event_id,
+        room_id,
         account_id,
         sender: "@alice:localhost",
-        origin_ts: 9_000,
+        origin_ts,
         event_type: "m.room.message",
         content: Some(json!({ "msgtype": "m.text", "body": "old" })),
-        raw_event: json!({ "type": "m.room.message", "event_id": backfilled }),
+        raw_event: json!({ "type": "m.room.message", "event_id": event_id }),
         megolm_session_id: None,
         redacts: None,
         relates_to: None,
@@ -2288,5 +2299,28 @@ async fn newest_arrival_follows_arrival_order_and_ignores_backfill() {
         .upsert_event_outcome(&event, Some(1))
         .await
         .expect("backfilled");
-    assert_eq!(newest().await, Some(late));
+}
+
+/// More events than the window share its oldest timestamp, as a bridge that
+/// stamps a whole import alike can produce. The last to arrive is kept whether
+/// its row was written first or last: 200 rows picked in scan order cannot hold
+/// both ends of 500, so one case fails if the window ignores arrival.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn newest_arrival_keeps_the_last_of_many_events_with_one_timestamp() {
+    let store = common::migrated_store().await;
+    let account_id = common::test_account(&store, "newest-tie").await;
+    for live_row in [0, 499] {
+        let room_id = format!("!room-{}:localhost", Uuid::new_v4());
+        let mut live = None;
+        for row in 0..500 {
+            if row == live_row {
+                live = Some(insert_message(&store, account_id, &room_id, 1_000, "live").await);
+            } else {
+                insert_backfilled(&store, account_id, &room_id, 1_000).await;
+            }
+        }
+        let newest = store.newest_arrival(account_id, &room_id).await;
+        assert_eq!(newest.expect("newest_arrival"), live, "row {live_row}");
+    }
 }
