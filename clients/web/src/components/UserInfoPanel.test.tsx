@@ -133,6 +133,7 @@ function renderPanel({
   const view = render(element())
   return {
     ...view,
+    services,
     onClose,
     rerenderPanel: (next: {
       userId?: string
@@ -234,7 +235,7 @@ it('shows the room profile in the header and a differing global profile as detai
   expect(ignore.hasAttribute('disabled')).toBe(false)
   expect(verify.hasAttribute('disabled')).toBe(false)
   expect(ignore.getAttribute('title')).toBe('coming soon')
-  expect(verify.getAttribute('title')).toBe('coming soon')
+  expect(verify.hasAttribute('title')).toBe(false)
   fireEvent.click(ignore)
   const notice = screen.getByRole('dialog', { name: 'Coming soon' })
   expect(notice.textContent).toContain('Coming soon')
@@ -700,4 +701,101 @@ it('keeps shown devices and an open avatar when a reconnect refresh fails', asyn
   } finally {
     services.live.stop()
   }
+})
+
+it('verifies the user, resumes the open flow, and refreshes devices when done', async () => {
+  const bodies: unknown[] = []
+  let deviceReads = 0
+  server.use(
+    profileHandler('Alice Global'),
+    deviceHandler([PHONE], () => {
+      deviceReads += 1
+    }),
+    http.post(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`,
+      async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ data: { flow_id: '$flow' } })
+      },
+    ),
+  )
+  const view = renderPanel()
+  const { verification } = view.services
+  await view.findByText('Phone')
+  fireEvent.click(view.getByRole('button', { name: 'Verify' }))
+  expect(
+    view
+      .getByRole('button', { name: 'Starting verification…' })
+      .hasAttribute('disabled'),
+  ).toBe(true)
+  await waitFor(() => expect(verification.openFlow.value?.flowId).toBe('$flow'))
+  expect(bodies).toEqual([{ user_id: ALICE }])
+
+  verification.closeModal()
+  fireEvent.click(
+    await view.findByRole('button', { name: 'Continue verification' }),
+  )
+  expect(verification.openFlow.value?.flowId).toBe('$flow')
+  expect(bodies).toHaveLength(1)
+
+  const before = deviceReads
+  verification.noteFrame(ACCOUNT, 'done', {
+    flowId: '$flow',
+    userId: ALICE,
+    deviceId: null,
+    emoji: null,
+    decimals: null,
+    reason: null,
+  })
+  await view.findByRole('button', { name: 'Verify' })
+  await waitFor(() => expect(deviceReads).toBeGreaterThan(before))
+})
+
+it('says why a verification could not start', async () => {
+  server.use(
+    profileHandler('Alice Global'),
+    deviceHandler(),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`, () =>
+      HttpResponse.json(
+        { error: { code: 'bad_request', message: 'unknown user' } },
+        { status: 400 },
+      ),
+    ),
+  )
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Verify' }))
+  expect((await view.findByRole('alert')).textContent).toContain(
+    `Axon has no encryption identity for ${ALICE}`,
+  )
+  expect(
+    view.getByRole('button', { name: 'Verify' }).hasAttribute('disabled'),
+  ).toBe(false)
+  view.rerenderPanel({ userId: BOB })
+  expect(view.queryByRole('alert')).toBeNull()
+})
+
+it('does not open a verification over the next person', async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  server.use(
+    profileHandler('Someone'),
+    deviceHandler(),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`, async () => {
+      await gate
+      return HttpResponse.json({ data: { flow_id: '$flow' } })
+    }),
+  )
+  const view = renderPanel({
+    rows: [member(ALICE, 'Alice'), member(BOB, 'Bob')],
+  })
+  const { verification } = view.services
+  fireEvent.click(await view.findByRole('button', { name: 'Verify' }))
+  view.rerenderPanel({ userId: BOB })
+  expect(view.getByRole('button', { name: 'Verify' })).toBeTruthy()
+  release()
+  await waitFor(() => expect(verification.inbox.value[0]?.flowId).toBe('$flow'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(verification.openFlow.value).toBeNull()
 })

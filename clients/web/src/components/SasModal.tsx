@@ -52,6 +52,8 @@ export function SasModal() {
   const account = labels.account(flow)
   const canConfirm =
     flow.stage === 'compare' && flow.emoji !== null && flow.emoji.length === 7
+  // Verifying another user: a person answers, on a device we cannot name.
+  const peer = flow.crossUser ? flow.userId : null
   const live =
     flow.stage === 'starting' ||
     flow.stage === 'waiting' ||
@@ -96,10 +98,24 @@ export function SasModal() {
               Starting verification of {targetLine(flow) || 'the other device'}…
             </p>
           )}
-          {flow.stage === 'waiting' && <p>Waiting for the other device…</p>}
+          {flow.stage === 'waiting' &&
+            (peer === null ? (
+              <p>Waiting for the other device…</p>
+            ) : flow.direction === 'outgoing' ? (
+              <p>
+                Waiting for {peer} to accept the request in your direct message.
+                The emoji can take a minute to appear after that.
+              </p>
+            ) : (
+              <p>Waiting for {peer}…</p>
+            ))}
           {flow.stage === 'compare' && (
             <>
-              <p>Compare these emoji with the other device. Do they match?</p>
+              <p>
+                {peer === null
+                  ? 'Compare these emoji with the other device. Do they match?'
+                  : `Compare these emoji with ${peer}, in person or on a call. Do they match?`}
+              </p>
               {flow.emoji !== null && (
                 <ol class="sas-emoji">
                   {flow.emoji.map((item, index) => (
@@ -121,7 +137,10 @@ export function SasModal() {
             </>
           )}
           {flow.stage === 'confirming' && (
-            <p>You confirmed. Waiting for the other device to confirm…</p>
+            <p>
+              You confirmed. Waiting for {peer ?? 'the other device'} to
+              confirm…
+            </p>
           )}
           {flow.stage === 'done' && <p>Verification complete.</p>}
           {flow.stage === 'ended' && (

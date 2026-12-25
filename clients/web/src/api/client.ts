@@ -198,6 +198,11 @@ export const AXON_DEADLINES_MS: RouteDeadlines = {
     AXON_ROOM_ENTRY_MS + PAST_AXON_MS,
   'GET /v1/accounts/{account_id}/directory/public_rooms':
     AXON_ROOM_ENTRY_MS + PAST_AXON_MS,
+  // Verifying a user can create the DM and then sends into it. Axon sets no
+  // deadline of its own here, and hanging up between the two would leave the
+  // other person with a request that Axon has forgotten.
+  'POST /v1/accounts/{account_id}/verify':
+    AXON_ROOM_ENTRY_MS + AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/send-media':
     AXON_SEND_MEDIA_MS + PAST_AXON_MS,
   'PUT /v1/accounts/{account_id}/rooms/{room_id}/avatar':

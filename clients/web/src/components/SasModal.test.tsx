@@ -93,4 +93,32 @@ describe('SasModal', () => {
     expect(services.verification.openFlow.value).toBeNull()
     expect(services.verification.inboxCount.value).toBe(1)
   })
+
+  it('names the other user instead of a device when verifying them', async () => {
+    const services = testServices()
+    services.verification.applyOwnUserMap([
+      { account_id: ACCOUNT, user_id: '@me:hs' },
+    ])
+    const frame = {
+      flowId: '$f',
+      userId: '@alice:hs',
+      deviceId: null,
+      emoji: null,
+      decimals: null,
+      reason: null,
+    }
+    services.verification.noteFrame(ACCOUNT, 'requested', frame)
+    services.verification.open(`${ACCOUNT}\0$f`)
+    render(
+      <ServicesContext.Provider value={services}>
+        <SasModal />
+      </ServicesContext.Provider>,
+    )
+    expect(await screen.findByText('Waiting for @alice:hs…')).toBeTruthy()
+    services.verification.noteFrame(ACCOUNT, 'sas', { ...frame, emoji: seven })
+    expect(
+      await screen.findByText(/Compare these emoji with @alice:hs/),
+    ).toBeTruthy()
+    expect(screen.queryByText(/other device/)).toBeNull()
+  })
 })

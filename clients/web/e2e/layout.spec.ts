@@ -755,10 +755,7 @@ test('narrow: user information opens from a sender and a DM uncovers the timelin
   expect(placement.actionsBottom).toBeLessThanOrEqual(
     placement.detailsTop + placement.tolerance,
   )
-  await expect(panel.getByRole('button', { name: 'Verify' })).toHaveAttribute(
-    'title',
-    'coming soon',
-  )
+  await expect(panel.getByRole('button', { name: 'Verify' })).toBeVisible()
   await panel.getByRole('button', { name: 'Ignore' }).click()
   const notice = page.getByRole('dialog', { name: 'Coming soon' })
   await expect(notice).toBeVisible()

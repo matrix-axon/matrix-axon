@@ -5,6 +5,7 @@ import type { components } from '../api/schema'
 import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
+import { flowKey, inboxVisible } from '../stores/verification'
 import {
   memberDisplay,
   membershipLabel,
@@ -184,7 +185,7 @@ export function UserInfoPanel({
       : onBack(panel.current?.contains(document.activeElement) ?? false),
   )
   const location = useLocation()
-  const { api, live } = useServices()
+  const { api, live, verification } = useServices()
   const reconnects = live.reconnects.value
   const closeButton = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState<Remote<MatrixProfileDto>>({
@@ -194,6 +195,8 @@ export function UserInfoPanel({
     status: 'loading',
   })
   const [avatarOpen, setAvatarOpen] = useState(false)
+  const [startingVerify, setStartingVerify] = useState(false)
+  const [verifyError, setVerifyError] = useState<string | null>(null)
   // Drop the previous person before paint. An effect runs too late: the first
   // paint would label their profile and devices with the new id. A reconnect
   // is not a subject change, so the reads below refresh in place.
@@ -204,6 +207,44 @@ export function UserInfoPanel({
     setProfile({ status: 'loading' })
     setDevices({ status: 'loading' })
     setAvatarOpen(false)
+    setStartingVerify(false)
+    setVerifyError(null)
+  }
+  const shown = useRef<string | null>(null)
+  useEffect(() => {
+    shown.current = subjectKey
+    return () => {
+      shown.current = null
+    }
+  }, [subjectKey])
+  const userFlows = verification.flows.value.filter(
+    (flow) => flow.accountId === accountId && flow.userId === userId,
+  )
+  const liveFlow = userFlows.find(
+    (flow) => inboxVisible(flow) && flow.stage !== 'done',
+  )
+  // A finished verification changes the trust the device list reports.
+  const verifiedCount = userFlows.filter((flow) => flow.stage === 'done').length
+
+  const verify = async () => {
+    setVerifyError(null)
+    if (liveFlow !== undefined) {
+      verification.open(flowKey(liveFlow))
+      return
+    }
+    setStartingVerify(true)
+    const result = await verification.startUser(accountId, userId)
+    // After a move to another person the flow stays in the verification list,
+    // and does not open over what the user is doing now.
+    if (shown.current !== subjectKey) {
+      return
+    }
+    setStartingVerify(false)
+    if (result.ok) {
+      verification.open(result.key)
+    } else {
+      setVerifyError(result.message)
+    }
   }
   const {
     startDm,
@@ -309,7 +350,7 @@ export function UserInfoPanel({
     return () => {
       cancelled = true
     }
-  }, [api, accountId, userId, reconnects])
+  }, [api, accountId, userId, reconnects, verifiedCount])
 
   // The paginated roster can include members outside the sync projection.
   // Keep the selected row for this opening until the live store has a row.
@@ -401,7 +442,17 @@ export function UserInfoPanel({
                   {startingDm ? 'Starting…' : 'Direct message'}
                 </button>
                 <UnavailableAction label="Ignore" />
-                <UnavailableAction label="Verify" />
+                <button
+                  type="button"
+                  disabled={startingVerify}
+                  onClick={() => void verify()}
+                >
+                  {startingVerify
+                    ? 'Starting verification…'
+                    : liveFlow !== undefined
+                      ? 'Continue verification'
+                      : 'Verify'}
+                </button>
               </>
             )}
           </div>
@@ -409,6 +460,11 @@ export function UserInfoPanel({
         {dmError !== null && (
           <p class="error" role="alert">
             {dmError}
+          </p>
+        )}
+        {verifyError !== null && (
+          <p class="error" role="alert">
+            {verifyError}
           </p>
         )}
       </div>
