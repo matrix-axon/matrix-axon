@@ -143,7 +143,16 @@ pub enum VerifyError {
 enum TerminalOutcome {
     Done,
     Cancelled(Option<String>),
+    /// The sync run stopped while the request waited for the user. Nobody
+    /// cancelled it, but the SDK client that held it is gone, so it can no
+    /// longer be accepted here. Clients see it as cancelled, with
+    /// [`STOPPED_REASON`]. A re-delivery of the request replaces it.
+    Stopped,
 }
+
+/// Why a flow ended with [`TerminalOutcome::Stopped`].
+const STOPPED_REASON: &str = "Axon lost track of this request when its connection restarted. \
+     Accept it on another device, or start again.";
 
 /// Where the driver reports what came of an accept.
 type AcceptReply = oneshot::Sender<Result<(), VerifyError>>;
@@ -594,6 +603,14 @@ fn remove_flow(registry: &FlowRegistry, key: &(Uuid, String)) {
     registry.lock().expect("flow registry poisoned").remove(key);
 }
 
+/// Whether a re-delivered request has nothing to add. A flow that only stopped
+/// with its sync run ([`TerminalOutcome::Stopped`]) can start over.
+fn is_tracked(flows: &HashMap<(Uuid, String), FlowEntry>, key: &(Uuid, String)) -> bool {
+    flows
+        .get(key)
+        .is_some_and(|entry| !matches!(entry.terminal, Some(TerminalOutcome::Stopped)))
+}
+
 async fn cancel_verification_best_effort<F, E>(
     account_id: Uuid,
     flow_id: &str,
@@ -853,6 +870,7 @@ fn snapshot(flow_id: &str, entry: &FlowEntry) -> FlowState {
         let (stage, cancel_reason) = match outcome {
             TerminalOutcome::Done => (FlowStage::Done, None),
             TerminalOutcome::Cancelled(reason) => (FlowStage::Cancelled, reason.clone()),
+            TerminalOutcome::Stopped => (FlowStage::Cancelled, Some(STOPPED_REASON.to_owned())),
         };
         return FlowState {
             flow_id,
@@ -872,14 +890,20 @@ fn snapshot(flow_id: &str, entry: &FlowEntry) -> FlowState {
     } else if let Some(sas) = sas_from_request(request) {
         snapshot_from_sas(flow_id, target_user_id, target_device_id, &sas)
     } else {
+        let state = request.state();
         FlowState {
             flow_id,
             target_user_id,
             target_device_id,
-            stage: flow_stage_from_request_without_sas(&request.state()),
+            stage: flow_stage_from_request_without_sas(&state),
             emoji: None,
             decimals: None,
-            cancel_reason: request.cancel_info().map(|c| cancel_reason(&c).to_owned()),
+            // Not `request.cancel_info()`, which has nothing to say about a
+            // request that another of our devices answered.
+            cancel_reason: match &state {
+                VerificationRequestState::Cancelled(info) => Some(cancel_reason(info).to_owned()),
+                _ => None,
+            },
             needs_accept: needs_accept(request),
         }
     }
@@ -1022,7 +1046,7 @@ pub(crate) async fn on_incoming_request(
         let mut reg = ctx.registry.lock().expect("flow registry poisoned");
         // A duplicate request event (re-delivered on reconnect) must not spawn a
         // second driver for a flow we already track.
-        if reg.contains_key(&key) {
+        if is_tracked(&reg, &key) {
             return;
         }
         reg.insert(
@@ -1197,7 +1221,7 @@ pub(crate) async fn on_incoming_room_request(
 
     {
         let mut reg = ctx.registry.lock().expect("flow registry poisoned");
-        if reg.contains_key(&registry_key) {
+        if is_tracked(&reg, &registry_key) {
             return;
         }
         reg.insert(
@@ -1282,6 +1306,10 @@ fn finish_flow(ctx: &FlowDriverCtx, key: &(Uuid, String), flow_id: &str, outcome
     let (kind, reason) = match &outcome {
         TerminalOutcome::Done => (VerificationFrameKind::Done, None),
         TerminalOutcome::Cancelled(reason) => (VerificationFrameKind::Cancelled, reason.clone()),
+        TerminalOutcome::Stopped => (
+            VerificationFrameKind::Cancelled,
+            Some(STOPPED_REASON.to_owned()),
+        ),
     };
     if mark_terminal(&ctx.registry, key, outcome) {
         ctx.rooms.wake(ctx.account_id);
@@ -1352,22 +1380,24 @@ async fn drive_request(
             };
             tokio::select! {
                 _ = ctx.cancel.cancelled() => {
+                    // A request nobody accepted here is not ours to cancel: the user
+                    // may be about to accept it on another device. Say what happened,
+                    // or clients take the missing flow for a cancelled one.
+                    if needs_accept(&request) {
+                        finish_flow(&ctx, &key, &flow_id, TerminalOutcome::Stopped);
+                        return;
+                    }
                     // Torn down mid-flight (typically the account logging out). Best-
                     // effort cancel upstream, then drop the entry — it has no terminal
                     // outcome to retain, and leaving it would leak (the TTL sweep only
                     // reclaims entries with `terminal_at` set).
-                    //
-                    // A request nobody accepted here is not ours to cancel: the user
-                    // may be about to accept it on another device.
-                    if !needs_accept(&request) {
-                        cancel_verification_best_effort(
-                            ctx.account_id,
-                            &flow_id,
-                            "request",
-                            request.cancel(),
-                        )
-                        .await;
-                    }
+                    cancel_verification_best_effort(
+                        ctx.account_id,
+                        &flow_id,
+                        "request",
+                        request.cancel(),
+                    )
+                    .await;
                     remove_flow(&ctx.registry, &key);
                     return;
                 }
@@ -1654,6 +1684,7 @@ async fn accept_flow(
             Some(TerminalOutcome::Cancelled(reason)) => {
                 return Err(cancelled_err(reason.as_deref()))
             }
+            Some(TerminalOutcome::Stopped) => return Err(cancelled_err(Some(STOPPED_REASON))),
             None => {}
         }
         (
@@ -2405,6 +2436,7 @@ impl VerificationEngine {
                 Some(TerminalOutcome::Cancelled(reason)) => {
                     return Err(cancelled_err(reason.as_deref()))
                 }
+                Some(TerminalOutcome::Stopped) => return Err(cancelled_err(Some(STOPPED_REASON))),
                 None => {}
             }
             (

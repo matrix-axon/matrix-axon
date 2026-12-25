@@ -110,6 +110,10 @@ the flow/transaction id is still unique per account.
 
 ### 4. Responder authorization: accept by default, client-gated
 
+**Amended (#306):** the user accepts each request, and hiding one leaves it open instead of cancelling it.
+The TUI's setting is named `accept_incoming_verification`.
+The rest of this section is the original decision.
+
 Incoming cross-user requests are accepted from **any** user by default. The user still
 compares the emoji and presses confirm, so an unsolicited request can only *open a modal*
 that the user can decline — it cannot complete a verification on its own. There is no

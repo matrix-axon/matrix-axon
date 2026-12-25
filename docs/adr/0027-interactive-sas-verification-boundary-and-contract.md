@@ -181,6 +181,9 @@ The user looked at Element, where the request had just failed ([issue 306](https
   The frame is sent again with `needs_accept: false` once a client has accepted, so that other clients stop asking.
 - A request that another device accepts ends with a `verification.cancelled` frame.
 - When a sync run stops, Axon does not cancel a request that nobody accepted, because the user may be about to accept it elsewhere.
+  Axon itself can no longer accept it: the request lived in the SDK client, which the next run replaces, and the homeserver normally does not deliver it again.
+  Clients therefore see the flow end, with a reason that points to another device.
+  Restoring the request into the new client would need another SDK patch, for a restart that falls within the 10 minutes a request lives.
 
 The two start delays in §2 still apply, counted from the accept.
 

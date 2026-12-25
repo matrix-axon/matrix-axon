@@ -484,12 +484,9 @@ impl Fixture {
         .expect("the verification reaches an outcome");
         let reason = frame.outcome.expect("cancel reason");
 
-        let registry = self.registry.lock().unwrap();
-        let entry = &registry[&(self.account_id, request.flow_id().to_owned())];
-        assert!(matches!(
-            &entry.terminal,
-            Some(TerminalOutcome::Cancelled(Some(stored))) if *stored == reason
-        ));
+        let flow = self.flow(request.flow_id());
+        assert_eq!(flow.stage, FlowStage::Cancelled);
+        assert_eq!(flow.cancel_reason.as_deref(), Some(reason.as_str()));
         reason
     }
 }
@@ -920,7 +917,7 @@ async fn a_request_we_made_is_not_ours_to_accept() {
 /// The sync engine restarts after an error. The user may be about to accept on
 /// another device, and a cancel from us would end that verification.
 #[tokio::test]
-async fn stopping_leaves_an_unanswered_request_alone() {
+async fn stopping_leaves_an_unanswered_request_alone_and_says_so() {
     let mut fixture = Fixture::new().await;
     let request = fixture.incoming_request().await;
     fixture.drive(&request);
@@ -929,7 +926,68 @@ async fn stopping_leaves_an_unanswered_request_alone() {
     cancel_account_flows(&fixture.registry, fixture.account_id).await;
 
     assert!(!fixture.sent_anything());
-    assert!(fixture.registry.lock().unwrap().is_empty());
+    // In the frame, and for a client that reads the flow later.
+    assert_eq!(fixture.cancelled(&request).await, STOPPED_REASON);
+    let error = fixture.accept(&request).await.unwrap_err();
+    assert!(matches!(error, VerifyError::WrongStage(_)), "got {error:?}");
+    let registry = fixture.registry.lock().unwrap();
+    let entry = registry.values().next().unwrap();
+    assert!(entry.request.is_none(), "holds on to the evicted client");
+}
+
+/// The next run can receive the request again. Then the user can accept it here
+/// after all.
+#[tokio::test]
+async fn a_request_delivered_again_after_a_stop_can_be_accepted() {
+    let fixture = Fixture::new().await;
+    fixture.meet_bob().await;
+    fixture.listen();
+    fixture.receive_room_request("$first", bob(), own()).await;
+    cancel_account_flows(&fixture.registry, fixture.account_id).await;
+    assert_eq!(fixture.flow("$first").stage, FlowStage::Cancelled);
+
+    // The new run has its own memory of the events it handled.
+    fixture.listen();
+    fixture.receive_room_request("$first", bob(), own()).await;
+
+    let flow = fixture.flow("$first");
+    assert_eq!(flow.stage, FlowStage::Requested);
+    assert!(flow.needs_accept);
+}
+
+/// Clients can read the flow before the driver has seen the answer.
+#[tokio::test]
+async fn a_request_answered_on_another_device_always_has_a_reason() {
+    let fixture = Fixture::new().await;
+    fixture.meet_bob().await;
+    fixture.listen();
+    fixture.receive_room_request("$first", bob(), own()).await;
+    let request = fixture.registry.lock().unwrap()[&(fixture.account_id, "$first".to_owned())]
+        .request
+        .clone()
+        .unwrap();
+    fixture
+        .answer_on_other_device(
+            READY,
+            "$first",
+            json!({ "from_device": peer_device(), "methods": ["m.sas.v1"] }),
+        )
+        .await;
+    fixture.wait_for_stage("$first", FlowStage::Cancelled).await;
+
+    // As it was before the driver marked it.
+    let mut registry = fixture.registry.lock().unwrap();
+    let entry = registry
+        .get_mut(&(fixture.account_id, "$first".to_owned()))
+        .unwrap();
+    entry.request = Some(request);
+    entry.terminal = None;
+    let flow = snapshot("$first", entry);
+    assert_eq!(flow.stage, FlowStage::Cancelled);
+    assert_eq!(
+        flow.cancel_reason.as_deref(),
+        Some("Another device accepted the verification.")
+    );
 }
 
 #[tokio::test]

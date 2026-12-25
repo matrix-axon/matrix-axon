@@ -472,7 +472,7 @@ impl VerificationMachine {
                         self.store.get_device(event.sender(), c.from_device()).await?
                     {
                         request.receive_ready(event.sender(), c, device_data);
-                    } else {
+                    } else if !request.receive_ready_from_our_other_device(event.sender(), c) {
                         warn!("Could not retrieve the data for the accepting device, ignoring it");
                     }
                 } else {
@@ -1322,6 +1322,24 @@ mod tests {
         machine.insert_request(next.clone());
         assert!(!next.is_cancelled());
         assert!(machine.verifications.outgoing_requests().is_empty());
+    }
+
+    /// Ensure that the answer of another of our devices counts before we have
+    /// that device's keys.
+    #[async_test]
+    async fn test_in_room_request_accepted_by_our_unknown_device() {
+        let (machine, _) = verification_machine().await;
+        machine.receive_any_event(&in_room_request_from_bob(alice_id())).await.unwrap();
+        let request = machine.get_request(bob_id(), "$request").unwrap();
+
+        let ready = in_room_answer_from_alice(KeyVerificationReadyEventContent::new(
+            device_id!("UNKNOWN").to_owned(),
+            vec![VerificationMethod::SasV1],
+            Reference::new(event_id!("$request").to_owned()),
+        ));
+        machine.receive_any_event(&ready).await.unwrap();
+
+        assert!(request.is_passive());
     }
 
     /// Ensure that declining an in-room request on another of our devices ends

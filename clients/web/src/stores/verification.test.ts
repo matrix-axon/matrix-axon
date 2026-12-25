@@ -68,6 +68,7 @@ function flowDto(overrides: Partial<FlowDto> = {}): FlowDto {
     emoji: null,
     decimals: null,
     cancel_reason: null,
+    needs_accept: false,
     ...overrides,
   }
 }

@@ -708,11 +708,9 @@ impl VerificationRequest {
                     self.verification_cache.add_verification_request(request.into());
                 }
             }
-            InnerRequest::Requested(s) => {
-                if sender == self.own_user_id() && content.from_device() != self.account.device_id {
-                    let new_value = InnerRequest::Passive(s.clone().into_passive(content));
-                    ObservableWriteGuard::set(&mut guard, new_value);
-                }
+            InnerRequest::Requested(_) => {
+                drop(guard);
+                self.receive_ready_from_our_other_device(sender, content);
             }
             InnerRequest::Ready(_)
             | InnerRequest::Transitioned(_)
@@ -720,6 +718,29 @@ impl VerificationRequest {
             | InnerRequest::Done(_)
             | InnerRequest::Cancelled(_) => {}
         }
+    }
+
+    /// End a request that waits for us, if this ready event says that another
+    /// of our devices has answered it.
+    ///
+    /// Returns whether it did. This doesn't need the keys of that device, which
+    /// may not have arrived yet.
+    pub(crate) fn receive_ready_from_our_other_device(
+        &self,
+        sender: &UserId,
+        content: &ReadyContent<'_>,
+    ) -> bool {
+        if sender != self.own_user_id() || content.from_device() == self.account.device_id {
+            return false;
+        }
+
+        let mut guard = self.inner.write();
+        let InnerRequest::Requested(s) = &*guard else {
+            return false;
+        };
+        let new_value = InnerRequest::Passive(s.clone().into_passive(content));
+        ObservableWriteGuard::set(&mut guard, new_value);
+        true
     }
 
     pub(crate) async fn receive_start(

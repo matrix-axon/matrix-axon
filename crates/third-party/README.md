@@ -203,6 +203,7 @@ The patch makes five corrections:
 - An in-room request that another of our devices accepted or declined ends here too.
   The stock code looks the request up under the sender of the answer, which is our own user, but stores it under the other user.
   The request stayed open and cancelled the next attempts ([issue 306](https://github.com/matrix-axon/matrix-axon/issues/306)).
+  An acceptance counts even if the keys of that device have not arrived yet.
   A request that we sent is left out, because only the other user may answer it.
 
 Because finished requests stay in the cache, the patch also ignores a cancel for a request that is already finished.
