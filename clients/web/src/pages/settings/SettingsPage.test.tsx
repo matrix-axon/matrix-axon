@@ -25,6 +25,10 @@ import {
   type BeforeInstallPromptEvent,
 } from '../../install-prompt'
 import { BUILD_INFO } from '../../build-info'
+import {
+  cacheNamespace,
+  createMemoryCacheStore,
+} from '../../stores/cache-store'
 import { TEST_BASE_URL, testServices } from '../../test/services'
 import { SINGLE_PANE_QUERY } from '../../layout'
 import { SettingsPage } from './SettingsPage'
@@ -927,6 +931,51 @@ describe('SettingsPage', () => {
       )
       expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
       expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toBeNull()
+    })
+
+    it('refuses a cached list the server has not confirmed', async () => {
+      const sent = unreadRooms(() => HttpResponse.json({ data: [] }))
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json(
+            { error: { code: 'internal', message: 'no' } },
+            { status: 500 },
+          ),
+        ),
+      )
+      const cache = createMemoryCacheStore()
+      const key = await cacheNamespace(TEST_BASE_URL, 'tok-test')
+      await cache.write('rooms', key!, {
+        version: 2,
+        savedAt: 1,
+        rooms: [
+          {
+            account_id: ACCOUNT,
+            account_user_id: '@me:hs',
+            room_id: ROOM,
+            name: 'Ops',
+            last_activity_ts: 200,
+            notification_count: 7,
+            highlight_count: 0,
+          },
+        ],
+      })
+      const services = testServices({ cache })
+      const { findByRole, queryByRole } = settingsAt(
+        '/settings/general',
+        services,
+      )
+
+      // The cache does hold an unread room to send.
+      await waitFor(() =>
+        expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7),
+      )
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      expect((await findByRole('alert')).textContent).toBe(
+        'Could not load your rooms. Try again.',
+      )
+      expect(queryByRole('dialog')).toBeNull()
+      expect(sent).toEqual([])
     })
   })
 

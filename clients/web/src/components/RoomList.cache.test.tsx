@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@testing-library/preact'
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { spaceReadHandlers } from '../test/room-details'
@@ -144,4 +144,37 @@ it('still shows "Loading rooms…" with a cold cache', async () => {
   expect(queryByText('Updating…')).toBeNull()
   release?.()
   await waitFor(() => expect(queryByText('Loading rooms…')).toBeNull())
+})
+
+it('does not offer to mark cached unread rooms as read', async () => {
+  // The cached count can stand for more messages than it says (ADR 0153).
+  const unread = { ...OPS, notification_count: 1 }
+  let release: (() => void) | undefined
+  const held = new Promise<void>((resolve) => (release = resolve))
+  handlers([unread, LOUNGE], async () => {
+    await held
+    return HttpResponse.json({ data: [unread, LOUNGE] })
+  })
+
+  const cache = await seededCache([unread, LOUNGE])
+  const services = testServices({ cache })
+  const page = render(
+    <ServicesContext.Provider value={services}>
+      <LocationProvider>
+        <RoomList />
+      </LocationProvider>
+    </ServicesContext.Provider>,
+  )
+  const name = 'Mark shown rooms as read'
+
+  await page.findByText('Lounge')
+  fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+  // The filter is on, and the unread row is showing: only the button waits.
+  await waitFor(() => expect(page.queryByText('Lounge')).toBeNull())
+  expect(page.getByText('Ops')).toBeTruthy()
+  expect(page.getByText('Updating…')).toBeTruthy()
+  expect(page.queryByRole('button', { name })).toBeNull()
+
+  release?.()
+  expect(await page.findByRole('button', { name })).toBeTruthy()
 })
