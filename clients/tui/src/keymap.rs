@@ -202,6 +202,9 @@ impl App {
         if let VerificationStage::Requested { since } = flow.stage {
             let answer = matches!(key.code, KeyCode::Char('y' | 'Y' | 'n' | 'N'));
             if self.shortcuts.clear_input.matches(key) {
+                if let Some(flow_id) = flow.flow_id.clone() {
+                    self.left_verifications.insert((flow.account_id, flow_id));
+                }
                 self.close_verification();
                 self.status =
                     Status::from("verification request left for your other devices".to_owned());

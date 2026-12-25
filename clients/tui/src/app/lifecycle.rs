@@ -569,6 +569,7 @@ impl App {
             flow_id: None,
             direction: VerificationDirection::Outgoing,
             stage: VerificationStage::Starting,
+            accepted: false,
             emoji: None,
             decimals: None,
         });
@@ -986,6 +987,7 @@ impl App {
             } else {
                 VerificationStage::Waiting
             },
+            accepted: false,
             emoji: None,
             decimals: None,
         });
@@ -1036,6 +1038,12 @@ impl App {
         user_id: &str,
         needs_accept: Option<bool>,
     ) -> bool {
+        if self
+            .left_verifications
+            .contains(&(account_id, flow_id.to_owned()))
+        {
+            return false;
+        }
         let own_user = self
             .accounts
             .accounts
@@ -1069,6 +1077,7 @@ impl App {
             return;
         };
         flow.stage = VerificationStage::Waiting;
+        flow.accepted = true;
         self.status = Status::from("verification accepted — waiting for emoji…".to_owned());
         let client = self.client.clone();
         tokio::spawn(async move {
@@ -1681,6 +1690,7 @@ impl App {
                         if flow.matches(account_id, &flow_id)
                             && flow.stage == VerificationStage::Waiting
                         {
+                            flow.accepted = false;
                             flow.ask_to_accept();
                         }
                     }

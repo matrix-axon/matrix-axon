@@ -238,6 +238,9 @@ pub(crate) struct VerificationFlow {
     pub(crate) flow_id: Option<String>,
     pub(crate) direction: VerificationDirection,
     pub(crate) stage: VerificationStage,
+    /// The user accepted the request here. The server can still report that it
+    /// waits for that, until the accept has gone out.
+    pub(crate) accepted: bool,
     pub(crate) emoji: Option<Vec<EmojiDto>>,
     pub(crate) decimals: Option<[u16; 3]>,
 }
@@ -339,9 +342,10 @@ impl VerificationFlow {
         }
     }
 
-    /// Ask the user whether to accept the peer's request here.
+    /// Ask the user whether to accept the peer's request here, unless they
+    /// already did.
     pub(crate) fn ask_to_accept(&mut self) {
-        if !matches!(self.stage, VerificationStage::Requested { .. }) {
+        if !self.accepted && !matches!(self.stage, VerificationStage::Requested { .. }) {
             self.stage = VerificationStage::Requested {
                 since: Instant::now(),
             };
@@ -1080,6 +1084,9 @@ pub(crate) struct App {
     /// The active SAS verification flow, when `Mode::Verification` is open. The
     /// modal reads and mutates this; `None` whenever the modal is closed.
     pub(crate) verification: Option<VerificationFlow>,
+    /// Requests the user closed without an answer, as account and flow id. They
+    /// do not open again: they are left to the user's other devices.
+    pub(crate) left_verifications: HashSet<(Uuid, String)>,
     /// The open SAS device picker, when `Mode::Popup(PopupKind::DevicePicker)`
     /// is showing. Cleared when that popup is no longer the mode, including
     /// Esc, paste, a started flow, and an incoming request.
@@ -1477,6 +1484,7 @@ impl App {
             proto_cache: HashMap::new(),
             proto_cache_order: VecDeque::new(),
             verification: None,
+            left_verifications: HashSet::new(),
             device_picker: None,
             device_picker_generation: 0,
             sixel_inline_generation: 0,

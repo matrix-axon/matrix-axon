@@ -74,6 +74,7 @@ like the existing logout confirmation — no new configurable shortcut.
 **Amended (#306).** An incoming request first asks whether to verify here, because it also goes to the user's other devices
 ([ADR 0027, amendment](0027-interactive-sas-verification-boundary-and-contract.md#amendment-the-user-accepts-the-request)).
 `y` accepts, `n` declines on every device, and `Esc` closes the modal without an answer, so that another device can accept.
+The TUI has no list of open requests, so one closed with `Esc` does not come back: to verify here after all, start again.
 Because the modal takes focus by itself, also while the user types a message, it ignores `y` and `n` for the first second.
 A request that was accepted in another Axon client does not open here.
 

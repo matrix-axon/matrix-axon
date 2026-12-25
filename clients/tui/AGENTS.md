@@ -27,6 +27,8 @@
   `y` accepts, `n` declines on every device, and `Esc` closes without an answer.
   Never accept, cancel, or decline a request the user has not answered: it is also on their other devices.
   `y` and `n` are ignored for `VERIFICATION_KEY_GUARD` after the question appears.
+  After `y`, a snapshot or frame that still says `needs_accept` must not bring the question back, because `n` there declines on every device.
+  A request closed with `Esc` (`left_verifications`) does not open again on a reconnect.
   Enter on a row verifies the account the list was opened for, even if the account filter changes while the picker is open.
   `r` and `p` are the exact lowercase letters.
   Caps Lock and Num Lock do not block them.
