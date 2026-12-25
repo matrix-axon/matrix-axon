@@ -328,6 +328,11 @@ test('account notifications are set per account and stay inside a phone screen',
     .getByRole('button', { name: 'Remove release notes' })
     .click()
   await expect(accounts.first().getByRole('listitem')).toHaveCount(2)
+  await all.getByRole('button', { name: 'Remove axon from every' }).click()
+  await expect(accounts.last().getByRole('listitem')).toHaveCount(0)
+  await expect(accounts.first().getByRole('listitem')).toHaveCount(1)
+  // Still listed for every account, so it is part of the width check below.
+  await expect(all.getByRole('listitem')).toHaveCount(1)
 
   const overflow = await page.evaluate(
     () =>

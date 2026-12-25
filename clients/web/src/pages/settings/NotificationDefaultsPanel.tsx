@@ -14,7 +14,7 @@ import {
   NOTIFICATION_MODE_UNSUPPORTED_MESSAGE,
   notificationModeLabel,
 } from '../../stores/room-notification-mode'
-import { AddKeyword, NotificationKeywords } from './NotificationKeywords'
+import { NotificationKeywords } from './NotificationKeywords'
 
 /**
  * The push rules split rooms by member count, not by whether a room is marked
@@ -120,6 +120,11 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
   )
   const switches = loaded.map((value) => value.all_disabled ?? null)
   const hasKeywords = loaded.some((value) => value.keywords !== undefined)
+  // Those of every account, because one whose notifications are off hides its
+  // own list: a keyword it holds would otherwise be out of sight here too.
+  const keywords = [
+    ...new Set(loaded.flatMap((value) => value.keywords ?? [])),
+  ].sort((a, b) => a.localeCompare(b))
   const choose = (choice: NotificationDefaultsChoice) => {
     setChosen(choice)
     for (const accountId of accountIds) {
@@ -140,7 +145,7 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
             A choice here replaces that setting on every account below. You can
             then change any account on its own.
             {hasKeywords &&
-              ' A keyword added here is added to each account and replaces none.'}
+              ' A keyword added or removed here is added to or removed from every account, even one with its notifications disabled.'}
           </p>
           <Controls
             // A server without the switch reports it for no account.
@@ -159,8 +164,9 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
             mixedMode={() => 'The accounts below differ.'}
           >
             {hasKeywords && (
-              <AddKeyword
-                label="Add a keyword to every account"
+              <NotificationKeywords
+                all
+                keywords={keywords}
                 states={states}
                 onChoose={choose}
               />
@@ -358,7 +364,7 @@ function AccountDefaults({
           {value.keywords !== undefined && (
             <NotificationKeywords
               keywords={value.keywords}
-              state={state}
+              states={[state]}
               onChoose={(choice) =>
                 void notificationDefaults.set(accountId, choice)
               }

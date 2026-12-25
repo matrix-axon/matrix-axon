@@ -590,8 +590,7 @@ it('adds a keyword to every account and replaces none', async () => {
   const name = 'Add a keyword to every account'
   await screen.findByRole('textbox', { name })
   const all = group('All accounts')
-  // The lists are per account, so there is nothing to remove here.
-  expect(listed(all)).toEqual([])
+  expect(listed(all)).toEqual(['axon from every account'])
 
   add(all, 'deploy', name)
   await within(all).findByRole('alert')
@@ -604,6 +603,45 @@ it('adds a keyword to every account and replaces none', async () => {
   fireEvent.submit(field(all, name).form!)
   await waitFor(() => expect(field(all, name).value).toBe(''))
   expect(keywords).toEqual({ [ALICE]: ['axon', 'deploy'], [BOB]: ['deploy'] })
+})
+
+it('removes a keyword from every account, one with everything off included', async () => {
+  const keywords: Record<string, string[]> = {
+    [ALICE]: ['axon'],
+    [BOB]: ['bob only'],
+  }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  const bob = group('Notifications for @bob:hs')
+  fireEvent.click(within(bob).getByLabelText('Disable all notifications'))
+  await waitFor(() => expect(listed(bob)).toEqual([]))
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+
+  add(all, 'deploy', name)
+  await waitFor(() => expect(keywords[BOB]).toEqual(['bob only', 'deploy']))
+  // Bob's own list is hidden, so this is the only place that shows both.
+  await waitFor(() =>
+    expect(listed(all)).toEqual([
+      'axon from every account',
+      'bob only from every account',
+      'deploy from every account',
+    ]),
+  )
+  const remove = async (keyword: string) => {
+    const button = within(all).getByRole('button', {
+      name: `Remove ${keyword} from every account`,
+    }) as HTMLButtonElement
+    await waitFor(() => expect(button.disabled).toBe(false))
+    fireEvent.click(button)
+    await waitFor(() => expect(button.isConnected).toBe(false))
+  }
+  await remove('deploy')
+  await remove('bob only')
+  expect(keywords).toEqual({ [ALICE]: ['axon'], [BOB]: [] })
 })
 
 it('hides the keywords while everything is off', async () => {

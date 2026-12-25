@@ -6,21 +6,25 @@ import type {
 } from '../../stores/notification-defaults'
 
 /**
- * One account's keywords (ADR 0145 § 1), each with a button to remove it, and
- * a field to add one. Saving and failures are reported by the account's group.
+ * The keywords (ADR 0145 § 1) of one account, or of any account when `all`,
+ * each with a button to remove it, and a field to add one. Saving and failures
+ * are reported by the group this is in.
  */
 export function NotificationKeywords({
   keywords,
-  state,
+  states,
+  all = false,
   onChoose,
 }: {
   keywords: readonly string[]
-  state: NotificationDefaultsState
+  /** The accounts a change here is written to. */
+  states: readonly NotificationDefaultsState[]
+  all?: boolean
   onChoose: (choice: NotificationDefaultsChoice) => void
 }) {
   const id = useId()
   const name = useRef<HTMLSpanElement>(null)
-  const saving = state.saving !== null
+  const saving = states.some((state) => state.saving !== null)
 
   return (
     <div class="notification-keywords" role="group" aria-labelledby={id}>
@@ -44,7 +48,7 @@ export function NotificationKeywords({
               <button
                 type="button"
                 class="notification-keyword-remove"
-                aria-label={`Remove ${keyword}`}
+                aria-label={`Remove ${keyword}${all ? ' from every account' : ''}`}
                 disabled={saving}
                 onClick={() => {
                   // The button goes away with its keyword, and focus with it.
@@ -58,7 +62,11 @@ export function NotificationKeywords({
           ))}
         </ul>
       )}
-      <AddKeyword label="Add a keyword" states={[state]} onChoose={onChoose} />
+      <AddKeyword
+        label={all ? 'Add a keyword to every account' : 'Add a keyword'}
+        states={states}
+        onChoose={onChoose}
+      />
     </div>
   )
 }
@@ -68,7 +76,7 @@ export function NotificationKeywords({
  * was typed stays until it is added everywhere, so a refused or failed one can
  * be corrected and sent again; an account that has it already is unchanged.
  */
-export function AddKeyword({
+function AddKeyword({
   label,
   states,
   onChoose,
