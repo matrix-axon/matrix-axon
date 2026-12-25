@@ -568,6 +568,8 @@ api.GET(...)`, a background `.then`) must attach a rejection handler: wrap
   Encryption recovery, `SasModal`, and `DevicePicker` are ShellChrome overlays.
   Accounts requests the picker with `verification.openPicker` and requests recovery with the account-scoped `encryptionRecovery` signal.
   User Information starts a cross-user flow (`verification.startUser`) and opens it in the shell's modal.
+  An incoming request (`needsAccept`) asks **Accept** or **Decline**. Closing the modal is no answer: the request stays in the inbox and open for the user's other devices, so never cancel it there.
+  Once `needsAccept` is false it stays false, whatever an older snapshot says. Only an accept that failed to send sets it again.
   The shell gives encryption recovery priority, then SAS, then the device picker.
   These dialogs take priority over search, help, and the inbox.
   Do not remount `DevicePicker` from `AccountsPage`.
