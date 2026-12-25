@@ -67,6 +67,7 @@ An installation that already has a live binding names it in `authorizing_binding
 With `supersede: true`, completing the attempt revokes the authorizing binding, as token rotation and renewal need.
 The result has `attempt_id`, the provider's `outcome` for the challenge, and `expires_at_ms` while the attempt can still be completed.
 Repeating a start returns the same attempt without a second push, and counts toward the start limits.
+A repeat that changes the device, the authorizing binding, or `supersede` returns `enrollment_unavailable`.
 
 After `temporary_failure` or `provider_failure`, `expires_at_ms` tells the caller what to do:
 
@@ -103,11 +104,14 @@ After `temporary_failure` or `provider_failure`, the device may still receive th
   A stranger who claims an installation ID cannot fill its quota, use its rate limits, or replace its bindings.
 - **Separate allowances.** A request with a valid capability or challenge counts only against its own binding, installation, or attempt.
   Every other well-formed request counts against its source, so a flood of forged requests can delay first enrollments but not sends, renewals, or revocations.
+  At the provisional limits, about 100 IPv4 addresses can fill the pool of unverified attempts. The private pilot accepts that, and step 7 must revisit it before public enrollment.
 - **Devices.** A device can hold a limited number of live bindings across all installations, which also bounds its sends and the quota groups its holder can create.
   Only completion checks that limit, so a stranger who knows a token cannot use it up or learn how close it is.
 - **Supersession.** Each group has one live binding per device.
-  Completion fails if the binding it would replace has changed since the attempt started, so a late attempt cannot undo a newer enrollment or a sign-out.
-  The same device enrolled without a capability gets a separate binding with its own revocation.
+  Completion fails if the device has gained or lost a binding in the group since the attempt started, or if the authorizing binding is no longer live.
+  A late attempt in the group therefore cannot undo a newer enrollment or a sign-out.
+  The same device enrolled without a capability gets a separate group and a binding with its own revocation.
+  The gateway cannot connect that enrollment to a sign-out, so step 4 must drop pending attempts when it signs a device out.
 - **Storage.** Bindings and attempts live in one [bbolt](https://github.com/etcd-io/bbolt) file, already a Gorush dependency.
   Its single writer makes each check and change atomic, and each write reaches disk before the response.
   It also limits the gateway to one process per file.

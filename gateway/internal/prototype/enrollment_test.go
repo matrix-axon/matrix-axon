@@ -356,6 +356,21 @@ func TestExpiry(t *testing.T) {
 	}
 }
 
+func TestSignOutMarksExpire(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, nil)
+	b := g.enroll(phone("home", "attempt"))
+	g.revoke(revoked, "home", b)
+	if n := g.records(memberBucket); n != 1 {
+		t.Fatalf("%d members, want the mark", n)
+	}
+	g.advance(g.limits.bindingLifetime)
+	g.start(accepted, startRequest{deviceFields: phone("home", "later")}, "")
+	if n := g.records(memberBucket); n != 0 {
+		t.Fatalf("%d members, want none", n)
+	}
+}
+
 func (g *testGateway) records(bucket []byte) int {
 	n := 0
 	if err := g.store.db.View(func(tx *bbolt.Tx) error {
@@ -539,6 +554,52 @@ func TestSupersession(t *testing.T) {
 		g.send(accepted, "home", b.BindingID, b.Capability)
 	})
 
+	t.Run("a stale attempt cannot undo a sign-out", func(t *testing.T) {
+		g := newTestGateway(t, nil)
+		sponsor := g.enroll(tablet("home", "tablet"))
+		stale := phone("home", "stale")
+		g.start(accepted, startRequest{stale, sponsor.BindingID, false}, sponsor.Capability)
+		g.revoke(revoked, "home", g.enrollWith(phone("home", "newer"), sponsor, false))
+		g.complete(enrollmentUnavailable, stale, g.proofs["stale"])
+		// An attempt that starts after the sign-out is a new sign-in.
+		b := g.enrollWith(phone("home", "sign-in"), sponsor, false)
+		g.send(accepted, "home", b.BindingID, b.Capability)
+	})
+
+	t.Run("sign-out ends an attempt started while the device was enrolled", func(t *testing.T) {
+		g := newTestGateway(t, nil)
+		sponsor := g.enroll(tablet("home", "tablet"))
+		old := g.enrollWith(phone("home", "first"), sponsor, false)
+		pending := phone("home", "pending")
+		g.start(accepted, startRequest{pending, sponsor.BindingID, false}, sponsor.Capability)
+		g.revoke(revoked, "home", old)
+		g.complete(enrollmentUnavailable, pending, g.proofs["pending"])
+	})
+
+	t.Run("revoking the authorizing binding ends what it started", func(t *testing.T) {
+		g := newTestGateway(t, nil)
+		sponsor := g.enroll(tablet("home", "tablet"))
+		pending := phone("home", "pending")
+		g.start(accepted, startRequest{pending, sponsor.BindingID, false}, sponsor.Capability)
+		g.revoke(revoked, "home", sponsor)
+		g.complete(enrollmentUnavailable, pending, g.proofs["pending"])
+	})
+
+	t.Run("a repeated start cannot change what it replaces", func(t *testing.T) {
+		g := newTestGateway(t, nil)
+		sponsor := g.enroll(tablet("home", "tablet"))
+		other := g.enrollWith(phone("home", "phone"), sponsor, false)
+		device := phone("home", "attempt")
+		device.DeviceToken = strings.Repeat("0f", 32)
+		first := g.start(accepted, startRequest{device, sponsor.BindingID, false}, sponsor.Capability)
+		g.start(enrollmentUnavailable, startRequest{device, sponsor.BindingID, true}, sponsor.Capability)
+		g.start(enrollmentUnavailable, startRequest{device, other.BindingID, false}, other.Capability)
+		g.start(enrollmentUnavailable, startRequest{deviceFields: device}, "")
+		if again := g.start(accepted, startRequest{device, sponsor.BindingID, false}, sponsor.Capability); again != first {
+			t.Fatal("a refused change altered the attempt")
+		}
+	})
+
 	t.Run("sign-out during a renewal wins", func(t *testing.T) {
 		g := newTestGateway(t, nil)
 		old := g.enroll(phone("home", "first"))
@@ -580,7 +641,7 @@ func TestQuotaIsCheckedAgainAtCompletion(t *testing.T) {
 	g.complete(enrolled, second, g.proofs["second"])
 	g.complete(quotaExceeded, third, g.proofs["third"])
 	// Freeing a slot lets the same proof finish.
-	g.revoke(revoked, "home", first)
+	g.revoke(revoked, "home", g.complete(enrolled, second, g.proofs["second"]))
 	g.complete(enrolled, third, g.proofs["third"])
 }
 

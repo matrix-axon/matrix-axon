@@ -32,7 +32,7 @@ var (
 	metaBucket       = []byte("meta")        // format, store check
 	enrollmentBucket = []byte("enrollments") // installation NUL attempt -> enrollment
 	bindingBucket    = []byte("bindings")    // binding ID -> binding
-	memberBucket     = []byte("members")     // group NUL device key -> live binding ID
+	memberBucket     = []byte("members")     // group NUL device key -> latest binding ID, or its tombstone
 	deviceBucket     = []byte("devices")     // device key, binding ID -> nothing, for unrevoked bindings
 	countBucket      = []byte("counts")      // unverified, verified, or verified NUL group -> retained attempts
 	expiryBucket     = []byte("expiry")      // big-endian ms, record kind, record key -> attempt's verified group
@@ -51,10 +51,12 @@ type enrollment struct {
 	DeviceKey []byte  `json:"device_key"`
 	ProofHash []byte  `json:"proof_hash"`
 	Challenge outcome `json:"challenge"`
-	// Replaces is the binding the installation asked to supersede. Prior is
-	// the group's binding for this same device when the attempt started. If
-	// either has changed by completion, another attempt or a revocation won.
-	Replaces    string `json:"replaces,omitempty"`
+	// Authorizer is the binding whose capability started a verified attempt,
+	// and Supersede says that completion replaces it. Prior is the group's
+	// member entry for this same device when the attempt started. If either
+	// has changed by completion, another attempt or a revocation won.
+	Authorizer  string `json:"authorizer,omitempty"`
+	Supersede   bool   `json:"supersede,omitempty"`
 	Prior       string `json:"prior,omitempty"`
 	BindingID   string `json:"binding_id,omitempty"` // set once completed
 	ExpiresAtMS int64  `json:"expires_at_ms"`
@@ -64,6 +66,14 @@ type enrollment struct {
 func (e *enrollment) verifiedGroup() string {
 	if e.Verified {
 		return e.Group
+	}
+	return ""
+}
+
+// replaces is the binding the installation asked to supersede, or empty.
+func (e *enrollment) replaces() string {
+	if e.Supersede {
+		return e.Authorizer
 	}
 	return ""
 }
@@ -195,7 +205,9 @@ func (s *bindingStore) begin(a attempt, proof string) (record enrollment, create
 			return err
 		}
 		if existing != nil {
-			if existing.Verified != (a.authorizer != "") || !hmac.Equal(existing.DeviceKey, device) {
+			// Answering a changed request with the first attempt would hide that
+			// the change was ignored.
+			if existing.Authorizer != a.authorizer || existing.Supersede != a.supersede || !hmac.Equal(existing.DeviceKey, device) {
 				return errEnrollmentUnavailable
 			}
 			record = *existing
@@ -222,15 +234,13 @@ func (s *bindingStore) begin(a attempt, proof string) (record enrollment, create
 				return errBindingUnavailable
 			}
 			record.Group, record.Verified = b.Group, true
-			if a.supersede {
-				record.Replaces = a.authorizer
-			}
+			record.Authorizer, record.Supersede = a.authorizer, a.supersede
 		}
 		members, err := groupMembers(tx, record.Group, now)
 		if err != nil {
 			return err
 		}
-		record.Prior = members[string(device)]
+		record.Prior = memberEntry(tx, record.Group, device)
 		if s.overQuota(members, &record) {
 			return errQuotaExceeded
 		}
@@ -304,11 +314,11 @@ func (s *bindingStore) complete(a attempt, proof string) (grant, error) {
 		if err != nil {
 			return err
 		}
-		if members[string(device)] != e.Prior {
+		if memberEntry(tx, e.Group, device) != e.Prior {
 			return errEnrollmentUnavailable
 		}
-		if e.Replaces != "" {
-			b, err := getRecord[binding](tx, bindingBucket, []byte(e.Replaces))
+		if e.Verified {
+			b, err := getRecord[binding](tx, bindingBucket, []byte(e.Authorizer))
 			if err != nil {
 				return err
 			}
@@ -320,7 +330,8 @@ func (s *bindingStore) complete(a attempt, proof string) (grant, error) {
 		if s.overQuota(members, e) {
 			return errQuotaExceeded
 		}
-		for _, id := range []string{e.Replaces, e.Prior} { // either can be empty, or both the same
+		// Either can name no binding, or both the same one.
+		for _, id := range []string{e.replaces(), e.Prior} {
 			if err := revokeBinding(tx, id); err != nil {
 				return err
 			}
@@ -382,7 +393,7 @@ func (s *bindingStore) grant(installationID, bindingID string, b *binding) grant
 func (s *bindingStore) overQuota(members map[string]string, e *enrollment) bool {
 	remaining := 0
 	for _, id := range members {
-		if id != e.Replaces && id != e.Prior {
+		if id != e.replaces() && id != e.Prior {
 			remaining++
 		}
 	}
@@ -455,8 +466,8 @@ func removeExpired(tx *bbolt.Tx, k []byte) error {
 		if err := addAttempts(tx, string(index.Get(k)), -1); err != nil {
 			return err
 		}
-	} else if b, err := getRecord[binding](tx, bindingBucket, key); err == nil && b != nil && !b.Revoked {
-		if err := removeMember(tx, string(key), b); err != nil {
+	} else if b, err := getRecord[binding](tx, bindingBucket, key); err == nil && b != nil {
+		if err := removeMember(tx, string(key), b, nil); err != nil {
 			return err
 		}
 	}
@@ -471,20 +482,35 @@ func revokeBinding(tx *bbolt.Tx, id string) error {
 	if err != nil || b == nil || b.Revoked {
 		return err
 	}
-	if err := removeMember(tx, id, b); err != nil {
+	if err := removeMember(tx, id, b, tombstone(id)); err != nil {
 		return err
 	}
 	b.Revoked, b.SealedToken = true, nil
 	return putRecord(tx, bindingBucket, []byte(id), b)
 }
 
-func removeMember(tx *bbolt.Tx, id string, b *binding) error {
+// tombstone marks a device whose latest binding was revoked. It stays until
+// that binding would have expired. An attempt older than the binding is long
+// gone by then, so it can never mistake the device for one that had none.
+func tombstone(id string) []byte { return []byte(id + " revoked") }
+
+// memberEntry changes whenever the device gains or loses a binding in the group.
+func memberEntry(tx *bbolt.Tx, group string, device []byte) string {
+	return string(tx.Bucket(memberBucket).Get(memberKey(group, device)))
+}
+
+// removeMember drops a binding from the indexes, leaving left in its place in
+// the group unless that is nil.
+func removeMember(tx *bbolt.Tx, id string, b *binding, left []byte) error {
 	if err := tx.Bucket(deviceBucket).Delete(deviceEntry(b.DeviceKey, id)); err != nil {
 		return err
 	}
 	members, key := tx.Bucket(memberBucket), memberKey(b.Group, b.DeviceKey)
-	if string(members.Get(key)) != id {
+	if entry := members.Get(key); string(entry) != id && !bytes.Equal(entry, tombstone(id)) {
 		return nil // a newer binding for the same device owns the entry
+	}
+	if left != nil {
+		return members.Put(key, left)
 	}
 	return members.Delete(key)
 }
