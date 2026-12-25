@@ -165,7 +165,7 @@ test('Escape parks a live flow on Settings → Accounts and the chip restores it
   await expect(page.getByRole('dialog', { name: /Verifying/ })).toBeVisible()
 })
 
-test('inbound request appears as a chip and Compare opens the modal', async ({
+test('inbound request appears as a chip and waits for Accept', async ({
   page,
   request,
 }) => {
@@ -185,7 +185,28 @@ test('inbound request appears as a chip and Compare opens the modal', async ({
     page.getByRole('button', { name: /Device verification/ }),
   ).toBeVisible()
   await page.getByRole('button', { name: 'Verify PHONE' }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+  const dialog = page.getByRole('dialog')
+  await expect(
+    dialog.getByText(/Your other device asks to be verified/),
+  ).toBeVisible()
+
+  const accepted = page.waitForResponse((response) =>
+    response.url().endsWith('/verify/flow-inbound/accept'),
+  )
+  await dialog.getByRole('button', { name: 'Accept' }).click()
+  expect((await accepted).status()).toBe(204)
+  await expect(dialog.getByText('Waiting for the other device…')).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Accept' })).toHaveCount(0)
+
+  await request.post('/__e2e/push-verification', {
+    data: {
+      account_id: ACCOUNT_ID,
+      flow_id: 'flow-inbound',
+      kind: 'sas',
+      device_id: 'PHONE',
+    },
+  })
+  await expect(dialog.getByText('Dog')).toBeVisible()
 })
 
 test('Decline on an inbound row removes it without opening the modal', async ({

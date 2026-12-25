@@ -556,7 +556,9 @@ export interface VerificationEmoji {
 /**
  * Decoded `verification.*` payload. `deviceId` is null for cross-user
  * inbound (wire `device_id` omitted or null). `emoji`/`decimals` are only
- * populated on `verification.sas`; `reason` only on `verification.cancelled`.
+ * populated on `verification.sas`; `reason` only on `verification.cancelled`;
+ * `needsAccept` only on `verification.requested`, from a server that waits for
+ * the user to accept the request.
  */
 export interface VerificationFramePayload {
   flowId: string
@@ -565,6 +567,7 @@ export interface VerificationFramePayload {
   emoji: VerificationEmoji[] | null
   decimals: [number, number, number] | null
   reason: string | null
+  needsAccept?: boolean
 }
 
 const VERIFICATION_KIND: Record<string, VerificationFrameKind> = {
@@ -666,6 +669,9 @@ export function verificationFrame(
       emoji,
       decimals,
       reason,
+      ...(typeof payload.needs_accept === 'boolean' && {
+        needsAccept: payload.needs_accept,
+      }),
     },
   }
 }

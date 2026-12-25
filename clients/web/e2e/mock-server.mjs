@@ -1120,10 +1120,40 @@ async function handleApi(req, res, url) {
         emoji: null,
         decimals: null,
         cancel_reason: null,
+        needs_accept: false,
       }
       verifyFlows.set(`${accountId}\0${flowId}`, { account_id: accountId, dto })
       json(res, { data: { flow_id: flowId } })
     })
+    return
+  }
+  if (
+    method === 'POST' &&
+    /\/accounts\/[^/]+\/verify\/[^/]+\/accept$/.test(pathname)
+  ) {
+    const flowId = decodeURIComponent(pathname.split('/').at(-2))
+    const accountId = pathname.split('/')[3]
+    const flow = verifyFlows.get(`${accountId}\0${flowId}`)
+    if (flow === undefined) {
+      return json(
+        res,
+        { error: { code: 'not_found', message: 'no such flow' } },
+        404,
+      )
+    }
+    flow.dto.stage = 'ready'
+    flow.dto.needs_accept = false
+    broadcast({
+      type: 'verification.requested',
+      account_id: accountId,
+      payload: {
+        flow_id: flowId,
+        user_id: flow.dto.user_id,
+        device_id: flow.dto.device_id,
+        needs_accept: false,
+      },
+    })
+    res.writeHead(204).end()
     return
   }
   if (
@@ -2123,12 +2153,16 @@ const server = createServer((req, res) => {
         decimals: kind === 'sas' ? [1, 2, 3] : null,
         cancel_reason:
           kind === 'cancelled' ? (body.reason ?? 'cancelled') : null,
+        needs_accept: kind === 'requested',
       }
       verifyFlows.set(`${accountId}\0${flowId}`, { account_id: accountId, dto })
       const payload = {
         flow_id: flowId,
         user_id: userId,
         device_id: deviceId,
+      }
+      if (kind === 'requested') {
+        payload.needs_accept = true
       }
       if (kind === 'sas') {
         payload.emoji = SAS_EMOJI

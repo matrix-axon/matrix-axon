@@ -533,6 +533,17 @@ describe('verificationFrame', () => {
     ).toBeNull()
   })
 
+  it('says whether a request waits for the user', () => {
+    const needsAccept = (value: unknown) =>
+      verificationFrame(
+        requested({ flow_id: '$flow', user_id: '@me:hs', needs_accept: value }),
+      )?.payload.needsAccept
+    expect(needsAccept(true)).toBe(true)
+    expect(needsAccept(false)).toBe(false)
+    // An older server accepts by itself and does not send the field.
+    expect(needsAccept(undefined)).toBeUndefined()
+  })
+
   it('extracts sas emoji and the decimal triple', () => {
     const frame = decodeFrame(
       envelope(VERIFICATION_SAS, 'acct-1', {

@@ -98,7 +98,16 @@ export function SasModal() {
               Starting verification of {targetLine(flow) || 'the other device'}…
             </p>
           )}
-          {flow.stage === 'waiting' &&
+          {flow.needsAccept && flow.stage === 'waiting' && (
+            <p>
+              {peer === null
+                ? 'Your other device asks to be verified. Accept only if you started this.'
+                : `${peer} asks to verify you.`}{' '}
+              You can also accept on another of your devices.
+            </p>
+          )}
+          {!flow.needsAccept &&
+            flow.stage === 'waiting' &&
             (peer === null ? (
               <p>Waiting for the other device…</p>
             ) : flow.direction === 'outgoing' ? (
@@ -165,7 +174,23 @@ export function SasModal() {
                 type="button"
                 onClick={() => void verification.requestCancel(key)}
               >
-                {flow.stage === 'compare' ? "They don't match" : 'Cancel'}
+                {flow.stage === 'compare'
+                  ? "They don't match"
+                  : flow.needsAccept
+                    ? 'Decline'
+                    : 'Cancel'}
+              </button>
+            )}
+            {flow.needsAccept && flow.stage === 'waiting' && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (flow.flowId !== null) {
+                    void verification.accept(flow.accountId, flow.flowId)
+                  }
+                }}
+              >
+                Accept
               </button>
             )}
             {flow.stage === 'compare' && (
