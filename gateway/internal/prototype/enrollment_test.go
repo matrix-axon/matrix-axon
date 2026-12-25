@@ -57,7 +57,7 @@ func newTestGateway(t *testing.T, adjust func(*limits)) *testGateway {
 	if adjust != nil {
 		adjust(&g.limits)
 	}
-	g.open()
+	g.openWith(createBindingStore)
 	t.Cleanup(func() { _ = g.store.close() })
 	return g
 }
@@ -76,11 +76,16 @@ func (g *testGateway) advance(d time.Duration) {
 
 func (g *testGateway) open() {
 	g.t.Helper()
+	g.openWith(openBindingStore)
+}
+
+func (g *testGateway) openWith(open func(string, *keyring, limits, func() time.Time) (*bindingStore, error)) {
+	g.t.Helper()
 	keys, err := newKeyring(g.master)
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	if g.store, err = openBindingStore(g.path, keys, g.limits, g.now); err != nil {
+	if g.store, err = open(g.path, keys, g.limits, g.now); err != nil {
 		g.t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(&g.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -92,7 +97,7 @@ func (g *testGateway) open() {
 			return g.onChallenge(attempt, proof)
 		}
 		return verdict{Outcome: accepted}
-	}, logger), func(_ context.Context, device target, _ sendRequest) verdict {
+	}, peerAddr, logger), func(_ context.Context, device target, _ sendRequest) verdict {
 		g.mu.Lock()
 		g.sent = append(g.sent, device)
 		g.mu.Unlock()
@@ -100,7 +105,7 @@ func (g *testGateway) open() {
 			return g.onSend(device)
 		}
 		return verdict{Outcome: accepted}
-	}, remoteSource)
+	})
 }
 
 func (g *testGateway) restart() {
@@ -341,12 +346,12 @@ func TestExpiry(t *testing.T) {
 
 	// The write above also cleared everything that had expired.
 	g.start(accepted, startRequest{deviceFields: tablet("home", "last")}, "")
-	for bucket, want := range map[string]int{"enrollments": 1, "bindings": 0, "members": 0, "expiry": 1} {
+	for bucket, want := range map[string]int{"enrollments": 1, "bindings": 0, "members": 0, "devices": 0, "counts": 1, "expiry": 1} {
 		if n := g.records([]byte(bucket)); n != want {
 			t.Errorf("%s holds %d records, want %d", bucket, n, want)
 		}
 	}
-	if n := g.attempts(false); n != 1 {
+	if n := g.attempts(unverifiedCount); n != 1 {
 		t.Errorf("attempt count = %d, want 1", n)
 	}
 }
@@ -361,9 +366,9 @@ func (g *testGateway) records(bucket []byte) int {
 	return n
 }
 
-func (g *testGateway) attempts(verified bool) (n uint64) {
+func (g *testGateway) attempts(pool []byte) (n int) {
 	if err := g.store.db.View(func(tx *bbolt.Tx) error {
-		n = attemptCount(tx, verified)
+		n = attemptCount(tx, pool)
 		return nil
 	}); err != nil {
 		g.t.Fatal(err)
@@ -465,6 +470,25 @@ func TestRevocationStopsAQueuedSend(t *testing.T) {
 		return verdict{Outcome: outcomeFor(device.recheck())}
 	}
 	g.send(bindingUnavailable, "home", b.BindingID, b.Capability)
+	if strings.Contains(g.logs.String(), "gateway fault") {
+		t.Fatal("a revoked binding was logged as a fault")
+	}
+}
+
+func TestStoreFaultInAQueuedSendIsLogged(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, nil)
+	b := g.enroll(phone("home", "attempt"))
+	g.onSend = func(device target) verdict {
+		if err := g.store.close(); err != nil {
+			t.Fatal(err)
+		}
+		return verdict{Outcome: outcomeFor(device.recheck())}
+	}
+	g.send(temporaryFailure, "home", b.BindingID, b.Capability)
+	if !strings.Contains(g.logs.String(), `msg="gateway fault" operation=send`) {
+		t.Fatalf("the fault was not logged: %s", g.logs.String())
+	}
 }
 
 func TestSupersession(t *testing.T) {
@@ -615,7 +639,7 @@ func TestStoreOutageIsTemporary(t *testing.T) {
 
 func TestCorruptRecordIsNotABindingVerdict(t *testing.T) {
 	t.Parallel()
-	g := newTestGateway(t, nil)
+	g := newTestGateway(t, func(l *limits) { l.bindingsPerDevice = 2 })
 	b := g.enroll(phone("home", "attempt"))
 	if err := g.store.db.Update(func(tx *bbolt.Tx) error {
 		return tx.Bucket(bindingBucket).Put([]byte(b.BindingID), []byte(`{"provider":"`+phoneToken+`"}`))
@@ -626,9 +650,34 @@ func TestCorruptRecordIsNotABindingVerdict(t *testing.T) {
 	if strings.Contains(g.logs.String(), phoneToken) {
 		t.Fatal("the fault log quoted the record")
 	}
+	// The device can recover by enrolling again, within its limit.
+	g.enroll(phone("home", "again"))
+	g.start(accepted, startRequest{deviceFields: phone("home", "over")}, "")
+	g.complete(quotaExceeded, phone("home", "over"), g.proofs["over"])
 	// Once it expires, it must not fail every later write.
 	g.advance(g.limits.bindingLifetime)
 	g.enroll(tablet("home", "later"))
+}
+
+func TestCorruptAttemptGivesItsPlaceBack(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, nil)
+	b := g.enroll(phone("home", "attempt"))
+	verified := attempt{installationID: "home", attemptID: "verified"}
+	unverified := attempt{installationID: "home", attemptID: "unverified"}
+	g.start(accepted, startRequest{tablet("home", "verified"), b.BindingID, false}, b.Capability)
+	g.start(accepted, startRequest{deviceFields: tablet("home", "unverified")}, "")
+	if err := g.store.db.Update(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket(enrollmentBucket)
+		return errors.Join(bucket.Put(verified.key(), []byte("{")), bucket.Put(unverified.key(), []byte("{")))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	g.advance(g.limits.challengeLifetime)
+	g.revoke(revoked, "home", b)
+	if attempts, counts := g.records(enrollmentBucket), g.records(countBucket); attempts != 0 || counts != 0 {
+		t.Fatalf("%d attempts and %d counts left, want none", attempts, counts)
+	}
 }
 
 func TestRateLimits(t *testing.T) {
@@ -639,14 +688,44 @@ func TestRateLimits(t *testing.T) {
 		b := g.enroll(phone("home", "attempt"))
 		g.send(bindingUnavailable, "home", "guess", "forged")
 		g.send(bindingUnavailable, "home", "guess", "forged")
-		body := sendRequest{}
-		g.limited(sendPath, b.Capability, body)
-		g.revoke(revoked, "home", b) // sends do not hold back revocations
+		zero := int32(0)
+		forged := sendRequest{InstallationID: "home", BindingID: b.BindingID, Generation: "g", Operation: badgeUpdate, Badge: &zero}
+		g.limited(sendPath, "forged", forged)
+		// Each endpoint has its own count, and each refuses once it is spent.
+		other := phone("other", "attempt")
+		g.revoke(bindingUnavailable, "home", completeResult{BindingID: b.BindingID, Capability: "forged"})
+		g.revoke(bindingUnavailable, "home", completeResult{BindingID: b.BindingID, Capability: "forged"})
+		g.limited(revokePath, "forged", revokeRequest{"home", b.BindingID})
+		g.complete(enrollmentUnavailable, other, "forged")
+		g.complete(enrollmentUnavailable, other, "forged")
+		g.limited(completePath, "", completeRequest{other, "forged"})
+		g.start(bindingUnavailable, startRequest{other, b.BindingID, false}, "forged") // the first enrollment was one
+		g.limited(startPath, "forged", startRequest{other, b.BindingID, false})
+		g.limited(startPath, "", startRequest{deviceFields: other})
+
+		// None of that holds back a caller with a capability or a proof.
+		g.send(accepted, "home", b.BindingID, b.Capability)
+		b = g.enrollWith(phone("home", "renewal"), b, true)
+		g.revoke(revoked, "home", b)
+
 		g.source = "192.0.2.2:9"
-		g.send(bindingUnavailable, "home", b.BindingID, b.Capability)
+		g.send(bindingUnavailable, "home", b.BindingID, "forged")
 		g.source = "192.0.2.1:9"
 		g.advance(time.Minute)
-		g.send(bindingUnavailable, "home", b.BindingID, b.Capability)
+		g.send(bindingUnavailable, "home", b.BindingID, "forged")
+	})
+
+	t.Run("revocations per binding and completions per attempt", func(t *testing.T) {
+		g := newTestGateway(t, func(l *limits) { l.provenWrites = rate{2, time.Minute} })
+		device := phone("home", "one")
+		b, other := g.enroll(device), g.enroll(tablet("home", "two"))
+		g.complete(enrolled, device, g.proofs["one"])
+		g.limited(completePath, "", completeRequest{device, g.proofs["one"]})
+		g.complete(enrolled, tablet("home", "two"), g.proofs["two"])
+		g.revoke(revoked, "home", b)
+		g.revoke(revoked, "home", b)
+		g.limited(revokePath, b.Capability, revokeRequest{"home", b.BindingID})
+		g.revoke(revoked, "home", other)
 	})
 
 	t.Run("unverified starts per source", func(t *testing.T) {
@@ -689,6 +768,21 @@ func TestRateLimits(t *testing.T) {
 		g.start(accepted, startRequest{deviceFields: phone("third", "three")}, "")
 	})
 
+	t.Run("pending attempts per installation", func(t *testing.T) {
+		g := newTestGateway(t, func(l *limits) { l.pendingPerInstallation = 2 })
+		b, other := g.enroll(phone("home", "one")), g.enroll(phone("other", "one"))
+		g.start(accepted, startRequest{tablet("home", "two"), b.BindingID, false}, b.Capability)
+		g.start(accepted, startRequest{tablet("home", "three"), b.BindingID, false}, b.Capability)
+		g.limited(startPath, b.Capability, startRequest{tablet("home", "four"), b.BindingID, false})
+		g.start(accepted, startRequest{tablet("other", "two"), other.BindingID, false}, other.Capability)
+		// A challenge the provider refused gives its place back.
+		g.advance(g.limits.challengeLifetime)
+		g.onChallenge = func(string, string) verdict { return verdict{Outcome: invalidTarget} }
+		for i := range 3 {
+			g.start(invalidTarget, startRequest{tablet("home", fmt.Sprint("refused", i)), b.BindingID, false}, b.Capability)
+		}
+	})
+
 	t.Run("sends per binding", func(t *testing.T) {
 		g := newTestGateway(t, func(l *limits) { l.bindingSends = rate{1, time.Minute} })
 		b := g.enroll(phone("home", "one"))
@@ -708,8 +802,9 @@ func TestRateLimits(t *testing.T) {
 func TestLimiterMemoryIsBounded(t *testing.T) {
 	t.Parallel()
 	now := time.UnixMilli(1)
-	l := newLimiter(rate{1, time.Minute}, func() time.Time { return now })
-	for i := range maxLimiterKeys {
+	const maxKeys = 100
+	l := newOpenLimiter(rate{1, time.Minute}, maxKeys, func() time.Time { return now })
+	for i := range maxKeys {
 		if err := l.take(fmt.Sprint(i)); err != nil {
 			t.Fatal(err)
 		}
@@ -718,7 +813,7 @@ func TestLimiterMemoryIsBounded(t *testing.T) {
 		t.Fatal("keys past the cap should share one count")
 	}
 	var limited rateLimited
-	if err := l.take("0"); !errors.As(err, &limited) || limited.retryAfter != time.Minute || len(l.counts) > maxLimiterKeys+1 {
+	if err := l.take("0"); !errors.As(err, &limited) || limited.retryAfter != time.Minute || len(l.counts) > maxKeys+1 {
 		t.Fatalf("limited = %+v with %d keys", limited, len(l.counts))
 	}
 	now = now.Add(time.Minute)
@@ -727,18 +822,212 @@ func TestLimiterMemoryIsBounded(t *testing.T) {
 	}
 }
 
-func TestRemoteSource(t *testing.T) {
+func TestProvenCallersNeverShareACount(t *testing.T) {
 	t.Parallel()
-	for addr, want := range map[string]string{
-		"192.0.2.1:443":                "192.0.2.1",
-		"[::ffff:192.0.2.1]:443":       "192.0.2.1",
-		"[2001:db8:1:2:3:4:5:6]:443":   "2001:db8:1:2::/64",
-		"[2001:db8:1:2:ffff::1%x]:443": "2001:db8:1:2::/64",
-		"@":                            "unknown",
-	} {
-		if got := remoteSource(&http.Request{RemoteAddr: addr}); got != want {
-			t.Errorf("remoteSource(%q) = %q, want %q", addr, got, want)
+	l := newProvenLimiter(rate{1, time.Minute}, time.Now)
+	for i := range provisionalLimits().openKeys + 2 {
+		if err := l.take(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
 		}
+	}
+}
+
+func TestSources(t *testing.T) {
+	t.Parallel()
+	for addr, want := range map[string]source{
+		"192.0.2.1:443":                {"192.0.2.1", ""},
+		"[::ffff:192.0.2.1]:443":       {"192.0.2.1", ""},
+		"[2001:db8:1:2:3:4:5:6]:443":   {"2001:db8:1:2::/64", "2001:db8:1::/48"},
+		"[2001:db8:1:2:ffff::1%x]:443": {"2001:db8:1:2::/64", "2001:db8:1::/48"},
+		"@":                            {"invalid IP", ""},
+	} {
+		if got := sourceOf(peerAddr(&http.Request{RemoteAddr: addr})); got != want {
+			t.Errorf("source of %q = %q, want %q", addr, got, want)
+		}
+	}
+}
+
+func TestIPv6NetworksAreLimited(t *testing.T) {
+	t.Parallel()
+	now := time.UnixMilli(1)
+	l := newSourceLimiter(rate{2, time.Minute}, limits{networkSources: 2, openKeys: 100}, func() time.Time { return now })
+	take := func(want bool, host, network string) {
+		t.Helper()
+		if err := l.take(source{host, network}); (err == nil) != want {
+			t.Fatalf("take(%s, %s) = %v", host, network, err)
+		}
+	}
+	take(true, "a1", "a")
+	take(true, "a1", "a")
+	for range 5 {
+		take(false, "a1", "a") // refusing one host costs its neighbors nothing
+	}
+	take(true, "a2", "a")
+	take(true, "a3", "a")
+	take(false, "a4", "a")
+	if len(l.hosts.counts) != 3 {
+		t.Fatalf("a refused network added a host: %d hosts", len(l.hosts.counts))
+	}
+	take(true, "b1", "b")
+	take(true, "192.0.2.1", "")
+}
+
+// Each flood uses enough addresses to fill the shared maps and then the count
+// that every later address shares.
+func TestStrangersCannotLockOutVerifiedCallers(t *testing.T) {
+	t.Parallel()
+	const floodSources = 200
+	flood := func(l *limits) {
+		l.openKeys, l.sourceRequests.count = 100, 20
+		l.pendingUnverified = 10 // refused starts fill the map too
+	}
+
+	t.Run("forged requests", func(t *testing.T) {
+		t.Parallel()
+		g := newTestGateway(t, flood)
+		b := g.enroll(phone("home", "one"))
+		pending := tablet("home", "pending")
+		g.start(accepted, startRequest{pending, b.BindingID, false}, b.Capability)
+		zero := int32(0)
+		send := sendRequest{InstallationID: "home", BindingID: b.BindingID, Generation: "g", Operation: badgeUpdate, Badge: &zero}
+		for i := range floodSources {
+			g.source = fmt.Sprintf("[2001:db8:%x::1]:9", i)
+			g.post(sendPath, "forged", send)
+			g.post(startPath, "forged", startRequest{phone("home", "forged"), b.BindingID, false})
+			g.post(completePath, "", completeRequest{pending, "forged"})
+			g.post(revokePath, "forged", revokeRequest{"home", b.BindingID})
+		}
+		g.source = "198.51.100.1:9"
+		g.limited(sendPath, "forged", send) // the flood did use up the shared count
+		g.send(accepted, "home", b.BindingID, b.Capability)
+		g.complete(enrolled, pending, g.proofs["pending"])
+		b = g.enrollWith(phone("home", "renewal"), b, true)
+		g.revoke(revoked, "home", b)
+	})
+
+	t.Run("unverified starts", func(t *testing.T) {
+		t.Parallel()
+		g := newTestGateway(t, flood)
+		b := g.enroll(phone("home", "one"))
+		device := phone("stranger", "flood")
+		for i := range floodSources {
+			g.source = fmt.Sprintf("[2001:db8:%x::1]:9", i)
+			device.DeviceToken = fmt.Sprintf("%064x", i)
+			g.post(startPath, "", startRequest{deviceFields: device})
+		}
+		g.source = "198.51.100.1:9"
+		g.limited(startPath, "", startRequest{deviceFields: device})
+		g.enrollWith(phone("home", "renewal"), b, true)
+	})
+}
+
+func TestOneDeviceCannotFillTheVerifiedPool(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, nil)
+	g.onChallenge = func(attempt, _ string) verdict {
+		if strings.HasPrefix(attempt, "made-up") {
+			return verdict{Outcome: providerFailure}
+		}
+		return verdict{Outcome: accepted}
+	}
+	home := g.enroll(phone("home", "home"))
+
+	// Each unverified enrollment starts a group with its own allowances, so
+	// the number of groups one device can hold has to be limited.
+	var held []completeResult
+	for i := range g.limits.bindingsPerDevice {
+		held = append(held, g.enroll(tablet("attacker", fmt.Sprint("group", i))))
+		g.advance(g.limits.deviceStarts.per)
+	}
+	over := tablet("attacker", "over")
+	g.start(accepted, startRequest{deviceFields: over}, "")
+	g.complete(quotaExceeded, over, g.proofs["over"])
+	// Renewing at the limit replaces a binding instead of adding one.
+	held[0] = g.enrollWith(tablet("attacker", "renewal"), held[0], true)
+
+	made := 0
+	for i, b := range held {
+		device := phone("attacker", "")
+		for j := range g.limits.verifiedStarts.count {
+			device.AttemptID, device.DeviceToken = fmt.Sprintf("made-up %d %d", i, j), fmt.Sprintf("%064x", 1000*i+j)
+			if g.post(startPath, b.Capability, startRequest{device, b.BindingID, false}).Code == http.StatusOK {
+				made++
+			}
+		}
+	}
+	// The renewal took one place in its group.
+	if want := len(held)*g.limits.pendingPerInstallation - 1; made != want || g.attempts(verifiedCount) != want+1 {
+		t.Fatalf("one device started %d attempts and %d are pending, want %d", made, g.attempts(verifiedCount), want)
+	}
+	g.enrollWith(phone("home", "home-renewal"), home, true)
+
+	// Revoking a binding frees the device's place.
+	g.revoke(revoked, "attacker", held[1])
+	g.complete(enrolled, over, g.proofs["over"])
+}
+
+func TestExpiredAttemptsNeverHoldThePool(t *testing.T) {
+	t.Parallel()
+	const older = sweepBatch + 20
+	g := newTestGateway(t, func(l *limits) {
+		l.pendingUnverified, l.pendingPerInstallation = 20, older
+		l.verifiedStarts = rate{older, time.Minute}
+		l.unverifiedStarts, l.deviceStarts = l.verifiedStarts, l.verifiedStarts
+	})
+	b := g.enroll(phone("home", "home"))
+	g.advance(g.limits.replayWindow)
+	for i := range older {
+		g.start(accepted, startRequest{tablet("home", fmt.Sprint(i)), b.BindingID, false}, b.Capability)
+	}
+	g.advance(time.Millisecond)
+	for i := range g.limits.pendingUnverified {
+		g.start(accepted, startRequest{deviceFields: tablet("other", fmt.Sprint(i))}, "")
+	}
+	g.limited(startPath, "", startRequest{deviceFields: tablet("other", "over")})
+	// The verified attempts expire first and fill more than one sweep.
+	g.advance(24 * time.Hour)
+	g.start(accepted, startRequest{deviceFields: tablet("other", "next-day")}, "")
+	if n := g.records(enrollmentBucket); n != 1 {
+		t.Fatalf("%d attempts left, want 1", n)
+	}
+}
+
+func TestRefusedStartKeepsItsSweep(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, func(l *limits) { l.pendingUnverified = 1 })
+	b := g.enroll(phone("home", "home"))
+	g.advance(g.limits.replayWindow)
+	g.start(accepted, startRequest{tablet("home", "older"), b.BindingID, false}, b.Capability)
+	g.advance(g.limits.challengeLifetime / 2)
+	g.start(accepted, startRequest{deviceFields: tablet("other", "fills the pool")}, "")
+	g.advance(g.limits.challengeLifetime / 2)
+	g.limited(startPath, "", startRequest{deviceFields: tablet("other", "over")})
+	if n := g.records(enrollmentBucket); n != 1 {
+		t.Fatalf("%d attempts, want 1", n)
+	}
+}
+
+func TestStoreIsCreatedOnlyOnRequest(t *testing.T) {
+	t.Parallel()
+	g := newTestGateway(t, nil)
+	b := g.enroll(phone("home", "attempt"))
+	if _, err := createBindingStore(g.path, g.store.keys, g.limits, g.now); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("creating over a store: %v", err)
+	}
+	g.send(accepted, "home", b.BindingID, b.Capability)
+
+	missing := filepath.Join(t.TempDir(), "bindings.db")
+	if _, err := openBindingStore(missing, g.store.keys, g.limits, g.now); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("opening a missing store: %v", err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("opening a missing store created it")
+	}
+	if err := os.WriteFile(missing, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openBindingStore(missing, g.store.keys, g.limits, g.now); err == nil {
+		t.Fatal("an empty file opened as a store")
 	}
 }
 

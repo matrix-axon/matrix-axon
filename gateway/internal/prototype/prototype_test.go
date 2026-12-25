@@ -437,8 +437,8 @@ func checkRequest(t *testing.T, got providerRequest, host string, fixture reques
 
 func submit(t *testing.T, deliver deliverPush, device target, request sendRequest) (sendResult, []byte) {
 	t.Helper()
-	handler := newSendHandler(func(_ context.Context, authorization, installationID, bindingID string) (target, error) {
-		if authorization != capability || installationID != request.InstallationID || bindingID != request.BindingID {
+	handler := newSendHandler(func(r *http.Request, installationID, bindingID string) (target, error) {
+		if r.Header.Get("Authorization") != capability || installationID != request.InstallationID || bindingID != request.BindingID {
 			return target{}, errBindingUnavailable
 		}
 		return device, nil

@@ -110,7 +110,7 @@ type target struct {
 // The resolver owns authorization and binding lookup. The provider sees only
 // the resolved target and rendering inputs. It returns errBindingUnavailable
 // only for a confirmed answer, and any other error for a failed lookup.
-type resolveBinding func(ctx context.Context, authorization, installationID, bindingID string) (target, error)
+type resolveBinding func(r *http.Request, installationID, bindingID string) (target, error)
 type deliverPush func(context.Context, target, sendRequest) verdict
 
 func (t target) valid() bool {
@@ -132,7 +132,7 @@ func newSendHandler(resolve resolveBinding, deliver deliverPush, logger *slog.Lo
 		}
 
 		result := sendResult{BindingID: request.BindingID, Generation: request.Generation}
-		device, err := resolve(r.Context(), r.Header.Get("Authorization"), request.InstallationID, request.BindingID)
+		device, err := resolve(r, request.InstallationID, request.BindingID)
 		if err != nil {
 			if refuseLimited(w, logger, "send", err) {
 				return

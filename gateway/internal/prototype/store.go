@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io/fs"
+	"os"
 	"time"
 
 	"go.etcd.io/bbolt"
@@ -17,23 +19,23 @@ var (
 	// is a gateway fault and must not cause re-enrollment.
 	errBindingUnavailable    = errors.New("binding unavailable")
 	errEnrollmentUnavailable = errors.New("enrollment unavailable")
-	errQuotaExceeded         = errors.New("installation quota exceeded")
+	errQuotaExceeded         = errors.New("binding quota exceeded")
 	errCorruptRecord         = errors.New("a stored record could not be read")
 )
 
 const (
 	storeFormat = "1"
-	// Each write creates at most three expiry entries, so clearing this many
-	// per write keeps up without making any one write long.
-	sweepBatch = 100
+	sweepBatch  = 100 // expired records removed per transaction
 )
 
 var (
-	metaBucket       = []byte("meta")        // format, store check, attempt counts
+	metaBucket       = []byte("meta")        // format, store check
 	enrollmentBucket = []byte("enrollments") // installation NUL attempt -> enrollment
 	bindingBucket    = []byte("bindings")    // binding ID -> binding
 	memberBucket     = []byte("members")     // group NUL device key -> live binding ID
-	expiryBucket     = []byte("expiry")      // big-endian ms, record kind, record key
+	deviceBucket     = []byte("devices")     // device key, binding ID -> nothing, for unrevoked bindings
+	countBucket      = []byte("counts")      // unverified, verified, or verified NUL group -> retained attempts
+	expiryBucket     = []byte("expiry")      // big-endian ms, record kind, record key -> attempt's verified group
 )
 
 const (
@@ -56,6 +58,14 @@ type enrollment struct {
 	Prior       string `json:"prior,omitempty"`
 	BindingID   string `json:"binding_id,omitempty"` // set once completed
 	ExpiresAtMS int64  `json:"expires_at_ms"`
+}
+
+// verifiedGroup is empty for an unverified attempt.
+func (e *enrollment) verifiedGroup() string {
+	if e.Verified {
+		return e.Group
+	}
+	return ""
 }
 
 // binding stays after revocation, without its token, so a retried revocation
@@ -101,26 +111,32 @@ type bindingStore struct {
 	now    func() time.Time
 }
 
-func openBindingStore(path string, keys *keyring, limits limits, now func() time.Time) (*bindingStore, error) {
-	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: time.Second})
-	if err != nil {
-		return nil, err
-	}
-	err = db.Update(func(tx *bbolt.Tx) error {
-		for _, name := range [][]byte{metaBucket, enrollmentBucket, bindingBucket, memberBucket, expiryBucket} {
-			if _, err := tx.CreateBucketIfNotExists(name); err != nil {
+// createBindingStore makes a new store and refuses to touch an existing file.
+func createBindingStore(path string, keys *keyring, limits limits, now func() time.Time) (*bindingStore, error) {
+	return bindingStoreAt(path, os.O_CREATE|os.O_EXCL, func(tx *bbolt.Tx) error {
+		for _, name := range [][]byte{metaBucket, enrollmentBucket, bindingBucket, memberBucket, deviceBucket, countBucket, expiryBucket} {
+			if _, err := tx.CreateBucket(name); err != nil {
 				return err
 			}
 		}
 		meta := tx.Bucket(metaBucket)
-		format := meta.Get([]byte("format"))
-		if format == nil {
-			if err := meta.Put([]byte("store_check"), keys.storeCheck); err != nil {
-				return err
-			}
-			return meta.Put([]byte("format"), []byte(storeFormat))
+		if err := meta.Put([]byte("store_check"), keys.storeCheck); err != nil {
+			return err
 		}
-		if string(format) != storeFormat {
+		return meta.Put([]byte("format"), []byte(storeFormat))
+	}, keys, limits, now)
+}
+
+// openBindingStore opens an existing store. It never creates one, because an
+// unmounted volume or a wrong path would then look like an empty store, and
+// every installation would be told to re-enroll.
+func openBindingStore(path string, keys *keyring, limits limits, now func() time.Time) (*bindingStore, error) {
+	return bindingStoreAt(path, 0, func(tx *bbolt.Tx) error {
+		meta := tx.Bucket(metaBucket)
+		if meta == nil {
+			return errors.New("the file is not a binding store")
+		}
+		if string(meta.Get([]byte("format"))) != storeFormat {
 			return errors.New("the binding store has an unsupported format")
 		}
 		// With the wrong key every capability would look forged, and every
@@ -129,8 +145,21 @@ func openBindingStore(path string, keys *keyring, limits limits, now func() time
 			return errors.New("the binding store was created with a different master key")
 		}
 		return nil
+	}, keys, limits, now)
+}
+
+func bindingStoreAt(path string, create int, prepare func(*bbolt.Tx) error, keys *keyring, limits limits, now func() time.Time) (*bindingStore, error) {
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{
+		Timeout: time.Second,
+		// bbolt always asks to create the file.
+		OpenFile: func(name string, flag int, mode fs.FileMode) (*os.File, error) {
+			return os.OpenFile(name, flag&^os.O_CREATE|create, mode)
+		},
 	})
 	if err != nil {
+		return nil, err
+	}
+	if err := db.Update(prepare); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -180,7 +209,6 @@ func (s *bindingStore) begin(a attempt, proof string) (record enrollment, create
 			Challenge:   temporaryFailure,
 			ExpiresAtMS: now.Add(s.limits.challengeLifetime).UnixMilli(),
 		}
-		pool := s.limits.pendingUnverified
 		if a.authorizer == "" {
 			// An installation ID is public, so claiming one gives no access to
 			// the group, quota or bindings its owner already has.
@@ -193,7 +221,7 @@ func (s *bindingStore) begin(a attempt, proof string) (record enrollment, create
 			if !b.live(now) || b.InstallationID != a.installationID {
 				return errBindingUnavailable
 			}
-			record.Group, record.Verified, pool = b.Group, true, s.limits.pendingVerified
+			record.Group, record.Verified = b.Group, true
 			if a.supersede {
 				record.Replaces = a.authorizer
 			}
@@ -206,7 +234,7 @@ func (s *bindingStore) begin(a attempt, proof string) (record enrollment, create
 		if s.overQuota(members, &record) {
 			return errQuotaExceeded
 		}
-		if attemptCount(tx, record.Verified) >= uint64(pool) {
+		if s.poolFull(tx, record.verifiedGroup()) {
 			return rateLimited{s.limits.challengeLifetime}
 		}
 		created = true
@@ -233,6 +261,20 @@ func (s *bindingStore) challenged(a attempt, proof string, result outcome) error
 	})
 }
 
+// proven reports whether the caller presented a live attempt's proof.
+func (s *bindingStore) proven(a attempt, proof string) (proven bool, err error) {
+	err = s.db.View(func(tx *bbolt.Tx) error {
+		e, err := getRecord[enrollment](tx, enrollmentBucket, a.key())
+		proven = err == nil && e != nil && s.now().UnixMilli() < e.ExpiresAtMS && s.matches(e, a, proof)
+		return err
+	})
+	return proven, err
+}
+
+func (s *bindingStore) matches(e *enrollment, a attempt, proof string) bool {
+	return hmac.Equal(e.DeviceKey, s.keys.deviceKey(a.device)) && hmac.Equal(e.ProofHash, proofHash(proof))
+}
+
 // complete exchanges a proof for its one binding. Repeating it recovers the
 // same binding while that binding is live.
 func (s *bindingStore) complete(a attempt, proof string) (grant, error) {
@@ -243,7 +285,7 @@ func (s *bindingStore) complete(a attempt, proof string) (grant, error) {
 		if err != nil {
 			return err
 		}
-		if e == nil || !hmac.Equal(e.DeviceKey, device) || !hmac.Equal(e.ProofHash, proofHash(proof)) {
+		if e == nil || !s.matches(e, a, proof) {
 			return errEnrollmentUnavailable
 		}
 		if e.BindingID != "" {
@@ -283,6 +325,11 @@ func (s *bindingStore) complete(a attempt, proof string) (grant, error) {
 				return err
 			}
 		}
+		// Only the device's holder gets this far, so a stranger can neither use
+		// up a device's bindings nor learn how many it has.
+		if deviceBindings(tx, device, now) >= s.limits.bindingsPerDevice {
+			return errQuotaExceeded
+		}
 
 		id := randomID(16)
 		b := &binding{
@@ -300,6 +347,9 @@ func (s *bindingStore) complete(a attempt, proof string) (grant, error) {
 			return err
 		}
 		if err := tx.Bucket(memberBucket).Put(memberKey(b.Group, b.DeviceKey), []byte(id)); err != nil {
+			return err
+		}
+		if err := tx.Bucket(deviceBucket).Put(deviceEntry(b.DeviceKey, id), nil); err != nil {
 			return err
 		}
 		completed := *e
@@ -339,68 +389,81 @@ func (s *bindingStore) overQuota(members map[string]string, e *enrollment) bool 
 	return remaining >= s.limits.bindingsPerInstallation
 }
 
-func (s *bindingStore) update(change func(*bbolt.Tx, time.Time) error) error {
-	return s.db.Update(func(tx *bbolt.Tx) error {
-		now := s.now()
-		if err := sweep(tx, now); err != nil {
-			return err
-		}
-		return change(tx, now)
-	})
+// poolFull applies the limits on retained attempts.
+func (s *bindingStore) poolFull(tx *bbolt.Tx, verifiedGroup string) bool {
+	if verifiedGroup == "" {
+		return attemptCount(tx, unverifiedCount) >= s.limits.pendingUnverified
+	}
+	return attemptCount(tx, verifiedCount) >= s.limits.pendingVerified ||
+		attemptCount(tx, groupCount(verifiedGroup)) >= s.limits.pendingPerInstallation
 }
 
-func sweep(tx *bbolt.Tx, now time.Time) error {
+func (s *bindingStore) update(change func(*bbolt.Tx, time.Time) error) error {
+	if err := s.sweep(); err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bbolt.Tx) error { return change(tx, s.now()) })
+}
+
+// sweep removes every expired record. It commits before the change that called
+// it, so refusing that change cannot bring the records back. Batches let other
+// writers in between.
+func (s *bindingStore) sweep() error {
+	now := s.now()
+	for {
+		due := false
+		if err := s.db.View(func(tx *bbolt.Tx) error {
+			due = len(expiredKeys(tx, now, 1)) > 0
+			return nil
+		}); err != nil || !due {
+			return err
+		}
+		if err := s.db.Update(func(tx *bbolt.Tx) error {
+			for _, k := range expiredKeys(tx, now, sweepBatch) {
+				if err := removeExpired(tx, k); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+}
+
+func expiredKeys(tx *bbolt.Tx, now time.Time, most int) [][]byte {
 	var expired [][]byte
 	cursor := tx.Bucket(expiryBucket).Cursor()
-	for k, _ := cursor.First(); k != nil && len(expired) < sweepBatch; k, _ = cursor.Next() {
+	for k, _ := cursor.First(); k != nil && len(expired) < most; k, _ = cursor.Next() {
 		if int64(binary.BigEndian.Uint64(k)) > now.UnixMilli() {
 			break
 		}
 		expired = append(expired, bytes.Clone(k))
 	}
-	for _, k := range expired {
-		err := removeExpired(tx, k)
-		if errors.Is(err, errCorruptRecord) {
-			// Dropping it keeps one bad record from failing every later write.
-			err = dropExpired(tx, k)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
+	return expired
 }
 
-func dropExpired(tx *bbolt.Tx, k []byte) error {
-	bucket := bindingBucket
-	if k[8] == enrollmentKind {
-		bucket = enrollmentBucket
-	}
-	if err := tx.Bucket(bucket).Delete(k[9:]); err != nil {
-		return err
-	}
-	return tx.Bucket(expiryBucket).Delete(k)
-}
-
+// removeExpired also drops a corrupt record, so that one cannot fail every
+// later write.
 func removeExpired(tx *bbolt.Tx, k []byte) error {
-	kind, key := k[8], k[9:]
+	index, kind, key := tx.Bucket(expiryBucket), k[8], k[9:]
+	bucket := bindingBucket
 	if kind == enrollmentKind {
-		e, err := getRecord[enrollment](tx, enrollmentBucket, key)
-		if err != nil || e == nil {
+		bucket = enrollmentBucket
+		// The index names the group, so even a corrupt attempt gives back its
+		// place in the pool.
+		if err := addAttempts(tx, string(index.Get(k)), -1); err != nil {
 			return err
 		}
-		return putEnrollment(tx, key, e, nil)
-	}
-	b, err := getRecord[binding](tx, bindingBucket, key)
-	if err != nil {
-		return err
-	}
-	if b != nil && !b.Revoked {
+	} else if b, err := getRecord[binding](tx, bindingBucket, key); err == nil && b != nil && !b.Revoked {
 		if err := removeMember(tx, string(key), b); err != nil {
 			return err
 		}
 	}
-	return dropExpired(tx, k)
+	if err := tx.Bucket(bucket).Delete(key); err != nil {
+		return err
+	}
+	return index.Delete(k)
 }
 
 func revokeBinding(tx *bbolt.Tx, id string) error {
@@ -416,6 +479,9 @@ func revokeBinding(tx *bbolt.Tx, id string) error {
 }
 
 func removeMember(tx *bbolt.Tx, id string, b *binding) error {
+	if err := tx.Bucket(deviceBucket).Delete(deviceEntry(b.DeviceKey, id)); err != nil {
+		return err
+	}
 	members, key := tx.Bucket(memberBucket), memberKey(b.Group, b.DeviceKey)
 	if string(members.Get(key)) != id {
 		return nil // a newer binding for the same device owns the entry
@@ -440,13 +506,27 @@ func groupMembers(tx *bbolt.Tx, group string, now time.Time) (map[string]string,
 	return members, nil
 }
 
+// deviceBindings counts a device's live bindings in every group. A corrupt one
+// counts until it expires, but does not stop the device from enrolling again.
+func deviceBindings(tx *bbolt.Tx, device []byte, now time.Time) int {
+	count := 0
+	cursor := tx.Bucket(deviceBucket).Cursor()
+	for k, _ := cursor.Seek(device); bytes.HasPrefix(k, device); k, _ = cursor.Next() {
+		b, err := getRecord[binding](tx, bindingBucket, k[len(device):])
+		if err != nil || b.live(now) {
+			count++
+		}
+	}
+	return count
+}
+
 func liveEnrollment(tx *bbolt.Tx, key []byte, now time.Time) (*enrollment, error) {
 	e, err := getRecord[enrollment](tx, enrollmentBucket, key)
 	if err != nil || e == nil {
 		return nil, err
 	}
 	if now.UnixMilli() >= e.ExpiresAtMS {
-		// The sweep has a backlog. Remove it here so the key can be reused.
+		// It expired since the sweep. Remove it here so the key can be reused.
 		return nil, putEnrollment(tx, key, e, nil)
 	}
 	return e, nil
@@ -459,40 +539,55 @@ func putEnrollment(tx *bbolt.Tx, key []byte, old, changed *enrollment) error {
 		if err := tx.Bucket(expiryBucket).Delete(expiryKey(old.ExpiresAtMS, enrollmentKind, key)); err != nil {
 			return err
 		}
-		if err := addAttempts(tx, old.Verified, -1); err != nil {
+		if err := addAttempts(tx, old.verifiedGroup(), -1); err != nil {
 			return err
 		}
 	}
 	if changed == nil {
 		return tx.Bucket(enrollmentBucket).Delete(key)
 	}
-	if err := tx.Bucket(expiryBucket).Put(expiryKey(changed.ExpiresAtMS, enrollmentKind, key), nil); err != nil {
+	if err := tx.Bucket(expiryBucket).Put(expiryKey(changed.ExpiresAtMS, enrollmentKind, key), []byte(changed.verifiedGroup())); err != nil {
 		return err
 	}
-	if err := addAttempts(tx, changed.Verified, 1); err != nil {
+	if err := addAttempts(tx, changed.verifiedGroup(), 1); err != nil {
 		return err
 	}
 	return putRecord(tx, enrollmentBucket, key, changed)
 }
 
-func attemptCountKey(verified bool) []byte {
-	if verified {
-		return []byte("verified_attempts")
-	}
-	return []byte("unverified_attempts")
-}
+var (
+	unverifiedCount = []byte("unverified")
+	verifiedCount   = []byte("verified")
+)
 
-func attemptCount(tx *bbolt.Tx, verified bool) uint64 {
-	raw := tx.Bucket(metaBucket).Get(attemptCountKey(verified))
+func groupCount(group string) []byte { return []byte("verified\x00" + group) }
+
+func attemptCount(tx *bbolt.Tx, key []byte) int {
+	raw := tx.Bucket(countBucket).Get(key)
 	if len(raw) != 8 {
 		return 0
 	}
-	return binary.BigEndian.Uint64(raw)
+	return int(binary.BigEndian.Uint64(raw))
 }
 
-func addAttempts(tx *bbolt.Tx, verified bool, delta int) error {
-	count := int64(attemptCount(tx, verified)) + int64(delta)
-	return tx.Bucket(metaBucket).Put(attemptCountKey(verified), binary.BigEndian.AppendUint64(nil, uint64(max(count, 0))))
+func addAttempts(tx *bbolt.Tx, verifiedGroup string, delta int) error {
+	keys := [][]byte{unverifiedCount}
+	if verifiedGroup != "" {
+		keys = [][]byte{verifiedCount, groupCount(verifiedGroup)}
+	}
+	for _, key := range keys {
+		count := attemptCount(tx, key) + delta
+		if count <= 0 { // leave nothing behind for a finished group
+			if err := tx.Bucket(countBucket).Delete(key); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := tx.Bucket(countBucket).Put(key, binary.BigEndian.AppendUint64(nil, uint64(count))); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func expiryKey(expiresAtMS int64, kind byte, key []byte) []byte {
@@ -501,6 +596,10 @@ func expiryKey(expiresAtMS int64, kind byte, key []byte) []byte {
 
 func memberKey(group string, deviceKey []byte) []byte {
 	return append([]byte(group+"\x00"), deviceKey...)
+}
+
+func deviceEntry(deviceKey []byte, bindingID string) []byte {
+	return append(bytes.Clone(deviceKey), bindingID...)
 }
 
 // getRecord returns nil if the key is absent. A decoding error could quote the

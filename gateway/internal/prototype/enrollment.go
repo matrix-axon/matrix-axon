@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 	"unicode"
 )
@@ -70,49 +71,80 @@ type sendChallenge func(ctx context.Context, device target, attempt, proof strin
 
 // authority issues, checks and revokes bindings. Rate counts are in memory and
 // start over with the process. Attempts and bindings are durable.
+//
+// A request that presents a capability or proof the gateway issued counts only
+// against what it was issued for. Every other well-formed request counts
+// against its source, so strangers can use up only each other's allowance.
 type authority struct {
-	store     *bindingStore
-	challenge sendChallenge
-	logger    *slog.Logger
+	store      *bindingStore
+	challenge  sendChallenge
+	clientAddr func(*http.Request) netip.Addr
+	logger     *slog.Logger
 
-	unverifiedStarts, verifiedStarts, deviceStarts, bindingSends *limiter
+	// Each endpoint counts separately, so forged sends cannot hold back a
+	// first enrollment from the same source.
+	sendSources, startSources, completeSources, revokeSources *sourceLimiter
+
+	unverifiedStarts                                     *sourceLimiter
+	unverifiedDeviceStarts                               *limiter
+	verifiedStarts, verifiedDeviceStarts                 *limiter
+	bindingSends, bindingRevocations, attemptCompletions *limiter
 }
 
-func newAuthority(store *bindingStore, challenge sendChallenge, logger *slog.Logger) *authority {
+func newAuthority(store *bindingStore, challenge sendChallenge, clientAddr func(*http.Request) netip.Addr, logger *slog.Logger) *authority {
 	limits, now := store.limits, store.now
+	perSource := func(r rate) *sourceLimiter { return newSourceLimiter(r, limits, now) }
 	return &authority{
-		store: store, challenge: challenge, logger: logger,
-		unverifiedStarts: newLimiter(limits.unverifiedStarts, now),
-		verifiedStarts:   newLimiter(limits.verifiedStarts, now),
-		deviceStarts:     newLimiter(limits.deviceStarts, now),
-		bindingSends:     newLimiter(limits.bindingSends, now),
+		store: store, challenge: challenge, clientAddr: clientAddr, logger: logger,
+		sendSources:            perSource(limits.sourceRequests),
+		startSources:           perSource(limits.sourceRequests),
+		completeSources:        perSource(limits.sourceRequests),
+		revokeSources:          perSource(limits.sourceRequests),
+		unverifiedStarts:       perSource(limits.unverifiedStarts),
+		unverifiedDeviceStarts: newOpenLimiter(limits.deviceStarts, limits.openKeys, now),
+		verifiedStarts:         newProvenLimiter(limits.verifiedStarts, now),
+		verifiedDeviceStarts:   newProvenLimiter(limits.deviceStarts, now),
+		bindingSends:           newProvenLimiter(limits.bindingSends, now),
+		bindingRevocations:     newProvenLimiter(limits.provenWrites, now),
+		attemptCompletions:     newProvenLimiter(limits.provenWrites, now),
 	}
 }
 
-// newGatewayHandler mounts the whole private v1 interface. Each endpoint has
-// its own count per source, so a burst of sends cannot hold back a revocation.
-func newGatewayHandler(a *authority, deliver deliverPush, source func(*http.Request) string) http.Handler {
+// newGatewayHandler mounts the whole private v1 interface.
+func newGatewayHandler(a *authority, deliver deliverPush) http.Handler {
 	mux := http.NewServeMux()
-	mount := func(path, name string, next http.Handler) {
-		perSource := newLimiter(a.store.limits.sourceRequests, a.store.now)
-		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			if refuseLimited(w, a.logger, name, perSource.take(source(r))) {
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-	mount(sendPath, "send", newSendHandler(a.authorizeSend, deliver, a.logger))
-	mount(startPath, "enrollment_start", a.startHandler(source))
-	mount(completePath, "enrollment_complete", http.HandlerFunc(a.handleComplete))
-	mount(revokePath, "revoke", http.HandlerFunc(a.handleRevoke))
+	mux.Handle("POST "+sendPath, newSendHandler(a.authorizeSend, deliver, a.logger))
+	mux.HandleFunc("POST "+startPath, a.handleStart)
+	mux.HandleFunc("POST "+completePath, a.handleComplete)
+	mux.HandleFunc("POST "+revokePath, a.handleRevoke)
 	return mux
 }
 
-// authorizeSend is the durable resolver behind the send handler. Only a caller
-// holding the capability can spend the binding's allowance.
-func (a *authority) authorizeSend(_ context.Context, authorization, installationID, bindingID string) (target, error) {
-	b, err := a.authorized(authorization, installationID, bindingID)
+func (a *authority) source(r *http.Request) source { return sourceOf(a.clientAddr(r)) }
+
+// refuse answers a caller who proved nothing, unless its source is over the
+// limit, in which case that is the answer.
+func (a *authority) refuse(r *http.Request, sources *sourceLimiter, answer error) error {
+	if err := sources.take(a.source(r)); err != nil {
+		return err
+	}
+	return answer
+}
+
+func (a *authority) holdsCapability(r *http.Request, installationID, bindingID string) bool {
+	return a.store.keys.authorizes(r.Header.Get("Authorization"), installationID, bindingID)
+}
+
+// authorizeSend is the durable resolver behind the send handler. It refuses a
+// forged capability without reading the store.
+func (a *authority) authorizeSend(r *http.Request, installationID, bindingID string) (target, error) {
+	if !a.holdsCapability(r, installationID, bindingID) {
+		return target{}, a.refuse(r, a.sendSources, errBindingUnavailable)
+	}
+	if err := a.bindingSends.take(bindingID); err != nil {
+		return target{}, err
+	}
+	b, err := a.store.lookup(installationID, bindingID)
 	if err != nil {
 		return target{}, err
 	}
@@ -120,71 +152,70 @@ func (a *authority) authorizeSend(_ context.Context, authorization, installation
 	if err != nil {
 		return target{}, err
 	}
-	if err := a.bindingSends.take(bindingID); err != nil {
-		return target{}, err
-	}
 	return target{provider: b.Provider, token: token, recheck: func() error {
 		_, err := a.store.lookup(installationID, bindingID)
+		if err != nil {
+			// The adapter answers with an outcome alone, so log a fault here.
+			failed(a.logger, "send", err)
+		}
 		return err
 	}}, nil
 }
 
-// authorized refuses a forged capability without reading the store.
-func (a *authority) authorized(authorization, installationID, bindingID string) (*binding, error) {
-	if !a.store.keys.authorizes(authorization, installationID, bindingID) {
-		return nil, errBindingUnavailable
-	}
-	return a.store.lookup(installationID, bindingID)
-}
-
-func (a *authority) startHandler(source func(*http.Request) string) http.HandlerFunc {
+func (a *authority) handleStart(w http.ResponseWriter, r *http.Request) {
 	const name = "enrollment_start"
-	return func(w http.ResponseWriter, r *http.Request) {
-		var request startRequest
-		ok := decodeRequest(w, r, maxEnrollmentBytes, &request)
-		device, valid := request.device()
-		authorization := r.Header.Get("Authorization")
-		if !ok || !valid || !request.authorizationMatches(authorization) {
-			http.Error(w, "invalid enrollment request", http.StatusBadRequest)
+	var request startRequest
+	ok := decodeRequest(w, r, maxEnrollmentBytes, &request)
+	device, valid := request.device()
+	if !ok || !valid || !request.authorizationMatches(r.Header.Get("Authorization")) {
+		http.Error(w, "invalid enrollment request", http.StatusBadRequest)
+		return
+	}
+	result, err := a.start(r, attempt{
+		installationID: request.InstallationID, attemptID: request.AttemptID, device: device,
+		authorizer: request.AuthorizingBindingID, supersede: request.Supersede,
+	})
+	if err != nil {
+		if refuseLimited(w, a.logger, name, err) {
 			return
 		}
-		result, err := a.start(r.Context(), source(r), authorization, attempt{
-			installationID: request.InstallationID, attemptID: request.AttemptID, device: device,
-			authorizer: request.AuthorizingBindingID, supersede: request.Supersede,
-		})
-		if err != nil {
-			if refuseLimited(w, a.logger, name, err) {
-				return
-			}
-			result = startResult{Outcome: failed(a.logger, name, err).Outcome}
-		}
-		result.AttemptID = request.AttemptID
-		respond(w, a.logger, name, result.Outcome, result)
+		result = startResult{Outcome: failed(a.logger, name, err).Outcome}
 	}
+	result.AttemptID = request.AttemptID
+	respond(w, a.logger, name, result.Outcome, result)
 }
 
-func (a *authority) start(ctx context.Context, source, authorization string, request attempt) (startResult, error) {
-	// Verified and unverified callers never share an allowance. A stranger who
-	// learns a device token or an installation ID cannot use up the owner's.
-	pool := "unverified "
+// admitStart applies the rate limits. Verified and unverified callers never
+// share an allowance. A stranger who learns a device token or an installation
+// ID cannot use up the owner's.
+func (a *authority) admitStart(r *http.Request, request attempt) error {
+	device := string(a.store.keys.deviceKey(request.device))
 	if request.authorizer == "" {
-		if err := a.unverifiedStarts.take(source); err != nil {
-			return startResult{}, err
+		if err := a.refuse(r, a.startSources, nil); err != nil {
+			return err
 		}
-	} else {
-		b, err := a.authorized(authorization, request.installationID, request.authorizer)
-		if err != nil {
-			return startResult{}, err
+		if err := a.unverifiedStarts.take(a.source(r)); err != nil {
+			return err
 		}
-		if err := a.verifiedStarts.take(b.Group); err != nil {
-			return startResult{}, err
-		}
-		pool = b.Group + " "
+		return a.unverifiedDeviceStarts.take(device)
 	}
-	if err := a.deviceStarts.take(pool + string(a.store.keys.deviceKey(request.device))); err != nil {
+	if !a.holdsCapability(r, request.installationID, request.authorizer) {
+		return a.refuse(r, a.startSources, errBindingUnavailable)
+	}
+	b, err := a.store.lookup(request.installationID, request.authorizer)
+	if err != nil {
+		return a.refuse(r, a.startSources, err) // there is no live group to count against
+	}
+	if err := a.verifiedStarts.take(b.Group); err != nil {
+		return err
+	}
+	return a.verifiedDeviceStarts.take(b.Group + " " + device)
+}
+
+func (a *authority) start(r *http.Request, request attempt) (startResult, error) {
+	if err := a.admitStart(r, request); err != nil {
 		return startResult{}, err
 	}
-
 	proof := randomID(32)
 	record, created, err := a.store.begin(request, proof)
 	if err != nil {
@@ -193,7 +224,7 @@ func (a *authority) start(ctx context.Context, source, authorization string, req
 	if !created {
 		return startResult{Outcome: record.Challenge, ExpiresAtMS: record.ExpiresAtMS}, nil
 	}
-	result := a.challenge(ctx, request.device, request.attemptID, proof).Outcome
+	result := a.challenge(r.Context(), request.device, request.attemptID, proof).Outcome
 	if err := a.store.challenged(request, proof, result); err != nil {
 		// The attempt keeps its first outcome and still expires on time.
 		a.logger.Error("gateway fault", "operation", "enrollment_start", "error", err.Error())
@@ -214,15 +245,33 @@ func (a *authority) handleComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := completeResult{AttemptID: request.AttemptID, Outcome: enrolled}
-	issued, err := a.store.complete(attempt{
+	issued, err := a.complete(r, attempt{
 		installationID: request.InstallationID, attemptID: request.AttemptID, device: device,
 	}, request.Challenge)
 	if err != nil {
+		if refuseLimited(w, a.logger, name, err) {
+			return
+		}
 		result.Outcome = failed(a.logger, name, err).Outcome
 	} else {
 		result.BindingID, result.Capability, result.ExpiresAtMS = issued.bindingID, issued.capability, issued.expiresAtMS
 	}
 	respond(w, a.logger, name, result.Outcome, result)
+}
+
+// complete refuses a wrong proof without waiting for the store's writer.
+func (a *authority) complete(r *http.Request, request attempt, proof string) (grant, error) {
+	proven, err := a.store.proven(request, proof)
+	if err != nil {
+		return grant{}, err
+	}
+	if !proven {
+		return grant{}, a.refuse(r, a.completeSources, errEnrollmentUnavailable)
+	}
+	if err := a.attemptCompletions.take(string(request.key())); err != nil {
+		return grant{}, err
+	}
+	return a.store.complete(request, proof)
 }
 
 func (a *authority) handleRevoke(w http.ResponseWriter, r *http.Request) {
@@ -234,14 +283,23 @@ func (a *authority) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := revokeResult{BindingID: request.BindingID, Outcome: revoked}
-	err := errBindingUnavailable
-	if a.store.keys.authorizes(r.Header.Get("Authorization"), request.InstallationID, request.BindingID) {
-		err = a.store.revoke(request.InstallationID, request.BindingID)
-	}
-	if err != nil {
+	if err := a.revoke(r, request); err != nil {
+		if refuseLimited(w, a.logger, name, err) {
+			return
+		}
 		result.Outcome = failed(a.logger, name, err).Outcome
 	}
 	respond(w, a.logger, name, result.Outcome, result)
+}
+
+func (a *authority) revoke(r *http.Request, request revokeRequest) error {
+	if !a.holdsCapability(r, request.InstallationID, request.BindingID) {
+		return a.refuse(r, a.revokeSources, errBindingUnavailable)
+	}
+	if err := a.bindingRevocations.take(request.BindingID); err != nil {
+		return err
+	}
+	return a.store.revoke(request.InstallationID, request.BindingID)
 }
 
 // authorizationMatches rejects a half-supplied authorization, which would
