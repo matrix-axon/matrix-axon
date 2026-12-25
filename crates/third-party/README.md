@@ -126,6 +126,21 @@ Awaiting `CreateStore` directly uses the same two steps with the SDK's default c
 On SDK upgrades, run `cargo test -p axon-sync --lib secret_storage_publication` and check that selecting the default key is still the final request.
 Remove the patch when the SDK exposes an equivalent boundary.
 
+## Reactions, poll votes and redactions in unread counts
+
+Apply `matrix-sdk-unread-reactions.patch` to the SDK after the earlier SDK patches.
+It changes only `src/event_cache/caches/read_receipts.rs`, which no other patch touches.
+
+The stock 0.21.0 crate counts any event whose push actions notify.
+A room rule such as "All messages" matches every event type, so removing a reaction raised the unread count with nothing new to read ([issue 1639](https://github.com/matrix-axon/matrix-axon/issues/1639)).
+The patch leaves reactions, poll votes and redactions out of all three counts.
+An encrypted reaction is recognized by its cleartext `m.annotation` relation, so it is left out even without its room key.
+An encrypted poll vote has no such marker, so it still counts until it is decrypted.
+
+No upstream issue was found.
+On an upgrade, run `cargo test -p axon-sync --test unread_counts`, and in the patched upstream checkout `cargo test --locked -p matrix-sdk --features testing --lib read_receipts`.
+Remove the patch once a released SDK passes both.
+
 ## Authenticated Megolm replay guard
 
 Apply `megolm-replay-crypto.patch` after `room-key-withheld-crypto.patch` in the crypto crate.

@@ -16,8 +16,9 @@
 //! It answers `/versions` at once, as Synapse does, which is what lets offline
 //! mode restart the failing pass straight away.
 
+mod common;
+
 use std::{
-    collections::HashMap,
     net::SocketAddr,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -26,18 +27,8 @@ use std::{
     time::Duration,
 };
 
-use axum::{
-    extract::{Query, State as AxumState},
-    http::StatusCode,
-    routing::{get, post},
-    Json, Router,
-};
-use matrix_sdk::{
-    authentication::matrix::MatrixSession,
-    ruma::{api::MatrixVersion, room_id, user_id},
-    store::RoomLoadSettings,
-    Client, RoomState, SessionMeta, SessionTokens,
-};
+use axum::{routing::post, Json};
+use matrix_sdk::{ruma::room_id, RoomState};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use serde_json::{json, Value};
 
@@ -156,20 +147,7 @@ impl Homeserver {
 }
 
 async fn serve(homeserver: Arc<Homeserver>) -> SocketAddr {
-    let router = Router::new()
-        .route(
-            "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
-            post(
-                |AxumState(homeserver): AxumState<Arc<Homeserver>>,
-                 Query(query): Query<HashMap<String, String>>,
-                 Json(body): Json<Value>| async move {
-                    // A long poll would wait here; a short pause keeps the
-                    // loop from spinning.
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                    Json(homeserver.sliding_sync(query.get("pos").cloned(), &body))
-                },
-            ),
-        )
+    let router = common::homeserver(move |since, body| homeserver.sliding_sync(since, &body))
         .route(
             "/_matrix/client/v3/rooms/{room_id}/leave",
             post(|| async { Json(json!({})) }),
@@ -177,57 +155,14 @@ async fn serve(homeserver: Arc<Homeserver>) -> SocketAddr {
         .route(
             "/_matrix/client/v3/rooms/{room_id}/forget",
             post(|| async { Json(json!({})) }),
-        )
-        .route(
-            "/_matrix/client/versions",
-            get(|| async { Json(json!({ "versions": ["v1.11"] })) }),
-        )
-        // Key uploads, key queries and account data: none of them matter
-        // here, and the SDK carries on when they fail.
-        .fallback(|| async {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "errcode": "M_UNRECOGNIZED", "error": "not served" })),
-            )
-        })
-        .with_state(homeserver);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    addr
-}
-
-async fn client_for(addr: SocketAddr) -> Client {
-    let client = Client::builder()
-        .homeserver_url(format!("http://{addr}"))
-        .server_versions([MatrixVersion::V1_11])
-        .build()
-        .await
-        .expect("client against the stand-in homeserver");
-    client
-        .matrix_auth()
-        .restore_session(
-            MatrixSession {
-                meta: SessionMeta {
-                    user_id: user_id!("@me:localhost").to_owned(),
-                    device_id: "MEDEVICE".into(),
-                },
-                tokens: SessionTokens {
-                    access_token: "me-token".to_owned(),
-                    refresh_token: None,
-                },
-            },
-            RoomLoadSettings::default(),
-        )
-        .await
-        .expect("restore a session");
-    client
+        );
+    common::serve(router).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn declining_an_invite_keeps_sync_running() {
     let homeserver = Arc::new(Homeserver::default());
-    let client = client_for(serve(homeserver.clone()).await).await;
+    let client = common::client_for(serve(homeserver.clone()).await).await;
     let room_id = room_id!("!declined:localhost");
 
     // As `run_account` builds it.
