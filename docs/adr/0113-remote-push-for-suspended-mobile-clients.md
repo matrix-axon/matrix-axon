@@ -100,6 +100,7 @@ The message is eligible when all of these hold:
 The router does not parse Matrix push rules itself.
 The count rise is that decision, and it is already the user's policy.
 The SDK evaluates the account's `m.push_rules` into push actions, then counts an action that notifies as `notification_count` and an action with the highlight tweak as `highlight_count`.
+*(Amended by issue #1639.)* Reactions, poll votes and redactions are the exception: they never count, whatever their actions ([ADR 0070](0070-server-derived-unread-counts.md)).
 ADR 0070 stores those two numbers.
 A room another client has muted, or a ruleset that notifies only on mentions and keywords, produces no count rise for the messages it suppressed, so this router does not wake for them.
 A count that moves with no eligible message in hand does not wake anyone: receipt reconciliation and membership noise are not alerts.
