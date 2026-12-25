@@ -555,6 +555,19 @@ describe('SettingsPage', () => {
     expect(services.settings.favoritesByActivity.value).toBe(false)
   })
 
+  it('turns asking before marking shown rooms read off and on', () => {
+    const services = testServices()
+    const { getByLabelText } = settingsAt('/settings/general', services)
+    const box = getByLabelText(
+      'Ask before marking shown rooms as read',
+    ) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    expect(services.settings.confirmMarkShownRead.value).toBe(false)
+    fireEvent.click(box)
+    expect(services.settings.confirmMarkShownRead.value).toBe(true)
+  })
+
   it('toggles hidden deleted messages off by default', () => {
     const services = testServices()
     const { getByLabelText } = settingsAt('/settings/general', services)
@@ -915,6 +928,20 @@ describe('SettingsPage', () => {
         eventId: '$latest',
         originTs: 200,
       })
+    })
+
+    it('asks even when the room list does not, and offers no way out of it', async () => {
+      const sent = unreadRooms(() => HttpResponse.json({ data: [] }))
+      const services = testServices()
+      services.settings.confirmMarkShownRead.value = false
+      const { findByRole } = settingsAt('/settings/general', services)
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      const dialog = await findByRole('dialog', {
+        name: 'Mark 1 room as read?',
+      })
+      expect(within(dialog).queryByRole('checkbox')).toBeNull()
+      expect(sent).toEqual([])
     })
 
     it('says so and keeps the badge when the room fails', async () => {

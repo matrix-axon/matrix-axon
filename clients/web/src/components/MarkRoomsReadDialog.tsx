@@ -1,3 +1,4 @@
+import { useRef, useState } from 'preact/hooks'
 import { useShortcuts } from '../shortcuts'
 import { roomCount } from '../stores/mark-read'
 import { BodyPortal } from './BodyPortal'
@@ -13,14 +14,26 @@ export function MarkRoomsReadDialog({
   restoreTo,
   onCancel,
   onConfirm,
+  onDontAskAgain,
 }: {
   count: number
   /** Where the focus goes on close, when the opener may be gone by then. */
   restoreTo?: () => HTMLElement | null
   onCancel: () => void
   onConfirm: () => void
+  /**
+   * Offers a "Don't ask again" box. Called just before `onConfirm` when the
+   * box is checked, and never on cancel.
+   */
+  onDontAskAgain?: () => void
 }) {
-  const { containerRef } = useModalFocus<HTMLDivElement>({ restoreTo })
+  const [dontAsk, setDontAsk] = useState(false)
+  const cancelButton = useRef<HTMLButtonElement>(null)
+  const { containerRef } = useModalFocus<HTMLDivElement>({
+    restoreTo,
+    // Not the box, which comes first.
+    initialFocus: () => cancelButton.current,
+  })
   useShortcuts(
     {
       Escape: (event) => {
@@ -46,11 +59,38 @@ export function MarkRoomsReadDialog({
             This can&apos;t be undone. Other people will see that you have read
             their messages.
           </p>
+          {onDontAskAgain !== undefined && (
+            <div>
+              <label class="setting-row">
+                <input
+                  type="checkbox"
+                  checked={dontAsk}
+                  aria-describedby="mark-read-dont-ask"
+                  onChange={(event) => setDontAsk(event.currentTarget.checked)}
+                />
+                Don&apos;t ask again
+              </label>
+              <p id="mark-read-dont-ask" class="muted setting-detail">
+                You can change this in Settings → General.
+              </p>
+            </div>
+          )}
           <div class="dialog-actions">
-            <button type="button" class="ghost" onClick={onCancel}>
+            <button
+              ref={cancelButton}
+              type="button"
+              class="ghost"
+              onClick={onCancel}
+            >
               Cancel
             </button>
-            <button type="button" onClick={onConfirm}>
+            <button
+              type="button"
+              onClick={() => {
+                if (dontAsk) onDontAskAgain?.()
+                onConfirm()
+              }}
+            >
               Mark as read
             </button>
           </div>

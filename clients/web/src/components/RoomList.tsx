@@ -1039,6 +1039,7 @@ export function RoomList() {
           }
           onCancel={() => setMarkingRead(null)}
           onConfirm={() => void markShownRead(markingRead)}
+          onDontAskAgain={() => (settings.confirmMarkShownRead.value = false)}
         />
       )}
       {/* Always here: a live region is only announced for a change to it, and
@@ -1180,6 +1181,12 @@ export function RoomList() {
                 title="Mark shown rooms as read"
                 aria-label="Mark shown rooms as read"
                 onClick={() => {
+                  if (!settings.confirmMarkShownRead.peek()) {
+                    // The button is about to go, and would take the focus.
+                    actionsMenu.current?.querySelector('summary')?.focus()
+                    void markShownRead(unreadShown)
+                    return
+                  }
                   markReadConfirmed.current = false
                   setMarkingRead(unreadShown)
                 }}

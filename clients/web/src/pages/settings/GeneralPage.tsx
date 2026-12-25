@@ -373,6 +373,20 @@ export function RoomSettings() {
       <label class="setting-row">
         <input
           type="checkbox"
+          checked={settings.confirmMarkShownRead.value}
+          onChange={(event) =>
+            (settings.confirmMarkShownRead.value = event.currentTarget.checked)
+          }
+        />
+        Ask before marking shown rooms as read
+      </label>
+      <p class="muted">
+        Applies to the check-mark button above the room list. Marking rooms as
+        read can&apos;t be undone. Mark all as read, below, always asks.
+      </p>
+      <label class="setting-row">
+        <input
+          type="checkbox"
           checked={settings.cacheRoomList.value}
           onChange={(event) =>
             (settings.cacheRoomList.value = event.currentTarget.checked)

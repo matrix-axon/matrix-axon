@@ -1245,6 +1245,50 @@ describe('RoomList', () => {
       expect(document.activeElement?.getAttribute('aria-label')).toBe('Rooms')
     })
 
+    it('stops asking once told not to, but not when that is canceled', async () => {
+      let settings!: ReturnType<typeof testServices>['settings']
+      const page = renderPage([unread(OPS), unread(OTHER)], (services) => {
+        settings = services.settings
+      })
+      const sent = captureMarked()
+      await page.findByText('Ops')
+      fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+      const dontAsk = () =>
+        page.getByRole('checkbox', {
+          name: "Don't ask again",
+        }) as HTMLInputElement
+
+      fireEvent.click(await page.findByRole('button', { name: NAME }))
+      expect(document.activeElement?.textContent).toBe('Cancel')
+      fireEvent.click(dontAsk())
+      fireEvent.click(page.getByRole('button', { name: 'Cancel' }))
+      expect(settings.confirmMarkShownRead.value).toBe(true)
+
+      fireEvent.click(page.getByRole('button', { name: NAME }))
+      expect(dontAsk().checked).toBe(false)
+      fireEvent.click(dontAsk())
+      expect(settings.confirmMarkShownRead.value).toBe(true)
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+      expect(settings.confirmMarkShownRead.value).toBe(false)
+      await waitFor(() => expect(sent).toHaveLength(2))
+    })
+
+    it('clears at once, keeping the focus, when set not to ask', async () => {
+      const page = renderPage([unread(OPS), LOUNGE], ({ settings }) => {
+        settings.confirmMarkShownRead.value = false
+      })
+      const sent = captureMarked()
+      await page.findByText('Ops')
+      fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+      fireEvent.click(await page.findByRole('button', { name: NAME }))
+
+      expect(page.queryByRole('dialog')).toBeNull()
+      expect(await page.findByText('Marked 1 room as read')).toBeTruthy()
+      expect(sent).toEqual([ref(OPS)])
+      expect(page.queryByRole('button', { name: NAME })).toBeNull()
+      expect(document.activeElement?.getAttribute('aria-label')).toBe('Rooms')
+    })
+
     it('leaves the other accounts alone when one is selected', async () => {
       const page = renderPage([unread(OPS), unread(OTHER)])
       const sent = captureMarked()

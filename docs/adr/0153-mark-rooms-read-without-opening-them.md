@@ -59,10 +59,12 @@ Other people in the room see that it was read, as they do when the user opens it
 
 - Send only rooms the user asked to clear, from a room list that is up to date.
   A list restored from cache can show one unread message where there are now ten, and all ten would be marked read.
-- Ask for confirmation. A receipt cannot be taken back.
+- Ask for confirmation by default. A receipt cannot be taken back.
+  A client may let the user turn the question off for the rooms on screen, if they can turn it on again.
+  Marking every room read, as Settings does, always asks.
 - Put a badge back when its room's result is an error.
 
-A message that arrives between the user's confirmation and the receipt is marked read with the rest.
+A message that arrives between the user's request and the receipt is marked read with the rest.
 Closing that would mean naming, per room, the last event the client knew of.
 The room list cannot do that reliably, as described above.
 

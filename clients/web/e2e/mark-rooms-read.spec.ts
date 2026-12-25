@@ -10,7 +10,7 @@ import { ACCOUNT_ID, signIn } from './helpers'
 const NAME = 'Mark shown rooms as read'
 
 /** A server whose counts fall only when a room is marked read through it. */
-async function serveUnreadRooms(page: Page): Promise<void> {
+async function serveUnreadRooms(page: Page): Promise<Set<string>> {
   const unread = new Set(['!a:hs', '!b:hs'])
   await page.route(
     (url) => url.pathname === '/v1/rooms',
@@ -41,6 +41,7 @@ async function serveUnreadRooms(page: Page): Promise<void> {
       })
     },
   )
+  return unread
 }
 
 test('clears the unread rooms, and they stay read after a reload', async ({
@@ -82,4 +83,43 @@ test('clears the unread rooms, and they stay read after a reload', async ({
   await page.getByRole('button', { name: 'All rooms', exact: true }).click()
   await expect(names).toHaveCount(3)
   await expect(page.locator('.unread-count')).toHaveCount(0)
+})
+
+test("stops asking after Don't ask again, until Settings turns it back on", async ({
+  page,
+}) => {
+  await signIn(page)
+  const unread = await serveUnreadRooms(page)
+  await page.goto('/')
+  const button = page.getByRole('button', { name: NAME })
+  const names = page.locator('.room-row .room-name')
+  await page.getByRole('button', { name: 'Unread', exact: true }).click()
+  await button.click()
+  const dialog = page.getByRole('dialog', { name: 'Mark 2 rooms as read?' })
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('checkbox', { name: "Don't ask again" }).check()
+  await dialog.getByRole('button', { name: 'Mark as read' }).click()
+  await expect(names).toHaveCount(0)
+
+  // The choice outlasts a reload: the next press clears without a dialog.
+  unread.add('!a:hs')
+  await page.evaluate(() => location.reload())
+  await expect(names).toHaveCount(1)
+  await button.click()
+  await expect(names).toHaveCount(0)
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.locator('.room-actions-menu summary')).toBeFocused()
+
+  await page.goto('/settings/general')
+  const ask = page.getByRole('checkbox', {
+    name: 'Ask before marking shown rooms as read',
+  })
+  await expect(ask).not.toBeChecked()
+  await ask.check()
+  unread.add('!a:hs')
+  await page.goto('/')
+  await button.click()
+  await expect(
+    page.getByRole('dialog', { name: 'Mark 1 room as read?' }),
+  ).toBeVisible()
 })
