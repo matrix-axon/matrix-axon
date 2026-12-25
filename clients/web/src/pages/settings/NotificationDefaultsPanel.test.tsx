@@ -580,6 +580,89 @@ it('keeps a refused keyword in the field until it is edited and added', async ()
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
+it('keeps a refused keyword in the field while another is removed', async () => {
+  const keywords: Record<string, string[]> = { [ALICE]: ['axon', 'release'] }
+  let refusing = true
+  await panel([account(ALICE, '@alice:hs')], ALL, {
+    keywords,
+    refuses: () => refusing,
+  })
+  await screen.findByText('axon')
+  const alice = group('Notifications for @alice:hs')
+  add(alice, 'deploy')
+  await screen.findByRole('alert')
+  await waitFor(() => expect(field(alice).readOnly).toBe(false))
+
+  // What the server asks for when the account has as many as it can.
+  refusing = false
+  fireEvent.click(within(alice).getByRole('button', { name: 'Remove axon' }))
+  await waitFor(() => expect(listed(alice)).toEqual(['release']))
+  await waitFor(() => expect(field(alice).readOnly).toBe(false))
+  expect(field(alice).value).toBe('deploy')
+
+  fireEvent.submit(field(alice).form!)
+  await waitFor(() => expect(field(alice).value).toBe(''))
+  expect(keywords[ALICE]).toEqual(['release', 'deploy'])
+})
+
+it('keeps a keyword one account refused while that account changes', async () => {
+  const keywords: Record<string, string[]> = { [ALICE]: [], [BOB]: ['axon'] }
+  let refusing = true
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+    refuses: (id) => refusing && id === BOB,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  add(all, 'deploy', name)
+  await within(all).findByRole('alert')
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+
+  refusing = false
+  const bob = group('Notifications for @bob:hs')
+  fireEvent.click(within(bob).getByRole('button', { name: 'Remove axon' }))
+  await waitFor(() => expect(listed(bob)).toEqual([]))
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+  expect(field(all, name).value).toBe('deploy')
+
+  // Added on that account alone, it is now on every account.
+  add(bob, 'Deploy')
+  await waitFor(() => expect(field(all, name).value).toBe(''))
+  expect(keywords).toEqual({ [ALICE]: ['deploy'], [BOB]: ['Deploy'] })
+})
+
+it('lists a keyword spelled differently once and removes every spelling', async () => {
+  const keywords = { [ALICE]: ['Axon', 'deploy'], [BOB]: ['axon', 'release'] }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  expect(listed(all)).toEqual([
+    'axon from every account',
+    'deploy from every account',
+    'release from every account',
+  ])
+  fireEvent.click(within(all).getByRole('button', { name: 'Remove all' }))
+  within(all).getByText('Remove all 3 keywords from every account?')
+  fireEvent.click(within(all).getByRole('button', { name: 'Cancel' }))
+
+  fireEvent.click(
+    within(all).getByRole('button', { name: 'Remove axon from every account' }),
+  )
+  await waitFor(() =>
+    expect(keywords).toEqual({ [ALICE]: ['deploy'], [BOB]: ['release'] }),
+  )
+  await waitFor(() =>
+    expect(listed(all)).toEqual([
+      'deploy from every account',
+      'release from every account',
+    ]),
+  )
+})
+
 it('adds a keyword to every account and replaces none', async () => {
   const keywords: Record<string, string[]> = { [ALICE]: ['axon'], [BOB]: [] }
   let refusing = true

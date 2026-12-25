@@ -456,7 +456,7 @@ The account route gains `threads_default` (`watched` or `none`).
     When another client has set the two differently, neither choice is selected and Settings names both modes.
     Each account also gets **Disable all notifications** (`all_disabled`, § 1), which hides its two choices while it is on, because they change nothing then.
     With several accounts, an **All accounts** group writes a choice to each of them. It stores nothing of its own, and reads as mixed when they differ.
-    Each account also lists its keywords, with a field to add one and a button to remove each. **All accounts** lists those of every account, and adds to or removes from all of them: an account whose notifications are off hides its own list. Both also have **Remove all**, which asks first and sends one removal per keyword the account lists.
+    Each account also lists its keywords, with a field to add one and a button to remove each. **All accounts** lists those of every account, and adds to or removes from all of them: an account whose notifications are off hides its own list. A keyword that accounts spell with different capitals is listed there once, and removing it removes every spelling. Both also have **Remove all**, which asks first and sends one removal per keyword the account lists.
 - **TUI.**
   - `/notify all|mentions|mute|default`;
   - `/threads all|watched|none|default`;

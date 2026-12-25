@@ -6989,6 +6989,14 @@ input[type='checkbox'] {
   color: var(--fg);
 }
 
+/* It removes at once, and the next keyword's is close by. */
+@media (pointer: coarse) {
+  .notification-keyword-remove {
+    min-inline-size: 44px;
+    min-block-size: 44px;
+  }
+}
+
 .notification-keyword-remove-all {
   margin-top: 0.6rem;
 }

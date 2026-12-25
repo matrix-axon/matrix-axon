@@ -1,14 +1,30 @@
 import { useEffect, useId, useRef, useState } from 'preact/hooks'
 import { InfoPopover } from '../../components/InfoPopover'
-import type {
-  NotificationDefaultsChoice,
-  NotificationDefaultsState,
+import {
+  shows,
+  type NotificationDefaultsChoice,
+  type NotificationDefaultsState,
 } from '../../stores/notification-defaults'
 
 /**
+ * The spellings of each keyword, in the order given. Push rules ignore case, so
+ * `Axon` on one account and `axon` on another are one keyword; the server
+ * removes only the exact spelling, so all of them are needed to remove it.
+ */
+function bySpelling(keywords: readonly string[]): string[][] {
+  const groups = new Map<string, string[]>()
+  for (const keyword of keywords) {
+    const key = keyword.toLowerCase()
+    groups.set(key, [...(groups.get(key) ?? []), keyword])
+  }
+  return [...groups.values()]
+}
+
+/**
  * The keywords (ADR 0145 § 1) of one account, or of any account when `all`,
- * each with a button to remove it, and a field to add one. Saving and failures
- * are reported by the group this is in.
+ * each with a button to remove it, and a field to add one. With `all`, one that
+ * accounts spell differently is listed once and removed in every spelling.
+ * Saving and failures are reported by the group this is in.
  */
 export function NotificationKeywords({
   keywords,
@@ -25,6 +41,10 @@ export function NotificationKeywords({
   const id = useId()
   const name = useRef<HTMLSpanElement>(null)
   const saving = states.some((state) => state.saving !== null)
+  // One account's list is shown as the server has it.
+  const entries = all
+    ? bySpelling(keywords)
+    : keywords.map((keyword) => [keyword])
 
   return (
     <div class="notification-keywords" role="group" aria-labelledby={id}>
@@ -38,11 +58,11 @@ export function NotificationKeywords({
           for any one character.
         </InfoPopover>
       </div>
-      {keywords.length === 0 ? (
+      {entries.length === 0 ? (
         <p class="muted">No keywords.</p>
       ) : (
         <ul class="notification-keyword-list">
-          {keywords.map((keyword) => (
+          {entries.map(([keyword = '', ...others]) => (
             <li key={keyword}>
               <bdi>{keyword}</bdi>
               <button
@@ -53,7 +73,7 @@ export function NotificationKeywords({
                 onClick={() => {
                   // The button goes away with its keyword, and focus with it.
                   name.current?.focus()
-                  onChoose({ removeKeywords: [keyword] })
+                  onChoose({ removeKeywords: [keyword, ...others] })
                 }}
               >
                 ×
@@ -62,9 +82,9 @@ export function NotificationKeywords({
           ))}
         </ul>
       )}
-      {keywords.length > 1 && (
+      {entries.length > 1 && (
         <RemoveAll
-          count={keywords.length}
+          count={entries.length}
           all={all}
           saving={saving}
           onDone={(confirmed) => {
@@ -156,16 +176,18 @@ function AddKeyword({
   // The choice this field last sent, until it lands or the text is edited.
   const [sent, setSent] = useState<NotificationDefaultsChoice | null>(null)
   const saving = states.some((state) => state.saving !== null)
-  const failed =
-    sent !== null && states.some((state) => state.failure?.choice === sent)
+  // From what the accounts hold, not from the absence of a failure: an
+  // account's next write clears its failure, whatever that write changes.
+  const added =
+    sent !== null &&
+    !saving &&
+    states.every((state) => state.value !== null && shows(state.value, sent))
 
-  // A failure that a later read clears had landed after all, so this also
-  // empties the field then.
   useEffect(() => {
-    if (sent === null || saving || failed) return
+    if (!added) return
     setSent(null)
     setText('')
-  }, [sent, saving, failed])
+  }, [added])
 
   return (
     <form

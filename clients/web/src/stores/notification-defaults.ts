@@ -116,7 +116,7 @@ export function defaultModeOf(
 }
 
 /** Whether `settings` hold what `choice` asked for. */
-function shows(
+export function shows(
   settings: AccountNotificationSettings,
   choice: NotificationDefaultsChoice,
 ): boolean {

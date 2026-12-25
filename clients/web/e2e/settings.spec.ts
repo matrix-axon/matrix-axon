@@ -318,6 +318,15 @@ test('account notifications are set per account and stay inside a phone screen',
     await expect(field).toHaveValue('')
     await expect(field).toBeFocused()
   }
+  // A finger needs more room than a mouse, and this button does not ask.
+  if (await page.evaluate(() => matchMedia('(pointer: coarse)').matches)) {
+    const target = (await accounts
+      .first()
+      .getByRole('button', { name: 'Remove release notes' })
+      .boundingBox())!
+    expect(target.width).toBeGreaterThanOrEqual(44)
+    expect(target.height).toBeGreaterThanOrEqual(44)
+  }
   await expect(accounts.last().getByRole('listitem')).toHaveCount(0)
   await all.getByLabel('Add a keyword to every account').fill('axon')
   await all.getByRole('button', { name: 'Add', exact: true }).click()
