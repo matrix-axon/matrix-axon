@@ -118,6 +118,12 @@ pub(crate) enum LifecycleOutcome {
         account_id: Uuid,
         result: Result<String, String>,
     },
+    /// Result of `POST …/verify/{flow_id}/accept`.
+    VerifyAccepted {
+        account_id: Uuid,
+        flow_id: String,
+        result: Result<(), VerifyAcceptError>,
+    },
     /// Result of `POST …/verify/{flow_id}/confirm`. Errors (e.g. a 409 from a
     /// concurrent logout) surface verbatim in the modal.
     VerifyConfirmed {
@@ -162,6 +168,14 @@ pub(crate) enum LifecycleOutcome {
         generation: u64,
         result: Result<Vec<AccountDto>, String>,
     },
+}
+
+/// Failure modes of accepting a request.
+pub(crate) enum VerifyAcceptError {
+    /// The server refused: the flow has ended, or another device accepted it.
+    Refused(String),
+    /// No answer, so the request may still wait for the user.
+    NoAnswer(String),
 }
 
 /// Failure modes of a verification resync. A 404 is treated as an implicit
@@ -946,6 +960,7 @@ impl App {
         flow_id: String,
         user_id: String,
         device_id: String,
+        needs_accept: bool,
     ) {
         if self
             .verification
@@ -964,20 +979,34 @@ impl App {
             device_id,
             flow_id: Some(flow_id),
             direction: VerificationDirection::Incoming,
-            stage: VerificationStage::Waiting,
+            stage: if needs_accept {
+                VerificationStage::Requested {
+                    since: Instant::now(),
+                }
+            } else {
+                VerificationStage::Waiting
+            },
             emoji: None,
             decimals: None,
         });
         self.mode = Mode::Verification;
-        self.status = Status::from("verification requested — compare the emoji".to_owned());
+        self.status = Status::from(
+            if needs_accept {
+                "verification requested — accept it here or on another device"
+            } else {
+                "verification requested — compare the emoji"
+            }
+            .to_owned(),
+        );
     }
 
     /// Whether to surface an incoming verification request, applying the
     /// client-side suppression of unsolicited cross-user requests (ADR 0040). A
     /// self-verification request (the peer is our own account user) is always
     /// shown. A cross-user request is shown only when the
-    /// `accept_incoming_verification` display option is set; otherwise it is
-    /// declined silently — cancelled server-side, with no modal.
+    /// `accept_incoming_verification` display option is set. Otherwise there is
+    /// no modal, and the request stays open for the user's other devices. An
+    /// older server has already accepted it, so there it is cancelled.
     pub(crate) fn should_open_incoming_verification(
         &self,
         account_id: Uuid,
@@ -996,6 +1025,7 @@ impl App {
             account_id,
             &payload.flow_id,
             &payload.user_id,
+            payload.needs_accept,
         )
     }
 
@@ -1004,6 +1034,7 @@ impl App {
         account_id: Uuid,
         flow_id: &str,
         user_id: &str,
+        needs_accept: Option<bool>,
     ) -> bool {
         let own_user = self
             .accounts
@@ -1013,6 +1044,9 @@ impl App {
             .map(|account| account.user_id.as_str());
         let is_cross_user = !user_id.is_empty() && own_user.is_some_and(|own| own != user_id);
         if is_cross_user && !self.display.accept_incoming_verification {
+            if needs_accept.is_some() {
+                return false;
+            }
             let client = self.client.clone();
             let flow_id = flow_id.to_owned();
             tokio::spawn(async move {
@@ -1021,6 +1055,38 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// Accept the peer's request on this device (the user pressed `y`).
+    pub(crate) fn accept_active_verification(&mut self) {
+        let Some(flow) = self.verification.as_mut() else {
+            return;
+        };
+        let (Some(flow_id), account_id) = (flow.flow_id.clone(), flow.account_id) else {
+            return;
+        };
+        let Some(tx) = self.lifecycle_tx.clone() else {
+            return;
+        };
+        flow.stage = VerificationStage::Waiting;
+        self.status = Status::from("verification accepted — waiting for emoji…".to_owned());
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let result = client
+                .accept_verification(account_id, &flow_id)
+                .await
+                .map_err(|err| match err {
+                    crate::api::ApiError::Status { .. } => {
+                        VerifyAcceptError::Refused(err.to_string())
+                    }
+                    err => VerifyAcceptError::NoAnswer(err.to_string()),
+                });
+            let _ = tx.send(LifecycleOutcome::VerifyAccepted {
+                account_id,
+                flow_id,
+                result,
+            });
+        });
     }
 
     /// Confirm the SAS values match (the user pressed `y`).
@@ -1597,6 +1663,30 @@ impl App {
                     );
                 }
             },
+            LifecycleOutcome::VerifyAccepted {
+                account_id,
+                flow_id,
+                result,
+            } => match result {
+                Ok(()) => {}
+                Err(VerifyAcceptError::Refused(error)) => {
+                    self.end_active_verification(
+                        account_id,
+                        Some(&flow_id),
+                        format!("verification failed: {error}"),
+                    );
+                }
+                Err(VerifyAcceptError::NoAnswer(error)) => {
+                    if let Some(flow) = self.verification.as_mut() {
+                        if flow.matches(account_id, &flow_id)
+                            && flow.stage == VerificationStage::Waiting
+                        {
+                            flow.ask_to_accept();
+                        }
+                    }
+                    self.status = Status::from(format!("could not accept: {error}"));
+                }
+            },
             LifecycleOutcome::VerifyConfirmed {
                 account_id,
                 flow_id,
@@ -1662,6 +1752,7 @@ impl App {
                             account_id,
                             &flow.flow_id,
                             &flow.user_id,
+                            flow.needs_accept,
                         )
                     }) {
                         self.open_incoming_verification(
@@ -1669,6 +1760,7 @@ impl App {
                             flow.flow_id.clone(),
                             flow.user_id.clone(),
                             flow.device_id.clone().unwrap_or_default(),
+                            flow.needs_accept == Some(true),
                         );
                         if let Some(active) = self.verification.as_mut() {
                             active.apply_flow(&flow);

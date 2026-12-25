@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::support::*;
 use crate::api::{AxonClient, DeviceListDto, DeviceListEntryDto, HTTP_REQUEST_TIMEOUT};
+use crate::app::lifecycle::VerifyAcceptError;
 use crate::app::*;
 use crate::ui::device_picker_lines;
 use crossterm::event::{KeyEventKind, KeyEventState};
@@ -34,6 +35,7 @@ fn sas_frame() -> VerificationFrameDto {
         }]),
         decimals: Some([1, 2, 3]),
         reason: None,
+        needs_accept: None,
     }
 }
 
@@ -46,6 +48,7 @@ fn flow_dto(flow_id: &str, user_id: &str, device_id: Option<&str>) -> FlowDto {
         emoji: None,
         decimals: None,
         cancel_reason: None,
+        needs_accept: None,
     }
 }
 
@@ -114,6 +117,7 @@ fn pending_outgoing_requested_frame_is_not_treated_as_unsolicited() {
             emoji: None,
             decimals: None,
             reason: None,
+            needs_accept: None,
         },
     }));
 
@@ -151,6 +155,7 @@ fn same_user_frame_does_not_bind_pending_outgoing_without_device_match() {
             }]),
             decimals: Some([1, 2, 3]),
             reason: None,
+            needs_accept: None,
         },
     }));
 
@@ -195,6 +200,7 @@ fn verification_apply_flow_maps_server_stage() {
         }]),
         decimals: Some([4, 5, 6]),
         cancel_reason: None,
+        needs_accept: None,
     });
     assert_eq!(flow.stage, VerificationStage::Compare);
     assert!(flow.matches(Uuid::nil(), "txn1"));
@@ -530,6 +536,7 @@ async fn esc_closes_the_picker_and_an_incoming_request_replaces_it() {
         "flow-in".to_owned(),
         "@me:example.com".to_owned(),
         "OTHER".to_owned(),
+        true,
     );
     assert_eq!(app.mode, Mode::Verification);
     assert!(app.device_picker.is_none());
@@ -1020,4 +1027,194 @@ async fn unknown_self_r_rereads_the_account_list() {
         app.accounts.client_visible[0].device_id.as_deref(),
         Some("SELF")
     );
+}
+
+const CROSS_USER: &str = "@bob:example.com";
+
+fn app_for_incoming(show_other_users: bool) -> App {
+    let mut app = app_with_rooms(Vec::new());
+    // A closed port: an accept or a cancel gets no answer.
+    app.client = AxonClient::new("http://127.0.0.1:1".to_owned(), None);
+    app.display.accept_incoming_verification = show_other_users;
+    app.accounts.accounts = vec![account_with_id(
+        Uuid::nil(),
+        "@alice:example.com",
+        AccountState::Active,
+    )];
+    app
+}
+
+fn request_frame(app: &mut App, needs_accept: Option<bool>) {
+    app.handle_live_frame(LiveFrame::Verification(VerificationFrame {
+        account_id: Uuid::nil(),
+        kind: VerificationFrameKind::Requested,
+        payload: VerificationFrameDto {
+            user_id: CROSS_USER.to_owned(),
+            emoji: None,
+            decimals: None,
+            needs_accept,
+            ..sas_frame()
+        },
+    }));
+}
+
+fn stage(app: &App) -> &VerificationStage {
+    &app.verification.as_ref().expect("open flow").stage
+}
+
+/// Let the question be on screen for longer than the key guard.
+fn pass_key_guard(app: &mut App) {
+    let since = Instant::now()
+        .checked_sub(VERIFICATION_KEY_GUARD)
+        .expect("the clock is past the guard");
+    app.verification.as_mut().unwrap().stage = VerificationStage::Requested { since };
+}
+
+async fn press(app: &mut App, code: KeyCode) {
+    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+        .await;
+}
+
+#[tokio::test]
+async fn an_incoming_request_waits_for_y() {
+    let mut app = app_for_incoming(true);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_lifecycle_sender(tx);
+    request_frame(&mut app, Some(true));
+    assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
+
+    // The modal can open under the user's fingers while they type.
+    press(&mut app, KeyCode::Char('y')).await;
+    press(&mut app, KeyCode::Char('n')).await;
+    assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
+    assert!(rx.try_recv().is_err());
+
+    pass_key_guard(&mut app);
+    press(&mut app, KeyCode::Char('y')).await;
+    assert_eq!(stage(&app), &VerificationStage::Waiting);
+
+    // Nothing answered at the closed port, so the question comes back.
+    let outcome = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+        .await
+        .expect("the accept reports back")
+        .unwrap();
+    assert!(matches!(
+        outcome,
+        LifecycleOutcome::VerifyAccepted {
+            result: Err(VerifyAcceptError::NoAnswer(_)),
+            ..
+        }
+    ));
+    app.handle_lifecycle_outcome(outcome).await;
+    assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
+}
+
+#[tokio::test]
+async fn a_refused_accept_ends_the_flow() {
+    let mut app = app_for_incoming(true);
+    request_frame(&mut app, Some(true));
+    app.handle_lifecycle_outcome(LifecycleOutcome::VerifyAccepted {
+        account_id: Uuid::nil(),
+        flow_id: "txn1".to_owned(),
+        result: Err(VerifyAcceptError::Refused("accepted elsewhere".to_owned())),
+    })
+    .await;
+    assert_eq!(
+        stage(&app),
+        &VerificationStage::Ended("verification failed: accepted elsewhere".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn esc_leaves_a_request_to_other_devices_and_n_declines_it() {
+    for (key, declines) in [(KeyCode::Esc, false), (KeyCode::Char('n'), true)] {
+        let mut app = app_for_incoming(true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_lifecycle_sender(tx);
+        request_frame(&mut app, Some(true));
+        pass_key_guard(&mut app);
+        press(&mut app, key).await;
+
+        if declines {
+            assert!(matches!(stage(&app), VerificationStage::Ended(_)));
+            let outcome = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+            assert!(matches!(
+                outcome,
+                Ok(Some(LifecycleOutcome::VerifyCancelled { .. }))
+            ));
+        } else {
+            assert!(app.verification.is_none());
+            assert_eq!(app.mode, Mode::Compose);
+            let quiet = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
+            assert!(quiet.is_err(), "Esc must not answer the request");
+        }
+    }
+}
+
+#[test]
+fn a_request_answered_in_another_client_does_not_open() {
+    let mut app = app_for_incoming(true);
+    request_frame(&mut app, Some(false));
+    assert!(app.verification.is_none());
+
+    // One that is open here already stops asking.
+    request_frame(&mut app, Some(true));
+    request_frame(&mut app, Some(false));
+    assert_eq!(stage(&app), &VerificationStage::Waiting);
+}
+
+#[test]
+fn an_older_server_accepts_by_itself() {
+    let mut app = app_for_incoming(true);
+    request_frame(&mut app, None);
+    assert_eq!(stage(&app), &VerificationStage::Waiting);
+}
+
+/// Counts the requests that reach a local port.
+async fn counting_server() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = count.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    (url, count)
+}
+
+#[tokio::test]
+async fn hiding_a_request_cancels_it_only_on_an_older_server() {
+    for (needs_accept, cancels) in [(Some(true), false), (Some(false), false), (None, true)] {
+        let (url, count) = counting_server().await;
+        let mut app = app_for_incoming(false);
+        app.client = AxonClient::new(url, None);
+        app.handle_lifecycle_outcome(LifecycleOutcome::VerifyDiscovered {
+            account_id: Uuid::nil(),
+            result: Ok(vec![FlowDto {
+                needs_accept,
+                ..flow_dto("flow1", CROSS_USER, None)
+            }]),
+        })
+        .await;
+        assert!(app.verification.is_none());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let sent = count.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        assert_eq!(sent, cancels, "needs_accept: {needs_accept:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_discovered_request_asks_too() {
+    let mut app = app_for_incoming(true);
+    app.handle_lifecycle_outcome(LifecycleOutcome::VerifyDiscovered {
+        account_id: Uuid::nil(),
+        result: Ok(vec![FlowDto {
+            needs_accept: Some(true),
+            ..flow_dto("flow1", CROSS_USER, None)
+        }]),
+    })
+    .await;
+    assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
 }

@@ -427,7 +427,8 @@ pub struct DisplayOptions {
     pub search_wrap: bool,
     /// Whether to surface unsolicited incoming cross-user verification requests
     /// (ADR 0040). When `false`, a verification request from another user is
-    /// declined silently; self-verification of your own devices is unaffected.
+    /// not shown here, and can still be accepted on another device;
+    /// self-verification of your own devices is unaffected.
     pub accept_incoming_verification: bool,
     pub accounts_panel_width: u16,
     pub rooms_panel_width_adj: i16,

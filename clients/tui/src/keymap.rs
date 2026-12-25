@@ -4,7 +4,7 @@ use crate::api::AccountDto;
 use crate::app::emoji_matches;
 use crate::app::{
     cycle_index, AccountSelection, App, Mode, PopupKind, RoomFilter, RoomSort, SearchKind, Status,
-    VerificationStage,
+    VerificationStage, VERIFICATION_KEY_GUARD,
 };
 use crate::command;
 use crate::command::HELP_COMMANDS;
@@ -180,6 +180,9 @@ impl App {
     /// `y`/`n`/`Esc`, like the logout confirmation — no configurable shortcut.
     /// `y` only confirms once the SAS emoji are on screen; `n`/`Esc` cancel a
     /// live flow; once terminal, any of `Esc`/`Enter`/`q` dismiss the modal.
+    /// For a request that nobody accepted yet, `y` accepts, `n` declines, and
+    /// `Esc` closes the modal without an answer, because the request is also on
+    /// the user's other devices.
     fn handle_verification_key(&mut self, key: KeyEvent) {
         let Some(flow) = self.verification.as_ref() else {
             self.mode = Mode::Compose;
@@ -195,6 +198,22 @@ impl App {
                 self.close_verification();
             }
             return;
+        }
+        if let VerificationStage::Requested { since } = flow.stage {
+            let answer = matches!(key.code, KeyCode::Char('y' | 'Y' | 'n' | 'N'));
+            if self.shortcuts.clear_input.matches(key) {
+                self.close_verification();
+                self.status =
+                    Status::from("verification request left for your other devices".to_owned());
+                return;
+            }
+            if answer && since.elapsed() < VERIFICATION_KEY_GUARD {
+                return;
+            }
+            if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                self.accept_active_verification();
+                return;
+            }
         }
         let can_confirm = flow.stage == VerificationStage::Compare;
         if can_confirm && matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {

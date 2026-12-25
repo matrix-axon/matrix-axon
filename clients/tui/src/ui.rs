@@ -2625,6 +2625,17 @@ fn verification_popup_view(flow: &VerificationFlow) -> (&'static str, Vec<Line<'
     }
 
     match &flow.stage {
+        VerificationStage::Requested { .. } => {
+            lines.push(Line::from("Verify on this device?"));
+            lines.push(Line::from(
+                "The request also went to your other devices. The first one to accept gets it.",
+            ));
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "[y] accept  /  [n] decline everywhere  ·  Esc to leave it to another device",
+                Style::default().add_modifier(Modifier::BOLD),
+            )));
+        }
         VerificationStage::Starting | VerificationStage::Waiting => {
             lines.push(Line::from("Waiting for the other device…"));
             lines.push(Line::from(""));

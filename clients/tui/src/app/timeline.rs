@@ -346,12 +346,16 @@ impl App {
                     // The server may echo `verification.requested` before the
                     // start request returns its flow id. Treat it as our own
                     // in-flight request, not as unsolicited incoming work.
+                } else if payload.needs_accept == Some(false) {
+                    // Not a question for this client: the user accepted the
+                    // request in another one, or started the verification there.
                 } else if self.should_open_incoming_verification(account_id, &payload) {
                     self.open_incoming_verification(
                         account_id,
                         payload.flow_id.clone(),
                         payload.user_id.clone(),
                         payload.device_id.clone().unwrap_or_default(),
+                        payload.needs_accept == Some(true),
                     );
                 }
             }

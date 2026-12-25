@@ -191,6 +191,11 @@ pub(crate) enum VerificationDirection {
     Outgoing,
 }
 
+/// How long the question about an incoming request ignores `y` and `n`. It opens
+/// by itself, also while the user is typing a message, and either answer takes
+/// the request away from the user's other devices.
+pub(crate) const VERIFICATION_KEY_GUARD: Duration = Duration::from_secs(1);
+
 /// The UI stage of the verification modal. Distinct from the server `FlowStage`
 /// because it also represents pre-start (`Starting`) and terminal-with-message
 /// (`Done`/`Ended`) display states.
@@ -198,6 +203,9 @@ pub(crate) enum VerificationDirection {
 pub(crate) enum VerificationStage {
     /// Outgoing start request dispatched; awaiting a `flow_id`.
     Starting,
+    /// The peer asks, and the user has not accepted yet. `since` is when the
+    /// question came up (see [`VERIFICATION_KEY_GUARD`]).
+    Requested { since: Instant },
     /// Flow open, SAS not yet available (server `requested`/`ready`).
     Waiting,
     /// SAS emoji available; awaiting the user's `y`/`n`.
@@ -315,6 +323,10 @@ impl VerificationFlow {
         if flow.decimals.is_some() {
             self.decimals = flow.decimals;
         }
+        if flow.stage == FlowStage::Requested && flow.needs_accept == Some(true) {
+            self.ask_to_accept();
+            return;
+        }
         // Don't regress out of a local Confirming state into Compare just
         // because the server hasn't recorded our confirm yet.
         let next = Self::stage_from(
@@ -324,6 +336,15 @@ impl VerificationFlow {
         );
         if !(self.stage == VerificationStage::Confirming && next == VerificationStage::Compare) {
             self.stage = next;
+        }
+    }
+
+    /// Ask the user whether to accept the peer's request here.
+    pub(crate) fn ask_to_accept(&mut self) {
+        if !matches!(self.stage, VerificationStage::Requested { .. }) {
+            self.stage = VerificationStage::Requested {
+                since: Instant::now(),
+            };
         }
     }
 
@@ -350,7 +371,11 @@ impl VerificationFlow {
         match kind {
             VerificationFrameKind::Requested => {
                 if !self.stage.is_terminal() {
-                    self.stage = VerificationStage::Waiting;
+                    if payload.needs_accept == Some(true) {
+                        self.ask_to_accept();
+                    } else {
+                        self.stage = VerificationStage::Waiting;
+                    }
                 }
             }
             VerificationFrameKind::Sas => {

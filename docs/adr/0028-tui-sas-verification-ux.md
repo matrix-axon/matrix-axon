@@ -71,6 +71,12 @@ prompt. Seven labeled emoji plus instructions do not fit the entry line. The
 modal is its own `Mode` (custom confirm/cancel keys), using literal `y`/`n`/`Esc`
 like the existing logout confirmation — no new configurable shortcut.
 
+**Amended (#306).** An incoming request first asks whether to verify here, because it also goes to the user's other devices
+([ADR 0027, amendment](0027-interactive-sas-verification-boundary-and-contract.md#amendment-the-user-accepts-the-request)).
+`y` accepts, `n` declines on every device, and `Esc` closes the modal without an answer, so that another device can accept.
+Because the modal takes focus by itself, also while the user types a message, it ignores `y` and `n` for the first second.
+A request that was accepted in another Axon client does not open here.
+
 ### 3. The client treats the read API as the source of truth (read-on-reconnect)
 
 Per ADR 0027 the verification frames ride the lossy broadcast bus and a lagging
