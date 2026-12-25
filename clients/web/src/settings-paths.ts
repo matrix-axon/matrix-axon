@@ -18,6 +18,16 @@ export const SETTINGS_PATH = '/settings'
 /** Where first run holds a user with no active account (ADR 0148 § 4). */
 export const SETTINGS_ACCOUNTS_PATH = '/settings/accounts'
 
+export function encryptionRecoverySettingsPath(
+  accountId: string,
+  mode: 'setup' | 'reset' = 'setup',
+): string {
+  const query = new URLSearchParams({
+    [mode === 'setup' ? 'setupRecovery' : 'resetRecovery']: accountId,
+  })
+  return `${SETTINGS_ACCOUNTS_PATH}?${query}`
+}
+
 /** The path that predates ADR 0148 and now redirects (§ 5). */
 export const LEGACY_ACCOUNTS_PATH = '/accounts'
 

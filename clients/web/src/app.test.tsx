@@ -1800,6 +1800,113 @@ describe('App', () => {
     expect(redeemed).toBe(1)
     expect(await services.auth.getToken()).toBe('fresh-access')
   })
+
+  it.each(['desktop deep link', 'browser redirect'])(
+    'resumes reset review after Axon sign-in by %s',
+    async (handoff) => {
+      installAccountsPageHandlers()
+      const calls: { body: unknown; bearer: string | null }[] = []
+      const recovery = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/encryption/recovery`
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/oauth/providers`, () =>
+          HttpResponse.json({ providers: ['google'] }),
+        ),
+        http.post(`${TEST_BASE_URL}/v1/oauth/token`, () =>
+          HttpResponse.json({
+            access_token: 'fresh-access',
+            token_type: 'Bearer',
+            expires_in: 3600,
+            refresh_token: 'fresh-refresh',
+          }),
+        ),
+        http.post(recovery, async ({ request }) => {
+          const body = (await request.json()) as { action: string }
+          calls.push({ body, bearer: request.headers.get('authorization') })
+          if (calls.length === 1) {
+            return HttpResponse.json(
+              {
+                error: {
+                  code: 'recent_sign_in_required',
+                  message: 'Sign in again',
+                },
+              },
+              { status: 403 },
+            )
+          }
+          return HttpResponse.json({
+            data:
+              body.action === 'cancel'
+                ? { status: 'cancelled' }
+                : { status: 'confirm_reset', flow_id: 'reset-flow' },
+          })
+        }),
+      )
+      const pendingStorage = memoryStorage()
+      const storage = memoryStorage({
+        'axon.oauth.session': JSON.stringify({
+          accessToken: 'old-access',
+          refreshToken: 'old-refresh',
+          expiresAt: Date.now() + 3_600_000,
+          provider: 'google',
+        }),
+      })
+      const navigate = vi.fn<(url: string) => void>()
+      let deliver: ((url: URL) => void) | undefined
+      const options = { token: null, storage, pendingStorage, navigate }
+      const services = testServices({
+        ...options,
+        oauthProviders: [{ provider: 'google', label: 'Google' }],
+        platform: {
+          onDeepLink(handler) {
+            deliver = handler
+            return () => {}
+          },
+        },
+      })
+      const returnTo = `/settings/accounts?resetRecovery=${ACCOUNT}`
+      history.replaceState(null, '', returnTo)
+      const view = render(<App services={services} />)
+      fireEvent.click(
+        await screen.findByRole('button', {
+          name: 'Reset encryption recovery',
+        }),
+      )
+      expect(calls).toHaveLength(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Sign in to Axon again' }),
+      )
+      await waitFor(() => expect(navigate).toHaveBeenCalledOnce())
+      const authorize = new URL(navigate.mock.calls[0][0])
+      const callback = `/oauth/callback?code=code-1&state=${authorize.searchParams.get('state')}`
+      if (handoff === 'desktop deep link') {
+        deliver?.(new URL(`org.matrixaxon.axon:${callback}`))
+      } else {
+        view.unmount()
+        history.replaceState(null, '', callback)
+        render(<App services={testServices(options)} />)
+      }
+
+      expect(
+        await screen.findByText(/deletes its room-key backups/),
+      ).toBeTruthy()
+      expect(calls).toEqual([
+        { body: { action: 'prepare_reset' }, bearer: 'Bearer old-access' },
+        { body: { action: 'prepare_reset' }, bearer: 'Bearer fresh-access' },
+      ])
+      fireEvent.click(
+        within(screen.getByRole('dialog')).getByRole('button', {
+          name: 'Cancel',
+        }),
+      )
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(calls[2]?.body).toEqual({
+        action: 'cancel',
+        flow_id: 'reset-flow',
+      })
+      expect(calls).toHaveLength(3)
+    },
+  )
 })
 
 describe('layoutMode (ADR 0062)', () => {

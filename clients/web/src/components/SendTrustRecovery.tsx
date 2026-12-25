@@ -9,6 +9,8 @@ import {
   type IdentityChange,
   type SendTrustFailure,
 } from '../api/send-trust'
+import { appUrl } from '../app-base'
+import { encryptionRecoverySettingsPath } from '../settings-paths'
 import { useServices } from '../services'
 import { useShortcuts } from '../shortcuts'
 import type { TimelineStore } from '../stores/timeline'
@@ -67,11 +69,20 @@ export function SendTrustRecovery({
   )
   return (
     <span class="send-trust-recovery">
-      <span>
-        {failure.code === 'cross_signing_not_set_up'
-          ? 'Set up cross-signing for this account in another Matrix client, then verify or recover this Axon device.'
-          : 'Verify or recover this Axon device, then retry.'}
-      </span>
+      {failure.code === 'cross_signing_not_set_up' ? (
+        <>
+          <span>
+            Set up encryption recovery for this Matrix account, then retry.
+          </span>
+          {account?.state === 'active' && (
+            <a href={appUrl(encryptionRecoverySettingsPath(accountId))}>
+              Set up encryption recovery
+            </a>
+          )}
+        </>
+      ) : (
+        <span>Verify or recover this Axon device, then retry.</span>
+      )}
       {account?.state === 'active' && <AccountTrustActions account={account} />}
     </span>
   )

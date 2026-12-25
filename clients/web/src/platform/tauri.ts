@@ -458,7 +458,12 @@ export function tauriPlatform(
     appleSignIn: native.appleSignIn,
     // The shell's transport has no whole-request timeout of its own; see
     // `REQUEST_TIMEOUT_MS`. It takes the bounded signal as an argument.
-    fetch: (input, init) => shellFetch(input, init, boundedSignal(input, init)),
+    fetch: (input, init, deadlineMs = 0) =>
+      shellFetch(
+        input,
+        init,
+        boundedSignal(input, init, Math.max(REQUEST_TIMEOUT_MS, deadlineMs)),
+      ),
     // No backstop: its own watchdog bounds it, by progress (ADR 0150 § 3).
     upload: shellUpload,
     openSocket: (url, token) =>

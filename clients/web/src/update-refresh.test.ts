@@ -56,7 +56,7 @@ function fakeWin() {
 
 interface HarnessOptions {
   manifest?: VersionManifest | null
-  hasUnsentWork?: boolean
+  hasUnsentWork?: () => boolean
   currentVersion?: string
   flush?: () => Promise<void>
 }
@@ -89,7 +89,7 @@ function harness(options: HarnessOptions = {}) {
         flushed.push(1)
         return Promise.resolve()
       }),
-    hasUnsentWork: () => options.hasUnsentWork ?? false,
+    hasUnsentWork: options.hasUnsentWork ?? (() => false),
     doc: doc as unknown as Document,
     win: win as unknown as Window,
     env,
@@ -196,7 +196,7 @@ describe('startAutoRefresh', () => {
   // An unsent echo lives only in memory: reloading would take the user's
   // message, or the File behind an in-flight upload, with it.
   it('never reloads while there is unsent work', async () => {
-    const h = harness({ hasUnsentWork: true })
+    const h = harness({ hasUnsentWork: () => true })
     await settle()
 
     h.doc.setHidden(true)
@@ -204,6 +204,27 @@ describe('startAutoRefresh', () => {
     h.doc.setHidden(false)
     await settle()
 
+    expect(h.reloads()).toBe(0)
+    expect(h.updates.available.value).toBe(true)
+    h.dispose()
+  })
+
+  it('checks for work again when the draft flush completes', async () => {
+    let hasWork = false
+    let finishFlush = () => {}
+    const flush = new Promise<void>((resolve) => {
+      finishFlush = resolve
+    })
+    const h = harness({ flush: () => flush, hasUnsentWork: () => hasWork })
+    await settle()
+    h.doc.setHidden(true)
+    h.advance(AWAY_MS + 1)
+    h.doc.setHidden(false)
+    await settle()
+
+    hasWork = true
+    finishFlush()
+    await settle()
     expect(h.reloads()).toBe(0)
     expect(h.updates.available.value).toBe(true)
     h.dispose()

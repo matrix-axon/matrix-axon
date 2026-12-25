@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { expectLive, ROOM_URL, signIn } from './helpers'
+import { ACCOUNT_ID, appUrl, expectLive, ROOM_URL, signIn } from './helpers'
 import { withWebKitCrashSignature } from './webkit-infra'
 
 /**
@@ -240,7 +240,7 @@ test('a manifest that never matches reloads exactly once', async ({ page }) => {
  * reload restoring a thread panel the user did not ask for is the one way this
  * feature could quietly change what the app looks like after an update.
  *
- * Declared last on purpose. Under `mode: 'serial'` a failure skips every test
+ * Declared after the loop guard on purpose. Under `mode: 'serial'` a failure skips every test
  * declared after it, so a slow reload here would have silently dropped the
  * loop-guard regression above from the run — the one test in this file whose
  * absence nobody would notice, because a reload loop is what it exists to catch.
@@ -272,4 +272,58 @@ test('an automatic reload closes the restored thread view', async ({
     timeout: 15_000,
   })
   await expect(page.locator('.timeline')).toBeVisible({ timeout: 15_000 })
+})
+
+test('an update waits while encryption recovery can deliver a one-time key', async ({
+  page,
+}) => {
+  let deliverKey = () => {}
+  const keyPending = new Promise<void>((resolve) => {
+    deliverKey = resolve
+  })
+  const recoveryKey =
+    'EsT1 t3bE JPZs Bz9H xApv jfQh PY9X gmGM bhbN Kz2L 2t9n aeKB'
+  await page.route(
+    `**/v1/accounts/${ACCOUNT_ID}/encryption/recovery`,
+    async (route) => {
+      await keyPending
+      await route.fulfill({
+        json: { data: { status: 'complete', recovery_key: recoveryKey } },
+      })
+    },
+  )
+  await signIn(page)
+  await page.goto(appUrl(`/settings/accounts?setupRecovery=${ACCOUNT_ID}`))
+  // If the reload regresses, let it proceed so it cannot pass by dismissing
+  // the dialog's beforeunload prompt.
+  page.on('dialog', (dialog) => void dialog.accept())
+  const card = page.locator('li.card').filter({ hasText: '@me:hs' })
+  await card.getByRole('button', { name: 'Set up encryption recovery' }).click()
+  const dialog = page.getByRole('dialog', {
+    name: 'Set up encryption recovery',
+  })
+  await dialog.getByRole('button', { name: 'Set up', exact: true }).click()
+  await expect(dialog.getByText(/Keep this window open/)).toBeVisible()
+  await stageDeploy(page, 'build-during-recovery')
+  try {
+    await returnAfterAway(page, 90_000)
+    await expect(page.getByText('9.9.9+build-during-recovery')).toBeVisible()
+    await expect(dialog.getByText(/Keep this window open/)).toBeVisible()
+  } finally {
+    deliverKey()
+  }
+  const keyDialog = page.getByRole('dialog', { name: 'Save your recovery key' })
+  await expect(keyDialog.getByText(recoveryKey)).toBeVisible()
+  await page.evaluate(() => {
+    window.__reloaded = true
+  })
+  await returnAfterAway(page, 90_000)
+  await keyDialog.getByRole('button', { name: 'Verify saved key' }).click()
+  await keyDialog.getByLabel('Saved recovery key').fill(recoveryKey)
+  await keyDialog.getByRole('button', { name: 'Done' }).click()
+  await expect(keyDialog).toBeHidden()
+  expect(await page.evaluate(() => window.__reloaded === true)).toBe(true)
+  await expect(
+    page.locator('.update-banner').getByRole('button', { name: 'Reload' }),
+  ).toBeVisible()
 })

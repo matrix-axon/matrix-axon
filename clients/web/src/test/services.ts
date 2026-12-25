@@ -344,6 +344,7 @@ export function testServices(
     capabilities,
     linkedEvents,
     settings,
+    encryptionRecovery: signal(null),
     timelineMediaExpanded: signal(true),
     accounts,
     matrixOAuthQr,
