@@ -49,6 +49,8 @@ function settings(value: NotificationDefaultsDto, all_disabled = false) {
 function harness() {
   const kept = new Map<string, NotificationDefaultsDto>()
   const disabled = new Set<string>()
+  /** Left out of the answers until a test sets it, as by an older server. */
+  const listed: { keywords?: string[] } = {}
   const calls: Array<{ method: 'GET' | 'PUT'; account: string }> = []
   const bodies: unknown[] = []
   const held: Array<() => void> = []
@@ -60,10 +62,13 @@ function harness() {
       : body
   const answer = (account: string) =>
     HttpResponse.json({
-      data: settings(
-        kept.get(account) ?? defaults('all'),
-        disabled.has(account),
-      ),
+      data: {
+        ...settings(
+          kept.get(account) ?? defaults('all'),
+          disabled.has(account),
+        ),
+        ...listed,
+      },
     })
   server.use(
     http.get(PATH, ({ params }) => {
@@ -76,6 +81,8 @@ function harness() {
       const body = (await request.json()) as {
         defaults?: Partial<NotificationDefaultsDto>
         all_disabled?: boolean
+        add_keyword?: string
+        remove_keyword?: string
       }
       calls.push({ method: 'PUT', account })
       bodies.push(body)
@@ -84,6 +91,13 @@ function harness() {
           ...(kept.get(account) ?? defaults('all')),
           ...body.defaults,
         })
+        const { add_keyword: added, remove_keyword: removed } = body
+        if (added !== undefined) {
+          listed.keywords = [...(listed.keywords ?? []), added]
+        }
+        if (removed !== undefined) {
+          listed.keywords = listed.keywords?.filter((word) => word !== removed)
+        }
         if (body.all_disabled === true) disabled.add(account)
         if (body.all_disabled === false) disabled.delete(account)
       }
@@ -124,6 +138,7 @@ function harness() {
   return {
     store,
     kept,
+    listed,
     bodies,
     of: (account = ACCOUNT) => store.state.value.get(account),
     reads: (account = ACCOUNT) =>
@@ -446,6 +461,103 @@ it('clears the error when a failed switch is found to have landed', async () => 
   )
   expect(h.of()?.failure).toBeNull()
 })
+
+it('sends one keyword at a time, never the list it holds', async () => {
+  const h = await shown()
+  h.listed.keywords = ['added elsewhere']
+  await h.store.set(ACCOUNT, { addKeyword: 'axon' })
+  expect(h.of()?.value?.keywords).toEqual(['added elsewhere', 'axon'])
+  await h.store.set(ACCOUNT, { removeKeywords: ['axon'] })
+  expect(h.of()?.value?.keywords).toEqual(['added elsewhere'])
+  expect(h.bodies).toEqual([
+    { add_keyword: 'axon' },
+    { remove_keyword: 'axon' },
+  ])
+})
+
+it('removes several keywords in turn, and only those the account lists', async () => {
+  const h = await shown()
+  h.listed.keywords = ['axon', 'Deploy', 'kept']
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toHaveLength(3))
+  await h.store.set(ACCOUNT, {
+    removeKeywords: ['axon', 'elsewhere', 'Deploy'],
+  })
+  expect(h.of()).toMatchObject({ value: { keywords: ['kept'] }, saving: null })
+  expect(h.bodies).toEqual([
+    { remove_keyword: 'axon' },
+    { remove_keyword: 'Deploy' },
+  ])
+
+  // Nothing here to remove, so nothing is sent.
+  await h.store.set(ACCOUNT, { removeKeywords: ['elsewhere'] })
+  expect(h.bodies).toHaveLength(2)
+  expect(h.of()?.saving).toBeNull()
+})
+
+it('stops removing keywords once the account is no longer shown', async () => {
+  const h = await shown()
+  h.listed.keywords = ['a', 'b', 'c']
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toHaveLength(3))
+  h.hold()
+  const write = h.store.set(ACCOUNT, { removeKeywords: ['a', 'b', 'c'] })
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  h.store.show([])
+  h.store.show([ACCOUNT])
+  h.release()
+  await write
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toEqual(['b', 'c']))
+  expect(h.bodies).toEqual([{ remove_keyword: 'a' }])
+})
+
+it('stops removing keywords at the first that fails', async () => {
+  const h = await shown()
+  h.listed.keywords = ['a', 'b', 'c']
+  h.frame()
+  await vi.waitFor(() => expect(h.of()?.value?.keywords).toHaveLength(3))
+  h.hold()
+  const choice = { removeKeywords: ['a', 'b', 'c'] }
+  const write = h.store.set(ACCOUNT, choice)
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The first has been made, so this fails the second.
+  h.failWrites(502, 'upstream')
+  h.releaseOne(0)
+  await vi.waitFor(() => expect(h.heldCount()).toBe(1))
+  // The first is gone from the list while the second is still out.
+  expect(h.of()?.value?.keywords).toEqual(['b', 'c'])
+  expect(h.of()?.saving).toBe(choice)
+  h.release()
+  await write
+  expect(h.of()).toMatchObject({
+    value: { keywords: ['b', 'c'] },
+    saving: null,
+    failure: { choice },
+  })
+  expect(h.bodies).not.toContainEqual({ remove_keyword: 'c' })
+})
+
+it.each([
+  // The account may hold the keyword in another case, which matches the same.
+  { choice: { addKeyword: 'AXON' }, before: [], after: ['axon'] },
+  { choice: { removeKeywords: ['axon'] }, before: ['axon'], after: [] },
+])(
+  'tells whether a failed keyword write landed: $choice',
+  async ({ choice, before, after }) => {
+    const h = await shown()
+    h.listed.keywords = before
+    h.frame()
+    await vi.waitFor(() => expect(h.of()?.value?.keywords).toEqual(before))
+    h.failWrites(504, 'timeout')
+    await h.store.set(ACCOUNT, choice)
+    await vi.waitFor(() => expect(h.of()?.value?.keywords).toEqual(before))
+    expect(h.of()?.failure?.choice).toBe(choice)
+
+    h.listed.keywords = after
+    h.frame()
+    await vi.waitFor(() => expect(h.of()?.failure).toBeNull())
+  },
+)
 
 it('reports a failed write that a read overtook', async () => {
   const h = await shown()

@@ -1,7 +1,7 @@
 /**
  * Each account's notification settings (ADR 0145 § 1): the mode a room gets
- * when it has no setting of its own, by kind of room, and whether all of the
- * account's notifications are off.
+ * when it has no setting of its own, by kind of room, whether all of the
+ * account's notifications are off, and its keywords.
  *
  * The homeserver keeps four, because each kind is split again into encrypted
  * and unencrypted rooms. Settings offers one choice per kind and writes both
@@ -32,21 +32,32 @@ import type { LiveConnection } from './live-connection'
 
 export type NotificationDefaultsDto =
   components['schemas']['NotificationDefaultsDto']
-/** A server from before `all_disabled` leaves it out. */
+/** A server from before `all_disabled` or `keywords` leaves it out. */
 export type AccountNotificationSettings = Omit<
   components['schemas']['NotificationSettingsDto'],
-  'all_disabled'
-> & { all_disabled?: boolean }
+  'all_disabled' | 'keywords'
+> & { all_disabled?: boolean; keywords?: string[] }
 /** A default cannot be `mute`: no push rule stores it. */
 export type DefaultNotificationMode =
   components['schemas']['DefaultNotificationModeDto']
 /** `one_to_one` is any room with exactly two members, marked as a DM or not. */
 export type NotificationRoomKind = keyof NotificationDefaultsDto
 
-/** One thing a write changes: a kind's default, or the switch for everything. */
+/**
+ * One thing to change: a kind's default, the switch for everything, or
+ * keywords. Keywords are removed by name, never by writing the list that is
+ * left, which would drop one that another client had just added.
+ */
 export type NotificationDefaultsChoice =
   | { kind: NotificationRoomKind; mode: DefaultNotificationMode }
   | { allDisabled: boolean }
+  | { addKeyword: string }
+  /**
+   * Spelled as the server lists them. An account is only asked to remove those
+   * it lists, one request at a time, stopping at the first that fails, or
+   * when the account is no longer shown.
+   */
+  | { removeKeywords: readonly string[] }
 
 export interface NotificationDefaultsFailure {
   /** The very object given to `set`, so a caller can tell its own failure. */
@@ -81,7 +92,7 @@ export interface NotificationDefaultsStore {
   /**
    * Change one setting of a shown account. A kind's default is written for
    * encrypted and unencrypted rooms alike. Ignored while that account is
-   * still saving.
+   * still saving, or when it lists none of the keywords to remove.
    */
   set(accountId: string, choice: NotificationDefaultsChoice): Promise<void>
   /** Stop listening for frames and reconnects. */
@@ -106,19 +117,44 @@ export function defaultModeOf(
 }
 
 /** Whether `settings` hold what `choice` asked for. */
-function shows(
+export function shows(
   settings: AccountNotificationSettings,
   choice: NotificationDefaultsChoice,
 ): boolean {
-  return 'kind' in choice
-    ? defaultModeOf(settings.defaults, choice.kind) === choice.mode
-    : settings.all_disabled === choice.allDisabled
+  if ('kind' in choice) {
+    return defaultModeOf(settings.defaults, choice.kind) === choice.mode
+  }
+  if ('allDisabled' in choice) {
+    return settings.all_disabled === choice.allDisabled
+  }
+  const keywords = settings.keywords ?? []
+  if ('removeKeywords' in choice) {
+    return !choice.removeKeywords.some((keyword) => keywords.includes(keyword))
+  }
+  // Push rules ignore case, so the server adds nothing for another spelling.
+  const added = choice.addKeyword.toLowerCase()
+  return keywords.some((keyword) => keyword.toLowerCase() === added)
 }
 
-function requestBody(choice: NotificationDefaultsChoice) {
-  if (!('kind' in choice)) return { all_disabled: choice.allDisabled }
+type WriteBody = components['schemas']['SetNotificationSettingsRequest']
+
+/**
+ * The requests that make `choice`, in order: one, except for keywords, which
+ * the server removes one at a time. `value` is what the account last showed.
+ */
+function requestBodies(
+  choice: NotificationDefaultsChoice,
+  value: AccountNotificationSettings | null,
+): WriteBody[] {
+  if ('allDisabled' in choice) return [{ all_disabled: choice.allDisabled }]
+  if ('addKeyword' in choice) return [{ add_keyword: choice.addKeyword }]
+  if ('removeKeywords' in choice) {
+    return choice.removeKeywords
+      .filter((keyword) => value === null || value.keywords?.includes(keyword))
+      .map((keyword) => ({ remove_keyword: keyword }))
+  }
   const { kind, mode } = choice
-  return { defaults: { [kind]: { encrypted: mode, unencrypted: mode } } }
+  return [{ defaults: { [kind]: { encrypted: mode, unencrypted: mode } } }]
 }
 
 /**
@@ -127,7 +163,7 @@ function requestBody(choice: NotificationDefaultsChoice) {
  */
 function writeFailureMessage(error: unknown): string {
   if (apiErrorCode(error) === 'push_rules_changed') {
-    return 'Notification settings changed while saving. Check the current defaults and try again.'
+    return 'Notification settings changed while saving. Check the current settings and try again.'
   }
   return `Could not change notification settings: ${apiErrorMessage(error)}`
 }
@@ -177,24 +213,24 @@ export function createNotificationDefaultsStore(
 
   async function request(
     accountId: string,
-    choice: NotificationDefaultsChoice | null,
+    body: WriteBody | null,
   ): Promise<Result> {
     const params = { path: { account_id: accountId } }
     try {
       const { data, error, response } =
-        choice === null
+        body === null
           ? await api.GET('/v1/accounts/{account_id}/notification-settings', {
               params,
             })
           : await api.PUT('/v1/accounts/{account_id}/notification-settings', {
               params,
-              body: requestBody(choice),
+              body,
             })
       if (data !== undefined) return { ok: true, value: data.data }
       return {
         ok: false,
         message:
-          choice === null ? apiErrorMessage(error) : writeFailureMessage(error),
+          body === null ? apiErrorMessage(error) : writeFailureMessage(error),
         unsupported: isMissingRoute(response.status, error),
       }
     } catch (cause) {
@@ -253,10 +289,20 @@ export function createNotificationDefaultsStore(
     choice: NotificationDefaultsChoice,
   ): Promise<void> {
     const entry = entries.get(accountId)
-    if (entry === undefined || state.peek().get(accountId)?.saving) return
+    const before = state.peek().get(accountId)
+    if (entry === undefined || before?.saving) return
+    const [first, ...rest] = requestBodies(choice, before?.value ?? null)
+    if (first === undefined) return
     const ticket = begin(entry)
     patch(entry, { saving: choice, failure: null })
-    const result = await request(accountId, choice)
+    let result = await request(accountId, first)
+    for (const body of rest) {
+      // Shown again, the account takes new choices, which a removal still
+      // going on unseen could undo.
+      if (!result.ok || !isShown(entry)) break
+      patch(entry, { value: result.value })
+      result = await request(accountId, body)
+    }
     const latest = entry.latest === ticket
     if (result.ok) {
       // Shown even when a read overtook the write: that read may predate it,

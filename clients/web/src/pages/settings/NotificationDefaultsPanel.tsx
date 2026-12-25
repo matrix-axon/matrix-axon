@@ -1,3 +1,4 @@
+import type { ComponentChildren } from 'preact'
 import { useEffect, useId, useState } from 'preact/hooks'
 import { InfoPopover } from '../../components/InfoPopover'
 import { useServices } from '../../services'
@@ -13,6 +14,7 @@ import {
   NOTIFICATION_MODE_UNSUPPORTED_MESSAGE,
   notificationModeLabel,
 } from '../../stores/room-notification-mode'
+import { NotificationKeywords } from './NotificationKeywords'
 
 /**
  * The push rules split rooms by member count, not by whether a room is marked
@@ -29,9 +31,9 @@ const MODES: readonly DefaultNotificationMode[] = [
 ]
 
 /**
- * What a room on "Default" does, for each signed-in Matrix account (ADR 0145
- * § 5). Unlike the panel above it, which is about this device, these are push
- * rules on the homeserver.
+ * What a room on "Default" does, and the keywords that notify, for each
+ * signed-in Matrix account (ADR 0145 § 5). Unlike the panel above it, which is
+ * about this device, these are push rules on the homeserver.
  */
 export function NotificationDefaultsPanel() {
   const { accounts, notificationDefaults } = useServices()
@@ -117,6 +119,18 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
     state.value === null ? [] : [state.value],
   )
   const switches = loaded.map((value) => value.all_disabled ?? null)
+  const hasKeywords = loaded.some((value) => value.keywords !== undefined)
+  // Those of every account, because one whose notifications are off hides its
+  // own list: a keyword it holds would otherwise be out of sight here too.
+  const keywords = [
+    ...new Set(loaded.flatMap((value) => value.keywords ?? [])),
+  ].sort((a, b) => a.localeCompare(b))
+  const choose = (choice: NotificationDefaultsChoice) => {
+    setChosen(choice)
+    for (const accountId of accountIds) {
+      void notificationDefaults.set(accountId, choice)
+    }
+  }
 
   return (
     <div class="notification-defaults" role="group" aria-label="All accounts">
@@ -130,6 +144,8 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
           <p class="muted">
             A choice here replaces that setting on every account below. You can
             then change any account on its own.
+            {hasKeywords &&
+              ' A keyword added or removed here is added to or removed from every account, even one with its notifications disabled.'}
           </p>
           <Controls
             // A server without the switch reports it for no account.
@@ -143,15 +159,19 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
             }
             pending={pending}
             saving={saving}
-            onChoose={(choice) => {
-              setChosen(choice)
-              for (const accountId of accountIds) {
-                void notificationDefaults.set(accountId, choice)
-              }
-            }}
+            onChoose={choose}
             mixedSwitch="On for some accounts and off for others."
             mixedMode={() => 'The accounts below differ.'}
-          />
+          >
+            {hasKeywords && (
+              <NotificationKeywords
+                all
+                keywords={keywords}
+                states={states}
+                onChoose={choose}
+              />
+            )}
+          </Controls>
         </>
       )}
       <p class="notification-defaults-status muted" role="status">
@@ -168,8 +188,9 @@ function AllAccounts({ accountIds }: { accountIds: readonly string[] }) {
 }
 
 /**
- * The switch and the two dropdowns, for one account or for all of them. The
- * dropdowns change nothing while everything is off, so they are hidden then.
+ * The switch, the two dropdowns and, as `children`, the keywords, for one
+ * account or for all of them. Only the switch changes anything while
+ * everything is off, so the rest is hidden then.
  */
 function Controls({
   allDisabled,
@@ -179,6 +200,7 @@ function Controls({
   onChoose,
   mixedSwitch,
   mixedMode,
+  children,
 }: {
   /** `null` when mixed, `undefined` on a server without the switch. */
   allDisabled: boolean | null | undefined
@@ -191,6 +213,7 @@ function Controls({
   onChoose: (choice: NotificationDefaultsChoice) => void
   mixedSwitch?: string
   mixedMode: (kind: NotificationRoomKind) => string
+  children?: ComponentChildren
 }) {
   const id = useId()
   const pendingSwitch =
@@ -279,6 +302,7 @@ function Controls({
           </div>
         )
       })}
+      {checked !== true && children}
     </>
   )
 }
@@ -336,7 +360,17 @@ function AccountDefaults({
           mixedMode={(kind) =>
             `Encrypted and unencrypted rooms differ. Encrypted rooms: ${notificationModeLabel(value.defaults[kind].encrypted)}. Unencrypted rooms: ${notificationModeLabel(value.defaults[kind].unencrypted)}. Choosing one here sets both.`
           }
-        />
+        >
+          {value.keywords !== undefined && (
+            <NotificationKeywords
+              keywords={value.keywords}
+              states={[state]}
+              onChoose={(choice) =>
+                void notificationDefaults.set(accountId, choice)
+              }
+            />
+          )}
+        </Controls>
       )}
       <p class="notification-defaults-status muted" role="status">
         {saving !== null && 'Saving…'}

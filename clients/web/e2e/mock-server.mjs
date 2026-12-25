@@ -1407,6 +1407,7 @@ async function handleApi(req, res, url) {
         data: {
           defaults: { group: both('all'), one_to_one: both('all') },
           all_disabled: false,
+          keywords: [],
         },
       })
     }
@@ -1421,6 +1422,7 @@ async function handleApi(req, res, url) {
         json(res, {
           data: {
             all_disabled: body.all_disabled ?? false,
+            keywords: body.add_keyword === undefined ? [] : [body.add_keyword],
             defaults: {
               group: { ...both('all'), ...group },
               one_to_one: { ...both('all'), ...one_to_one },

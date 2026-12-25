@@ -3,6 +3,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
   within,
 } from '@testing-library/preact'
@@ -42,7 +43,16 @@ async function panel(
   {
     switchable = true,
     unreachable = () => false,
-  }: { switchable?: boolean; unreachable?: (id: string) => boolean } = {},
+    keywords,
+    refuses = () => false,
+  }: {
+    switchable?: boolean
+    unreachable?: (id: string) => boolean
+    /** Each account's keywords, or left out for a server without them. */
+    keywords?: Record<string, string[]>
+    /** Whether an account's keyword write is refused. */
+    refuses?: (id: string) => boolean
+  } = {},
 ) {
   const kept = new Map<string, NotificationDefaultsDto>()
   const reads: string[] = []
@@ -52,6 +62,7 @@ async function panel(
       data: {
         defaults: kept.get(id) ?? initial,
         ...(switchable ? { all_disabled: disabled.get(id) ?? false } : {}),
+        ...(keywords === undefined ? {} : { keywords: keywords[id] ?? [] }),
       },
     })
   server.use(
@@ -73,6 +84,21 @@ async function panel(
       const body = (await request.json()) as {
         defaults?: Partial<NotificationDefaultsDto>
         all_disabled?: boolean
+        add_keyword?: string
+        remove_keyword?: string
+      }
+      const { add_keyword: added, remove_keyword: removed } = body
+      if (keywords !== undefined && (added ?? removed) !== undefined) {
+        if (refuses(id)) {
+          return HttpResponse.json(
+            { error: { code: 'bad_request', message: 'not that keyword' } },
+            { status: 400 },
+          )
+        }
+        const others = (keywords[id] ?? []).filter(
+          (keyword) => keyword !== added && keyword !== removed,
+        )
+        keywords[id] = added === undefined ? others : [...others, added]
       }
       if (body.all_disabled !== undefined) disabled.set(id, body.all_disabled)
       kept.set(id, { ...(kept.get(id) ?? initial), ...body.defaults })
@@ -493,4 +519,307 @@ it('says once that an old server cannot change the defaults', async () => {
     await findAllByText(/This Axon server cannot change notification settings/),
   ).toHaveLength(1)
   expect(queryByRole('combobox')).toBeNull()
+})
+
+function group(name: string): HTMLElement {
+  return screen.getByRole('group', { name })
+}
+
+function field(scope: HTMLElement, name = 'Add a keyword'): HTMLInputElement {
+  return within(scope).getByRole('textbox', { name }) as HTMLInputElement
+}
+
+function listed(scope: HTMLElement): string[] {
+  return within(scope)
+    .queryAllByRole('button', { name: /^Remove (?!all$)/ })
+    .map((button) => button.getAttribute('aria-label')!.slice('Remove '.length))
+}
+
+function add(scope: HTMLElement, text: string, name?: string) {
+  const input = field(scope, name)
+  fireEvent.input(input, { target: { value: text } })
+  fireEvent.submit(input.form!)
+}
+
+it('adds and removes one keyword and keeps the others', async () => {
+  const keywords = { [ALICE]: ['axon'] }
+  const { findByText } = await panel([account(ALICE, '@alice:hs')], ALL, {
+    keywords,
+  })
+  await findByText('axon')
+  const alice = group('Notifications for @alice:hs')
+
+  add(alice, '  release notes ')
+  await waitFor(() => expect(listed(alice)).toEqual(['axon', 'release notes']))
+  await waitFor(() => expect(field(alice).value).toBe(''))
+
+  fireEvent.click(within(alice).getByRole('button', { name: 'Remove axon' }))
+  await waitFor(() => expect(listed(alice)).toEqual(['release notes']))
+  expect(keywords[ALICE]).toEqual(['release notes'])
+  // Focus would otherwise go to the page with the button that had it.
+  expect(alice.contains(document.activeElement)).toBe(true)
+})
+
+it('keeps a refused keyword in the field until it is edited and added', async () => {
+  let refusing = true
+  const { findByRole } = await panel([account(ALICE, '@alice:hs')], ALL, {
+    keywords: {},
+    refuses: () => refusing,
+  })
+  await findByRole('textbox', { name: 'Add a keyword' })
+  const alice = group('Notifications for @alice:hs')
+  add(alice, '.net')
+  expect((await findByRole('alert')).textContent).toContain('not that keyword')
+  await waitFor(() => expect(field(alice).readOnly).toBe(false))
+  expect(field(alice).value).toBe('.net')
+
+  refusing = false
+  add(alice, 'dotnet')
+  await waitFor(() => expect(listed(alice)).toEqual(['dotnet']))
+  await waitFor(() => expect(field(alice).value).toBe(''))
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('keeps a refused keyword in the field while another is removed', async () => {
+  const keywords: Record<string, string[]> = { [ALICE]: ['axon', 'release'] }
+  let refusing = true
+  await panel([account(ALICE, '@alice:hs')], ALL, {
+    keywords,
+    refuses: () => refusing,
+  })
+  await screen.findByText('axon')
+  const alice = group('Notifications for @alice:hs')
+  add(alice, 'deploy')
+  await screen.findByRole('alert')
+  await waitFor(() => expect(field(alice).readOnly).toBe(false))
+
+  // What the server asks for when the account has as many as it can.
+  refusing = false
+  fireEvent.click(within(alice).getByRole('button', { name: 'Remove axon' }))
+  await waitFor(() => expect(listed(alice)).toEqual(['release']))
+  await waitFor(() => expect(field(alice).readOnly).toBe(false))
+  expect(field(alice).value).toBe('deploy')
+
+  fireEvent.submit(field(alice).form!)
+  await waitFor(() => expect(field(alice).value).toBe(''))
+  expect(keywords[ALICE]).toEqual(['release', 'deploy'])
+})
+
+it('keeps a keyword one account refused while that account changes', async () => {
+  const keywords: Record<string, string[]> = { [ALICE]: [], [BOB]: ['axon'] }
+  let refusing = true
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+    refuses: (id) => refusing && id === BOB,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  add(all, 'deploy', name)
+  await within(all).findByRole('alert')
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+
+  refusing = false
+  const bob = group('Notifications for @bob:hs')
+  fireEvent.click(within(bob).getByRole('button', { name: 'Remove axon' }))
+  await waitFor(() => expect(listed(bob)).toEqual([]))
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+  expect(field(all, name).value).toBe('deploy')
+
+  // Added on that account alone, it is now on every account.
+  add(bob, 'Deploy')
+  await waitFor(() => expect(field(all, name).value).toBe(''))
+  expect(keywords).toEqual({ [ALICE]: ['deploy'], [BOB]: ['Deploy'] })
+})
+
+it('lists a keyword spelled differently once and removes every spelling', async () => {
+  const keywords = { [ALICE]: ['Axon', 'deploy'], [BOB]: ['axon', 'release'] }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  expect(listed(all)).toEqual([
+    'axon from every account',
+    'deploy from every account',
+    'release from every account',
+  ])
+  fireEvent.click(within(all).getByRole('button', { name: 'Remove all' }))
+  within(all).getByText('Remove all 3 keywords from every account?')
+  fireEvent.click(within(all).getByRole('button', { name: 'Cancel' }))
+
+  fireEvent.click(
+    within(all).getByRole('button', { name: 'Remove axon from every account' }),
+  )
+  await waitFor(() =>
+    expect(keywords).toEqual({ [ALICE]: ['deploy'], [BOB]: ['release'] }),
+  )
+  await waitFor(() =>
+    expect(listed(all)).toEqual([
+      'deploy from every account',
+      'release from every account',
+    ]),
+  )
+})
+
+it('returns focus to the field when the button adds a keyword', async () => {
+  await panel([account(ALICE, '@alice:hs')], ALL, { keywords: {} })
+  await screen.findByRole('textbox', { name: 'Add a keyword' })
+  const alice = group('Notifications for @alice:hs')
+  fireEvent.input(field(alice), { target: { value: 'axon' } })
+  const button = within(alice).getByRole('button', { name: 'Add' })
+  button.focus()
+  expect(document.activeElement).toBe(button)
+  fireEvent.click(button)
+  await waitFor(() => expect(field(alice).value).toBe(''))
+  expect(document.activeElement).toBe(field(alice))
+})
+
+it('says when an account that could not be loaded may keep keywords', async () => {
+  const keywords = { [ALICE]: ['x', 'y'], [BOB]: ['x', 'mine'] }
+  let unreachable = true
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+    unreachable: (id) => unreachable && id === BOB,
+  })
+  await screen.findByRole('textbox', { name: 'Add a keyword to every account' })
+  const all = within(group('All accounts'))
+  all.getByText(/An account below could not be loaded/)
+
+  unreachable = false
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await all.findByText('mine')
+  expect(all.queryByText(/could not be loaded/)).toBeNull()
+})
+
+it('adds a keyword to every account and replaces none', async () => {
+  const keywords: Record<string, string[]> = { [ALICE]: ['axon'], [BOB]: [] }
+  let refusing = true
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+    refuses: (id) => refusing && id === BOB,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  expect(listed(all)).toEqual(['axon from every account'])
+
+  add(all, 'deploy', name)
+  await within(all).findByRole('alert')
+  expect(keywords).toEqual({ [ALICE]: ['axon', 'deploy'], [BOB]: [] })
+  // One account still lacks it, so it can be sent again.
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+  expect(field(all, name).value).toBe('deploy')
+
+  refusing = false
+  fireEvent.submit(field(all, name).form!)
+  await waitFor(() => expect(field(all, name).value).toBe(''))
+  expect(keywords).toEqual({ [ALICE]: ['axon', 'deploy'], [BOB]: ['deploy'] })
+})
+
+it('removes a keyword from every account, one with everything off included', async () => {
+  const keywords: Record<string, string[]> = {
+    [ALICE]: ['axon'],
+    [BOB]: ['bob only'],
+  }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  const bob = group('Notifications for @bob:hs')
+  fireEvent.click(within(bob).getByLabelText('Disable all notifications'))
+  await waitFor(() => expect(listed(bob)).toEqual([]))
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+
+  add(all, 'deploy', name)
+  await waitFor(() => expect(keywords[BOB]).toEqual(['bob only', 'deploy']))
+  // Bob's own list is hidden, so this is the only place that shows both.
+  await waitFor(() =>
+    expect(listed(all)).toEqual([
+      'axon from every account',
+      'bob only from every account',
+      'deploy from every account',
+    ]),
+  )
+  const remove = async (keyword: string) => {
+    const button = within(all).getByRole('button', {
+      name: `Remove ${keyword} from every account`,
+    }) as HTMLButtonElement
+    await waitFor(() => expect(button.disabled).toBe(false))
+    fireEvent.click(button)
+    await waitFor(() => expect(button.isConnected).toBe(false))
+  }
+  await remove('deploy')
+  await remove('bob only')
+  expect(keywords).toEqual({ [ALICE]: ['axon'], [BOB]: [] })
+})
+
+it("removes all of an account's keywords only after asking", async () => {
+  const keywords = { [ALICE]: ['axon', 'deploy'], [BOB]: ['axon'] }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  await screen.findByRole('textbox', { name: 'Add a keyword to every account' })
+  const alice = within(group('Notifications for @alice:hs'))
+  // One keyword has its own button already.
+  const bob = within(group('Notifications for @bob:hs'))
+  expect(bob.queryByRole('button', { name: 'Remove all' })).toBeNull()
+
+  fireEvent.click(alice.getByRole('button', { name: 'Remove all' }))
+  alice.getByText('Remove all 2 keywords?')
+  const cancel = alice.getByRole('button', { name: 'Cancel' })
+  expect(document.activeElement).toBe(cancel)
+  fireEvent.click(cancel)
+  expect(keywords[ALICE]).toEqual(['axon', 'deploy'])
+
+  fireEvent.click(await alice.findByRole('button', { name: 'Remove all' }))
+  fireEvent.click(alice.getByRole('button', { name: 'Confirm remove all' }))
+  await alice.findByText('No keywords.')
+  expect(keywords).toEqual({ [ALICE]: [], [BOB]: ['axon'] })
+})
+
+it('removes all keywords from every account, one with everything off included', async () => {
+  const keywords = { [ALICE]: ['axon', 'alice only'], [BOB]: ['axon', 'bob'] }
+  await panel([account(ALICE, '@alice:hs'), account(BOB, '@bob:hs')], ALL, {
+    keywords,
+  })
+  const name = 'Add a keyword to every account'
+  await screen.findByRole('textbox', { name })
+  const all = group('All accounts')
+  const bob = within(group('Notifications for @bob:hs'))
+  fireEvent.click(bob.getByLabelText('Disable all notifications'))
+  await waitFor(() => expect(bob.queryByText('Keywords')).toBeNull())
+  await waitFor(() => expect(field(all, name).readOnly).toBe(false))
+
+  fireEvent.click(within(all).getByRole('button', { name: 'Remove all' }))
+  within(all).getByText('Remove all 3 keywords from every account?')
+  fireEvent.click(
+    within(all).getByRole('button', { name: 'Confirm remove all' }),
+  )
+  await within(all).findByText('No keywords.')
+  expect(keywords).toEqual({ [ALICE]: [], [BOB]: [] })
+})
+
+it('hides the keywords while everything is off', async () => {
+  const { findByText } = await panel([account(ALICE, '@alice:hs')], ALL, {
+    keywords: { [ALICE]: ['axon'] },
+  })
+  await findByText('axon')
+  fireEvent.click(screen.getByLabelText('Disable all notifications'))
+  await waitFor(() => expect(screen.queryByText('axon')).toBeNull())
+  expect(screen.queryByRole('textbox')).toBeNull()
+})
+
+it('offers no keywords on a server that does not list them', async () => {
+  const { findAllByRole } = await panel([
+    account(ALICE, '@alice:hs'),
+    account(BOB, '@bob:hs'),
+  ])
+  await waitFor(async () =>
+    expect(await findAllByRole('combobox')).toHaveLength(6),
+  )
+  expect(screen.queryByRole('textbox')).toBeNull()
 })
