@@ -16,6 +16,7 @@ import {
   flowKey,
   inboxVisible,
   INCOMPLETE_EMOJI_MESSAGE,
+  unknownIdentityMessage,
   VERIFICATION_ENDED_BY_SERVER,
   type DeviceDto,
   type EmojiDto,
@@ -27,6 +28,8 @@ const BASE = 'http://axon.test'
 const ACCOUNT = '11111111-1111-1111-1111-111111111111'
 const ACCOUNT_B = '22222222-2222-2222-2222-222222222222'
 const ME = '@me:hs'
+const ALICE = '@alice:hs'
+const BOB = '@bob:hs'
 const DEVICE = 'AXONDEVICE'
 const SIBLING = 'ELEMENT'
 
@@ -207,6 +210,226 @@ describe('verification store', () => {
     release?.()
     await pending
     expect(verification.flows.value).toHaveLength(2)
+  })
+
+  it('startUser POSTs user_id only and keeps one flow when a frame comes first', async () => {
+    const bodies: unknown[] = []
+    let release: (() => void) | undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.post(
+        `${BASE}/v1/accounts/${ACCOUNT}/verify`,
+        async ({ request }) => {
+          bodies.push(await request.json())
+          await held
+          return HttpResponse.json({ data: { flow_id: '$flow' } })
+        },
+      ),
+    )
+    const verification = store()
+    const pending = verification.startUser(ACCOUNT, ALICE)
+    expect(verification.flows.value[0]).toMatchObject({
+      userId: ALICE,
+      deviceId: null,
+      crossUser: true,
+      stage: 'starting',
+    })
+    verification.noteFrame(
+      ACCOUNT,
+      'requested',
+      payload({ userId: ALICE, deviceId: null }),
+    )
+    release?.()
+    expect(await pending).toEqual({ ok: true, key: `${ACCOUNT}\0$flow` })
+    expect(bodies).toEqual([{ user_id: ALICE }])
+    expect(verification.flows.value).toHaveLength(1)
+    expect(verification.flows.value[0]).toMatchObject({
+      flowId: '$flow',
+      direction: 'outgoing',
+      stage: 'waiting',
+    })
+  })
+
+  it('keeps simultaneous starts for two users apart', async () => {
+    server.use(
+      http.post(
+        `${BASE}/v1/accounts/${ACCOUNT}/verify`,
+        async ({ request }) => {
+          const body = (await request.json()) as { user_id: string }
+          return HttpResponse.json({ data: { flow_id: `$${body.user_id}` } })
+        },
+      ),
+    )
+    const verification = store()
+    await Promise.all([
+      verification.startUser(ACCOUNT, ALICE),
+      verification.startUser(ACCOUNT, BOB),
+    ])
+    expect(
+      verification.flows.value.map((flow) => [flow.userId, flow.flowId]),
+    ).toEqual([
+      [ALICE, `$${ALICE}`],
+      [BOB, `$${BOB}`],
+    ])
+  })
+
+  /** A store with a cross-user start whose response is held back. */
+  function heldUserStart() {
+    const cancelled: string[] = []
+    const releases: (() => void)[] = []
+    let starts = 0
+    server.use(
+      http.post(`${BASE}/v1/accounts/${ACCOUNT}/verify`, async () => {
+        starts += 1
+        const flowId = `$ours${starts}`
+        await new Promise<void>((resolve) => {
+          releases.push(resolve)
+        })
+        return HttpResponse.json({ data: { flow_id: flowId } })
+      }),
+      http.post(
+        `${BASE}/v1/accounts/${ACCOUNT}/verify/:flowId/cancel`,
+        ({ params }) => {
+          cancelled.push(decodeURIComponent(String(params.flowId)))
+          return new HttpResponse(null, { status: 204 })
+        },
+      ),
+    )
+    const verification = store()
+    const requested = (flowId: string) =>
+      verification.noteFrame(
+        ACCOUNT,
+        'requested',
+        payload({ flowId, userId: ALICE, deviceId: null }),
+      )
+    const directions = () =>
+      Object.fromEntries(
+        verification.flows.value.map((flow) => [flow.flowId, flow.direction]),
+      )
+    const release = async (count: number) => {
+      await vi.waitFor(() => expect(releases).toHaveLength(count))
+      releases.forEach((resolve) => resolve())
+    }
+    return { verification, cancelled, requested, directions, release }
+  }
+
+  it.each([
+    ['only theirs', ['$theirs']],
+    ['theirs, then ours', ['$theirs', '$ours1']],
+    ['ours, then theirs', ['$ours1', '$theirs']],
+  ])(
+    'gives simultaneous flows with one user their own direction: %s',
+    async (_name, frames) => {
+      const held = heldUserStart()
+      const pending = held.verification.startUser(ACCOUNT, ALICE)
+      frames.forEach(held.requested)
+      await held.release(1)
+      expect(await pending).toEqual({ ok: true, key: `${ACCOUNT}\0$ours1` })
+      expect(held.directions()).toEqual({
+        $theirs: 'incoming',
+        $ours1: 'outgoing',
+      })
+    },
+  )
+
+  it('cancels our start and not a request the same user sent meanwhile', async () => {
+    const held = heldUserStart()
+    const pending = held.verification.startUser(ACCOUNT, ALICE)
+    await held.verification.requestCancel(
+      flowKey(held.verification.flows.value[0]),
+    )
+    held.requested('$theirs')
+    held.requested('$ours1')
+    await held.release(1)
+    await pending
+    expect(held.cancelled).toEqual(['$ours1'])
+    expect(held.directions()).toEqual({ $theirs: 'incoming' })
+  })
+
+  it('keeps the cancel of a slow start when the same user is started again', async () => {
+    const held = heldUserStart()
+    const first = held.verification.startUser(ACCOUNT, ALICE)
+    await held.verification.requestCancel(
+      flowKey(held.verification.flows.value[0]),
+    )
+    const second = held.verification.startUser(ACCOUNT, ALICE)
+    expect(held.verification.inbox.value).toHaveLength(1)
+    await held.release(2)
+    await Promise.all([first, second])
+    expect(held.cancelled).toHaveLength(1)
+    expect(held.verification.flows.value).toHaveLength(1)
+    expect(held.verification.flows.value[0].flowId).not.toBe(held.cancelled[0])
+  })
+
+  it('keeps an open window on our flow when its frame comes first', async () => {
+    const held = heldUserStart()
+    const pending = held.verification.startUser(ACCOUNT, ALICE)
+    held.verification.open(flowKey(held.verification.flows.value[0]))
+    held.requested('$ours1')
+    await held.release(1)
+    await pending
+    expect(held.verification.openFlow.value?.flowId).toBe('$ours1')
+    expect(held.verification.flows.value).toHaveLength(1)
+  })
+
+  it('does not bring back a flow cancelled before its start returned', async () => {
+    let release: (() => void) | undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.post(`${BASE}/v1/accounts/${ACCOUNT}/verify`, async () => {
+        await held
+        return HttpResponse.json({ data: { flow_id: '$flow' } })
+      }),
+      http.post(
+        `${BASE}/v1/accounts/${ACCOUNT}/verify/:flowId/cancel`,
+        () => new HttpResponse(null, { status: 204 }),
+      ),
+    )
+    const verification = store()
+    const pending = verification.startUser(ACCOUNT, ALICE)
+    verification.noteFrame(
+      ACCOUNT,
+      'requested',
+      payload({ userId: ALICE, deviceId: null }),
+    )
+    await verification.requestCancel(`${ACCOUNT}\0$flow`)
+    release?.()
+    await pending
+    expect(verification.flows.value).toEqual([])
+  })
+
+  it('explains a user without an identity and keeps other errors', async () => {
+    server.use(
+      http.post(
+        `${BASE}/v1/accounts/${ACCOUNT}/verify`,
+        () =>
+          HttpResponse.json(
+            { error: { code: 'bad_request', message: 'unknown user' } },
+            { status: 400 },
+          ),
+        { once: true },
+      ),
+      http.post(`${BASE}/v1/accounts/${ACCOUNT}/verify`, () =>
+        HttpResponse.json(
+          { error: { code: 'upstream', message: 'homeserver down' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    const verification = store()
+    expect(await verification.startUser(ACCOUNT, ALICE)).toEqual({
+      ok: false,
+      message: unknownIdentityMessage(ALICE),
+    })
+    expect(await verification.startUser(ACCOUNT, ALICE)).toEqual({
+      ok: false,
+      message: expect.stringContaining('homeserver down'),
+    })
+    expect(verification.flows.value).toEqual([])
   })
 
   it('sas with 7 emoji reaches compare; 1 emoji does not enable confirm', async () => {

@@ -13,8 +13,9 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ServicesContext } from '../services'
 import type { MembersStore } from '../stores/members'
 import type { MemberDto } from '../stores/room-list'
+import { flowKey } from '../stores/verification'
 import { TEST_BASE_URL, testServices } from '../test/services'
-import { UserInfoPanel } from './UserInfoPanel'
+import { TRUST_RELOAD_DELAYS_MS, UserInfoPanel } from './UserInfoPanel'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
 const ME = '@me:hs'
@@ -133,6 +134,7 @@ function renderPanel({
   const view = render(element())
   return {
     ...view,
+    services,
     onClose,
     rerenderPanel: (next: {
       userId?: string
@@ -234,7 +236,7 @@ it('shows the room profile in the header and a differing global profile as detai
   expect(ignore.hasAttribute('disabled')).toBe(false)
   expect(verify.hasAttribute('disabled')).toBe(false)
   expect(ignore.getAttribute('title')).toBe('coming soon')
-  expect(verify.getAttribute('title')).toBe('coming soon')
+  expect(verify.hasAttribute('title')).toBe(false)
   fireEvent.click(ignore)
   const notice = screen.getByRole('dialog', { name: 'Coming soon' })
   expect(notice.textContent).toContain('Coming soon')
@@ -699,5 +701,236 @@ it('keeps shown devices and an open avatar when a reconnect refresh fails', asyn
     ).toBeTruthy()
   } finally {
     services.live.stop()
+  }
+})
+
+it('verifies the user, resumes the open flow, and refreshes devices when done', async () => {
+  const bodies: unknown[] = []
+  let deviceReads = 0
+  server.use(
+    profileHandler('Alice Global'),
+    deviceHandler([PHONE], () => {
+      deviceReads += 1
+    }),
+    http.post(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`,
+      async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json({ data: { flow_id: '$flow' } })
+      },
+    ),
+  )
+  const view = renderPanel()
+  const { verification } = view.services
+  await view.findByText('Phone')
+  fireEvent.click(view.getByRole('button', { name: 'Verify' }))
+  const starting = view.getByRole('button', { name: 'Starting verification…' })
+  expect(starting.getAttribute('aria-disabled')).toBe('true')
+  // `disabled` would move focus to the page.
+  expect(starting.hasAttribute('disabled')).toBe(false)
+  fireEvent.click(starting)
+  await waitFor(() => expect(verification.openFlow.value?.flowId).toBe('$flow'))
+  expect(bodies).toEqual([{ user_id: ALICE }])
+
+  verification.closeModal()
+  fireEvent.click(
+    await view.findByRole('button', { name: 'Continue verification' }),
+  )
+  expect(verification.openFlow.value?.flowId).toBe('$flow')
+  expect(bodies).toHaveLength(1)
+
+  const before = deviceReads
+  verification.noteFrame(ACCOUNT, 'done', {
+    flowId: '$flow',
+    userId: ALICE,
+    deviceId: null,
+    emoji: null,
+    decimals: null,
+    reason: null,
+  })
+  await view.findByRole('button', { name: 'Verify' })
+  await waitFor(() => expect(deviceReads).toBeGreaterThan(before))
+})
+
+it('does not start a direct message and a verification at the same time', async () => {
+  const requests: string[] = []
+  const release = new Map<string, (response: Response) => void>()
+  const held = (name: string) => () => {
+    requests.push(name)
+    return new Promise<Response>((resolve) => release.set(name, resolve))
+  }
+  const refuse = () =>
+    HttpResponse.json(
+      { error: { code: 'unavailable', message: 'try later' } },
+      { status: 503 },
+    )
+  server.use(
+    profileHandler('Alice Global'),
+    deviceHandler([PHONE]),
+    http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+      HttpResponse.json({ data: [] }),
+    ),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, held('dm')),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`, held('verify')),
+  )
+  const services = testServices()
+  const panel = () => (
+    <ServicesContext.Provider value={services}>
+      <LocationProvider>
+        <UserInfoPanel
+          accountId={ACCOUNT}
+          userId={ALICE}
+          ownUserId={ME}
+          members={membersStore([member(ALICE, 'Alice')])}
+          onClose={vi.fn()}
+        />
+      </LocationProvider>
+    </ServicesContext.Provider>
+  )
+  const first = render(panel())
+  await first.findByText('Phone')
+
+  fireEvent.click(first.getByRole('button', { name: 'Direct message' }))
+  const verify = first.getByRole('button', { name: 'Verify' })
+  expect(verify.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(verify)
+  await waitFor(() => expect(requests).toEqual(['dm']))
+  release.get('dm')!(refuse())
+  await first.findByRole('alert')
+  expect(verify.getAttribute('aria-disabled')).toBe('false')
+
+  fireEvent.click(verify)
+  await waitFor(() => expect(requests).toEqual(['dm', 'verify']))
+  expect(first.getByRole('button', { name: 'Direct message' })).toHaveProperty(
+    'disabled',
+    true,
+  )
+
+  // The request is still running after a cancel and in a reopened panel.
+  const { verification } = services
+  await verification.requestCancel(flowKey(verification.inbox.value[0]!))
+  first.unmount()
+  const second = render(panel())
+  await second.findByText('Phone')
+  const directMessage = second.getByRole('button', { name: 'Direct message' })
+  const again = second.getByRole('button', { name: 'Verify' })
+  expect(directMessage).toHaveProperty('disabled', true)
+  expect(again.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(again)
+  release.get('verify')!(refuse())
+  await waitFor(() => expect(directMessage).toHaveProperty('disabled', false))
+  expect(again.getAttribute('aria-disabled')).toBe('false')
+  expect(requests).toEqual(['dm', 'verify'])
+})
+
+it('says why a verification could not start', async () => {
+  server.use(
+    profileHandler('Alice Global'),
+    deviceHandler(),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`, () =>
+      HttpResponse.json(
+        { error: { code: 'bad_request', message: 'unknown user' } },
+        { status: 400 },
+      ),
+    ),
+  )
+  const view = renderPanel()
+  fireEvent.click(await view.findByRole('button', { name: 'Verify' }))
+  expect((await view.findByRole('alert')).textContent).toContain(
+    `Axon has no encryption identity for ${ALICE}`,
+  )
+  expect(
+    view.getByRole('button', { name: 'Verify' }).getAttribute('aria-disabled'),
+  ).toBe('false')
+  view.rerenderPanel({ userId: BOB })
+  expect(view.queryByRole('alert')).toBeNull()
+})
+
+it('does not open a verification over the next person', async () => {
+  let release: () => void = () => {}
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  server.use(
+    profileHandler('Someone'),
+    deviceHandler(),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`, async () => {
+      await gate
+      return HttpResponse.json({ data: { flow_id: '$flow' } })
+    }),
+  )
+  const view = renderPanel({
+    rows: [member(ALICE, 'Alice'), member(BOB, 'Bob')],
+  })
+  const { verification } = view.services
+  fireEvent.click(await view.findByRole('button', { name: 'Verify' }))
+  view.rerenderPanel({ userId: BOB })
+  expect(view.getByRole('button', { name: 'Verify' })).toBeTruthy()
+  release()
+  await waitFor(() => expect(verification.inbox.value[0]?.flowId).toBe('$flow'))
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  expect(verification.openFlow.value).toBeNull()
+})
+
+it('reads the devices again until every cross-signed one is verified', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    let reads = 0
+    let settleAt = Infinity
+    server.use(
+      profileHandler('Alice Global'),
+      http.get(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/devices`, () => {
+        reads += 1
+        return HttpResponse.json({
+          data: {
+            user_id: ALICE,
+            devices: [
+              // The device that took part is trusted from the first read.
+              { ...PHONE, is_verified: true },
+              {
+                ...PHONE,
+                device_id: 'ALICELAPTOP',
+                display_name: 'Laptop',
+                is_verified: reads >= settleAt,
+              },
+            ],
+          },
+        })
+      }),
+    )
+    const settled = async (count: number) => {
+      await vi.waitFor(() => expect(reads).toBe(count))
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const view = renderPanel()
+    const { verification } = view.services
+    await settled(1)
+    // Unverified devices alone do not start the repeated reads.
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(reads).toBe(1)
+
+    const frame = {
+      flowId: '$flow',
+      userId: ALICE,
+      deviceId: null,
+      emoji: null,
+      decimals: null,
+      reason: null,
+    }
+    settleAt = 4
+    verification.noteFrame(ACCOUNT, 'requested', frame)
+    verification.noteFrame(ACCOUNT, 'done', frame)
+    await settled(2)
+    // Selecting OK removes the flow. The reads go on.
+    verification.dismissTerminal(`${ACCOUNT}\0$flow`)
+    await vi.advanceTimersByTimeAsync(TRUST_RELOAD_DELAYS_MS[0])
+    await settled(3)
+    await vi.advanceTimersByTimeAsync(TRUST_RELOAD_DELAYS_MS[1])
+    await settled(4)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(reads).toBe(4)
+    expect(view.queryByText(/Not verified/)).toBeNull()
+  } finally {
+    vi.useRealTimers()
   }
 })

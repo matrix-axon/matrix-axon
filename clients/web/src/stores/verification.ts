@@ -34,6 +34,8 @@ export interface VerificationFlow {
   crossUser: boolean
   /** Cancel clicked (or Decline) before flowId existed; send cancel on bind. */
   cancelRequested: boolean
+  /** Set on a flow started here: keys it until the server names its flowId. */
+  startId?: number
 }
 
 export type VerifyMutationResult = { ok: true } | { ok: false; message: string }
@@ -66,12 +68,19 @@ const FLOW_STAGES: ReadonlySet<string> = new Set([
 ])
 
 export function flowKey(
-  flow: Pick<VerificationFlow, 'accountId' | 'flowId' | 'deviceId'>,
+  flow: Pick<VerificationFlow, 'accountId' | 'flowId' | 'startId'>,
 ): string {
   if (flow.flowId !== null && flow.flowId !== '') {
     return `${flow.accountId}\0${flow.flowId}`
   }
-  return `${flow.accountId}\0pending:${flow.deviceId ?? ''}`
+  // Per start, not per target: a second start for the same target must not
+  // replace a first one whose cancel is still waiting for its flow id.
+  return `${flow.accountId}\0pending:${flow.startId ?? ''}`
+}
+
+/** What a user sees when Axon holds no cross-signing identity for `userId`. */
+export function unknownIdentityMessage(userId: string): string {
+  return `Axon has no encryption identity for ${userId}. They need to set up cross-signing and share an encrypted room with this account.`
 }
 
 function deviceName(
@@ -178,7 +187,10 @@ export interface VerificationStore {
   loadDevices(accountId: string): Promise<boolean>
   /** Load the devices behind `flow`'s name, once per device unless it fails. */
   ensureDeviceName(flow: VerificationFlow): void
+  /** Verify one of the account's own devices. */
   start(accountId: string, deviceId: string): Promise<VerifyStartResult>
+  /** Verify another user (ADR 0040). The request goes out in their DM. */
+  startUser(accountId: string, userId: string): Promise<VerifyStartResult>
   confirm(accountId: string, flowId: string): Promise<VerifyMutationResult>
   cancel(accountId: string, flowId: string): Promise<VerifyMutationResult>
   /** Abort a starting flow whose flowId may not exist yet. */
@@ -357,6 +369,13 @@ function stageFrom(
   return mapped
 }
 
+/**
+ * Whether `flow` is a start still waiting for its id, aimed at this device.
+ *
+ * Never matches a cross-user start. Its frames name only the user, so our own
+ * flow and a request that user sent us look the same. `startFlow` joins the two
+ * rows once the response says which id is ours.
+ */
 function isPendingOutgoingDevice(
   flow: VerificationFlow,
   accountId: string,
@@ -410,6 +429,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
   const devicesError = signal<Readonly<Record<string, string | null>>>({})
 
   let sessionGeneration = 0
+  let nextStartId = 1
   const requestGeneration = new Map<string, number>()
   const deviceGeneration = new Map<string, number>()
   const settledAccounts = new Set<string>()
@@ -765,13 +785,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         }
         const previous =
           findByFlowId(accountId, flowId) ??
-          existing.find(
-            (flow) =>
-              flow.flowId === null &&
-              flow.direction === 'outgoing' &&
-              (dto.device_id ?? null) !== null &&
-              flow.deviceId === dto.device_id,
-          )
+          findPendingOutgoing(accountId, capDeviceId(dto.device_id ?? null))
         const merged = fromDto(
           accountId,
           dto,
@@ -905,16 +919,20 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     })
   }
 
-  async function start(
+  async function startFlow(
     accountId: string,
-    deviceId: string,
+    target: { deviceId: string } | { userId: string },
   ): Promise<VerifyStartResult> {
     const generation = sessionGeneration
+    const toUser = 'userId' in target
+    const userId = toUser
+      ? capUserId(target.userId)
+      : (ownUserMap.get(accountId) ?? '')
     const pending: VerificationFlow = {
       accountId,
       flowId: null,
-      userId: ownUserMap.get(accountId) ?? '',
-      deviceId: capDeviceId(deviceId),
+      userId,
+      deviceId: toUser ? null : capDeviceId(target.deviceId),
       direction: 'outgoing',
       stage: 'starting',
       serverStage: null,
@@ -922,23 +940,31 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       decimals: null,
       cancelReason: null,
       error: null,
-      crossUser: false,
+      crossUser: crossUserOf(userId, accountId, ownUserMap),
       cancelRequested: false,
+      startId: nextStartId++,
     }
     const pendingKey = put(pending)
     try {
-      const { data, error: apiError } = await api.POST(
-        '/v1/accounts/{account_id}/verify',
-        {
-          params: { path: { account_id: accountId } },
-          body: { device_id: deviceId },
-        },
-      )
+      const {
+        data,
+        error: apiError,
+        response,
+      } = await api.POST('/v1/accounts/{account_id}/verify', {
+        params: { path: { account_id: accountId } },
+        body: toUser
+          ? { user_id: target.userId }
+          : { device_id: target.deviceId },
+      })
       if (generation !== sessionGeneration) {
         return { ok: false, message: 'session ended' }
       }
       if (apiError !== undefined || data === undefined) {
         drop(pendingKey)
+        // The one 400 a named user can get: Axon tracks no identity for them.
+        if (toUser && response.status === 400) {
+          return { ok: false, message: unknownIdentityMessage(target.userId) }
+        }
         return {
           ok: false,
           message:
@@ -948,18 +974,27 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         }
       }
       const flowId = capFlowId(data.data.flow_id)
-      const current =
-        flowMap.get(pendingKey) ??
-        findByFlowId(accountId, flowId) ??
-        findPendingOutgoing(accountId, pending.deviceId)
-      if (current === undefined) {
+      if (tombstones.get(accountId)?.has(flowId) === true) {
+        // Its frame came first, and the user already removed that row.
+        drop(pendingKey)
         return { ok: true, key: `${accountId}\0${flowId}` }
       }
+      const waiting = flowMap.get(pendingKey)
+      // A frame or a GET can list our flow before this response does. Without
+      // a device it could not know the flow was ours, so its row may say
+      // `incoming`, and a cancel may still sit on the pending row.
+      const listed = findByFlowId(accountId, flowId)
+      const current = listed ?? waiting ?? pending
       const bound = bindFlowId(
-        withIdentity(current, current.userId, current.deviceId),
+        {
+          ...withIdentity(current, current.userId, current.deviceId),
+          direction: 'outgoing',
+          cancelRequested:
+            current.cancelRequested || waiting?.cancelRequested === true,
+        },
         flowId,
       )
-      const key = put(bound, flowKey(current))
+      const key = put(bound, pendingKey)
       if (bound.cancelRequested) {
         await cancelAfterBind(flowMap.get(key) ?? bound)
         return { ok: true, key }
@@ -974,6 +1009,20 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         message: cause instanceof Error ? cause.message : String(cause),
       }
     }
+  }
+
+  function start(
+    accountId: string,
+    deviceId: string,
+  ): Promise<VerifyStartResult> {
+    return startFlow(accountId, { deviceId })
+  }
+
+  function startUser(
+    accountId: string,
+    userId: string,
+  ): Promise<VerifyStartResult> {
+    return startFlow(accountId, { userId })
   }
 
   async function confirm(
@@ -1207,6 +1256,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     loadDevices,
     ensureDeviceName,
     start,
+    startUser,
     confirm,
     cancel,
     requestCancel,

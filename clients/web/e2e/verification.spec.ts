@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { ACCOUNT_ID, expectLive, signIn } from './helpers'
+import { ACCOUNT_ID, expectLive, ROOM_URL, signIn } from './helpers'
 
 const SIBLING = {
   device_id: 'ELEMENT',
@@ -75,6 +75,63 @@ test('outbound SAS from Accounts: pick a sibling, compare emoji, complete', asyn
   await dialog.getByRole('button', { name: 'OK' }).click()
   await expect(dialog).toHaveCount(0)
 })
+
+for (const width of [1400, 390]) {
+  test(`verifying another user from User information at ${width}px`, async ({
+    page,
+    request,
+  }) => {
+    await signIn(page)
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto(ROOM_URL)
+    await page.getByRole('button', { name: '@bob:hs' }).first().click()
+    const panel = page.getByRole('complementary', { name: 'User information' })
+    const started = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().endsWith('/verify'),
+    )
+    await panel.getByRole('button', { name: 'Verify' }).press('Enter')
+    const response = await started
+    expect(response.request().postDataJSON()).toEqual({ user_id: '@bob:hs' })
+    const flowId = ((await response.json()) as { data: { flow_id: string } })
+      .data.flow_id
+
+    const dialog = page.getByRole('dialog', { name: 'Verify @bob:hs' })
+    await expect(
+      dialog.getByText(/Waiting for @bob:hs to accept/),
+    ).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    const resume = panel.getByRole('button', { name: 'Continue verification' })
+    await expect(resume).toBeFocused()
+    await resume.click()
+
+    const push = (kind: 'sas' | 'done') =>
+      request.post('/__e2e/push-verification', {
+        data: {
+          account_id: ACCOUNT_ID,
+          flow_id: flowId,
+          kind,
+          user_id: '@bob:hs',
+          device_id: null,
+        },
+      })
+    await push('sas')
+    await expect(
+      dialog.getByText(/Compare these emoji with @bob:hs/),
+    ).toBeVisible()
+    await dialog.getByRole('button', { name: 'They match' }).click()
+    await expect(
+      dialog.getByText(/Waiting for @bob:hs to confirm/),
+    ).toBeVisible()
+    await push('done')
+    await expect(dialog.getByText('Verification complete.')).toBeVisible()
+    await dialog.getByRole('button', { name: 'OK' }).click()
+    await expect(panel.getByRole('button', { name: 'Verify' })).toBeVisible()
+  })
+}
 
 test('Escape parks a live flow on Settings → Accounts and the chip restores it', async ({
   page,

@@ -1113,7 +1113,8 @@ async function handleApi(req, res, url) {
       const flowId = `flow-${randomUUID()}`
       const dto = {
         flow_id: flowId,
-        user_id: accountId === ACCOUNT_ID_2 ? USER_ID_2 : USER_ID,
+        user_id:
+          body.user_id ?? (accountId === ACCOUNT_ID_2 ? USER_ID_2 : USER_ID),
         device_id: body.device_id ?? null,
         stage: 'requested',
         emoji: null,
@@ -2094,7 +2095,8 @@ const server = createServer((req, res) => {
       const flowId = body.flow_id ?? `flow-${randomUUID()}`
       const kind = body.kind ?? 'requested'
       const userId = body.user_id ?? USER_ID
-      const deviceId = body.device_id ?? 'ELEMENT'
+      // An explicit null is a cross-user flow, which names no device.
+      const deviceId = body.device_id === undefined ? 'ELEMENT' : body.device_id
       const type =
         kind === 'sas'
           ? 'verification.sas'

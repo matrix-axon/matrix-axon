@@ -129,6 +129,7 @@ The gateway remains private through the device pilot.
    Test cross-device and cross-instance denial, duplicate completion, expired challenges, late provider responses, restart recovery, rate limits, and logging with synthetic values.
    Verify that knowing a token alone cannot complete enrollment and that separate authorized enrollments for the same device have independent revocations.
    Keep the service private.
+   The [gateway README](../../gateway/README.md#authorization-design) records the authorization design and its provisional limits.
 4. **Axon server — add hosted delivery.** Add the hosted transport behind an explicit configuration switch, plus additive enrollment endpoints and status fields.
    Keep `push.apns` and `push.fcm` in `GET /v1/status` as indicators for direct provider configuration and advertise hosted capability separately.
    Reuse the existing device registration and wire session teardown and token rotation to the binding and revocation lifecycle.
