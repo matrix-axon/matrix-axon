@@ -5,6 +5,7 @@ import type { components } from '../api/schema'
 import { localRoomPath } from '../matrix-to'
 import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
+import { flowKey, inboxVisible } from '../stores/verification'
 import {
   memberDisplay,
   membershipLabel,
@@ -33,6 +34,28 @@ function keepShown<T>(current: Remote<T>, message: string): Remote<T> {
     return { status: 'ready', value: current.value, refreshError: message }
   }
   return { status: 'error', message }
+}
+
+/**
+ * How long to wait before each further device read after a verification.
+ *
+ * `done` arrives before the server can report the new trust: it still has to
+ * upload our signature and query the person's keys again, which waits for a
+ * sync that can take 30 s. No frame announces the result.
+ */
+export const TRUST_RELOAD_DELAYS_MS: readonly number[] = [
+  2_000, 4_000, 8_000, 15_000, 30_000,
+]
+
+/**
+ * Whether the device list shows a finished verification. The device that took
+ * part is trusted at once, so one verified device does not show it. All those
+ * the person cross-signed do.
+ */
+function trustSettled(devices: readonly DeviceDto[]): boolean {
+  return devices.every(
+    (device) => !device.is_cross_signed_by_owner || device.is_verified,
+  )
 }
 
 function blankToNull(value: string | null | undefined): string | null {
@@ -184,7 +207,7 @@ export function UserInfoPanel({
       : onBack(panel.current?.contains(document.activeElement) ?? false),
   )
   const location = useLocation()
-  const { api, live } = useServices()
+  const { api, live, verification } = useServices()
   const reconnects = live.reconnects.value
   const closeButton = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState<Remote<MatrixProfileDto>>({
@@ -194,6 +217,10 @@ export function UserInfoPanel({
     status: 'loading',
   })
   const [avatarOpen, setAvatarOpen] = useState(false)
+  const [startingVerify, setStartingVerify] = useState(false)
+  const [verifyError, setVerifyError] = useState<string | null>(null)
+  // Counts verifications that finished while this person is shown.
+  const [trustRound, setTrustRound] = useState(0)
   // Drop the previous person before paint. An effect runs too late: the first
   // paint would label their profile and devices with the new id. A reconnect
   // is not a subject change, so the reads below refresh in place.
@@ -204,7 +231,32 @@ export function UserInfoPanel({
     setProfile({ status: 'loading' })
     setDevices({ status: 'loading' })
     setAvatarOpen(false)
+    setStartingVerify(false)
+    setVerifyError(null)
+    setTrustRound(0)
   }
+  const shown = useRef<string | null>(null)
+  useEffect(() => {
+    shown.current = subjectKey
+    return () => {
+      shown.current = null
+    }
+  }, [subjectKey])
+  const userFlows = verification.flows.value.filter(
+    (flow) => flow.accountId === accountId && flow.userId === userId,
+  )
+  const liveFlow = userFlows.find(
+    (flow) => inboxVisible(flow) && flow.stage !== 'done',
+  )
+  const verifiedCount = userFlows.filter((flow) => flow.stage === 'done').length
+  // Dismissing a finished verification lowers the count, and must not stop the
+  // device reads it started.
+  useEffect(() => {
+    if (verifiedCount > 0) {
+      setTrustRound((round) => round + 1)
+    }
+  }, [subjectKey, verifiedCount])
+
   const {
     startDm,
     pendingUserId,
@@ -214,6 +266,38 @@ export function UserInfoPanel({
     location.route(localRoomPath(accountId, roomId, null))
     onClose('dm')
   })
+  // Either request creates the direct message when there is none, and the
+  // server does not serialize the two, so running both can create two. The
+  // store's row outlives this panel and a cancel, as the request does.
+  const startingDm = pendingUserId !== null
+  const verifyInFlight =
+    startingVerify || userFlows.some((flow) => flow.flowId === null)
+  const verifyBlocked =
+    startingVerify || (liveFlow === undefined && (startingDm || verifyInFlight))
+
+  const verify = async () => {
+    if (verifyBlocked) {
+      return
+    }
+    setVerifyError(null)
+    if (liveFlow !== undefined) {
+      verification.open(flowKey(liveFlow))
+      return
+    }
+    setStartingVerify(true)
+    const result = await verification.startUser(accountId, userId)
+    // After a move to another person the flow stays in the verification list,
+    // and does not open over what the user is doing now.
+    if (shown.current !== subjectKey) {
+      return
+    }
+    setStartingVerify(false)
+    if (result.ok) {
+      verification.open(result.key)
+    } else {
+      setVerifyError(result.message)
+    }
+  }
 
   // Keyboard opens land on Close. The name button's accessible name is the
   // visible name, so otherwise the keyboard stays on the timeline (and, on a
@@ -277,7 +361,15 @@ export function UserInfoPanel({
 
   useEffect(() => {
     let cancelled = false
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const delays = trustRound > 0 ? [...TRUST_RELOAD_DELAYS_MS] : []
+    const reloadLater = () => {
+      const delay = delays.shift()
+      if (delay !== undefined) {
+        timer = setTimeout(() => void load(), delay)
+      }
+    }
+    const load = async () => {
       try {
         const result = await api.GET('/v1/accounts/{account_id}/devices', {
           params: {
@@ -291,6 +383,7 @@ export function UserInfoPanel({
         if (result.error !== undefined || result.data === undefined) {
           const message = apiErrorMessage(result.error)
           setDevices((current) => keepShown(current, message))
+          reloadLater()
           return
         }
         setDevices({
@@ -298,18 +391,24 @@ export function UserInfoPanel({
           value: result.data.data.devices,
           refreshError: null,
         })
+        if (!trustSettled(result.data.data.devices)) {
+          reloadLater()
+        }
       } catch (cause) {
         if (cancelled) {
           return
         }
         const message = cause instanceof Error ? cause.message : String(cause)
         setDevices((current) => keepShown(current, message))
+        reloadLater()
       }
-    })()
+    }
+    void load()
     return () => {
       cancelled = true
+      clearTimeout(timer)
     }
-  }, [api, accountId, userId, reconnects])
+  }, [api, accountId, userId, reconnects, trustRound])
 
   // The paginated roster can include members outside the sync projection.
   // Keep the selected row for this opening until the live store has a row.
@@ -326,7 +425,6 @@ export function UserInfoPanel({
   const roomAvatar = blankToNull(roomMember?.avatar_url)
   const globalName = blankToNull(readyProfile?.display_name)
   const globalAvatar = blankToNull(readyProfile?.avatar_url)
-  const startingDm = pendingUserId !== null
 
   return (
     <aside
@@ -395,13 +493,25 @@ export function UserInfoPanel({
               <>
                 <button
                   type="button"
-                  disabled={startingDm}
+                  disabled={startingDm || verifyInFlight}
                   onClick={() => void startDm(userId)}
                 >
                   {startingDm ? 'Starting…' : 'Direct message'}
                 </button>
                 <UnavailableAction label="Ignore" />
-                <UnavailableAction label="Verify" />
+                <button
+                  type="button"
+                  // Not `disabled`, which would drop keyboard focus to the
+                  // page before the window can remember where to return it.
+                  aria-disabled={verifyBlocked}
+                  onClick={() => void verify()}
+                >
+                  {startingVerify
+                    ? 'Starting verification…'
+                    : liveFlow !== undefined
+                      ? 'Continue verification'
+                      : 'Verify'}
+                </button>
               </>
             )}
           </div>
@@ -409,6 +519,11 @@ export function UserInfoPanel({
         {dmError !== null && (
           <p class="error" role="alert">
             {dmError}
+          </p>
+        )}
+        {verifyError !== null && (
+          <p class="error" role="alert">
+            {verifyError}
           </p>
         )}
       </div>
