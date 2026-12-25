@@ -154,6 +154,7 @@ export function UserInfoPanel({
   members,
   selectedMember,
   onClose,
+  onBack,
   focusClose = false,
 }: {
   accountId: string
@@ -163,13 +164,25 @@ export function UserInfoPanel({
   selectedMember?: MemberDto
   onClose: (reason: 'dismiss' | 'dm') => void
   /**
+   * Return to Room Information. Absent when the panel was not opened there.
+   * `moveFocus` asks Room Information to take the focus this panel loses.
+   */
+  onBack?: (moveFocus: boolean) => void
+  /**
    * Move focus to Close. Set only for the keyboard activation that opened a
    * closed panel. A pointer open, and a switch to another person, leave focus
    * where it was.
    */
   focusClose?: boolean
 }) {
-  useBackDismiss(true, () => onClose('dismiss'))
+  const panel = useRef<HTMLElement>(null)
+  // Android's Back does what the Back button does, when there is one. A tap
+  // leaves focus outside the panel; a hardware keyboard may not.
+  useBackDismiss(true, () =>
+    onBack === undefined
+      ? onClose('dismiss')
+      : onBack(panel.current?.contains(document.activeElement) ?? false),
+  )
   const location = useLocation()
   const { api, live } = useServices()
   const reconnects = live.reconnects.value
@@ -317,20 +330,32 @@ export function UserInfoPanel({
 
   return (
     <aside
+      ref={panel}
       id="user-info-panel"
       class="side-panel room-info-panel user-info-panel"
       aria-label="User information"
     >
       <div class="overlay-head">
         <h2>User information</h2>
-        <button
-          ref={closeButton}
-          type="button"
-          class="ghost"
-          onClick={() => onClose('dismiss')}
-        >
-          Close
-        </button>
+        <div class="room-info-head-actions">
+          {onBack !== undefined && (
+            <button
+              type="button"
+              class="ghost"
+              onClick={(event) => onBack(event.detail === 0)}
+            >
+              Back
+            </button>
+          )}
+          <button
+            ref={closeButton}
+            type="button"
+            class="ghost"
+            onClick={() => onClose('dismiss')}
+          >
+            Close
+          </button>
+        </div>
       </div>
 
       <div class="user-info-intro">

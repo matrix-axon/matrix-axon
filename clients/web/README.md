@@ -114,6 +114,7 @@ Both views update when Axon syncs pin changes or decrypts a pinned message.
 
 Select a name in Room Information's member list to view that Matrix account in the side pane.
 Choose **Direct message** there to start or open a conversation.
+Choose **Back**, or press Android's Back button in the Android app, to return to Room Information.
 
 Attachment cards show captions across their full width, with an icon-only Download control at the top right.
 Click or tap a previewable card, or activate its filename with Enter or Space, to open the shared media viewer; there is no separate Preview button.

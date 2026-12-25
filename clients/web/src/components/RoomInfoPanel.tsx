@@ -109,6 +109,7 @@ export function RoomInfoPanel({
   pinnedMessages,
   onClose,
   onOpenMember,
+  focusClose = false,
 }: {
   accountId: string
   roomId: string
@@ -118,11 +119,14 @@ export function RoomInfoPanel({
   pinnedMessages: PinnedMessages
   onClose: () => void
   onOpenMember: (member: MemberDto, fromKeyboard: boolean) => void
+  /** Move focus to Close on mount: a keyboard Back removed the focused button. */
+  focusClose?: boolean
 }) {
   const location = useLocation()
   const { rooms, search, spaces, api, live, roomDetails, roomMembers } =
     useServices()
   const inviteInput = useRef<HTMLInputElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
   const { status: copyStatus, copy } = useCopyFeedback()
   const [inviteOpen, setInviteOpen] = useState(false)
   const [inviteValue, setInviteValue] = useState('')
@@ -325,6 +329,12 @@ export function RoomInfoPanel({
       roomTitles,
     ],
   )
+
+  useEffect(() => {
+    if (focusClose) {
+      closeButton.current?.focus()
+    }
+  }, [focusClose])
 
   useEffect(() => {
     if (inviteOpen) {
@@ -605,7 +615,12 @@ export function RoomInfoPanel({
               Edit
             </button>
           )}
-          <button type="button" class="ghost" onClick={requestClose}>
+          <button
+            ref={closeButton}
+            type="button"
+            class="ghost"
+            onClick={requestClose}
+          >
             Close
           </button>
         </div>
