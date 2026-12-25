@@ -4335,7 +4335,7 @@ describe('room command', () => {
     }
 
     /** Type `/leave` in Ops, which this account is the only member of. */
-    async function leaveOps() {
+    async function leaveOps(refusal: string | null = null) {
       const left: string[] = []
       const gates: {
         members: Promise<void> | null
@@ -4371,7 +4371,12 @@ describe('room command', () => {
           async ({ params }) => {
             left.push(String(params.roomId))
             await gates.leave
-            return HttpResponse.json({ data: {} })
+            return refusal === null
+              ? HttpResponse.json({ data: {} })
+              : HttpResponse.json(
+                  { error: { code: 'upstream_error', message: refusal } },
+                  { status: 502 },
+                )
           },
         ),
       )
@@ -4445,6 +4450,38 @@ describe('room command', () => {
       expect(window.location.pathname).toBe(otherPath)
     })
 
+    it.each(['/leave', 'Room Information'])(
+      'reports a %s that fails by then in the room list',
+      async (from) => {
+        const page = await leaveOps('homeserver said no')
+        const leave = gate()
+        page.gates.leave = leave.promise
+        if (from === '/leave') {
+          page.send()
+        } else {
+          fireEvent.click(
+            await page.findByRole('button', { name: 'Open room information' }),
+          )
+          const panel = await page.findByLabelText('Room information')
+          fireEvent.click(within(panel).getByRole('button', { name: 'Leave' }))
+        }
+        const dialog = await page.findByRole('dialog', { name: 'Leave Ops' })
+        fireEvent.click(
+          within(dialog).getByRole('button', { name: 'Leave room' }),
+        )
+        await waitFor(() => expect(page.left).toEqual([ROOM]))
+        await page.openOther()
+        leave.open()
+        // `RoomList`, not mounted here, shows this in its banner.
+        await waitFor(() =>
+          expect(page.services.rooms.error.value).toBe(
+            'Could not leave Ops: homeserver said no',
+          ),
+        )
+        expect(window.location.pathname).toBe(otherPath)
+      },
+    )
+
     it('stays there after leaving from Room Information, too', async () => {
       const page = await leaveOps()
       const leave = gate()
@@ -4466,6 +4503,53 @@ describe('room command', () => {
       await settle()
       expect(window.location.pathname).toBe(otherPath)
     })
+  })
+
+  it('/leave sent twice during the member check leaves once', async () => {
+    let memberReads = 0
+    let leaveRequests = 0
+    let answer = () => {}
+    let held: Promise<void> | null = null
+    server.use(
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        async () => {
+          memberReads += 1
+          await held
+          return HttpResponse.json({
+            data: [
+              { user_id: OWN_USER, membership: 'join', display_name: 'Me' },
+              { user_id: '@bob:hs', membership: 'join', display_name: 'Bob' },
+            ],
+          })
+        },
+      ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/leave`,
+        () => {
+          leaveRequests += 1
+          return HttpResponse.json({ data: {} })
+        },
+      ),
+    )
+    const { findByLabelText } = renderRoom(
+      [event('$root', 100)],
+      undefined,
+      RoomsIndexStub,
+    )
+    const textarea = await findByLabelText('Message Ops')
+    await waitFor(() => expect(memberReads).toBe(1))
+    held = new Promise<void>((resolve) => {
+      answer = resolve
+    })
+    fireEvent.input(textarea, { target: { value: '/leave' } })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(memberReads).toBe(2))
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+    await waitFor(() => expect(memberReads).toBe(3))
+    answer()
+    await waitFor(() => expect(window.location.pathname).toBe('/'))
+    expect(leaveRequests).toBe(1)
   })
 
   it('/leave skips the last-member confirmation when another user is joined', async () => {

@@ -372,16 +372,19 @@ export function RoomPage() {
   const [jumpOpen, setJumpOpen] = useState(false)
   // `/leave` waiting for the last joined member to confirm. The page is reused
   // across rooms, so a question about one room goes when another opens.
-  const [lastMemberLeave, setLastMemberLeave] = useState<{
-    answer: (leave: boolean) => void
-  } | null>(null)
+  const [lastMemberLeaveOpen, setLastMemberLeaveOpen] = useState(false)
+  const settleLastMemberLeave = useRef<(leave: boolean) => void>(() => {})
+  const answerLastMemberLeave = useCallback((leave: boolean) => {
+    setLastMemberLeaveOpen(false)
+    settleLastMemberLeave.current(leave)
+  }, [])
   const leaveScope = useRef({})
   useLayoutEffect(
     () => () => {
       leaveScope.current = {}
-      setLastMemberLeave(null)
+      answerLastMemberLeave(false)
     },
-    [accountId, roomId],
+    [accountId, roomId, answerLastMemberLeave],
   )
   const [dateJumpStart, setDateJumpStart] = useState<number | null>(null)
   const [roomEntryStatus, setRoomEntryStatus] = useState<string | null>(null)
@@ -2147,16 +2150,15 @@ export function RoomPage() {
     if (!result.ok && result.pending === true) {
       return true
     }
+    // Another room may have been opened while the request was out.
+    const stillOpen =
+      activeRoom.peek() === roomKey({ account_id: accountId, room_id: roomId })
     if (!result.ok) {
-      timeline.error.value = result.message
+      if (stillOpen) timeline.error.value = result.message
+      else rooms.error.value = `Could not ${action} ${title}: ${result.message}`
       return false
     }
-    // Unless another room was opened while the request was out.
-    if (
-      activeRoom.peek() === roomKey({ account_id: accountId, room_id: roomId })
-    ) {
-      location.route('/', true)
-    }
+    if (stillOpen) location.route('/', true)
     return true
   }
 
@@ -2418,7 +2420,9 @@ export function RoomPage() {
       timeline.error.value = 'room membership is still loading; try again'
       return false
     }
-    const scope = leaveScope.current
+    // A new scope, so a second `/leave` sent meanwhile replaces this one.
+    const scope = {}
+    leaveScope.current = scope
     await members.refresh()
     if (scope !== leaveScope.current) {
       return false
@@ -2430,7 +2434,10 @@ export function RoomPage() {
     if (!isOnlyJoinedMember(members.members.value.values(), ownUserId)) {
       return true
     }
-    return new Promise((answer) => setLastMemberLeave({ answer }))
+    return new Promise((settle) => {
+      settleLastMemberLeave.current = settle
+      setLastMemberLeaveOpen(true)
+    })
   }
 
   const setThreadParam = useCallback(
@@ -2987,18 +2994,12 @@ export function RoomPage() {
           }
         />
       )}
-      {lastMemberLeave !== null && (
+      {lastMemberLeaveOpen && (
         <LeaveRoomDialog
           roomTitle={title}
           onlyJoinedMember
-          onCancel={() => {
-            setLastMemberLeave(null)
-            lastMemberLeave.answer(false)
-          }}
-          onConfirm={() => {
-            setLastMemberLeave(null)
-            lastMemberLeave.answer(true)
-          }}
+          onCancel={() => answerLastMemberLeave(false)}
+          onConfirm={() => answerLastMemberLeave(true)}
         />
       )}
       {jumpOpen && (

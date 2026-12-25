@@ -1250,7 +1250,7 @@ describe('createRoomsStore', () => {
       ok: false,
       message: "room isn't left or banned",
     })
-    expect(store.error.value).toBe("room isn't left or banned")
+    expect(store.error.value).toBeNull()
   })
 
   it('joins a room through M19c and refreshes authoritative rooms', async () => {
@@ -2242,7 +2242,8 @@ describe('a leave or forget axon timed out on (ADR 0121 step 4)', () => {
     const result = await store.leaveRoom(ACCOUNT, NAMED.room_id)
 
     expect(result).toEqual({ ok: false, message: 'homeserver said no' })
-    expect(store.error.value).toBe('homeserver said no')
+    // Whoever asked reports it, so the app-wide banner does not repeat it.
+    expect(store.error.value).toBeNull()
     expect(store.pendingMembership(ACCOUNT, NAMED.room_id)).toBeNull()
   })
 

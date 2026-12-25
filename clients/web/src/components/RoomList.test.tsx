@@ -1872,6 +1872,8 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
       expect((await within(dialog).findByRole('alert')).textContent).toBe(
         'Could not leave room: homeserver said no',
       )
+      // Said once: not in the list's banner behind the dialog as well.
+      expect(view.getAllByText(/homeserver said no/)).toHaveLength(1)
       expect(ready(confirm)).toBe(true)
     })
 

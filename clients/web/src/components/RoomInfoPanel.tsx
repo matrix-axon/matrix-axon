@@ -563,7 +563,13 @@ export function RoomInfoPanel({
     setLeaveBusy(true)
     const result = await rooms.leaveRoom(accountId, roomId)
     setLeaveBusy(false)
-    if (!isOpenRoom()) return
+    if (!isOpenRoom()) {
+      // This panel is about another room by now, so the banner reports it.
+      if (!result.ok && result.pending !== true) {
+        rooms.error.value = `Could not leave ${displayTitle}: ${result.message}`
+      }
+      return
+    }
     if (!result.ok) {
       setLeaveConfirmOpen(false)
       // A leave still running on the homeserver is shown from the store
