@@ -13,6 +13,7 @@ const ALICE: &str = "@alice:example.com";
 type Requests = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
 
 /// Answer each request in turn with a status and body, on one connection each.
+/// Status 0 closes the connection without an answer.
 async fn serve(responses: Vec<(u16, serde_json::Value)>, requests: Requests) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -46,6 +47,9 @@ async fn serve(responses: Vec<(u16, serde_json::Value)>, requests: Requests) -> 
                 }
             };
             requests.lock().unwrap().push((method, sent));
+            if status == 0 {
+                continue;
+            }
             let body = body.to_string();
             let response = format!(
                 "HTTP/1.1 {status} Test\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
@@ -202,7 +206,8 @@ async fn an_older_server_is_named_and_sent_no_change() {
     );
     let mut harness = Harness::new(vec![old]).await;
     let text = harness.run("/keyword add axon").await;
-    assert!(text.contains("does not support keywords"), "{text}");
+    assert!(text.contains("does not support them yet"), "{text}");
+    assert!(text.contains(ALICE), "{text}");
     assert!(harness.sent().is_empty());
 }
 
@@ -312,6 +317,40 @@ async fn a_list_waits_for_the_composer() {
     assert_eq!(harness.app.pending_command_response, Some(text));
 }
 
+/// A popup takes the keys, so nothing opens one while a draft is being typed.
+#[tokio::test]
+async fn a_result_opens_no_popup_over_a_draft() {
+    let mut harness = Harness::new(vec![
+        settings(&["axon"], false),
+        settings(&[], false),
+        refused(400, "no"),
+    ])
+    .await;
+    harness.app.handle_command(parse("/keyword")).await;
+    harness.app.input.buffer = "a draft".to_owned();
+    harness.finish().await;
+    assert_eq!(harness.app.status.text(false), "reading keywords…");
+    assert_eq!(harness.app.pending_command_response, None);
+
+    // The next command shows the list that nobody has read, and is kept.
+    harness.app.input.buffer.clear();
+    harness.app.handle_command(parse("/keyword add axon")).await;
+    let text = harness.app.status.text(false);
+    assert!(text.starts_with("Keywords for "), "{text}");
+    assert_eq!(harness.app.pending_command_response, Some(text));
+    assert_eq!(harness.app.input.buffer, "/keyword add axon");
+    assert!(!harness.app.keyword_busy);
+
+    harness.app.input.buffer.clear();
+    harness.app.handle_command(parse("/keyword add axon")).await;
+    harness.app.input.buffer = "a draft".to_owned();
+    harness.finish().await;
+    let text = harness.app.status.text(false);
+    assert!(text.contains("failed"), "{text}");
+    assert_eq!(harness.app.pending_command_response, None);
+    assert_eq!(harness.app.input.buffer, "a draft");
+}
+
 /// A failure is reported at once, and the command goes back when the composer
 /// is in use again.
 #[tokio::test]
@@ -367,6 +406,44 @@ async fn a_timeout_before_the_change_does_not_say_it_may_land() {
     assert!(harness.sent().is_empty());
 }
 
+/// The stand-in server takes the change and then closes the connection.
+#[tokio::test]
+async fn a_change_that_gets_no_answer_may_have_landed() {
+    let mut harness = Harness::new(vec![settings(&[], false), (0, serde_json::json!({}))]).await;
+    let text = harness.run("/keyword add axon").await;
+    assert!(text.contains("may still take effect"), "{text}");
+    assert_eq!(harness.sent().len(), 1);
+
+    let mut harness = Harness::new(vec![(0, serde_json::json!({}))]).await;
+    let text = harness.run("/keyword").await;
+    assert!(text.contains("keyword list failed"), "{text}");
+    assert!(!text.contains("may still take effect"), "{text}");
+}
+
+/// The padded pattern does not match what the plain one does, but `remove`
+/// cannot be given the padding, so it takes both.
+#[tokio::test]
+async fn padding_counts_for_add_and_not_for_remove() {
+    let mut harness = Harness::new(vec![
+        settings(&[" axon "], false),
+        settings(&[" axon ", "axon"], false),
+        settings(&[" axon "], false),
+        settings(&[], false),
+    ])
+    .await;
+    let text = harness.run("/keyword add axon").await;
+    assert!(text.starts_with("added keyword"), "{text}");
+    let text = harness.run("/keyword remove axon").await;
+    assert!(text.starts_with("removed keyword"), "{text}");
+    assert_eq!(
+        harness.sent(),
+        [
+            serde_json::json!({ "add_keyword": "axon" }),
+            serde_json::json!({ "remove_keyword": " axon " }),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_removal_that_stops_partway_says_so() {
     let mut harness = Harness::new(vec![
@@ -392,11 +469,9 @@ async fn a_second_request_waits_and_keeps_its_text() {
     let mut harness = Harness::new(vec![settings(&[], false)]).await;
     harness.app.handle_command(parse("/keyword")).await;
     harness.app.handle_command(parse("/keyword add axon")).await;
-    assert!(harness
-        .app
-        .status
-        .text(false)
-        .contains("already in progress"));
+    let text = harness.app.status.text(false);
+    assert!(text.contains("already in progress"), "{text}");
+    assert_eq!(harness.app.pending_command_response, Some(text));
     assert_eq!(harness.app.input.buffer, "/keyword add axon");
 }
 
@@ -408,10 +483,13 @@ async fn several_accounts_need_a_choice() {
         account_with_id(Uuid::from_u128(2), "@bob:example.com", AccountState::Active),
     ]);
     harness.app.handle_command(parse("/keyword add axon")).await;
+    let text = harness.app.status.text(false);
     assert_eq!(
-        harness.app.status.text(false),
+        text,
         "choose an account with /account before using /keyword"
     );
+    // Too long for a narrow entry line, so it can open as a popup.
+    assert_eq!(harness.app.pending_command_response, Some(text));
     assert_eq!(harness.app.input.buffer, "/keyword add axon");
     assert!(!harness.app.keyword_busy);
 }

@@ -38,7 +38,7 @@
   Every command reads the list from Axon first and nothing is cached, so no live frame or reconnect has to refresh it.
   `remove` sends the spelling the server lists, for every listed spelling that differs only in case.
   A response without `keywords` is an older server: say so and send no change.
-  A result that arrives while a prompt owns the entry line waits for that prompt to end, and a list also waits for the composer, where it can open as a popup.
+  A result that arrives while a prompt owns the entry line waits for that prompt to end, and a list also waits for an empty composer, where it can open as a popup without swallowing what is being typed.
   Another command in flight holds nothing, and a `/keyword` request does not count as mid-command for anything else.
   A failed change goes back to the composer when the composer is empty and Enter would still use the same account.
   Name the account in every result, failures included.

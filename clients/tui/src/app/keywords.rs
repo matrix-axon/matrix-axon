@@ -58,17 +58,21 @@ enum KeywordReply {
 
 impl App {
     pub(crate) fn start_keyword_command(&mut self, command: KeywordCommand) {
-        // A held result has not been read yet, so it counts as in progress.
-        if self.keyword_busy || self.held_keyword_outcome.is_some() {
-            self.status = Status::from("a /keyword request is already in progress");
+        if self.keyword_busy {
+            self.refuse_keyword_command("a /keyword request is already in progress", &command);
+            return;
+        }
+        // A held result has not been read yet, so show it instead.
+        if let Some(outcome) = self.held_keyword_outcome.take() {
             self.restore_keyword_line(&command);
+            self.show_keyword_outcome(outcome);
+            self.queue_completed_command_response();
             return;
         }
         let account_id = match self.single_account_id("/keyword") {
             Ok(account_id) => account_id,
             Err(message) => {
-                self.status = Status::from(message);
-                self.restore_keyword_line(&command);
+                self.refuse_keyword_command(message, &command);
                 return;
             }
         };
@@ -87,13 +91,14 @@ impl App {
         let client = self.client.clone();
         self.spawn_bootstrap(async move {
             let request = command.clone();
+            let sent = command != KeywordCommand::List;
             // Deliver an outcome even if the request task exits unexpectedly.
             let result = tokio::spawn(async move { run(&client, account_id, &request).await })
                 .await
                 .unwrap_or_else(|_| {
                     Err(KeywordFailure {
                         error: ApiError::Request("keyword request task stopped".to_owned()),
-                        sent: true,
+                        sent,
                         partly_removed: false,
                     })
                 });
@@ -105,6 +110,13 @@ impl App {
         });
     }
 
+    /// Answer a command that sent nothing, and put it back.
+    fn refuse_keyword_command(&mut self, message: impl Into<String>, command: &KeywordCommand) {
+        self.status = Status::from(message.into());
+        self.restore_keyword_line(command);
+        self.queue_completed_command_response();
+    }
+
     /// Show a finished request, or hold it until the entry line can.
     pub(super) fn apply_keyword_outcome(&mut self, outcome: KeywordOutcome) {
         self.keyword_busy = false;
@@ -113,31 +125,37 @@ impl App {
     }
 
     /// Show a held result once no prompt owns the entry line. A list also
-    /// waits for the composer, because only there can it open as a popup. Other
-    /// commands in flight hold nothing: whichever finishes last is shown last.
-    /// Called from the main-loop tick.
+    /// waits for an empty composer: only there can it open as a popup, and a
+    /// popup would swallow what is being typed. Other commands in flight hold
+    /// nothing: whichever finishes last is shown last. Called from the
+    /// main-loop tick.
     pub(crate) fn release_held_keyword_outcome(&mut self) {
         self.restore_failed_keyword_line();
         if self.prompt_owns_entry_line() {
             return;
         }
-        let composing = self.mode == Mode::Compose;
-        let Some(outcome) = self.held_keyword_outcome.take_if(|outcome| {
-            composing || !matches!(outcome.result, Ok(KeywordReply::Listed { .. }))
-        }) else {
+        let idle = self.mode == Mode::Compose && self.input.buffer.is_empty();
+        let Some(outcome) = self
+            .held_keyword_outcome
+            .take_if(|outcome| idle || !matches!(outcome.result, Ok(KeywordReply::Listed { .. })))
+        else {
             return;
         };
+        self.show_keyword_outcome(outcome);
+        if idle {
+            self.pending_command_response = Some(self.status.text(self.display.debug));
+        }
+    }
+
+    /// Say what came of a request, and give a failed command back.
+    fn show_keyword_outcome(&mut self, outcome: KeywordOutcome) {
         let account = self
             .accounts
             .accounts
             .iter()
             .find(|account| account.account_id == outcome.account_id)
             .map_or("this account", |account| account.user_id.as_str());
-        let text = message(&outcome, account);
-        self.status = Status::from(text.clone());
-        if composing {
-            self.pending_command_response = Some(text);
-        }
+        self.status = Status::from(message(&outcome, account));
         if outcome.result.is_err() {
             self.keyword_retry = Some((outcome.account_id, outcome.command));
             self.restore_failed_keyword_line();
@@ -192,7 +210,13 @@ async fn run(
             all_disabled,
         }),
         KeywordCommand::Add(keyword) => {
-            if listed(&keywords, keyword).next().is_some() {
+            // Compared as the server does. Padding counts: a keyword listed as
+            // " axon " does not match the messages that "axon" does.
+            let wanted = keyword.to_lowercase();
+            if keywords
+                .iter()
+                .any(|listed| listed.to_lowercase() == wanted)
+            {
                 return Ok(KeywordReply::AlreadyPresent);
             }
             let change = KeywordChangeRequest::AddKeyword(keyword.clone());
@@ -211,8 +235,13 @@ async fn run(
         KeywordCommand::Remove(keyword) => {
             // Another client can add spellings that differ only in case. They
             // match the same messages, so removing one alone would change
-            // nothing.
-            let spellings: Vec<String> = listed(&keywords, keyword).cloned().collect();
+            // nothing. It can also add one with spaces around it, which the
+            // command line cannot hold.
+            let wanted = keyword.trim().to_lowercase();
+            let spellings: Vec<String> = keywords
+                .into_iter()
+                .filter(|listed| listed.trim().to_lowercase() == wanted)
+                .collect();
             if spellings.is_empty() {
                 return Ok(KeywordReply::NotPresent);
             }
@@ -230,15 +259,6 @@ async fn run(
             Ok(KeywordReply::Removed)
         }
     }
-}
-
-/// The listed keywords that match what `keyword` matches. Push rules ignore
-/// case, and the command line cannot hold surrounding whitespace.
-fn listed<'a>(keywords: &'a [String], keyword: &str) -> impl Iterator<Item = &'a String> {
-    let wanted = keyword.trim().to_lowercase();
-    keywords
-        .iter()
-        .filter(move |listed| listed.trim().to_lowercase() == wanted)
 }
 
 fn message(outcome: &KeywordOutcome, account: &str) -> String {
@@ -280,7 +300,7 @@ fn message(outcome: &KeywordOutcome, account: &str) -> String {
         Ok(KeywordReply::Removed) => format!("removed keyword \"{keyword}\" for {account}"),
         Ok(KeywordReply::NotPresent) => format!("\"{keyword}\" is not a keyword for {account}"),
         Ok(KeywordReply::Unsupported) => {
-            "this Axon server does not support keywords yet; update it to use /keyword".to_owned()
+            format!("no keywords for {account}: this Axon server does not support them yet; update it to use /keyword")
         }
         Err(KeywordFailure {
             error,
@@ -300,7 +320,10 @@ fn message(outcome: &KeywordOutcome, account: &str) -> String {
             if *partly_removed {
                 notes.push("some of its spellings were removed");
             }
-            if *sent && error.is_gateway_timeout() {
+            // No answer, from the homeserver or from Axon itself, does not mean
+            // the change was refused.
+            let unanswered = error.is_gateway_timeout() || matches!(error, ApiError::Request(_));
+            if *sent && unanswered {
                 notes.push("it may still take effect");
             }
             if !notes.is_empty() {
