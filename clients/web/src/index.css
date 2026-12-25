@@ -6775,7 +6775,8 @@ a.button-link {
 }
 
 button:disabled,
-.room-identity-review button[aria-disabled='true'] {
+.room-identity-review button[aria-disabled='true'],
+.leave-room-dialog button[aria-disabled='true'] {
   opacity: 0.5;
   cursor: default;
 }

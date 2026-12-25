@@ -1,5 +1,11 @@
 import { useLocation } from 'preact-iso'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { timelineEvent } from '../api/frames'
 import type { components } from '../api/schema'
 import {
@@ -124,8 +130,16 @@ export function RoomInfoPanel({
   focusClose?: boolean
 }) {
   const location = useLocation()
-  const { rooms, search, spaces, api, live, roomDetails, roomMembers } =
-    useServices()
+  const {
+    activeRoom,
+    rooms,
+    search,
+    spaces,
+    api,
+    live,
+    roomDetails,
+    roomMembers,
+  } = useServices()
   const inviteInput = useRef<HTMLInputElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   const { status: copyStatus, copy } = useCopyFeedback()
@@ -520,6 +534,14 @@ export function RoomInfoPanel({
     setCancelInviteStatus(`Canceled invite for ${memberDisplay(member)}.`)
   }
 
+  // The panel stays open across a room switch, and its question does not.
+  useLayoutEffect(() => {
+    setLeaveConfirmOpen(false)
+    setLeaveStatus(null)
+  }, [detailsKey])
+  const isOpenRoom = () =>
+    activeRoom.peek() === roomKey({ account_id: accountId, room_id: roomId })
+
   const confirmLeave = async () => {
     if (ownUserId === null) {
       setLeaveStatus('Room membership is still loading; try again.')
@@ -529,6 +551,7 @@ export function RoomInfoPanel({
     setLeaveBusy(true)
     await members.refresh()
     setLeaveBusy(false)
+    if (!isOpenRoom()) return
     if (members.error.value !== null) {
       setLeaveStatus(`Could not refresh room members: ${members.error.value}`)
       return
@@ -540,6 +563,7 @@ export function RoomInfoPanel({
     setLeaveBusy(true)
     const result = await rooms.leaveRoom(accountId, roomId)
     setLeaveBusy(false)
+    if (!isOpenRoom()) return
     if (!result.ok) {
       setLeaveConfirmOpen(false)
       // A leave still running on the homeserver is shown from the store
@@ -1205,11 +1229,7 @@ export function RoomInfoPanel({
           roomTitle={displayTitle}
           onlyJoinedMember={onlyJoinedMember}
           busy={leaveBusy}
-          onCancel={() => {
-            if (!leaveBusy) {
-              setLeaveConfirmOpen(false)
-            }
-          }}
+          onCancel={() => setLeaveConfirmOpen(false)}
           onConfirm={() => void leaveRoom()}
         />
       )}

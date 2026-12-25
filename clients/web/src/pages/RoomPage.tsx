@@ -2151,7 +2151,12 @@ export function RoomPage() {
       timeline.error.value = result.message
       return false
     }
-    location.route('/', true)
+    // Unless another room was opened while the request was out.
+    if (
+      activeRoom.peek() === roomKey({ account_id: accountId, room_id: roomId })
+    ) {
+      location.route('/', true)
+    }
     return true
   }
 

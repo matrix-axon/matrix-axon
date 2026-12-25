@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'preact/hooks'
+import { useCallback, useEffect, useMemo, useState } from 'preact/hooks'
 import { useServices } from '../services'
 import { useShortcuts } from '../shortcuts'
 import type { MemberDto, RoomDto } from '../stores/room-list'
@@ -33,6 +33,7 @@ export function LeaveRoomDialog({
   busy = false,
   error = null,
   notice = null,
+  onRetryCheck = null,
   onCancel,
   onConfirm,
 }: {
@@ -43,15 +44,29 @@ export function LeaveRoomDialog({
   error?: string | null
   /** Replaces the question once there is nothing left to confirm. */
   notice?: string | null
+  /** Set once the check behind `onlyJoinedMember` failed: `error` says why. */
+  onRetryCheck?: (() => void) | null
   onCancel: () => void
   onConfirm: () => void
 }) {
   const { containerRef } = useModalFocus<HTMLDivElement>()
+  const cancel = () => {
+    if (!busy) onCancel()
+  }
+  const waiting = busy || onlyJoinedMember === null
+  // A button that goes away takes the focus with it. The buttons that stay use
+  // `aria-disabled`, because `disabled` would drop the focus just the same.
+  useEffect(() => {
+    const dialog = containerRef.current
+    if (dialog !== null && !dialog.contains(document.activeElement)) {
+      dialog.querySelector('button')?.focus()
+    }
+  }, [containerRef, busy, notice, onRetryCheck])
   useShortcuts(
     {
       Escape: (event) => {
         event.preventDefault()
-        onCancel()
+        cancel()
       },
     },
     { whileTyping: true, capture: true },
@@ -70,13 +85,15 @@ export function LeaveRoomDialog({
           {notice !== null ? (
             <p role="status">{notice}</p>
           ) : (
-            <p>
-              {onlyJoinedMember === null
-                ? 'Checking who else is in this room…'
-                : onlyJoinedMember
-                  ? 'You are the only joined member in this room. If you leave, there may be no one left to invite you back.'
-                  : 'You will stop receiving messages from this room. You may need another invite to return.'}
-            </p>
+            onRetryCheck === null && (
+              <p>
+                {onlyJoinedMember === null
+                  ? 'Checking who else is in this room…'
+                  : onlyJoinedMember
+                    ? 'You are the only joined member in this room. If you leave, there may be no one left to invite you back.'
+                    : 'You will stop receiving messages from this room. You may need another invite to return.'}
+              </p>
+            )
           )}
           {error !== null && (
             <p class="error" role="alert">
@@ -87,17 +104,24 @@ export function LeaveRoomDialog({
             <button
               type="button"
               class="ghost"
-              disabled={busy}
-              onClick={onCancel}
+              aria-disabled={busy}
+              onClick={cancel}
             >
               {notice === null ? 'Cancel' : 'Close'}
             </button>
+            {onRetryCheck !== null && (
+              <button type="button" onClick={onRetryCheck}>
+                Try again
+              </button>
+            )}
             {notice === null && (
               <button
                 type="button"
                 class="danger"
-                disabled={busy || onlyJoinedMember === null}
-                onClick={onConfirm}
+                aria-disabled={waiting}
+                onClick={() => {
+                  if (!waiting) onConfirm()
+                }}
               >
                 {busy ? 'Leaving…' : 'Leave room'}
               </button>
@@ -132,28 +156,23 @@ export function LeaveRoomPrompt({
     () => memberStores.acquire(accountId, roomId),
     [memberStores, accountId, roomId],
   )
-  const [onlyJoinedMember, setOnlyJoinedMember] = useState<boolean | null>(null)
+  const [check, setCheck] = useState<'running' | 'failed' | 'done'>('running')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
-  useEffect(() => {
-    let open = true
+  const runCheck = useCallback(() => {
+    setCheck('running')
+    setError(null)
     void members.refresh().then(() => {
-      if (!open) return
       const failure = members.error.peek()
+      setCheck(failure === null ? 'done' : 'failed')
       if (failure !== null) {
-        setError(`Could not refresh room members: ${failure}`)
-        return
+        setError(`Could not check who else is in this room: ${failure}`)
       }
-      setOnlyJoinedMember(
-        isOnlyJoinedMember(members.members.peek().values(), ownUserId),
-      )
     })
-    return () => {
-      open = false
-    }
-  }, [members, ownUserId])
+  }, [members])
+  useEffect(runCheck, [runCheck])
 
   const leave = async () => {
     setError(null)
@@ -173,13 +192,17 @@ export function LeaveRoomPrompt({
   return (
     <LeaveRoomDialog
       roomTitle={title}
-      onlyJoinedMember={onlyJoinedMember}
+      onlyJoinedMember={
+        // Read live, so someone joining behind the dialog changes the answer.
+        check === 'done'
+          ? isOnlyJoinedMember(members.members.value.values(), ownUserId)
+          : null
+      }
       busy={busy}
       error={error}
       notice={notice}
-      onCancel={() => {
-        if (!busy) onClose(false)
-      }}
+      onRetryCheck={check === 'failed' ? runCheck : null}
+      onCancel={() => onClose(false)}
       onConfirm={() => void leave()}
     />
   )
