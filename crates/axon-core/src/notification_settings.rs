@@ -175,22 +175,138 @@ impl NotificationDefaultsChange {
     }
 }
 
+/// The most characters a keyword added through Axon may have.
+pub const MAX_KEYWORD_CHARS: usize = 100;
+
+/// The most enabled keywords an account may have before Axon refuses to add
+/// another. Each is one push rule, and homeservers limit those.
+pub const MAX_KEYWORDS: usize = 100;
+
+/// Why a keyword cannot be added. The messages never repeat the keyword:
+/// what a person asks to be told about is private, and errors are logged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidKeyword {
+    #[error("a keyword cannot be empty")]
+    Empty,
+    #[error("a keyword can have at most {MAX_KEYWORD_CHARS} characters")]
+    TooLong,
+    #[error("a keyword cannot contain line breaks or other control characters")]
+    ControlCharacter,
+    #[error("a keyword cannot start with a period")]
+    LeadingDot,
+    #[error("a keyword cannot contain a slash or a backslash")]
+    Slash,
+    #[error("a keyword needs more than the wildcards * and ?")]
+    OnlyWildcards,
+}
+
+/// A keyword that can be added: trimmed, and usable as the id of the
+/// `content` push rule matrix-sdk makes for it. Ruma refuses a rule id that
+/// starts with a period or has a slash or backslash in it.
+///
+/// `*` and `?` are wildcards in a `content` rule's pattern and are allowed,
+/// but not on their own: `*` would match every message.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NewKeyword(String);
+
+impl NewKeyword {
+    /// Trim `text` and check that it can be a keyword.
+    pub fn parse(text: &str) -> Result<Self, InvalidKeyword> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(InvalidKeyword::Empty);
+        }
+        if text.chars().count() > MAX_KEYWORD_CHARS {
+            return Err(InvalidKeyword::TooLong);
+        }
+        if text.chars().any(char::is_control) {
+            return Err(InvalidKeyword::ControlCharacter);
+        }
+        if text.starts_with('.') {
+            return Err(InvalidKeyword::LeadingDot);
+        }
+        if text.contains(['/', '\\']) {
+            return Err(InvalidKeyword::Slash);
+        }
+        if text
+            .chars()
+            .all(|c| matches!(c, '*' | '?') || c.is_whitespace())
+        {
+            return Err(InvalidKeyword::OnlyWildcards);
+        }
+        Ok(Self(text.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether `keyword` matches the same messages: push rules ignore case.
+    pub fn is_same_as(&self, keyword: &str) -> bool {
+        self.0.to_lowercase() == keyword.to_lowercase()
+    }
+}
+
+/// A change to the account's keywords: one at a time, so a client holding a
+/// stale list cannot drop a keyword another client added.
+#[derive(Clone, PartialEq, Eq)]
+pub enum KeywordChange {
+    Add(NewKeyword),
+    /// Remove the keyword spelled exactly so. Not checked as an added one is:
+    /// another client may have made a keyword that Axon would refuse.
+    Remove(String),
+}
+
+/// Leaves the keyword out, so that logging a change does not record it.
+impl std::fmt::Debug for NewKeyword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NewKeyword(..)")
+    }
+}
+
+/// Leaves the keyword out, so that logging a change does not record it.
+impl std::fmt::Debug for KeywordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            KeywordChange::Add(_) => "Add(..)",
+            KeywordChange::Remove(_) => "Remove(..)",
+        })
+    }
+}
+
 /// The account's notification settings (ADR 0145 § 1). Phase 3 adds the
 /// thread default and the auto-watch setting beside `defaults`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountNotificationSettings {
     pub defaults: NotificationDefaults,
     /// Nothing notifies, whatever the defaults and the room modes say: the
     /// `.m.rule.master` push rule is enabled.
     pub all_disabled: bool,
+    /// The keywords that notify, in alphabetical order: the patterns of the
+    /// enabled `content` push rules with a `notify` action that the user or a
+    /// client added.
+    pub keywords: Vec<String>,
+}
+
+/// Gives only the number of keywords, so that logging the settings does not
+/// record them.
+impl std::fmt::Debug for AccountNotificationSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountNotificationSettings")
+            .field("defaults", &self.defaults)
+            .field("all_disabled", &self.all_disabled)
+            .field("keywords", &self.keywords.len())
+            .finish()
+    }
 }
 
 /// A change to the account's notification settings. An absent field keeps
 /// its value.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AccountNotificationSettingsChange {
     pub defaults: NotificationDefaultsChange,
     pub all_disabled: Option<bool>,
+    pub keyword: Option<KeywordChange>,
 }
 
 #[cfg(test)]
@@ -216,6 +332,70 @@ mod tests {
         }
         let distinct: std::collections::HashSet<_> = RoomKind::ALL.into_iter().collect();
         assert_eq!(distinct.len(), 4);
+    }
+
+    #[test]
+    fn a_new_keyword_is_trimmed_and_keeps_its_inner_text() {
+        for (text, keyword) in [
+            ("axon", "axon"),
+            ("  release notes \n", "release notes"),
+            ("v1.2", "v1.2"),
+            ("deploy*", "deploy*"),
+            ("Größe", "Größe"),
+        ] {
+            assert_eq!(NewKeyword::parse(text).unwrap().as_str(), keyword);
+        }
+        let longest = "é".repeat(MAX_KEYWORD_CHARS);
+        assert_eq!(NewKeyword::parse(&longest).unwrap().as_str(), longest);
+    }
+
+    #[test]
+    fn a_keyword_no_push_rule_can_hold_is_refused() {
+        for (text, error) in [
+            ("", InvalidKeyword::Empty),
+            (" \t\n", InvalidKeyword::Empty),
+            ("two\nlines", InvalidKeyword::ControlCharacter),
+            (".net", InvalidKeyword::LeadingDot),
+            ("  .net", InvalidKeyword::LeadingDot),
+            ("and/or", InvalidKeyword::Slash),
+            ("back\\slash", InvalidKeyword::Slash),
+            ("*", InvalidKeyword::OnlyWildcards),
+            ("? *", InvalidKeyword::OnlyWildcards),
+        ] {
+            assert_eq!(NewKeyword::parse(text), Err(error), "{text:?}");
+        }
+        assert_eq!(
+            NewKeyword::parse(&"a".repeat(MAX_KEYWORD_CHARS + 1)),
+            Err(InvalidKeyword::TooLong)
+        );
+    }
+
+    #[test]
+    fn keywords_are_the_same_whatever_their_case() {
+        let keyword = NewKeyword::parse("Größe").unwrap();
+        assert!(keyword.is_same_as("GRÖßE"));
+        assert!(!keyword.is_same_as("Größen"));
+    }
+
+    #[test]
+    fn nothing_prints_a_keyword() {
+        for keyword in [
+            KeywordChange::Add(NewKeyword::parse("secret").unwrap()),
+            KeywordChange::Remove("secret".to_owned()),
+        ] {
+            let change = AccountNotificationSettingsChange {
+                keyword: Some(keyword),
+                ..Default::default()
+            };
+            assert!(!format!("{change:?}").contains("secret"), "{change:?}");
+        }
+        assert!(!format!("{:?}", NewKeyword::parse("secret").unwrap()).contains("secret"));
+        let settings = AccountNotificationSettings {
+            defaults: NotificationDefaults::uniform(DefaultNotificationMode::AllMessages),
+            all_disabled: false,
+            keywords: vec!["secret".to_owned()],
+        };
+        assert!(!format!("{settings:?}").contains("secret"), "{settings:?}");
     }
 
     #[test]

@@ -213,6 +213,27 @@ Wire names are `all`, `mentions_and_keywords`, `mute` and `default`.
 - The same route reads and sets `all_disabled`, the `.m.rule.master` push rule.
   While it is on nothing notifies, whatever the defaults and room modes say, and new messages raise no notification or mention counts.
   Room modes and `effective_mode` still report the settings that apply once it is off.
+- The same route lists the account's `keywords`, and `PUT` takes `add_keyword` or `remove_keyword`, one keyword at a time (issue [1598](https://github.com/matrix-axon/matrix-axon/issues/1598)).
+  - A keyword is an enabled user-defined `content` rule with a `notify` action.
+    It notifies in every room that is not muted, and does not while `all_disabled` is on.
+  - One change at a time means a client holding a stale list cannot drop a keyword another client added.
+  - Both are body fields rather than a `…/keywords/{keyword}` path, because Axon and reverse proxies log request paths, and a user's keywords are private.
+    Axon's own logs and error messages leave the keyword out.
+    matrix-sdk logs the URL of a failed request, which ends in the keyword, so the vendored SDK is patched to leave it out too.
+  - An added keyword is trimmed and has at most 100 characters.
+    A control character, a leading `.`, `/` and `\` are refused: the SDK uses the keyword as the rule id, and Ruma refuses the last three there.
+  - `*` and `?` are wildcards in the rule's pattern and are allowed, but not alone, since `*` matches every message.
+  - An account with 100 or more keywords cannot add another, because each is a push rule and homeservers limit those (issue [1514](https://github.com/matrix-axon/matrix-axon/issues/1514)).
+  - Push rules ignore case, so adding a keyword the account has in another case changes nothing.
+  - A removed keyword is matched exactly as listed and is not checked against these rules, so one that another client made can always be removed.
+  - A removed keyword that the homeserver no longer has counts as removed.
+  - A rule that another client disabled is not listed.
+    Adding its keyword, in any case, enables it, or writes a new rule if the homeserver no longer has it.
+  - A rule without a `notify` action is not listed either, and adding its keyword replaces it.
+    The first rule that matches decides, so an enabled one also hides later rules for the same keyword.
+  - A new rule's id is its keyword.
+    If another client gave that id to a rule for a different keyword, adding is refused with `400`, because the write would replace that rule.
+  - The SDK's keyword rule notifies without a highlight, so a match raises the notification count and not the mention count.
 - The engine subscribes to `NotificationSettings::subscribe_to_changes()` and fans out `notification_settings.changed { account_id }`.
   A change made in Element then reaches open clients.
   Raw `m.push_rules` stays off the live bus.
@@ -435,10 +456,12 @@ The account route gains `threads_default` (`watched` or `none`).
     When another client has set the two differently, neither choice is selected and Settings names both modes.
     Each account also gets **Disable all notifications** (`all_disabled`, § 1), which hides its two choices while it is on, because they change nothing then.
     With several accounts, an **All accounts** group writes a choice to each of them. It stores nothing of its own, and reads as mixed when they differ.
+    Each account also lists its keywords, with a field to add one and a button to remove each. **All accounts** has only the field: it adds to every account and replaces nothing.
 - **TUI.**
   - `/notify all|mentions|mute|default`;
   - `/threads all|watched|none|default`;
   - `/watch` and `/unwatch` in a thread view;
+  - `/keyword [add|remove <keyword>]`;
   - the same muted glyph in the room list.
 - `docs/client-parity.md` gains rows for room modes, thread policy and watching.
 
@@ -527,7 +550,7 @@ These must be answered, by reading the code or by testing, before the phase that
 
 ## Out of scope
 
-- Editing keywords, sounds and other tweaks, and per-device notification preferences.
+- Editing sounds and other tweaks, and per-device notification preferences.
 - Invite and call notifications.
 - MSC4360 (the threads extension to sliding sync).
   Ruma 0.26 has it, but matrix-sdk 0.20.0 does not use it.

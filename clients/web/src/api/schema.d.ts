@@ -753,18 +753,20 @@ export interface paths {
          * Get notification settings
          * @description The account's default notification mode for each kind of room: group or
          *     one-to-one (exactly two members), each encrypted or not. `all_disabled`
-         *     says whether the account has turned off every notification.
+         *     says whether the account has turned off every notification. `keywords`
+         *     lists the words that notify in every room that is not muted.
          */
         get: operations["get_notification_settings"];
         /**
          * Set notification settings
-         * @description Change the account's default notification modes, or turn every notification
-         *     off or back on with `all_disabled`. Only the settings named change. A
-         *     default is `all` or `mentions_and_keywords`: Matrix cannot store a default
-         *     of `mute`. Answers with the settings as they stand after the write.
-         *     `all_disabled` and each default are separate homeserver writes, made in
-         *     that order, so a failure part-way, including a `409`, may leave the earlier
-         *     ones written; read the settings again after an error.
+         * @description Change the account's default notification modes, turn every notification
+         *     off or back on with `all_disabled`, or add or remove one keyword. Only the
+         *     settings named change. A default is `all` or `mentions_and_keywords`:
+         *     Matrix cannot store a default of `mute`. Answers with the settings as they
+         *     stand after the write. `all_disabled`, the keyword and each default are
+         *     separate homeserver writes, made in that order, so a failure part-way,
+         *     including a `409`, may leave the earlier ones written; read the settings
+         *     again after an error.
          */
         put: operations["set_notification_settings"];
         post?: never;
@@ -3818,6 +3820,13 @@ export interface components {
                  */
                 all_disabled: boolean;
                 defaults: components["schemas"]["NotificationDefaultsDto"];
+                /**
+                 * @description The account's notification keywords, in alphabetical order. A message
+                 *     containing one notifies in every room that is not muted. `*` and `?`
+                 *     are wildcards, and case is ignored. A keyword another client disabled,
+                 *     or set not to notify, is left out.
+                 */
+                keywords: string[];
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -6821,6 +6830,13 @@ export interface components {
              */
             all_disabled: boolean;
             defaults: components["schemas"]["NotificationDefaultsDto"];
+            /**
+             * @description The account's notification keywords, in alphabetical order. A message
+             *     containing one notifies in every room that is not muted. `*` and `?`
+             *     are wildcards, and case is ignored. A keyword another client disabled,
+             *     or set not to notify, is left out.
+             */
+            keywords: string[];
         };
         /** @description `POST /v1/oauth/token`'s error body (RFC 6749 §5.2). */
         OAuthErrorBody: {
@@ -7916,6 +7932,16 @@ export interface components {
          */
         SetNotificationSettingsRequest: {
             /**
+             * @description Add this keyword and keep the others. Surrounding whitespace is
+             *     dropped. At most 100 characters, with no control characters, slash or
+             *     backslash, not starting with a period, and not made of the wildcards
+             *     `*` and `?` alone. An account with 100 or more keywords cannot add
+             *     another. Adding one the account has, whatever its case, changes
+             *     nothing. Refused if another client used this name for a rule with a
+             *     different keyword, which adding would replace.
+             */
+            add_keyword?: string | null;
+            /**
              * @description `true` turns off every notification for the account, mentions included,
              *     by enabling the `.m.rule.master` push rule; `false` turns them back on.
              *     The defaults and the room modes are kept and apply again then. Absent
@@ -7923,6 +7949,12 @@ export interface components {
              */
             all_disabled?: boolean | null;
             defaults?: null | components["schemas"]["NotificationDefaultsChangeRequest"];
+            /**
+             * @description Remove this keyword and keep the others. It must be spelled as the
+             *     server lists it, case included; one the account does not have changes
+             *     nothing. Not together with `add_keyword`.
+             */
+            remove_keyword?: string | null;
         };
         /**
          * @description Request body for setting a room's avatar (`PUT …/rooms/{room_id}/avatar`;
@@ -10647,7 +10679,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiResponse_NotificationSettingsDto"];
                 };
             };
-            /** @description Malformed request, an unknown field, or a default of `mute` or `default` */
+            /** @description Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, a keyword whose name another client used for a different one, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword` */
             400: {
                 headers: {
                     [name: string]: unknown;

@@ -50,8 +50,9 @@ pub use message::{
 };
 pub use notification_settings::{
     AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,
-    NotificationDefaults, NotificationDefaultsChange, RoomKind, RoomListNotification,
-    RoomNotificationMode, RoomNotificationSetting, RoomNotificationState,
+    InvalidKeyword, KeywordChange, NewKeyword, NotificationDefaults, NotificationDefaultsChange,
+    RoomKind, RoomListNotification, RoomNotificationMode, RoomNotificationSetting,
+    RoomNotificationState, MAX_KEYWORDS, MAX_KEYWORD_CHARS,
 };
 pub use power_levels::{PowerLevelChanges, ResolvedPowerLevels, ResolvedUserLevel};
 pub use push::{

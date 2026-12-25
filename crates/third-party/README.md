@@ -141,6 +141,30 @@ No upstream issue was found.
 On an upgrade, run `cargo test -p axon-sync --test unread_counts`, and in the patched upstream checkout `cargo test --locked -p matrix-sdk --features testing --lib read_receipts`.
 Remove the patch once a released SDK passes both.
 
+## Notification keywords in logs, and push rules that are gone
+
+Apply `matrix-sdk-keyword-privacy.patch` to the SDK after `matrix-sdk-transmit-guard.patch`, which changes the same two `src/http_client` files.
+It also changes `src/notification_settings/mod.rs`.
+
+The SDK uses a notification keyword as the ID of its `content` push rule, so the keyword is in the path of every request for that rule.
+The stock 0.21.0 crate logs that path when a request fails, at the default log level.
+What a person asks to be told about is private ([ADR 0145](../../docs/adr/0145-notification-settings-for-rooms-and-threads.md) § 1), so the patch writes `***` in its place:
+
+- in the `uri` field of the `send` span;
+- in the `Unable to delete`, `enabled` and `actions` errors of `run_server_commands`.
+
+It also takes the URL out of a `reqwest::Error` for such a request, because that error prints it in the retry warning and in both errors.
+Other push rules keep their IDs in the log.
+The wasm client is not patched.
+
+The patch also treats `M_NOT_FOUND` for a push rule deletion as success.
+The stock code returns an error and keeps the rule in its own copy, so deleting it again fails the same way until sync delivers the new rules.
+For enabling or disabling a rule, the patch returns `RuleNotFound` instead of `UnableToUpdatePushRule`, so Axon can tell that the rule is gone and write a new one.
+
+No upstream issue was found.
+On an upgrade, run the PostgreSQL-gated `cargo test -p axon-sync --lib notification_settings -- --include-ignored`.
+Remove the patch once a released SDK passes `a_failed_keyword_write_does_not_log_the_keyword`, `removing_a_keyword_the_homeserver_no_longer_has_succeeds` and `adding_a_keyword_whose_disabled_rule_is_gone_writes_a_new_one`.
+
 ## Authenticated Megolm replay guard
 
 Apply `megolm-replay-crypto.patch` after `room-key-withheld-crypto.patch` in the crypto crate.

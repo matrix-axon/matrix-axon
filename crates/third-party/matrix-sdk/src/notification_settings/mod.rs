@@ -19,8 +19,11 @@ use std::{ops::Deref, sync::Arc};
 use indexmap::IndexSet;
 use ruma::{
     RoomId,
-    api::client::push::{
-        delete_pushrule, set_pushrule, set_pushrule_actions, set_pushrule_enabled,
+    api::{
+        client::push::{
+            delete_pushrule, set_pushrule, set_pushrule_actions, set_pushrule_enabled,
+        },
+        error::ErrorKind,
     },
     events::push_rules::PushRulesEvent,
     push::{
@@ -74,6 +77,12 @@ impl From<bool> for IsOneToOne {
     fn from(value: bool) -> Self {
         if value { Self::Yes } else { Self::No }
     }
+}
+
+/// `rule_id` for a log line. The ID of a `content` rule is the user's keyword,
+/// which is private.
+fn loggable_rule_id<'a>(kind: &RuleKind, rule_id: &'a str) -> &'a str {
+    if *kind == RuleKind::Content { "***" } else { rule_id }
 }
 
 /// A high-level API to manage the client owner's push notification settings.
@@ -492,12 +501,24 @@ impl NotificationSettings {
             match command {
                 Command::DeletePushRule { kind, rule_id } => {
                     let request = delete_pushrule::v3::Request::new(kind.clone(), rule_id.clone());
-                    self.client.send(request).with_request_config(request_config).await.map_err(
-                        |error| {
+                    match self.client.send(request).with_request_config(request_config).await {
+                        Ok(_) => {}
+                        // The rule is already gone and sync hasn't said so yet.
+                        // Failing here would keep it in our copy of the rules.
+                        Err(error)
+                            if matches!(
+                                error.client_api_error_kind(),
+                                Some(ErrorKind::NotFound)
+                            ) =>
+                        {
+                            debug!("The {kind} push rule to delete was already gone");
+                        }
+                        Err(error) => {
+                            let rule_id = loggable_rule_id(kind, rule_id);
                             error!("Unable to delete {kind} push rule `{rule_id}`: {error}");
-                            NotificationSettingsError::UnableToRemovePushRule
-                        },
-                    )?;
+                            return Err(NotificationSettingsError::UnableToRemovePushRule);
+                        }
+                    }
                 }
                 Command::SetRoomPushRule { room_id, notify: _ } => {
                     let push_rule = command.to_push_rule()?;
@@ -536,6 +557,12 @@ impl NotificationSettings {
                     );
                     self.client.send(request).with_request_config(request_config).await.map_err(
                         |error| {
+                            // The rule is gone and sync hasn't said so yet.
+                            if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) {
+                                debug!("The {kind} push rule to set enabled was gone");
+                                return NotificationSettingsError::RuleNotFound(rule_id.clone());
+                            }
+                            let rule_id = loggable_rule_id(kind, rule_id);
                             error!("Unable to set {kind} push rule `{rule_id}` enabled: {error}");
                             NotificationSettingsError::UnableToUpdatePushRule
                         },
@@ -549,6 +576,7 @@ impl NotificationSettings {
                     );
                     self.client.send(request).with_request_config(request_config).await.map_err(
                         |error| {
+                            let rule_id = loggable_rule_id(kind, rule_id);
                             error!("Unable to set {kind} push rule `{rule_id}` actions: {error}");
                             NotificationSettingsError::UnableToUpdatePushRule
                         },

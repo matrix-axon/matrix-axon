@@ -459,7 +459,7 @@ fn unauthorized_response() -> RefOr<Response> {
         (name = "room-entry", description = "Joining, knocking on, and creating rooms"),
         (name = "room-settings", description = "Room name, topic, avatar, and this account's tags on a room"),
         (name = "power-levels", description = "Role thresholds and per-user power levels for a room"),
-        (name = "notification-settings", description = "Room notification modes and the account's default modes, as Matrix push rules"),
+        (name = "notification-settings", description = "Room notification modes, and the account's default modes and keywords, as Matrix push rules"),
         (name = "account-actions", description = "This account's own profile and ignore list, another user's profile, and public-room directory search"),
         (name = "verification", description = "Interactive SAS device verification and room member identity acknowledgements"),
         (name = "devices", description = "Device-list / discovery, for the SAS verification picker"),

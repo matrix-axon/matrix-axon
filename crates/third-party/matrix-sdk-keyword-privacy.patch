@@ -1,0 +1,155 @@
+diff --git a/src/http_client/mod.rs b/src/http_client/mod.rs
+index f0e870cab1..abb7fea120 100644
+--- a/src/http_client/mod.rs
++++ b/src/http_client/mod.rs
+@@ -219,10 +219,14 @@ fn record_request_uri_and_size(request: &http::Request<Bytes>) {
+             let mut uri_parts = request.uri().clone().into_parts();
+ 
+             // Erase the query parameters for the sake of secrecy (in case a
+-            // token is present).
++            // token is present), and a notification keyword in the path.
+             if let Some(path_and_query) = &mut uri_parts.path_and_query {
+-                *path_and_query =
+-                    path_and_query.path().try_into().expect("path is valid PathAndQuery");
++                let path = path_and_query.path();
++                *path_and_query = match without_keyword(path) {
++                    Some(redacted) => redacted.as_str().try_into(),
++                    None => path.try_into(),
++                }
++                .expect("path is valid PathAndQuery");
+             }
+ 
+             let uri = http::Uri::from_parts(uri_parts).expect("created from valid URI");
+@@ -274,6 +278,21 @@ fn log_error(e: &HttpError) {
+     }
+ }
+ 
++/// `path` with the rule ID of a `content` push rule replaced by `***`, or
++/// `None` if it has none. That ID is the user's keyword, which is private.
++fn without_keyword(path: &str) -> Option<String> {
++    let (base, rule) = path.split_once("/pushrules/")?;
++    let mut segments = rule.splitn(4, '/');
++    let scope = segments.next()?;
++    if segments.next()? != "content" {
++        return None;
++    }
++    segments.next()?;
++    // `/enabled` or `/actions`.
++    let attribute = segments.next().map(|name| format!("/{name}")).unwrap_or_default();
++    Some(format!("{base}/pushrules/{scope}/content/***{attribute}"))
++}
++
+ // Split out so it only gets compiled once, not monomorphized per request type.
+ fn make_span(client: &HttpClient, config: &RequestConfig) -> tracing::Span {
+     tracing::info_span!(
+diff --git a/src/http_client/native.rs b/src/http_client/native.rs
+index 95bd124a79..4cf24e3c08 100644
+--- a/src/http_client/native.rs
++++ b/src/http_client/native.rs
+@@ -31,7 +31,7 @@
+ 
+ use super::{
+     DEFAULT_REQUEST_TIMEOUT, HttpClient, PROGRESS_GRANULARITY_BYTES, RequestObserver,
+-    response_to_http_response,
++    response_to_http_response, without_keyword,
+ };
+ use crate::{
+     HttpResult,
+@@ -343,8 +343,13 @@ pub(super) async fn execute_request(
+         request
+     };
+ 
+-    let response = client.execute(request).await?;
+-    Ok(response_to_http_response(response, observer.recv).await?)
++    // A `reqwest::Error` prints its URL, and callers log the error.
++    let has_keyword = without_keyword(request.url().path()).is_some();
++    let response = async {
++        response_to_http_response(client.execute(request).await?, observer.recv).await
++    }
++    .await;
++    Ok(response.map_err(|error| if has_keyword { error.without_url() } else { error })?)
+ }
+ 
+ struct BytesChunks {
+diff --git a/src/notification_settings/mod.rs b/src/notification_settings/mod.rs
+index e892ea581c..414298bbd2 100644
+--- a/src/notification_settings/mod.rs
++++ b/src/notification_settings/mod.rs
+@@ -19,8 +19,11 @@
+ use indexmap::IndexSet;
+ use ruma::{
+     RoomId,
+-    api::client::push::{
+-        delete_pushrule, set_pushrule, set_pushrule_actions, set_pushrule_enabled,
++    api::{
++        client::push::{
++            delete_pushrule, set_pushrule, set_pushrule_actions, set_pushrule_enabled,
++        },
++        error::ErrorKind,
+     },
+     events::push_rules::PushRulesEvent,
+     push::{
+@@ -76,6 +79,12 @@ fn from(value: bool) -> Self {
+     }
+ }
+ 
++/// `rule_id` for a log line. The ID of a `content` rule is the user's keyword,
++/// which is private.
++fn loggable_rule_id<'a>(kind: &RuleKind, rule_id: &'a str) -> &'a str {
++    if *kind == RuleKind::Content { "***" } else { rule_id }
++}
++
+ /// A high-level API to manage the client owner's push notification settings.
+ #[derive(Debug, Clone)]
+ pub struct NotificationSettings {
+@@ -492,12 +501,24 @@ async fn run_server_commands(
+             match command {
+                 Command::DeletePushRule { kind, rule_id } => {
+                     let request = delete_pushrule::v3::Request::new(kind.clone(), rule_id.clone());
+-                    self.client.send(request).with_request_config(request_config).await.map_err(
+-                        |error| {
++                    match self.client.send(request).with_request_config(request_config).await {
++                        Ok(_) => {}
++                        // The rule is already gone and sync hasn't said so yet.
++                        // Failing here would keep it in our copy of the rules.
++                        Err(error)
++                            if matches!(
++                                error.client_api_error_kind(),
++                                Some(ErrorKind::NotFound)
++                            ) =>
++                        {
++                            debug!("The {kind} push rule to delete was already gone");
++                        }
++                        Err(error) => {
++                            let rule_id = loggable_rule_id(kind, rule_id);
+                             error!("Unable to delete {kind} push rule `{rule_id}`: {error}");
+-                            NotificationSettingsError::UnableToRemovePushRule
+-                        },
+-                    )?;
++                            return Err(NotificationSettingsError::UnableToRemovePushRule);
++                        }
++                    }
+                 }
+                 Command::SetRoomPushRule { room_id, notify: _ } => {
+                     let push_rule = command.to_push_rule()?;
+@@ -536,6 +557,12 @@ async fn run_server_commands(
+                     );
+                     self.client.send(request).with_request_config(request_config).await.map_err(
+                         |error| {
++                            // The rule is gone and sync hasn't said so yet.
++                            if matches!(error.client_api_error_kind(), Some(ErrorKind::NotFound)) {
++                                debug!("The {kind} push rule to set enabled was gone");
++                                return NotificationSettingsError::RuleNotFound(rule_id.clone());
++                            }
++                            let rule_id = loggable_rule_id(kind, rule_id);
+                             error!("Unable to set {kind} push rule `{rule_id}` enabled: {error}");
+                             NotificationSettingsError::UnableToUpdatePushRule
+                         },
+@@ -549,6 +576,7 @@ async fn run_server_commands(
+                     );
+                     self.client.send(request).with_request_config(request_config).await.map_err(
+                         |error| {
++                            let rule_id = loggable_rule_id(kind, rule_id);
+                             error!("Unable to set {kind} push rule `{rule_id}` actions: {error}");
+                             NotificationSettingsError::UnableToUpdatePushRule
+                         },

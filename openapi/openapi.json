@@ -2955,7 +2955,7 @@
           "notification-settings"
         ],
         "summary": "Get notification settings",
-        "description": "The account's default notification mode for each kind of room: group or\none-to-one (exactly two members), each encrypted or not. `all_disabled`\nsays whether the account has turned off every notification.",
+        "description": "The account's default notification mode for each kind of room: group or\none-to-one (exactly two members), each encrypted or not. `all_disabled`\nsays whether the account has turned off every notification. `keywords`\nlists the words that notify in every room that is not muted.",
         "operationId": "get_notification_settings",
         "parameters": [
           {
@@ -3045,7 +3045,7 @@
           "notification-settings"
         ],
         "summary": "Set notification settings",
-        "description": "Change the account's default notification modes, or turn every notification\noff or back on with `all_disabled`. Only the settings named change. A\ndefault is `all` or `mentions_and_keywords`: Matrix cannot store a default\nof `mute`. Answers with the settings as they stand after the write.\n`all_disabled` and each default are separate homeserver writes, made in\nthat order, so a failure part-way, including a `409`, may leave the earlier\nones written; read the settings again after an error.",
+        "description": "Change the account's default notification modes, turn every notification\noff or back on with `all_disabled`, or add or remove one keyword. Only the\nsettings named change. A default is `all` or `mentions_and_keywords`:\nMatrix cannot store a default of `mute`. Answers with the settings as they\nstand after the write. `all_disabled`, the keyword and each default are\nseparate homeserver writes, made in that order, so a failure part-way,\nincluding a `409`, may leave the earlier ones written; read the settings\nagain after an error.",
         "operationId": "set_notification_settings",
         "parameters": [
           {
@@ -3081,7 +3081,7 @@
             }
           },
           "400": {
-            "description": "Malformed request, an unknown field, or a default of `mute` or `default`",
+            "description": "Malformed request, an unknown field, a default of `mute` or `default`, a keyword that cannot be added, a keyword whose name another client used for a different one, an account that already has 100 or more keywords, or both `add_keyword` and `remove_keyword`",
             "content": {
               "application/json": {
                 "schema": {
@@ -14475,7 +14475,8 @@
             "description": "Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).",
             "required": [
               "defaults",
-              "all_disabled"
+              "all_disabled",
+              "keywords"
             ],
             "properties": {
               "all_disabled": {
@@ -14484,6 +14485,13 @@
               },
               "defaults": {
                 "$ref": "#/components/schemas/NotificationDefaultsDto"
+              },
+              "keywords": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The account's notification keywords, in alphabetical order. A message\ncontaining one notifies in every room that is not muted. `*` and `?`\nare wildcards, and case is ignored. A keyword another client disabled,\nor set not to notify, is left out."
               }
             }
           }
@@ -20469,7 +20477,8 @@
         "description": "Response for `GET`/`PUT …/notification-settings` (ADR 0145 § 1).",
         "required": [
           "defaults",
-          "all_disabled"
+          "all_disabled",
+          "keywords"
         ],
         "properties": {
           "all_disabled": {
@@ -20478,6 +20487,13 @@
           },
           "defaults": {
             "$ref": "#/components/schemas/NotificationDefaultsDto"
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The account's notification keywords, in alphabetical order. A message\ncontaining one notifies in every room that is not muted. `*` and `?`\nare wildcards, and case is ignored. A keyword another client disabled,\nor set not to notify, is left out."
           }
         }
       },
@@ -22326,6 +22342,13 @@
         "type": "object",
         "description": "Request body for `PUT …/notification-settings` (ADR 0145 § 1): only the\nsettings named change. Unknown fields are a `400`, so a setting this server\ndoes not know is refused rather than dropped.",
         "properties": {
+          "add_keyword": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Add this keyword and keep the others. Surrounding whitespace is\ndropped. At most 100 characters, with no control characters, slash or\nbackslash, not starting with a period, and not made of the wildcards\n`*` and `?` alone. An account with 100 or more keywords cannot add\nanother. Adding one the account has, whatever its case, changes\nnothing. Refused if another client used this name for a rule with a\ndifferent keyword, which adding would replace."
+          },
           "all_disabled": {
             "type": [
               "boolean",
@@ -22342,6 +22365,13 @@
                 "$ref": "#/components/schemas/NotificationDefaultsChangeRequest"
               }
             ]
+          },
+          "remove_keyword": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Remove this keyword and keep the others. It must be spelled as the\nserver lists it, case included; one the account does not have changes\nnothing. Not together with `add_keyword`."
           }
         },
         "additionalProperties": false
@@ -23469,7 +23499,7 @@
     },
     {
       "name": "notification-settings",
-      "description": "Room notification modes and the account's default modes, as Matrix push rules"
+      "description": "Room notification modes, and the account's default modes and keywords, as Matrix push rules"
     },
     {
       "name": "account-actions",

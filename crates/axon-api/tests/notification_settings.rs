@@ -1,5 +1,5 @@
 //! Handler tests for the notification-settings routes (ADR 0145 § 1): a
-//! room's mode, and the account defaults.
+//! room's mode, and the account defaults and keywords.
 //!
 //! Drives the real router with a [`StubNotificationSettings`] in place of the
 //! SDK gateway, asserting routing, request decoding (including the refusals
@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use axon_api::{AppState, NotificationSettingsSender, SendError};
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, DefaultNotificationMode,
-    NotificationDefaults, NotificationDefaultsChange, RoomNotificationMode,
-    RoomNotificationSetting, RoomNotificationState,
+    KeywordChange, NewKeyword, NotificationDefaults, NotificationDefaultsChange,
+    RoomNotificationMode, RoomNotificationSetting, RoomNotificationState,
 };
 use axon_store::Store;
 use axum::http::StatusCode;
@@ -59,6 +59,7 @@ impl StubNotificationSettings {
             },
             account: AccountNotificationSettings {
                 all_disabled: false,
+                keywords: vec!["axon".to_owned(), "Release notes".to_owned()],
                 defaults: NotificationDefaults {
                     group_encrypted: DefaultNotificationMode::AllMessages,
                     group_unencrypted: DefaultNotificationMode::MentionsAndKeywordsOnly,
@@ -119,7 +120,7 @@ impl NotificationSettingsSender for StubNotificationSettings {
         &self,
         account_id: Uuid,
     ) -> Result<AccountNotificationSettings, SendError> {
-        self.answer(Call::Account(account_id), self.account)
+        self.answer(Call::Account(account_id), self.account.clone())
     }
 
     async fn set_notification_settings(
@@ -127,7 +128,7 @@ impl NotificationSettingsSender for StubNotificationSettings {
         account_id: Uuid,
         change: AccountNotificationSettingsChange,
     ) -> Result<AccountNotificationSettings, SendError> {
-        self.answer(Call::SetAccount(account_id, change), self.account)
+        self.answer(Call::SetAccount(account_id, change), self.account.clone())
     }
 }
 
@@ -295,6 +296,7 @@ async fn get_account_settings_nests_defaults_by_kind() {
                 "one_to_one": { "encrypted": "all", "unencrypted": "all" },
             },
             "all_disabled": false,
+            "keywords": ["axon", "Release notes"],
         })
     );
     assert_eq!(stub.calls(), vec![Call::Account(account_id)]);
@@ -354,6 +356,7 @@ async fn put_account_settings_passes_only_the_named_defaults() {
             account_id,
             AccountNotificationSettingsChange {
                 all_disabled: None,
+                keyword: None,
                 defaults: NotificationDefaultsChange {
                     group_unencrypted: Some(DefaultNotificationMode::AllMessages),
                     one_to_one_encrypted: Some(DefaultNotificationMode::MentionsAndKeywordsOnly),
@@ -373,6 +376,77 @@ async fn put_account_settings_passes_only_the_named_defaults() {
             AccountNotificationSettingsChange::default()
         ))
     );
+}
+
+/// An added keyword is trimmed. A removed one is passed as it is, because it
+/// may be one another client made.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn put_account_settings_adds_or_removes_one_keyword() {
+    let stub = Arc::new(StubNotificationSettings::ok());
+    let app = app(stub.clone()).await;
+    let account_id = Uuid::new_v4();
+    let cases = [
+        (
+            json!({ "add_keyword": "  Axon*  " }),
+            KeywordChange::Add(NewKeyword::parse("Axon*").unwrap()),
+        ),
+        (
+            json!({ "remove_keyword": " .and/or " }),
+            KeywordChange::Remove(" .and/or ".to_owned()),
+        ),
+    ];
+    for (body, keyword) in cases {
+        let (status, response) =
+            send_json(&app, "PUT", &account_uri(account_id), Some(body.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{body}: {response}");
+        assert_eq!(
+            response["data"]["keywords"],
+            json!(["axon", "Release notes"])
+        );
+        let expected = AccountNotificationSettingsChange {
+            keyword: Some(keyword),
+            ..Default::default()
+        };
+        // Compared outside `assert_eq!`, whose message leaves the keyword out.
+        assert!(
+            stub.calls().last() == Some(&Call::SetAccount(account_id, expected)),
+            "{body}"
+        );
+    }
+}
+
+/// Refused before the port is asked, with a message that says why and does
+/// not repeat the keyword, since errors are logged.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn put_account_settings_refuses_a_keyword_that_cannot_be_added() {
+    let stub = Arc::new(StubNotificationSettings::ok());
+    let app = app(stub.clone()).await;
+    let account_id = Uuid::new_v4();
+    let cases = [
+        (json!({ "add_keyword": "  " }), "cannot be empty"),
+        (json!({ "add_keyword": ".private" }), "start with a period"),
+        (json!({ "add_keyword": "private/word" }), "contain a slash"),
+        (json!({ "add_keyword": "*" }), "wildcards"),
+        (
+            json!({ "add_keyword": "private".repeat(20) }),
+            "at most 100 characters",
+        ),
+        (
+            json!({ "add_keyword": "private", "remove_keyword": "private" }),
+            "cannot be used together",
+        ),
+    ];
+    for (body, reason) in cases {
+        let (status, response) =
+            send_json(&app, "PUT", &account_uri(account_id), Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {response}");
+        let response = response.to_string();
+        assert!(response.contains(reason), "{body}: {response}");
+        assert!(!response.contains("private"), "{body}: {response}");
+    }
+    assert!(stub.calls().is_empty());
 }
 
 /// Matrix cannot store a default of mute, and `default` has no meaning for
