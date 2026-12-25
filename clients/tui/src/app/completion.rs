@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use crate::api::RoomDto;
-use crate::command::{self, SlashCommand, SLASH_COMMANDS};
+use crate::command::{self, SlashCommand, KEYWORD_ACTIONS, SLASH_COMMANDS};
 
 use super::{
     cycle_index, emoji_matches, rooms::account_localpart, App, RoomKey, RoomTargetResolution,
@@ -49,6 +49,9 @@ impl App {
             return;
         }
         if self.complete_account_command_input(reverse) {
+            return;
+        }
+        if self.complete_keyword_command_input(reverse) {
             return;
         }
         if self.complete_space_command_input(reverse) {
@@ -411,6 +414,39 @@ impl App {
             candidates.len(),
             user_id
         ));
+        true
+    }
+
+    /// `/keyword` completes `add` and `remove`. Once a verb has the space that
+    /// Tab puts after it, and nothing else, Tab goes on to the other. A keyword
+    /// itself is free text and is left alone.
+    fn complete_keyword_command_input(&mut self, reverse: bool) -> bool {
+        let Some(target) = command_target_prefix(&self.input.buffer, "/keyword") else {
+            return false;
+        };
+        let current = KEYWORD_ACTIONS
+            .iter()
+            .position(|action| target.strip_suffix(' ') == Some(*action));
+        let action = match current {
+            Some(index) => KEYWORD_ACTIONS[cycle_index(index, KEYWORD_ACTIONS.len(), reverse)],
+            None => {
+                let mut matches = KEYWORD_ACTIONS
+                    .iter()
+                    .filter(|action| action.starts_with(target));
+                let found = if reverse {
+                    matches.next_back()
+                } else {
+                    matches.next()
+                };
+                let Some(action) = found else {
+                    return true;
+                };
+                action
+            }
+        };
+        self.input.buffer = format!("/keyword {action} ");
+        self.move_cursor_to_end();
+        self.status = Status::Info(format!("/keyword {action} <keyword>"));
         true
     }
 

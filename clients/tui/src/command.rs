@@ -8,6 +8,16 @@ pub(crate) const IDENTITY_ACTIONS: [(&str, IdentityChangeKind); 2] = [
     ),
 ];
 
+/// The words `/keyword` takes before a keyword, in completion order.
+pub(crate) const KEYWORD_ACTIONS: [&str; 2] = ["add", "remove"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeywordCommand {
+    List,
+    Add(String),
+    Remove(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Login {
@@ -33,6 +43,9 @@ pub enum Command {
     /// `/sort [recent|oldest|az|za]` — set the room-list sort (ADR 0042).
     Sort(String),
     Account(String),
+    /// `/keyword [add|remove <keyword>]` — the account's notification keywords
+    /// (ADR 0145).
+    Keyword(KeywordCommand),
     Status,
     Event(String),
     Whoami,
@@ -155,6 +168,7 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::supported("/filter", true),
     SlashCommand::supported("/sort", true),
     SlashCommand::supported("/account", true),
+    SlashCommand::supported("/keyword", true),
     SlashCommand::supported("/status", false),
     SlashCommand::supported("/event", true),
     SlashCommand::supported("/whoami", false),
@@ -201,12 +215,12 @@ pub(crate) const HELP_COMMAND_GROUPS: &[(usize, &str)] = &[
     (0, "Messaging"),
     (8, "Navigation"),
     (15, "Account management"),
-    (20, "Information"),
-    (26, "Message actions"),
-    (31, "Room actions"),
-    (38, "Verification"),
-    (40, "System"),
-    (46, "Pending"),
+    (21, "Information"),
+    (27, "Message actions"),
+    (32, "Room actions"),
+    (39, "Verification"),
+    (41, "System"),
+    (47, "Pending"),
 ];
 
 pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
@@ -312,6 +326,11 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/delete [user]",
         insert_text: "/delete ",
         description: "permanently delete an account and all its data",
+    },
+    HelpCommand {
+        label: "/keyword [add|remove <keyword>]",
+        insert_text: "/keyword ",
+        description: "list, add, or remove words that notify in every room that is not muted",
     },
     // ── Information ──────────────────────────────────────────────────────────
     HelpCommand {
@@ -529,6 +548,7 @@ pub fn parse(input: &str) -> Command {
         "account" => Command::Invalid(
             "/account requires a user ID, localpart, number, or \"all\"".to_owned(),
         ),
+        "keyword" => parse_keyword_command(arg),
         "status" => Command::Status,
         "event" if !arg.is_empty() => Command::Event(arg.to_owned()),
         "event" => Command::Invalid("/event requires an event id".to_owned()),
@@ -719,6 +739,24 @@ fn join_target_from_id(id: &ruma::RoomOrAliasId, via: &[ruma::OwnedServerName]) 
         room_id_or_alias: id.to_string(),
         server_names,
         source: String::new(),
+    }
+}
+
+/// A keyword is everything after the verb, so it can be several words. A bare
+/// `/keyword release` is refused rather than guessed at.
+fn parse_keyword_command(arg: &str) -> Command {
+    let (action, keyword) = arg
+        .split_once(char::is_whitespace)
+        .map_or((arg, ""), |(action, keyword)| (action, keyword.trim()));
+    match (action, keyword) {
+        ("", _) => Command::Keyword(KeywordCommand::List),
+        ("add", keyword) if !keyword.is_empty() => {
+            Command::Keyword(KeywordCommand::Add(keyword.to_owned()))
+        }
+        ("remove", keyword) if !keyword.is_empty() => {
+            Command::Keyword(KeywordCommand::Remove(keyword.to_owned()))
+        }
+        _ => Command::Invalid("usage: /keyword [add|remove <keyword>]".to_owned()),
     }
 }
 
@@ -1297,6 +1335,25 @@ mod tests {
 
         assert!(labels.iter().any(|label| label.starts_with("/filter ")));
         assert!(labels.iter().any(|label| label.starts_with("/sort ")));
+    }
+
+    #[test]
+    fn parses_keyword_commands() {
+        assert_eq!(parse("/keyword"), Command::Keyword(KeywordCommand::List));
+        assert_eq!(
+            parse("/keyword add  release  notes "),
+            Command::Keyword(KeywordCommand::Add("release  notes".to_owned()))
+        );
+        assert_eq!(
+            parse("/keyword remove add"),
+            Command::Keyword(KeywordCommand::Remove("add".to_owned()))
+        );
+        for refused in ["/keyword add", "/keyword remove ", "/keyword release"] {
+            assert!(
+                matches!(parse(refused), Command::Invalid(message) if message.starts_with("usage: /keyword")),
+                "{refused}"
+            );
+        }
     }
 
     #[test]
