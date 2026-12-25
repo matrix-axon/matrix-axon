@@ -2,6 +2,7 @@ package prototype
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,16 +28,16 @@ func TestSendRequestBoundary(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			lookups := 0
-			h := newSendHandler(func(_ context.Context, auth, installation, binding string) (target, bool) {
+			h := newSendHandler(func(_ context.Context, auth, installation, binding string) (target, error) {
 				lookups++
 				if auth != capability || installation != "fixture-installation" || binding != "fixture-binding" {
 					t.Fatal("resolver did not receive the binding credentials")
 				}
-				return target{}, false
+				return target{}, errBindingUnavailable
 			}, func(context.Context, target, sendRequest) verdict {
 				t.Fatal("sent without a resolved binding")
 				return verdict{}
-			})
+			}, slog.New(slog.DiscardHandler))
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, test.path, strings.NewReader(test.body))
 			r.Header.Set("Authorization", capability)
@@ -80,7 +81,7 @@ func TestSendResultInvalidationTimestamp(t *testing.T) {
 			}
 			result, wire := submit(t, func(context.Context, target, sendRequest) verdict {
 				return verdict{Outcome: test.outcome, InvalidatedAtMS: test.timestamp}
-			}, target{apnsProduction, deviceToken}, request)
+			}, target{provider: apnsProduction, token: deviceToken}, request)
 			if result.Outcome != test.outcome {
 				t.Fatalf("outcome = %s, want %s", result.Outcome, test.outcome)
 			}

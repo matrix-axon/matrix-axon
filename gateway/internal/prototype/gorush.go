@@ -88,7 +88,7 @@ func (a *gorushAdapter) deliver(ctx context.Context, device target, r sendReques
 	default:
 		return verdict{Outcome: configurationFailure}
 	}
-	return a.send(ctx, &n)
+	return a.send(ctx, device, &n)
 }
 
 func roomTag(roomID string) string {
@@ -121,10 +121,10 @@ func (a *gorushAdapter) challenge(ctx context.Context, device target, attempt, p
 	} else {
 		n.ContentAvailable, n.PushType, n.Priority = true, "background", "normal"
 	}
-	return a.send(ctx, &n)
+	return a.send(ctx, device, &n)
 }
 
-func (a *gorushAdapter) send(ctx context.Context, n *notify.PushNotification) verdict {
+func (a *gorushAdapter) send(ctx context.Context, device target, n *notify.PushNotification) verdict {
 	ctx, cancel := context.WithTimeout(ctx, a.deadline)
 	defer cancel()
 	select {
@@ -135,6 +135,11 @@ func (a *gorushAdapter) send(ctx context.Context, n *notify.PushNotification) ve
 	}
 	if ctx.Err() != nil {
 		return verdict{Outcome: temporaryFailure}
+	}
+	if device.recheck != nil {
+		if err := device.recheck(); err != nil {
+			return verdict{Outcome: outcomeFor(err)}
+		}
 	}
 
 	response, err := a.push(ctx, n)

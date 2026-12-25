@@ -1,12 +1,16 @@
-// Package prototype exercises the private ADR 0151 delivery boundary.
-// Its handler is mounted only by the prototype tests.
+// Package prototype holds the private ADR 0151 delivery boundary and device
+// authorization. Its handler is mounted only by the tests.
 package prototype
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -46,7 +50,34 @@ const (
 	temporaryFailure     outcome = "temporary_failure"
 	configurationFailure outcome = "configuration_failure"
 	providerFailure      outcome = "provider_failure"
+
+	// Enrollment and revocation only.
+	enrolled              outcome = "enrolled"
+	revoked               outcome = "revoked"
+	enrollmentUnavailable outcome = "enrollment_unavailable"
+	quotaExceeded         outcome = "quota_exceeded"
 )
+
+// rejectsChallenge reports whether the provider definitively refused a
+// challenge. After any other failure the device may still receive it.
+func (o outcome) rejectsChallenge() bool {
+	return o == invalidTarget || o == apnsUnregistered || o == configurationFailure
+}
+
+// outcomeFor maps a gateway error to the wire. Only a confirmed answer from
+// the store may cost a client its binding or its attempt.
+func outcomeFor(err error) outcome {
+	switch {
+	case errors.Is(err, errBindingUnavailable):
+		return bindingUnavailable
+	case errors.Is(err, errEnrollmentUnavailable):
+		return enrollmentUnavailable
+	case errors.Is(err, errQuotaExceeded):
+		return quotaExceeded
+	default:
+		return temporaryFailure
+	}
+}
 
 type verdict struct {
 	Outcome         outcome `json:"outcome"`
@@ -59,6 +90,7 @@ type sendResult struct {
 	verdict
 }
 
+// provider values are stored with each binding, so never renumber them.
 type provider uint8
 
 const (
@@ -70,11 +102,15 @@ const (
 type target struct {
 	provider provider
 	token    string
+	// recheck repeats the binding lookup after a send has waited for a provider
+	// slot. The resolver sets it. An enrollment challenge has no binding yet.
+	recheck func() error
 }
 
 // The resolver owns authorization and binding lookup. The provider sees only
-// the resolved target and rendering inputs. The prototype tests supply a fake.
-type resolveBinding func(ctx context.Context, authorization, installationID, bindingID string) (target, bool)
+// the resolved target and rendering inputs. It returns errBindingUnavailable
+// only for a confirmed answer, and any other error for a failed lookup.
+type resolveBinding func(ctx context.Context, authorization, installationID, bindingID string) (target, error)
 type deliverPush func(context.Context, target, sendRequest) verdict
 
 func (t target) valid() bool {
@@ -86,34 +122,72 @@ func (t target) valid() bool {
 	}
 }
 
-func newSendHandler(resolve resolveBinding, deliver deliverPush) http.Handler {
+func newSendHandler(resolve resolveBinding, deliver deliverPush, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+sendPath, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
 		var request sendRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBytes))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&request) != nil || dec.Decode(new(json.RawMessage)) != io.EOF || !request.valid() {
+		if !decodeRequest(w, r, maxRequestBytes, &request) || !request.valid() {
 			http.Error(w, "invalid send request", http.StatusBadRequest)
 			return
 		}
 
-		result := sendResult{
-			BindingID:  request.BindingID,
-			Generation: request.Generation,
-			verdict:    verdict{Outcome: bindingUnavailable},
-		}
-		if device, ok := resolve(r.Context(), r.Header.Get("Authorization"), request.InstallationID, request.BindingID); ok {
+		result := sendResult{BindingID: request.BindingID, Generation: request.Generation}
+		device, err := resolve(r.Context(), r.Header.Get("Authorization"), request.InstallationID, request.BindingID)
+		if err != nil {
+			if refuseLimited(w, logger, "send", err) {
+				return
+			}
+			result.verdict = failed(logger, "send", err)
+		} else {
 			result.verdict = deliver(r.Context(), device, request)
 			timestamp := result.InvalidatedAtMS
 			if result.Outcome != apnsUnregistered || timestamp == nil || *timestamp <= 0 {
 				result.InvalidatedAtMS = nil
 			}
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(result)
+		respond(w, logger, "send", result.Outcome, result)
 	})
 	return mux
+}
+
+// decodeRequest accepts exactly one JSON object with only known fields.
+func decodeRequest(w http.ResponseWriter, r *http.Request, maxBytes int64, request any) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBytes))
+	dec.DisallowUnknownFields()
+	return dec.Decode(request) == nil && dec.Decode(new(json.RawMessage)) == io.EOF
+}
+
+// respond logs the operation and outcome alone. Identifiers, tokens, proofs
+// and capabilities stay out of the logs.
+func respond(w http.ResponseWriter, logger *slog.Logger, name string, result outcome, body any) {
+	logger.Info("gateway request", "operation", name, "outcome", string(result))
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+// failed logs a gateway fault. Store errors come from bbolt, the filesystem or
+// a fixed message, and never quote a record.
+func failed(logger *slog.Logger, name string, err error) verdict {
+	result := outcomeFor(err)
+	if result == temporaryFailure {
+		logger.Error("gateway fault", "operation", name, "error", err.Error())
+	}
+	return verdict{Outcome: result}
+}
+
+// refuseLimited answers HTTP 429 if err is a gateway rate limit.
+func refuseLimited(w http.ResponseWriter, logger *slog.Logger, name string, err error) bool {
+	var limited rateLimited
+	if !errors.As(err, &limited) {
+		return false
+	}
+	logger.Info("gateway request", "operation", name, "outcome", "rate_limited")
+	seconds := max(1, int(math.Ceil(limited.retryAfter.Seconds())))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	http.Error(w, "rate limited", http.StatusTooManyRequests)
+	return true
 }
 
 func validField(value string, maxBytes int) bool {

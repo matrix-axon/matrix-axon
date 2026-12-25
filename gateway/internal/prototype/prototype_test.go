@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -202,7 +203,7 @@ func TestGorushPrototype(t *testing.T) {
 				body = `{"name":"projects/example/messages/1"}`
 			}
 			reply := fake.respond(http.StatusOK, body)
-			result, _ := submit(t, adapter.deliver, target{test.device, deviceToken}, test.request)
+			result, _ := submit(t, adapter.deliver, target{provider: test.device, token: deviceToken}, test.request)
 			if result.Outcome != accepted || reply.calls.Load() != 1 {
 				t.Fatalf("outcome = %s, provider calls = %d", result.Outcome, reply.calls.Load())
 			}
@@ -218,7 +219,7 @@ func TestGorushPrototype(t *testing.T) {
 		request := alert
 		request.ThreadRootID = ""
 		reply := fake.respond(http.StatusOK, "")
-		result, _ := submit(t, adapter.deliver, target{apnsProduction, deviceToken}, request)
+		result, _ := submit(t, adapter.deliver, target{provider: apnsProduction, token: deviceToken}, request)
 		if result.Outcome != accepted || reply.calls.Load() != 1 {
 			t.Fatalf("outcome = %s, provider calls = %d", result.Outcome, reply.calls.Load())
 		}
@@ -235,7 +236,7 @@ func TestGorushPrototype(t *testing.T) {
 	t.Run("silent APNs enrollment challenge", func(t *testing.T) {
 		reply := fake.respond(http.StatusOK, "")
 		const proof = "synthetic-enrollment-proof"
-		if result := adapter.challenge(t.Context(), target{apnsSandbox, deviceToken}, "fixture-attempt", proof); result.Outcome != accepted {
+		if result := adapter.challenge(t.Context(), target{provider: apnsSandbox, token: deviceToken}, "fixture-attempt", proof); result.Outcome != accepted {
 			t.Fatalf("outcome = %s", result.Outcome)
 		}
 		checkRequest(t, reply.request(t), appleSandboxHost, requestFixture{
@@ -246,7 +247,7 @@ func TestGorushPrototype(t *testing.T) {
 
 	t.Run("data-only FCM enrollment challenge", func(t *testing.T) {
 		reply := fake.respond(http.StatusOK, `{"name":"projects/example/messages/1"}`)
-		if result := adapter.challenge(t.Context(), target{fcmAndroid, deviceToken}, "fixture-attempt", "synthetic-enrollment-proof"); result.Outcome != accepted {
+		if result := adapter.challenge(t.Context(), target{provider: fcmAndroid, token: deviceToken}, "fixture-attempt", "synthetic-enrollment-proof"); result.Outcome != accepted {
 			t.Fatalf("outcome = %s", result.Outcome)
 		}
 		checkRequest(t, reply.request(t), googleHost, requestFixture{
@@ -257,7 +258,7 @@ func TestGorushPrototype(t *testing.T) {
 	for _, fixture := range fixtures.Responses {
 		t.Run(fixture.Name, func(t *testing.T) {
 			reply := fake.respond(fixture.Status, fixture.Body)
-			device := target{apnsProduction, deviceToken}
+			device := target{provider: apnsProduction, token: deviceToken}
 			if fixture.Provider == "fcm" {
 				device.provider = fcmAndroid
 			}
@@ -277,7 +278,7 @@ func TestGorushPrototype(t *testing.T) {
 
 	t.Run("Gorush APNs verdict has reason but no timestamp", func(t *testing.T) {
 		fake.respond(http.StatusGone, `{"reason":"Unregistered","timestamp":2456}`)
-		device := target{apnsProduction, deviceToken}
+		device := target{provider: apnsProduction, token: deviceToken}
 		n := notificationFor(device)
 		n.Badge, n.PushType, n.Priority = new(int), "alert", "normal"
 		raw, err := adapter.push(t.Context(), &n)
@@ -289,7 +290,7 @@ func TestGorushPrototype(t *testing.T) {
 	t.Run("FCM SDK replays a 503 despite zero Gorush retries", func(t *testing.T) {
 		reply := &providerReply{status: http.StatusServiceUnavailable, recoverAfterFirst: true, requests: make(chan providerRequest, 8)}
 		fake.reply.Store(reply)
-		result, _ := submit(t, adapter.deliver, target{fcmAndroid, deviceToken}, alert)
+		result, _ := submit(t, adapter.deliver, target{provider: fcmAndroid, token: deviceToken}, alert)
 		if result.Outcome != accepted || reply.calls.Load() != 2 {
 			t.Fatalf("outcome = %s, provider calls = %d", result.Outcome, reply.calls.Load())
 		}
@@ -303,7 +304,7 @@ func TestGorushPrototype(t *testing.T) {
 			adapter.deadline = 250 * time.Millisecond
 			defer func() { adapter.deadline = deadline }()
 			start := time.Now()
-			result, wire := submit(t, adapter.deliver, target{device, deviceToken}, alert)
+			result, wire := submit(t, adapter.deliver, target{provider: device, token: deviceToken}, alert)
 			if result.Outcome != temporaryFailure || reply.calls.Load() != 1 || time.Since(start) > 2*time.Second {
 				t.Fatalf("timeout outcome = %s, provider calls = %d, elapsed = %s", result.Outcome, reply.calls.Load(), time.Since(start))
 			}
@@ -325,15 +326,33 @@ func TestGorushPrototype(t *testing.T) {
 		reply := fake.respond(http.StatusOK, "")
 		ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
 		defer cancel()
-		result := adapter.deliver(ctx, target{apnsProduction, deviceToken}, alert)
+		result := adapter.deliver(ctx, target{provider: apnsProduction, token: deviceToken}, alert)
 		if result.Outcome != temporaryFailure || reply.calls.Load() != 0 {
 			t.Fatal("the canceled send reached the provider")
 		}
 	})
 
+	t.Run("a binding is checked again after the wait for a slot", func(t *testing.T) {
+		for err, want := range map[error]outcome{
+			errBindingUnavailable: bindingUnavailable,
+			errCorruptRecord:      temporaryFailure,
+		} {
+			reply := fake.respond(http.StatusOK, "")
+			device := target{provider: apnsProduction, token: deviceToken, recheck: func() error {
+				if len(adapter.slots) != 1 {
+					t.Error("the check ran before the send held a slot")
+				}
+				return err
+			}}
+			if result := adapter.deliver(t.Context(), device, alert); result.Outcome != want || reply.calls.Load() != 0 {
+				t.Fatalf("outcome = %s, want %s; provider calls = %d", result.Outcome, want, reply.calls.Load())
+			}
+		}
+	})
+
 	t.Run("provider and operation must agree", func(t *testing.T) {
 		reply := fake.respond(http.StatusOK, "")
-		result, _ := submit(t, adapter.deliver, target{fcmAndroid, deviceToken}, appleBadge)
+		result, _ := submit(t, adapter.deliver, target{provider: fcmAndroid, token: deviceToken}, appleBadge)
 		if result.Outcome != configurationFailure || reply.calls.Load() != 0 {
 			t.Fatal("an APNs badge update reached FCM")
 		}
@@ -348,7 +367,7 @@ func TestGorushPrototype(t *testing.T) {
 				body = fmt.Sprintf(`{"error":{"status":"PERMISSION_DENIED","message":%q}}`, reflection)
 			}
 			fake.respond(http.StatusForbidden, body)
-			result, wire := submit(t, adapter.deliver, target{device, deviceToken}, alert)
+			result, wire := submit(t, adapter.deliver, target{provider: device, token: deviceToken}, alert)
 			if result.Outcome != providerFailure {
 				t.Fatalf("outcome = %s", result.Outcome)
 			}
@@ -418,9 +437,12 @@ func checkRequest(t *testing.T, got providerRequest, host string, fixture reques
 
 func submit(t *testing.T, deliver deliverPush, device target, request sendRequest) (sendResult, []byte) {
 	t.Helper()
-	handler := newSendHandler(func(_ context.Context, authorization, installationID, bindingID string) (target, bool) {
-		return device, authorization == capability && installationID == request.InstallationID && bindingID == request.BindingID
-	}, deliver)
+	handler := newSendHandler(func(_ context.Context, authorization, installationID, bindingID string) (target, error) {
+		if authorization != capability || installationID != request.InstallationID || bindingID != request.BindingID {
+			return target{}, errBindingUnavailable
+		}
+		return device, nil
+	}, deliver, slog.New(slog.DiscardHandler))
 	body, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
