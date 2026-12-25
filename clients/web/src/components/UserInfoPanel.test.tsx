@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { ServicesContext } from '../services'
 import type { MembersStore } from '../stores/members'
 import type { MemberDto } from '../stores/room-list'
+import { flowKey } from '../stores/verification'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { TRUST_RELOAD_DELAYS_MS, UserInfoPanel } from './UserInfoPanel'
 
@@ -749,6 +750,77 @@ it('verifies the user, resumes the open flow, and refreshes devices when done', 
   })
   await view.findByRole('button', { name: 'Verify' })
   await waitFor(() => expect(deviceReads).toBeGreaterThan(before))
+})
+
+it('does not start a direct message and a verification at the same time', async () => {
+  const requests: string[] = []
+  const release = new Map<string, (response: Response) => void>()
+  const held = (name: string) => () => {
+    requests.push(name)
+    return new Promise<Response>((resolve) => release.set(name, resolve))
+  }
+  const refuse = () =>
+    HttpResponse.json(
+      { error: { code: 'unavailable', message: 'try later' } },
+      { status: 503 },
+    )
+  server.use(
+    profileHandler('Alice Global'),
+    deviceHandler([PHONE]),
+    http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+      HttpResponse.json({ data: [] }),
+    ),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, held('dm')),
+    http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/verify`, held('verify')),
+  )
+  const services = testServices()
+  const panel = () => (
+    <ServicesContext.Provider value={services}>
+      <LocationProvider>
+        <UserInfoPanel
+          accountId={ACCOUNT}
+          userId={ALICE}
+          ownUserId={ME}
+          members={membersStore([member(ALICE, 'Alice')])}
+          onClose={vi.fn()}
+        />
+      </LocationProvider>
+    </ServicesContext.Provider>
+  )
+  const first = render(panel())
+  await first.findByText('Phone')
+
+  fireEvent.click(first.getByRole('button', { name: 'Direct message' }))
+  const verify = first.getByRole('button', { name: 'Verify' })
+  expect(verify.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(verify)
+  await waitFor(() => expect(requests).toEqual(['dm']))
+  release.get('dm')!(refuse())
+  await first.findByRole('alert')
+  expect(verify.getAttribute('aria-disabled')).toBe('false')
+
+  fireEvent.click(verify)
+  await waitFor(() => expect(requests).toEqual(['dm', 'verify']))
+  expect(first.getByRole('button', { name: 'Direct message' })).toHaveProperty(
+    'disabled',
+    true,
+  )
+
+  // The request is still running after a cancel and in a reopened panel.
+  const { verification } = services
+  await verification.requestCancel(flowKey(verification.inbox.value[0]!))
+  first.unmount()
+  const second = render(panel())
+  await second.findByText('Phone')
+  const directMessage = second.getByRole('button', { name: 'Direct message' })
+  const again = second.getByRole('button', { name: 'Verify' })
+  expect(directMessage).toHaveProperty('disabled', true)
+  expect(again.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(again)
+  release.get('verify')!(refuse())
+  await waitFor(() => expect(directMessage).toHaveProperty('disabled', false))
+  expect(again.getAttribute('aria-disabled')).toBe('false')
+  expect(requests).toEqual(['dm', 'verify'])
 })
 
 it('says why a verification could not start', async () => {

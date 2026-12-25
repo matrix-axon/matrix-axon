@@ -257,8 +257,26 @@ export function UserInfoPanel({
     }
   }, [subjectKey, verifiedCount])
 
+  const {
+    startDm,
+    pendingUserId,
+    error: dmError,
+    invalidate,
+  } = useStartDm(accountId, (roomId) => {
+    location.route(localRoomPath(accountId, roomId, null))
+    onClose('dm')
+  })
+  // Either request creates the direct message when there is none, and the
+  // server does not serialize the two, so running both can create two. The
+  // store's row outlives this panel and a cancel, as the request does.
+  const startingDm = pendingUserId !== null
+  const verifyInFlight =
+    startingVerify || userFlows.some((flow) => flow.flowId === null)
+  const verifyBlocked =
+    startingVerify || (liveFlow === undefined && (startingDm || verifyInFlight))
+
   const verify = async () => {
-    if (startingVerify) {
+    if (verifyBlocked) {
       return
     }
     setVerifyError(null)
@@ -280,15 +298,6 @@ export function UserInfoPanel({
       setVerifyError(result.message)
     }
   }
-  const {
-    startDm,
-    pendingUserId,
-    error: dmError,
-    invalidate,
-  } = useStartDm(accountId, (roomId) => {
-    location.route(localRoomPath(accountId, roomId, null))
-    onClose('dm')
-  })
 
   // Keyboard opens land on Close. The name button's accessible name is the
   // visible name, so otherwise the keyboard stays on the timeline (and, on a
@@ -416,7 +425,6 @@ export function UserInfoPanel({
   const roomAvatar = blankToNull(roomMember?.avatar_url)
   const globalName = blankToNull(readyProfile?.display_name)
   const globalAvatar = blankToNull(readyProfile?.avatar_url)
-  const startingDm = pendingUserId !== null
 
   return (
     <aside
@@ -485,7 +493,7 @@ export function UserInfoPanel({
               <>
                 <button
                   type="button"
-                  disabled={startingDm}
+                  disabled={startingDm || verifyInFlight}
                   onClick={() => void startDm(userId)}
                 >
                   {startingDm ? 'Starting…' : 'Direct message'}
@@ -495,7 +503,7 @@ export function UserInfoPanel({
                   type="button"
                   // Not `disabled`, which would drop keyboard focus to the
                   // page before the window can remember where to return it.
-                  aria-disabled={startingVerify}
+                  aria-disabled={verifyBlocked}
                   onClick={() => void verify()}
                 >
                   {startingVerify
