@@ -91,7 +91,7 @@ for (const width of [1400, 390]) {
         response.request().method() === 'POST' &&
         response.url().endsWith('/verify'),
     )
-    await panel.getByRole('button', { name: 'Verify' }).click()
+    await panel.getByRole('button', { name: 'Verify' }).press('Enter')
     const response = await started
     expect(response.request().postDataJSON()).toEqual({ user_id: '@bob:hs' })
     const flowId = ((await response.json()) as { data: { flow_id: string } })
@@ -104,7 +104,9 @@ for (const width of [1400, 390]) {
     await expect(dialog.getByRole('button', { name: 'Close' })).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
-    await panel.getByRole('button', { name: 'Continue verification' }).click()
+    const resume = panel.getByRole('button', { name: 'Continue verification' })
+    await expect(resume).toBeFocused()
+    await resume.click()
 
     const push = (kind: 'sas' | 'done') =>
       request.post('/__e2e/push-verification', {

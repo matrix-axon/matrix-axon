@@ -34,6 +34,8 @@ export interface VerificationFlow {
   crossUser: boolean
   /** Cancel clicked (or Decline) before flowId existed; send cancel on bind. */
   cancelRequested: boolean
+  /** Set on a flow started here: keys it until the server names its flowId. */
+  startId?: number
 }
 
 export type VerifyMutationResult = { ok: true } | { ok: false; message: string }
@@ -66,15 +68,14 @@ const FLOW_STAGES: ReadonlySet<string> = new Set([
 ])
 
 export function flowKey(
-  flow: Pick<VerificationFlow, 'accountId' | 'flowId' | 'userId' | 'deviceId'>,
+  flow: Pick<VerificationFlow, 'accountId' | 'flowId' | 'startId'>,
 ): string {
   if (flow.flowId !== null && flow.flowId !== '') {
     return `${flow.accountId}\0${flow.flowId}`
   }
-  // A cross-user flow names no device, so its user tells pending ones apart.
-  return flow.deviceId === null
-    ? `${flow.accountId}\0pending-user:${flow.userId}`
-    : `${flow.accountId}\0pending:${flow.deviceId}`
+  // Per start, not per target: a second start for the same target must not
+  // replace a first one whose cancel is still waiting for its flow id.
+  return `${flow.accountId}\0pending:${flow.startId ?? ''}`
 }
 
 /** What a user sees when Axon holds no cross-signing identity for `userId`. */
@@ -368,25 +369,26 @@ function stageFrom(
   return mapped
 }
 
-/** Whether `flow` is a start still waiting for its id, aimed at this target. */
-function isPendingOutgoing(
+/**
+ * Whether `flow` is a start still waiting for its id, aimed at this device.
+ *
+ * Never matches a cross-user start. Its frames name only the user, so our own
+ * flow and a request that user sent us look the same. `startFlow` joins the two
+ * rows once the response says which id is ours.
+ */
+function isPendingOutgoingDevice(
   flow: VerificationFlow,
   accountId: string,
-  userId: string,
   deviceId: string | null,
 ): boolean {
-  if (
-    flow.accountId !== accountId ||
-    flow.flowId !== null ||
-    flow.direction !== 'outgoing' ||
-    flow.deviceId !== deviceId
-  ) {
-    return false
-  }
-  // Without a device, only a cross-user start can match, by its user.
-  return deviceId === null
-    ? userId !== '' && flow.userId === userId
-    : deviceId !== ''
+  return (
+    flow.accountId === accountId &&
+    flow.flowId === null &&
+    flow.direction === 'outgoing' &&
+    deviceId !== null &&
+    deviceId !== '' &&
+    flow.deviceId === deviceId
+  )
 }
 
 function crossUserOf(
@@ -427,6 +429,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
   const devicesError = signal<Readonly<Record<string, string | null>>>({})
 
   let sessionGeneration = 0
+  let nextStartId = 1
   const requestGeneration = new Map<string, number>()
   const deviceGeneration = new Map<string, number>()
   const settledAccounts = new Set<string>()
@@ -508,11 +511,10 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
 
   function findPendingOutgoing(
     accountId: string,
-    userId: string,
     deviceId: string | null,
   ): VerificationFlow | undefined {
     for (const flow of flowMap.values()) {
-      if (isPendingOutgoing(flow, accountId, userId, deviceId)) {
+      if (isPendingOutgoingDevice(flow, accountId, deviceId)) {
         return flow
       }
     }
@@ -783,11 +785,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         }
         const previous =
           findByFlowId(accountId, flowId) ??
-          findPendingOutgoing(
-            accountId,
-            capUserId(dto.user_id),
-            capDeviceId(dto.device_id ?? null),
-          )
+          findPendingOutgoing(accountId, capDeviceId(dto.device_id ?? null))
         const merged = fromDto(
           accountId,
           dto,
@@ -944,6 +942,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       error: null,
       crossUser: crossUserOf(userId, accountId, ownUserMap),
       cancelRequested: false,
+      startId: nextStartId++,
     }
     const pendingKey = put(pending)
     try {
@@ -975,20 +974,27 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         }
       }
       const flowId = capFlowId(data.data.flow_id)
-      let current = flowMap.get(pendingKey) ?? findByFlowId(accountId, flowId)
-      if (current === undefined) {
-        if (tombstones.get(accountId)?.has(flowId) === true) {
-          return { ok: true, key: `${accountId}\0${flowId}` }
-        }
-        // The pending row went to another flow: a request from the same user
-        // arrived first, and nothing in its frame says which side started it.
-        current = pending
+      if (tombstones.get(accountId)?.has(flowId) === true) {
+        // Its frame came first, and the user already removed that row.
+        drop(pendingKey)
+        return { ok: true, key: `${accountId}\0${flowId}` }
       }
+      const waiting = flowMap.get(pendingKey)
+      // A frame or a GET can list our flow before this response does. Without
+      // a device it could not know the flow was ours, so its row may say
+      // `incoming`, and a cancel may still sit on the pending row.
+      const listed = findByFlowId(accountId, flowId)
+      const current = listed ?? waiting ?? pending
       const bound = bindFlowId(
-        withIdentity(current, current.userId, current.deviceId),
+        {
+          ...withIdentity(current, current.userId, current.deviceId),
+          direction: 'outgoing',
+          cancelRequested:
+            current.cancelRequested || waiting?.cancelRequested === true,
+        },
         flowId,
       )
-      const key = put(bound, flowKey(current))
+      const key = put(bound, pendingKey)
       if (bound.cancelRequested) {
         await cancelAfterBind(flowMap.get(key) ?? bound)
         return { ok: true, key }
@@ -1137,7 +1143,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       kind === 'sas' ||
       kind === 'done' ||
       kind === 'cancelled'
-        ? findPendingOutgoing(accountId, userId, deviceId)
+        ? findPendingOutgoing(accountId, deviceId)
         : undefined)
 
     if (flow === undefined) {

@@ -36,6 +36,28 @@ function keepShown<T>(current: Remote<T>, message: string): Remote<T> {
   return { status: 'error', message }
 }
 
+/**
+ * How long to wait before each further device read after a verification.
+ *
+ * `done` arrives before the server can report the new trust: it still has to
+ * upload our signature and query the person's keys again, which waits for a
+ * sync that can take 30 s. No frame announces the result.
+ */
+export const TRUST_RELOAD_DELAYS_MS: readonly number[] = [
+  2_000, 4_000, 8_000, 15_000, 30_000,
+]
+
+/**
+ * Whether the device list shows a finished verification. The device that took
+ * part is trusted at once, so one verified device does not show it. All those
+ * the person cross-signed do.
+ */
+function trustSettled(devices: readonly DeviceDto[]): boolean {
+  return devices.every(
+    (device) => !device.is_cross_signed_by_owner || device.is_verified,
+  )
+}
+
 function blankToNull(value: string | null | undefined): string | null {
   const trimmed = value?.trim() ?? ''
   return trimmed === '' ? null : trimmed
@@ -197,6 +219,8 @@ export function UserInfoPanel({
   const [avatarOpen, setAvatarOpen] = useState(false)
   const [startingVerify, setStartingVerify] = useState(false)
   const [verifyError, setVerifyError] = useState<string | null>(null)
+  // Counts verifications that finished while this person is shown.
+  const [trustRound, setTrustRound] = useState(0)
   // Drop the previous person before paint. An effect runs too late: the first
   // paint would label their profile and devices with the new id. A reconnect
   // is not a subject change, so the reads below refresh in place.
@@ -209,6 +233,7 @@ export function UserInfoPanel({
     setAvatarOpen(false)
     setStartingVerify(false)
     setVerifyError(null)
+    setTrustRound(0)
   }
   const shown = useRef<string | null>(null)
   useEffect(() => {
@@ -223,10 +248,19 @@ export function UserInfoPanel({
   const liveFlow = userFlows.find(
     (flow) => inboxVisible(flow) && flow.stage !== 'done',
   )
-  // A finished verification changes the trust the device list reports.
   const verifiedCount = userFlows.filter((flow) => flow.stage === 'done').length
+  // Dismissing a finished verification lowers the count, and must not stop the
+  // device reads it started.
+  useEffect(() => {
+    if (verifiedCount > 0) {
+      setTrustRound((round) => round + 1)
+    }
+  }, [subjectKey, verifiedCount])
 
   const verify = async () => {
+    if (startingVerify) {
+      return
+    }
     setVerifyError(null)
     if (liveFlow !== undefined) {
       verification.open(flowKey(liveFlow))
@@ -318,7 +352,15 @@ export function UserInfoPanel({
 
   useEffect(() => {
     let cancelled = false
-    void (async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const delays = trustRound > 0 ? [...TRUST_RELOAD_DELAYS_MS] : []
+    const reloadLater = () => {
+      const delay = delays.shift()
+      if (delay !== undefined) {
+        timer = setTimeout(() => void load(), delay)
+      }
+    }
+    const load = async () => {
       try {
         const result = await api.GET('/v1/accounts/{account_id}/devices', {
           params: {
@@ -332,6 +374,7 @@ export function UserInfoPanel({
         if (result.error !== undefined || result.data === undefined) {
           const message = apiErrorMessage(result.error)
           setDevices((current) => keepShown(current, message))
+          reloadLater()
           return
         }
         setDevices({
@@ -339,18 +382,24 @@ export function UserInfoPanel({
           value: result.data.data.devices,
           refreshError: null,
         })
+        if (!trustSettled(result.data.data.devices)) {
+          reloadLater()
+        }
       } catch (cause) {
         if (cancelled) {
           return
         }
         const message = cause instanceof Error ? cause.message : String(cause)
         setDevices((current) => keepShown(current, message))
+        reloadLater()
       }
-    })()
+    }
+    void load()
     return () => {
       cancelled = true
+      clearTimeout(timer)
     }
-  }, [api, accountId, userId, reconnects, verifiedCount])
+  }, [api, accountId, userId, reconnects, trustRound])
 
   // The paginated roster can include members outside the sync projection.
   // Keep the selected row for this opening until the live store has a row.
@@ -444,7 +493,9 @@ export function UserInfoPanel({
                 <UnavailableAction label="Ignore" />
                 <button
                   type="button"
-                  disabled={startingVerify}
+                  // Not `disabled`, which would drop keyboard focus to the
+                  // page before the window can remember where to return it.
+                  aria-disabled={startingVerify}
                   onClick={() => void verify()}
                 >
                   {startingVerify

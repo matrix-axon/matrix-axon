@@ -275,31 +275,103 @@ describe('verification store', () => {
     ])
   })
 
-  it("tracks our own flow when the same user's request takes the pending row", async () => {
-    let release: (() => void) | undefined
-    const held = new Promise<void>((resolve) => {
-      release = resolve
-    })
+  /** A store with a cross-user start whose response is held back. */
+  function heldUserStart() {
+    const cancelled: string[] = []
+    const releases: (() => void)[] = []
+    let starts = 0
     server.use(
       http.post(`${BASE}/v1/accounts/${ACCOUNT}/verify`, async () => {
-        await held
-        return HttpResponse.json({ data: { flow_id: '$ours' } })
+        starts += 1
+        const flowId = `$ours${starts}`
+        await new Promise<void>((resolve) => {
+          releases.push(resolve)
+        })
+        return HttpResponse.json({ data: { flow_id: flowId } })
       }),
+      http.post(
+        `${BASE}/v1/accounts/${ACCOUNT}/verify/:flowId/cancel`,
+        ({ params }) => {
+          cancelled.push(decodeURIComponent(String(params.flowId)))
+          return new HttpResponse(null, { status: 204 })
+        },
+      ),
     )
     const verification = store()
-    const pending = verification.startUser(ACCOUNT, ALICE)
-    verification.noteFrame(
-      ACCOUNT,
-      'requested',
-      payload({ flowId: '$theirs', userId: ALICE, deviceId: null }),
+    const requested = (flowId: string) =>
+      verification.noteFrame(
+        ACCOUNT,
+        'requested',
+        payload({ flowId, userId: ALICE, deviceId: null }),
+      )
+    const directions = () =>
+      Object.fromEntries(
+        verification.flows.value.map((flow) => [flow.flowId, flow.direction]),
+      )
+    const release = async (count: number) => {
+      await vi.waitFor(() => expect(releases).toHaveLength(count))
+      releases.forEach((resolve) => resolve())
+    }
+    return { verification, cancelled, requested, directions, release }
+  }
+
+  it.each([
+    ['only theirs', ['$theirs']],
+    ['theirs, then ours', ['$theirs', '$ours1']],
+    ['ours, then theirs', ['$ours1', '$theirs']],
+  ])(
+    'gives simultaneous flows with one user their own direction: %s',
+    async (_name, frames) => {
+      const held = heldUserStart()
+      const pending = held.verification.startUser(ACCOUNT, ALICE)
+      frames.forEach(held.requested)
+      await held.release(1)
+      expect(await pending).toEqual({ ok: true, key: `${ACCOUNT}\0$ours1` })
+      expect(held.directions()).toEqual({
+        $theirs: 'incoming',
+        $ours1: 'outgoing',
+      })
+    },
+  )
+
+  it('cancels our start and not a request the same user sent meanwhile', async () => {
+    const held = heldUserStart()
+    const pending = held.verification.startUser(ACCOUNT, ALICE)
+    await held.verification.requestCancel(
+      flowKey(held.verification.flows.value[0]),
     )
-    release?.()
-    const result = await pending
-    expect(result).toEqual({ ok: true, key: `${ACCOUNT}\0$ours` })
-    expect(verification.flows.value.map((flow) => flow.flowId)).toEqual([
-      '$theirs',
-      '$ours',
-    ])
+    held.requested('$theirs')
+    held.requested('$ours1')
+    await held.release(1)
+    await pending
+    expect(held.cancelled).toEqual(['$ours1'])
+    expect(held.directions()).toEqual({ $theirs: 'incoming' })
+  })
+
+  it('keeps the cancel of a slow start when the same user is started again', async () => {
+    const held = heldUserStart()
+    const first = held.verification.startUser(ACCOUNT, ALICE)
+    await held.verification.requestCancel(
+      flowKey(held.verification.flows.value[0]),
+    )
+    const second = held.verification.startUser(ACCOUNT, ALICE)
+    expect(held.verification.inbox.value).toHaveLength(1)
+    await held.release(2)
+    await Promise.all([first, second])
+    expect(held.cancelled).toHaveLength(1)
+    expect(held.verification.flows.value).toHaveLength(1)
+    expect(held.verification.flows.value[0].flowId).not.toBe(held.cancelled[0])
+  })
+
+  it('keeps an open window on our flow when its frame comes first', async () => {
+    const held = heldUserStart()
+    const pending = held.verification.startUser(ACCOUNT, ALICE)
+    held.verification.open(flowKey(held.verification.flows.value[0]))
+    held.requested('$ours1')
+    await held.release(1)
+    await pending
+    expect(held.verification.openFlow.value?.flowId).toBe('$ours1')
+    expect(held.verification.flows.value).toHaveLength(1)
   })
 
   it('does not bring back a flow cancelled before its start returned', async () => {
