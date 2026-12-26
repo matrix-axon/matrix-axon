@@ -20,6 +20,7 @@ fn outgoing_flow() -> VerificationFlow {
         direction: VerificationDirection::Outgoing,
         stage: VerificationStage::Waiting,
         accepted: false,
+        tried_accept: false,
         emoji: None,
         decimals: None,
     }
@@ -105,6 +106,7 @@ fn pending_outgoing_requested_frame_is_not_treated_as_unsolicited() {
         direction: VerificationDirection::Outgoing,
         stage: VerificationStage::Starting,
         accepted: false,
+        tried_accept: false,
         emoji: None,
         decimals: None,
     });
@@ -141,6 +143,7 @@ fn same_user_frame_does_not_bind_pending_outgoing_without_device_match() {
         direction: VerificationDirection::Outgoing,
         stage: VerificationStage::Starting,
         accepted: false,
+        tried_accept: false,
         emoji: None,
         decimals: None,
     });
@@ -1089,6 +1092,7 @@ async fn an_incoming_request_waits_for_y() {
     // The modal can open under the user's fingers while they type.
     press(&mut app, KeyCode::Char('y')).await;
     press(&mut app, KeyCode::Char('n')).await;
+    press(&mut app, KeyCode::Esc).await;
     assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
     assert!(rx.try_recv().is_err());
 
@@ -1104,7 +1108,7 @@ async fn an_incoming_request_waits_for_y() {
     assert!(matches!(
         outcome,
         LifecycleOutcome::VerifyAccepted {
-            result: Err(VerifyAcceptError::NoAnswer(_)),
+            result: Err(VerifyAcceptError::Unsettled { flow: None, .. }),
             ..
         }
     ));
@@ -1148,22 +1152,172 @@ async fn esc_leaves_a_request_to_other_devices_and_n_declines_it() {
         } else {
             assert!(app.verification.is_none());
             assert_eq!(app.mode, Mode::Compose);
+            // It only looks for another request, which this one kept away.
+            let outcome = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+            assert!(matches!(
+                outcome,
+                Ok(Some(LifecycleOutcome::VerifyDiscovered { .. }))
+            ));
             let quiet = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await;
             assert!(quiet.is_err(), "Esc must not answer the request");
         }
     }
 }
 
-#[test]
-fn a_request_answered_in_another_client_does_not_open() {
+fn resynced(stage: FlowStage, needs_accept: bool) -> LifecycleOutcome {
+    LifecycleOutcome::VerifyResynced {
+        account_id: Uuid::nil(),
+        flow_id: "txn1".to_owned(),
+        result: Ok(FlowDto {
+            stage,
+            needs_accept: Some(needs_accept),
+            ..flow_dto("txn1", CROSS_USER, None)
+        }),
+    }
+}
+
+#[tokio::test]
+async fn a_request_answered_in_another_client_does_not_open() {
     let mut app = app_for_incoming(true);
     request_frame(&mut app, Some(false));
     assert!(app.verification.is_none());
 
-    // One that is open here already stops asking.
-    request_frame(&mut app, Some(true));
-    request_frame(&mut app, Some(false));
-    assert_eq!(stage(&app), &VerificationStage::Waiting);
+    // Nor does one that was answered while the WebSocket was down, and it does
+    // not stand in the way of a later one that still waits.
+    app.handle_lifecycle_outcome(LifecycleOutcome::VerifyDiscovered {
+        account_id: Uuid::nil(),
+        result: Ok(vec![
+            FlowDto {
+                stage: FlowStage::Ready,
+                needs_accept: Some(false),
+                ..flow_dto("answered", CROSS_USER, None)
+            },
+            FlowDto {
+                needs_accept: Some(true),
+                ..flow_dto("waiting", CROSS_USER, None)
+            },
+        ]),
+    })
+    .await;
+    let flow = app.verification.as_ref().expect("open flow");
+    assert_eq!(flow.flow_id.as_deref(), Some("waiting"));
+}
+
+/// `Esc` on a flow that goes on would cancel it in the client that has it.
+#[tokio::test]
+async fn a_question_closes_when_another_client_accepts() {
+    for update in ["requested frame", "sas frame", "resync"] {
+        let mut app = app_for_incoming(true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_lifecycle_sender(tx);
+        request_frame(&mut app, Some(true));
+        match update {
+            "requested frame" => request_frame(&mut app, Some(false)),
+            "sas frame" => {
+                app.handle_live_frame(LiveFrame::Verification(VerificationFrame {
+                    account_id: Uuid::nil(),
+                    kind: VerificationFrameKind::Sas,
+                    payload: sas_frame(),
+                }));
+            }
+            _ => {
+                app.handle_lifecycle_outcome(resynced(FlowStage::Ready, false))
+                    .await;
+            }
+        }
+        assert!(app.verification.is_none(), "{update}");
+        assert_eq!(app.mode, Mode::Compose, "{update}");
+        assert!(app.status.text(false).contains("another Axon client"));
+
+        press(&mut app, KeyCode::Esc).await;
+        while let Ok(Some(outcome)) =
+            tokio::time::timeout(Duration::from_millis(300), rx.recv()).await
+        {
+            assert!(
+                matches!(outcome, LifecycleOutcome::VerifyDiscovered { .. }),
+                "{update}: nothing may be sent for this request"
+            );
+        }
+    }
+}
+
+/// The accept can arrive while its answer gets lost. The flow is then ours.
+#[tokio::test]
+async fn an_accept_whose_answer_got_lost_goes_on_here() {
+    for asks in [false, true] {
+        let mut app = app_for_incoming(true);
+        request_frame(&mut app, Some(true));
+        let flow = app.verification.as_mut().unwrap();
+        flow.stage = VerificationStage::Waiting;
+        flow.accepted = true;
+        flow.tried_accept = true;
+        app.handle_lifecycle_outcome(LifecycleOutcome::VerifyAccepted {
+            account_id: Uuid::nil(),
+            flow_id: "txn1".to_owned(),
+            result: Err(VerifyAcceptError::Unsettled {
+                error: "HTTP 504: timeout".to_owned(),
+                flow: Some(Box::new(FlowDto {
+                    needs_accept: Some(asks),
+                    ..flow_dto("txn1", CROSS_USER, None)
+                })),
+            }),
+        })
+        .await;
+        assert_eq!(
+            matches!(stage(&app), VerificationStage::Requested { .. }),
+            asks
+        );
+        assert_eq!(app.status.text(false).contains("could not accept"), asks);
+
+        // The user did try, so a late confirmation is about this client.
+        app.handle_lifecycle_outcome(resynced(FlowStage::Ready, false))
+            .await;
+        assert_eq!(stage(&app), &VerificationStage::Waiting);
+    }
+}
+
+/// Answers every request with `status`.
+async fn failing_server(status: u16) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request).await;
+            let body = r#"{"error":{"code":"error","message":"no"}}"#;
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                 content-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all((head + body).as_bytes()).await;
+        }
+    });
+    url
+}
+
+/// Only the statuses that say so mean that the request is gone.
+#[tokio::test]
+async fn an_accept_can_be_repeated_after_a_server_error() {
+    for (status, ends) in [(404, true), (409, true), (500, false), (503, false)] {
+        let mut app = app_for_incoming(true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_lifecycle_sender(tx);
+        app.client = AxonClient::new(failing_server(status).await, None);
+        request_frame(&mut app, Some(true));
+        pass_key_guard(&mut app);
+        press(&mut app, KeyCode::Char('y')).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the accept reports back")
+            .unwrap();
+        app.handle_lifecycle_outcome(outcome).await;
+        let ended = matches!(stage(&app), VerificationStage::Ended(_));
+        assert_eq!(ended, ends, "HTTP {status}: {:?}", stage(&app));
+        let asks = matches!(stage(&app), VerificationStage::Requested { .. });
+        assert_eq!(asks, !ends, "HTTP {status}");
+    }
 }
 
 #[test]
@@ -1259,6 +1413,7 @@ async fn an_accepted_request_does_not_ask_again() {
 async fn a_request_left_with_esc_does_not_open_again() {
     let mut app = app_for_incoming(true);
     request_frame(&mut app, Some(true));
+    pass_key_guard(&mut app);
     press(&mut app, KeyCode::Esc).await;
 
     // The server delivered it again, or the WebSocket reconnected.

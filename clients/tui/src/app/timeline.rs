@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use crate::api::{
     EventDto, LiveFrame, MemberDto, PortalHistory, RoomDto, SenderTrustViolationDto,
-    VerificationFrame, VerificationFrameKind,
+    VerificationFrame, VerificationFrameDto, VerificationFrameKind,
 };
 use crate::config::{DisplayOptions, MessageDensity};
 
@@ -339,9 +339,7 @@ impl App {
                     )
                 });
                 if tracked {
-                    if let Some(flow) = self.verification.as_mut() {
-                        flow.apply_frame(kind, &payload);
-                    }
+                    self.apply_verification_frame(kind, &payload);
                 } else if pending_outgoing {
                     // The server may echo `verification.requested` before the
                     // start request returns its flow id. Treat it as our own
@@ -372,9 +370,7 @@ impl App {
                             ))
                 });
                 if applies {
-                    if let Some(flow) = self.verification.as_mut() {
-                        flow.apply_frame(kind, &payload);
-                    }
+                    self.apply_verification_frame(kind, &payload);
                     if kind == VerificationFrameKind::Done {
                         self.request_account_refresh();
                         self.status = Status::from("verification complete".to_owned());
@@ -386,6 +382,22 @@ impl App {
             }
         }
         LiveFrameAction::None
+    }
+
+    /// Apply a frame to the flow on screen, which it belongs to.
+    fn apply_verification_frame(
+        &mut self,
+        kind: VerificationFrameKind,
+        payload: &VerificationFrameDto,
+    ) {
+        let Some(flow) = self.verification.as_mut() else {
+            return;
+        };
+        let unanswered = flow.is_unanswered();
+        flow.apply_frame(kind, payload);
+        if unanswered {
+            self.close_if_accepted_elsewhere();
+        }
     }
 
     /// Surface a `sender_trust.violation` overlay frame (ADR 0031): a visible

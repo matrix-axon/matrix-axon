@@ -200,17 +200,20 @@ impl App {
             return;
         }
         if let VerificationStage::Requested { since } = flow.stage {
+            let leave = self.shortcuts.clear_input.matches(key);
             let answer = matches!(key.code, KeyCode::Char('y' | 'Y' | 'n' | 'N'));
-            if self.shortcuts.clear_input.matches(key) {
+            if (leave || answer) && since.elapsed() < VERIFICATION_KEY_GUARD {
+                return;
+            }
+            if leave {
                 if let Some(flow_id) = flow.flow_id.clone() {
                     self.left_verifications.insert((flow.account_id, flow_id));
                 }
                 self.close_verification();
                 self.status =
                     Status::from("verification request left for your other devices".to_owned());
-                return;
-            }
-            if answer && since.elapsed() < VERIFICATION_KEY_GUARD {
+                // Another request may have come in while this one was on screen.
+                self.discover_incoming_verification();
                 return;
             }
             if matches!(key.code, KeyCode::Char('y' | 'Y')) {
@@ -234,7 +237,7 @@ impl App {
     }
 
     /// Close the verification modal and return to compose.
-    fn close_verification(&mut self) {
+    pub(crate) fn close_verification(&mut self) {
         self.verification = None;
         self.mode = Mode::Compose;
         self.status = Status::Info(String::new());

@@ -49,11 +49,11 @@ client. A device-list endpoint (`GET …/devices`) plus a TUI device picker is
 tracked as **issue #84** and is out of scope here. The incoming direction is
 fully smooth today and is the one the first-run story depends on.
 
-*(Superseded for axon-tui: bare `/verify` opens a device picker on `GET …/devices` (#333).
+_(Superseded for axon-tui: bare `/verify` opens a device picker on `GET …/devices` (#333).
 `/verify <device_id>` remains the paste path, and `/verify @user:server` is unchanged.
 The list stays hidden until this session's device id is known.
 Enter starts verification for the account the list was opened for, even if the account filter changes while the picker is open.
-A refresh keeps those rows until the new list arrives, and a verification already in progress is left as it is.)*
+A refresh keeps those rows until the new list arrives, and a verification already in progress is left as it is.)_
 
 ### 2. Incoming requests auto-open a modal; emoji comparison is a centered popup
 
@@ -75,8 +75,10 @@ like the existing logout confirmation — no new configurable shortcut.
 ([ADR 0027, amendment](0027-interactive-sas-verification-boundary-and-contract.md#amendment-the-user-accepts-the-request)).
 `y` accepts, `n` declines on every device, and `Esc` closes the modal without an answer, so that another device can accept.
 The TUI has no list of open requests, so one closed with `Esc` does not come back: to verify here after all, start again.
-Because the modal takes focus by itself, also while the user types a message, it ignores `y` and `n` for the first second.
+Because the modal takes focus by itself, also while the user types a message, it ignores `y`, `n` and `Esc` for the first second.
 A request that was accepted in another Axon client does not open here.
+If that happens while the modal asks, the modal closes, because `Esc` would then cancel the verification in the other client.
+After either, the TUI looks for another open request, because only one fits on the screen.
 
 ### 3. The client treats the read API as the source of truth (read-on-reconnect)
 

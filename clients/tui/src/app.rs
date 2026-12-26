@@ -191,9 +191,10 @@ pub(crate) enum VerificationDirection {
     Outgoing,
 }
 
-/// How long the question about an incoming request ignores `y` and `n`. It opens
-/// by itself, also while the user is typing a message, and either answer takes
-/// the request away from the user's other devices.
+/// How long the question about an incoming request ignores `y`, `n` and `Esc`.
+/// It opens by itself, also while the user is typing a message. Either answer
+/// takes the request away from the user's other devices, and `Esc` hides it here
+/// for good.
 pub(crate) const VERIFICATION_KEY_GUARD: Duration = Duration::from_secs(1);
 
 /// The UI stage of the verification modal. Distinct from the server `FlowStage`
@@ -241,6 +242,9 @@ pub(crate) struct VerificationFlow {
     /// The user accepted the request here. The server can still report that it
     /// waits for that, until the accept has gone out.
     pub(crate) accepted: bool,
+    /// The user pressed `y` here at least once, even if the accept then failed.
+    /// If the server still reports the request as accepted, it was probably ours.
+    pub(crate) tried_accept: bool,
     pub(crate) emoji: Option<Vec<EmojiDto>>,
     pub(crate) decimals: Option<[u16; 3]>,
 }
@@ -249,6 +253,12 @@ impl VerificationFlow {
     /// Whether this flow matches a frame/response for `account_id` + `flow_id`.
     pub(crate) fn matches(&self, account_id: Uuid, flow_id: &str) -> bool {
         self.account_id == account_id && self.flow_id.as_deref() == Some(flow_id)
+    }
+
+    /// Whether the user is asked about a request, and has not tried to accept it.
+    /// If such a flow goes on, another Axon client has accepted it.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        matches!(self.stage, VerificationStage::Requested { .. }) && !self.tried_accept
     }
 
     /// Whether a frame could be the server echo for an outgoing verification

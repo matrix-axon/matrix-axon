@@ -3552,6 +3552,12 @@ impl ApiError {
         matches!(self, ApiError::Status { status, .. } if *status == StatusCode::NOT_FOUND)
     }
 
+    /// `true` for an HTTP 409: the server knows the target, but its state does not
+    /// allow the call.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, ApiError::Status { status, .. } if *status == StatusCode::CONFLICT)
+    }
+
     pub fn is_service_unavailable(&self) -> bool {
         matches!(self, ApiError::Status { status, .. } if *status == StatusCode::SERVICE_UNAVAILABLE)
     }
