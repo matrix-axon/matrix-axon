@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axon_store::Store;
+use axon_store::{RoomStateUpsert, Store};
 
 use axon_core::{
     AccountDataFrame, AccountNotificationSettings, AccountNotificationSettingsChange,
@@ -53,8 +53,8 @@ use matrix_sdk::ruma::events::room::power_levels::{
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource, ThumbnailInfo};
 use matrix_sdk::ruma::events::tag::{TagInfo, TagName, UserTagName};
 use matrix_sdk::ruma::events::{
-    AnySyncMessageLikeEvent, AnySyncTimelineEvent, InitialStateEvent, StateEventType,
-    SyncMessageLikeEvent,
+    AnySyncMessageLikeEvent, AnySyncStateEvent, AnySyncTimelineEvent, InitialStateEvent,
+    StateEventType, SyncMessageLikeEvent,
 };
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{
@@ -230,6 +230,11 @@ fn leave_fallback_is_unconfirmed(kind: Option<&ErrorKind>) -> bool {
         Some(ErrorKind::Forbidden | ErrorKind::NotFound | ErrorKind::Unknown)
     )
 }
+
+/// How long [`SdkGateway::record_unsynced_departure`] waits for the
+/// homeserver. The leave has already succeeded, so this must not use up the
+/// caller's own timeout and turn it into a `504`.
+const DEPARTURE_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Reject an operation on a room that isn't `Joined` (ADR 0068, M19d/M19e).
 /// For a state *write*, the SDK's own `send_state_event`/`upload_avatar`
@@ -2591,7 +2596,8 @@ impl SdkGateway {
     /// The `m.room.member` leave event this produces already drives existing
     /// downstream handling — the ADR 0037 membership filter and ADR 0044's
     /// opt-in `purge_on_leave` — via the sync path's own `persist_state_event`;
-    /// this method only issues the call.
+    /// this method only issues the call, except where no sync will follow: see
+    /// [`Self::record_unsynced_departure`].
     ///
     /// Sliding Sync can evict an invited room from the SDK's in-memory map
     /// while Axon still lists it in `room_invites`. Reject must not depend
@@ -2653,7 +2659,11 @@ impl SdkGateway {
             .send(leave_room::v3::Request::new(parsed.to_owned()))
             .await
         {
-            Ok(_) => Ok(LeaveOutcome::Left),
+            Ok(_) => {
+                self.record_unsynced_departure(&client, account_id, &parsed)
+                    .await;
+                Ok(LeaveOutcome::Left)
+            }
             Err(err) => {
                 let sdk_err = matrix_sdk::Error::from(err);
                 if denies_knowing_room(&sdk_err) {
@@ -2674,6 +2684,98 @@ impl SdkGateway {
                 }
             }
         }
+    }
+
+    /// Store this account's departure from a room the SDK does not know, which
+    /// sync will never report (ADR 0037, amended).
+    ///
+    /// A new session's first sync omits rooms the account already left. If it
+    /// left while Axon had no working session, `room_state` still says `join`,
+    /// so the room stays listed. Leaving it again succeeds on the homeserver
+    /// but changes nothing there, so no event arrives to correct the row.
+    ///
+    /// This stores the homeserver's own membership event rather than an
+    /// invented one, and only if it is a leave or ban: another client may have
+    /// rejoined since. Best-effort, since the leave itself has succeeded.
+    /// After a failure the room stays listed, and leaving it again retries.
+    async fn record_unsynced_departure(&self, client: &Client, account_id: Uuid, room_id: &RoomId) {
+        match self.try_record_departure(client, account_id, room_id).await {
+            Ok(true) => tracing::info!(
+                %account_id, %room_id,
+                "leave: stored the homeserver's membership for a room sync does not report"
+            ),
+            Ok(false) => tracing::info!(
+                %account_id, %room_id,
+                "leave: the homeserver's current membership is not a leave; kept the stored one"
+            ),
+            Err(reason) => tracing::warn!(
+                %account_id, %room_id, reason = %reason,
+                "leave: succeeded, but the departure could not be stored; \
+                 the room may stay listed until it is left again"
+            ),
+        }
+    }
+
+    /// The fallible half of [`Self::record_unsynced_departure`]. `false` means
+    /// the homeserver's current membership is not a leave or ban.
+    async fn try_record_departure(
+        &self,
+        client: &Client,
+        account_id: Uuid,
+        room_id: &RoomId,
+    ) -> Result<bool, String> {
+        use matrix_sdk::ruma::api::client::state::get_state_event_for_key::v3::{
+            Request, StateEventFormat,
+        };
+
+        let user_id = client.user_id().ok_or("the client has no session")?;
+        let mut request = Request::new(
+            room_id.to_owned(),
+            StateEventType::RoomMember,
+            user_id.to_string(),
+        );
+        request.format = StateEventFormat::Event;
+        let raw = tokio::time::timeout(DEPARTURE_FETCH_TIMEOUT, client.send(request))
+            .await
+            .map_err(|_| "timed out reading the membership event".to_owned())?
+            .map_err(|err| format!("could not read the membership event: {err}"))?
+            .into_event();
+        // A homeserver that ignores `format` returns only the content, which
+        // has no event ID and fails here.
+        let event = raw
+            .deserialize_as_unchecked::<AnySyncStateEvent>()
+            .map_err(|err| format!("invalid membership event: {err}"))?;
+        if event.event_type() != StateEventType::RoomMember || event.state_key() != user_id.as_str()
+        {
+            return Err("the homeserver returned a different state event".to_owned());
+        }
+        let raw: Value = raw
+            .deserialize_as_unchecked()
+            .map_err(|err| format!("invalid membership event: {err}"))?;
+
+        let upsert = RoomStateUpsert {
+            account_id,
+            room_id: room_id.as_str(),
+            event_type: "m.room.member",
+            state_key: user_id.as_str(),
+            event_id: event.event_id().as_str(),
+            sender: event.sender().as_str(),
+            origin_ts: crate::engine::saturating_i64(u64::from(event.origin_server_ts().0)),
+            content: raw.get("content").cloned(),
+        };
+        if !upsert.is_local_departure(Some(user_id.as_str())) {
+            return Ok(false);
+        }
+        self.store
+            .upsert_room_state_with_redaction_and_purge(
+                &upsert,
+                Some(user_id.as_str()),
+                crate::engine::state_redaction_evidence(&event, &raw),
+                self.manager.purge_on_leave(),
+            )
+            .await
+            .map_err(|err| format!("could not store the membership event: {err}"))?;
+        Ok(true)
     }
 
     /// Record that the homeserver disowned this room, in both places that
@@ -6835,6 +6937,145 @@ mod disowned_room_tests {
             !manager.is_room_dead(account_id, &dead_room_id()),
             "a timeout must not mark the room dead"
         );
+    }
+
+    /// What the stand-in homeserver says this account's membership is.
+    fn own_membership(membership: &str) -> serde_json::Value {
+        json!({
+            "type": "m.room.member",
+            "room_id": DEAD_ROOM,
+            "state_key": "@leaver:localhost",
+            "sender": "@leaver:localhost",
+            "event_id": "$current",
+            "origin_server_ts": 2_000,
+            "content": { "membership": membership },
+        })
+    }
+
+    /// Leave a room Axon lists as joined but the SDK does not know, against a
+    /// homeserver that accepts the leave and answers `state` to a membership
+    /// read. Returns whether the room is still listed, and the stored
+    /// membership's event ID.
+    async fn leave_unknown_room(state: (StatusCode, serde_json::Value)) -> (bool, String) {
+        let router = leave_router(StatusCode::OK, json!({})).route(
+            "/_matrix/client/v3/rooms/{room_id}/state/{event_type}/{state_key}",
+            axum::routing::get(
+                move |axum::extract::RawQuery(query): axum::extract::RawQuery| {
+                    let (status, body) = state.clone();
+                    async move {
+                        assert_eq!(query.as_deref(), Some("format=event"));
+                        (status, Json(body))
+                    }
+                },
+            ),
+        );
+        let addr = serve(router).await;
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
+        let store = Store::connect(&url, 5).await.expect("connect + migrate");
+        // The harness always signs in as `@leaver`; the port keeps the row
+        // apart from other tests' accounts.
+        let account_id = store
+            .upsert_account("@leaver:localhost", &format!("http://{addr}"))
+            .await
+            .expect("account")
+            .account_id;
+        let joined = json!({ "membership": "join" });
+        store
+            .upsert_event(&axon_store::NewEvent {
+                event_id: "$joined",
+                room_id: DEAD_ROOM,
+                account_id,
+                sender: "@leaver:localhost",
+                origin_ts: 1_000,
+                event_type: "m.room.member",
+                content: Some(joined.clone()),
+                raw_event: json!({ "content": joined.clone() }),
+                megolm_session_id: None,
+                redacts: None,
+                relates_to: None,
+                decrypted_body_text: None,
+            })
+            .await
+            .expect("event");
+        store
+            .upsert_room_state_for_local_user(
+                &RoomStateUpsert {
+                    account_id,
+                    room_id: DEAD_ROOM,
+                    event_type: "m.room.member",
+                    state_key: "@leaver:localhost",
+                    event_id: "$joined",
+                    sender: "@leaver:localhost",
+                    origin_ts: 1_000,
+                    content: Some(joined),
+                },
+                Some("@leaver:localhost"),
+            )
+            .await
+            .expect("state");
+        let listed = || async {
+            !store
+                .list_rooms(Some(account_id))
+                .await
+                .expect("rooms")
+                .is_empty()
+        };
+        assert!(listed().await, "the stale room is listed before the leave");
+
+        let (gateway, _manager) = gateway_for(addr, account_id).await;
+        let outcome = gateway.leave(account_id, DEAD_ROOM).await;
+        assert!(
+            matches!(outcome, Ok(LeaveOutcome::Left)),
+            "the homeserver accepted the leave, got {outcome:?}"
+        );
+        let listed = listed().await;
+        let stored = store
+            .room_state(account_id, DEAD_ROOM, "m.room.member", "@leaver:localhost")
+            .await
+            .expect("state")
+            .expect("a membership row");
+        store.delete_account_row(account_id).await.expect("cleanup");
+        (listed, stored.event_id)
+    }
+
+    /// A room left while Axon had no working session: a new session's first
+    /// sync never mentions it, so nothing but this leave can unlist it.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn leaving_a_room_the_sdk_does_not_know_unlists_it() {
+        for membership in ["leave", "ban"] {
+            assert_eq!(
+                leave_unknown_room((StatusCode::OK, own_membership(membership))).await,
+                (false, "$current".to_owned()),
+                "{membership}"
+            );
+        }
+    }
+
+    /// Only the homeserver's own leave or ban unlists the room. Anything else
+    /// keeps it and its stored membership, and the leave still succeeds.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn an_unproven_departure_keeps_the_room_listed() {
+        let mut other = own_membership("leave");
+        other["state_key"] = json!("@someone-else:localhost");
+        for state in [
+            // Rejoined from another client since.
+            (StatusCode::OK, own_membership("join")),
+            (StatusCode::OK, other),
+            // A homeserver that ignores `format=event`.
+            (StatusCode::OK, json!({ "membership": "leave" })),
+            (
+                StatusCode::FORBIDDEN,
+                json!({ "errcode": "M_FORBIDDEN", "error": "not in room" }),
+            ),
+        ] {
+            assert_eq!(
+                leave_unknown_room(state.clone()).await,
+                (true, "$joined".to_owned()),
+                "{state:?} must not change the stored membership"
+            );
+        }
     }
 
     /// Anything outside both sets is still a plain failure the client can
