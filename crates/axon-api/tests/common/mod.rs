@@ -570,7 +570,12 @@ impl EphemeralSender for StubEphemeral {
         self.outcome.to_result()
     }
 
-    async fn mark_room_read(&self, account_id: Uuid, room_id: &str) -> Result<String, SendError> {
+    async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        _time_left: std::time::Duration,
+    ) -> Result<String, SendError> {
         self.calls.lock().unwrap().push(EphemeralCall::MarkRead {
             account_id,
             room_id: room_id.to_owned(),

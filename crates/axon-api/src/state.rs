@@ -850,6 +850,7 @@ impl EphemeralSender for NoopEphemeralSender {
         &self,
         _account_id: uuid::Uuid,
         _room_id: &str,
+        _time_left: std::time::Duration,
     ) -> Result<String, SendError> {
         Err(SendError::Unavailable(
             "ephemeral-outbound port is not configured".to_owned(),

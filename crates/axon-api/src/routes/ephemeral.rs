@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::State;
 use futures_util::StreamExt;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use crate::dto::{MarkRoomReadResultDto, MarkRoomsReadRequest, ReadReceiptRequest, TypingRequest};
@@ -45,6 +46,12 @@ const MARK_READ_CONCURRENCY: usize = 8;
 /// own timeout, but a homeserver that has stopped answering would spend that
 /// once per [`MARK_READ_CONCURRENCY`] rooms.
 const MARK_READ_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Least time a receipt is given: a room whose turn comes later than this
+/// before the deadline is not started. One that runs out of time is reported to
+/// the homeserver gate as a homeserver that does not answer (ADR 0122), and a
+/// shorter wait would not show that. Typing notices get the same by default.
+const MARK_READ_MIN_TIME: Duration = Duration::from_secs(10);
 
 /// Mark a room read
 ///
@@ -144,8 +151,9 @@ pub async fn mark_rooms_read(
 ) -> Result<ApiResponse<Vec<MarkRoomReadResultDto>>, ApiError> {
     let rooms = dedupe_rooms(req.rooms, MAX_MARK_READ_ROOMS)?;
     // A task of its own: a phone suspended after the tap drops the request, and
-    // the rooms it asked for should still be cleared.
-    let results = tokio::spawn(mark_each_read(ephemeral, rooms))
+    // the rooms it asked for should still be cleared. It logs under the
+    // request's span.
+    let results = tokio::spawn(mark_each_read(ephemeral, rooms).in_current_span())
         .await
         .map_err(|err| {
             tracing::error!(error = %err, "ephemeral: marking rooms read did not finish");
@@ -167,17 +175,15 @@ async fn mark_each_read(
         .map(|(index, (account_id, room_id))| {
             let ephemeral = ephemeral.clone();
             async move {
-                // Past the deadline this answers at once, so the rooms still
-                // waiting for a slot do not each start a receipt.
-                let sent = if tokio::time::Instant::now() >= deadline {
-                    Err(out_of_time())
+                let time_left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                // The port does the timing out. A timeout here would drop the
+                // call before it reached the homeserver gate.
+                let sent = if time_left < MARK_READ_MIN_TIME {
+                    Err(not_started())
                 } else {
-                    tokio::time::timeout_at(
-                        deadline,
-                        ephemeral.mark_room_read(account_id, &room_id),
-                    )
-                    .await
-                    .unwrap_or_else(|_| Err(out_of_time()))
+                    ephemeral
+                        .mark_room_read(account_id, &room_id, time_left)
+                        .await
                 };
                 (index, mark_read_result(account_id, room_id, sent))
             }
@@ -199,11 +205,8 @@ async fn mark_each_read(
     results
 }
 
-fn out_of_time() -> SendError {
-    SendError::Timeout(format!(
-        "marking rooms read ran past {}s",
-        MARK_READ_DEADLINE.as_secs()
-    ))
+fn not_started() -> SendError {
+    SendError::Timeout("the homeserver was too slow to reach this room".to_owned())
 }
 
 /// Log one room's outcome and turn it into its wire result.
@@ -290,16 +293,23 @@ pub async fn send_typing_notice(
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     use super::*;
 
     /// Answers a room by its name: `hang` never does, `refuse` fails, and any
-    /// other is read after a second. Counts how many are in flight.
+    /// other is read after a second, or after nine for `slow`. Counts how many
+    /// are in flight.
     #[derive(Default)]
     struct FakeRooms {
         running: AtomicUsize,
         most_running: AtomicUsize,
         started: AtomicUsize,
+        finished: AtomicUsize,
+        /// The time each room was given, in the order they started.
+        time_left: Mutex<Vec<Duration>>,
+        /// The span each room ran in.
+        spans: Mutex<Vec<Option<&'static str>>>,
     }
 
     #[async_trait::async_trait]
@@ -312,15 +322,31 @@ mod tests {
             unreachable!("marking rooms read sends no typing notice")
         }
 
-        async fn mark_room_read(&self, _: Uuid, room_id: &str) -> Result<String, SendError> {
+        async fn mark_room_read(
+            &self,
+            _: Uuid,
+            room_id: &str,
+            time_left: Duration,
+        ) -> Result<String, SendError> {
             self.started.fetch_add(1, Ordering::SeqCst);
+            self.time_left.lock().unwrap().push(time_left);
+            let span = tracing::Span::current().metadata().map(|span| span.name());
+            self.spans.lock().unwrap().push(span);
             let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
             self.most_running.fetch_max(running, Ordering::SeqCst);
-            if room_id.starts_with("!hang") {
-                std::future::pending::<()>().await;
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            let answers_after = if room_id.starts_with("!hang") {
+                Duration::MAX
+            } else if room_id.starts_with("!slow") {
+                Duration::from_secs(9)
+            } else {
+                Duration::from_secs(1)
+            };
+            tokio::time::sleep(answers_after.min(time_left)).await;
             self.running.fetch_sub(1, Ordering::SeqCst);
+            self.finished.fetch_add(1, Ordering::SeqCst);
+            if answers_after > time_left {
+                return Err(SendError::Timeout("hung".to_owned()));
+            }
             if room_id.starts_with("!refuse") {
                 return Err(SendError::Upstream("no".to_owned()));
             }
@@ -378,5 +404,67 @@ mod tests {
             .all(|room| code(room) == Some("gateway_timeout")));
         // The rooms still waiting at the deadline send nothing.
         assert_eq!(fake.started.load(Ordering::SeqCst), MARK_READ_CONCURRENCY);
+    }
+
+    /// Each room is told what is left of the deadline, for the gateway to time
+    /// it out and report that, and is not started with too little to go on.
+    #[tokio::test(start_paused = true)]
+    async fn a_room_is_given_the_time_left_or_not_started() {
+        let fake = Arc::new(FakeRooms::default());
+        let names: Vec<String> = (0..32).map(|n| format!("!slow-{n}")).collect();
+
+        let results = mark(&fake, &names).await;
+
+        let given: Vec<_> = fake.time_left.lock().unwrap().clone();
+        let secs: Vec<_> = given
+            .iter()
+            // The timer rounds each wait up to a millisecond.
+            .map(|time| time.as_secs_f64().round() as u64)
+            .collect();
+        let eight = |secs: u64| std::iter::repeat_n(secs, 8);
+        let expected: Vec<_> = eight(30).chain(eight(21)).chain(eight(12)).collect();
+        assert_eq!(secs, expected, "the last eight had three seconds");
+        for (index, result) in results.iter().enumerate() {
+            let expected = (index >= given.len()).then_some("gateway_timeout");
+            assert_eq!(code(result), expected, "{}", result.room_id);
+        }
+    }
+
+    fn request(names: &[&str]) -> Json<MarkRoomsReadRequest> {
+        let rooms: Vec<_> = names
+            .iter()
+            .map(|name| serde_json::json!({ "account_id": Uuid::nil(), "room_id": name }))
+            .collect();
+        Json(serde_json::from_value(serde_json::json!({ "rooms": rooms })).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_goes_away_does_not_stop_the_rooms() {
+        let fake = Arc::new(FakeRooms::default());
+        let request = mark_rooms_read(State(fake.clone()), request(&["!a", "!b", "!slow"]));
+
+        let dropped = tokio::time::timeout(Duration::from_millis(100), request).await;
+
+        assert!(dropped.is_err(), "the request was still running");
+        assert_eq!(fake.finished.load(Ordering::SeqCst), 0);
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        assert_eq!(fake.finished.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn the_rooms_are_marked_in_the_span_of_the_request() {
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::fmt().finish());
+        // A second, inert dispatcher keeps a parallel test's callsite interest
+        // from being cached against its thread's lack of a subscriber.
+        let _inert = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        tokio::time::pause();
+        let fake = Arc::new(FakeRooms::default());
+
+        let answer = mark_rooms_read(State(fake.clone()), request(&["!a", "!b"]))
+            .instrument(tracing::info_span!("request"))
+            .await;
+
+        assert!(answer.is_ok());
+        assert_eq!(*fake.spans.lock().unwrap(), [Some("request"); 2]);
     }
 }

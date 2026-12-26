@@ -430,10 +430,15 @@ impl EphemeralSender for GatewayAdapter {
         .await
     }
 
-    async fn mark_room_read(&self, account_id: Uuid, room_id: &str) -> Result<String, SendError> {
+    async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        time_left: Duration,
+    ) -> Result<String, SendError> {
         self.bounded(
             account_id,
-            self.read_receipt_timeout,
+            self.read_receipt_timeout.min(time_left),
             "mark room read",
             self.gateway.mark_room_read(account_id, room_id),
         )
@@ -1020,8 +1025,6 @@ mod tests {
         assert_eq!(gates.snapshot()[0].limit, 2);
     }
 
-    /// ADR 0136 decision 7: the refusal crosses the adapter intact, so the
-    /// API answers its own 409 code instead of the generic 502.
     /// A failed local read is not `Unavailable`, which clients retry and whose
     /// text they are shown; an empty room is not a missing one.
     #[test]
@@ -1032,6 +1035,8 @@ mod tests {
         assert!(matches!(empty, SendError::NoEvents), "{empty:?}");
     }
 
+    /// ADR 0136 decision 7: the refusal crosses the adapter intact, so the
+    /// API answers its own 409 code instead of the generic 502.
     #[test]
     fn a_trust_refusal_keeps_its_code_across_the_adapter() {
         use axon_core::insecure_devices::SendTrustRefusal;

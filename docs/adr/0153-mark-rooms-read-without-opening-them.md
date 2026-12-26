@@ -50,6 +50,8 @@ Other people in the room see that it was read, as they do when the user opens it
 
 - At most eight receipts are on the wire at once, so clearing a hundred rooms does not reach the homeserver as one burst.
 - The whole request stops after 30 seconds. Rooms not finished by then report `gateway_timeout`, and their receipt may still have landed.
+- A receipt that times out counts against the homeserver's gate (ADR 0122), as a single one does.
+  No room starts in the last ten seconds, because a shorter wait would say little about the homeserver.
 - Each room succeeds or fails on its own. The response is `200` with one result per room, in request order.
 - The work runs in its own task, so it finishes if the client disconnects.
 

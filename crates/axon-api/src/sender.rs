@@ -11,6 +11,8 @@
 //! are [`SendError`], whose variants map 1:1 to HTTP status in
 //! [`response`](crate::response).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest, Formatted,
@@ -224,7 +226,16 @@ pub trait EphemeralSender: Send + Sync {
     /// clear it unopened (ADR 0153). Sends the same receipts as
     /// [`send_read_receipt`](Self::send_read_receipt) for the newest event the
     /// server holds, and returns that event's id.
-    async fn mark_room_read(&self, account_id: Uuid, room_id: &str) -> Result<String, SendError>;
+    ///
+    /// Answers within `time_left`, with [`SendError::Timeout`] if need be: the
+    /// implementation reports a homeserver that did not answer, which it cannot
+    /// do if the caller drops the call.
+    async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        time_left: Duration,
+    ) -> Result<String, SendError>;
 
     /// Set (or clear) this account's typing indicator in a room.
     async fn send_typing_notice(
