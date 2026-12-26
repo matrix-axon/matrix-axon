@@ -133,7 +133,11 @@ pub(crate) enum LifecycleOutcome {
     },
     /// Result of `POST …/verify/{flow_id}/cancel`. Best-effort: errors are shown
     /// only in the status line, since the modal is already closing.
-    VerifyCancelled { result: Result<(), String> },
+    VerifyCancelled {
+        account_id: Uuid,
+        flow_id: String,
+        result: Result<(), String>,
+    },
     /// Result of a read-on-reconnect `GET …/verify/{flow_id}` (ADR 0028 §3). A
     /// 404 is an implicit server-side cancellation.
     VerifyResynced {
@@ -1170,19 +1174,25 @@ impl App {
         let (Some((account_id, flow_id)), Some(tx)) = (target, self.lifecycle_tx.clone()) else {
             return;
         };
+        self.left_verifications
+            .insert((account_id, flow_id.clone()));
         let client = self.client.clone();
         tokio::spawn(async move {
             let result = client
                 .cancel_verification(account_id, &flow_id)
                 .await
                 .map_err(|err| err.to_string());
-            let _ = tx.send(LifecycleOutcome::VerifyCancelled { result });
+            let _ = tx.send(LifecycleOutcome::VerifyCancelled {
+                account_id,
+                flow_id,
+                result,
+            });
         });
     }
 
     /// Discover a verification request that arrived while disconnected, or while
-    /// the modal asked about another one (ADR 0028 §3). Only runs when no flow is already on screen
-    /// and a single account is unambiguously targetable.
+    /// the modal showed another one (ADR 0028 §3). Only runs when no flow is
+    /// already on screen and a single account is unambiguously targetable.
     pub(crate) fn discover_incoming_verification(&mut self) {
         if self
             .verification
@@ -1715,20 +1725,28 @@ impl App {
                     );
                 }
                 Err(VerifyAcceptError::Unsettled { error, flow: read }) => {
-                    if let Some(flow) = self.verification.as_mut().filter(|flow| {
-                        flow.matches(account_id, &flow_id)
-                            && flow.stage == VerificationStage::Waiting
-                    }) {
-                        flow.accepted = false;
-                        flow.ask_to_accept();
-                        if let Some(read) = read {
-                            flow.apply_flow(&read);
+                    if let Some(flow) = self
+                        .verification
+                        .as_mut()
+                        .filter(|flow| flow.matches(account_id, &flow_id))
+                    {
+                        if flow.stage == VerificationStage::Waiting {
+                            flow.accepted = false;
+                            flow.ask_to_accept();
+                            if let Some(read) = read {
+                                flow.apply_flow(&read);
+                            }
+                            // If it goes on, the server took the accept, and only
+                            // its answer got lost.
+                            flow.accepted = !flow.stage.is_terminal()
+                                && !matches!(flow.stage, VerificationStage::Requested { .. });
                         }
-                        if matches!(flow.stage, VerificationStage::Requested { .. }) {
+                        // The server cancels a request that it could not accept.
+                        if matches!(
+                            flow.stage,
+                            VerificationStage::Requested { .. } | VerificationStage::Ended(_)
+                        ) {
                             self.status = Status::from(format!("could not accept: {error}"));
-                        } else {
-                            // The server took it, and only its answer got lost.
-                            flow.accepted = true;
                         }
                     }
                 }
@@ -1750,8 +1768,14 @@ impl App {
                     );
                 }
             },
-            LifecycleOutcome::VerifyCancelled { result } => {
+            LifecycleOutcome::VerifyCancelled {
+                account_id,
+                flow_id,
+                result,
+            } => {
                 if let Err(error) = result {
+                    // The request may still wait, so it can ask again.
+                    self.left_verifications.remove(&(account_id, flow_id));
                     self.status = Status::from(format!("verification cancel failed: {error}"));
                 }
             }

@@ -78,7 +78,11 @@ The TUI has no list of open requests, so one closed with `Esc` does not come bac
 Because the modal takes focus by itself, also while the user types a message, it ignores `y`, `n` and `Esc` for the first second.
 A request that was accepted in another Axon client does not open here.
 If that happens while the modal asks, the modal closes, because `Esc` would then cancel the verification in the other client.
-After either, the TUI looks for another open request, because only one fits on the screen.
+If an accept from here failed and the request then goes on, the TUI cannot tell whether that accept arrived after all or another client accepted.
+The modal then stays open, but `Esc` closes it without cancelling.
+Whenever the modal closes, the TUI looks for another open request, because only one fits on the screen.
+After a restart, the TUI does not pick up a verification that it had accepted or started, because the server does not say which client did that.
+The user can cancel it on the other device or let it time out, and then start again.
 
 ### 3. The client treats the read API as the source of truth (read-on-reconnect)
 

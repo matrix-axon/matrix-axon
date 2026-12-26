@@ -261,6 +261,18 @@ impl VerificationFlow {
         matches!(self.stage, VerificationStage::Requested { .. }) && !self.tried_accept
     }
 
+    /// Whether the flow goes on although the accept from here failed. Either it
+    /// arrived after all, or another Axon client accepted the request: the
+    /// server does not say which. So `Esc` must not cancel it.
+    pub(crate) fn may_belong_elsewhere(&self) -> bool {
+        self.tried_accept
+            && !self.accepted
+            && matches!(
+                self.stage,
+                VerificationStage::Waiting | VerificationStage::Compare
+            )
+    }
+
     /// Whether a frame could be the server echo for an outgoing verification
     /// whose `POST .../verify` response has not returned yet.
     pub(crate) fn is_pending_outgoing_target(
@@ -1095,7 +1107,8 @@ pub(crate) struct App {
     /// modal reads and mutates this; `None` whenever the modal is closed.
     pub(crate) verification: Option<VerificationFlow>,
     /// Requests the user closed without an answer, as account and flow id. They
-    /// do not open again: they are left to the user's other devices.
+    /// do not open again: they are left to the user's other devices. Also those
+    /// that the user cancelled, which the server can still list for a moment.
     pub(crate) left_verifications: HashSet<(Uuid, String)>,
     /// The open SAS device picker, when `Mode::Popup(PopupKind::DevicePicker)`
     /// is showing. Cleared when that popup is no longer the mode, including

@@ -1432,3 +1432,107 @@ async fn a_request_left_with_esc_does_not_open_again() {
     app.handle_lifecycle_outcome(discovered("next")).await;
     assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
 }
+
+/// After a failed accept, a flow that goes on can be another client's.
+#[tokio::test]
+async fn esc_does_not_cancel_a_flow_that_another_client_may_have_accepted() {
+    for (key, cancels) in [(KeyCode::Esc, false), (KeyCode::Char('n'), true)] {
+        let mut app = app_for_incoming(true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_lifecycle_sender(tx);
+        request_frame(&mut app, Some(true));
+        pass_key_guard(&mut app);
+        press(&mut app, KeyCode::Char('y')).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the accept reports back")
+            .unwrap();
+        app.handle_lifecycle_outcome(outcome).await;
+        assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
+
+        request_frame(&mut app, Some(false));
+        assert_eq!(stage(&app), &VerificationStage::Waiting);
+        press(&mut app, key).await;
+        let outcome = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("something follows")
+            .unwrap();
+        assert_eq!(
+            matches!(outcome, LifecycleOutcome::VerifyCancelled { .. }),
+            cancels
+        );
+        assert_eq!(app.verification.is_none(), !cancels);
+    }
+}
+
+/// The server cancels the flow when it could not send the accept.
+#[tokio::test]
+async fn a_failed_accept_that_ended_the_flow_says_so() {
+    for frame_first in [false, true] {
+        let mut app = app_for_incoming(true);
+        request_frame(&mut app, Some(true));
+        pass_key_guard(&mut app);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        app.set_lifecycle_sender(tx);
+        press(&mut app, KeyCode::Char('y')).await;
+        if frame_first {
+            app.handle_lifecycle_outcome(resynced(FlowStage::Cancelled, false))
+                .await;
+        }
+        app.handle_lifecycle_outcome(LifecycleOutcome::VerifyAccepted {
+            account_id: Uuid::nil(),
+            flow_id: "txn1".to_owned(),
+            result: Err(VerifyAcceptError::Unsettled {
+                error: "HTTP 502: upstream".to_owned(),
+                flow: Some(Box::new(FlowDto {
+                    stage: FlowStage::Cancelled,
+                    needs_accept: Some(false),
+                    ..flow_dto("txn1", CROSS_USER, None)
+                })),
+            }),
+        })
+        .await;
+        assert!(matches!(stage(&app), VerificationStage::Ended(_)));
+        assert!(app.status.text(false).contains("could not accept"));
+    }
+}
+
+#[tokio::test]
+async fn closing_an_ended_window_looks_for_another_request() {
+    let mut app = app_for_incoming(true);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    app.set_lifecycle_sender(tx);
+    request_frame(&mut app, Some(true));
+    pass_key_guard(&mut app);
+    press(&mut app, KeyCode::Char('n')).await;
+    press(&mut app, KeyCode::Esc).await;
+    assert!(app.verification.is_none());
+    let mut looked = false;
+    let mut failed_cancel = None;
+    while !looked || failed_cancel.is_none() {
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("both requests report back")
+            .unwrap()
+        {
+            LifecycleOutcome::VerifyDiscovered { .. } => looked = true,
+            outcome => failed_cancel = Some(outcome),
+        }
+    }
+
+    // The server can still list the request while the cancel is on its way.
+    let discovered = || LifecycleOutcome::VerifyDiscovered {
+        account_id: Uuid::nil(),
+        result: Ok(vec![FlowDto {
+            needs_accept: Some(true),
+            ..flow_dto("txn1", CROSS_USER, None)
+        }]),
+    };
+    app.handle_lifecycle_outcome(discovered()).await;
+    assert!(app.verification.is_none());
+
+    // The cancel did not get through, so the request may ask again.
+    app.handle_lifecycle_outcome(failed_cancel.unwrap()).await;
+    app.handle_lifecycle_outcome(discovered()).await;
+    assert!(matches!(stage(&app), VerificationStage::Requested { .. }));
+}
