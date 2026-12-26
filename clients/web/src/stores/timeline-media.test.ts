@@ -90,7 +90,7 @@ function confirmed(id: string, body: string): EventDto {
     event_id: id,
     room_id: ROOM,
     sender: '@me:hs',
-    origin_ts: 100,
+    origin_ts: Date.now(),
     arrival_order: 100,
     type: 'm.room.message',
     body,
@@ -170,8 +170,8 @@ it('retains an inline formatted caption through media failure and retry even whe
       bodies.push((await request.json()) as Record<string, unknown>)
       return bodies.length === 1
         ? HttpResponse.json(
-            { error: { code: 'upstream', message: 'Unavailable' } },
-            { status: 502 },
+            { error: { code: 'forbidden', message: 'Refused' } },
+            { status: 403 },
           )
         : HttpResponse.json({ data: { event_id: '$caption' } })
     }),
@@ -213,6 +213,7 @@ describe('a retry and an event that arrived before it', () => {
 
   it('is confirmed by the event its first request made', async () => {
     let attempt = 0
+    const parked = { ...confirmed('$old', 'old'), arrival_order: 1 }
     server.use(
       http.post(UPLOAD_PATH, () =>
         HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
@@ -227,17 +228,22 @@ describe('a retry and an event that arrived before it', () => {
           : HttpResponse.json({ data: { event_id: '$img' } }),
       ),
     )
-    serveHead([confirmed('$img', 'cat.png')])
+    serveHead([parked])
     const store = makeStore()
+    // Parked in history, the store sees the event on a head it cannot apply,
+    // so the retry starts after the event arrived.
+    await store.jumpTo(100)
     expect(await store.sendMedia(png(), { senderId: '@me:hs' })).toBe(false)
-    const failedId = store.events.value[0].event_id
-    await store.loadLatest()
+    const unsentId = store.events.value[1].event_id
+    serveHead([confirmed('$img', 'cat.png')])
+    expect(await store.loadLatest()).toBe('declined')
 
-    expect(await store.retrySend(failedId)).toBe(true)
+    expect(await store.retrySend(unsentId)).toBe(true)
     // The event could not be fetched, so the retry waits for a page to say so.
     expect(store.events.value).toHaveLength(2)
     expect(store.events.value[1]).toMatchObject(pending)
 
+    store.resumeAtHead()
     await store.loadLatest()
     expect(store.events.value.map((e) => e.event_id)).toEqual(['$img'])
   })
@@ -263,6 +269,76 @@ describe('a retry and an event that arrived before it', () => {
 
     expect(store.events.value).toHaveLength(2)
     expect(store.events.value[1]).toMatchObject(pending)
+  })
+})
+
+describe('an event that settles an unsent file', () => {
+  const file = (overrides: object = {}) => ({
+    msgtype: 'm.image',
+    body: 'a caption',
+    filename: 'cat.png',
+    url: 'mxc://hs/abc',
+    info: { mimetype: 'image/png', size: png().size },
+    ...overrides,
+  })
+  const live = (id: string, content: object) =>
+    ({ ...confirmed(id, 'a caption'), content }) as unknown as EventDto
+
+  async function unsent() {
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
+      ),
+      http.post(SEND_MEDIA_PATH, () => new HttpResponse(null, { status: 504 })),
+    )
+    const store = makeStore()
+    await store.sendMedia(png(), { caption: 'a caption', senderId: '@me:hs' })
+    expect(store.events.value[0].localEcho?.status).toBe('unknown')
+    return store
+  }
+
+  it.each([
+    ['a text message', { msgtype: 'm.text', body: 'a caption' }],
+    ['a file of another type', file({ msgtype: 'm.file' })],
+    ['another filename', file({ filename: 'dog.png' })],
+    ['another size', file({ info: { size: 9_999 } })],
+  ])('is not %s with the same body', async (_, content) => {
+    const store = await unsent()
+
+    store.ingestLive(live('$other', content))
+
+    expect(store.events.value).toHaveLength(2)
+    // The file is still there to send again.
+    expect(store.events.value[0].localEcho?.media?.file.name).toBe('cat.png')
+    expect(revoked).toEqual([])
+  })
+
+  it('is the same file with the same caption', async () => {
+    const store = await unsent()
+
+    store.ingestLive(live('$mine', file()))
+
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$mine'])
+    expect(revoked).toEqual(['blob:preview'])
+  })
+
+  it('is a first attempt that came while its retry was uploading', async () => {
+    const store = await unsent()
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.post(UPLOAD_PATH, async () => {
+        await gate
+        return new HttpResponse(null, { status: 502 })
+      }),
+    )
+    const retry = store.retrySend(store.events.value[0].event_id)
+    store.ingestLive(live('$mine', file()))
+    answer()
+
+    expect(await retry).toBe(true)
+    expect(store.error.value).toBeNull()
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$mine'])
   })
 })
 
@@ -694,7 +770,10 @@ describe('sendMediaBatch', () => {
         sends += 1
         // The middle one fails; the others must still go.
         return sends === 2
-          ? HttpResponse.json({ error: { message: 'nope' } }, { status: 500 })
+          ? HttpResponse.json(
+              { error: { code: 'forbidden', message: 'nope' } },
+              { status: 403 },
+            )
           : HttpResponse.json({ data: { event_id: `$img${sends}` } })
       }),
       http.get(EVENTS_PATH, ({ params }) =>
@@ -925,10 +1004,10 @@ describe('video and audio sends', () => {
     const store = makeStore(undefined, supporting())
 
     expect(await store.sendMedia(mov())).toBe(false)
-    const failed = store.events.value[0]
-    expect(failed.localEcho?.status).toBe('failed')
+    const unsent = store.events.value[0]
+    expect(unsent.localEcho?.status).toBe('unknown')
 
-    expect(await store.retrySend(failed.event_id)).toBe(true)
+    expect(await store.retrySend(unsent.event_id)).toBe(true)
 
     expect(probeVideo).toHaveBeenCalledTimes(1)
     expect(seen.sends).toHaveLength(2)

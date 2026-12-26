@@ -232,7 +232,7 @@ describe('preview sends', () => {
       linkPreviews: [preview(A, new Uint8Array([7]))],
     })
     const [failed] = store.events.value
-    expect(failed.localEcho?.status).toBe('failed')
+    expect(failed.localEcho?.status).toBe('unknown')
     expect(failed.localEcho?.previewsRejected).toBeUndefined()
     expect(await store.retrySend(failed.event_id)).toBe(true)
     // Two uploads, two different ids: the first attempt's upload is never

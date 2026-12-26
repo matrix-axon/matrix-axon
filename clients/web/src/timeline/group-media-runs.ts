@@ -46,7 +46,8 @@ export interface GroupMediaRunsOptions {
  * provides. Reactions bring chips and a picker, a reply brings its context
  * block; rendering either per cell would drag `MessageEventRow`'s whole
  * apparatus into the grid, and dropping them would silently hide information.
- * A failed send needs its retry affordance, which the full row already gives.
+ * A send that failed, or may have, needs its status and retry affordance, which
+ * the full row already gives.
  * An image with a sender mismatch needs its own warning beside the content.
  *
  * An **edit does not break a run**. It was originally lumped in with
@@ -69,7 +70,7 @@ function groupable(
     event.redacted ||
     hasSenderMismatch(event) ||
     (event.state_key !== null && event.state_key !== undefined) ||
-    event.localEcho?.status === 'failed' ||
+    (event.localEcho !== undefined && event.localEcho.status !== 'pending') ||
     inReplyToId(event) !== null
   ) {
     return false

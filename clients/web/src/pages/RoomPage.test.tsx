@@ -2652,11 +2652,23 @@ describe('RoomPage', () => {
     await findByText('body of $latest')
     const composer = await findByLabelText('Message Ops')
 
+    // An unsent message keeps its row, and is not taken for one of that date.
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/send`,
+        () => new HttpResponse(null, { status: 504 }),
+      ),
+    )
+    fireEvent.input(composer, { target: { value: 'unsent' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    await findByText(/May not have been sent/)
+
     fireEvent.input(composer, { target: { value: '/jump 2026-06-01' } })
     fireEvent.keyDown(composer, { key: 'Enter' })
 
     await waitFor(() => expect(seenAtTs).toBe(String(juneEnd)))
     await waitFor(() => expect(scrolledEventId).toBe('$may31'))
+    expect(await findByText(/May not have been sent/)).toBeTruthy()
     expect(await findByText('body of $may31')).toBeTruthy()
   })
 

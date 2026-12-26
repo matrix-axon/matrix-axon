@@ -3380,12 +3380,17 @@ p.timeline-edge {
 
 .local-echo-status.error {
   color: var(--danger);
+}
+
+.local-echo-status.error,
+.local-echo-status.unsettled {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
 }
 
 .local-echo-status.error,
+.local-echo-status.unsettled,
 .send-trust-recovery {
   flex-wrap: wrap;
 }
@@ -3540,14 +3545,14 @@ button.event-person:focus-visible {
   white-space: nowrap;
 }
 
-/* A failed send says why, then offers Retry and Discard. On a phone that is
-   wider than the row, and one unbroken line would put both buttons off the
-   screen: give it a line of its own, and let it wrap there. */
-.event-head:has(> .local-echo-status.error) {
+/* A send that failed, or may have, says so, then offers its buttons. On a phone
+   that is wider than the row, and one unbroken line would put both buttons off
+   the screen: give it a line of its own, and let it wrap there. */
+.event-head:has(> .local-echo-status.unsettled) {
   flex-wrap: wrap;
 }
 
-.event-head > .local-echo-status.error {
+.event-head > .local-echo-status.unsettled {
   flex: 0 1 auto;
   min-width: 0;
   white-space: normal;

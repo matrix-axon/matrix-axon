@@ -221,16 +221,19 @@ describe('groupMediaRuns', () => {
       expect(shape(rows)).toBe('$1 $2 $3')
     })
 
-    it('a failed send, which needs its retry affordance', () => {
-      const rows = groupMediaRuns([
-        image('$1'),
-        image('$2', {
-          localEcho: { status: 'failed', body: 'x', options: {} },
-        } as unknown as Partial<TimelineEvent>),
-        image('$3'),
-      ])
-      expect(shape(rows)).toBe('$1 $2 $3')
-    })
+    it.each(['failed', 'unknown'])(
+      'a send that is %s, which needs its controls',
+      (status) => {
+        const rows = groupMediaRuns([
+          image('$1'),
+          image('$2', {
+            localEcho: { status, body: 'x', options: {} },
+          } as unknown as Partial<TimelineEvent>),
+          image('$3'),
+        ])
+        expect(shape(rows)).toBe('$1 $2 $3')
+      },
+    )
 
     it('the caller’s own predicate', () => {
       const rows = groupMediaRuns([image('$1'), image('$2'), image('$3')], {
