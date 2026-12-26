@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/preact'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ServicesContext } from '../services'
 import { testServices } from '../test/services'
 import { SasModal } from './SasModal'
@@ -120,5 +120,43 @@ describe('SasModal', () => {
       await screen.findByText(/Compare these emoji with @alice:hs/),
     ).toBeTruthy()
     expect(screen.queryByText(/other device/)).toBeNull()
+  })
+
+  it('asks before accepting, and Close leaves the request to other devices', async () => {
+    const services = testServices()
+    services.verification.applyOwnUserMap([
+      { account_id: ACCOUNT, user_id: '@me:hs' },
+    ])
+    services.verification.noteFrame(ACCOUNT, 'requested', {
+      flowId: '$f',
+      userId: '@alice:hs',
+      deviceId: null,
+      emoji: null,
+      decimals: null,
+      reason: null,
+      needsAccept: true,
+    })
+    const accept = vi
+      .spyOn(services.verification, 'accept')
+      .mockResolvedValue({ ok: true })
+    const cancel = vi.spyOn(services.verification, 'requestCancel')
+    services.verification.open(`${ACCOUNT}\0$f`)
+    render(
+      <ServicesContext.Provider value={services}>
+        <SasModal />
+      </ServicesContext.Provider>,
+    )
+    expect(await screen.findByText(/@alice:hs asks to verify you/)).toBeTruthy()
+    expect(screen.queryByText('Waiting for @alice:hs…')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Decline' })).toBeTruthy()
+    expect(accept).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(accept).toHaveBeenCalledWith(ACCOUNT, '$f')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(services.verification.openFlow.value).toBeNull()
+    expect(services.verification.inboxCount.value).toBe(1)
+    expect(cancel).not.toHaveBeenCalled()
   })
 })

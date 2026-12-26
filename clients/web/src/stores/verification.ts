@@ -32,6 +32,17 @@ export interface VerificationFlow {
   error: string | null
   /** True when userId is non-empty and !== the account's own user_id. */
   crossUser: boolean
+  /**
+   * The other side made this request, and it waits for the user to accept it
+   * here or on another device. Once false it stays false, so that an older
+   * snapshot cannot ask again; only a failed accept sets it back.
+   */
+  needsAccept: boolean
+  /**
+   * What became of the user's **Accept** here: on its way, known to the server,
+   * or failed. Unset until the user accepts.
+   */
+  acceptState?: 'sending' | 'sent' | 'failed'
   /** Cancel clicked (or Decline) before flowId existed; send cancel on bind. */
   cancelRequested: boolean
   /** Set on a flow started here: keys it until the server names its flowId. */
@@ -135,7 +146,7 @@ export function flowStageLabel(flow: VerificationFlow): string {
   switch (flow.stage) {
     case 'starting':
     case 'waiting':
-      return 'Waiting'
+      return flow.needsAccept ? 'New request' : 'Waiting'
     case 'compare':
       return 'Compare emoji'
     case 'confirming':
@@ -191,6 +202,8 @@ export interface VerificationStore {
   start(accountId: string, deviceId: string): Promise<VerifyStartResult>
   /** Verify another user (ADR 0040). The request goes out in their DM. */
   startUser(accountId: string, userId: string): Promise<VerifyStartResult>
+  /** Take an incoming request (`needsAccept`) on this device. */
+  accept(accountId: string, flowId: string): Promise<VerifyMutationResult>
   confirm(accountId: string, flowId: string): Promise<VerifyMutationResult>
   cancel(accountId: string, flowId: string): Promise<VerifyMutationResult>
   /** Abort a starting flow whose flowId may not exist yet. */
@@ -401,6 +414,25 @@ function crossUserOf(
   }
   const own = ownUserMap.get(accountId)
   return own !== undefined && own !== '' && userId !== own
+}
+
+/**
+ * Apply what the server says about `needsAccept`. Once it no longer waits, the
+ * request is accepted, whatever our own call reports, so its error goes too.
+ */
+function withServerAsking(
+  flow: VerificationFlow,
+  asking: boolean,
+): VerificationFlow {
+  if (asking) {
+    return flow
+  }
+  return {
+    ...flow,
+    needsAccept: false,
+    acceptState: flow.acceptState === undefined ? undefined : 'sent',
+    error: flow.acceptState === 'failed' ? null : flow.error,
+  }
 }
 
 /**
@@ -633,7 +665,11 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       drop(key)
       return
     }
-    put({ ...current, error: result.message, cancelRequested: true })
+    // The user accepted while this was on its way, which takes the cancel back.
+    if (!current.cancelRequested) {
+      return
+    }
+    put({ ...current, error: result.message })
   }
 
   function implicitCancel(flow: VerificationFlow): void {
@@ -681,10 +717,16 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       cancelReason: null,
       error: null,
       crossUser: crossUserOf(userId, accountId, ownUserMap),
+      // Absent on a server that accepts requests by itself.
+      needsAccept: dto.needs_accept ?? false,
       cancelRequested: false,
     }
     const identified = withIdentity(
-      { ...base, flowId, direction: previous?.direction ?? direction },
+      {
+        ...withServerAsking(base, dto.needs_accept ?? false),
+        flowId,
+        direction: previous?.direction ?? direction,
+      },
       userId,
       deviceId,
     )
@@ -941,6 +983,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       cancelReason: null,
       error: null,
       crossUser: crossUserOf(userId, accountId, ownUserMap),
+      needsAccept: false,
       cancelRequested: false,
       startId: nextStartId++,
     }
@@ -1023,6 +1066,68 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     userId: string,
   ): Promise<VerifyStartResult> {
     return startFlow(accountId, { userId })
+  }
+
+  async function accept(
+    accountId: string,
+    flowId: string,
+  ): Promise<VerifyMutationResult> {
+    const key = `${accountId}\0${flowId}`
+    const flow = flowMap.get(key)
+    if (flow === undefined) {
+      return { ok: false, message: 'No such verification flow' }
+    }
+    if (!flow.needsAccept) {
+      return { ok: true }
+    }
+    // A Decline that failed to send would otherwise go out with the next frame,
+    // and cancel what the user accepts now.
+    put({
+      ...flow,
+      needsAccept: false,
+      acceptState: 'sending',
+      cancelRequested: false,
+      error: null,
+    })
+
+    let message: string
+    try {
+      const { error: apiError, response } = await api.POST(
+        '/v1/accounts/{account_id}/verify/{flow_id}/accept',
+        {
+          params: { path: { account_id: accountId, flow_id: flowId } },
+        },
+      )
+      if (apiError === undefined && response.ok) {
+        const accepted = flowMap.get(key)
+        if (accepted !== undefined) {
+          put({ ...accepted, acceptState: 'sent' })
+        }
+        return { ok: true }
+      }
+      message =
+        apiError !== undefined
+          ? apiErrorMessage(apiError)
+          : 'unexpected server response'
+    } catch (cause) {
+      message = cause instanceof Error ? cause.message : String(cause)
+    }
+    const current = flowMap.get(key)
+    if (current !== undefined && current.stage === 'waiting') {
+      // `sent` here means that the server took the accept and only its answer
+      // got lost. Then there is nothing to ask again.
+      if (current.acceptState === 'sending') {
+        put({
+          ...current,
+          needsAccept: true,
+          acceptState: 'failed',
+          error: message,
+        })
+      }
+      // The request may be gone, or accepted after all: ask the server.
+      void refresh(accountId)
+    }
+    return { ok: false, message }
   }
 
   async function confirm(
@@ -1166,6 +1271,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
           cancelReason: null,
           error: null,
           crossUser: crossUserOf(userId, accountId, ownUserMap),
+          needsAccept: payload.needsAccept ?? false,
           cancelRequested: false,
         }
       } else {
@@ -1185,6 +1291,8 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     if (flow.stage === 'done' || flow.stage === 'ended') {
       return
     }
+
+    flow = withServerAsking(flow, payload.needsAccept === true)
 
     if (kind === 'requested') {
       // `compare` belongs here too: a replayed request frame must not rewind a
@@ -1257,6 +1365,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     ensureDeviceName,
     start,
     startUser,
+    accept,
     confirm,
     cancel,
     requestCancel,

@@ -165,7 +165,7 @@ test('Escape parks a live flow on Settings → Accounts and the chip restores it
   await expect(page.getByRole('dialog', { name: /Verifying/ })).toBeVisible()
 })
 
-test('inbound request appears as a chip and Compare opens the modal', async ({
+test('inbound request appears as a chip and waits for Accept', async ({
   page,
   request,
 }) => {
@@ -185,7 +185,30 @@ test('inbound request appears as a chip and Compare opens the modal', async ({
     page.getByRole('button', { name: /Device verification/ }),
   ).toBeVisible()
   await page.getByRole('button', { name: 'Verify PHONE' }).click()
-  await expect(page.getByRole('dialog')).toBeVisible()
+  const dialog = page.getByRole('dialog')
+  await expect(
+    dialog.getByText(/Your other device asks to be verified/),
+  ).toBeVisible()
+
+  const accepted = page.waitForResponse((response) =>
+    response.url().endsWith('/verify/flow-inbound/accept'),
+  )
+  await dialog.getByRole('button', { name: 'Accept', exact: true }).click()
+  expect((await accepted).status()).toBe(204)
+  await expect(dialog.getByText('Waiting for the other device…')).toBeVisible()
+  await expect(
+    dialog.getByRole('button', { name: 'Accept', exact: true }),
+  ).toHaveCount(0)
+
+  await request.post('/__e2e/push-verification', {
+    data: {
+      account_id: ACCOUNT_ID,
+      flow_id: 'flow-inbound',
+      kind: 'sas',
+      device_id: 'PHONE',
+    },
+  })
+  await expect(dialog.getByText('Dog')).toBeVisible()
 })
 
 test('Decline on an inbound row removes it without opening the modal', async ({
@@ -236,4 +259,37 @@ test('the top bar button shows an icon where it hides its label', async ({
   await page.setViewportSize({ width: 1400, height: 900 })
   await expect(icon).toBeHidden()
   await expect(button.getByText('Verification')).toBeVisible()
+})
+
+test('a double-click on Accept does not cancel the verification', async ({
+  page,
+  request,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await page.goto('/')
+  await expectLive(page)
+  let cancels = 0
+  page.on('request', (sent) => {
+    if (sent.method() === 'POST' && sent.url().endsWith('/cancel')) {
+      cancels += 1
+    }
+  })
+  await request.post('/__e2e/push-verification', {
+    data: {
+      account_id: ACCOUNT_ID,
+      flow_id: 'flow-double',
+      kind: 'requested',
+      device_id: 'PHONE',
+    },
+  })
+  await page.getByRole('button', { name: /^Verify PHONE/ }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Accept' }).dblclick({ delay: 60 })
+
+  await expect(
+    dialog.getByRole('button', { name: 'Accepted' }),
+  ).toHaveAttribute('aria-disabled', 'true')
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeVisible()
+  expect(cancels).toBe(0)
 })

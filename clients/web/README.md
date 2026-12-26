@@ -121,6 +121,11 @@ After they accept, compare the emoji with them in person or on a call.
 Closing the window keeps the verification going, and **Continue verification** opens it again.
 Choose **Back**, or press Android's Back button in the Android app, to return to Room Information.
 
+When someone asks to verify you, or you verify one of your other devices from there, the request appears above the room list as **New request**.
+Open it and choose **Accept** to verify here.
+The request also goes to your other devices, and the first one that accepts it gets it, so close the window if you want to use another device.
+**Decline** ends the request on all of them.
+
 Attachment cards show captions across their full width, with an icon-only Download control at the top right.
 Click or tap a previewable card, or activate its filename with Enter or Space, to open the shared media viewer; there is no separate Preview button.
 Text and audio previews use the same viewer as PDF and video, with Escape, Close, or the backdrop returning to the card.
