@@ -4,6 +4,7 @@ import { notificationSettingsChanged } from '../api/frames'
 import { copyText } from '../copy-text'
 import { matrixToRoomLink } from '../matrix-to'
 import { useServices } from '../services'
+import { markRoomReadMessage } from '../stores/mark-read'
 import {
   isLikelyDm,
   roomKey,
@@ -22,7 +23,8 @@ const COPIED_VISIBLE_MS = 900
 
 /**
  * A room row's menu (ADR 0145 § 5): the settings Room Information and the
- * slash commands also write, a matrix.to link to the room, and leaving it.
+ * slash commands also write, marking the room read (ADR 0153), a matrix.to link
+ * to it, and leaving it.
  *
  * A toggle closes the menu at once and the row shows the result. Favorite and
  * low priority are optimistic and report a failure through the favourites
@@ -51,7 +53,7 @@ export function RoomMenu({
    */
   onStatus: (message: string) => void
 }) {
-  const { favourites, live, roomNotificationMode, rooms, settings } =
+  const { favourites, live, markRead, roomNotificationMode, rooms, settings } =
     useServices()
   const { account_id: accountId, room_id: roomId } = room
   const key = roomKey(room)
@@ -96,6 +98,18 @@ export function RoomMenu({
     onError(null)
     const result = await write
     if (!result.ok) onError(`${title}: ${result.message}`)
+  }
+
+  const markRoomRead = async () => {
+    onClose('done')
+    onError(null)
+    // Emptied, so that marking the same room again is announced again.
+    onStatus('')
+    const result = await markRead.markRoomRead(room)
+    if (result === null) return
+    const { text, failed } = markRoomReadMessage(result, title)
+    if (failed) onError(text)
+    else onStatus(text)
   }
 
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
@@ -183,6 +197,18 @@ export function RoomMenu({
         Direct message
       </MenuToggle>
       <div class="room-menu-separator" role="separator" />
+      <button
+        type="button"
+        class="ghost room-menu-item"
+        role="menuitem"
+        // Not from a cached list, whose counts may stand for many messages the
+        // user has not been told about (ADR 0153).
+        aria-disabled={rooms.confirmed.value ? undefined : 'true'}
+        onClick={rooms.confirmed.value ? () => void markRoomRead() : undefined}
+      >
+        <MenuIcon>{MARK_READ_ICON}</MenuIcon>
+        <span class="room-menu-label">Mark read</span>
+      </button>
       <button
         type="button"
         class="ghost room-menu-item"
@@ -291,6 +317,13 @@ const DIRECT_ICON = (
   <>
     <circle cx="12" cy="8" r="4" />
     <path d="M4 21a8 8 0 0 1 16 0" />
+  </>
+)
+/** Two ticks. */
+const MARK_READ_ICON = (
+  <>
+    <path d="m2 13 5 5L18 7" />
+    <path d="m12.5 17 1 1L22 9.5" />
   </>
 )
 const LINK_ICON = (
