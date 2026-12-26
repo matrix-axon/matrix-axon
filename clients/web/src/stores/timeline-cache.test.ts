@@ -91,8 +91,8 @@ async function withFailedEcho(store: {
   server.use(
     http.post(SEND_PATH, () =>
       HttpResponse.json(
-        { error: { code: 'bad_gateway', message: 'homeserver down' } },
-        { status: 502 },
+        { error: { code: 'forbidden', message: 'nope' } },
+        { status: 403 },
       ),
     ),
   )

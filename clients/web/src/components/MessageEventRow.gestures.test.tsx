@@ -786,7 +786,12 @@ describe('MessageEventRow gestures', () => {
   it('still excludes failed sends from custom gestures', () => {
     const failedView = renderRow({
       rowEvent: event({
-        localEcho: { status: 'failed', body: 'hello', options: {} },
+        localEcho: {
+          status: 'failed',
+          body: 'hello',
+          options: {},
+          began: { arrival: -1, at: 0 },
+        },
       }),
     })
     expect(failedView.row.classList.contains('touch-hold-enabled')).toBe(false)
