@@ -1613,9 +1613,10 @@ describe('createTimelineStore', () => {
           })
         }),
         // The send reached the server and the response never came back, so
-        // the echo is still *pending* — the only status a confirming page may
-        // silently drop. A `failed` echo belongs to the user, to retry or
-        // discard, and the merge leaves it alone by the same rule.
+        // the echo is still *pending*. A confirming page may also drop an echo
+        // that may have been sent (`mayHaveSent`, covered in
+        // `timeline-unknown-send.test.ts`), but never one that was definitely
+        // refused: that belongs to the user, to retry or discard.
         http.post(SEND_PATH, () => new Promise<Response>(() => {})),
       )
       const store = makeStore()

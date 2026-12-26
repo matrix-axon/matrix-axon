@@ -222,6 +222,53 @@ describe('a send with an unknown outcome', () => {
     expect(ids(store)).toContain('unknown')
   })
 
+  const inReplyTo = (id: string) => ({ 'm.in_reply_to': { event_id: id } })
+  const inThread = { rel_type: 'm.thread', event_id: '$root' }
+  it.each([
+    {
+      kind: 'a reply',
+      thread: undefined,
+      replyTo: '$target',
+      other: inReplyTo('$elsewhere'),
+      own: inReplyTo('$target'),
+    },
+    {
+      kind: 'a thread message',
+      thread: '$root',
+      replyTo: undefined,
+      other: { ...inThread, ...inReplyTo('$target') },
+      own: inThread,
+    },
+    {
+      // What Matrix adds for clients without threads is not a reply.
+      kind: 'a thread message with a reply fallback',
+      thread: '$root',
+      replyTo: undefined,
+      other: { ...inThread, ...inReplyTo('$latest') },
+      own: { ...inThread, is_falling_back: true, ...inReplyTo('$latest') },
+    },
+    {
+      kind: 'a reply in a thread',
+      thread: '$root',
+      replyTo: '$target',
+      other: inThread,
+      own: { ...inThread, ...inReplyTo('$target') },
+    },
+  ])(
+    'is settled only by its own event: $kind',
+    async ({ thread, replyTo, other, own }) => {
+      serveSends(timedOut)
+      const store = makeStore(thread)
+      await store.send('hello', { senderId: ME, replyTo })
+
+      store.ingestLive(event('$other', 6, { relates_to: other }))
+      expect(ids(store)).toEqual(['unknown', '$other'])
+
+      store.ingestLive(event('$mine', 7, { relates_to: own }))
+      expect(ids(store)).toEqual(['$mine', '$other'])
+    },
+  )
+
   it('yields to a pending send of the same text', async () => {
     serveSends(timedOut, () => new Promise<Response>(() => {}))
     const store = makeStore()
