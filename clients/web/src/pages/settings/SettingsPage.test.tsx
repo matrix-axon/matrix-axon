@@ -25,6 +25,10 @@ import {
   type BeforeInstallPromptEvent,
 } from '../../install-prompt'
 import { BUILD_INFO } from '../../build-info'
+import {
+  cacheNamespace,
+  createMemoryCacheStore,
+} from '../../stores/cache-store'
 import { TEST_BASE_URL, testServices } from '../../test/services'
 import { SINGLE_PANE_QUERY } from '../../layout'
 import { SettingsPage } from './SettingsPage'
@@ -551,6 +555,19 @@ describe('SettingsPage', () => {
     expect(services.settings.favoritesByActivity.value).toBe(false)
   })
 
+  it('turns asking before marking shown rooms read off and on', () => {
+    const services = testServices()
+    const { getByLabelText } = settingsAt('/settings/general', services)
+    const box = getByLabelText(
+      'Ask before marking shown rooms as read',
+    ) as HTMLInputElement
+    expect(box.checked).toBe(true)
+    fireEvent.click(box)
+    expect(services.settings.confirmMarkShownRead.value).toBe(false)
+    fireEvent.click(box)
+    expect(services.settings.confirmMarkShownRead.value).toBe(true)
+  })
+
   it('toggles hidden deleted messages off by default', () => {
     const services = testServices()
     const { getByLabelText } = settingsAt('/settings/general', services)
@@ -847,112 +864,183 @@ describe('SettingsPage', () => {
     restoreUserAgent()
   })
 
-  it('marks all room summaries read after the device-state write lands', async () => {
-    let putRequested = false
-    let resolvePut!: () => void
-    const putGate = new Promise<void>((resolve) => {
-      resolvePut = resolve
-    })
-    server.use(
-      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({
-          data: [
-            {
-              account_id: ACCOUNT,
-              account_user_id: '@me:hs',
-              room_id: ROOM,
-              name: 'Ops',
-              last_activity_ts: 200,
-              last_event_id: '$latest',
-              notification_count: 7,
-              highlight_count: 0,
-            },
-          ],
-        }),
-      ),
-      http.put(
-        `${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`,
-        () =>
-          new Promise<Response>((resolve) => {
-            putRequested = true
-            void putGate.then(() =>
-              resolve(
-                HttpResponse.json({
-                  data: { updated_at: '2026-07-20T12:00:00Z' },
-                }),
-              ),
-            )
+  describe('Mark all as read', () => {
+    /** `Ops` has 7 unread and `Quiet` none; `answer` is the server's. */
+    function unreadRooms(answer: () => Response) {
+      const row = {
+        account_id: ACCOUNT,
+        account_user_id: '@me:hs',
+        last_activity_ts: 200,
+        last_event_id: '$latest',
+        highlight_count: 0,
+      }
+      const sent: unknown[] = []
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              { ...row, room_id: ROOM, name: 'Ops', notification_count: 7 },
+              {
+                ...row,
+                room_id: '!quiet:hs',
+                name: 'Quiet',
+                notification_count: 0,
+              },
+            ],
           }),
-      ),
-    )
-    const services = testServices()
-    const { findByRole } = settingsAt('/settings/general', services)
-
-    fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
-
-    expect(await findByRole('button', { name: 'Marking…' })).toBeTruthy()
-    await waitFor(() => expect(putRequested).toBe(true))
-    expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
-    resolvePut()
-    await waitFor(() =>
-      expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toEqual({
-        eventId: '$latest',
-        originTs: 200,
-      }),
-    )
-    await waitFor(() =>
-      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0),
-    )
-    expect(
-      await findByRole('button', { name: 'Mark all as read' }),
-    ).toBeTruthy()
-  })
-
-  it('clears unread badges when the mark-read write is requeued', async () => {
-    vi.useFakeTimers()
-    let puts = 0
-    server.use(
-      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({
-          data: [
-            {
-              account_id: ACCOUNT,
-              account_user_id: '@me:hs',
-              room_id: ROOM,
-              name: 'Ops',
-              last_activity_ts: 200,
-              last_event_id: '$latest',
-              notification_count: 4,
-              highlight_count: 0,
-            },
-          ],
+        ),
+        http.put(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () =>
+          HttpResponse.json({ data: { updated_at: '2026-07-20T12:00:00Z' } }),
+        ),
+        http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+          sent.push(await request.json())
+          return answer()
         }),
-      ),
-      http.put(`${TEST_BASE_URL}/v1/devices/:deviceId/state/:namespace`, () => {
-        puts += 1
-        return HttpResponse.error()
-      }),
-    )
-    const services = testServices()
-    const { findByRole } = settingsAt('/settings/general', services)
+      )
+      return sent
+    }
+    const ref = { account_id: ACCOUNT, room_id: ROOM }
 
-    fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+    it('asks, then sends a receipt for the unread rooms only (#105)', async () => {
+      const sent = unreadRooms(() =>
+        HttpResponse.json({ data: [{ ...ref, event_id: '$latest' }] }),
+      )
+      const services = testServices()
+      const { findByRole, findByText } = settingsAt(
+        '/settings/general',
+        services,
+      )
+      const button = await findByRole('button', { name: 'Mark all as read' })
+      // Mounted before it has anything to say, or it is not announced.
+      const status = button.parentElement!.querySelector('[role="status"]')!
+      expect(status.textContent).toBe('')
 
-    await waitFor(() =>
+      fireEvent.click(button)
+      const dialog = await findByRole('dialog', {
+        name: 'Mark 1 room as read?',
+      })
+      expect(sent).toEqual([])
+      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
+
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Mark as read' }),
+      )
+      expect(await findByText('Marked 1 room as read')).toBeTruthy()
+      expect(status.isConnected).toBe(true)
+      expect(status.textContent).toBe('Marked 1 room as read')
+      expect(sent).toEqual([{ rooms: [ref] }])
+      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0)
       expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toEqual({
         eventId: '$latest',
         originTs: 200,
-      }),
-    )
-    await waitFor(() =>
-      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0),
-    )
-    expect(puts).toBe(1)
-    expect(
-      await findByRole('button', { name: 'Mark all as read' }),
-    ).toBeTruthy()
-    vi.clearAllTimers()
-    vi.useRealTimers()
+      })
+    })
+
+    it('asks even when the room list does not, and offers no way out of it', async () => {
+      const sent = unreadRooms(() => HttpResponse.json({ data: [] }))
+      const services = testServices()
+      services.settings.confirmMarkShownRead.value = false
+      const { findByRole } = settingsAt('/settings/general', services)
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      const dialog = await findByRole('dialog', {
+        name: 'Mark 1 room as read?',
+      })
+      expect(within(dialog).queryByRole('checkbox')).toBeNull()
+      expect(sent).toEqual([])
+    })
+
+    it('includes an unread space, which the app icon badge counts', async () => {
+      const sent = unreadRooms(() =>
+        HttpResponse.json({ data: [{ ...ref, event_id: '$latest' }] }),
+      )
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              {
+                ...ref,
+                account_user_id: '@me:hs',
+                room_type: 'm.space',
+                name: 'Space',
+                last_activity_ts: 200,
+                last_event_id: '$latest',
+                notification_count: 1,
+                highlight_count: 0,
+              },
+            ],
+          }),
+        ),
+      )
+      const services = testServices()
+      const { findByRole } = settingsAt('/settings/general', services)
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      fireEvent.click(await findByRole('button', { name: 'Mark as read' }))
+      await waitFor(() => expect(sent).toEqual([{ rooms: [ref] }]))
+      expect(services.rooms.unreadTotal.value).toBe(0)
+    })
+
+    it('says so and keeps the badge when the room fails', async () => {
+      const error = { code: 'bad_gateway', message: 'no' }
+      unreadRooms(() => HttpResponse.json({ data: [{ ...ref, error }] }))
+      const services = testServices()
+      const { findByRole } = settingsAt('/settings/general', services)
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      fireEvent.click(await findByRole('button', { name: 'Mark as read' }))
+
+      expect((await findByRole('alert')).textContent).toBe(
+        'Could not mark 1 room as read. Try again.',
+      )
+      expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7)
+      expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toBeNull()
+    })
+
+    it('refuses a cached list the server has not confirmed', async () => {
+      const sent = unreadRooms(() => HttpResponse.json({ data: [] }))
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json(
+            { error: { code: 'internal', message: 'no' } },
+            { status: 500 },
+          ),
+        ),
+      )
+      const cache = createMemoryCacheStore()
+      const key = await cacheNamespace(TEST_BASE_URL, 'tok-test')
+      await cache.write('rooms', key!, {
+        version: 2,
+        savedAt: 1,
+        rooms: [
+          {
+            account_id: ACCOUNT,
+            account_user_id: '@me:hs',
+            room_id: ROOM,
+            name: 'Ops',
+            last_activity_ts: 200,
+            notification_count: 7,
+            highlight_count: 0,
+          },
+        ],
+      })
+      const services = testServices({ cache })
+      const { findByRole, queryByRole } = settingsAt(
+        '/settings/general',
+        services,
+      )
+
+      // The cache does hold an unread room to send.
+      await waitFor(() =>
+        expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(7),
+      )
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      expect((await findByRole('alert')).textContent).toBe(
+        'Could not load your rooms. Try again.',
+      )
+      expect(queryByRole('dialog')).toBeNull()
+      expect(sent).toEqual([])
+    })
   })
 
   it('shows the web client build version', () => {
@@ -968,7 +1056,7 @@ describe('SettingsPage', () => {
       configurable: true,
       value: { writeText },
     })
-    const { getByRole, findByRole } = settingsAt(
+    const { getByRole, findByText } = settingsAt(
       '/settings/general',
       testServices(),
     )
@@ -977,7 +1065,7 @@ describe('SettingsPage', () => {
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(BUILD_INFO.displayVersion),
     )
-    expect((await findByRole('status')).textContent).toBe('Copied')
+    expect((await findByText('Copied')).getAttribute('role')).toBe('status')
   })
 
   it('shows and copies the install ID that device-state requests carry', async () => {
@@ -987,7 +1075,7 @@ describe('SettingsPage', () => {
       value: { writeText },
     })
     const services = testServices()
-    const { getByRole, getByText, findByRole } = settingsAt(
+    const { getByRole, getByText, findByText } = settingsAt(
       '/settings/general',
       services,
     )
@@ -998,7 +1086,7 @@ describe('SettingsPage', () => {
     expect(getByText(id).textContent).toBe(id)
     fireEvent.click(getByRole('button', { name: 'Copy install ID' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(id))
-    expect((await findByRole('status')).textContent).toBe('Copied')
+    expect((await findByText('Copied')).getAttribute('role')).toBe('status')
   })
 
   it('hides the server panel in a browser, where the server is not a choice', () => {

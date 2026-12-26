@@ -215,6 +215,7 @@ function roomsStub() {
         ])
       }
     },
+    clearUnreadCounts: () => () => {},
     noteUnreadCounts: (
       accountId: string,
       roomId: string,

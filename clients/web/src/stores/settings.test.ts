@@ -89,6 +89,7 @@ describe('createSettingsStore', () => {
       roomFilter: 'all',
       favoritesFirst: true,
       favoritesByActivity: false,
+      confirmMarkShownRead: true,
       roomNameFilter: null,
       roomAccountFilter: 'all',
       sidebarCollapsed: false,
@@ -652,6 +653,22 @@ describe('room-list settings (ADRs 0038/0042)', () => {
       expect(store.favoritesByActivity.value).toBe(expected)
       store.favoritesByActivity.value = !expected
       expect(createSettingsStore(storage).favoritesByActivity.value).toBe(
+        !expected,
+      )
+    },
+  )
+
+  it.each([undefined, 'no', true, false])(
+    'validates asking before marking shown rooms read, on by default: %s',
+    (confirmMarkShownRead) => {
+      const storage = memoryStorage({
+        'axon.settings': JSON.stringify({ version: 1, confirmMarkShownRead }),
+      })
+      const store = createSettingsStore(storage)
+      const expected = confirmMarkShownRead !== false
+      expect(store.confirmMarkShownRead.value).toBe(expected)
+      store.confirmMarkShownRead.value = !expected
+      expect(createSettingsStore(storage).confirmMarkShownRead.value).toBe(
         !expected,
       )
     },

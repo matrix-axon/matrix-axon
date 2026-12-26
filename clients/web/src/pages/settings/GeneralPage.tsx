@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { appUrl } from '../../app-base'
 import { InfoPopover } from '../../components/InfoPopover'
+import { MarkRoomsReadDialog } from '../../components/MarkRoomsReadDialog'
 import { ReactionPicker } from '../../components/MessageEventRow'
 import {
   installOutcome,
@@ -24,6 +25,8 @@ import {
   type MessageGestureAction,
   type MessageGesturePreferences,
 } from '../../stores/message-gestures'
+import { markReadMessage } from '../../stores/mark-read'
+import type { RoomDto } from '../../stores/room-list'
 import type {
   LinkPreviewSetting,
   StateEventVisibility,
@@ -303,34 +306,41 @@ export function MessageSettings() {
 }
 
 export function RoomSettings() {
-  const { settings, rooms, deviceState } = useServices()
-  const [markingRead, setMarkingRead] = useState(false)
+  const { settings, rooms, markRead } = useServices()
+  const [asking, setAsking] = useState<readonly RoomDto[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<{
+    text: string
+    failed: boolean
+  } | null>(null)
 
-  const markAllRead = async () => {
-    setMarkingRead(true)
-    let current = rooms.rooms.value
-    try {
-      // Marking every room read off a *cached* list would silently skip rooms
-      // joined since it was written, so this waits for a confirmed list rather
-      // than settling for whatever is on screen.
-      await rooms.ensureLoaded()
-      current = rooms.rooms.value
-      const accounts = new Set(current.map((room) => room.account_id))
-      await Promise.all(
-        [...accounts].map((accountId) =>
-          deviceState.markRoomSummariesRead(accountId, current),
-        ),
-      )
-    } catch {
-      // The device-state store keeps the optimistic read-marker cache and
-      // requeues network-failed writes; the command should still clear local
-      // badges instead of throwing from a fire-and-forget click handler.
-    } finally {
-      for (const room of current) {
-        rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)
-      }
-      setMarkingRead(false)
+  const ask = async () => {
+    setMessage(null)
+    // A cached list would silently skip rooms joined since it was written, so
+    // this waits for a confirmed one.
+    await rooms.ensureLoaded()
+    if (!rooms.confirmed.peek()) {
+      setMessage({
+        text: 'Could not load your rooms. Try again.',
+        failed: true,
+      })
+      return
     }
+    // Spaces too, which the room list leaves out: an unread space counts toward
+    // the app icon badge, and has no row there to clear it from.
+    const unread = rooms.rooms.peek().filter(markRead.isUnread)
+    if (unread.length === 0) {
+      setMessage({ text: 'You have no unread rooms.', failed: false })
+      return
+    }
+    setAsking(unread)
+  }
+  const markAllRead = async (unread: readonly RoomDto[]) => {
+    setAsking(null)
+    setBusy(true)
+    const outcome = await markRead.markRoomsRead(unread)
+    setBusy(false)
+    if (outcome !== null) setMessage(markReadMessage(outcome))
   }
 
   return (
@@ -365,6 +375,20 @@ export function RoomSettings() {
       <label class="setting-row">
         <input
           type="checkbox"
+          checked={settings.confirmMarkShownRead.value}
+          onChange={(event) =>
+            (settings.confirmMarkShownRead.value = event.currentTarget.checked)
+          }
+        />
+        Ask before marking shown rooms as read
+      </label>
+      <p class="muted">
+        Applies to the check-mark button above the room list. Marking rooms as
+        read can&apos;t be undone. Mark all as read, below, always asks.
+      </p>
+      <label class="setting-row">
+        <input
+          type="checkbox"
           checked={settings.cacheRoomList.value}
           onChange={(event) =>
             (settings.cacheRoomList.value = event.currentTarget.checked)
@@ -378,9 +402,31 @@ export function RoomSettings() {
         counts and the addresses of room and contact pictures unencrypted on
         this device. Turning this off erases any stored data.
       </p>
-      <button type="button" onClick={() => void markAllRead()}>
-        {markingRead ? 'Marking…' : 'Mark all as read'}
+      <button
+        type="button"
+        aria-disabled={busy}
+        onClick={() => {
+          if (!busy) void ask()
+        }}
+      >
+        {busy ? 'Marking…' : 'Mark all as read'}
       </button>
+      {/* Always here: a status is only announced for a change to it. */}
+      <div role="status">
+        {message?.failed === false && <p class="muted">{message.text}</p>}
+      </div>
+      {message?.failed === true && (
+        <p class="error" role="alert">
+          {message.text}
+        </p>
+      )}
+      {asking !== null && (
+        <MarkRoomsReadDialog
+          count={asking.length}
+          onCancel={() => setAsking(null)}
+          onConfirm={() => void markAllRead(asking)}
+        />
+      )}
     </section>
   )
 }
