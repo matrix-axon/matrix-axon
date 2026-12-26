@@ -257,3 +257,12 @@ Axon therefore waits for the refresh first ([ADR 0154](../../docs/adr/0154-sign-
 No exact upstream issue was found.
 Run the PostgreSQL-gated tests `cargo test -p axon-sync --lib a_refresh_ -- --ignored` to check Axon.
 Remove the patch once a released SDK can say whether a refresh is in progress.
+
+## Sliding Sync position after live write failures
+
+Apply `matrix-sdk-sliding-sync-pre-checkpoint.patch` after `token-refresh-wait-sdk.patch` in the SDK crate.
+The hook runs for a connection that processes rooms, after it awaits the event handlers and before it updates the in-memory position or saves it to SQLite.
+Axon uses it to persist the repair IDs for issue [1176](https://github.com/matrix-axon/matrix-axon/issues/1176).
+A hook error leaves the position available for replay.
+On an SDK upgrade, run `cargo test -p axon-sync --lib live_write_gap -- --ignored` against a disposable Postgres database.
+Remove this patch when the SDK exposes an equivalent fallible checkpoint boundary.

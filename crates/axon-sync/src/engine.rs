@@ -839,16 +839,15 @@ impl PersistContext {
     }
 }
 
-/// An event row that [`persist_event_core`] could not write, for any reason
-/// but the database rejecting the event's own values: the database was
-/// unreachable, overloaded, lost a race, or failed in a way that would refuse
-/// any write. The event is missing, so a pager must fetch its page again
-/// rather than move past it. An event whose values the database rejects
-/// ([`axon_store::StoreError::is_value_rejection`]) fails on every attempt,
-/// so it is logged and skipped instead, as one that does not parse is, and
-/// cannot pin a pager's cursor for good.
+/// A recoverable timeline write failure. Pagers keep their position on
+/// either outcome. Permanent value rejections are logged and skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EventWriteFailed;
+pub(crate) enum EventWriteFailed {
+    /// The initial upsert failed, so the event may be missing entirely.
+    EventRow,
+    /// The re-decryption retry failed for a row the store already holds.
+    ExistingUtd,
+}
 
 /// What [`persist_event_core`] did with an event it did not fail to write.
 #[derive(Debug, Default)]
@@ -943,7 +942,7 @@ pub(crate) async fn persist_timeline_event(
         room: &room,
         ctx: &ctx,
     };
-    let _ = persist_live_event(
+    let persisted = persist_live_event(
         &ingest_from(&ctx),
         &ev,
         raw_val,
@@ -952,6 +951,10 @@ pub(crate) async fn persist_timeline_event(
         &recheck,
     )
     .await;
+    if let (Err(EventWriteFailed::EventRow), Some(gaps)) = (persisted, &ctx.gaps) {
+        gaps.stage_live_write_failure(room.room_id().as_str(), ev.event_id().as_str())
+            .await;
+    }
     // After trying to store the event, and whether or not that worked: a send
     // still `sending` records the event ID here, and if this record fails the
     // stored row is what a later settlement or sweep finds (ADR 0143 section
@@ -1376,7 +1379,7 @@ async fn persist_event_core<S: TimelineWrite>(
                         order,
                     );
                 }
-                redecrypt::Attempt::WriteFailed => return Err(EventWriteFailed),
+                redecrypt::Attempt::WriteFailed => return Err(EventWriteFailed::ExistingUtd),
                 _ => {}
             }
             return Ok(Persisted::default());
@@ -1393,7 +1396,7 @@ async fn persist_event_core<S: TimelineWrite>(
                 reason = err.diagnostic_reason(),
                 "failed to persist event"
             );
-            return Err(EventWriteFailed);
+            return Err(EventWriteFailed::EventRow);
         }
         Err(err) => {
             // The database rejects this event's values, so a retry fails the
@@ -2393,6 +2396,7 @@ async fn run_account(
         )
         .await,
     ));
+    gap_recorder.attach_live_write_checkpoint(&client);
     let persist_ctx = PersistContext {
         ingestion: account_client.for_ingestion(account.account_id),
         store: store.clone(),

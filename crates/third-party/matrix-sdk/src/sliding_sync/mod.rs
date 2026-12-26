@@ -390,6 +390,14 @@ impl SlidingSync {
             response_processor.process_and_take_response().await?
         };
 
+        if must_process_rooms_response {
+            let client = &self.inner.client;
+            let pre_checkpoint = client.inner.sliding_sync_pre_checkpoint.read().unwrap().clone();
+            if let Some(hook) = pre_checkpoint {
+                hook(client.clone()).await?;
+            }
+        }
+
         debug!("Sliding Sync response has been handled by the client");
         trace!(?sync_response);
 

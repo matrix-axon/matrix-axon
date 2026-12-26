@@ -148,13 +148,14 @@ Each row is paged backward with backfill's `fetch_page` and stored with `persist
 The first page starts at `from_token`, or at the live end when `from_token` is NULL.
 Progress is saved after each page by setting `from_token` to the page's `end`, so a restart resumes where it stopped.
 
-**The stop rule is the same for every row and does not change after the first page.**
+Limited holes and lag probes keep the same stop rule throughout the walk.
 Before a page is written, its event ids are looked up in `events`.
 The row closes, and is deleted, after the first page that contains an event whose row was stored before the row's `stored_before`.
 That page is written in full first, so the hole's events on it are kept, and the already-stored ones are no-ops.
 A page with no `end` (the room's start) also closes the row.
 Stored events newer than the boundary are walked through and do not stop the walk.
 That covers the limited batch itself, events that live sync stored during a lag, and events another row filled after this one was detected.
+The [live-write repair amendment](#amendment--repair-failed-live-event-writes) defines the stop rule for known missing event IDs.
 
 Ordering never uses `origin_ts`.
 The walk follows `/messages` stream order, and the boundary compares `events.received_at`, the time a row was first stored.
@@ -450,3 +451,18 @@ A restart (the management action) clears the count, for an operator who wants to
 Closing rather than parking is deliberate: a parked room is retried daily, which would repeat the federation load every day.
 
 The threshold is generous for ordinary rooms: of the 5,816 joined rooms on the account, `#matrix:matrix.org` was the only one with any timeout.
+
+## Amendment — repair failed live event writes
+
+A sliding-sync response can deliver an event whose timeline upsert fails before Axon stores it ([issue #1176](https://github.com/matrix-axon/matrix-axon/issues/1176)).
+The response's position cannot safely advance until it has a durable repair, including when Postgres refuses both the event and the repair row.
+After the room handlers finish, the SDK's pre-checkpoint hook saves one batch of failed room and event IDs to the account's SQLite state store.
+The recorder promotes that journal to Postgres and removes it after the repair rows commit.
+Promotion uses a stable batch ID so it can be retried after a restart.
+If a later response has write failures while that slot is still occupied, the hook tries to promote the earlier batch and leaves the later response's position unchanged if promotion fails.
+
+The repair has one row per affected room in the batch.
+It is immediately pageable from the live end because a limited response's `prev_batch` points behind the delivered events.
+It closes once all its target events exist, including when the failed events came from a room's first window or a batch that stored nothing.
+At the end of available history, a repair with missing targets is parked.
+The existing limited-sync hole, when there is one, still covers the older history before the batch.

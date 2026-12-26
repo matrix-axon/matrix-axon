@@ -163,11 +163,11 @@ pub(crate) async fn recover_paged_bridge(
     let account = ctx.account_id;
     let paired = ctx
         .ingestion_room(room, &row.event_id)
-        .ok_or(EventWriteFailed)?;
+        .ok_or(EventWriteFailed::ExistingUtd)?;
     match recover(&paired, &ctx.store, account, row, event).await {
         None => {}
         Some(Attempt::StillUtd(updated)) => *reason = updated,
-        Some(Attempt::Failed | Attempt::WriteFailed) => return Err(EventWriteFailed),
+        Some(Attempt::Failed | Attempt::WriteFailed) => return Err(EventWriteFailed::ExistingUtd),
         Some(Attempt::Decrypted(order)) => {
             if let Some(order) = order {
                 if let Some(index) = &ctx.index {
