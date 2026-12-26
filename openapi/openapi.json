@@ -13296,6 +13296,13 @@
             "type": "boolean",
             "description": "Whether Axon's device still needs to be cross-signed after a master-key\nreplacement (ADR 0136). The first observed identity establishes the baseline.\nUpdates are pushed on `/v1/ws` as `account.own_identity_changed`.\nCurrent servers always send this field. Treat it as false when absent on\nan older server."
           },
+          "session_rejected_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the homeserver ended this account's session, RFC 3339 (ADR 0154).\nSet only on a `deactivated` account that Axon signed out because the\nhomeserver no longer accepts its session, for example after its device\nwas deleted from another client. `null` after an ordinary logout, and\nagain once the account signs in. A client uses it to say why the\naccount is signed out and to offer signing in again. Changes to it are\npushed on `/v1/ws` as `account.state_changed`.\nCurrent servers always send this field. Treat it as null when absent on\nan older server."
+          },
           "state": {
             "$ref": "#/components/schemas/AccountStateDto",
             "description": "Lifecycle state. The list endpoint returns only `active` accounts; a by-id\nread can return any state."
@@ -13410,6 +13417,13 @@
               "own_identity_changed": {
                 "type": "boolean",
                 "description": "Whether Axon's device still needs to be cross-signed after a master-key\nreplacement (ADR 0136). The first observed identity establishes the baseline.\nUpdates are pushed on `/v1/ws` as `account.own_identity_changed`.\nCurrent servers always send this field. Treat it as false when absent on\nan older server."
+              },
+              "session_rejected_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "When the homeserver ended this account's session, RFC 3339 (ADR 0154).\nSet only on a `deactivated` account that Axon signed out because the\nhomeserver no longer accepts its session, for example after its device\nwas deleted from another client. `null` after an ordinary logout, and\nagain once the account signs in. A client uses it to say why the\naccount is signed out and to offer signing in again. Changes to it are\npushed on `/v1/ws` as `account.state_changed`.\nCurrent servers always send this field. Treat it as null when absent on\nan older server."
               },
               "state": {
                 "$ref": "#/components/schemas/AccountStateDto",
@@ -15899,6 +15913,13 @@
                 "own_identity_changed": {
                   "type": "boolean",
                   "description": "Whether Axon's device still needs to be cross-signed after a master-key\nreplacement (ADR 0136). The first observed identity establishes the baseline.\nUpdates are pushed on `/v1/ws` as `account.own_identity_changed`.\nCurrent servers always send this field. Treat it as false when absent on\nan older server."
+                },
+                "session_rejected_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the homeserver ended this account's session, RFC 3339 (ADR 0154).\nSet only on a `deactivated` account that Axon signed out because the\nhomeserver no longer accepts its session, for example after its device\nwas deleted from another client. `null` after an ordinary logout, and\nagain once the account signs in. A client uses it to say why the\naccount is signed out and to offer signing in again. Changes to it are\npushed on `/v1/ws` as `account.state_changed`.\nCurrent servers always send this field. Treat it as null when absent on\nan older server."
                 },
                 "state": {
                   "$ref": "#/components/schemas/AccountStateDto",

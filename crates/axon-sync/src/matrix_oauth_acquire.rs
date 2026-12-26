@@ -1860,7 +1860,9 @@ fn classify_registration_error(error: SyncError) -> DriverFailure {
         | SyncError::MissingStoreKey
         | SyncError::MissingDeviceId(_)
         | SyncError::NoCredential(_) => DriverFailure::Internal,
-        SyncError::Sdk(_) | SyncError::AuthFailed(_) => DriverFailure::Upstream,
+        SyncError::Sdk(_) | SyncError::AuthFailed(_) | SyncError::SessionRejected => {
+            DriverFailure::Upstream
+        }
     };
     let phase = match &error {
         SyncError::MatrixOAuthConfiguration => "oauth_registration_config",

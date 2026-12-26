@@ -304,7 +304,7 @@ impl Store {
         let presentation: String = breadcrumb.try_get("presentation")?;
         let verified = presentation_verifies_device(&presentation);
         let active = sqlx_core::query::query(
-            "UPDATE accounts SET state = 'active', verified = $2, \
+            "UPDATE accounts SET state = 'active', verified = $2, session_rejected_at = NULL, \
                  own_identity_changed = own_identity_changed AND NOT $2 \
              WHERE account_id = $1 AND state = 'deactivated'",
         )
@@ -345,9 +345,10 @@ mod tests {
                 .unwrap();
         }
         store
-            .set_account_state(account_id, AccountState::Deactivated)
+            .reject_account_session(account_id)
             .await
-            .unwrap();
+            .unwrap()
+            .expect("the account was active");
     }
 
     #[tokio::test]
@@ -564,6 +565,7 @@ mod tests {
         assert_eq!(committed.homeserver_url, "https://new.example.org/");
         assert!(committed.own_identity_changed);
         assert!(!committed.exclude_insecure_devices);
+        assert!(committed.session_rejected_at.is_some());
 
         assert_eq!(
             store
@@ -579,6 +581,10 @@ mod tests {
             .unwrap();
         assert!(active.verified);
         assert!(!active.own_identity_changed);
+        assert_eq!(
+            active.session_rejected_at, None,
+            "the new session clears it"
+        );
         let replacement = store
             .record_account_verification(account.account_id, true, Some(&[3; 32]), false)
             .await

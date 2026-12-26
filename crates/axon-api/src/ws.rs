@@ -19,6 +19,9 @@
 //! display name (ADR 0118).
 //! `room_details.changed` names which per-room reads to repeat when their
 //! values or availability change (ADR 0126).
+//! `account.state_changed` reports that an account signed in, signed out, or
+//! started being deleted, and when its homeserver ended the session if that is
+//! why (ADR 0154); clients re-read `GET /v1/accounts`.
 //! `account.own_identity_changed` reports the account's master-key replacement
 //! and whether its device still needs to be cross-signed (ADR 0136).
 //! `invite.added` / `invite.removed` carry the pending-invite inbox (ADR 0091).
@@ -68,9 +71,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axon_core::{
-    AccountDataFrame, DeviceStateFrame, EphemeralFrame, InviteAddedFrame, InviteRemovedFrame,
-    LiveFrame, PreferencesFrame, RoomDetailSource, RoomDetailsFrame, RoomDisplayNameFrame,
-    SenderTrustFrame, SyncStateFrame, UnreadCountsFrame, VerificationFrame, VerificationFrameKind,
+    AccountDataFrame, AccountStateFrame, DeviceStateFrame, EphemeralFrame, InviteAddedFrame,
+    InviteRemovedFrame, LiveFrame, PreferencesFrame, RoomDetailSource, RoomDetailsFrame,
+    RoomDisplayNameFrame, SenderTrustFrame, SyncStateFrame, UnreadCountsFrame, VerificationFrame,
+    VerificationFrameKind,
 };
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -367,6 +371,26 @@ impl From<SyncStateFrame> for SyncStateFramePayload {
     }
 }
 
+/// The `type` tag for an account lifecycle transition (ADR 0154).
+const ACCOUNT_STATE_CHANGED: &str = "account.state_changed";
+
+/// The wire payload for an `account.state_changed` frame. See
+/// [`crate::dto::AccountDto`] for both fields.
+#[derive(Debug, Serialize)]
+struct AccountStateFramePayload {
+    state: &'static str,
+    session_rejected_at: Option<String>,
+}
+
+impl From<AccountStateFrame> for AccountStateFramePayload {
+    fn from(frame: AccountStateFrame) -> Self {
+        Self {
+            state: frame.state,
+            session_rejected_at: frame.session_rejected_at,
+        }
+    }
+}
+
 /// The `type` tag for a change to an account's push rules, or to the modes
 /// the room list shows for its rooms (ADR 0145 § 1). Sent after the list has
 /// the new modes.
@@ -637,6 +661,11 @@ fn encode_frame(frame: LiveFrame) -> Result<String, serde_json::Error> {
             kind: ACCOUNT_SYNC_STATE,
             account_id: frame.account_id,
             payload: SyncStateFramePayload::from(frame),
+        }),
+        LiveFrame::AccountStateChanged(frame) => serde_json::to_string(&WsEnvelope {
+            kind: ACCOUNT_STATE_CHANGED,
+            account_id: frame.account_id,
+            payload: AccountStateFramePayload::from(frame),
         }),
         LiveFrame::InviteAdded(frame) => serde_json::to_string(&WsEnvelope {
             kind: INVITE_ADDED,
@@ -1161,6 +1190,38 @@ mod tests {
         assert_eq!(v["type"], "account.sync_state");
         assert_eq!(v["account_id"], account_id.to_string());
         assert_eq!(v["payload"]["sync_state"], "ready");
+    }
+
+    #[test]
+    fn account_state_changed_frame_wire_shape() {
+        let account_id = Uuid::new_v4();
+        let v = decode(LiveFrame::AccountStateChanged(AccountStateFrame {
+            account_id,
+            state: "deactivated",
+            session_rejected_at: Some("2026-12-26T18:00:00+00:00".to_owned()),
+        }));
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "type": "account.state_changed",
+                "account_id": account_id,
+                "payload": {
+                    "state": "deactivated",
+                    "session_rejected_at": "2026-12-26T18:00:00+00:00",
+                },
+            })
+        );
+        // The reason is always present, so a client can tell "not rejected"
+        // from a server that does not say.
+        let v = decode(LiveFrame::AccountStateChanged(AccountStateFrame {
+            account_id,
+            state: "active",
+            session_rejected_at: None,
+        }));
+        assert_eq!(
+            v["payload"],
+            serde_json::json!({"state": "active", "session_rejected_at": null})
+        );
     }
 
     #[test]

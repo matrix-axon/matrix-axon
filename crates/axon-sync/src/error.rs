@@ -183,6 +183,11 @@ pub enum SyncError {
     /// `import_token`), so this indicates a row created some other way.
     #[error("account {0}: no stored session")]
     NoCredential(String),
+
+    /// The homeserver ended the account's session and confirmed it when asked
+    /// again. Only signing in again fixes this (ADR 0154).
+    #[error("the homeserver ended the account's session")]
+    SessionRejected,
 }
 
 impl From<SyncError> for axon_core::Error {

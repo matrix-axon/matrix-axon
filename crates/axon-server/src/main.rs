@@ -429,11 +429,13 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     .context("starting asynchronous media sends")?;
     // Logout stops the account's media sends at the dispatch boundary before
     // it closes their reconciliation (ADR 0143 section 2).
-    let lifecycle = Arc::new(LifecycleAdapter(
-        sync_engine
-            .lifecycle()
-            .with_media_sends(media_sends.clone()),
-    ));
+    let lifecycle = sync_engine
+        .lifecycle()
+        .with_media_sends(media_sends.clone());
+    // An account whose homeserver ends its session is signed out through the
+    // same port, so its media sends settle the same way (ADR 0154).
+    sync_engine.sign_out_rejected_sessions(lifecycle.clone());
+    let lifecycle = Arc::new(LifecycleAdapter(lifecycle));
     let mut state = axon_api::AppState::new(
         store,
         sync_engine.live_events(),

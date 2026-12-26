@@ -161,6 +161,10 @@ pub struct Account {
     /// `auth_data` signature to decide whether a homeserver backup version is
     /// ours to replace.
     pub backup_enable_intent: bool,
+    /// When the homeserver ended this account's session (ADR 0154). Set only on
+    /// a [`AccountState::Deactivated`] row that Axon signed out for that reason;
+    /// `None` after an ordinary logout, and cleared when the account signs in.
+    pub session_rejected_at: Option<DateTime<Utc>>,
     /// Reserved sync-position cursor; the SyncService manages its own position
     /// in its SQLite store, so this currently stays `NULL`.
     pub sync_token: Option<String>,
@@ -185,6 +189,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for Account {
             own_identity_changed: row.try_get("own_identity_changed")?,
             exclude_insecure_devices: row.try_get("exclude_insecure_devices")?,
             backup_enable_intent: row.try_get("backup_enable_intent")?,
+            session_rejected_at: row.try_get("session_rejected_at")?,
             sync_token: row.try_get("sync_token")?,
             created_at: row.try_get("created_at")?,
             updated_at: row.try_get("updated_at")?,
@@ -195,7 +200,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for Account {
 /// Columns selected for an [`Account`] (no encrypted token).
 pub(crate) const ACCOUNT_COLUMNS: &str = "account_id, user_id, homeserver_url, device_id, \
     auth_kind, state, verified, own_identity_changed, exclude_insecure_devices, \
-    backup_enable_intent, sync_token, \
+    backup_enable_intent, session_rejected_at, sync_token, \
     created_at, updated_at";
 
 const ACCOUNT_VERIFICATION_DIFF: &str = "verified IS DISTINCT FROM $2 \
@@ -340,18 +345,45 @@ impl Store {
 
     /// Move an account to a new lifecycle state (ADR 0022). The lifecycle verbs
     /// (login/logout/delete) own these transitions; clients never set `state`
-    /// directly. The `updated_at` trigger maintains the timestamp.
+    /// directly. The `updated_at` trigger maintains the timestamp. Activation
+    /// clears [`Account::session_rejected_at`]: the account has a new session.
     pub async fn set_account_state(
         &self,
         account_id: Uuid,
         state: AccountState,
     ) -> Result<(), StoreError> {
-        sqlx_core::query::query("UPDATE accounts SET state = $2 WHERE account_id = $1")
-            .bind(account_id)
-            .bind(state.as_str())
-            .execute(&self.pool)
-            .await?;
+        sqlx_core::query::query(
+            "UPDATE accounts SET state = $2, \
+                 session_rejected_at = CASE WHEN $2 = 'active' THEN NULL ELSE session_rejected_at END \
+             WHERE account_id = $1",
+        )
+        .bind(account_id)
+        .bind(state.as_str())
+        .execute(&self.pool)
+        .await?;
         Ok(())
+    }
+
+    /// Sign an `active` account out because its homeserver ended the session
+    /// (ADR 0154): `deactivated`, unverified, and stamped with the time, in one
+    /// statement so no reader sees the state without its reason. Returns the
+    /// time, or `None` if the account is not `active`.
+    pub async fn reject_account_session(
+        &self,
+        account_id: Uuid,
+    ) -> Result<Option<DateTime<Utc>>, StoreError> {
+        let row = sqlx_core::query::query(
+            "UPDATE accounts \
+             SET state = 'deactivated', verified = false, session_rejected_at = now() \
+             WHERE account_id = $1 AND state = 'active' \
+             RETURNING session_rejected_at",
+        )
+        .bind(account_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row
+            .map(|row| row.try_get("session_rejected_at"))
+            .transpose()?)
     }
 
     /// Persist the account's MSC4153 setting without changing its session or archive.

@@ -2674,10 +2674,12 @@ async fn accounts_read_api() {
         .upsert_account(&deleting_user, hs)
         .await
         .expect("deleting");
-    store
-        .set_account_state(deactivated.account_id, AccountState::Deactivated)
+    let rejected_at = store
+        .reject_account_session(deactivated.account_id)
         .await
-        .expect("deactivate");
+        .expect("sign out")
+        .expect("was active")
+        .to_rfc3339();
     store
         .set_account_state(deleting.account_id, AccountState::Deleting)
         .await
@@ -2712,6 +2714,8 @@ async fn accounts_read_api() {
     // a concrete `false` rather than the old always-`null` stub.
     assert_eq!(active_row["verified"], false);
     assert_eq!(active_row["own_identity_changed"], false);
+    // Present and null, never absent: absent means an older server.
+    assert_eq!(active_row.get("session_rejected_at"), Some(&Value::Null));
     assert_eq!(active_row["exclude_insecure_devices"], false);
     assert_eq!(active_row["user_id"], active_user);
     assert_eq!(active_row["homeserver_url"], hs);
@@ -2733,6 +2737,7 @@ async fn accounts_read_api() {
     assert_eq!(deactivated_row["state"], "deactivated");
     assert_eq!(deactivated_row["verified"], false);
     assert_eq!(deactivated_row["own_identity_changed"], true);
+    assert_eq!(deactivated_row["session_rejected_at"], rejected_at);
     assert_eq!(deactivated_row["exclude_insecure_devices"], true);
     assert!(deactivated_row.get("own_identity_master_key").is_none());
 

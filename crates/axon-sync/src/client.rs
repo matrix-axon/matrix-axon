@@ -1012,6 +1012,7 @@ mod tests {
             own_identity_changed: false,
             exclude_insecure_devices: false,
             backup_enable_intent: false,
+            session_rejected_at: None,
             sync_token: None,
             created_at: Utc::now(),
             updated_at: Utc::now(),

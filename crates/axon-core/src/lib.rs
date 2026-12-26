@@ -38,10 +38,10 @@ pub use config::{
 };
 pub use error::{ConfigError, Error, Result};
 pub use live::{
-    AccountDataFrame, DeviceStateFrame, EphemeralFrame, EventDecryptedFrame, InviteAddedFrame,
-    InviteRemovedFrame, LiveEvent, LiveFrame, NotificationSettingsFrame, OwnIdentityFrame,
-    PreferencesFrame, RoomDetailsFrame, RoomDisplayNameFrame, SenderTrustFrame, SyncStateFrame,
-    UnreadCountsFrame, VerificationFrame, VerificationFrameKind,
+    AccountDataFrame, AccountStateFrame, DeviceStateFrame, EphemeralFrame, EventDecryptedFrame,
+    InviteAddedFrame, InviteRemovedFrame, LiveEvent, LiveFrame, NotificationSettingsFrame,
+    OwnIdentityFrame, PreferencesFrame, RoomDetailsFrame, RoomDisplayNameFrame, SenderTrustFrame,
+    SyncStateFrame, UnreadCountsFrame, VerificationFrame, VerificationFrameKind,
 };
 pub use media::{ThumbnailMethod, ThumbnailSpec};
 pub use message::{

@@ -556,12 +556,9 @@ pub(crate) async fn watch_session_changes(
                         &cancel,
                     ).await;
                 }
-                Ok(SessionChange::UnknownToken(_)) => {
-                    tracing::warn!(
-                        %account_id,
-                        "Matrix OAuth session was rejected; account requires a fresh login"
-                    );
-                }
+                // `run_account` ends the run and decides (ADR 0154). There is
+                // nothing new to store.
+                Ok(SessionChange::UnknownToken(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }

@@ -331,6 +331,56 @@ async fn oauth_registration_is_shared_by_issuer() {
         .expect("cleanup registration");
 }
 
+/// ADR 0154: only an active account can have its session rejected, and signing
+/// in again clears the reason.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn session_rejection_is_recorded_once_and_cleared_on_activation() {
+    let store = common::migrated_store().await;
+    let user = format!("@rejected-{}:localhost", Uuid::new_v4());
+    let id = store
+        .upsert_account(&user, "https://hs.example.org")
+        .await
+        .unwrap()
+        .account_id;
+    store.set_account_verified(id, true).await.unwrap();
+    let read = || async { store.get_account(id).await.unwrap().unwrap() };
+    assert_eq!(read().await.session_rejected_at, None);
+
+    let at = store
+        .reject_account_session(id)
+        .await
+        .unwrap()
+        .expect("the account was active");
+    let rejected = read().await;
+    assert_eq!(rejected.state, AccountState::Deactivated);
+    assert_eq!(rejected.session_rejected_at, Some(at));
+    assert!(!rejected.verified);
+    assert_eq!(store.reject_account_session(id).await.unwrap(), None);
+    assert_eq!(read().await.session_rejected_at, Some(at));
+
+    // A logout retry on the signed-out account keeps the reason.
+    store
+        .set_account_state(id, AccountState::Deactivated)
+        .await
+        .unwrap();
+    assert_eq!(read().await.session_rejected_at, Some(at));
+    store
+        .set_account_state(id, AccountState::Active)
+        .await
+        .unwrap();
+    assert_eq!(read().await.session_rejected_at, None);
+
+    // An account being deleted is not signed out from under the deletion.
+    store
+        .set_account_state(id, AccountState::Deleting)
+        .await
+        .unwrap();
+    assert_eq!(store.reject_account_session(id).await.unwrap(), None);
+    assert_eq!(read().await.state, AccountState::Deleting);
+    store.delete_account_row(id).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn deactivation_drops_from_listing_but_retains_row() {
