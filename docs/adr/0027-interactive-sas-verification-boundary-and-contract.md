@@ -206,7 +206,11 @@ What this costs:
 - Verifying takes one more step in an Axon client.
 - **A client from before this change can no longer answer a request**, because it does not know about `accept`.
   It shows the request as waiting until it expires.
-  It can still start a verification itself.
+  It can still start a verification itself, but not while such a request waits.
+- **A verification started from Axon fails while a request from the same user waits for an answer.**
+  The SDK allows one verification per user at a time, and cancels both.
+  A second attempt then works.
+  Axon used to accept at once, so a request rarely stayed unanswered.
 
 One case is unchanged.
 Some clients verify the user's own devices through a room, and the SDK does not support that.

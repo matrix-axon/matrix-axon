@@ -151,7 +151,9 @@ enum TerminalOutcome {
 }
 
 /// Why a flow ended with [`TerminalOutcome::Stopped`].
-const STOPPED_REASON: &str = "Axon lost track of this request when its connection restarted. \
+///
+/// It names no cause, because a restart, a logout and a shutdown all end here.
+const STOPPED_REASON: &str = "Axon can no longer answer this request. \
      Accept it on another device, or start again.";
 
 /// Where the driver reports what came of an accept.
@@ -1402,6 +1404,7 @@ async fn drive_request(
                     return;
                 }
                 Some(reply) = accept_requests.recv() => {
+                    let waited = needs_accept(&request);
                     if let Err(reason) = accept_request(&request, &ctx, &flow_id).await {
                         abandon_request(&request, &ctx, &key, reason).await;
                         let _ = reply.send(Err(VerifyError::Upstream(reason.to_owned())));
@@ -1415,7 +1418,9 @@ async fn drive_request(
                         }
                         _ => {
                             // The other clients can stop asking the user.
-                            publish_requested(&request, &ctx);
+                            if waited {
+                                publish_requested(&request, &ctx);
+                            }
                             Ok(())
                         }
                     };
@@ -1599,6 +1604,9 @@ async fn drive_request(
         }
     };
 
+    // Nothing is left to accept. A caller that still waits looks at the flow.
+    drop(accept_requests);
+
     // Stash + protocol-level accept, then drive. `drive_sas` keeps watching the
     // request: both sides are allowed to send `m.key.verification.start`, and
     // matrix-rust-sdk may replace the SAS object we just obtained with the
@@ -1667,6 +1675,27 @@ async fn accept_request(
     }
 }
 
+/// What an accept can still do for a flow that has no terminal outcome.
+fn accept_handles(
+    registry: &FlowRegistry,
+    account_id: Uuid,
+    flow_id: &str,
+) -> Result<Option<(VerificationRequest, mpsc::Sender<AcceptReply>)>, VerifyError> {
+    let reg = registry.lock().expect("flow registry poisoned");
+    let entry = reg
+        .get(&(account_id, flow_id.to_owned()))
+        .ok_or_else(|| VerifyError::FlowNotFound(flow_id.to_owned()))?;
+    match &entry.terminal {
+        Some(TerminalOutcome::Done) => Ok(None),
+        Some(TerminalOutcome::Cancelled(reason)) => Err(cancelled_err(reason.as_deref())),
+        Some(TerminalOutcome::Stopped) => Err(cancelled_err(Some(STOPPED_REASON))),
+        None => Ok(Some((
+            entry.request.clone().expect("live verification request"),
+            entry.accepts.clone(),
+        ))),
+    }
+}
+
 /// Ask the flow's driver to accept the request, and wait for the outcome. See
 /// [`VerificationEngine::accept`].
 async fn accept_flow(
@@ -1674,43 +1703,37 @@ async fn accept_flow(
     account_id: Uuid,
     flow_id: &str,
 ) -> Result<(), VerifyError> {
-    let (request, accepts) = {
-        let reg = registry.lock().expect("flow registry poisoned");
-        let entry = reg
-            .get(&(account_id, flow_id.to_owned()))
-            .ok_or_else(|| VerifyError::FlowNotFound(flow_id.to_owned()))?;
-        match &entry.terminal {
-            Some(TerminalOutcome::Done) => return Ok(()),
-            Some(TerminalOutcome::Cancelled(reason)) => {
-                return Err(cancelled_err(reason.as_deref()))
-            }
-            Some(TerminalOutcome::Stopped) => return Err(cancelled_err(Some(STOPPED_REASON))),
-            None => {}
-        }
-        (
-            entry.request.clone().expect("live verification request"),
-            entry.accepts.clone(),
-        )
+    let Some((request, accepts)) = accept_handles(registry, account_id, flow_id)? else {
+        return Ok(());
     };
     if request.we_started() {
         return Err(VerifyError::WrongStage(
             "this account sent the request, so the other side has to accept it".to_owned(),
         ));
     }
-    match request.state() {
-        VerificationRequestState::Requested { .. } => {}
-        VerificationRequestState::Cancelled(info) => {
-            return Err(cancelled_err(Some(cancel_reason(&info))))
-        }
-        _ => return Ok(()),
+    if let VerificationRequestState::Cancelled(info) = request.state() {
+        return Err(cancelled_err(Some(cancel_reason(&info))));
     }
 
     // The driver sends the accept, so that it cannot start SAS before the
     // peer has it. It bounds every send, so the wait is bounded too.
-    let ended = || VerifyError::WrongStage("the verification has ended".to_owned());
+    //
+    // A repeated accept goes there as well: the request leaves `Requested`
+    // before the first accept has gone out, and that can still fail.
     let (reply, outcome) = oneshot::channel();
-    accepts.send(reply).await.map_err(|_| ended())?;
-    outcome.await.unwrap_or_else(|_| Err(ended()))
+    if accepts.send(reply).await.is_ok() {
+        if let Ok(outcome) = outcome.await {
+            return outcome;
+        }
+    }
+    // The driver stopped listening. Either SAS has begun, which takes an
+    // accepted request, or the flow is over.
+    match accept_handles(registry, account_id, flow_id)? {
+        Some((request, _)) if needs_accept(&request) => Err(VerifyError::WrongStage(
+            "the verification has ended".to_owned(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// What came of one `start_sas()` call on a ready request.

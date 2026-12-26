@@ -914,6 +914,40 @@ async fn a_request_we_made_is_not_ours_to_accept() {
     assert!(matches!(error, VerifyError::WrongStage(_)), "got {error:?}");
 }
 
+/// A client can give up on its first call and try again while the accept is
+/// still on its way. It must not hear of a success before there is one.
+#[tokio::test]
+async fn a_repeated_accept_waits_for_the_first_one() {
+    let fixture = Fixture::new().await;
+    *fixture.homeserver.stalled.lock().unwrap() = Some(READY);
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+
+    let _ = tokio::time::timeout(Duration::from_millis(300), fixture.accept(&request)).await;
+    fixture.wait_until_sent(READY).await;
+    assert!(!needs_accept(&request));
+
+    let error = fixture.accept(&request).await.unwrap_err();
+    assert!(matches!(error, VerifyError::WrongStage(_)), "got {error:?}");
+    assert_eq!(fixture.flow(request.flow_id()).stage, FlowStage::Cancelled);
+}
+
+/// Once SAS has begun, the driver no longer listens for an accept.
+#[tokio::test]
+async fn an_accept_during_sas_succeeds() {
+    let fixture = Fixture::new().await;
+    let request = fixture.incoming_request().await;
+    fixture.drive(&request);
+    fixture.accept(&request).await.unwrap();
+    fixture.wait_until_sent(START).await;
+
+    tokio::time::timeout(Duration::from_secs(5), fixture.accept(&request))
+        .await
+        .expect("does not wait for a driver that stopped listening")
+        .unwrap();
+    assert_eq!(fixture.sent(READY), 1);
+}
+
 /// The sync engine restarts after an error. The user may be about to accept on
 /// another device, and a cancel from us would end that verification.
 #[tokio::test]
