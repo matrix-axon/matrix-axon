@@ -63,6 +63,8 @@ struct Config {
     run_dir: PathBuf,
     axon_bin: PathBuf,
     axon_port: u16,
+    compose_file: PathBuf,
+    compose_project: String,
 }
 
 impl Config {
@@ -92,6 +94,8 @@ impl Config {
             axon_port: required("MATRIX_OAUTH_AXON_PORT")?
                 .parse()
                 .map_err(|_| anyhow!("invalid MATRIX_OAUTH_AXON_PORT"))?,
+            compose_file: PathBuf::from(required("MATRIX_OAUTH_COMPOSE_FILE")?),
+            compose_project: required("MATRIX_OAUTH_COMPOSE_PROJECT")?,
         })
     }
 }
@@ -726,6 +730,7 @@ struct Account {
     // Nullable on the wire for forward compatibility, though Axon currently
     // always sends it.
     verified: Option<bool>,
+    session_rejected_at: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2010,7 +2015,84 @@ async fn run_browser_lane(
     wait_account_ready(&api, account_id).await?;
     wait_axon_decrypts_or_report(process, &api, account_id, peer, secrets).await?;
 
-    restart_after_token_expiry(process, account_id, peer, secrets, "browser").await
+    restart_after_token_expiry(process, account_id, peer, secrets, "browser").await?;
+
+    // Last, because it ends the peer's sessions as well.
+    let api = process.api()?;
+    eprintln!("matrix-oauth(browser): ending every session at the authorization server");
+    kill_sessions(&process.config).await?;
+    wait_signed_out(&api, account_id).await?;
+    eprintln!("matrix-oauth(browser): signing in again");
+    let flow = api.create_browser().await?;
+    let done =
+        drive_browser_sign_in(&api, flow.flow_id, approver, secrets, Approval::Consent).await?;
+    if done.stage != "done" || done.account_id != Some(account_id) {
+        bail!(
+            "signing in again ended in {} ({}), or as another account",
+            done.stage,
+            done.error_code.as_deref().unwrap_or("no_error_code")
+        );
+    }
+    let account = find_account(&api, account_id).await?;
+    if account.state != "active" || account.session_rejected_at.is_some() {
+        bail!("signing in again did not reactivate the account and clear the reason");
+    }
+    Ok(())
+}
+
+/// End all of the user's sessions the way an admin does, with nothing sent to
+/// Axon. Output is dropped: only the exit status may reach diagnostics.
+async fn kill_sessions(config: &Config) -> Result<()> {
+    let mut command = Command::new("docker");
+    command
+        .args(["compose", "-f"])
+        .arg(&config.compose_file)
+        .args(["-p", &config.compose_project])
+        .args(["exec", "-T", "mas", "mas-cli", "manage", "kill-sessions"])
+        .arg(config.user_id.localpart())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let status = tokio::task::spawn_blocking(move || command.status())
+        .await
+        .context("run mas-cli")?
+        .context("run mas-cli")?;
+    if !status.success() {
+        bail!("mas-cli kill-sessions failed");
+    }
+    Ok(())
+}
+
+async fn find_account(api: &Api, account_id: Uuid) -> Result<Account> {
+    api.accounts()
+        .await?
+        .into_iter()
+        .find(|account| account.account_id == account_id)
+        .ok_or_else(|| anyhow!("the account is no longer listed"))
+}
+
+/// Axon notices the ended session by itself and signs the account out (ADR
+/// 0154). The wait is longer than the test token lifetime, because Synapse may
+/// accept the old access token until it expires.
+async fn wait_signed_out(api: &Api, account_id: Uuid) -> Result<()> {
+    let started = tokio::time::Instant::now();
+    loop {
+        let account = find_account(api, account_id).await?;
+        if account.state == "deactivated" {
+            if account.session_rejected_at.is_none() {
+                bail!("the account was signed out without a reason");
+            }
+            eprintln!(
+                "matrix-oauth(browser): signed out after {} s",
+                started.elapsed().as_secs()
+            );
+            return Ok(());
+        }
+        if started.elapsed() >= Duration::from_secs(180) {
+            bail!("Axon kept the account active after its session ended");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
 }
 
 async fn run_api_lane(
@@ -2441,6 +2523,8 @@ mod tests {
             run_dir: Default::default(),
             axon_bin: Default::default(),
             axon_port: 0,
+            compose_file: Default::default(),
+            compose_project: String::new(),
         };
         let secrets = SecretTracker::default();
         let session = trusted_session(&config, &secrets)

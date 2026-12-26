@@ -123,6 +123,9 @@ export MATRIX_OAUTH_MATRIX_PASSWORD="$matrix_password"
 export MATRIX_OAUTH_USER_ID="@alice:$synapse_server_name"
 export MATRIX_OAUTH_TRUSTED_DEVICE_ID="$trusted_device_id"
 export MATRIX_OAUTH_HARNESS_RUN_DIR="$run_dir/harness"
+# The browser lane ends the user's sessions with mas-cli (ADR 0154).
+export MATRIX_OAUTH_COMPOSE_FILE="$compose_file"
+export MATRIX_OAUTH_COMPOSE_PROJECT="$project"
 
 # Read the SDK version out of the lockfile rather than repeating it here. The
 # banner names what the run actually exercised, and a hand-written version is
