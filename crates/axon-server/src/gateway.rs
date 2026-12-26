@@ -214,6 +214,8 @@ fn map_err(err: GatewayError) -> SendError {
             SendError::Forbidden(format!("account not active: {id}"))
         }
         GatewayError::RoomNotFound(room) => SendError::NotFound(format!("room not found: {room}")),
+        GatewayError::NoEvents(_) => SendError::NoEvents,
+        GatewayError::Internal(msg) => SendError::Internal(msg),
         GatewayError::MediaNotFound(media) => {
             SendError::NotFound(format!("media not found: {media}"))
         }
@@ -424,6 +426,21 @@ impl EphemeralSender for GatewayAdapter {
             "read receipt",
             self.gateway
                 .send_read_receipt(account_id, room_id, event_id),
+        )
+        .await
+    }
+
+    async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        time_left: Duration,
+    ) -> Result<String, SendError> {
+        self.bounded(
+            account_id,
+            self.read_receipt_timeout.min(time_left),
+            "mark room read",
+            self.gateway.mark_room_read(account_id, room_id),
         )
         .await
     }
@@ -1006,6 +1023,16 @@ mod tests {
         .await;
         assert!(matches!(result, Err(SendError::Upstream(_))), "{result:?}");
         assert_eq!(gates.snapshot()[0].limit, 2);
+    }
+
+    /// A failed local read is not `Unavailable`, which clients retry and whose
+    /// text they are shown; an empty room is not a missing one.
+    #[test]
+    fn local_failures_keep_their_own_kind() {
+        let internal = super::map_err(GatewayError::Internal("sql".to_owned()));
+        assert!(matches!(internal, SendError::Internal(_)), "{internal:?}");
+        let empty = super::map_err(GatewayError::NoEvents("!r:localhost".to_owned()));
+        assert!(matches!(empty, SendError::NoEvents), "{empty:?}");
     }
 
     /// ADR 0136 decision 7: the refusal crosses the adapter intact, so the

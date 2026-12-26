@@ -1654,6 +1654,34 @@ pub struct ReadReceiptRequest {
     pub event_id: String,
 }
 
+/// Body of `POST /v1/rooms/read`: the rooms to mark read (ADR 0153).
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarkRoomsReadRequest {
+    /// The rooms, at most 100. Repeats are answered once.
+    #[schema(max_items = 100)]
+    pub rooms: Vec<RoomRefDto>,
+}
+
+/// What marking one room read came to (`POST /v1/rooms/read`; ADR 0153).
+/// Exactly one of `event_id` and `error` is present.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MarkRoomReadResultDto {
+    /// Axon account the room belongs to.
+    pub account_id: Uuid,
+    /// Matrix room ID.
+    pub room_id: String,
+    /// The event the receipt named, once the homeserver accepted it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
+    /// Why the room was not marked read, with the codes `POST …/read` answers.
+    /// Also `no_events` when the server holds no event of the room to name, and
+    /// `internal` when it could not read its own copy. After `gateway_timeout`
+    /// the receipt may still have landed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<crate::response::ErrorBody>,
+}
+
 /// Request body for setting this account's typing indicator
 /// (`PUT …/rooms/{room_id}/typing`; ADR 0068 M19a).
 #[derive(Debug, Deserialize, ToSchema)]

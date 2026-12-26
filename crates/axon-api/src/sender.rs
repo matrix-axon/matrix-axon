@@ -11,6 +11,8 @@
 //! are [`SendError`], whose variants map 1:1 to HTTP status in
 //! [`response`](crate::response).
 
+use std::time::Duration;
+
 use async_trait::async_trait;
 use axon_core::{
     AccountNotificationSettings, AccountNotificationSettingsChange, CreateRoomRequest, Formatted,
@@ -35,6 +37,9 @@ pub enum SendError {
     PushRulesChanged,
     /// The addressed account or room doesn't exist / isn't joined. → `404`.
     NotFound(String),
+    /// The account is in the room, but the server holds none of its events, so
+    /// there is nothing to mark read (ADR 0153). → `409`.
+    NoEvents,
     /// The operation isn't permitted (e.g. editing a message the account didn't
     /// author, or a homeserver permission denial). → `403`.
     Forbidden(String),
@@ -43,6 +48,9 @@ pub enum SendError {
     Unavailable(String),
     /// A malformed parameter (e.g. an unparseable room or event id). → `400`.
     Invalid(String),
+    /// The server failed on its own side, such as a database read. The text is
+    /// logged and never sent to the client. → `500`.
+    Internal(String),
     /// The upstream homeserver rejected or failed the operation. → `502`.
     Upstream(String),
     /// The call didn't complete within its configured timeout (ADR 0030
@@ -213,6 +221,21 @@ pub trait EphemeralSender: Send + Sync {
         room_id: &str,
         event_id: &str,
     ) -> Result<(), SendError>;
+
+    /// Mark a whole room read without naming an event, because the user asked to
+    /// clear it unopened (ADR 0153). Sends the same receipts as
+    /// [`send_read_receipt`](Self::send_read_receipt) for the newest event the
+    /// server holds, and returns that event's id.
+    ///
+    /// Answers within `time_left`, with [`SendError::Timeout`] if need be: the
+    /// implementation reports a homeserver that did not answer, which it cannot
+    /// do if the caller drops the call.
+    async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        time_left: Duration,
+    ) -> Result<String, SendError>;
 
     /// Set (or clear) this account's typing indicator in a room.
     async fn send_typing_notice(

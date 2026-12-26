@@ -138,7 +138,7 @@ pub async fn room_previews(
     State(store): State<Store>,
     Json(req): Json<RoomPreviewsRequest>,
 ) -> Result<ApiResponse<Vec<RoomPreviewDto>>, ApiError> {
-    let rooms = dedupe_preview_rooms(req.rooms)?;
+    let rooms = dedupe_rooms(req.rooms, MAX_PREVIEW_ROOMS)?;
     let started = std::time::Instant::now();
     let previews = store.room_previews(&rooms).await?;
     tracing::debug!(
@@ -153,12 +153,15 @@ pub async fn room_previews(
 }
 
 /// The requested rooms in first-seen order without repeats, or a 400 when
-/// there are more than [`MAX_PREVIEW_ROOMS`] of them. The cap counts what
-/// was sent, so a client cannot pass it by repeating rooms.
-fn dedupe_preview_rooms(rooms: Vec<RoomRefDto>) -> Result<Vec<(Uuid, String)>, ApiError> {
-    if rooms.len() > MAX_PREVIEW_ROOMS {
+/// there are more than `max` of them. The cap counts what was sent, so a
+/// client cannot pass it by repeating rooms.
+pub(crate) fn dedupe_rooms(
+    rooms: Vec<RoomRefDto>,
+    max: usize,
+) -> Result<Vec<(Uuid, String)>, ApiError> {
+    if rooms.len() > max {
         return Err(ApiError::bad_request(format!(
-            "at most {MAX_PREVIEW_ROOMS} rooms per request"
+            "at most {max} rooms per request"
         )));
     }
     let mut seen = std::collections::HashSet::with_capacity(rooms.len());

@@ -489,6 +489,10 @@ pub enum EphemeralCall {
         room_id: String,
         event_id: String,
     },
+    MarkRead {
+        account_id: Uuid,
+        room_id: String,
+    },
     Typing {
         account_id: Uuid,
         room_id: String,
@@ -564,6 +568,19 @@ impl EphemeralSender for StubEphemeral {
             event_id: event_id.to_owned(),
         });
         self.outcome.to_result()
+    }
+
+    async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        _time_left: std::time::Duration,
+    ) -> Result<String, SendError> {
+        self.calls.lock().unwrap().push(EphemeralCall::MarkRead {
+            account_id,
+            room_id: room_id.to_owned(),
+        });
+        self.outcome.to_result().map(|()| "$newest".to_owned())
     }
 
     async fn send_typing_notice(

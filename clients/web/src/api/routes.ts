@@ -123,6 +123,7 @@ export const API_ROUTES = [
   '/v1/push/registrations/{id}',
   '/v1/rooms',
   '/v1/rooms/previews',
+  '/v1/rooms/read',
   '/v1/search',
   '/v1/status',
 ] as const satisfies readonly (keyof paths)[]

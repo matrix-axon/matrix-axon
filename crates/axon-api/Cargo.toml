@@ -74,7 +74,7 @@ aws-lc-rs = "1.18"
 # DB-gated HTTP integration test: drive the real router with tower's oneshot,
 # seed/clean up directly through the pool. The WS test additionally binds a real
 # listener and connects a tungstenite client over a TCP socket.
-tokio             = { workspace = true, features = ["macros", "rt-multi-thread", "net"] }
+tokio             = { workspace = true, features = ["macros", "rt-multi-thread", "net", "test-util"] }
 # `connect` gives connect_async over plain ws:// (no TLS feature needed for the
 # loopback test listener).
 tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }

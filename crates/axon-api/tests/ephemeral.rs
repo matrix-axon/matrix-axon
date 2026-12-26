@@ -120,6 +120,58 @@ async fn read_receipt_routes_to_sender_and_envelope_result() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn marking_rooms_read_answers_each_room_once_in_order() {
+    let store = store().await;
+    let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+    // One room under two accounts, and a repeat.
+    let request = json!({ "rooms": [
+        { "account_id": first, "room_id": "!a:localhost" },
+        { "account_id": second, "room_id": "!a:localhost" },
+        { "account_id": first, "room_id": "!a:localhost" },
+    ] });
+
+    let stub = Arc::new(StubEphemeral::ok());
+    let ok = app(store.clone(), stub.clone());
+    let (status, body) = send(&ok, "POST", "/v1/rooms/read", Some(request.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["data"],
+        json!([
+            { "account_id": first, "room_id": "!a:localhost", "event_id": "$newest" },
+            { "account_id": second, "room_id": "!a:localhost", "event_id": "$newest" },
+        ])
+    );
+    let mark = |account_id| EphemeralCall::MarkRead {
+        account_id,
+        room_id: "!a:localhost".to_owned(),
+    };
+    assert_eq!(stub.calls(), vec![mark(first), mark(second)]);
+
+    // A room that fails is that room's result, not the request's.
+    let refusing = StubEphemeral::failing(EphemeralOutcome::Upstream("no".into()));
+    let failing = app(store, Arc::new(refusing));
+    let (status, body) = send(&failing, "POST", "/v1/rooms/read", Some(request)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"][1]["error"]["code"], "bad_gateway");
+    assert_eq!(body["data"][1].get("event_id"), None);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn marking_too_many_rooms_read_sends_nothing() {
+    let stub = Arc::new(StubEphemeral::ok());
+    let app = app(store().await, stub.clone());
+    // Repeats count toward the cap.
+    let room = json!({ "account_id": Uuid::new_v4(), "room_id": "!a:localhost" });
+    let request = json!({ "rooms": vec![room; 101] });
+    let (status, body) = send(&app, "POST", "/v1/rooms/read", Some(request)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "bad_request");
+    assert_eq!(stub.calls(), vec![]);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn typing_notice_routes_to_sender_and_envelope_result() {
     let store = store().await;
     let stub = Arc::new(StubEphemeral::ok());

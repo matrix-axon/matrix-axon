@@ -96,6 +96,11 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// The wire error alone, for a batch that reports one per item.
+    pub(crate) fn into_body(self) -> ErrorBody {
+        self.body.error
+    }
+
     /// Secret-safe structured diagnostics; messages can contain private input.
     pub(crate) fn diagnostics(&self) -> (u16, &str) {
         (self.status.as_u16(), &self.body.error.code)
@@ -369,6 +374,15 @@ impl From<crate::sender::SendError> for ApiError {
                 "the account's push rules changed during the write; read the settings again",
             ),
             SendError::NotFound(msg) => ApiError::not_found(msg),
+            SendError::NoEvents => ApiError::new(
+                StatusCode::CONFLICT,
+                "no_events",
+                "the server holds no events for this room, so there is nothing to mark read",
+            ),
+            SendError::Internal(msg) => {
+                tracing::error!(error = %msg, "internal error serving request");
+                ApiError::internal()
+            }
             SendError::Forbidden(msg) => ApiError::forbidden(msg),
             SendError::Unavailable(msg) => ApiError::service_unavailable(msg),
             SendError::Invalid(msg) => ApiError::bad_request(msg),
@@ -588,12 +602,34 @@ mod tests {
     use crate::sender::SendError;
 
     async fn body(refusal: SendTrustRefusal) -> (StatusCode, Value) {
-        let response = ApiError::from(SendError::TrustRefused(refusal)).into_response();
+        answer(SendError::TrustRefused(refusal)).await
+    }
+
+    async fn answer(error: SendError) -> (StatusCode, Value) {
+        let response = ApiError::from(error).into_response();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), 4096)
             .await
             .unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// The cause of an internal failure can carry SQL detail.
+    #[tokio::test]
+    async fn an_internal_send_error_does_not_reach_the_client() {
+        let (status, body) = answer(SendError::Internal("relation \"events\"".into())).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body,
+            json!({ "error": { "code": "internal", "message": "internal server error" } })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_room_with_no_events_is_a_409_and_not_a_missing_room() {
+        let (status, body) = answer(SendError::NoEvents).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "no_events");
     }
 
     /// ADR 0136 decision 7: each refusal is a 409 with its stable code, and

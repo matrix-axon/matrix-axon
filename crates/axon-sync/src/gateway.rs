@@ -435,6 +435,32 @@ fn check_self_demotion_guardrail(
     Ok(())
 }
 
+/// The newest event matrix-sdk has loaded for `room`, which is the last one its
+/// unread counts cover. In memory only: that is what the counts are computed
+/// over. `None` when nothing is loaded.
+///
+/// A cache that cannot be read is an error, not `None`: the counts may cover
+/// events nobody here can name, and a receipt on an older one would report the
+/// room read while its badge stays.
+async fn newest_cached_event(room: &Room) -> Result<Option<OwnedEventId>, GatewayError> {
+    let room_id = room.room_id();
+    let client = room.client();
+    // `None` only when the client was built without the event cache, which
+    // Axon's builders never do.
+    let Some(event_cache) = client.event_cache() else {
+        return Ok(None);
+    };
+    let newest = async {
+        let (cache, _drop_handles) = event_cache.room(room_id).await?;
+        cache
+            .rfind_map_event_in_memory_by(|event| event.event_id().map(ToOwned::to_owned))
+            .await
+    };
+    newest
+        .await
+        .map_err(|err| GatewayError::Internal(format!("reading the room event cache: {err}")))
+}
+
 /// Parse a Matrix event id targeted by a mutation, mapping a malformed one to
 /// [`GatewayError::Invalid`] (a clean `400`) instead of letting it reach the
 /// homeserver. Shared by every method that addresses an existing event: edit,
@@ -2443,6 +2469,57 @@ impl SdkGateway {
     ) -> Result<(), GatewayError> {
         let room = self.room(account_id, room_id).await?;
         let event_id = parse_event_id(event_id)?;
+        self.send_receipts(account_id, room_id, &room, event_id)
+            .await
+    }
+
+    /// Mark a room read without a client having displayed it, and return the
+    /// event the receipt named (ADR 0153).
+    ///
+    /// The user asked to clear the room whatever is in it, so there is nothing
+    /// displayed to respect and the target is the room's newest event. That is
+    /// the newest one in matrix-sdk's event cache, because the unread counts
+    /// are computed over the same events in the same order: a receipt there
+    /// leaves nothing after it to count. A room whose events matrix-sdk has not
+    /// loaded falls back to the last arrival Axon stored. If the cache cannot
+    /// be read the room fails instead, so its badge stays and can be retried.
+    pub async fn mark_room_read(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<String, GatewayError> {
+        let room = self.room(account_id, room_id).await?;
+        let event_id = match newest_cached_event(&room).await? {
+            Some(event_id) => event_id,
+            None => {
+                let stored = self
+                    .store
+                    .newest_arrival(account_id, room_id)
+                    .await
+                    .map_err(|err| {
+                        GatewayError::Internal(format!("reading the newest stored event: {err}"))
+                    })?
+                    .ok_or_else(|| GatewayError::NoEvents(room_id.to_owned()))?;
+                tracing::debug!(
+                    %account_id, %room_id, event_id = %stored,
+                    "marking a room read from stored events; matrix-sdk holds none"
+                );
+                parse_event_id(&stored)?
+            }
+        };
+        self.send_receipts(account_id, room_id, &room, event_id.clone())
+            .await?;
+        Ok(event_id.to_string())
+    }
+
+    /// Send the public read receipt and the fully-read marker for `event_id`.
+    async fn send_receipts(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        room: &Room,
+        event_id: OwnedEventId,
+    ) -> Result<(), GatewayError> {
         let receipts = Receipts::new()
             .fully_read_marker(event_id.clone())
             .public_read_receipt(event_id);
@@ -6485,12 +6562,18 @@ mod disowned_room_tests {
         account_id: Uuid,
         request_config: matrix_sdk::config::RequestConfig,
     ) -> (SdkGateway, ClientManager) {
+        gateway_around(restored_client(addr, request_config).await, account_id).await
+    }
+
+    /// A gateway whose account uses `client`.
+    pub(super) async fn gateway_around(
+        client: Client,
+        account_id: Uuid,
+    ) -> (SdkGateway, ClientManager) {
         let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
         let store = Store::connect(&url, 5).await.expect("connect + migrate");
         let manager = ClientManager::new(store.clone(), axon_core::SyncConfig::default());
-        manager
-            .inject_for_test(account_id, restored_client(addr, request_config).await)
-            .await;
+        manager.inject_for_test(account_id, client).await;
 
         let (live_tx, _rx) = broadcast::channel(16);
         (SdkGateway::new(manager.clone(), store, live_tx), manager)
@@ -6509,6 +6592,11 @@ mod disowned_room_tests {
             .build()
             .await
             .expect("client against the stand-in homeserver");
+        restore_session(&client).await;
+        client
+    }
+
+    pub(super) async fn restore_session(client: &Client) {
         client
             .matrix_auth()
             .restore_session(
@@ -6527,7 +6615,6 @@ mod disowned_room_tests {
             )
             .await
             .expect("restore a session so the leave is actually sent");
-        client
     }
 
     #[tokio::test]
@@ -8054,5 +8141,207 @@ mod direct_tests {
         assert!(matches!(err, GatewayError::RoomNotFound(_)), "{err:?}");
         assert_eq!(f.upstream(), (None, 0));
         f.store.delete_account_row(f.account_id).await.unwrap();
+    }
+}
+
+/// Marking a room read unopened (ADR 0153) through a real [`SdkGateway`],
+/// against a stand-in homeserver that serves one sync and records the receipts.
+#[cfg(test)]
+mod mark_room_read_tests {
+    use std::sync::{Arc, Mutex};
+
+    use axon_store::NewEvent;
+    use axum::body::Bytes;
+    use axum::http::{StatusCode, Uri};
+    use axum::response::IntoResponse;
+    use axum::{Json, Router};
+    use matrix_sdk::config::SyncSettings;
+    use serde_json::{json, Value};
+
+    use super::disowned_room_tests::{gateway_around, gateway_for, restore_session, serve};
+    use super::*;
+
+    const ROOM: &str = "!unread:localhost";
+    const BOB: &str = "@bob:localhost";
+
+    /// Joins [`ROOM`], syncs `timeline` in it once, and accepts read markers.
+    fn homeserver(timeline: Vec<Value>, receipts: Arc<Mutex<Vec<Value>>>) -> Router {
+        Router::new().fallback(move |uri: Uri, body: Bytes| {
+            let receipts = receipts.clone();
+            let timeline = timeline.clone();
+            async move {
+                let path = uri.path();
+                if path.ends_with("/read_markers") {
+                    let body = serde_json::from_slice(&body).expect("receipt body");
+                    receipts.lock().unwrap().push(body);
+                    Json(json!({})).into_response()
+                } else if path.ends_with("/sync") {
+                    Json(json!({
+                        "next_batch": "1",
+                        "rooms": { "join": { ROOM: { "timeline": { "events": timeline } } } },
+                    }))
+                    .into_response()
+                } else {
+                    let error = json!({ "errcode": "M_NOT_FOUND", "error": "absent" });
+                    (StatusCode::NOT_FOUND, Json(error)).into_response()
+                }
+            }
+        })
+    }
+
+    fn message(id: &str, origin_ts: i64) -> Value {
+        json!({
+            "type": "m.room.message", "event_id": id, "sender": BOB,
+            "origin_server_ts": origin_ts,
+            "content": { "msgtype": "m.text", "body": "hi" },
+        })
+    }
+
+    async fn new_account() -> Uuid {
+        let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for these tests");
+        let store = Store::connect(&url, 2).await.expect("connect + migrate");
+        let user = format!("@unread-{}:localhost", Uuid::new_v4());
+        let account = store.upsert_account(&user, "http://hs").await.unwrap();
+        account.account_id
+    }
+
+    /// Store a message in [`ROOM`], as sync would have.
+    async fn store_message(gateway: &SdkGateway, account_id: Uuid, event_id: &str) {
+        let raw = message(event_id, 5);
+        let event = NewEvent {
+            event_id,
+            room_id: ROOM,
+            account_id,
+            sender: BOB,
+            origin_ts: 5,
+            event_type: "m.room.message",
+            content: Some(raw["content"].clone()),
+            raw_event: raw,
+            megolm_session_id: None,
+            redacts: None,
+            relates_to: None,
+            decrypted_body_text: Some("hi"),
+        };
+        gateway.store.upsert_event(&event).await.unwrap();
+    }
+
+    /// A gateway for a new account that has synced `timeline`, and its receipts.
+    async fn synced(timeline: Vec<Value>) -> (SdkGateway, Uuid, Arc<Mutex<Vec<Value>>>) {
+        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let events = timeline.len();
+        let addr = serve(homeserver(timeline, receipts.clone())).await;
+        let account_id = new_account().await;
+        let (gateway, manager) = gateway_for(addr, account_id).await;
+        let client = manager.cached(account_id).expect("injected client");
+        assert!(client.event_cache().is_some());
+        sync_into_cache(&client, events).await;
+        (gateway, account_id, receipts)
+    }
+
+    /// Sync [`ROOM`] and its `events` events once.
+    async fn sync_into_cache(client: &Client, events: usize) {
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+        // The cache takes the sync's events in a task of its own.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while events > 0 && newest_cached_event(&room).await.unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the synced events reach the event cache");
+    }
+
+    fn both_receipts(event_id: &str) -> Value {
+        json!({ "m.fully_read": event_id, "m.read": event_id })
+    }
+
+    /// The last delivered event is a hidden kind and stamped older than the
+    /// message before it. The room list's `last_event_id` names neither fact,
+    /// and a receipt on the message would leave the event unread.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn the_receipt_names_the_last_delivered_event_whatever_it_is() {
+        let topic = json!({
+            "type": "m.room.topic", "state_key": "", "event_id": "$topic", "sender": BOB,
+            "origin_server_ts": 1, "content": { "topic": "new" },
+        });
+        let timeline = vec![message("$first", 10), message("$second", 20), topic];
+        let (gateway, account_id, receipts) = synced(timeline).await;
+
+        let named = gateway.mark_room_read(account_id, ROOM).await.unwrap();
+
+        assert_eq!(named, "$topic");
+        assert_eq!(*receipts.lock().unwrap(), vec![both_receipts("$topic")]);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_room_matrix_sdk_has_no_events_for_uses_the_last_stored_one() {
+        let (gateway, account_id, receipts) = synced(vec![]).await;
+        // Nothing anywhere to name.
+        let refused = gateway.mark_room_read(account_id, ROOM).await;
+        assert!(matches!(refused, Err(GatewayError::NoEvents(_))));
+        assert!(receipts.lock().unwrap().is_empty());
+
+        store_message(&gateway, account_id, "$stored").await;
+
+        let named = gateway.mark_room_read(account_id, ROOM).await.unwrap();
+
+        assert_eq!(named, "$stored");
+        assert_eq!(*receipts.lock().unwrap(), vec![both_receipts("$stored")]);
+    }
+
+    /// The account is connected, so this is not the retryable `NotConnected`
+    /// that `From<SyncError>` makes of a store error.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_failed_read_of_the_stored_events_is_an_internal_error() {
+        let (gateway, account_id, receipts) = synced(vec![]).await;
+        gateway.store.read_pool().close().await;
+
+        let failed = gateway.mark_room_read(account_id, ROOM).await;
+
+        assert!(
+            matches!(failed, Err(GatewayError::Internal(_))),
+            "{failed:?}"
+        );
+        assert!(receipts.lock().unwrap().is_empty());
+    }
+
+    /// The stored event may be older than what the unread count covers, and a
+    /// receipt on it would report the room read while the badge stays.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn an_unreadable_event_cache_fails_the_room_and_names_no_stored_event() {
+        let receipts = Arc::new(Mutex::new(Vec::new()));
+        let timeline = vec![message("$cached", 10)];
+        let addr = serve(homeserver(timeline, receipts.clone())).await;
+        let account_id = new_account().await;
+        // On disk, because closing the SDK's in-memory store does nothing.
+        let dir = tempfile::tempdir().unwrap();
+        let client = Client::builder()
+            .homeserver_url(format!("http://{addr}"))
+            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+            .sqlite_store_with_config_and_cache_path(
+                matrix_sdk::SqliteStoreConfig::new(dir.path()),
+                None::<&std::path::Path>,
+            )
+            .build()
+            .await
+            .unwrap();
+        restore_session(&client).await;
+        sync_into_cache(&client, 1).await;
+        client.event_cache_store().close().await.unwrap();
+        let (gateway, _manager) = gateway_around(client, account_id).await;
+        store_message(&gateway, account_id, "$stored").await;
+
+        let failed = gateway.mark_room_read(account_id, ROOM).await;
+
+        assert!(
+            matches!(failed, Err(GatewayError::Internal(_))),
+            "{failed:?}"
+        );
+        assert!(receipts.lock().unwrap().is_empty());
     }
 }

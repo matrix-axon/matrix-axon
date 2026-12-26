@@ -656,6 +656,13 @@ fn routes(state: AppState) -> Router {
             "/v1/accounts/{account_id}/rooms/{room_id}/read",
             post(routes::ephemeral::send_read_receipt),
         )
+        // The same receipts for many rooms the user cleared unopened (ADR 0153).
+        .route(
+            "/v1/rooms/read",
+            post(routes::ephemeral::mark_rooms_read).layer(DefaultBodyLimit::max(
+                routes::ephemeral::MARK_READ_MAX_BODY_BYTES,
+            )),
+        )
         .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/typing",
             put(routes::ephemeral::send_typing_notice),

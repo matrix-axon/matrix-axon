@@ -2917,6 +2917,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/rooms/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark many rooms read
+         * @description Mark up to 100 rooms read without opening them, for a user who asks to
+         *     clear their unread rooms. Each room gets the public read receipt and the
+         *     private fully-read marker, as from `POST …/rooms/{room_id}/read`.
+         *
+         *     Unlike that route, the client names no event: the server uses the newest
+         *     one it holds, so everything in the room when the request is handled is
+         *     marked read, displayed or not (ADR 0153). Send only rooms the user asked to
+         *     clear.
+         *
+         *     Rooms succeed or fail one by one, in request order, and a room named twice
+         *     is answered once. The request answers within about 30 seconds; rooms not
+         *     finished by then report `gateway_timeout`. It keeps going if the client
+         *     disconnects.
+         */
+        post: operations["mark_rooms_read"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/search": {
         parameters: {
             query?: never;
@@ -4683,6 +4715,21 @@ export interface components {
                 provider?: string | null;
                 /** @description When it was revoked, RFC 3339; null while it has not been. */
                 revoked_at?: string | null;
+            }[];
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_Vec_MarkRoomReadResultDto: {
+            data: {
+                /**
+                 * Format: uuid
+                 * @description Axon account the room belongs to.
+                 */
+                account_id: string;
+                error?: null | components["schemas"]["ErrorBody"];
+                /** @description The event the receipt named, once the homeserver accepted it. */
+                event_id?: string | null;
+                /** @description Matrix room ID. */
+                room_id: string;
             }[];
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -6493,6 +6540,27 @@ export interface components {
             provider?: string | null;
             /** @description When it was revoked, RFC 3339; null while it has not been. */
             revoked_at?: string | null;
+        };
+        /**
+         * @description What marking one room read came to (`POST /v1/rooms/read`; ADR 0153).
+         *     Exactly one of `event_id` and `error` is present.
+         */
+        MarkRoomReadResultDto: {
+            /**
+             * Format: uuid
+             * @description Axon account the room belongs to.
+             */
+            account_id: string;
+            error?: null | components["schemas"]["ErrorBody"];
+            /** @description The event the receipt named, once the homeserver accepted it. */
+            event_id?: string | null;
+            /** @description Matrix room ID. */
+            room_id: string;
+        };
+        /** @description Body of `POST /v1/rooms/read`: the rooms to mark read (ADR 0153). */
+        MarkRoomsReadRequest: {
+            /** @description The rooms, at most 100. Repeats are answered once. */
+            rooms: components["schemas"]["RoomRefDto"][];
         };
         /**
          * @description Replayable, presentation-safe state of one browser sign-in. Optional
@@ -17639,6 +17707,59 @@ export interface operations {
                 };
             };
             /** @description The body is larger than 32 KiB */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    mark_rooms_read: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MarkRoomsReadRequest"];
+            };
+        };
+        responses: {
+            /** @description One result per room, in request order */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_Vec_MarkRoomReadResultDto"];
+                };
+            };
+            /** @description More than 100 rooms, or a malformed body */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The body is larger than 64 KiB */
             413: {
                 headers: {
                     [name: string]: unknown;
