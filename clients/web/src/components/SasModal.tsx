@@ -181,18 +181,22 @@ export function SasModal() {
                     : 'Cancel'}
               </button>
             )}
-            {flow.needsAccept && flow.stage === 'waiting' && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (flow.flowId !== null) {
-                    void verification.accept(flow.accountId, flow.flowId)
-                  }
-                }}
-              >
-                Accept
-              </button>
-            )}
+            {/* Stays in its place once clicked. Otherwise Cancel would move
+                there, under the second click of a double-click. */}
+            {(flow.needsAccept || flow.acceptState !== undefined) &&
+              flow.stage === 'waiting' && (
+                <button
+                  type="button"
+                  aria-disabled={!flow.needsAccept}
+                  onClick={() => {
+                    if (flow.needsAccept && flow.flowId !== null) {
+                      void verification.accept(flow.accountId, flow.flowId)
+                    }
+                  }}
+                >
+                  {flow.needsAccept ? 'Accept' : 'Accepted'}
+                </button>
+              )}
             {flow.stage === 'compare' && (
               <button
                 type="button"

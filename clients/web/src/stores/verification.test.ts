@@ -1233,6 +1233,87 @@ describe('accepting an incoming request', () => {
     expect(verification.inbox.value[0].error).not.toBeNull()
   })
 
+  it('forgets a Decline that failed to send once the user accepts', async () => {
+    let cancels = 0
+    server.use(
+      http.post(`${LIST}/:flowId/cancel`, () => {
+        cancels += 1
+        return HttpResponse.error()
+      }),
+      http.post(ACCEPT, () => new HttpResponse(null, { status: 204 })),
+    )
+    const verification = incoming()
+    await verification.requestCancel(`${ACCOUNT}\0$flow`)
+    expect(cancels).toBe(1)
+
+    await verification.accept(ACCOUNT, '$flow')
+    verification.noteFrame(
+      ACCOUNT,
+      'requested',
+      payload({ needsAccept: false }),
+    )
+    // A cancel would reach the handler only after a few more tasks.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(cancels).toBe(1)
+    expect(verification.inbox.value).toHaveLength(1)
+  })
+
+  it('does not ask again when only the answer to the accept got lost', async () => {
+    const answers: (() => void)[] = []
+    server.use(
+      http.post(ACCEPT, async () => {
+        await new Promise<void>((resolve) => answers.push(resolve))
+        return HttpResponse.error()
+      }),
+      http.get(LIST, () =>
+        HttpResponse.json({
+          data: [flowDto({ stage: 'ready', needs_accept: false })],
+        }),
+      ),
+    )
+    const verification = incoming()
+    const accepting = verification.accept(ACCOUNT, '$flow')
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    verification.noteFrame(
+      ACCOUNT,
+      'requested',
+      payload({ needsAccept: false }),
+    )
+    answers[0]()
+
+    expect((await accepting).ok).toBe(false)
+    expect(verification.inbox.value[0]).toMatchObject({
+      needsAccept: false,
+      error: null,
+    })
+  })
+
+  it('clears the error once the server reports a failed accept as done', async () => {
+    let accepted = false
+    server.use(
+      http.post(ACCEPT, () => HttpResponse.error()),
+      http.get(LIST, () =>
+        HttpResponse.json({
+          data: [
+            flowDto({
+              stage: accepted ? 'ready' : 'requested',
+              needs_accept: !accepted,
+            }),
+          ],
+        }),
+      ),
+    )
+    const verification = incoming()
+    await verification.accept(ACCOUNT, '$flow')
+    expect(verification.inbox.value[0].error).not.toBeNull()
+    accepted = true
+    await verification.refresh(ACCOUNT)
+    expect(verification.inbox.value[0]).toMatchObject({
+      needsAccept: false,
+      error: null,
+    })
+  })
+
   it('ends a request whose accept the server refused', async () => {
     const reason = 'Another device accepted the verification.'
     server.use(

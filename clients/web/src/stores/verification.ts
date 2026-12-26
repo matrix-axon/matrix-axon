@@ -38,6 +38,11 @@ export interface VerificationFlow {
    * snapshot cannot ask again; only a failed accept sets it back.
    */
   needsAccept: boolean
+  /**
+   * What became of the user's **Accept** here: on its way, known to the server,
+   * or failed. Unset until the user accepts.
+   */
+  acceptState?: 'sending' | 'sent' | 'failed'
   /** Cancel clicked (or Decline) before flowId existed; send cancel on bind. */
   cancelRequested: boolean
   /** Set on a flow started here: keys it until the server names its flowId. */
@@ -412,6 +417,25 @@ function crossUserOf(
 }
 
 /**
+ * Apply what the server says about `needsAccept`. Once it no longer waits, the
+ * request is accepted, whatever our own call reports, so its error goes too.
+ */
+function withServerAsking(
+  flow: VerificationFlow,
+  asking: boolean,
+): VerificationFlow {
+  if (asking) {
+    return flow
+  }
+  return {
+    ...flow,
+    needsAccept: false,
+    acceptState: flow.acceptState === undefined ? undefined : 'sent',
+    error: flow.acceptState === 'failed' ? null : flow.error,
+  }
+}
+
+/**
  * SAS verification store (ADR 0027/0028 web consumer).
  *
  * Flows are ephemeral and in-memory only. GET is the source of truth; WS
@@ -695,10 +719,9 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     }
     const identified = withIdentity(
       {
-        ...base,
+        ...withServerAsking(base, dto.needs_accept ?? false),
         flowId,
         direction: previous?.direction ?? direction,
-        needsAccept: base.needsAccept && (dto.needs_accept ?? false),
       },
       userId,
       deviceId,
@@ -1053,7 +1076,15 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     if (!flow.needsAccept) {
       return { ok: true }
     }
-    put({ ...flow, needsAccept: false, error: null })
+    // A Decline that failed to send would otherwise go out with the next frame,
+    // and cancel what the user accepts now.
+    put({
+      ...flow,
+      needsAccept: false,
+      acceptState: 'sending',
+      cancelRequested: false,
+      error: null,
+    })
 
     let message: string
     try {
@@ -1064,6 +1095,10 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
         },
       )
       if (apiError === undefined && response.ok) {
+        const accepted = flowMap.get(key)
+        if (accepted !== undefined) {
+          put({ ...accepted, acceptState: 'sent' })
+        }
         return { ok: true }
       }
       message =
@@ -1075,7 +1110,16 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
     }
     const current = flowMap.get(key)
     if (current !== undefined && current.stage === 'waiting') {
-      put({ ...current, needsAccept: true, error: message })
+      // `sent` here means that the server took the accept and only its answer
+      // got lost. Then there is nothing to ask again.
+      if (current.acceptState === 'sending') {
+        put({
+          ...current,
+          needsAccept: true,
+          acceptState: 'failed',
+          error: message,
+        })
+      }
       // The request may be gone, or accepted after all: ask the server.
       void refresh(accountId)
     }
@@ -1244,10 +1288,7 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       return
     }
 
-    flow = {
-      ...flow,
-      needsAccept: flow.needsAccept && payload.needsAccept === true,
-    }
+    flow = withServerAsking(flow, payload.needsAccept === true)
 
     if (kind === 'requested') {
       // `compare` belongs here too: a replayed request frame must not rewind a
