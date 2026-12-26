@@ -1649,14 +1649,27 @@ async fn accept_request(
     flow_id: &str,
 ) -> Result<(), &'static str> {
     let account_id = ctx.account_id;
+    // The SDK reports success for a request that no longer waits, without
+    // sending anything.
+    let waited = needs_accept(request);
     match tokio::time::timeout(DRIVER_SEND_TIMEOUT, request.accept_with_methods(sas_only())).await {
         Ok(Ok(())) => {
-            tracing::info!(
-                %account_id,
-                %flow_id,
-                state = request_state_label(&request.state()),
-                "accepted incoming verification request"
-            );
+            let state = request.state();
+            if waited && !matches!(state, VerificationRequestState::Cancelled(_)) {
+                tracing::info!(
+                    %account_id,
+                    %flow_id,
+                    state = request_state_label(&state),
+                    "accepted incoming verification request"
+                );
+            } else {
+                tracing::debug!(
+                    %account_id,
+                    %flow_id,
+                    state = request_state_label(&state),
+                    "nothing to accept: the verification request no longer waits"
+                );
+            }
             Ok(())
         }
         Ok(Err(err)) => {

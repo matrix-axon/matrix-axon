@@ -65,7 +65,8 @@ Cross-user is added *alongside* self-verification, not by relaxing the to-device
 - A new room-event handler `on_incoming_room_request` handles `m.room.message` /
   `m.key.verification.request`. For a cross-user sender (`ev.sender != our user_id`) the
   SDK stores the request normally and `get_verification_request()` returns `Some`; the
-  handler accepts it through the existing `drive_request`. A self-verification-by-room
+  handler hands it to the existing `drive_request`, which waits for the user to accept it
+  (see the #306 amendment above). A self-verification-by-room
   fallback is also supported for clients (e.g. Element) that send self-verification as a
   room event — the SDK's `event_sent_from_us` guard drops those, so the handler responds
   with an outgoing to-device request to the sending device (the workaround documented in
