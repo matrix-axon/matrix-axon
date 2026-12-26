@@ -2982,6 +2982,10 @@ pub struct FlowDto {
     pub decimals: Option<[u16; 3]>,
     /// The cancel reason, for a cancelled flow.
     pub cancel_reason: Option<String>,
+    /// Whether the other side made this request and it waits for
+    /// `POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request
+    /// can also be accepted on another of their devices.
+    pub needs_accept: bool,
 }
 
 impl From<crate::verification::FlowSummary> for FlowDto {
@@ -3002,6 +3006,7 @@ impl From<crate::verification::FlowSummary> for FlowDto {
             }),
             decimals: f.decimals.map(|(a, b, c)| [a, b, c]),
             cancel_reason: f.cancel_reason,
+            needs_accept: f.needs_accept,
         }
     }
 }

@@ -10348,6 +10348,90 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/verify/{flow_id}/accept": {
+      "post": {
+        "tags": [
+          "verification"
+        ],
+        "summary": "Accept a verification request",
+        "description": "Accept a request that the other side made: a flow with `needs_accept` set.\nMatrix sends such a request to all of the user's devices, and the first one to\naccept it continues the verification, so call this only when the user chose to\nverify here. Returns `204` once the accept is sent; the emoji arrive\nasynchronously (`verification.sas`). Idempotent.",
+        "operationId": "accept_verification",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "flow_id",
+            "in": "path",
+            "description": "Verification transaction id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Accept sent (or already accepted)"
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such account or flow",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The flow has ended, another device accepted it, or this account started it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error sending the accept; the flow is cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/verify/{flow_id}/cancel": {
       "post": {
         "tags": [
@@ -13912,7 +13996,8 @@
             "required": [
               "flow_id",
               "user_id",
-              "stage"
+              "stage",
+              "needs_accept"
             ],
             "properties": {
               "cancel_reason": {
@@ -13954,6 +14039,10 @@
               "flow_id": {
                 "type": "string",
                 "description": "The verification transaction id."
+              },
+              "needs_accept": {
+                "type": "boolean",
+                "description": "Whether the other side made this request and it waits for\n`POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request\ncan also be accepted on another of their devices."
               },
               "stage": {
                 "$ref": "#/components/schemas/FlowStageDto",
@@ -16028,7 +16117,8 @@
               "required": [
                 "flow_id",
                 "user_id",
-                "stage"
+                "stage",
+                "needs_accept"
               ],
               "properties": {
                 "cancel_reason": {
@@ -16070,6 +16160,10 @@
                 "flow_id": {
                   "type": "string",
                   "description": "The verification transaction id."
+                },
+                "needs_accept": {
+                  "type": "boolean",
+                  "description": "Whether the other side made this request and it waits for\n`POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request\ncan also be accepted on another of their devices."
                 },
                 "stage": {
                   "$ref": "#/components/schemas/FlowStageDto",
@@ -19059,7 +19153,8 @@
         "required": [
           "flow_id",
           "user_id",
-          "stage"
+          "stage",
+          "needs_accept"
         ],
         "properties": {
           "cancel_reason": {
@@ -19101,6 +19196,10 @@
           "flow_id": {
             "type": "string",
             "description": "The verification transaction id."
+          },
+          "needs_accept": {
+            "type": "boolean",
+            "description": "Whether the other side made this request and it waits for\n`POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request\ncan also be accepted on another of their devices."
           },
           "stage": {
             "$ref": "#/components/schemas/FlowStageDto",

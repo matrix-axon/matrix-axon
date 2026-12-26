@@ -8,7 +8,8 @@
 //!
 //! SAS is an asynchronous, multi-step protocol, so the surface is a small state
 //! machine: [`start`](VerificationService::start) kicks a flow off and returns
-//! its `flow_id`; [`confirm`](VerificationService::confirm) /
+//! its `flow_id`; [`accept`](VerificationService::accept) /
+//! [`confirm`](VerificationService::confirm) /
 //! [`cancel`](VerificationService::cancel) advance or end it; and
 //! [`get`](VerificationService::get) / [`list`](VerificationService::list) read
 //! replayable per-flow state, which is how a client that dropped its `/v1/ws`
@@ -87,6 +88,9 @@ pub struct FlowSummary {
     pub decimals: Option<(u16, u16, u16)>,
     /// The cancel reason, for a `Cancelled` flow.
     pub cancel_reason: Option<String>,
+    /// The peer made this request and it waits for
+    /// [`accept`](VerificationService::accept).
+    pub needs_accept: bool,
 }
 
 /// Drives an interactive SAS device-verification flow at runtime. Implemented
@@ -119,6 +123,13 @@ pub trait VerificationService: Send + Sync {
     /// Read one flow's replayable state. An unknown account or an unknown/expired
     /// flow is [`NotFound`](VerifyError::NotFound).
     async fn get(&self, account_id: Uuid, flow_id: &str) -> Result<FlowSummary, VerifyError>;
+
+    /// Accept a request that the peer made ([`FlowSummary::needs_accept`]). Axon
+    /// never does that on its own, because the user may want to answer on another
+    /// device. Idempotent — accepting an already-accepted flow succeeds; a flow
+    /// that ended, or that this account started, is a
+    /// [`Conflict`](VerifyError::Conflict).
+    async fn accept(&self, account_id: Uuid, flow_id: &str) -> Result<(), VerifyError>;
 
     /// Confirm that the SAS matches, sending this side's MAC. Requires the flow to
     /// have reached the SAS stage ([`Conflict`](VerifyError::Conflict) otherwise).

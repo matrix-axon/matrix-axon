@@ -115,6 +115,38 @@ pub async fn get_flow(
     Ok(ApiResponse::new(FlowDto::from(flow)))
 }
 
+/// Accept a verification request
+///
+/// Accept a request that the other side made: a flow with `needs_accept` set.
+/// Matrix sends such a request to all of the user's devices, and the first one to
+/// accept it continues the verification, so call this only when the user chose to
+/// verify here. Returns `204` once the accept is sent; the emoji arrive
+/// asynchronously (`verification.sas`). Idempotent.
+#[utoipa::path(
+    post,
+    // `accept` is taken: a generated client would mix the two up.
+    operation_id = "accept_verification",
+    path = "/v1/accounts/{account_id}/verify/{flow_id}/accept",
+    params(
+        ("account_id" = Uuid, Path, description = "Axon account id"),
+        ("flow_id" = String, Path, description = "Verification transaction id"),
+    ),
+    responses(
+        (status = 204, description = "Accept sent (or already accepted)"),
+        (status = 404, description = "No such account or flow", body = crate::response::ErrorResponse),
+        (status = 409, description = "The flow has ended, another device accepted it, or this account started it", body = crate::response::ErrorResponse),
+        (status = 502, description = "Upstream homeserver error sending the accept; the flow is cancelled", body = crate::response::ErrorResponse),
+    ),
+    tag = "verification",
+)]
+pub async fn accept(
+    State(verify): State<Arc<dyn VerificationService>>,
+    Path((account_id, flow_id)): Path<(Uuid, String)>,
+) -> Result<StatusCode, ApiError> {
+    verify.accept(account_id, &flow_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Confirm a verification
 ///
 /// Confirm that the SAS matches, sending this side's MAC. Returns `204` once the

@@ -1,5 +1,8 @@
 # ADR 0027 — Interactive SAS verification: crate boundary and operations contract
 
+**Amended (#306):** Axon no longer accepts an incoming request by itself.
+See [Amendment: the user accepts the request](#amendment-the-user-accepts-the-request), which replaces the parts of §2 about `accept`.
+
 ## Context
 
 ADR 0011 settled axon's two E2EE key-acquisition paths. The recovery-key
@@ -72,6 +75,8 @@ depend on each other. The port *is* the boundary the directory comment used to
 ascribe to `axon-crypto`.
 
 ### 2. The operations contract is HTTP-only; `accept` is automatic
+
+*(The automatic `accept` is superseded by the [amendment](#amendment-the-user-accepts-the-request).)*
 
 The verification operations are exposed **as HTTP verbs only**:
 
@@ -157,6 +162,61 @@ Two consequences are **accepted for the pre-7b window**, not fixed here:
   verification channel is deferred to the 7b/WS-command work in (2); the read API
   is the durable source of truth in the interim.
 
+## Amendment: the user accepts the request
+
+§2 said that `accept` has no human decision behind it.
+That holds only for a request that names this one device.
+"Verify this session" in Element goes to every device the user has verified, and a request from another user goes to the direct message, where all devices see it.
+The first device to accept gets the verification, and the others are told that it is taken.
+
+Axon is always on and accepted within milliseconds, so it always won, also when nobody had an Axon client open.
+The user looked at Element, where the request had just failed ([issue 306](https://github.com/matrix-axon/matrix-axon/issues/306)).
+
+**Axon accepts a request only when a client asks it to.**
+
+- `POST …/verify/{flow_id}/accept` accepts a request that the peer made.
+  It is idempotent.
+  It returns `409` for a flow that has ended, that another device accepted, or that this account started.
+- `needs_accept` on `GET …/verify`, on `GET …/verify/{flow_id}` and on the `verification.requested` frame says that a flow waits for that.
+  The frame is sent again with `needs_accept: false` once a client has accepted, so that other clients stop asking.
+- A request that another device accepts ends with a `verification.cancelled` frame.
+- When a sync run stops, Axon does not cancel a request that nobody accepted, because the user may be about to accept it elsewhere.
+  Axon itself can no longer accept it: the request lived in the SDK client, which the next run replaces, and the homeserver normally does not deliver it again.
+  Clients therefore see the flow end, with a reason that points to another device.
+  Restoring the request into the new client would need another SDK patch, for a restart that falls within the 10 minutes a request lives.
+
+The two start delays in §2 still apply, counted from the accept.
+
+For a request in a room, the SDK did not notice that another of the user's devices had answered.
+The request stayed open for up to 10 minutes and cancelled the next one, so a retry failed too.
+A patch to the vendored SDK corrects that (`crates/third-party/README.md`).
+
+Alternatives we rejected:
+
+- **Accepting only while a client is connected.**
+  A connected client does not mean that the user is looking at it.
+  A TUI in a terminal multiplexer or a browser tab in the background would still take every request.
+- **Accepting after a delay.**
+  Any delay is either too short for a person or a long wait for the user who does want Axon, and two Axon servers would still both accept.
+- **Treating a request that went to one device differently.**
+  The recipient cannot tell: each device sees only its own copy.
+
+What this costs:
+
+- Verifying takes one more step in an Axon client.
+- **A client from before this change can no longer answer a request**, because it does not know about `accept`.
+  It shows the request as waiting until it expires.
+  It can still start a verification itself, but not while such a request waits.
+- **A verification started from Axon fails while a request from the same user waits for an answer.**
+  The SDK allows one verification per user at a time, and cancels both.
+  A second attempt then works.
+  Axon used to accept at once, so a request rarely stayed unanswered.
+
+One case is unchanged.
+Some clients verify the user's own devices through a room, and the SDK does not support that.
+Axon answers with a new request of its own to the sending device (ADR 0040 §1), without asking first.
+That does not take the original request away from another device.
+
 ## Consequences
 
 - `axon-crypto` stays an empty reserved crate. The earlier "thin verification
@@ -166,6 +226,7 @@ Two consequences are **accepted for the pre-7b window**, not fixed here:
 - The 7a spec's verification "operations" wording (WS commands; `accept`) is
   superseded by decision (2); `docs/mvp/implementation.md` is annotated to point
   here rather than rewritten, so the original intent stays legible.
+- Clients must offer the user to accept an incoming request (see the amendment).
 - Clients must implement the read-on-reconnect contract; they cannot treat the WS
   stream as a reliable verification transcript. This is the same lesson as ADR
   0020 (sync is never back-pressured by a client), applied to a trust-bearing

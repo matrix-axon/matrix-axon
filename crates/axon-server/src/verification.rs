@@ -77,6 +77,7 @@ fn map_state(state: SyncFlowState) -> FlowSummary {
         emoji: state.emoji,
         decimals: state.decimals,
         cancel_reason: state.cancel_reason,
+        needs_accept: state.needs_accept,
     }
 }
 
@@ -108,6 +109,10 @@ impl VerificationService for VerificationAdapter {
             .await
             .map(map_state)
             .map_err(map_err)
+    }
+
+    async fn accept(&self, account_id: Uuid, flow_id: &str) -> Result<(), VerifyError> {
+        self.0.accept(account_id, flow_id).await.map_err(map_err)
     }
 
     async fn confirm(&self, account_id: Uuid, flow_id: &str) -> Result<(), VerifyError> {

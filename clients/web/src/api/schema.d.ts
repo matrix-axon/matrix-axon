@@ -2223,6 +2223,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/verify/{flow_id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a verification request
+         * @description Accept a request that the other side made: a flow with `needs_accept` set.
+         *     Matrix sends such a request to all of the user's devices, and the first one to
+         *     accept it continues the verification, so call this only when the user chose to
+         *     verify here. Returns `204` once the accept is sent; the emoji arrive
+         *     asynchronously (`verification.sas`). Idempotent.
+         */
+        post: operations["accept_verification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/verify/{flow_id}/cancel": {
         parameters: {
             query?: never;
@@ -3555,6 +3579,12 @@ export interface components {
                 emoji?: components["schemas"]["EmojiDto"][] | null;
                 /** @description The verification transaction id. */
                 flow_id: string;
+                /**
+                 * @description Whether the other side made this request and it waits for
+                 *     `POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request
+                 *     can also be accepted on another of their devices.
+                 */
+                needs_accept: boolean;
                 /** @description The flow's current stage. */
                 stage: components["schemas"]["FlowStageDto"];
                 /**
@@ -4627,6 +4657,12 @@ export interface components {
                 emoji?: components["schemas"]["EmojiDto"][] | null;
                 /** @description The verification transaction id. */
                 flow_id: string;
+                /**
+                 * @description Whether the other side made this request and it waits for
+                 *     `POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request
+                 *     can also be accepted on another of their devices.
+                 */
+                needs_accept: boolean;
                 /** @description The flow's current stage. */
                 stage: components["schemas"]["FlowStageDto"];
                 /**
@@ -6028,6 +6064,12 @@ export interface components {
             emoji?: components["schemas"]["EmojiDto"][] | null;
             /** @description The verification transaction id. */
             flow_id: string;
+            /**
+             * @description Whether the other side made this request and it waits for
+             *     `POST …/verify/{flow_id}/accept`. Offer the choice to the user: the request
+             *     can also be accepted on another of their devices.
+             */
+            needs_accept: boolean;
             /** @description The flow's current stage. */
             stage: components["schemas"]["FlowStageDto"];
             /**
@@ -15847,6 +15889,67 @@ export interface operations {
             };
             /** @description No such account, or no such (live or recently-terminal) flow */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    accept_verification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Verification transaction id */
+                flow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accept sent (or already accepted) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such account or flow */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The flow has ended, another device accepted it, or this account started it */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upstream homeserver error sending the accept; the flow is cancelled */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

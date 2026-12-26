@@ -191,7 +191,7 @@ It changes `cache.rs`, `machine.rs`, `requests.rs` and `sas/mod.rs` in `src/veri
 
 The SDK allows one verification per user at a time, and cancels both when a second one appears.
 The stock 0.21.0 crate also applies that rule to flows that are over, so one finished verification could cancel the next attempts for about a minute ([issue 1518](https://github.com/matrix-axon/matrix-axon/issues/1518)).
-The patch makes four corrections:
+The patch makes five corrections:
 
 - A request or SAS that is done no longer counts as ongoing while it waits for garbage collection.
 - A finished request stays in the cache until its 10-minute timeout.
@@ -200,6 +200,11 @@ The patch makes four corrections:
   `start_sas()` returns `None` in that case.
 - When a SAS is cancelled because the other side sent an invalid event, its request is cancelled too.
   The stock code leaves the request open, so it could cancel the next attempts for up to 10 minutes.
+- An in-room request that another of our devices accepted or declined ends here too.
+  The stock code looks the request up under the sender of the answer, which is our own user, but stores it under the other user.
+  The request stayed open and cancelled the next attempts ([issue 306](https://github.com/matrix-axon/matrix-axon/issues/306)).
+  An acceptance counts even if the keys of that device have not arrived yet.
+  A request that we sent is left out, because only the other user may answer it.
 
 Because finished requests stay in the cache, the patch also ignores a cancel for a request that is already finished.
 The stock code would answer it with another cancel.

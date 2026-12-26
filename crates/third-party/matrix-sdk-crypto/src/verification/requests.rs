@@ -317,6 +317,14 @@ impl VerificationRequest {
         matches!(*self.inner.read(), InnerRequest::Passive(_))
     }
 
+    /// Is there nothing left for this device to do in the verification flow?
+    ///
+    /// Besides a request that is done or cancelled, that is one which another
+    /// of our devices has answered.
+    pub(crate) fn is_finished(&self) -> bool {
+        self.is_done() || self.is_cancelled() || self.is_passive()
+    }
+
     /// Is the verification request ready to start a verification flow.
     pub fn is_ready(&self) -> bool {
         matches!(*self.inner.read(), InnerRequest::Ready(_))
@@ -700,11 +708,9 @@ impl VerificationRequest {
                     self.verification_cache.add_verification_request(request.into());
                 }
             }
-            InnerRequest::Requested(s) => {
-                if sender == self.own_user_id() && content.from_device() != self.account.device_id {
-                    let new_value = InnerRequest::Passive(s.clone().into_passive(content));
-                    ObservableWriteGuard::set(&mut guard, new_value);
-                }
+            InnerRequest::Requested(_) => {
+                drop(guard);
+                self.receive_ready_from_our_other_device(sender, content);
             }
             InnerRequest::Ready(_)
             | InnerRequest::Transitioned(_)
@@ -712,6 +718,29 @@ impl VerificationRequest {
             | InnerRequest::Done(_)
             | InnerRequest::Cancelled(_) => {}
         }
+    }
+
+    /// End a request that waits for us, if this ready event says that another
+    /// of our devices has answered it.
+    ///
+    /// Returns whether it did. This doesn't need the keys of that device, which
+    /// may not have arrived yet.
+    pub(crate) fn receive_ready_from_our_other_device(
+        &self,
+        sender: &UserId,
+        content: &ReadyContent<'_>,
+    ) -> bool {
+        if sender != self.own_user_id() || content.from_device() == self.account.device_id {
+            return false;
+        }
+
+        let mut guard = self.inner.write();
+        let InnerRequest::Requested(s) = &*guard else {
+            return false;
+        };
+        let new_value = InnerRequest::Passive(s.clone().into_passive(content));
+        ObservableWriteGuard::set(&mut guard, new_value);
+        true
     }
 
     pub(crate) async fn receive_start(
@@ -781,6 +810,18 @@ impl VerificationRequest {
             if let Some(updated) = guard.receive_done(content) {
                 ObservableWriteGuard::set(&mut guard, updated);
             }
+        }
+    }
+
+    /// Another of our devices declined the request. That ends it for the other
+    /// user too, unless we have already accepted it.
+    pub(crate) fn receive_cancel_from_our_other_device(&self, content: &CancelContent<'_>) {
+        let mut guard = self.inner.write();
+
+        if matches!(*guard, InnerRequest::Requested(_))
+            && let Some(updated) = guard.cancel(true, content.cancel_code())
+        {
+            ObservableWriteGuard::set(&mut guard, updated);
         }
     }
 
