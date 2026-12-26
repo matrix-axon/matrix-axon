@@ -113,11 +113,13 @@ done
 [ "$ready" = 1 ] || fail "the server did not answer /healthz within 60s"
 
 # header <name> <url> [curl args]: one response header, lowercased name.
+# awk reads to the end instead of stopping at the match: tr may still be
+# writing, and under pipefail its broken pipe would end the script.
 header() {
 	name=$1
 	shift
 	curl -sS -o /dev/null -D - "$@" | tr -d '\r' |
-		awk -v n="$name" 'BEGIN { FS = ": " } tolower($1) == n { sub(/^[^:]*: /, ""); print; exit }'
+		awk -v n="$name" 'BEGIN { FS = ": " } tolower($1) == n && !found { sub(/^[^:]*: /, ""); print; found = 1 }'
 }
 status() {
 	curl -sS -o /dev/null -w '%{http_code}' "$@"
