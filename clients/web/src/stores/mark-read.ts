@@ -2,7 +2,7 @@ import type { ApiClient } from '../api/client'
 import type { DeviceStateStore } from './device-state'
 import { roomKey, type RoomDto } from './room-list'
 import type { RoomsStore } from './rooms'
-import type { ThreadUnreadStore } from './thread-unread'
+import type { ThreadUnreadEntry, ThreadUnreadStore } from './thread-unread'
 
 /** Rooms per `POST /v1/rooms/read`: the server's cap. */
 export const MARK_READ_BATCH_ROOMS = 100
@@ -49,6 +49,10 @@ export function markReadMessage(outcome: MarkReadOutcome): {
       text: 'This Axon server is too old to mark rooms as read. Update it and try again.',
       failed: true,
     }
+  }
+  if (marked === 0 && failed === 0) {
+    // Read elsewhere while the question was open, so nothing was sent.
+    return { text: 'Those rooms are already read.', failed: false }
   }
   if (failed === 0) {
     return { text: `Marked ${roomCount(marked)} as read`, failed: false }
@@ -124,12 +128,25 @@ export function createMarkReadStore({
    * Move Axon's own read positions to match: the "new messages" line, and the
    * unread threads this client knows of, which the room's receipt covered.
    * Both stores keep a failed write and send it later.
+   *
+   * `threads` is what was unread when the request was sent. A thread with a
+   * reply since then stays unread: the receipt may not cover the reply, and
+   * nobody has seen it.
    */
-  function advanceMarkers(marked: readonly RoomDto[]): void {
+  function advanceMarkers(
+    marked: readonly RoomDto[],
+    threads: readonly ThreadUnreadEntry[],
+  ): void {
     const keys = new Set(marked.map(roomKey))
-    for (const thread of threadUnread.entries.peek()) {
+    const latest = new Set(
+      threadUnread.entries.peek().map((thread) => thread.latestEventId),
+    )
+    for (const thread of threads) {
       const { accountId, roomId, rootEventId, latestEventId, latestTs } = thread
-      if (keys.has(roomKey({ account_id: accountId, room_id: roomId }))) {
+      if (
+        keys.has(roomKey({ account_id: accountId, room_id: roomId })) &&
+        latest.has(latestEventId)
+      ) {
         deviceState.advanceThreadReadMarker(
           accountId,
           roomId,
@@ -154,6 +171,7 @@ export function createMarkReadStore({
     const outcome = { marked: 0, failed: 0, unsupported: false }
     for (let at = 0; at < unread.length; at += MARK_READ_BATCH_ROOMS) {
       const batch = unread.slice(at, at + MARK_READ_BATCH_ROOMS)
+      const threads = threadUnread.entries.peek()
       const answer = await send(batch, signal)
       if (signal.aborted) {
         return null
@@ -167,7 +185,7 @@ export function createMarkReadStore({
       }
       const marked = batch.filter((room) => answer.has(roomKey(room)))
       const failed = batch.filter((room) => !answer.has(roomKey(room)))
-      advanceMarkers(marked)
+      advanceMarkers(marked, threads)
       restore(failed)
       outcome.marked += marked.length
       outcome.failed += failed.length

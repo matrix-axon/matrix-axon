@@ -326,6 +326,8 @@ export function RoomSettings() {
       })
       return
     }
+    // Spaces too, which the room list leaves out: an unread space counts toward
+    // the app icon badge, and has no row there to clear it from.
     const unread = rooms.rooms.peek().filter(markRead.isUnread)
     if (unread.length === 0) {
       setMessage({ text: 'You have no unread rooms.', failed: false })
@@ -409,11 +411,12 @@ export function RoomSettings() {
       >
         {busy ? 'Marking…' : 'Mark all as read'}
       </button>
-      {message !== null && (
-        <p
-          class={message.failed ? 'error' : 'muted'}
-          role={message.failed ? 'alert' : 'status'}
-        >
+      {/* Always here: a status is only announced for a change to it. */}
+      <div role="status">
+        {message?.failed === false && <p class="muted">{message.text}</p>}
+      </div>
+      {message?.failed === true && (
+        <p class="error" role="alert">
           {message.text}
         </p>
       )}

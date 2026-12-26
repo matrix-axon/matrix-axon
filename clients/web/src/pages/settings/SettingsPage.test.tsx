@@ -910,8 +910,12 @@ describe('SettingsPage', () => {
         '/settings/general',
         services,
       )
+      const button = await findByRole('button', { name: 'Mark all as read' })
+      // Mounted before it has anything to say, or it is not announced.
+      const status = button.parentElement!.querySelector('[role="status"]')!
+      expect(status.textContent).toBe('')
 
-      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      fireEvent.click(button)
       const dialog = await findByRole('dialog', {
         name: 'Mark 1 room as read?',
       })
@@ -922,6 +926,8 @@ describe('SettingsPage', () => {
         within(dialog).getByRole('button', { name: 'Mark as read' }),
       )
       expect(await findByText('Marked 1 room as read')).toBeTruthy()
+      expect(status.isConnected).toBe(true)
+      expect(status.textContent).toBe('Marked 1 room as read')
       expect(sent).toEqual([{ rooms: [ref] }])
       expect(services.rooms.unreadCount(`${ACCOUNT}/${ROOM}`)).toBe(0)
       expect(services.deviceState.readMarker(ACCOUNT, ROOM)).toEqual({
@@ -942,6 +948,37 @@ describe('SettingsPage', () => {
       })
       expect(within(dialog).queryByRole('checkbox')).toBeNull()
       expect(sent).toEqual([])
+    })
+
+    it('includes an unread space, which the app icon badge counts', async () => {
+      const sent = unreadRooms(() =>
+        HttpResponse.json({ data: [{ ...ref, event_id: '$latest' }] }),
+      )
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({
+            data: [
+              {
+                ...ref,
+                account_user_id: '@me:hs',
+                room_type: 'm.space',
+                name: 'Space',
+                last_activity_ts: 200,
+                last_event_id: '$latest',
+                notification_count: 1,
+                highlight_count: 0,
+              },
+            ],
+          }),
+        ),
+      )
+      const services = testServices()
+      const { findByRole } = settingsAt('/settings/general', services)
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      fireEvent.click(await findByRole('button', { name: 'Mark as read' }))
+      await waitFor(() => expect(sent).toEqual([{ rooms: [ref] }]))
+      expect(services.rooms.unreadTotal.value).toBe(0)
     })
 
     it('says so and keeps the badge when the room fails', async () => {
@@ -1019,7 +1056,7 @@ describe('SettingsPage', () => {
       configurable: true,
       value: { writeText },
     })
-    const { getByRole, findByRole } = settingsAt(
+    const { getByRole, findByText } = settingsAt(
       '/settings/general',
       testServices(),
     )
@@ -1028,7 +1065,7 @@ describe('SettingsPage', () => {
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith(BUILD_INFO.displayVersion),
     )
-    expect((await findByRole('status')).textContent).toBe('Copied')
+    expect((await findByText('Copied')).getAttribute('role')).toBe('status')
   })
 
   it('shows and copies the install ID that device-state requests carry', async () => {
@@ -1038,7 +1075,7 @@ describe('SettingsPage', () => {
       value: { writeText },
     })
     const services = testServices()
-    const { getByRole, getByText, findByRole } = settingsAt(
+    const { getByRole, getByText, findByText } = settingsAt(
       '/settings/general',
       services,
     )
@@ -1049,7 +1086,7 @@ describe('SettingsPage', () => {
     expect(getByText(id).textContent).toBe(id)
     fireEvent.click(getByRole('button', { name: 'Copy install ID' }))
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(id))
-    expect((await findByRole('status')).textContent).toBe('Copied')
+    expect((await findByText('Copied')).getAttribute('role')).toBe('status')
   })
 
   it('hides the server panel in a browser, where the server is not a choice', () => {

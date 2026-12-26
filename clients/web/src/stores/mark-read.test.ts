@@ -224,6 +224,53 @@ describe('markRoomsRead', () => {
     ).toBe('$reply')
   })
 
+  it('keeps a thread unread when a reply arrives while the request runs', async () => {
+    const ops = room('ops')
+    const reply = (event_id: string, root: string, origin_ts: number) =>
+      store.threadUnread.recordLiveEvent(
+        {
+          account_id: ACCT,
+          room_id: ops.room_id,
+          event_id,
+          sender: '@bob:hs',
+          origin_ts,
+          relates_to: { rel_type: 'm.thread', event_id: root },
+        } as unknown as Parameters<
+          typeof store.threadUnread.recordLiveEvent
+        >[0],
+        { roomTitle: 'Room' },
+      )
+    const store = await setup([ops], (rooms) => {
+      reply('$answered-2', '$answered', 400)
+      reply('$started-1', '$started', 401)
+      return read(rooms)
+    })
+    reply('$answered-1', '$answered', 300)
+    reply('$quiet-1', '$quiet', 301)
+
+    expect(await store.markRead.markRoomsRead([ops])).toMatchObject({
+      marked: 1,
+    })
+
+    expect(
+      store.threadUnread.entries.value.map((entry) => entry.latestEventId),
+    ).toEqual(['$started-1', '$answered-2'])
+    const marker = (root: string) =>
+      store.deviceState.threadReadMarker(ACCT, ops.room_id, root)
+    expect(marker('$answered')).toBeNull()
+    expect(marker('$started')).toBeNull()
+    expect(marker('$quiet')?.eventId).toBe('$quiet-1')
+  })
+
+  it('sends nothing for rooms read elsewhere in the meantime', async () => {
+    const ops = room('ops')
+    const { markRead, rooms, batches } = await setup([ops], read)
+    rooms.noteUnreadCounts(ACCT, ops.room_id, 0, 0, 0)
+    const outcome = await markRead.markRoomsRead([ops])
+    expect(outcome).toEqual({ marked: 0, failed: 0, unsupported: false })
+    expect(batches).toEqual([])
+  })
+
   it('sends no further batch, and moves no marker, once the session ends', async () => {
     const rows = Array.from({ length: MARK_READ_BATCH_ROOMS + 1 }, (_, i) =>
       room(`r${i}`),
@@ -241,6 +288,10 @@ describe('markRoomsRead', () => {
 describe('markReadMessage', () => {
   it.each([
     [{ marked: 1, failed: 0, unsupported: false }, 'Marked 1 room as read'],
+    [
+      { marked: 0, failed: 0, unsupported: false },
+      'Those rooms are already read.',
+    ],
     [
       { marked: 0, failed: 2, unsupported: false },
       'Could not mark 2 rooms as read. Try again.',
