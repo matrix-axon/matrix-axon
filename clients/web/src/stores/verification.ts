@@ -665,7 +665,11 @@ export function createVerificationStore(api: ApiClient): VerificationStore {
       drop(key)
       return
     }
-    put({ ...current, error: result.message, cancelRequested: true })
+    // The user accepted while this was on its way, which takes the cancel back.
+    if (!current.cancelRequested) {
+      return
+    }
+    put({ ...current, error: result.message })
   }
 
   function implicitCancel(flow: VerificationFlow): void {

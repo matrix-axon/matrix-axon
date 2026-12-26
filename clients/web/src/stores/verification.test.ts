@@ -1258,6 +1258,36 @@ describe('accepting an incoming request', () => {
     expect(verification.inbox.value).toHaveLength(1)
   })
 
+  it('forgets a Decline that fails only after the user accepts', async () => {
+    const answers: (() => void)[] = []
+    let cancels = 0
+    server.use(
+      http.post(`${LIST}/:flowId/cancel`, async () => {
+        cancels += 1
+        await new Promise<void>((resolve) => answers.push(resolve))
+        return HttpResponse.error()
+      }),
+      http.post(ACCEPT, () => new HttpResponse(null, { status: 204 })),
+    )
+    const verification = incoming()
+    const declining = verification.requestCancel(`${ACCOUNT}\0$flow`)
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+
+    await verification.accept(ACCOUNT, '$flow')
+    answers[0]?.()
+    await declining
+    expect(verification.inbox.value[0]?.error).toBeNull()
+    verification.noteFrame(
+      ACCOUNT,
+      'requested',
+      payload({ needsAccept: false }),
+    )
+    // A cancel would reach the handler only after a few more tasks.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(cancels).toBe(1)
+    expect(verification.inbox.value).toHaveLength(1)
+  })
+
   it('does not ask again when only the answer to the accept got lost', async () => {
     const answers: (() => void)[] = []
     server.use(
