@@ -17,6 +17,7 @@ import {
 import { createApiClient, inBackground, type ApiClient } from './api/client'
 import {
   ACCOUNT_OWN_IDENTITY_CHANGED,
+  ACCOUNT_STATE_CHANGED,
   deviceStateChange,
   ephemeralPassthrough,
   inviteAdded,
@@ -1354,7 +1355,8 @@ export function connectThreadReadMarkers(
  * session; an unknown room triggers a list re-read — how a newly joined room
  * appears), every `room_display_name.changed` frame retitles its unnamed room
  * (ADR 0118), every `notification_settings.changed` frame re-reads the list,
- * whose rows carry each room's notification mode (ADR 0145 § 5), and
+ * whose rows carry each room's notification mode (ADR 0145 § 5), as does every
+ * `account.state_changed` frame (ADR 0154), and
  * reconnects and mobile resumes re-read the list — the bus is lossy, and
  * joins/renames missed while disconnected have no other repair path.
  * Returns the unsubscribe; the app graph keeps the subscription for its life.
@@ -1377,7 +1379,11 @@ export function connectLiveRooms(
     // The server sends the frame once the rows hold the new modes, so a
     // delta read after it carries them. A burst of frames costs at most the
     // read in flight and one after it.
-    if (notificationSettingsChanged(frame)) {
+    // Signing an account in or out adds or removes all of its rooms.
+    if (
+      notificationSettingsChanged(frame) ||
+      frame.type === ACCOUNT_STATE_CHANGED
+    ) {
       void rooms.refreshAfterChange()
     }
   })
@@ -1718,8 +1724,12 @@ export function connectLiveVerification(
   }
 
   const unsubscribe = live.subscribe((frame) => {
-    if (frame.type === ACCOUNT_OWN_IDENTITY_CHANGED) {
-      // The list is authoritative for both the warning and device verification.
+    if (
+      frame.type === ACCOUNT_OWN_IDENTITY_CHANGED ||
+      frame.type === ACCOUNT_STATE_CHANGED
+    ) {
+      // The list is authoritative for the identity warning, for device
+      // verification, and for which accounts are signed in.
       inBackground(accounts.refresh())
       return
     }

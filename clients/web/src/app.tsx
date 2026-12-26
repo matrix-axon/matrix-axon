@@ -13,6 +13,7 @@ import { RoomList } from './components/RoomList'
 import { RoomPreview, useRoomPreview } from './components/RoomPreview'
 import { SpaceList } from './components/SpaceList'
 import { SearchOverlay } from './components/SearchOverlay'
+import { SessionEndedBanner } from './components/SessionEndedBanner'
 import { ShortcutsHelp } from './components/ShortcutsHelp'
 import { UnreadThreadsPanel } from './components/UnreadThreadsPanel'
 import { SasModal } from './components/SasModal'
@@ -1643,6 +1644,7 @@ function ShellChrome() {
         </header>
 
         <UpdateBanner />
+        <SessionEndedBanner />
 
         {roomLinkJoinError !== null && (
           <div class="banner error shell-banner" role="alert">

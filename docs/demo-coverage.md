@@ -168,6 +168,7 @@ shows it.
 - **TUI recovery results.** There is no recovery/backup scene.
   `/recover` reports 4S import, device verification, the backup snapshot/action, and stored-message re-decryption counts with any timeout.
   Focused HTTP, lifecycle, and terminal rendering tests cover these results, including delayed responses, malformed optional observations, multiple completions behind another popup or prompt, and replay of the latest session result per account through `/status`; the recordings do not.
+- **TUI and web ended-session notices (ADR 0154).** The demo homeserver never ends a session, so neither client shows its notice.
 - **TUI and web trust warnings.** The demo data has neither withheld keys nor identity replacements, so it does not show the decryption reasons, room warnings, or own-identity alerts.
   The web demo does not show the **Exclude insecure devices** status on account cards, the impact review, or trust-refused messages and withdrawal before retry.
   The web timeline's outgoing **Room key withheld** badge also needs a recipient with an excluded device.

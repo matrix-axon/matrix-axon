@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -735,6 +736,40 @@ describe('AccountsPage', () => {
 
     expect(await findByText('deactivated')).toBeTruthy()
     expect(queryByText('connecting')).toBeNull()
+  })
+
+  it('says when the homeserver ended the session, and only then', async () => {
+    const { findByText, queryAllByText } = renderPage([
+      { ...BOB, session_rejected_at: '2026-12-26T18:00:00+00:00' },
+      { ...CAROL, session_rejected_at: null },
+    ])
+    const notice = await findByText(
+      /The homeserver ended this account’s session/,
+    )
+    expect(notice.closest('li')?.textContent).toContain(BOB.user_id)
+    expect(
+      queryAllByText(/The homeserver ended this account’s session/),
+    ).toHaveLength(1)
+  })
+
+  it('opens the sign-in form a link names, once', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      `/settings/accounts?signIn=${BOB.account_id}`,
+    )
+    const { findByRole, getByRole, queryByRole, services } = renderPage([
+      BOB,
+      CAROL,
+    ])
+    expect(
+      await findByRole('heading', { name: 'Reactivate @bob:example.org' }),
+    ).toBeTruthy()
+
+    fireEvent.click(getByRole('button', { name: 'Cancel reactivation' }))
+    await findByRole('heading', { name: 'Add account' })
+    await act(() => services.accounts.refresh())
+    expect(queryByRole('heading', { name: /^Reactivate/ })).toBeNull()
   })
 
   it('opens a focused, cancellable reactivation form from the account card', async () => {

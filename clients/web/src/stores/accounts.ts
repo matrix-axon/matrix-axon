@@ -19,6 +19,18 @@ export function hasActiveAccount(accounts: readonly Account[]): boolean {
 }
 
 /**
+ * Whether the homeserver ended this account's session and Axon signed it out
+ * (ADR 0154). An ordinary logout has no `session_rejected_at`, and neither does
+ * an older server.
+ */
+export function sessionEnded(account: Account): boolean {
+  return (
+    account.state === 'deactivated' &&
+    typeof account.session_rejected_at === 'string'
+  )
+}
+
+/**
  * Whether the shell is in first run: the account list has loaded, without an
  * error, and holds no active account. While this holds, the shell keeps the
  * user on the Accounts page (ADR 0148 § 4). A list still loading is not first

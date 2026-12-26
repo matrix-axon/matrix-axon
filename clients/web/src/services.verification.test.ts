@@ -105,6 +105,21 @@ describe('connectLiveVerification', () => {
     expect(refreshes()).toBe(1)
   })
 
+  it('refreshes accounts when one is signed in or out (ADR 0154)', () => {
+    const { socket, refreshes } = harness()
+    socket().emitMessage(
+      JSON.stringify({
+        type: 'account.state_changed',
+        account_id: ACCT,
+        payload: {
+          state: 'deactivated',
+          session_rejected_at: '2026-12-26T18:00:00+00:00',
+        },
+      }),
+    )
+    expect(refreshes()).toBe(1)
+  })
+
   it('an accounts change after a reconnect does not re-GET flows', async () => {
     vi.useFakeTimers()
     let gets = 0

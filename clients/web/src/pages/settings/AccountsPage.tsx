@@ -33,6 +33,7 @@ import { encryptionRecoverySettingsPath } from '../../settings-paths'
 import { resolveApiBaseUrl, useServices } from '../../services'
 import {
   hasActiveAccount,
+  sessionEnded,
   type Account,
   type SyncState,
 } from '../../stores/accounts'
@@ -62,7 +63,7 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
  */
 export function AccountsPage() {
   const { query } = useLocation()
-  const { setupRecovery, resetRecovery } = query
+  const { setupRecovery, resetRecovery, signIn } = query
   const compact = useMediaQuery(
     `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
   )
@@ -132,6 +133,18 @@ export function AccountsPage() {
       setAcquisition({ reactivation: account, method: 'password' }),
     [],
   )
+  // The notice that a homeserver ended a session links here to sign in again
+  // (ADR 0154). Once per link: cancelling must not reopen it.
+  const openedSignIn = useRef<string | null>(null)
+  useEffect(() => {
+    if (typeof signIn !== 'string' || openedSignIn.current === signIn) return
+    const account = accountList.find(
+      (row) => row.account_id === signIn && row.state === 'deactivated',
+    )
+    if (account === undefined) return
+    openedSignIn.current = signIn
+    beginReactivation(account)
+  }, [accountList, beginReactivation, signIn])
   // A sign-in that refuses to be cancelled says why on its own tab, which
   // need not be the one on screen when the user cancels.
   const showMethod = useCallback(
@@ -641,6 +654,13 @@ function AccountCard({
       {OWN_IDENTITY_WARNING}
     </p>
   )
+  const endedNotice = sessionEnded(account) && (
+    <p class="trust-warning" role="status">
+      The homeserver ended this account’s session on{' '}
+      {new Date(account.session_rejected_at ?? '').toLocaleString()}. Sign in
+      again to use it here. Its messages are kept.
+    </p>
+  )
   const verifyDevice = active && (
     <button
       type="button"
@@ -966,6 +986,7 @@ function AccountCard({
       {compact ? (
         <>
           {identityWarning}
+          {endedNotice}
           {resumeVerification}
           <div class="account-sections">
             {(active || snapshot !== undefined || insecureDevicesStatus) && (
@@ -1070,6 +1091,7 @@ function AccountCard({
             </div>
           )}
           {identityWarning}
+          {endedNotice}
           <div class="card-actions account-card-actions">
             {signInAgain}
             {verifyDevice}

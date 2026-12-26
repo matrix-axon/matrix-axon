@@ -4,6 +4,7 @@ import { createApiClient } from './api/client'
 import { createAttachmentStaging } from './media/attachment-staging'
 import { createMediaService } from './media/media-service'
 import {
+  ACCOUNT_STATE_CHANGED,
   NOTIFICATION_SETTINGS_CHANGED,
   ROOM_DISPLAY_NAME_CHANGED,
   TIMELINE_EVENT,
@@ -386,7 +387,13 @@ describe('connectLiveRooms', () => {
     expect(displayNames).toHaveLength(1)
   })
 
-  it('re-reads the list on notification_settings.changed (ADR 0145 § 5)', () => {
+  it.each([
+    [
+      'notification_settings.changed (ADR 0145 § 5)',
+      NOTIFICATION_SETTINGS_CHANGED,
+    ],
+    ['account.state_changed (ADR 0154)', ACCOUNT_STATE_CHANGED],
+  ])('re-reads the list on %s', (_name, type) => {
     let socket: FakeWebSocket | undefined
     const live = createLiveConnection({
       socketFactory: () => {
@@ -400,7 +407,7 @@ describe('connectLiveRooms', () => {
 
     socket!.emitMessage(
       JSON.stringify({
-        type: NOTIFICATION_SETTINGS_CHANGED,
+        type,
         account_id: ACCT,
         payload: {},
       }),
