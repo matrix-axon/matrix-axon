@@ -3,6 +3,26 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.4.0 - 2026-12-26
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Breaking Changes
+* feat(server)!: accept an incoming verification only when a client asks by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1659
+#### Features
+* feat(server): mark many rooms read in one request by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1657
+* feat(web): mark the shown unread rooms as read by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1658
+* feat(web): ask before accepting an incoming verification by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1660
+#### Bug Fixes
+* fix(sync): send verification replies in a room without waiting by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1663
+* fix(web): keep Matrix IDs in one piece on verification cards by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1664
+#### Build and CI
+* ci: fix a race in the embedded web client smoke test by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1662
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.3.16...v0.4.0
+
 ## v0.3.16 - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
