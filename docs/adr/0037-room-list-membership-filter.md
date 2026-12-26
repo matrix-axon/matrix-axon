@@ -1,5 +1,8 @@
 # ADR 0037 — Room list excludes rooms the local user has left
 
+**Amended:** normal sync does not always deliver the leave.
+See [Amendment: a leave that sync never delivers](#amendment-a-leave-that-sync-never-delivers).
+
 ## Context
 
 `GET /v1/rooms` is backed by `Store::list_rooms` (`axon-store/src/rooms.rs`),
@@ -91,3 +94,25 @@ not foreclose it and is the conservative first step the issue recommends.
   directly readable by id. Only its presence in the derived list is affected.
 - No migration: the predicate reads existing `room_state` rows and applies
   retroactively to already-left rooms.
+
+## Amendment: a leave that sync never delivers
+
+The decision above relies on sync to store the local user's leave.
+A new session breaks that: its first sync omits rooms the account has already left.
+If the account left a room while Axon had no working session, `room_state` keeps the old `join` after the next sign-in, and the room stays listed.
+The SDK does not know the room, so most calls for it answer "room not found".
+
+Leaving such a room from Axon did not help either.
+The homeserver accepts a leave from an account that is already out, but nothing changes there, so no event follows.
+
+So when the homeserver accepts a leave for a room the SDK does not know, Axon now reads the account's own `m.room.member` event back (`GET /rooms/{roomId}/state/m.room.member/{userId}?format=event`) and stores it in `room_state`, including the ADR 0044 purge when that is enabled.
+It does not add the event to the room's timeline.
+Axon has none of the events between its last sync and the leave, and a leave placed directly after the last synced event would hide that gap.
+It stores only a real leave or ban.
+If the read fails, or reports another membership, the stored row stays, which keeps the rule above: only a definitive signal hides a room.
+Leaving the room again retries.
+The read starts only once the leave has succeeded, so it cannot turn that success into an error.
+It gets at most 5 seconds, and never more than what is left of the leave's own timeout, so clients need not wait longer for a leave than before.
+
+This needs the user to act on each room.
+Finding such rooms without that, and rooms the homeserver has purged, is still open in issue #143.

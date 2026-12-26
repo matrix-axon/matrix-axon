@@ -264,6 +264,11 @@ impl ClientManager {
         }
     }
 
+    /// Whether leaving a room also deletes its stored history (ADR 0044).
+    pub(crate) fn purge_on_leave(&self) -> bool {
+        self.config.purge_on_leave
+    }
+
     /// The load gate for the homeserver `client` uses (ADR 0122).
     pub(crate) fn homeserver_gate(&self, client: &Client) -> Arc<HomeserverGate> {
         self.gates.for_client(client)
