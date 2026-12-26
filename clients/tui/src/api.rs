@@ -1644,6 +1644,9 @@ fn decode_ws_frame(text: &str) -> Option<LiveFrame> {
                 changed: payload.own_identity_changed,
             })
         }
+        // The payload is not used: the account read has the same facts, and
+        // also covers a frame this client missed.
+        "account.state_changed" => Some(LiveFrame::AccountStateChanged),
         "room_details.changed" => {
             let payload = match serde_json::from_value(envelope.payload) {
                 Ok(payload) => payload,
@@ -1702,6 +1705,9 @@ fn next_live_reconnect_backoff(current: Duration) -> Duration {
 
 #[derive(Debug)]
 pub enum LiveFrame {
+    /// An account was signed in, signed out or deleted, by any client or by its
+    /// homeserver (ADR 0154).
+    AccountStateChanged,
     OwnIdentityChanged {
         account_id: Uuid,
         changed: bool,
@@ -2315,6 +2321,10 @@ pub struct AccountDto {
     pub verified: Option<bool>,
     #[serde(default)]
     pub own_identity_changed: bool,
+    /// When the homeserver ended the session and Axon signed the account out
+    /// (ADR 0154). `None` after an ordinary logout, and on older servers.
+    #[serde(default)]
+    pub session_rejected_at: Option<String>,
     /// Live megolm-backup snapshot (ADR 0098). Orthogonal to `verified`.
     /// Absent on older Axon servers; defaults to the unknown snapshot.
     #[serde(default)]
@@ -2323,6 +2333,16 @@ pub struct AccountDto {
     /// a server that predates it, or one that advertises no limit.
     #[serde(default)]
     pub media_upload_limit: Option<MediaUploadLimit>,
+}
+
+impl AccountDto {
+    /// When the homeserver ended this account's session, if that is why it is
+    /// signed out (ADR 0154).
+    pub fn session_ended_at(&self) -> Option<&str> {
+        (self.state == AccountState::Deactivated)
+            .then_some(self.session_rejected_at.as_deref())
+            .flatten()
+    }
 }
 
 /// Live megolm-backup observation from `AccountDto.backup`.
@@ -3631,6 +3651,22 @@ mod tests {
                     if account_id == account && alert == changed
             ));
         }
+    }
+
+    #[test]
+    fn account_state_frames_decode() {
+        let frame = serde_json::json!({
+            "type": "account.state_changed",
+            "account_id": Uuid::new_v4(),
+            "payload": {
+                "state": "deactivated",
+                "session_rejected_at": "2026-12-26T18:00:00+00:00"
+            }
+        });
+        assert!(matches!(
+            decode_ws_frame(&frame.to_string()),
+            Some(LiveFrame::AccountStateChanged)
+        ));
     }
 
     #[test]

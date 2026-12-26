@@ -826,6 +826,68 @@ fn own_identity_live_alert_and_clearance_only_update_the_affected_account() {
     }
 }
 
+/// ADR 0154: the reason is announced once, stays in `/status` and the title, and
+/// goes with the next sign-in.
+#[test]
+fn a_session_ended_by_the_homeserver_is_announced_once() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(key.account_id, "@alice:example.com", AccountState::Active);
+    app.set_accounts(vec![account.clone()]);
+    app.status = "before".into();
+    assert_eq!(
+        app.handle_live_frame(LiveFrame::AccountStateChanged),
+        LiveFrameAction::RefreshRooms
+    );
+
+    account.state = AccountState::Deactivated;
+    app.set_accounts(vec![account.clone()]);
+    assert_eq!(app.status.text(false), "before", "an ordinary logout");
+    assert!(!popup_status_lines(&app)
+        .join("\n")
+        .contains("The homeserver"));
+
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.set_accounts(vec![account.clone()]);
+    assert_eq!(
+        app.status.text(false),
+        "The homeserver signed out @alice:example.com. Use /login to sign in again."
+    );
+    let status = popup_status_lines(&app).join("\n");
+    assert!(status.contains("The homeserver ended this session on 2026-12-2"));
+    assert!(status.contains("Sign in again with /login @alice:example.com"));
+
+    app.status = "later".into();
+    app.set_accounts(vec![account.clone()]);
+    assert_eq!(app.status.text(false), "later", "not repeated on each read");
+
+    account.state = AccountState::Active;
+    account.session_rejected_at = None;
+    app.set_accounts(vec![account]);
+    assert_eq!(app.status.text(false), "later");
+    assert!(!popup_status_lines(&app)
+        .join("\n")
+        .contains("The homeserver"));
+}
+
+/// The entry line belongs to the prompt; `/status` still has the reason.
+#[test]
+fn an_ended_session_does_not_overwrite_a_prompt() {
+    let (mut app, key) = selected_room_app();
+    app.mode = Mode::LoginUsername;
+    app.status = "Matrix user ID:".into();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.set_accounts(vec![account]);
+    assert_eq!(app.status.text(false), "Matrix user ID:");
+    assert!(popup_status_lines(&app)
+        .join("\n")
+        .contains("The homeserver ended this session"));
+}
+
 #[test]
 fn live_redaction_of_a_loaded_message_is_a_tombstone_and_moves_nothing() {
     let (mut app, key) = selected_room_app();

@@ -266,6 +266,11 @@ impl App {
                 super::rooms::TitleField::DisplayName,
                 Some(payload.display_name),
             ),
+            LiveFrame::AccountStateChanged => {
+                self.request_account_refresh();
+                // The account's rooms come or go with it.
+                LiveFrameAction::RefreshRooms
+            }
             LiveFrame::OwnIdentityChanged {
                 account_id,
                 changed,

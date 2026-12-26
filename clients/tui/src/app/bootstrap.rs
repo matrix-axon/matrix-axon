@@ -448,6 +448,7 @@ mod tests {
             device_id: None,
             verified: None,
             own_identity_changed: false,
+            session_rejected_at: None,
             backup: Default::default(),
             media_upload_limit: None,
         };

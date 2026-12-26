@@ -198,6 +198,7 @@ fn pinning_a_space_moves_it_to_the_shared_front_without_room_tag_writes() {
         device_id: None,
         verified: None,
         own_identity_changed: false,
+        session_rejected_at: None,
         backup: Default::default(),
         media_upload_limit: None,
     }];
@@ -1354,6 +1355,7 @@ fn select_other_account(app: &mut App) {
             device_id: None,
             verified: None,
             own_identity_changed: false,
+            session_rejected_at: None,
             backup: Default::default(),
             media_upload_limit: None,
         })

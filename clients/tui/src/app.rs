@@ -1848,6 +1848,7 @@ impl App {
     /// `is_known_inactive_account` can still filter their rooms off the room list.
     pub(crate) fn set_accounts(&mut self, accounts: Vec<AccountDto>) {
         self.account_refresh.generation += 1;
+        self.announce_ended_sessions(&accounts);
         let selected_account_id = self.active_account_filter();
         self.last_recovery_results
             .retain(|id, _| accounts.iter().any(|account| account.account_id == *id));
@@ -1879,6 +1880,31 @@ impl App {
             })
             .map(AccountSelection::Account)
             .unwrap_or(AccountSelection::All);
+    }
+
+    /// Say once which accounts their homeserver signed out since the last read
+    /// (ADR 0154), or before the first one. The status line belongs to a
+    /// command in progress, so then only `/status` and the title say it.
+    fn announce_ended_sessions(&mut self, accounts: &[AccountDto]) {
+        let ended: Vec<&str> = accounts
+            .iter()
+            .filter(|account| {
+                account.session_ended_at().is_some_and(|at| {
+                    !self.accounts.client_visible.iter().any(|known| {
+                        known.account_id == account.account_id
+                            && known.session_ended_at() == Some(at)
+                    })
+                })
+            })
+            .map(|account| account.user_id.as_str())
+            .collect();
+        if ended.is_empty() || self.is_mid_command() {
+            return;
+        }
+        self.status = Status::from(format!(
+            "The homeserver signed out {}. Use /login to sign in again.",
+            ended.join(", ")
+        ));
     }
 
     pub(crate) fn toggle_accounts_panel(&mut self) {
