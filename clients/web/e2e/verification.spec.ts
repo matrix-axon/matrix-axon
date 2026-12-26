@@ -358,6 +358,12 @@ test('a verification card keeps a Matrix ID in one piece', async ({
   // The whole card opens the flow, except its button.
   await layout(320)
   const box = (await card.boundingBox())!
+  const border = () =>
+    card.evaluate((element) => getComputedStyle(element).borderTopColor)
+  await decline.hover()
+  const plain = await border()
+  await card.hover({ position: { x: box.width / 2, y: box.height - 12 } })
+  await expect.poll(border).not.toBe(plain)
   await card.click({ position: { x: box.width / 2, y: box.height - 12 } })
   await expect(page.getByRole('dialog')).toBeVisible()
 })

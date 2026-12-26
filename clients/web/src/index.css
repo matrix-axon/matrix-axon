@@ -8690,6 +8690,11 @@ audio.media-player {
   border-radius: inherit;
 }
 
+/* The hover color that every button gets on its own border. */
+.verification-row:has(.verification-link:hover) {
+  border-color: var(--accent);
+}
+
 .verification-link:focus {
   outline: none;
 }
