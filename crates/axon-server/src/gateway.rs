@@ -44,6 +44,11 @@ pub struct GatewayAdapter {
     room_entry_timeout: Duration,
 }
 
+/// The most a leave waits, once the homeserver has accepted it, to store a
+/// departure that sync will not report (ADR 0037, amended). It gets less when
+/// the leave has used up more of its own timeout: see [`leave_then_record`].
+const RECORD_DEPARTURE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Every timeout [`GatewayAdapter`] applies, one per kind of call.
 pub struct GatewayTimeouts {
     pub send_mutation: Duration,
@@ -190,6 +195,29 @@ async fn run_bounded<T>(
         Ok(Err(GatewayError::Timeout(_))) => Err(timed_out(verb, started.elapsed())),
         Ok(result) => result.map_err(map_err),
     }
+}
+
+/// Awaits `leave`, then `record` if sync will not report the departure.
+/// `record` starts only after `leave` has its result, so running out of time
+/// there cannot turn a leave that succeeded into a `504`. It is given what is
+/// left of `timeout`, the bound `leave` already runs under, so the two together
+/// still answer within the time clients wait for a leave.
+async fn leave_then_record<F: Future<Output = ()>>(
+    timeout: Duration,
+    leave: impl Future<Output = Result<GatewayLeaveOutcome, SendError>>,
+    record: impl FnOnce(Duration) -> F,
+) -> Result<LeaveOutcome, SendError> {
+    let started = tokio::time::Instant::now();
+    Ok(match leave.await? {
+        GatewayLeaveOutcome::Left => LeaveOutcome::Left,
+        GatewayLeaveOutcome::LeftUnsynced => {
+            let left = timeout.saturating_sub(started.elapsed());
+            record(left.min(RECORD_DEPARTURE_TIMEOUT)).await;
+            LeaveOutcome::Left
+        }
+        GatewayLeaveOutcome::Gone => LeaveOutcome::Gone,
+        GatewayLeaveOutcome::Unconfirmed => LeaveOutcome::Unconfirmed,
+    })
 }
 
 /// The [`SendError::Timeout`] (a `504`) an outbound call reports when it hits
@@ -464,18 +492,30 @@ impl EphemeralSender for GatewayAdapter {
 #[async_trait]
 impl MembershipSender for GatewayAdapter {
     async fn leave(&self, account_id: Uuid, room_id: &str) -> Result<LeaveOutcome, SendError> {
-        self.bounded(
+        let leave = self.bounded(
             account_id,
             self.room_entry_timeout,
             "leave",
             self.gateway.leave(account_id, room_id),
-        )
-        .await
-        .map(|outcome| match outcome {
-            GatewayLeaveOutcome::Left => LeaveOutcome::Left,
-            GatewayLeaveOutcome::Gone => LeaveOutcome::Gone,
-            GatewayLeaveOutcome::Unconfirmed => LeaveOutcome::Unconfirmed,
+        );
+        leave_then_record(self.room_entry_timeout, leave, |timeout| async move {
+            let recorded = self
+                .bounded(
+                    account_id,
+                    timeout,
+                    "recording the departure",
+                    self.gateway.record_unsynced_departure(account_id, room_id),
+                )
+                .await;
+            if let Err(err) = recorded {
+                tracing::warn!(
+                    %account_id, %room_id, error = ?err,
+                    "leave: succeeded, but the departure could not be stored; \
+                     the room may stay listed until it is left again"
+                );
+            }
         })
+        .await
     }
 
     async fn forget(&self, account_id: Uuid, room_id: &str) -> Result<(), SendError> {
@@ -941,6 +981,60 @@ mod tests {
         match result {
             Err(SendError::Timeout(message)) => assert_eq!(message, "leave timed out after 30s"),
             other => panic!("expected a timeout, got {other:?}"),
+        }
+    }
+
+    /// The homeserver accepts a leave and then never answers the membership
+    /// read. The read runs out alone, so the leave is still a success, not a
+    /// `504`, and the two together stay inside the leave's own timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_departure_read_does_not_time_out_the_leave() {
+        const TIMEOUT: Duration = Duration::from_secs(30);
+        for (accepted_at, answered_at) in [(1, 6), (29, 30)] {
+            let started = tokio::time::Instant::now();
+            let leave = run_bounded(InteractiveCall::default(), Some(TIMEOUT), "leave", async {
+                tokio::time::sleep(Duration::from_secs(accepted_at)).await;
+                Ok(GatewayLeaveOutcome::LeftUnsynced)
+            });
+            let mut recorded = None;
+            let slot = &mut recorded;
+            let outcome = leave_then_record(TIMEOUT, leave, |timeout| async move {
+                let result: Result<(), SendError> = run_bounded(
+                    InteractiveCall::default(),
+                    Some(timeout),
+                    "recording the departure",
+                    std::future::pending(),
+                )
+                .await;
+                *slot = Some(result);
+            })
+            .await;
+            assert!(matches!(outcome, Ok(LeaveOutcome::Left)), "{outcome:?}");
+            assert!(
+                matches!(recorded, Some(Err(SendError::Timeout(_)))),
+                "{recorded:?}"
+            );
+            assert_eq!(started.elapsed().as_secs(), answered_at);
+        }
+    }
+
+    /// Sync reports every other departure, and a failed leave is not one.
+    #[tokio::test]
+    async fn only_an_unsynced_leave_is_recorded() {
+        for outcome in [
+            Ok(GatewayLeaveOutcome::Left),
+            Ok(GatewayLeaveOutcome::Gone),
+            Ok(GatewayLeaveOutcome::Unconfirmed),
+            Err(SendError::Timeout("leave timed out after 30s".to_owned())),
+        ] {
+            let label = format!("{outcome:?}");
+            let mut recorded = false;
+            let result = leave_then_record(Duration::from_secs(30), async { outcome }, |_| async {
+                recorded = true;
+            })
+            .await;
+            assert!(!recorded, "{label}");
+            assert_eq!(result.is_err(), label.starts_with("Err"), "{label}");
         }
     }
 
