@@ -30,8 +30,9 @@ export interface MarkReadStore {
   isUnread(room: RoomDto): boolean
   /**
    * Mark the unread ones of `rooms` read. A receipt cannot be taken back, so
-   * the caller has asked the user first. Never rejects. `null` when the
-   * session ended before it finished.
+   * the caller has asked the user first, unless they turned that question off
+   * (`settings.confirmMarkShownRead`). Never rejects. `null` when the session
+   * ended before it finished.
    */
   markRoomsRead(rooms: readonly RoomDto[]): Promise<MarkReadOutcome | null>
   /** The Axon session ended: send nothing more under the next one. */
@@ -129,9 +130,9 @@ export function createMarkReadStore({
    * unread threads this client knows of, which the room's receipt covered.
    * Both stores keep a failed write and send it later.
    *
-   * `threads` is what was unread when the request was sent. A thread with a
-   * reply since then stays unread: the receipt may not cover the reply, and
-   * nobody has seen it.
+   * Both arguments are as of when the request was sent. The receipt may not
+   * cover a message that arrived since then, and nobody has seen it: the room's
+   * marker stays before it, and a thread with a newer reply stays unread.
    */
   function advanceMarkers(
     marked: readonly RoomDto[],
@@ -170,7 +171,11 @@ export function createMarkReadStore({
     const restore = rooms.clearUnreadCounts(unread)
     const outcome = { marked: 0, failed: 0, unsupported: false }
     for (let at = 0; at < unread.length; at += MARK_READ_BATCH_ROOMS) {
-      const batch = unread.slice(at, at + MARK_READ_BATCH_ROOMS)
+      // Copies: the store patches the newest room's row in place when a message
+      // arrives (`noteActivityRoom`).
+      const batch = unread
+        .slice(at, at + MARK_READ_BATCH_ROOMS)
+        .map((room) => ({ ...room }))
       const threads = threadUnread.entries.peek()
       const answer = await send(batch, signal)
       if (signal.aborted) {

@@ -442,6 +442,7 @@ before starting a milestone.
   Zeroing the counts and writing `read_markers` without the receipt looks right until the next room-list read (#105).
   It writes markers only for rooms the server marked, and puts a failed room's badge back unless the server has reported a newer count.
   A receipt cannot be taken back, so callers ask first with `MarkRoomsReadDialog`, and only once `rooms.confirmed`.
+  The one exception is the room list's button after the user has turned the question off (`settings.confirmMarkShownRead`); "Mark all as read" in Settings always asks.
 - **The room-list badge and the Threads badge must agree.**
   The optimistic clear on room entry waits until every thread in the room is known read.
   Opening a room does not read its threads, and clearing early left a room with no badge in the list _and_ an unread count on the Threads button — two indicators disagreeing about the same room.

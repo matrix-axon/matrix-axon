@@ -262,6 +262,43 @@ describe('markRoomsRead', () => {
     expect(marker('$quiet')?.eventId).toBe('$quiet-1')
   })
 
+  it('leaves the marker before a message that arrives while the request runs', async () => {
+    // The store patches the newest room's row in place, and replaces any other.
+    const newest = room('newest', { last_activity_ts: 300 })
+    const older = room('older')
+    const store = await setup([newest, older], (rooms) => {
+      for (const { room_id } of [older, newest]) {
+        store.rooms.noteTimelineEvent({
+          account_id: ACCT,
+          room_id,
+          event_id: '$late',
+          sender: '@bob:hs',
+          type: 'm.room.message',
+          state_key: null,
+          body: 'late',
+          content: { msgtype: 'm.text', body: 'late' },
+          origin_ts: room_id === older.room_id ? 250 : 400,
+        } as unknown as Parameters<typeof store.rooms.noteTimelineEvent>[0])
+      }
+      return read(rooms)
+    })
+    const rows = store.rooms.rooms.peek()
+
+    expect(await store.markRead.markRoomsRead(rows)).toMatchObject({
+      marked: 2,
+    })
+
+    // Both messages did reach the list.
+    expect(store.rooms.rooms.peek().map((row) => row.last_event_id)).toEqual([
+      '$late',
+      '$late',
+    ])
+    const marker = (row: RoomDto) =>
+      store.deviceState.readMarker(ACCT, row.room_id)
+    expect(marker(newest)).toMatchObject({ eventId: '$newest', originTs: 300 })
+    expect(marker(older)).toMatchObject({ eventId: '$older', originTs: 200 })
+  })
+
   it('sends nothing for rooms read elsewhere in the meantime', async () => {
     const ops = room('ops')
     const { markRead, rooms, batches } = await setup([ops], read)
