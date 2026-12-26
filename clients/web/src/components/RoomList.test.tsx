@@ -1841,6 +1841,82 @@ describe('RoomList room menu (ADR 0145 § 5)', () => {
     await waitFor(() => expect(row.querySelector('.badge.dm')).toBeTruthy())
   })
 
+  it('marks a room read from the item above Copy link', async () => {
+    const marked: unknown[] = []
+    const view = renderPage([
+      {
+        ...OPS,
+        notification_mode: 'default',
+        notification_count: 2,
+        unread_message_count: 2,
+      },
+    ])
+    server.use(
+      http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+        const { rooms } = (await request.json()) as {
+          rooms: { account_id: string; room_id: string }[]
+        }
+        marked.push(...rooms)
+        return HttpResponse.json({
+          data: rooms.map((ref) => ({ ...ref, event_id: '$newest' })),
+        })
+      }),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/threads`,
+        () => HttpResponse.json({ data: [] }),
+      ),
+    )
+    const row = await rowOf(view, 'Ops')
+    expect(row.querySelector('.unread-count')).toBeTruthy()
+    const menu = await openMenu(view, 'Ops')
+    const labels = [...menu.querySelectorAll('.room-menu-label')].map(
+      (label) => label.textContent,
+    )
+    expect(labels.indexOf('Mark read')).toBe(labels.indexOf('Copy link') - 1)
+    await waitFor(() =>
+      expect(item(menu, 'Mark read').hasAttribute('aria-disabled')).toBe(false),
+    )
+
+    fireEvent.click(item(menu, 'Mark read'))
+
+    expect(view.queryByRole('menu')).toBeNull()
+    await waitFor(() =>
+      expect(marked).toEqual([
+        { account_id: OPS.account_id, room_id: OPS.room_id },
+      ]),
+    )
+    await waitFor(() =>
+      expect(
+        view
+          .getAllByRole('status')
+          .some((region) => region.textContent === 'Marked Ops as read'),
+      ).toBe(true),
+    )
+    expect(row.querySelector('.unread-count')).toBeNull()
+  })
+
+  it('names the room that could not be marked read', async () => {
+    const view = renderPage([{ ...OPS, notification_mode: 'default' }])
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/v1/rooms/read`,
+        () => new HttpResponse(null, { status: 503 }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/threads`,
+        () => HttpResponse.json({ data: [] }),
+      ),
+    )
+    const menu = await openMenu(view, 'Ops')
+    await waitFor(() =>
+      expect(item(menu, 'Mark read').hasAttribute('aria-disabled')).toBe(false),
+    )
+    fireEvent.click(item(menu, 'Mark read'))
+    expect((await view.findByRole('alert')).textContent).toContain(
+      'Ops: could not mark as read',
+    )
+  })
+
   it('copies a matrix.to link, by alias where the room has one', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     vi.stubGlobal('navigator', { clipboard: { writeText } })
