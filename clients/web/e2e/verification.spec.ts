@@ -293,3 +293,77 @@ test('a double-click on Accept does not cancel the verification', async ({
   await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeVisible()
   expect(cancels).toBe(0)
 })
+
+test('a verification card keeps a Matrix ID in one piece', async ({
+  page,
+  request,
+}) => {
+  await signIn(page)
+  await page.setViewportSize({ width: 1400, height: 900 })
+  await page.goto('/')
+  await expectLive(page)
+  await request.post('/__e2e/push-verification', {
+    data: {
+      account_id: ACCOUNT_ID,
+      flow_id: 'flow-card',
+      kind: 'requested',
+      user_id: '@someone.else:matrix.example',
+      device_id: null,
+    },
+  })
+  const card = page.locator('.verification-row')
+  const name = card.getByText('Verify @someone.else:matrix.example')
+  await expect(name).toBeVisible()
+  const account = card.locator('.verification-account')
+  const decline = card.getByRole('button', { name: 'Decline' })
+
+  /** The vertical middle of each part, and how many lines the name takes. */
+  const layout = async (width: number) => {
+    await card.evaluate((element, px) => {
+      element.style.width = `${px}px`
+    }, width)
+    const middle = async (part: typeof name) => {
+      const box = (await part.boundingBox())!
+      return box.y + box.height / 2
+    }
+    return {
+      lines: await name.evaluate((element) => {
+        const range = document.createRange()
+        range.selectNodeContents(element)
+        return new Set([...range.getClientRects()].map((r) => Math.round(r.y)))
+          .size
+      }),
+      name: await middle(name),
+      account: await middle(account),
+      decline: await middle(decline),
+      overflow: await card.evaluate((e) => e.scrollWidth - e.clientWidth),
+    }
+  }
+
+  // The room list on an iPad at its default width: a line for each part.
+  const narrow = await layout(320)
+  expect(narrow.lines).toBe(1)
+  expect(narrow.account).toBeGreaterThan(narrow.name + 10)
+  expect(narrow.decline).toBeGreaterThan(narrow.account + 10)
+
+  // Everything on one line where it fits.
+  const wide = await layout(700)
+  expect(wide.lines).toBe(1)
+  expect(Math.abs(wide.account - wide.name)).toBeLessThan(5)
+  expect(Math.abs(wide.decline - wide.name)).toBeLessThan(5)
+
+  // The narrowest room list: the name may wrap, but nothing sticks out.
+  expect((await layout(170)).overflow).toBeLessThanOrEqual(0)
+
+  // The whole card opens the flow, except its button.
+  await layout(320)
+  const box = (await card.boundingBox())!
+  const border = () =>
+    card.evaluate((element) => getComputedStyle(element).borderTopColor)
+  await decline.hover()
+  const plain = await border()
+  await card.hover({ position: { x: box.width / 2, y: box.height - 12 } })
+  await expect.poll(border).not.toBe(plain)
+  await card.click({ position: { x: box.width / 2, y: box.height - 12 } })
+  await expect(page.getByRole('dialog')).toBeVisible()
+})

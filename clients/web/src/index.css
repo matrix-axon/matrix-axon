@@ -8645,49 +8645,92 @@ audio.media-player {
 .verification-band {
   display: flex;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.35rem;
   margin: 0 0 0.35rem;
 }
 
+/* The card's parts share a line where they fit. Otherwise the badge and the
+   button move below the text, and then the account below the name, so that a
+   Matrix ID does not have to break in the middle (the room list is narrow). */
 .verification-row {
+  position: relative;
   display: flex;
-  align-items: stretch;
-  gap: 0.25rem;
-}
-
-.verification-link {
-  flex: 1 1 auto;
-  min-width: 0;
-  text-align: left;
-  font: inherit;
-  color: inherit;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  padding: 0.45rem 0.6rem;
   background: var(--surface, transparent);
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.45rem 0.6rem;
+}
+
+/* Grows before the actions do, which keeps those at the end of a shared line
+   and still lets them fill a line of their own. */
+.verification-link {
+  flex: 999 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.5rem;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
   cursor: pointer;
 }
 
-/* A cut-off name could hide which of two verifications this is. */
-.verification-link .room-name,
+/* The whole card opens the flow, not only its text. */
+.verification-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+/* The hover color that every button gets on its own border. */
+.verification-row:has(.verification-link:hover) {
+  border-color: var(--accent);
+}
+
+.verification-link:focus {
+  outline: none;
+}
+
+.verification-link:focus::after {
+  outline: 2px solid var(--accent, #6cf);
+  outline-offset: -2px;
+  border-radius: 6px;
+}
+
+/* A cut-off name could hide which of two verifications this is, so one that is
+   too long for a line of its own still wraps. */
+.verification-name,
 .verification-account {
-  white-space: normal;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
 .verification-account {
-  display: block;
   font-size: 0.85rem;
 }
 
-.verification-link:focus {
-  outline: 2px solid var(--accent, #6cf);
-  outline-offset: -2px;
+.verification-actions {
+  flex: 1 0 auto;
+  max-width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.5rem;
 }
 
-.verification-decline {
-  flex: 0 0 auto;
-  align-self: center;
+/* Above the area that opens the flow. */
+.verification-actions button {
+  position: relative;
+  z-index: 1;
 }
 
 .sas-emoji {
@@ -8728,17 +8771,12 @@ audio.media-player {
 }
 
 .verification-inbox-list {
+  display: grid;
+  gap: 0.35rem;
   list-style: none;
   margin: 0;
   padding: 0.5rem 0;
   overflow-y: auto;
-}
-
-.verification-inbox-row {
-  display: flex;
-  gap: 0.35rem;
-  align-items: center;
-  padding: 0.35rem 0;
 }
 
 .verification-chip .topbar-count-badge {
