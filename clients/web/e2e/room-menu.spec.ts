@@ -72,6 +72,37 @@ test.describe('with a mouse', () => {
     expect(page.url()).toBe(url)
   })
 
+  test('Mark read sends the room', async ({ page }) => {
+    // Answered here, so the shared fixture keeps its unread counts.
+    const marked: unknown[] = []
+    await page.route(
+      (url) => url.pathname === '/v1/rooms/read',
+      async (route) => {
+        const { rooms } = route.request().postDataJSON() as {
+          rooms: { account_id: string; room_id: string }[]
+        }
+        marked.push(...rooms)
+        await route.fulfill({
+          json: { data: rooms.map((room) => ({ ...room, event_id: '$new' })) },
+        })
+      },
+    )
+    await signIn(page)
+    await page.goto('/')
+    await expectRoomListReady(page)
+    const url = page.url()
+
+    await rows(page).first().click({ button: 'right' })
+    await menu(page).getByRole('menuitem', { name: 'Mark read' }).click()
+
+    await expect(menu(page)).toHaveCount(0)
+    await expect.poll(() => marked.length).toBe(1)
+    await expect(
+      page.getByRole('status').filter({ hasText: /^Marked .+ as read$/ }),
+    ).toHaveCount(1)
+    expect(page.url()).toBe(url)
+  })
+
   test('Leave room asks in the app, then sends the leave', async ({ page }) => {
     // Answered here, so the shared fixture keeps the room.
     const left: string[] = []
