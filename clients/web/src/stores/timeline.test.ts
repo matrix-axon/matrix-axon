@@ -1604,6 +1604,7 @@ describe('createTimelineStore', () => {
                 : {
                     events: [
                       event('$9', 900, {
+                        origin_ts: Date.now(),
                         sender: '@alice:hs',
                         body: 'landed after all',
                       }),
@@ -1634,7 +1635,12 @@ describe('createTimelineStore', () => {
     describe('a pending echo that repeats an older message', () => {
       // A file sent a second time has the same body, its filename, and its
       // upload can outlast a reconnect, which reads the head again.
-      const older = event('$old', 100, { sender: '@alice:hs', body: 'a.bin' })
+      // Recent, so that only its arrival order says it came before the send.
+      const older = event('$old', 100, {
+        origin_ts: Date.now(),
+        sender: '@alice:hs',
+        body: 'a.bin',
+      })
       const heads = (...pages: EventDto[][]) => {
         let head = 0
         server.use(
@@ -1677,7 +1683,11 @@ describe('createTimelineStore', () => {
       })
 
       it('is still confirmed by its own event, beside that message', async () => {
-        const own = event('$new', 200, { sender: '@alice:hs', body: 'a.bin' })
+        const own = event('$new', 200, {
+          origin_ts: Date.now(),
+          sender: '@alice:hs',
+          body: 'a.bin',
+        })
         heads([older], [own, older])
         const store = makeStore()
         await store.loadLatest()
@@ -1689,7 +1699,7 @@ describe('createTimelineStore', () => {
       })
 
       describe('when the send began away from the newest messages', () => {
-        const newest = { ...older, arrival_order: 500, origin_ts: 500 }
+        const newest = { ...older, arrival_order: 500 }
         const history = event('$then', 100)
 
         it('survives the return, with that message seen in a page', async () => {

@@ -56,13 +56,16 @@ function makeStore(threadRoot?: string): TimelineStore {
   return createTimelineStore(api, media, ACCOUNT, ROOM, threadRoot)
 }
 
+/** Events are recent, as a send's own is: `event(id, n)` is `n` ms past this. */
+const START = Date.now() - 1_000
+
 function event(id: string, order: number, overrides: object = {}): EventDto {
   return {
     account_id: ACCOUNT,
     event_id: id,
     room_id: ROOM,
     sender: ME,
-    origin_ts: order,
+    origin_ts: START + order,
     arrival_order: order,
     type: 'm.room.message',
     body: 'hello',
@@ -346,7 +349,7 @@ describe('an unknown outcome while parked in history', () => {
   async function parked(): Promise<TimelineStore> {
     serveTimeline(old)
     const store = makeStore()
-    await store.jumpTo(1)
+    await store.jumpTo(START + 1)
     return store
   }
 
@@ -378,6 +381,19 @@ describe('an unknown outcome while parked in history', () => {
     expect(ids(store)).toEqual(['$old'])
   })
 
+  it('is settled by a second event, beside a pending send of the same text', async () => {
+    serveSends(timedOut, () => new Promise<Response>(() => {}))
+    const store = await parked()
+    await store.send('hello', { senderId: ME })
+    void store.send('hello', { senderId: ME })
+
+    store.ingestLive(event('$one', 6))
+    expect(ids(store)).toEqual(['$old', 'unknown', 'pending'])
+    store.ingestLive(event('$two', 7))
+
+    expect(ids(store)).toEqual(['$old', 'pending'])
+  })
+
   it('is settled by paging forward to its event', async () => {
     serveSends(timedOut)
     const store = await parked()
@@ -387,5 +403,247 @@ describe('an unknown outcome while parked in history', () => {
     await store.loadNewer()
 
     expect(ids(store)).toEqual(['$old', '$mine'])
+  })
+})
+
+describe('an event that belongs to one send', () => {
+  const old = event('$old', 1, { body: 'before' })
+  const serveEvent = (...known: EventDto[]) =>
+    server.use(
+      http.get(EVENTS_PATH, ({ params }) => {
+        const found = known.find((e) => e.event_id === params.eventId)
+        return found === undefined
+          ? new HttpResponse(null, { status: 404 })
+          : HttpResponse.json({ data: found })
+      }),
+    )
+
+  it('does not settle another on a head re-read', async () => {
+    const second = event('$second', 6)
+    serveSends(timedOut, sent('$second'))
+    serveEvent(second)
+    serveTimeline(old)
+    const store = makeStore()
+    await store.loadLatest()
+    await store.send('hello', { senderId: ME })
+    await store.send('hello', { senderId: ME })
+    expect(ids(store)).toEqual(['$old', 'unknown', '$second'])
+
+    serveTimeline(second, old)
+    await store.loadLatest()
+
+    expect(ids(store)).toEqual(['$old', '$second', 'unknown'])
+  })
+
+  it('does not settle another after it settled its own live', async () => {
+    serveSends(timedOut, () => new Promise<Response>(() => {}))
+    serveTimeline(old)
+    const store = makeStore()
+    await store.loadLatest()
+    await store.send('hello', { senderId: ME })
+    // Its answer never comes, so only the match says whose event it is.
+    void store.send('hello', { senderId: ME })
+    store.ingestLive(event('$second', 6))
+
+    serveTimeline(event('$second', 6), old)
+    await store.loadLatest()
+
+    expect(ids(store)).toEqual(['$old', '$second', 'unknown'])
+  })
+
+  it('does not settle another when a jump replays it', async () => {
+    serveSends(timedOut, () => new Promise<Response>(() => {}))
+    serveTimeline(old)
+    const store = makeStore()
+    await store.loadLatest()
+    await store.send('hello', { senderId: ME })
+    void store.send('hello', { senderId: ME })
+
+    const jump = store.jumpTo(START + 1)
+    store.ingestLive(event('$second', 6))
+    await jump
+
+    // Parked, the pending send keeps its place for its own answer.
+    expect(ids(store)).toEqual(['$old', 'unknown', 'pending'])
+  })
+
+  it('does not settle another while its own send waits for it', async () => {
+    serveSends(timedOut, sent('$second'))
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    // The answer named the event, but it could not be fetched yet.
+    await store.send('hello', { senderId: ME })
+    expect(ids(store)).toEqual(['unknown', 'pending'])
+
+    store.ingestLive(event('$first', 5))
+    expect(ids(store)).toEqual(['$first', 'pending'])
+    store.ingestLive(event('$second', 6))
+    expect(ids(store)).toEqual(['$first', '$second'])
+  })
+
+  it('does not settle another when its own send had no echo', async () => {
+    serveSends(timedOut, sent('$shared'))
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    await store.send('hello', { senderId: ME, progress: async () => {} })
+
+    store.ingestLive(event('$shared', 6))
+
+    expect(ids(store)).toEqual(['unknown', '$shared'])
+  })
+
+  const toX = { 'm.in_reply_to': { event_id: '$x' } }
+  const inThread = { rel_type: 'm.thread', event_id: '$root' }
+  it.each([
+    ['reply', { replyTo: '$x' }, toX],
+    ['thread message', { threadRoot: '$root' }, inThread],
+  ])(
+    'is not taken by a pending plain send: a late %s',
+    async (_, options, relates_to) => {
+      let answer!: () => void
+      const gate = new Promise<void>((resolve) => (answer = resolve))
+      serveSends(timedOut, async () => {
+        await gate
+        return timedOut()
+      })
+      const store = makeStore()
+      await store.send('hello', { senderId: ME, ...options })
+      const plain = store.send('hello', { senderId: ME })
+
+      store.ingestLive(event('$related', 6, { relates_to }))
+      expect(ids(store)).toEqual(['$related', 'pending'])
+      answer()
+
+      expect(await plain).toBe(false)
+      expect(ids(store)).toEqual(['$related', 'unknown'])
+    },
+  )
+
+  it('is not one from long before the send', async () => {
+    serveSends(timedOut)
+    const DAY = 86_400_000
+    const linked = event('$old', 1, { origin_ts: START - 2 * DAY, body: 'x' })
+    serveTimeline(linked)
+    const store = makeStore()
+    // From a permalink, the store has seen nothing newer than its slice.
+    await store.jumpTo(START - 2 * DAY)
+    await store.send('hello', { senderId: ME })
+
+    const yesterday = event('$yesterday', 5, { origin_ts: START - DAY })
+    serveTimeline(yesterday, linked)
+    await store.loadNewer()
+
+    expect(ids(store)).toEqual(['$old', '$yesterday', 'unknown'])
+  })
+
+  it('may be from a first attempt made long before the retry', async () => {
+    serveSends(timedOut, refused)
+    const store = makeStore()
+    const start = Date.now()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start)
+    try {
+      await store.send('hello', { senderId: ME })
+      now.mockReturnValue(start + 3_600_000)
+      await store.retrySend(store.events.value[0].event_id)
+    } finally {
+      now.mockRestore()
+    }
+    store.ingestLive(event('$mine', 6, { origin_ts: start }))
+
+    expect(ids(store)).toEqual(['$mine'])
+  })
+})
+
+describe('a date jump during a send', () => {
+  const old = event('$old', 1, { body: 'before' })
+
+  it('keeps a pending send, and its unknown outcome', async () => {
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    serveSends(async () => {
+      await gate
+      return timedOut()
+    })
+    serveTimeline(old)
+    const store = makeStore()
+    const sending = store.send('hello', { senderId: ME })
+    await store.jumpToDate(START, START + 10)
+    expect(ids(store)).toEqual(['$old', 'pending'])
+    answer()
+
+    expect(await sending).toBe(false)
+    expect(ids(store)).toEqual(['$old', 'unknown'])
+  })
+
+  it('keeps an unknown send', async () => {
+    serveSends(timedOut)
+    serveTimeline(old)
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    await store.jumpToDate(START, START + 10)
+
+    expect(ids(store)).toEqual(['$old', 'unknown'])
+  })
+})
+
+describe('a refused retry', () => {
+  it('counts as sent when the first event replaced it', async () => {
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    serveSends(timedOut, async () => {
+      await gate
+      return refused()
+    })
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    const retry = store.retrySend(store.events.value[0].event_id)
+    store.ingestLive(event('$mine', 6))
+    answer()
+
+    expect(await retry).toBe(true)
+    expect(ids(store)).toEqual(['$mine'])
+    expect(store.error.value).toBeNull()
+  })
+
+  it('counts as sent when the first event came while parked', async () => {
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    serveSends(timedOut, async () => {
+      await gate
+      return refused()
+    })
+    serveTimeline(event('$old', 1, { body: 'before' }))
+    const store = makeStore()
+    await store.jumpTo(START + 1)
+    await store.send('hello', { senderId: ME })
+    const retry = store.retrySend(store.events.value[1].event_id)
+    store.ingestLive(event('$mine', 6))
+    answer()
+
+    expect(await retry).toBe(true)
+    expect(ids(store)).toEqual(['$old'])
+    expect(store.error.value).toBeNull()
+  })
+
+  it('gives a parked event it did not make to the send that did', async () => {
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    serveSends(timedOut, async () => {
+      await gate
+      return refused()
+    })
+    serveTimeline(event('$old', 1, { body: 'before' }))
+    const store = makeStore()
+    await store.jumpTo(START + 1)
+    await store.send('hello', { senderId: ME })
+    // Not a retry: a second send of the same text, which claims the event.
+    const second = store.send('hello', { senderId: ME })
+    store.ingestLive(event('$mine', 6))
+    expect(ids(store)).toEqual(['$old', 'unknown', 'pending'])
+    answer()
+
+    expect(await second).toBe(false)
+    expect(ids(store)).toEqual(['$old', 'failed'])
+    expect(store.error.value).toBe('not allowed')
   })
 })

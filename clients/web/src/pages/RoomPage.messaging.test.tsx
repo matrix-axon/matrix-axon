@@ -289,7 +289,7 @@ describe('sending', () => {
     expect(textarea.value).toBe('')
     await waitFor(() => expect(sendBody.body).toBe('hello there'))
     expect(sendBody.thread_root).toBeNull()
-    expect(clearSearch).toHaveBeenCalledOnce()
+    await waitFor(() => expect(clearSearch).toHaveBeenCalledOnce())
     await waitFor(() => expect(queryByText('Sending…')).toBeNull())
   })
 

@@ -461,6 +461,7 @@ describe('EventTime event permalink copy', () => {
             status: 'failed',
             body: 'hello',
             options: {},
+            began: { arrival: -1, at: 0 },
           },
         })}
       />,
@@ -474,7 +475,12 @@ describe('EventTime event permalink copy', () => {
 describe('a media send in progress (ADR 0150 § 5)', () => {
   const pending = event({
     event_id: 'local:1',
-    localEcho: { status: 'pending', body: 'cat.png', options: {} },
+    localEcho: {
+      status: 'pending',
+      body: 'cat.png',
+      options: {},
+      began: { arrival: -1, at: 0 },
+    },
   })
 
   it('shows the percentage while the original uploads, then "Sending…"', async () => {
@@ -508,6 +514,7 @@ describe('a media send in progress (ADR 0150 § 5)', () => {
             status: 'failed',
             body: 'cat.png',
             options: {},
+            began: { arrival: -1, at: 0 },
             uploadStalled: true,
           },
         })}
@@ -524,7 +531,13 @@ describe('a send whose outcome is unknown (issue #1379)', () => {
   const unsent = (echo: object) =>
     event({
       event_id: 'local:1',
-      localEcho: { status: 'unknown', body: 'hi', options: {}, ...echo },
+      localEcho: {
+        status: 'unknown',
+        body: 'hi',
+        options: {},
+        began: { arrival: -1, at: 0 },
+        ...echo,
+      },
     })
 
   it('does not say it failed, and offers to send again last', () => {

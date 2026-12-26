@@ -90,7 +90,7 @@ function confirmed(id: string, body: string): EventDto {
     event_id: id,
     room_id: ROOM,
     sender: '@me:hs',
-    origin_ts: 100,
+    origin_ts: Date.now(),
     arrival_order: 100,
     type: 'm.room.message',
     body,
@@ -269,6 +269,76 @@ describe('a retry and an event that arrived before it', () => {
 
     expect(store.events.value).toHaveLength(2)
     expect(store.events.value[1]).toMatchObject(pending)
+  })
+})
+
+describe('an event that settles an unsent file', () => {
+  const file = (overrides: object = {}) => ({
+    msgtype: 'm.image',
+    body: 'a caption',
+    filename: 'cat.png',
+    url: 'mxc://hs/abc',
+    info: { mimetype: 'image/png', size: png().size },
+    ...overrides,
+  })
+  const live = (id: string, content: object) =>
+    ({ ...confirmed(id, 'a caption'), content }) as unknown as EventDto
+
+  async function unsent() {
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
+      ),
+      http.post(SEND_MEDIA_PATH, () => new HttpResponse(null, { status: 504 })),
+    )
+    const store = makeStore()
+    await store.sendMedia(png(), { caption: 'a caption', senderId: '@me:hs' })
+    expect(store.events.value[0].localEcho?.status).toBe('unknown')
+    return store
+  }
+
+  it.each([
+    ['a text message', { msgtype: 'm.text', body: 'a caption' }],
+    ['a file of another type', file({ msgtype: 'm.file' })],
+    ['another filename', file({ filename: 'dog.png' })],
+    ['another size', file({ info: { size: 9_999 } })],
+  ])('is not %s with the same body', async (_, content) => {
+    const store = await unsent()
+
+    store.ingestLive(live('$other', content))
+
+    expect(store.events.value).toHaveLength(2)
+    // The file is still there to send again.
+    expect(store.events.value[0].localEcho?.media?.file.name).toBe('cat.png')
+    expect(revoked).toEqual([])
+  })
+
+  it('is the same file with the same caption', async () => {
+    const store = await unsent()
+
+    store.ingestLive(live('$mine', file()))
+
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$mine'])
+    expect(revoked).toEqual(['blob:preview'])
+  })
+
+  it('is a first attempt that came while its retry was uploading', async () => {
+    const store = await unsent()
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.post(UPLOAD_PATH, async () => {
+        await gate
+        return new HttpResponse(null, { status: 502 })
+      }),
+    )
+    const retry = store.retrySend(store.events.value[0].event_id)
+    store.ingestLive(live('$mine', file()))
+    answer()
+
+    expect(await retry).toBe(true)
+    expect(store.error.value).toBeNull()
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$mine'])
   })
 })
 

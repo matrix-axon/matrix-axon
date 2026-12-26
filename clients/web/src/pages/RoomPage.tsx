@@ -3504,6 +3504,8 @@ function Timeline({
     let after: EventDto | undefined
     let before: EventDto | undefined
     for (const event of visible) {
+      // An unsent row stays through the jump, but is not from that date.
+      if (event.localEcho !== undefined) continue
       if (event.origin_ts >= dateJumpStart) {
         if (after === undefined || event.origin_ts < after.origin_ts)
           after = event
