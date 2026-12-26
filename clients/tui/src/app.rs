@@ -191,6 +191,12 @@ pub(crate) enum VerificationDirection {
     Outgoing,
 }
 
+/// How long the question about an incoming request ignores `y`, `n` and `Esc`.
+/// It opens by itself, also while the user is typing a message. Either answer
+/// takes the request away from the user's other devices, and `Esc` hides it here
+/// for good.
+pub(crate) const VERIFICATION_KEY_GUARD: Duration = Duration::from_secs(1);
+
 /// The UI stage of the verification modal. Distinct from the server `FlowStage`
 /// because it also represents pre-start (`Starting`) and terminal-with-message
 /// (`Done`/`Ended`) display states.
@@ -198,6 +204,9 @@ pub(crate) enum VerificationDirection {
 pub(crate) enum VerificationStage {
     /// Outgoing start request dispatched; awaiting a `flow_id`.
     Starting,
+    /// The peer asks, and the user has not accepted yet. `since` is when the
+    /// question came up (see [`VERIFICATION_KEY_GUARD`]).
+    Requested { since: Instant },
     /// Flow open, SAS not yet available (server `requested`/`ready`).
     Waiting,
     /// SAS emoji available; awaiting the user's `y`/`n`.
@@ -230,6 +239,12 @@ pub(crate) struct VerificationFlow {
     pub(crate) flow_id: Option<String>,
     pub(crate) direction: VerificationDirection,
     pub(crate) stage: VerificationStage,
+    /// The user accepted the request here. The server can still report that it
+    /// waits for that, until the accept has gone out.
+    pub(crate) accepted: bool,
+    /// The user pressed `y` here at least once, even if the accept then failed.
+    /// If the server still reports the request as accepted, it was probably ours.
+    pub(crate) tried_accept: bool,
     pub(crate) emoji: Option<Vec<EmojiDto>>,
     pub(crate) decimals: Option<[u16; 3]>,
 }
@@ -238,6 +253,24 @@ impl VerificationFlow {
     /// Whether this flow matches a frame/response for `account_id` + `flow_id`.
     pub(crate) fn matches(&self, account_id: Uuid, flow_id: &str) -> bool {
         self.account_id == account_id && self.flow_id.as_deref() == Some(flow_id)
+    }
+
+    /// Whether the user is asked about a request, and has not tried to accept it.
+    /// If such a flow goes on, another Axon client has accepted it.
+    pub(crate) fn is_unanswered(&self) -> bool {
+        matches!(self.stage, VerificationStage::Requested { .. }) && !self.tried_accept
+    }
+
+    /// Whether the flow goes on although the accept from here failed. Either it
+    /// arrived after all, or another Axon client accepted the request: the
+    /// server does not say which. So `Esc` must not cancel it.
+    pub(crate) fn may_belong_elsewhere(&self) -> bool {
+        self.tried_accept
+            && !self.accepted
+            && matches!(
+                self.stage,
+                VerificationStage::Waiting | VerificationStage::Compare
+            )
     }
 
     /// Whether a frame could be the server echo for an outgoing verification
@@ -315,6 +348,10 @@ impl VerificationFlow {
         if flow.decimals.is_some() {
             self.decimals = flow.decimals;
         }
+        if flow.stage == FlowStage::Requested && flow.needs_accept == Some(true) {
+            self.ask_to_accept();
+            return;
+        }
         // Don't regress out of a local Confirming state into Compare just
         // because the server hasn't recorded our confirm yet.
         let next = Self::stage_from(
@@ -324,6 +361,16 @@ impl VerificationFlow {
         );
         if !(self.stage == VerificationStage::Confirming && next == VerificationStage::Compare) {
             self.stage = next;
+        }
+    }
+
+    /// Ask the user whether to accept the peer's request here, unless they
+    /// already did.
+    pub(crate) fn ask_to_accept(&mut self) {
+        if !self.accepted && !matches!(self.stage, VerificationStage::Requested { .. }) {
+            self.stage = VerificationStage::Requested {
+                since: Instant::now(),
+            };
         }
     }
 
@@ -350,7 +397,11 @@ impl VerificationFlow {
         match kind {
             VerificationFrameKind::Requested => {
                 if !self.stage.is_terminal() {
-                    self.stage = VerificationStage::Waiting;
+                    if payload.needs_accept == Some(true) {
+                        self.ask_to_accept();
+                    } else {
+                        self.stage = VerificationStage::Waiting;
+                    }
                 }
             }
             VerificationFrameKind::Sas => {
@@ -1055,6 +1106,10 @@ pub(crate) struct App {
     /// The active SAS verification flow, when `Mode::Verification` is open. The
     /// modal reads and mutates this; `None` whenever the modal is closed.
     pub(crate) verification: Option<VerificationFlow>,
+    /// Requests the user closed without an answer, as account and flow id. They
+    /// do not open again: they are left to the user's other devices. Also those
+    /// that the user cancelled, which the server can still list for a moment.
+    pub(crate) left_verifications: HashSet<(Uuid, String)>,
     /// The open SAS device picker, when `Mode::Popup(PopupKind::DevicePicker)`
     /// is showing. Cleared when that popup is no longer the mode, including
     /// Esc, paste, a started flow, and an incoming request.
@@ -1452,6 +1507,7 @@ impl App {
             proto_cache: HashMap::new(),
             proto_cache_order: VecDeque::new(),
             verification: None,
+            left_verifications: HashSet::new(),
             device_picker: None,
             device_picker_generation: 0,
             sixel_inline_generation: 0,

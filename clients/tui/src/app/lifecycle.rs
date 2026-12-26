@@ -118,6 +118,12 @@ pub(crate) enum LifecycleOutcome {
         account_id: Uuid,
         result: Result<String, String>,
     },
+    /// Result of `POST …/verify/{flow_id}/accept`.
+    VerifyAccepted {
+        account_id: Uuid,
+        flow_id: String,
+        result: Result<(), VerifyAcceptError>,
+    },
     /// Result of `POST …/verify/{flow_id}/confirm`. Errors (e.g. a 409 from a
     /// concurrent logout) surface verbatim in the modal.
     VerifyConfirmed {
@@ -127,7 +133,11 @@ pub(crate) enum LifecycleOutcome {
     },
     /// Result of `POST …/verify/{flow_id}/cancel`. Best-effort: errors are shown
     /// only in the status line, since the modal is already closing.
-    VerifyCancelled { result: Result<(), String> },
+    VerifyCancelled {
+        account_id: Uuid,
+        flow_id: String,
+        result: Result<(), String>,
+    },
     /// Result of a read-on-reconnect `GET …/verify/{flow_id}` (ADR 0028 §3). A
     /// 404 is an implicit server-side cancellation.
     VerifyResynced {
@@ -161,6 +171,18 @@ pub(crate) enum LifecycleOutcome {
         account_id: Uuid,
         generation: u64,
         result: Result<Vec<AccountDto>, String>,
+    },
+}
+
+/// Failure modes of accepting a request.
+pub(crate) enum VerifyAcceptError {
+    /// The server refused: the flow has ended, or another device accepted it.
+    Refused(String),
+    /// Anything else, so the request may still wait for the user, or be accepted
+    /// after all. `flow` is what the server said when asked again.
+    Unsettled {
+        error: String,
+        flow: Option<Box<FlowDto>>,
     },
 }
 
@@ -555,6 +577,8 @@ impl App {
             flow_id: None,
             direction: VerificationDirection::Outgoing,
             stage: VerificationStage::Starting,
+            accepted: false,
+            tried_accept: false,
             emoji: None,
             decimals: None,
         });
@@ -946,6 +970,7 @@ impl App {
         flow_id: String,
         user_id: String,
         device_id: String,
+        needs_accept: bool,
     ) {
         if self
             .verification
@@ -964,20 +989,53 @@ impl App {
             device_id,
             flow_id: Some(flow_id),
             direction: VerificationDirection::Incoming,
-            stage: VerificationStage::Waiting,
+            stage: if needs_accept {
+                VerificationStage::Requested {
+                    since: Instant::now(),
+                }
+            } else {
+                VerificationStage::Waiting
+            },
+            accepted: false,
+            tried_accept: false,
             emoji: None,
             decimals: None,
         });
         self.mode = Mode::Verification;
-        self.status = Status::from("verification requested — compare the emoji".to_owned());
+        self.status = Status::from(
+            if needs_accept {
+                "verification requested — accept it here or on another device"
+            } else {
+                "verification requested — compare the emoji"
+            }
+            .to_owned(),
+        );
+    }
+
+    /// Close the modal if the request that it asked about now goes on without the
+    /// user having accepted it here. Another Axon client has it, and `Esc` or `n`
+    /// here would cancel the verification there. Returns whether it closed.
+    ///
+    /// Call it after an update to a flow that was unanswered before.
+    pub(crate) fn close_if_accepted_elsewhere(&mut self) -> bool {
+        let goes_on = self.verification.as_ref().is_some_and(|flow| {
+            !flow.stage.is_terminal() && !matches!(flow.stage, VerificationStage::Requested { .. })
+        });
+        if goes_on {
+            self.close_verification();
+            self.status = Status::from("verification accepted in another Axon client".to_owned());
+            self.discover_incoming_verification();
+        }
+        goes_on
     }
 
     /// Whether to surface an incoming verification request, applying the
     /// client-side suppression of unsolicited cross-user requests (ADR 0040). A
     /// self-verification request (the peer is our own account user) is always
     /// shown. A cross-user request is shown only when the
-    /// `accept_incoming_verification` display option is set; otherwise it is
-    /// declined silently — cancelled server-side, with no modal.
+    /// `accept_incoming_verification` display option is set. Otherwise there is
+    /// no modal, and the request stays open for the user's other devices. An
+    /// older server has already accepted it, so there it is cancelled.
     pub(crate) fn should_open_incoming_verification(
         &self,
         account_id: Uuid,
@@ -996,6 +1054,7 @@ impl App {
             account_id,
             &payload.flow_id,
             &payload.user_id,
+            payload.needs_accept,
         )
     }
 
@@ -1004,7 +1063,14 @@ impl App {
         account_id: Uuid,
         flow_id: &str,
         user_id: &str,
+        needs_accept: Option<bool>,
     ) -> bool {
+        if self
+            .left_verifications
+            .contains(&(account_id, flow_id.to_owned()))
+        {
+            return false;
+        }
         let own_user = self
             .accounts
             .accounts
@@ -1013,6 +1079,9 @@ impl App {
             .map(|account| account.user_id.as_str());
         let is_cross_user = !user_id.is_empty() && own_user.is_some_and(|own| own != user_id);
         if is_cross_user && !self.display.accept_incoming_verification {
+            if needs_accept.is_some() {
+                return false;
+            }
             let client = self.client.clone();
             let flow_id = flow_id.to_owned();
             tokio::spawn(async move {
@@ -1021,6 +1090,45 @@ impl App {
             return false;
         }
         true
+    }
+
+    /// Accept the peer's request on this device (the user pressed `y`).
+    pub(crate) fn accept_active_verification(&mut self) {
+        let Some(flow) = self.verification.as_mut() else {
+            return;
+        };
+        let (Some(flow_id), account_id) = (flow.flow_id.clone(), flow.account_id) else {
+            return;
+        };
+        let Some(tx) = self.lifecycle_tx.clone() else {
+            return;
+        };
+        flow.stage = VerificationStage::Waiting;
+        flow.accepted = true;
+        flow.tried_accept = true;
+        self.status = Status::from("verification accepted — waiting for emoji…".to_owned());
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            let result = match client.accept_verification(account_id, &flow_id).await {
+                Ok(()) => Ok(()),
+                Err(err) if err.is_not_found() || err.is_conflict() => {
+                    Err(VerifyAcceptError::Refused(err.to_string()))
+                }
+                Err(err) => Err(VerifyAcceptError::Unsettled {
+                    error: err.to_string(),
+                    flow: client
+                        .get_flow(account_id, &flow_id)
+                        .await
+                        .ok()
+                        .map(Box::new),
+                }),
+            };
+            let _ = tx.send(LifecycleOutcome::VerifyAccepted {
+                account_id,
+                flow_id,
+                result,
+            });
+        });
     }
 
     /// Confirm the SAS values match (the user pressed `y`).
@@ -1066,19 +1174,25 @@ impl App {
         let (Some((account_id, flow_id)), Some(tx)) = (target, self.lifecycle_tx.clone()) else {
             return;
         };
+        self.left_verifications
+            .insert((account_id, flow_id.clone()));
         let client = self.client.clone();
         tokio::spawn(async move {
             let result = client
                 .cancel_verification(account_id, &flow_id)
                 .await
                 .map_err(|err| err.to_string());
-            let _ = tx.send(LifecycleOutcome::VerifyCancelled { result });
+            let _ = tx.send(LifecycleOutcome::VerifyCancelled {
+                account_id,
+                flow_id,
+                result,
+            });
         });
     }
 
-    /// On reconnect, discover a verification request that may have arrived while
-    /// disconnected (ADR 0028 §3). Only runs when no flow is already on screen
-    /// and a single account is unambiguously targetable.
+    /// Discover a verification request that arrived while disconnected, or while
+    /// the modal showed another one (ADR 0028 §3). Only runs when no flow is
+    /// already on screen and a single account is unambiguously targetable.
     pub(crate) fn discover_incoming_verification(&mut self) {
         if self
             .verification
@@ -1597,6 +1711,46 @@ impl App {
                     );
                 }
             },
+            LifecycleOutcome::VerifyAccepted {
+                account_id,
+                flow_id,
+                result,
+            } => match result {
+                Ok(()) => {}
+                Err(VerifyAcceptError::Refused(error)) => {
+                    self.end_active_verification(
+                        account_id,
+                        Some(&flow_id),
+                        format!("verification failed: {error}"),
+                    );
+                }
+                Err(VerifyAcceptError::Unsettled { error, flow: read }) => {
+                    if let Some(flow) = self
+                        .verification
+                        .as_mut()
+                        .filter(|flow| flow.matches(account_id, &flow_id))
+                    {
+                        if flow.stage == VerificationStage::Waiting {
+                            flow.accepted = false;
+                            flow.ask_to_accept();
+                            if let Some(read) = read {
+                                flow.apply_flow(&read);
+                            }
+                            // If it goes on, the server took the accept, and only
+                            // its answer got lost.
+                            flow.accepted = !flow.stage.is_terminal()
+                                && !matches!(flow.stage, VerificationStage::Requested { .. });
+                        }
+                        // The server cancels a request that it could not accept.
+                        if matches!(
+                            flow.stage,
+                            VerificationStage::Requested { .. } | VerificationStage::Ended(_)
+                        ) {
+                            self.status = Status::from(format!("could not accept: {error}"));
+                        }
+                    }
+                }
+            },
             LifecycleOutcome::VerifyConfirmed {
                 account_id,
                 flow_id,
@@ -1614,8 +1768,14 @@ impl App {
                     );
                 }
             },
-            LifecycleOutcome::VerifyCancelled { result } => {
+            LifecycleOutcome::VerifyCancelled {
+                account_id,
+                flow_id,
+                result,
+            } => {
                 if let Err(error) = result {
+                    // The request may still wait, so it can ask again.
+                    self.left_verifications.remove(&(account_id, flow_id));
                     self.status = Status::from(format!("verification cancel failed: {error}"));
                 }
             }
@@ -1627,11 +1787,15 @@ impl App {
                 Ok(flow_dto) => {
                     if let Some(flow) = self.verification.as_mut() {
                         if flow.matches(account_id, &flow_id) && !flow.stage.is_terminal() {
+                            let unanswered = flow.is_unanswered();
                             flow.apply_flow(&flow_dto);
-                            let stage_label = format!("{:?}", flow_dto.stage).to_ascii_lowercase();
-                            self.status = Status::from(format!(
-                                "verification resync: server stage is {stage_label}"
-                            ));
+                            if !(unanswered && self.close_if_accepted_elsewhere()) {
+                                let stage_label =
+                                    format!("{:?}", flow_dto.stage).to_ascii_lowercase();
+                                self.status = Status::from(format!(
+                                    "verification resync: server stage is {stage_label}"
+                                ));
+                            }
                         }
                     }
                 }
@@ -1658,17 +1822,20 @@ impl App {
                         !matches!(
                             flow.stage,
                             crate::api::FlowStage::Done | crate::api::FlowStage::Cancelled
-                        ) && self.should_open_incoming_verification_target(
-                            account_id,
-                            &flow.flow_id,
-                            &flow.user_id,
-                        )
+                        ) && flow.needs_accept != Some(false)
+                            && self.should_open_incoming_verification_target(
+                                account_id,
+                                &flow.flow_id,
+                                &flow.user_id,
+                                flow.needs_accept,
+                            )
                     }) {
                         self.open_incoming_verification(
                             account_id,
                             flow.flow_id.clone(),
                             flow.user_id.clone(),
                             flow.device_id.clone().unwrap_or_default(),
+                            flow.needs_accept == Some(true),
                         );
                         if let Some(active) = self.verification.as_mut() {
                             active.apply_flow(&flow);

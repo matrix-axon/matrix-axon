@@ -1296,6 +1296,21 @@ impl AxonClient {
         self.send_no_body(lifecycle(request)).await
     }
 
+    /// Accept a request that the peer made. Idempotent server-side.
+    pub async fn accept_verification(
+        &self,
+        account_id: Uuid,
+        flow_id: &str,
+    ) -> Result<(), ApiError> {
+        let request = self.http.post(format!(
+            "{}/v1/accounts/{}/verify/{}/accept",
+            self.base_url,
+            account_id,
+            path_segment(flow_id)
+        ));
+        self.send_no_body(lifecycle(request)).await
+    }
+
     /// Cancel the flow. Idempotent server-side (safe on already-terminal flows).
     pub async fn cancel_verification(
         &self,
@@ -2097,6 +2112,10 @@ pub struct VerificationFrameDto {
     pub decimals: Option<[u16; 3]>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// Only on `verification.requested`: whether the request waits for the user
+    /// to accept it. `None` is an older server, which accepts by itself.
+    #[serde(default)]
+    pub needs_accept: Option<bool>,
 }
 
 /// The wire payload for a `sender_trust.violation` frame.
@@ -2241,6 +2260,10 @@ pub struct FlowDto {
     pub decimals: Option<[u16; 3]>,
     #[serde(default)]
     pub cancel_reason: Option<String>,
+    /// Whether the peer's request waits for the user to accept it. `None` is an
+    /// older server, which accepts by itself.
+    #[serde(default)]
+    pub needs_accept: Option<bool>,
 }
 
 /// The lifecycle stage of a verification flow (server `FlowStageDto`).
@@ -3527,6 +3550,12 @@ impl ApiError {
     /// server no longer has a record of (ADR 0028 §3).
     pub fn is_not_found(&self) -> bool {
         matches!(self, ApiError::Status { status, .. } if *status == StatusCode::NOT_FOUND)
+    }
+
+    /// `true` for an HTTP 409: the server knows the target, but its state does not
+    /// allow the call.
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, ApiError::Status { status, .. } if *status == StatusCode::CONFLICT)
     }
 
     pub fn is_service_unavailable(&self) -> bool {

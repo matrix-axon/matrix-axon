@@ -430,7 +430,7 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/verify [device_id|@user:server]",
         insert_text: "/verify ",
         description:
-            "verify your other devices, or another user. Omit argument to pick your device from a list; incoming requests open automatically",
+            "verify your other devices, or another user. Omit argument to pick your device from a list; incoming requests open automatically and ask before accepting",
     },
     HelpCommand {
         label: "/bundle <event_id>",

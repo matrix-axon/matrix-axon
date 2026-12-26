@@ -4,7 +4,7 @@ use crate::api::AccountDto;
 use crate::app::emoji_matches;
 use crate::app::{
     cycle_index, AccountSelection, App, Mode, PopupKind, RoomFilter, RoomSort, SearchKind, Status,
-    VerificationStage,
+    VerificationStage, VERIFICATION_KEY_GUARD,
 };
 use crate::command;
 use crate::command::HELP_COMMANDS;
@@ -180,6 +180,10 @@ impl App {
     /// `y`/`n`/`Esc`, like the logout confirmation — no configurable shortcut.
     /// `y` only confirms once the SAS emoji are on screen; `n`/`Esc` cancel a
     /// live flow; once terminal, any of `Esc`/`Enter`/`q` dismiss the modal.
+    /// For a request that nobody accepted yet, `y` accepts, `n` declines, and
+    /// `Esc` closes the modal without an answer, because the request is also on
+    /// the user's other devices. `Esc` does the same for a flow that another
+    /// client may have accepted.
     fn handle_verification_key(&mut self, key: KeyEvent) {
         let Some(flow) = self.verification.as_ref() else {
             self.mode = Mode::Compose;
@@ -193,8 +197,29 @@ impl App {
                 )
             {
                 self.close_verification();
+                // Another request may have come in while this one was on screen.
+                self.discover_incoming_verification();
             }
             return;
+        }
+        let leave = self.shortcuts.clear_input.matches(key);
+        if leave && flow.may_belong_elsewhere() {
+            self.leave_verification("verification left to your other client");
+            return;
+        }
+        if let VerificationStage::Requested { since } = flow.stage {
+            let answer = matches!(key.code, KeyCode::Char('y' | 'Y' | 'n' | 'N'));
+            if (leave || answer) && since.elapsed() < VERIFICATION_KEY_GUARD {
+                return;
+            }
+            if leave {
+                self.leave_verification("verification request left for your other devices");
+                return;
+            }
+            if matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                self.accept_active_verification();
+                return;
+            }
         }
         let can_confirm = flow.stage == VerificationStage::Compare;
         if can_confirm && matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
@@ -211,8 +236,22 @@ impl App {
         }
     }
 
+    /// Close the verification modal without cancelling the flow, and do not open
+    /// it for that flow again.
+    fn leave_verification(&mut self, status: &str) {
+        if let Some(flow) = self.verification.as_ref() {
+            if let Some(flow_id) = flow.flow_id.clone() {
+                self.left_verifications.insert((flow.account_id, flow_id));
+            }
+        }
+        self.close_verification();
+        self.status = Status::from(status.to_owned());
+        // Another request may have come in while this one was on screen.
+        self.discover_incoming_verification();
+    }
+
     /// Close the verification modal and return to compose.
-    fn close_verification(&mut self) {
+    pub(crate) fn close_verification(&mut self) {
         self.verification = None;
         self.mode = Mode::Compose;
         self.status = Status::Info(String::new());
