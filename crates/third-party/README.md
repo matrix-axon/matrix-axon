@@ -228,8 +228,11 @@ The events of a verification in a room arrive on the room-list connection.
 In the stock 0.21.0 crate, each reply therefore waits until the long poll of the encryption connection ends, up to 30 seconds ([issue 1625](https://github.com/matrix-axon/matrix-axon/issues/1625)).
 
 With the patch, a connection without that extension also sends the queued verification messages after each response.
-It sends nothing else: key uploads, key queries and key claims stay with the encryption connection.
+Key uploads and the SDK's other queued requests stay with the encryption connection.
+In an encrypted room, sending a message can still take key queries, key claims and a room key first, as for any other message.
+All of that counts towards the time limit below.
 A verification message keeps its transaction ID, so the homeserver discards a duplicate if both connections send it.
+The SDK then marks it as sent twice, which can repeat a state change that it already reported.
 The room-list connection waits at most 10 seconds for these sends.
 Whatever is left stays queued for the encryption connection.
 

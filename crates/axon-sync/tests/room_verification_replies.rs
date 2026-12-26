@@ -16,11 +16,11 @@ use std::{
 
 use axum::{
     extract::Path,
-    routing::{post, put},
+    routing::{get, post, put},
     Json,
 };
 use futures_util::StreamExt;
-use matrix_sdk::ruma::{device_id, user_id, MilliSecondsSinceUnixEpoch};
+use matrix_sdk::ruma::{device_id, user_id, DeviceId, MilliSecondsSinceUnixEpoch, UserId};
 use matrix_sdk_base::crypto::OlmMachine;
 use matrix_sdk_ui::RoomListService;
 use serde_json::{json, Value};
@@ -46,35 +46,55 @@ fn request(event_id: &str) -> Value {
     })
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn replies_go_out_on_the_room_list_connection() {
+/// Delivers two requests in a room, and returns the type of each reply and the
+/// request that it answers, in the order of the requests.
+async fn replies(encrypted: bool) -> Vec<(String, Value)> {
     let bob = user_id!("@bob:localhost");
     let device = device_id!("BOBDEVICE");
-    let (_, upload) = OlmMachine::new(bob, device)
-        .await
-        .upload_device_keys()
-        .await
-        .unwrap()
-        .unwrap();
+    let me = user_id!("@me:localhost");
+    let phone = device_id!("MEPHONE");
+    let device_keys = |user: &'static UserId, device: &'static DeviceId| async move {
+        let machine = OlmMachine::new(user, device).await;
+        let (_, upload) = machine.upload_device_keys().await.unwrap().unwrap();
+        upload.device_keys.unwrap()
+    };
     let keys = json!({
-        "device_keys": { bob: { device: upload.device_keys.unwrap() } },
+        "device_keys": {
+            bob: { device: device_keys(bob, device).await },
+            me: { phone: device_keys(me, phone).await },
+        },
         "failures": {},
     });
-    let sliding_sync = |since: Option<String>, body: Value| {
+    let join = |user: &str| {
+        json!({
+            "type": "m.room.member",
+            "state_key": user,
+            "sender": user,
+            "event_id": format!("$join-{user}"),
+            "origin_server_ts": 1,
+            "content": { "membership": "join" },
+        })
+    };
+    let mut state = vec![join(ME), join(bob.as_str())];
+    let members = json!({ "chunk": state });
+    if encrypted {
+        state.push(json!({
+            "type": "m.room.encryption",
+            "state_key": "",
+            "sender": ME,
+            "event_id": "$encryption",
+            "origin_server_ts": 1,
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }));
+    }
+    let sliding_sync = move |since: Option<String>, body: Value| {
         let rooms = if since.is_some() {
             json!({})
         } else {
             json!({ ROOM: {
                 "initial": true,
                 "bump_stamp": 1,
-                "required_state": [{
-                    "type": "m.room.member",
-                    "state_key": ME,
-                    "sender": ME,
-                    "event_id": "$join",
-                    "origin_server_ts": 1,
-                    "content": { "membership": "join" },
-                }],
+                "required_state": state,
                 "timeline": [request("$first"), request("$second")],
             }})
         };
@@ -91,6 +111,20 @@ async fn replies_go_out_on_the_room_list_connection() {
             "/_matrix/client/v3/keys/query",
             post(move || async move { Json(keys) }),
         )
+        // What an encrypted room needs before the first message: its members,
+        // and a session with each of their devices. This one has no keys left.
+        .route(
+            "/_matrix/client/v3/rooms/{room_id}/members",
+            get(move || async move { Json(members) }),
+        )
+        .route(
+            "/_matrix/client/v3/keys/claim",
+            post(|| async { Json(json!({ "one_time_keys": {}, "failures": {} })) }),
+        )
+        .route(
+            "/_matrix/client/v3/sendToDevice/{event_type}/{txn_id}",
+            put(|| async { Json(json!({})) }),
+        )
         .route(
             "/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn_id}",
             put({
@@ -105,10 +139,14 @@ async fn replies_go_out_on_the_room_list_connection() {
         );
     let client = common::client_for(common::serve(router).await).await;
 
-    // The SDK ignores a request from a device whose keys it does not have.
+    // The SDK ignores a request from a device whose keys it does not have. In an
+    // encrypted room, it also waits a few seconds for a member with no known
+    // device, unless the encryption connection has queried their keys.
     let encryption = client.encryption();
-    encryption.request_user_identity(bob).await.unwrap();
-    assert!(encryption.get_device(bob, device).await.unwrap().is_some());
+    for (user, device) in [(bob, device), (me, phone)] {
+        encryption.request_user_identity(user).await.unwrap();
+        assert!(encryption.get_device(user, device).await.unwrap().is_some());
+    }
 
     let room_list = RoomListService::new(client).await.unwrap();
     let sync = tokio::spawn(async move {
@@ -116,7 +154,7 @@ async fn replies_go_out_on_the_room_list_connection() {
         futures_util::pin_mut!(stream);
         while stream.next().await.is_some() {}
     });
-    let _ = tokio::time::timeout(Duration::from_secs(10), async {
+    let _ = tokio::time::timeout(Duration::from_secs(4), async {
         while sent.lock().unwrap().len() < 2 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -126,6 +164,22 @@ async fn replies_go_out_on_the_room_list_connection() {
 
     let mut sent = sent.lock().unwrap().clone();
     sent.sort_by_key(|(_, answered)| answered.to_string());
+    sent
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_go_out_on_the_room_list_connection() {
     let cancel = |event_id: &str| ("m.key.verification.cancel".to_owned(), json!(event_id));
-    assert_eq!(sent, [cancel("$first"), cancel("$second")]);
+    assert_eq!(replies(false).await, [cancel("$first"), cancel("$second")]);
+}
+
+/// A direct message is usually encrypted. Then the first reply also queries the
+/// members and their keys, and shares the room key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replies_go_out_in_an_encrypted_room() {
+    let encrypted = |event_id: &str| ("m.room.encrypted".to_owned(), json!(event_id));
+    assert_eq!(
+        replies(true).await,
+        [encrypted("$first"), encrypted("$second")]
+    );
 }
