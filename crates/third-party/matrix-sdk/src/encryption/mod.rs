@@ -991,27 +991,57 @@ impl Client {
 
     #[instrument(skip_all)]
     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
-        const MAX_CONCURRENT_REQUESTS: usize = 20;
-
         // This is needed because sometimes we need to automatically claim some
         // one-time keys to unwedge an existing Olm session.
         if let Err(e) = self.claim_one_time_keys(iter::empty()).await {
             warn!("Error while claiming one-time keys {:?}", e);
         }
 
-        let outgoing_requests = stream::iter(
-            self.olm_machine()
-                .await
-                .as_ref()
-                .ok_or(Error::NoOlmMachine)?
-                .outgoing_requests()
-                .await?,
-        )
-        .map(|r| self.send_outgoing_request(r));
+        let outgoing_requests = self
+            .olm_machine()
+            .await
+            .as_ref()
+            .ok_or(Error::NoOlmMachine)?
+            .outgoing_requests()
+            .await?;
+        self.send_all_outgoing_requests(outgoing_requests).await;
 
-        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
+        Ok(())
+    }
 
-        requests
+    /// Send only the outgoing requests that belong to interactive
+    /// verifications.
+    ///
+    /// Gives up after a few seconds, because the caller holds up a sync
+    /// connection. What was not sent stays queued for
+    /// [`Self::send_outgoing_requests`], with the same transaction ID.
+    #[instrument(skip_all)]
+    pub(crate) async fn send_outgoing_verification_requests(&self) -> Result<()> {
+        const TIMEOUT: Duration = Duration::from_secs(10);
+
+        let outgoing_requests = self
+            .olm_machine()
+            .await
+            .as_ref()
+            .ok_or(Error::NoOlmMachine)?
+            .outgoing_verification_requests();
+        if outgoing_requests.is_empty() {
+            return Ok(());
+        }
+
+        if timeout(self.send_all_outgoing_requests(outgoing_requests), TIMEOUT).await.is_err() {
+            warn!("Timed out while sending verification requests, leaving them queued");
+        }
+
+        Ok(())
+    }
+
+    async fn send_all_outgoing_requests(&self, outgoing_requests: Vec<OutgoingRequest>) {
+        const MAX_CONCURRENT_REQUESTS: usize = 20;
+
+        stream::iter(outgoing_requests)
+            .map(|r| self.send_outgoing_request(r))
+            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
             .for_each(|r| async move {
                 match r {
                     Ok(_) => (),
@@ -1019,8 +1049,6 @@ impl Client {
                 }
             })
             .await;
-
-        Ok(())
     }
 }
 

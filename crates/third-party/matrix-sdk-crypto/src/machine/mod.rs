@@ -739,6 +739,20 @@ impl OlmMachine {
         Ok(requests)
     }
 
+    /// Get the outgoing requests that belong to interactive verifications.
+    ///
+    /// These are also part of [`OlmMachine::outgoing_requests()`]. A
+    /// verification in a room moves forward with events that can arrive on a
+    /// connection that doesn't handle the other outgoing requests, and this
+    /// lets that connection send the replies.
+    ///
+    /// Each request keeps its request ID until it is marked as sent, so it is
+    /// fine if two callers send it at the same time, as long as they use the
+    /// request ID as the transaction ID.
+    pub fn outgoing_verification_requests(&self) -> Vec<OutgoingRequest> {
+        self.inner.verification_machine.outgoing_messages()
+    }
+
     /// Generate an "out-of-band" key query request for the given set of users.
     ///
     /// This can be useful if we need the results from [`get_identity`] or

@@ -1,0 +1,231 @@
+diff --git a/src/encryption/mod.rs b/src/encryption/mod.rs
+index 41a6003661..b6f6e6ac8b 100644
+--- a/src/encryption/mod.rs
++++ b/src/encryption/mod.rs
+@@ -991,27 +991,57 @@ async fn send_outgoing_request(&self, r: OutgoingRequest) -> Result<()> {
+ 
+     #[instrument(skip_all)]
+     pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
+-        const MAX_CONCURRENT_REQUESTS: usize = 20;
+-
+         // This is needed because sometimes we need to automatically claim some
+         // one-time keys to unwedge an existing Olm session.
+         if let Err(e) = self.claim_one_time_keys(iter::empty()).await {
+             warn!("Error while claiming one-time keys {:?}", e);
+         }
+ 
+-        let outgoing_requests = stream::iter(
+-            self.olm_machine()
+-                .await
+-                .as_ref()
+-                .ok_or(Error::NoOlmMachine)?
+-                .outgoing_requests()
+-                .await?,
+-        )
+-        .map(|r| self.send_outgoing_request(r));
+-
+-        let requests = outgoing_requests.buffer_unordered(MAX_CONCURRENT_REQUESTS);
+-
+-        requests
++        let outgoing_requests = self
++            .olm_machine()
++            .await
++            .as_ref()
++            .ok_or(Error::NoOlmMachine)?
++            .outgoing_requests()
++            .await?;
++        self.send_all_outgoing_requests(outgoing_requests).await;
++
++        Ok(())
++    }
++
++    /// Send only the outgoing requests that belong to interactive
++    /// verifications.
++    ///
++    /// Gives up after a few seconds, because the caller holds up a sync
++    /// connection. What was not sent stays queued for
++    /// [`Self::send_outgoing_requests`], with the same transaction ID.
++    #[instrument(skip_all)]
++    pub(crate) async fn send_outgoing_verification_requests(&self) -> Result<()> {
++        const TIMEOUT: Duration = Duration::from_secs(10);
++
++        let outgoing_requests = self
++            .olm_machine()
++            .await
++            .as_ref()
++            .ok_or(Error::NoOlmMachine)?
++            .outgoing_verification_requests();
++        if outgoing_requests.is_empty() {
++            return Ok(());
++        }
++
++        if timeout(self.send_all_outgoing_requests(outgoing_requests), TIMEOUT).await.is_err() {
++            warn!("Timed out while sending verification requests, leaving them queued");
++        }
++
++        Ok(())
++    }
++
++    async fn send_all_outgoing_requests(&self, outgoing_requests: Vec<OutgoingRequest>) {
++        const MAX_CONCURRENT_REQUESTS: usize = 20;
++
++        stream::iter(outgoing_requests)
++            .map(|r| self.send_outgoing_request(r))
++            .buffer_unordered(MAX_CONCURRENT_REQUESTS)
+             .for_each(|r| async move {
+                 match r {
+                     Ok(_) => (),
+@@ -1019,8 +1049,6 @@ pub(crate) async fn send_outgoing_requests(&self) -> Result<()> {
+                 }
+             })
+             .await;
+-
+-        Ok(())
+     }
+ }
+ 
+diff --git a/src/sliding_sync/mod.rs b/src/sliding_sync/mod.rs
+index 888bbcf896..c975d5a74f 100644
+--- a/src/sliding_sync/mod.rs
++++ b/src/sliding_sync/mod.rs
+@@ -714,11 +714,21 @@ async fn send_sync_request(
+             // does: the next request may long-poll for a while.
+             //
+             // Fixes https://github.com/element-hq/element-x-ios/issues/2428
++            //
++            // Without the e2ee extension, another connection sends most of
++            // them. But the events of a verification in a room arrive here, and
++            // that connection may be in a long poll for another 30 seconds.
+             #[cfg(feature = "e2e-encryption")]
+-            if this.is_e2ee_enabled()
+-                && let Err(error) = this.inner.client.send_outgoing_requests().await
+             {
+-                error!(?error, "Error while sending outgoing E2EE requests");
++                let client = &this.inner.client;
++                let sent = if this.is_e2ee_enabled() {
++                    client.send_outgoing_requests().await
++                } else {
++                    client.send_outgoing_verification_requests().await
++                };
++                if let Err(error) = sent {
++                    error!(?error, "Error while sending outgoing E2EE requests");
++                }
+             }
+ 
+             debug!("Done handling response");
+@@ -1105,11 +1115,11 @@ mod tests {
+     use assert_matches::assert_matches;
+     use event_listener::Listener;
+     use futures_util::{StreamExt, future::join_all};
+-    use matrix_sdk_base::{RequestedRequiredStates, RoomMemberships};
++    use matrix_sdk_base::{RequestedRequiredStates, RoomMemberships, crypto::OlmMachine};
+     use matrix_sdk_common::executor::spawn;
+     use matrix_sdk_test::{User, async_test, event_factory::EventFactory};
+     use ruma::{
+-        OwnedRoomId, assign,
++        OwnedRoomId, assign, device_id,
+         events::{direct::DirectEvent, room::member::MembershipState},
+         owned_room_id,
+         presence::PresenceState,
+@@ -1118,7 +1128,7 @@ mod tests {
+         },
+         room_id,
+         serde::Raw,
+-        uint,
++        uint, user_id,
+     };
+     use serde::Deserialize;
+     use serde_json::json;
+@@ -2064,6 +2074,92 @@ async fn test_e2ee_requests_are_sent_after_handling_response() -> Result<()> {
+ 
+     #[cfg(feature = "e2e-encryption")]
+     #[async_test]
++    async fn test_verification_replies_are_sent_without_the_e2ee_extension() -> Result<()> {
++        let server = MockServer::start().await;
++
++        // Two requests from the same user at once: the SDK cancels both, and
++        // queues the cancellations.
++        let request = |event_id: &str| {
++            json!({
++                "type": "m.room.message",
++                "event_id": event_id,
++                "sender": "@bob:localhost",
++                "origin_server_ts": ruma::MilliSecondsSinceUnixEpoch::now(),
++                "content": {
++                    "msgtype": "m.key.verification.request",
++                    "body": "verification request",
++                    "from_device": "BOBDEVICE",
++                    "methods": ["m.sas.v1"],
++                    "to": "@example:localhost",
++                },
++            })
++        };
++        Mock::given(SlidingSyncMatcher)
++            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
++                "pos": "0",
++                "rooms": {
++                    "!dm:localhost": {
++                        "initial": true,
++                        "required_state": [{
++                            "type": "m.room.member",
++                            "event_id": "$join",
++                            "state_key": "@example:localhost",
++                            "sender": "@example:localhost",
++                            "origin_server_ts": 1,
++                            "content": { "membership": "join" },
++                        }],
++                        "timeline": [request("$first"), request("$second")],
++                    },
++                },
++            })))
++            .mount(&server)
++            .await;
++        Mock::given(method("PUT"))
++            .and(wiremock::matchers::path_regex("/send/m.key.verification.cancel/"))
++            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "event_id": "$c" })))
++            .expect(2)
++            .mount(&server)
++            .await;
++        // The connection with the e2ee extension uploads the keys.
++        Mock::given(method("POST"))
++            .and(wiremock::matchers::path_regex("/keys/upload$"))
++            .respond_with(ResponseTemplate::new(200))
++            .expect(0)
++            .mount(&server)
++            .await;
++
++        // The SDK ignores a request from a device whose keys it does not have.
++        let bob = user_id!("@bob:localhost");
++        let device = device_id!("BOBDEVICE");
++        let (_, upload) =
++            OlmMachine::new(bob, device).await.upload_device_keys().await.unwrap().unwrap();
++        Mock::given(method("POST"))
++            .and(wiremock::matchers::path_regex("/keys/query$"))
++            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
++                "device_keys": { bob: { device: upload.device_keys.unwrap() } },
++            })))
++            .mount(&server)
++            .await;
++
++        let client = logged_in_client(Some(server.uri())).await;
++        client.encryption().request_user_identity(bob).await?;
++        let sliding_sync = client
++            .sliding_sync("rooms")?
++            .add_list(
++                SlidingSyncList::builder("all")
++                    .sync_mode(SlidingSyncMode::new_selective().range(0..=10)),
++            )
++            .build()
++            .await?;
++
++        sliding_sync.sync_once().await?;
++        server.verify().await;
++
++        Ok(())
++    }
++
++    #[cfg(feature = "e2e-encryption")]
++    #[async_test]
+     async fn test_sliding_sync_doesnt_remember_pos() -> Result<()> {
+         let server = MockServer::start().await;
+ 

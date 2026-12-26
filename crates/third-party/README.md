@@ -216,3 +216,28 @@ Upstream issue [7494](https://github.com/matrix-org/matrix-rust-sdk/issues/7494)
 No upstream issue was found for the others.
 On an upgrade, run `cargo test --locked -p matrix-sdk-crypto --features qrcode --lib verification` in the patched upstream checkout.
 Remove the patch once a released SDK passes the tests that it adds to `src/verification/machine.rs`.
+
+## Verification replies in a room
+
+Apply `verification-replies-crypto.patch` after `verification-finished-flows-crypto.patch` in the crypto crate.
+Apply `verification-replies-sdk.patch` after the other patches in the SDK crate.
+They change `src/machine/mod.rs` in the crypto crate, and `src/encryption/mod.rs` and `src/sliding_sync/mod.rs` in the SDK crate.
+
+The SDK queues the replies that it sends by itself during a verification, and sends that queue only from the sliding-sync connection with the end-to-end encryption extension.
+The events of a verification in a room arrive on the room-list connection.
+In the stock 0.21.0 crate, each reply therefore waits until the long poll of the encryption connection ends, up to 30 seconds ([issue 1625](https://github.com/matrix-axon/matrix-axon/issues/1625)).
+
+With the patch, a connection without that extension also sends the queued verification messages after each response.
+Key uploads and the SDK's other queued requests stay with the encryption connection.
+In an encrypted room, sending a message can still take key queries, key claims and a room key first, as for any other message.
+All of that counts towards the time limit below.
+A verification message keeps its transaction ID, so the homeserver discards a duplicate if both connections send it.
+The SDK then marks it as sent twice, which can repeat a state change that it already reported.
+The room-list connection waits at most 10 seconds for these sends.
+Whatever is left stays queued for the encryption connection.
+
+No exact upstream issue was found.
+Upstream issue [7422](https://github.com/matrix-org/matrix-rust-sdk/issues/7422) is related, but concerns an extra round trip in the order of the key messages.
+Run `cargo test -p axon-sync --test room_verification_replies` to check Axon.
+On an upgrade, run `cargo test --locked -p matrix-sdk --features testing --lib sliding_sync` in the patched upstream checkout.
+Remove both patches once a released SDK passes these tests without them.
