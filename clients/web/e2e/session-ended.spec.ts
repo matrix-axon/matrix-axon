@@ -3,6 +3,7 @@ import {
   ACCOUNT_ID,
   ACCOUNT_ID_2,
   LIVE_TIMEOUT_MS,
+  appUrl,
   expectRoomListReady,
   ignoreLateRouteErrors,
   signIn,
@@ -52,7 +53,7 @@ for (const viewport of [
     })
 
     await signIn(page)
-    await page.goto('/')
+    await page.goto(appUrl('/'))
     await expectRoomListReady(page)
     const rows = page.locator(`.room-list a.room-link[href*="${ACCOUNT_ID}"]`)
     await expect(rows).not.toHaveCount(0)
@@ -82,6 +83,9 @@ for (const viewport of [
     await expect(
       page.getByRole('heading', { name: /^Reactivate @/ }),
     ).toBeVisible()
+    await expect
+      .poll(() => new URL(page.url()).pathname)
+      .toBe(appUrl('/settings/accounts'))
     await expect(notice).toHaveCount(0)
     await expect(
       page.getByText(/The homeserver ended this account’s session/),
