@@ -765,6 +765,8 @@ describe('AccountsPage', () => {
     expect(
       await findByRole('heading', { name: 'Reactivate @bob:example.org' }),
     ).toBeTruthy()
+    // A reload keeps the page, not the request to open the form.
+    expect(window.location.search).toBe('')
 
     fireEvent.click(getByRole('button', { name: 'Cancel reactivation' }))
     await findByRole('heading', { name: 'Add account' })

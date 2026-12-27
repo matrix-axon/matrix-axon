@@ -83,12 +83,21 @@ for (const viewport of [
     await expect(
       page.getByRole('heading', { name: /^Reactivate @/ }),
     ).toBeVisible()
-    await expect
-      .poll(() => new URL(page.url()).pathname)
-      .toBe(appUrl('/settings/accounts'))
+    // Without the query, so a reload does not open the form again.
+    await expect(page).toHaveURL(
+      (url) => url.pathname + url.search === appUrl('/settings/accounts'),
+    )
     await expect(notice).toHaveCount(0)
     await expect(
       page.getByText(/The homeserver ended this account’s session/),
     ).toBeVisible()
+
+    await page.reload()
+    await expect(
+      page.getByRole('heading', { name: 'Add account' }),
+    ).toBeVisible()
+    await expect(
+      page.getByRole('heading', { name: /^Reactivate @/ }),
+    ).toHaveCount(0)
   })
 }

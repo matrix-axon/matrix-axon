@@ -29,7 +29,10 @@ import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
 import { SINGLE_PANE_QUERY, useMediaQuery } from '../../layout'
 import { disconnectFromServer } from '../../server-url'
-import { encryptionRecoverySettingsPath } from '../../settings-paths'
+import {
+  SETTINGS_ACCOUNTS_PATH,
+  encryptionRecoverySettingsPath,
+} from '../../settings-paths'
 import { resolveApiBaseUrl, useServices } from '../../services'
 import {
   hasActiveAccount,
@@ -62,7 +65,7 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
  * everything here must work with no active account.
  */
 export function AccountsPage() {
-  const { query } = useLocation()
+  const { query, route } = useLocation()
   const { setupRecovery, resetRecovery, signIn } = query
   const compact = useMediaQuery(
     `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
@@ -134,17 +137,17 @@ export function AccountsPage() {
     [],
   )
   // The notice that a homeserver ended a session links here to sign in again
-  // (ADR 0154). Once per link: cancelling must not reopen it.
-  const openedSignIn = useRef<string | null>(null)
+  // (ADR 0154). The query goes once the form is open, so cancelling, a reload
+  // or Back does not open it again, over a browser sign-in for example.
   useEffect(() => {
-    if (typeof signIn !== 'string' || openedSignIn.current === signIn) return
+    if (typeof signIn !== 'string') return
     const account = accountList.find(
       (row) => row.account_id === signIn && row.state === 'deactivated',
     )
     if (account === undefined) return
-    openedSignIn.current = signIn
     beginReactivation(account)
-  }, [accountList, beginReactivation, signIn])
+    route(SETTINGS_ACCOUNTS_PATH, true)
+  }, [accountList, beginReactivation, route, signIn])
   // A sign-in that refuses to be cancelled says why on its own tab, which
   // need not be the one on screen when the user cancels.
   const showMethod = useCallback(

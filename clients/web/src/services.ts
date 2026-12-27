@@ -1801,6 +1801,12 @@ export function connectLiveInvites(
     const removed = inviteRemoved(frame)
     if (removed !== null) {
       invites.noteRemoved(frame.accountId, removed.roomId)
+      return
+    }
+    // Only signed-in accounts have their invites listed, and no other frame
+    // reports the ones an account brings or takes along (ADR 0154).
+    if (frame.type === ACCOUNT_STATE_CHANGED) {
+      void invites.refresh()
     }
   })
   const dispose = effect(() => {
