@@ -113,6 +113,9 @@ pub(crate) struct ProtocolDropCounts {
 /// generation counter changes the encoded payload's trailing SGR, which is
 /// enough to make ratatui's cell diff re-emit the image.
 pub(crate) const SIXEL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+/// How long the result of a command stays on the status line before a held-up
+/// announcement of an ended session replaces it.
+pub(crate) const ENDED_SESSION_PAUSE: Duration = Duration::from_secs(5);
 
 const TIMELINE_LIMIT: usize = 50;
 pub(super) const PENDING_ECHO_MSG: &str =
@@ -1233,6 +1236,11 @@ pub(crate) struct App {
     /// The `/space` popup's reads (ADR 0135).
     pub(crate) space_children: space_children::SpaceChildrenCache,
     account_refresh: bootstrap::AccountRefresh,
+    /// Accounts whose homeserver ended the session, until the status line has
+    /// said so (ADR 0154).
+    unannounced_ended_sessions: HashSet<Uuid>,
+    /// When to say it, if a command held it up.
+    announce_ended_sessions_at: Option<Instant>,
     /// Earliest instant a room may trigger another background `/members` refresh,
     /// rate-limiting the live unknown-sender path (see `spawn_members_refresh`).
     members_refresh_after: HashMap<RoomKey, std::time::Instant>,
@@ -1542,6 +1550,8 @@ impl App {
             room_info: room_info::RoomInfoCache::default(),
             space_children: space_children::SpaceChildrenCache::default(),
             account_refresh: bootstrap::AccountRefresh::default(),
+            unannounced_ended_sessions: HashSet::new(),
+            announce_ended_sessions_at: None,
             members_refresh_after: HashMap::new(),
             members_workers: Arc::new(Semaphore::new(MEMBERS_WORKERS)),
             pending_reply: None,
@@ -1848,7 +1858,7 @@ impl App {
     /// `is_known_inactive_account` can still filter their rooms off the room list.
     pub(crate) fn set_accounts(&mut self, accounts: Vec<AccountDto>) {
         self.account_refresh.generation += 1;
-        self.announce_ended_sessions(&accounts);
+        self.note_ended_sessions(&accounts);
         let selected_account_id = self.active_account_filter();
         self.last_recovery_results
             .retain(|id, _| accounts.iter().any(|account| account.account_id == *id));
@@ -1882,29 +1892,68 @@ impl App {
             .unwrap_or(AccountSelection::All);
     }
 
-    /// Say once which accounts their homeserver signed out since the last read
-    /// (ADR 0154), or before the first one. The status line belongs to a
-    /// command in progress, so then only `/status` and the title say it.
+    /// Note the accounts their homeserver signed out since the last read
+    /// (ADR 0154), or before the first one, to say so once. The status line
+    /// belongs to a command in progress, so then the announcement waits for
+    /// [`Self::poll_ended_sessions`].
+    fn note_ended_sessions(&mut self, accounts: &[AccountDto]) {
+        let waiting = !self.unannounced_ended_sessions.is_empty();
+        for account in accounts {
+            let ended_at = account.session_ended_at();
+            let known = self.accounts.client_visible.iter().any(|known| {
+                known.account_id == account.account_id && known.session_ended_at() == ended_at
+            });
+            if ended_at.is_some() && !known {
+                self.unannounced_ended_sessions.insert(account.account_id);
+            }
+        }
+        // Signed in again, or deleted, before it could be said.
+        self.unannounced_ended_sessions.retain(|id| {
+            accounts
+                .iter()
+                .any(|account| account.account_id == *id && account.session_ended_at().is_some())
+        });
+        if !waiting && !self.is_mid_command() {
+            self.announce_ended_sessions(accounts);
+        }
+    }
+
+    /// Make the announcement that a command held up, once the command is over
+    /// and its own result has been on the status line for a moment. Called from
+    /// the main-loop tick.
+    pub(crate) fn poll_ended_sessions(&mut self, now: Instant) {
+        if self.unannounced_ended_sessions.is_empty() {
+            self.announce_ended_sessions_at = None;
+        } else if self.is_mid_command() {
+            self.announce_ended_sessions_at = Some(now + ENDED_SESSION_PAUSE);
+        } else if now
+            >= *self
+                .announce_ended_sessions_at
+                .get_or_insert(now + ENDED_SESSION_PAUSE)
+        {
+            let accounts = self.accounts.client_visible.clone();
+            self.announce_ended_sessions(&accounts);
+        }
+    }
+
     fn announce_ended_sessions(&mut self, accounts: &[AccountDto]) {
         let ended: Vec<&str> = accounts
             .iter()
             .filter(|account| {
-                account.session_ended_at().is_some_and(|at| {
-                    !self.accounts.client_visible.iter().any(|known| {
-                        known.account_id == account.account_id
-                            && known.session_ended_at() == Some(at)
-                    })
-                })
+                self.unannounced_ended_sessions
+                    .contains(&account.account_id)
             })
             .map(|account| account.user_id.as_str())
             .collect();
-        if ended.is_empty() || self.is_mid_command() {
+        if ended.is_empty() {
             return;
         }
         self.status = Status::from(format!(
-            "The homeserver signed out {}. Use /login to sign in again.",
+            "The homeserver signed out {}. Sign in again with /login, or in the web client.",
             ended.join(", ")
         ));
+        self.unannounced_ended_sessions.clear();
+        self.announce_ended_sessions_at = None;
     }
 
     pub(crate) fn toggle_accounts_panel(&mut self) {

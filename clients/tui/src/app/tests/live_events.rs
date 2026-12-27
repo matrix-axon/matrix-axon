@@ -850,7 +850,7 @@ fn a_session_ended_by_the_homeserver_is_announced_once() {
     app.set_accounts(vec![account.clone()]);
     assert_eq!(
         app.status.text(false),
-        "The homeserver signed out @alice:example.com. Use /login to sign in again."
+        "The homeserver signed out @alice:example.com. Sign in again with /login, or in the web client."
     );
     let status = popup_status_lines(&app).join("\n");
     assert!(status.contains("The homeserver ended this session on 2026-12-2"));
@@ -869,23 +869,92 @@ fn a_session_ended_by_the_homeserver_is_announced_once() {
         .contains("The homeserver"));
 }
 
-/// The entry line belongs to the prompt; `/status` still has the reason.
+/// The status line belongs to the prompt, and then for a moment to its result.
+/// The announcement waits, however often the accounts are read meanwhile.
 #[test]
-fn an_ended_session_does_not_overwrite_a_prompt() {
+fn an_ended_session_is_announced_after_a_prompt() {
     let (mut app, key) = selected_room_app();
-    app.mode = Mode::LoginUsername;
-    app.status = "Matrix user ID:".into();
     let mut account = account_with_id(
         key.account_id,
         "@alice:example.com",
         AccountState::Deactivated,
     );
     account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
-    app.set_accounts(vec![account]);
+    let start = Instant::now();
+    app.mode = Mode::LoginUsername;
+    app.status = "Matrix user ID:".into();
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(start);
     assert_eq!(app.status.text(false), "Matrix user ID:");
     assert!(popup_status_lines(&app)
         .join("\n")
         .contains("The homeserver ended this session"));
+
+    app.mode = Mode::Compose;
+    app.status = "login failed".into();
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE / 2);
+    assert_eq!(app.status.text(false), "login failed");
+    let later = start + ENDED_SESSION_PAUSE;
+    app.poll_ended_sessions(later);
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("The homeserver signed out @alice:example.com."));
+
+    app.status = "later".into();
+    app.set_accounts(vec![account]);
+    app.poll_ended_sessions(later + ENDED_SESSION_PAUSE * 2);
+    assert_eq!(app.status.text(false), "later", "said once");
+}
+
+/// The result keeps its moment even if the command ended before the next tick.
+#[test]
+fn an_ended_session_waits_after_a_command_no_tick_saw() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.media_send_busy = true;
+    app.set_accounts(vec![account]);
+    app.media_send_busy = false;
+    app.status = "send failed".into();
+
+    let start = Instant::now();
+    app.poll_ended_sessions(start);
+    assert_eq!(app.status.text(false), "send failed");
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE);
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("The homeserver signed out"));
+}
+
+/// The prompt may be the very sign-in that repairs the account.
+#[test]
+fn signing_in_again_drops_an_announcement_that_was_held_up() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    let start = Instant::now();
+    app.mode = Mode::LoginUsername;
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(start);
+
+    account.state = AccountState::Active;
+    account.session_rejected_at = None;
+    app.mode = Mode::Compose;
+    app.status = "signed in".into();
+    app.set_accounts(vec![account]);
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE * 2);
+    assert_eq!(app.status.text(false), "signed in");
 }
 
 #[test]
