@@ -449,7 +449,9 @@ export function UnsentStatus({
             <input
               ref={picker}
               type="file"
-              hidden
+              class="visually-hidden"
+              aria-hidden="true"
+              tabIndex={-1}
               onChange={(event) => {
                 const file = event.currentTarget.files?.[0]
                 event.currentTarget.value = ''

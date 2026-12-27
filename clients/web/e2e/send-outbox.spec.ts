@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type Request } from '@playwright/test'
 import {
   appUrl,
   expectRoomReady,
@@ -211,15 +211,15 @@ test('reloading during an upload keeps the filename and sign-out erases it', asy
 }) => {
   await enableRecovery(page)
   await page.route('**/media/uploads?*', () => {})
-  const uploading = page.waitForRequest(
-    (request) =>
-      request.method() === 'POST' && request.url().includes('/media/uploads?'),
-  )
-  await page.getByLabel('Attach a file').setInputFiles({
+  const isUpload = (request: Request) =>
+    request.method() === 'POST' && request.url().includes('/media/uploads?')
+  const uploading = page.waitForRequest(isUpload)
+  const file = {
     name: 'interrupted-upload.pdf',
     mimeType: 'application/pdf',
     buffer: Buffer.alloc(256 * 1024, 42),
-  })
+  }
+  await page.getByLabel('Attach a file').setInputFiles(file)
   await compose(page, 'Caption to recover')
   await uploading
   await reloadFromInsidePage(page)
@@ -229,8 +229,20 @@ test('reloading during an upload keeps the filename and sign-out erases it', asy
   await expect(
     page.getByText(/File wasn’t sent.*interrupted-upload\.pdf/),
   ).toBeVisible()
+  const chooseAgain = page.getByRole('button', { name: 'Choose file again' })
+  await expect(chooseAgain).toBeVisible()
+  // Global input styling must not put a second file picker in the timeline.
+  const nativeInput = page.locator('.local-echo-status input[type="file"]')
+  await expect(nativeInput).toHaveCSS('clip-path', 'inset(50%)')
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    chooseAgain.click(),
+  ])
+  const reuploading = page.waitForRequest(isUpload)
+  await chooser.setFiles(file)
+  await reuploading
   await expect(
-    page.getByRole('button', { name: 'Choose file again' }),
+    page.getByText('Caption to recover', { exact: true }),
   ).toBeVisible()
   await page.goto(appUrl('/settings/accounts'))
   await page.getByRole('button', { name: 'Sign out', exact: true }).click()
