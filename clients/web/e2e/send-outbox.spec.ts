@@ -40,10 +40,6 @@ async function compose(page: Page, body: string) {
 test('an interrupted text send can be retried with its original transaction', async ({
   page,
 }, info) => {
-  // The first send starts before capabilities have returned an answer.
-  await page.route('**/v1/capabilities', (route) =>
-    route.abort('internetdisconnected'),
-  )
   const ids: string[] = []
   await page.route('**/send-status/*', async (route) => {
     const request = route.request()
@@ -111,6 +107,171 @@ test('an offline send remains retryable with a cached legacy capability', async 
   ).toHaveCount(0)
   await expect(page.getByText(body, { exact: true })).toHaveCount(1)
   expect(receiptPosts).toBe(1)
+})
+
+test('an unknown receipt capability permits a send to a legacy server', async ({
+  page,
+}, info) => {
+  let reachable = false
+  let legacyPosts = 0
+  let receiptPosts = 0
+  await page.route('**/v1/capabilities', (route) =>
+    reachable
+      ? route.fulfill({
+          status: 404,
+          json: { error: { code: 'not_found', message: 'route not found' } },
+        })
+      : route.abort('internetdisconnected'),
+  )
+  await page.route('**/rooms/*/send', (route) => {
+    legacyPosts += 1
+    return route.continue()
+  })
+  await page.route('**/send-status/*', (route) => {
+    receiptPosts += 1
+    return route.fulfill({
+      status: 404,
+      json: { error: { code: 'not_found', message: 'route not found' } },
+    })
+  })
+
+  await enableRecovery(page)
+  reachable = true
+  const body = `Legacy send while capability unknown (${info.project.name})`
+  await compose(page, body)
+  await expect.poll(() => legacyPosts).toBe(1)
+  await expect(page.getByText(body, { exact: true })).toHaveCount(1)
+  await expect(
+    page.getByRole('button', { name: 'Discard', exact: true }),
+  ).toHaveCount(0)
+  expect(receiptPosts).toBe(0)
+})
+
+test('a missing receipt POST allows retry against a downgraded server', async ({
+  page,
+}, info) => {
+  let downgraded = false
+  let receiptPosts = 0
+  let legacyPosts = 0
+  await page.route('**/v1/capabilities', (route) =>
+    downgraded
+      ? route.fulfill({ json: { data: { message_send_receipts: false } } })
+      : route.continue(),
+  )
+  await page.route('**/send-status/*', (route) => {
+    if (route.request().method() === 'POST') receiptPosts += 1
+    return route.fulfill({
+      status: 404,
+      json: { error: { code: 'not_found', message: 'route not found' } },
+    })
+  })
+  await page.route('**/rooms/*/send', (route) => {
+    legacyPosts += 1
+    return route.continue()
+  })
+  await enableRecovery(page)
+  downgraded = true
+  const body = `Retried after a server downgrade (${info.project.name})`
+  await compose(page, body)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  expect(receiptPosts).toBe(1)
+  await retry.click()
+  await expect.poll(() => legacyPosts).toBe(1)
+  await expect(page.getByText(body, { exact: true })).toHaveCount(1)
+  await expect(retry).toHaveCount(0)
+  expect(receiptPosts).toBe(1)
+})
+
+test('a pre-dispatch 503 keeps the selected file available for Retry', async ({
+  page,
+}, info) => {
+  const transactions: string[] = []
+  await page.route('**/send-media', async (route) => {
+    transactions.push(route.request().postDataJSON().txn_id)
+    if (transactions.length > 1) return route.continue()
+    return route.fulfill({
+      status: 503,
+      json: {
+        error: {
+          code: 'service_unavailable',
+          message: 'Account not connected',
+        },
+      },
+    })
+  })
+  await enableRecovery(page)
+  await page.getByLabel('Attach a file').setInputFiles({
+    name: 'retry.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('retry this file'),
+  })
+  const caption = `Retry this upload (${info.project.name})`
+  await compose(page, caption)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  await retry.click()
+  await expect
+    .poll(() => transactions)
+    .toEqual([expect.any(String), transactions[0]])
+  await expect(retry).toHaveCount(0)
+  await expect(page.getByText(caption, { exact: true })).toHaveCount(1)
+})
+
+test('a second tab leaves a queued upload alone and can disable recovery without canceling it', async ({
+  page,
+  context,
+}, info) => {
+  await enableRecovery(page)
+  const caption = `Upload still running (${info.project.name})`
+  const upload = page.waitForRequest('**/media/uploads?*')
+  let releaseUpload!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    releaseUpload = resolve
+  })
+  await page.route('**/media/uploads?*', async (route) => {
+    await blocked
+    await route.continue()
+  })
+  await page.getByLabel('Attach a file').setInputFiles({
+    name: 'still-uploading.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('file still uploading'),
+  })
+  await compose(page, caption)
+  await upload
+  const second = await context.newPage()
+  await second.goto(ROOM_URL)
+  await expectRoomReady(second)
+  // Confirm the second tab can see the first tab's real browser lock.
+  await expect
+    .poll(() =>
+      second.evaluate(async () =>
+        (await navigator.locks.query()).held?.some(({ name }) =>
+          name?.startsWith('axon.send-outbox.upload:'),
+        ),
+      ),
+    )
+    .toBe(true)
+  await expect(
+    second.getByRole('button', { name: 'Choose file again' }),
+  ).toHaveCount(0)
+  await second.goto(appUrl('/settings/general'))
+  const setting = second.getByRole('checkbox', {
+    name: 'Recover unsent messages on this device',
+  })
+  await expect(setting).toBeChecked()
+  await setting.click()
+  await expect(setting).not.toBeChecked()
+  const dispatch = page.waitForResponse((response) =>
+    response.url().endsWith('/send-media'),
+  )
+  releaseUpload()
+  expect((await dispatch).ok()).toBe(true)
+  await expect(page.getByText(caption, { exact: true })).toHaveCount(1)
+  await expect(
+    page.getByRole('button', { name: 'Retry', exact: true }),
+  ).toHaveCount(0)
 })
 
 test('a send whose response was lost settles by receipt after reload', async ({

@@ -1975,6 +1975,7 @@ export function createTimelineStore(
     /** What to tell the user; absent when no request was made. */
     message?: string
     status?: number
+    missingRoute?: boolean
     code?: unknown
     trustFailure?: SendTrustFailure
   }
@@ -2020,6 +2021,8 @@ export function createTimelineStore(
           403: ['forbidden'],
           404: ['not_found'],
           413: ['event_too_large', 'preview_too_large', 'payload_too_large'],
+          // Axon only returns this envelope before a synchronous send dispatches.
+          503: ['service_unavailable'],
         }
         const definite =
           trustFailure !== undefined ||
@@ -2033,6 +2036,8 @@ export function createTimelineStore(
           unknown: !definite,
           message: apiErrorMessage(apiError),
           status,
+          missingRoute:
+            status !== undefined && isMissingRoute(status, apiError),
           code,
           trustFailure,
         }
@@ -2188,7 +2193,13 @@ export function createTimelineStore(
         outbox.enabled.peek() && fresh.length > 0
           ? await outbox.add(fresh.map(({ entry }) => entry))
           : []
-      if (disposed || tickets.some((ticket) => !outbox.isActive(ticket)))
+      if (disposed) return false
+      if (
+        tickets.some(
+          (ticket) =>
+            !outbox.isActive(ticket) && !outbox.recoveryRevoked(ticket),
+        )
+      )
         return false
       for (const [index, ticket] of tickets.entries())
         patchEcho(fresh[index].localId, { outboxTicket: ticket })
@@ -2215,7 +2226,11 @@ export function createTimelineStore(
       failEcho(localId)
       return null
     }
-    if (requireReceipt || support?.messageSendReceipts?.peek() !== false)
+    if (
+      requireReceipt === true ||
+      (requireReceipt === undefined &&
+        support?.messageSendReceipts?.peek() === true)
+    )
       return true
 
     // Older servers still accept sends. Before falling back to an untracked
@@ -2226,7 +2241,7 @@ export function createTimelineStore(
         data,
         error: capabilityError,
         response,
-      } = await api.GET('/v1/capabilities')
+      } = await api.GET('/v1/capabilities', { cache: 'no-store' })
       if (data?.data !== undefined)
         return data.data.message_send_receipts === true
       if (isMissingRoute(response.status, capabilityError)) return false
@@ -2254,7 +2269,8 @@ export function createTimelineStore(
             return undefined
           return { ...entry, phase, receipt, eventId }
         })
-        if (!saved) throw new Error('Send was superseded')
+        if (!saved && !durable.recoveryRevoked(ticket))
+          throw new Error('Send was superseded')
       } catch (error) {
         if (phase === 'dispatching') {
           patchEcho(localId, {
@@ -2268,6 +2284,13 @@ export function createTimelineStore(
         // to the live echo even if the device could not persist it.
       }
     }
+  }
+
+  async function clearMissingReceiptRoute(localId: string) {
+    // Only the POST's route miss proves that this attempt could not have
+    // sent anything. A receipt GET on a downgraded server can't prove that.
+    await sendProgress(localId, false)?.('failed')
+    patchEcho(localId, { checkReceipt: undefined })
   }
 
   function retireOutbox(ticket: OutboxTicket | undefined) {
@@ -2340,8 +2363,16 @@ export function createTimelineStore(
     outboxRefresh = (async () => {
       const saved = await durable.read(accountId, roomId, threadRoot)
       if (disposed) return
-      for (const { entry, ticket } of saved) {
-        if (!durable.isActive(ticket)) return
+      for (const { entry: snapshot, ticket } of saved) {
+        if (snapshot.kind === 'file' && (await durable.uploading(ticket.id))) {
+          if (!disposed) scheduleReceiptCheck()
+          continue
+        }
+        // Confirm each version separately: fetching a previous receipt can
+        // yield while this entry is sent, discarded, or claimed for a retry.
+        const entry = await durable.readEntry(ticket)
+        if (disposed || !durable.isActive(ticket)) return
+        if (entry === undefined) continue
         const existing = events
           .peek()
           .find((event) => event.localEcho?.outboxTicket?.id === ticket.id)
@@ -2389,11 +2420,12 @@ export function createTimelineStore(
           )
             continue
           if (data !== undefined) {
-            await durable.replace(ticket, (current) => ({
+            const saved = await durable.replace(ticket, (current) => ({
               ...current,
               phase: 'sent',
               eventId: data.data.event_id,
             }))
+            if (!saved || disposed || !durable.isActive(ticket)) continue
             await reconcileEcho(localId, {
               eventId: data.data.event_id,
               roomKeyWithheld: data.data.room_key_withheld,
@@ -2431,7 +2463,9 @@ export function createTimelineStore(
     file?: File,
   ) {
     const old = echo.outboxTicket
-    if (old === undefined || outbox?.isActive(old) !== true) return undefined
+    if (old === undefined) return undefined
+    if (outbox?.isActive(old) !== true)
+      return outbox?.recoveryRevoked(old) ? undefined : null
     const attempt = randomId()
     try {
       const saved = await outbox?.replace(old, (entry) => {
@@ -2731,6 +2765,8 @@ export function createTimelineStore(
     }, progress)
 
     if (!result.ok) {
+      if (receipted && result.missingRoute)
+        await clearMissingReceiptRoute(localId)
       if (
         result.trustFailure !== undefined &&
         options.onTrustFailure !== undefined
@@ -2831,6 +2867,8 @@ export function createTimelineStore(
       sendProgress(localId, receipted),
     )
     if (!result.ok) {
+      if (receipted && result.missingRoute)
+        await clearMissingReceiptRoute(localId)
       return settleUnsentEcho(localId, result, options.mayHaveSent, {
         trustFailure: result.trustFailure,
       })
@@ -3099,6 +3137,7 @@ export function createTimelineStore(
       sent: { info, thumbnail: thumbnailUploadId !== undefined },
     })
     const ticket = echoOf(localId)?.outboxTicket
+    if (ticket !== undefined) patchMediaPlan(localId, { txnId: ticket.id })
     if (ticket !== undefined) patchEcho(localId, { checkReceipt: true })
     const result = await dispatchMedia(
       staged.uploadId,
@@ -3176,42 +3215,58 @@ export function createTimelineStore(
       )
     }
 
-    if (
-      (outbox?.enabled.peek() === true || options.outboxTicket !== undefined) &&
-      !(await coverSends(
-        jobs.map(({ localId, file, options }) => ({
-          localId,
-          entry: {
-            ...outboxFields(
-              localId,
-              options.caption ?? uploadedName(file),
-              options,
-            ),
-            kind: 'file',
-            filename: uploadedName(file),
-            caption: options.caption,
-          },
-          ticket: options.outboxTicket,
-        })),
-      ))
-    )
-      return false
+    const run = async () => {
+      if (
+        (outbox?.enabled.peek() === true ||
+          options.outboxTicket !== undefined) &&
+        !(await coverSends(
+          jobs.map(({ localId, file, options }) => ({
+            localId,
+            entry: {
+              ...outboxFields(
+                localId,
+                options.caption ?? uploadedName(file),
+                options,
+              ),
+              kind: 'file',
+              filename: uploadedName(file),
+              caption: options.caption,
+            },
+            ticket: options.outboxTicket,
+          })),
+        ))
+      )
+        return false
 
-    let failures = 0
-    let unknown = 0
-    for (const job of jobs) {
-      const ok = await completeMediaSend(job.localId, job.file, job.options)
-      if (!ok) {
-        // An unknown outcome is not a failure to count: its own row says so.
-        if (echoOf(job.localId)?.status === 'unknown') unknown += 1
-        else failures += 1
+      let failures = 0
+      let unknown = 0
+      for (const job of jobs) {
+        const ok = await completeMediaSend(job.localId, job.file, job.options)
+        if (!ok) {
+          // An unknown outcome is not a failure to count: its own row says so.
+          if (echoOf(job.localId)?.status === 'unknown') unknown += 1
+          else failures += 1
+        }
       }
+      if (failures > 0 && files.length > 1) {
+        // One error slot, so say how much of the batch it covers.
+        error.value = `${failures} of ${files.length} files failed to send`
+      }
+      return failures + unknown === 0
     }
-    if (failures > 0 && files.length > 1) {
-      // One error slot, so say how much of the batch it covers.
-      error.value = `${failures} of ${files.length} files failed to send`
-    }
-    return failures + unknown === 0
+    if (
+      outbox === undefined ||
+      !outbox.enabled.peek() ||
+      options.outboxTicket !== undefined
+    )
+      return run()
+    const durable = outbox
+    // Acquire before the batch becomes visible to another room view or tab.
+    return jobs.reduceRight(
+      (next, job) => () =>
+        durable.withUpload(job.localId.slice('local:'.length), next),
+      run,
+    )()
   }
 
   function sendReaction(
@@ -3398,90 +3453,99 @@ export function createTimelineStore(
 
     async retrySend(localId) {
       const failed = events.value.find((event) => event.event_id === localId)
+      const echo = failed?.localEcho
+      const senderId = failed?.sender
       if (
-        failed?.localEcho === undefined ||
-        failed.localEcho.status === 'pending' ||
-        failed.localEcho.missingFile !== undefined ||
-        (failed.localEcho.status === 'unknown' &&
-          failed.localEcho.outboxTicket !== undefined)
+        echo === undefined ||
+        echo.status === 'pending' ||
+        echo.missingFile !== undefined ||
+        (echo.status === 'unknown' && echo.outboxTicket !== undefined)
       ) {
         return false
       }
-      const {
-        body,
-        media: failedMedia,
-        sticker,
-        previewsRejected,
-      } = failed.localEcho
+      const { body, media: failedMedia, sticker, previewsRejected } = echo
       // A rejection for the previews retries the text with the "no previews"
       // marker (ADR 0132 § 6). `[]` passed the composer's size check whenever
       // the rejected cards did, since fewer previews are never larger.
-      const ticket =
-        failed.localEcho.outboxTicket === undefined
-          ? undefined
-          : await claimRetry(localId, failed.localEcho)
-      if (ticket === null) return false
-      const options: SendOptions = {
-        ...failed.localEcho.options,
-        outboxTicket: ticket,
-        requireReceipt: failed.localEcho.checkReceipt === true,
-        ...(previewsRejected && { linkPreviews: [], urlPreviews: [] }),
-        ...(failed.localEcho.mayHaveSent && {
-          mayHaveSent: failed.localEcho.began,
-        }),
+      const run = async () => {
+        const ticket =
+          echo.outboxTicket === undefined
+            ? undefined
+            : await claimRetry(localId, echo)
+        if (ticket === null) return false
+        const options: SendOptions = {
+          ...echo.options,
+          outboxTicket: ticket,
+          requireReceipt: echo.checkReceipt === true,
+          ...(previewsRejected && { linkPreviews: [], urlPreviews: [] }),
+          ...(echo.mayHaveSent && {
+            mayHaveSent: echo.began,
+          }),
+        }
+        // Drops the old echo (and its preview url); the retry builds a fresh one.
+        events.value = dropEchoes(
+          events.value,
+          (event) => event.event_id === localId,
+        )
+        if (sticker !== undefined)
+          return sendSticker(sticker, { ...options, senderId })
+        return failedMedia === undefined
+          ? send(body, { ...options, senderId })
+          : // The retained `File` is re-uploaded — a failed send never costs the
+            // user the file they picked.
+            sendMedia(failedMedia.file, {
+              ...options,
+              // Invert the echo's `caption ?? filename` body rule. A caption that
+              // *was* the filename round-trips as "no caption" unless formatted
+              // HTML must be preserved alongside it.
+              caption:
+                body === uploadedName(failedMedia.file) &&
+                options.formattedBody == null
+                  ? undefined
+                  : body,
+              senderId,
+              // The same id, kind and probe, so the server can join this retry
+              // to a send that in fact went through (ADR 0142 § 4).
+              retry: {
+                kind: failedMedia.kind,
+                plan: failedMedia.plan,
+                began: echo.began,
+              },
+            })
       }
-      // Drops the old echo (and its preview url); the retry builds a fresh one.
-      events.value = dropEchoes(
-        events.value,
-        (event) => event.event_id === localId,
-      )
-      const senderId = failed.sender
-      if (sticker !== undefined)
-        return sendSticker(sticker, { ...options, senderId })
-      return failedMedia === undefined
-        ? send(body, { ...options, senderId })
-        : // The retained `File` is re-uploaded — a failed send never costs the
-          // user the file they picked.
-          sendMedia(failedMedia.file, {
-            ...options,
-            // Invert the echo's `caption ?? filename` body rule. A caption that
-            // *was* the filename round-trips as "no caption" unless formatted
-            // HTML must be preserved alongside it.
-            caption:
-              body === uploadedName(failedMedia.file) &&
-              options.formattedBody == null
-                ? undefined
-                : body,
-            senderId,
-            // The same id, kind and probe, so the server can join this retry
-            // to a send that in fact went through (ADR 0142 § 4).
-            retry: {
-              kind: failedMedia.kind,
-              plan: failedMedia.plan,
-              began: failed.localEcho.began,
-            },
-          })
+      const ticket = echo.outboxTicket
+      return failedMedia !== undefined &&
+        ticket !== undefined &&
+        outbox !== undefined
+        ? outbox.withUpload(ticket.id, run)
+        : run()
     },
 
     async retryAttachment(localId, file) {
       const echo = echoOf(localId)
-      if (echo?.missingFile === undefined || echo.status !== 'failed')
-        return false
-      const ticket = await claimRetry(localId, echo, file)
-      if (ticket === null) return false
-      const senderId = events
-        .peek()
-        .find((event) => event.event_id === localId)?.sender
-      events.value = dropEchoes(
-        events.peek(),
-        (event) => event.event_id === localId,
-      )
-      return sendMedia(file, {
-        ...echo.options,
-        senderId,
-        caption: echo.missingFile.caption,
-        outboxTicket: ticket,
-      })
+      const missingFile = echo?.missingFile
+      if (missingFile === undefined || echo?.status !== 'failed') return false
+      const run = async () => {
+        const ticket = await claimRetry(localId, echo, file)
+        if (ticket === null) return false
+        const senderId = events
+          .peek()
+          .find((event) => event.event_id === localId)?.sender
+        events.value = dropEchoes(
+          events.peek(),
+          (event) => event.event_id === localId,
+        )
+        return sendMedia(file, {
+          ...echo.options,
+          senderId,
+          caption: missingFile.caption,
+          outboxTicket: ticket,
+        })
+      }
+      const ticket = echo.outboxTicket
+      return ticket !== undefined && outbox !== undefined
+        ? outbox.withUpload(ticket.id, run)
+        : run()
     },
 
     refreshOutbox,

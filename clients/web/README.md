@@ -312,6 +312,7 @@ If a send may have reached the server, **Check delivery** uses the original tran
 A synchronous media send can stay unconfirmed while the server waits for sync to return its event.
 An interrupted upload offers **Choose file again** and keeps its caption and destination.
 Signing out or turning recovery off removes the saved sends.
+Turning recovery off lets sends already queued in the open app finish.
 
 ### Default Matrix account
 

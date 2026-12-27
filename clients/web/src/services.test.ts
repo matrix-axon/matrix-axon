@@ -1627,6 +1627,35 @@ describe('connectAttachmentReset', () => {
   })
 })
 
+it('retains the outbox grant until sign-out commits', async () => {
+  const storage = memoryStorage()
+  storage.setItem('axon.token', 'remembered-token')
+  storage.setItem('axon.token.reader', 'reader')
+  const grantKey = 'axon.send-outbox.grant'
+  const server = 'https://axon.example.com'
+  const grant = JSON.stringify({ id: 'grant', reader: 'reader', server })
+  storage.setItem(grantKey, grant)
+  const { auth, outbox } = createServices(storage, memoryStorage(), {
+    ...browserPlatform(),
+    defaultApiBaseUrl: server,
+    fetch: async () => Response.json({ data: {} }),
+  })
+  expect(outbox?.enabled.value).toBe(true)
+
+  const stop = auth.onBeforeSignOut(async () => {
+    throw new Error('Could not unregister push notifications')
+  })
+  expect(await auth.clearToken()).toBe(false)
+  expect(auth.signedIn.value).toBe(true)
+  expect(storage.getItem(grantKey)).toBe(grant)
+  expect(outbox?.enabled.value).toBe(true)
+
+  stop()
+  await auth.clearToken()
+  expect(auth.signedIn.value).toBe(false)
+  expect(storage.getItem(grantKey)).toBeNull()
+})
+
 describe('removing one account', () => {
   it("drops that account's warm rooms and borrowed names, and no other's", async () => {
     const OTHER = '6b53f7f0-0000-4000-8000-000000000009'

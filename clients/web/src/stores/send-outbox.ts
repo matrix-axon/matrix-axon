@@ -120,6 +120,7 @@ const BYTE_LIMIT = 4 * 1024 * 1024
 
 export interface OutboxTicket {
   grant: string
+  reader: string
   id: string
   attempt: string
 }
@@ -135,6 +136,9 @@ export function createSendOutbox(
 ) {
   const enabled = signal(false)
   const changes = signal(0)
+  const uploads = new Set<string>()
+  const locks = globalThis.navigator?.locks
+  const uploadLock = (id: string) => `axon.send-outbox.upload:${id}`
   let previousReader = auth.outboxReader.peek()
   let purgeRequired = false
 
@@ -289,8 +293,9 @@ export function createSendOutbox(
       }
     },
     async add(entries: OutboxEntry[]): Promise<OutboxTicket[]> {
-      const id = active()?.id
-      if (id === undefined) throw new Error('Outbox permission changed')
+      const current = active()
+      if (current === null) throw new Error('Outbox permission changed')
+      const { id, reader } = current
       const saved = await alter(id, false, (existing) => ({
         value: true,
         entries: [...existing, ...entries],
@@ -299,6 +304,7 @@ export function createSendOutbox(
       changes.value = changes.peek() + 1
       return entries.map((entry) => ({
         grant: id,
+        reader,
         id: entry.id,
         attempt: entry.attempt,
       }))
@@ -308,8 +314,9 @@ export function createSendOutbox(
       roomId: string,
       threadRoot: string | undefined,
     ) {
-      const id = active()?.id
-      if (id === undefined) return []
+      const current = active()
+      if (current === null) return []
+      const { id, reader } = current
       return alter(id, [], (entries) => ({
         value: entries
           .filter(
@@ -320,9 +327,47 @@ export function createSendOutbox(
           )
           .map((entry) => ({
             entry,
-            ticket: { grant: id, id: entry.id, attempt: entry.attempt },
+            ticket: { grant: id, reader, id: entry.id, attempt: entry.attempt },
           })),
       }))
+    },
+    async readEntry(ticket: OutboxTicket): Promise<OutboxEntry | undefined> {
+      return alter<OutboxEntry | undefined>(
+        ticket.grant,
+        undefined,
+        (entries) => ({
+          value: entries.find(
+            (entry) =>
+              entry.id === ticket.id && entry.attempt === ticket.attempt,
+          ),
+        }),
+      )
+    },
+    // A queued upload is still ready on disk. Lock it before saving its entry
+    // and hold the lock until that attempt ends. The browser releases locks on
+    // document teardown, so a crashed upload is recoverable immediately.
+    async withUpload(
+      id: string,
+      work: () => Promise<boolean>,
+    ): Promise<boolean> {
+      if (uploads.has(id)) return false
+      uploads.add(id)
+      try {
+        return locks === undefined
+          ? await work()
+          : await locks.request(
+              uploadLock(id),
+              { ifAvailable: true },
+              (lock) => (lock === null ? false : work()),
+            )
+      } finally {
+        uploads.delete(id)
+      }
+    },
+    async uploading(id: string): Promise<boolean> {
+      if (uploads.has(id)) return true
+      const held = (await locks?.query())?.held
+      return held?.some(({ name }) => name === uploadLock(id)) === true
     },
     async threadRoots(accountId: string, roomId: string): Promise<string[]> {
       const id = active()?.id
@@ -343,6 +388,10 @@ export function createSendOutbox(
       }))
     },
     isActive: (ticket: OutboxTicket) => active()?.id === ticket.grant,
+    recoveryRevoked: (ticket: OutboxTicket) =>
+      active()?.id !== ticket.grant &&
+      auth.outboxReader.peek() === ticket.reader &&
+      auth.ownsOutboxReader(ticket.reader),
     replace,
     async remove(ticket: OutboxTicket) {
       const removed = await replace(ticket, () => null)

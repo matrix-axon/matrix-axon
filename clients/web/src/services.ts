@@ -1993,7 +1993,6 @@ export function createServices(
     baseUrl,
     async () => platform.secureStorage?.settled(),
   )
-  auth.onBeforeSignOut(() => outbox.disable())
   const timelines = createTimelineStoreCache(
     api,
     media,

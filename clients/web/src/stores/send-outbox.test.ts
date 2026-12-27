@@ -181,3 +181,65 @@ test.each(['text', 'file'] as const)(
     timeline.dispose()
   },
 )
+
+test('a receipt check cannot restore another send discarded while it waits', async () => {
+  const { db } = testDatabase()
+  const auth = {
+    outboxReader: signal('reader'),
+    ownsOutboxReader: (reader: string) => reader === 'reader',
+    getToken: () => 'test-token',
+    onAuthFailure: () => {},
+    LoginBootstrap: () => null,
+  }
+  const baseUrl = 'https://axon.test'
+  const outbox = createSendOutbox(db, memoryStorage(), auth, baseUrl)
+  await outbox.setEnabled(true)
+  const [, discarded] = await outbox.add([
+    { ...entry, threadRoot: undefined, phase: 'dispatching', receipt: true },
+    {
+      ...entry,
+      id: 'discarded-txn',
+      threadRoot: undefined,
+      kind: 'file',
+      filename: 'discarded.txt',
+    },
+  ])
+
+  let finishCheck!: (response: Response) => void
+  const response = new Promise<Response>((resolve) => {
+    finishCheck = resolve
+  })
+  let beginCheck!: () => void
+  const checking = new Promise<void>((resolve) => {
+    beginCheck = resolve
+  })
+  const api = createApiClient(auth, baseUrl, {
+    fetch: () => {
+      beginCheck()
+      return response
+    },
+  })
+  const timeline = createTimelineStore(
+    api,
+    createMediaService({ auth, baseUrl }),
+    entry.accountId,
+    entry.roomId,
+    undefined,
+    undefined,
+    outbox,
+  )
+  const refreshing = timeline.refreshOutbox()
+  await checking
+  await outbox.remove(discarded)
+  finishCheck(
+    Response.json(
+      { error: { code: 'send_outcome_unconfirmed' } },
+      { status: 409 },
+    ),
+  )
+  await refreshing
+  expect(timeline.events.value.map((row) => row.event_id)).toEqual([
+    `local:${entry.id}`,
+  ])
+  timeline.dispose()
+})
