@@ -120,6 +120,12 @@ const ids = (store: TimelineStore) =>
   store.events.value.map((e) =>
     e.localEcho === undefined ? e.event_id : e.localEcho.status,
   )
+/** `gate` holds an answer back until `open` is called. */
+function makeGate() {
+  let open!: () => void
+  const gate = new Promise<void>((resolve) => (open = resolve))
+  return { gate, open }
+}
 const passGrace = () => vi.advanceTimersByTime(UNKNOWN_SEND_GRACE_MS)
 
 describe('a send with an unknown outcome', () => {
@@ -138,7 +144,7 @@ describe('a send with an unknown outcome', () => {
     expect(store.error.value).toBeNull()
   })
 
-  it('is settled by its event, in place', async () => {
+  it('is settled by its event, below what came before that', async () => {
     serveSends(timedOut)
     const store = makeStore()
     await store.send('hello', { senderId: ME })
@@ -146,10 +152,22 @@ describe('a send with an unknown outcome', () => {
 
     store.ingestLive(event('$mine', 6))
 
-    expect(ids(store)).toEqual(['$mine', '$other'])
+    expect(ids(store)).toEqual(['$other', '$mine'])
     passGrace()
-    expect(ids(store)).toEqual(['$mine', '$other'])
+    expect(ids(store)).toEqual(['$other', '$mine'])
     expect(store.error.value).toBeNull()
+  })
+
+  it('is settled above the sends still waiting below it', async () => {
+    serveSends(timedOut, () => new Promise<Response>(() => {}))
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    store.ingestLive(event('$other', 5, { body: 'reply', sender: '@bob:hs' }))
+    void store.send('bye', { senderId: ME })
+
+    store.ingestLive(event('$mine', 6))
+
+    expect(ids(store)).toEqual(['$other', '$mine', 'pending'])
   })
 
   it('reads as failed, with the reason, once the grace period passes', async () => {
@@ -268,7 +286,7 @@ describe('a send with an unknown outcome', () => {
       expect(ids(store)).toEqual(['unknown', '$other'])
 
       store.ingestLive(event('$mine', 7, { relates_to: own }))
-      expect(ids(store)).toEqual(['$mine', '$other'])
+      expect(ids(store)).toEqual(['$other', '$mine'])
     },
   )
 
@@ -283,7 +301,7 @@ describe('a send with an unknown outcome', () => {
     // The second send's event must not hide that the first may be missing.
     expect(ids(store)).toEqual(['unknown', '$second'])
     store.ingestLive(event('$first', 7))
-    expect(ids(store)).toEqual(['$first', '$second'])
+    expect(ids(store)).toEqual(['$second', '$first'])
   })
 
   it('can be sent again or discarded while it waits', async () => {
@@ -551,6 +569,231 @@ describe('an event that belongs to one send', () => {
     store.ingestLive(event('$mine', 6, { origin_ts: start }))
 
     expect(ids(store)).toEqual(['$mine'])
+  })
+})
+
+describe('a pending send that took the event of another', () => {
+  /** An unknown send, then a pending one of the same text, answered by `go`. */
+  async function resend(answer: () => Response, options: object = {}) {
+    const { gate, open } = makeGate()
+    serveSends(timedOut, async () => {
+      await gate
+      return answer()
+    })
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    const second = store.send('hello', { senderId: ME, ...options })
+    const go = () => {
+      open()
+      return second
+    }
+    return { store, go }
+  }
+
+  it('gives it back when the answer names its own', async () => {
+    const { store, go } = await resend(sent('$b'))
+    store.ingestLive(event('$a', 6))
+    expect(ids(store)).toEqual(['unknown', '$a'])
+
+    expect(await go()).toBe(true)
+    // `$b` could not be fetched, so its row waits for the live frame.
+    expect(ids(store)).toEqual(['$a', 'pending'])
+    store.ingestLive(event('$b', 7))
+
+    expect(ids(store)).toEqual(['$a', '$b'])
+    passGrace()
+    expect(ids(store)).toEqual(['$a', '$b'])
+  })
+
+  it('shows its own event at once when that can be fetched', async () => {
+    const { store, go } = await resend(sent('$b'))
+    server.use(
+      http.get(EVENTS_PATH, () => HttpResponse.json({ data: event('$b', 7) })),
+    )
+    store.ingestLive(event('$a', 6))
+    await go()
+    store.ingestLive(event('$b', 7))
+
+    expect(ids(store)).toEqual(['$a', '$b'])
+  })
+
+  it('leaves both sent when its own event settled the other', async () => {
+    const { store, go } = await resend(sent('$b'))
+    store.ingestLive(event('$a', 6))
+    store.ingestLive(event('$b', 7))
+    expect(ids(store)).toEqual(['$a', '$b'])
+
+    await go()
+
+    expect(ids(store)).toEqual(['$a', '$b'])
+  })
+
+  it('gives it back when it came in a page', async () => {
+    const { store, go } = await resend(sent('$b'))
+    const old = event('$old', 1, { body: 'before' })
+    serveTimeline(event('$a', 6), old)
+    await store.loadLatest()
+    expect(ids(store)).toEqual(['$old', '$a', 'unknown'])
+
+    await go()
+
+    expect(ids(store)).toEqual(['$old', '$a', 'pending'])
+  })
+
+  it('gives it back when it came while parked and then in a page', async () => {
+    const { store, go } = await resend(sent('$b'))
+    const old = event('$old', 1, { body: 'before' })
+    serveTimeline(old)
+    await store.jumpTo(START + 1)
+    store.ingestLive(event('$a', 6))
+    expect(ids(store)).toEqual(['$old', 'unknown', 'pending'])
+    serveTimeline(event('$a', 6), old)
+    await store.jumpTo(START + 10)
+    expect(ids(store)).toEqual(['$old', '$a', 'unknown'])
+
+    await go()
+    expect(ids(store)).toEqual(['$old', '$a', 'pending'])
+    expect(store.events.value[2].localEcho?.arrived).toBeUndefined()
+  })
+
+  it('comes back above the sends made after it', async () => {
+    const { store, go } = await resend(sent('$b'))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    void store.send('bye', { senderId: ME })
+    store.ingestLive(event('$a', 6))
+    await go()
+
+    expect(store.events.value.map((e) => e.body)).toEqual([
+      'hello',
+      'hello',
+      'bye',
+    ])
+    expect(ids(store)[0]).toBe('$a')
+  })
+
+  it('comes back as failed when it is refused', async () => {
+    const { store, go } = await resend(refused)
+    store.ingestLive(event('$a', 6))
+
+    expect(await go()).toBe(false)
+
+    expect(ids(store)).toEqual(['$a', 'failed'])
+    expect(store.error.value).toBe('not allowed')
+    // The refused one can still be sent again.
+    expect(store.events.value[1].localEcho?.body).toBe('hello')
+  })
+
+  it('gives it back when its trust refusal is handled elsewhere', async () => {
+    const onTrustFailure = vi.fn()
+    const untrusted = () =>
+      HttpResponse.json(
+        { error: { code: 'cross_signing_not_set_up', message: 'untrusted' } },
+        { status: 409 },
+      )
+    const { store, go } = await resend(untrusted, { onTrustFailure })
+    store.ingestLive(event('$a', 6))
+
+    expect(await go()).toBe(false)
+
+    expect(onTrustFailure).toHaveBeenCalledOnce()
+    expect(ids(store)).toEqual(['$a'])
+  })
+
+  it('keeps it when no answer says otherwise', async () => {
+    const { store, go } = await resend(timedOut)
+    store.ingestLive(event('$a', 6))
+
+    expect(await go()).toBe(true)
+    expect(ids(store)).toEqual(['unknown', '$a'])
+    store.ingestLive(event('$b', 7))
+    expect(ids(store)).toEqual(['$a', '$b'])
+  })
+
+  it('trades with a third send that took its own', async () => {
+    const second = makeGate()
+    const third = makeGate()
+    serveSends(
+      timedOut,
+      async () => {
+        await second.gate
+        return sent('$b')()
+      },
+      async () => {
+        await third.gate
+        return sent('$c')()
+      },
+    )
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+    const b = store.send('hello', { senderId: ME })
+    const c = store.send('hello', { senderId: ME })
+    store.ingestLive(event('$a', 6))
+    store.ingestLive(event('$b', 7))
+    expect(ids(store)).toEqual(['unknown', '$a', '$b'])
+
+    second.open()
+    await b
+    third.open()
+    await c
+    store.ingestLive(event('$c', 8))
+
+    expect(ids(store)).toEqual(['$a', '$b', '$c'])
+  })
+})
+
+describe('a device clock that runs fast', () => {
+  const HOUR = 3_600_000
+  /** The homeserver stamps the event an hour before this device's clock. */
+  const late = (id: string, order: number, overrides: object = {}) =>
+    event(id, order, { origin_ts: START - HOUR + order, ...overrides })
+
+  it('still lets a live event take the place of its pending send', async () => {
+    serveSends(() => new Promise<Response>(() => {}))
+    const store = makeStore()
+    void store.send('one', { senderId: ME })
+    void store.send('two', { senderId: ME })
+
+    store.ingestLive(late('$one', 6, { body: 'one' }))
+
+    expect(ids(store)).toEqual(['$one', 'pending'])
+  })
+
+  it('keeps its place above messages that came before its event', async () => {
+    serveSends(() => new Promise<Response>(() => {}))
+    const store = makeStore()
+    void store.send('one', { senderId: ME })
+    void store.send('two', { senderId: ME })
+    store.ingestLive(late('$other', 5, { body: 'hi', sender: '@bob:hs' }))
+
+    store.ingestLive(late('$one', 6, { body: 'one' }))
+
+    expect(ids(store)).toEqual(['$one', 'pending', '$other'])
+  })
+
+  it('does not settle an unknown send with an old live message', async () => {
+    serveSends(timedOut)
+    const store = makeStore()
+    await store.send('hello', { senderId: ME })
+
+    store.ingestLive(late('$old', 6))
+
+    expect(ids(store)).toEqual(['unknown', '$old'])
+  })
+
+  it('does not count an old message as the send whose answer was lost', async () => {
+    const { gate, open } = makeGate()
+    serveSends(async () => {
+      await gate
+      return timedOut()
+    })
+    const store = makeStore()
+    const sending = store.send('hello', { senderId: ME })
+    // Catching up can bring an old message through the live stream.
+    store.ingestLive(late('$old', 6))
+    open()
+
+    expect(await sending).toBe(false)
+    expect(ids(store)).toEqual(['$old', 'unknown'])
   })
 })
 

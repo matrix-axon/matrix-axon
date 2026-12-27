@@ -12,6 +12,7 @@ import {
 } from 'vitest'
 import { signal } from '@preact/signals'
 import { createApiClient } from '../api/client'
+import { eventMedia } from '../media/event-media'
 import { probeAudio, probeVideo } from '../media/media-probe'
 import { probeImage } from '../media/image-probe'
 import { probePdf } from '../media/pdf-probe'
@@ -339,6 +340,138 @@ describe('an event that settles an unsent file', () => {
     expect(await retry).toBe(true)
     expect(store.error.value).toBeNull()
     expect(store.events.value.map((e) => e.event_id)).toEqual(['$mine'])
+  })
+})
+
+describe('a file whose event another send took', () => {
+  /** An unknown send of the file, then one of the same file still uploading. */
+  async function resend(upload: Response) {
+    let answer!: () => void
+    const gate = new Promise<void>((resolve) => (answer = resolve))
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
+      ),
+      http.post(SEND_MEDIA_PATH, () => new HttpResponse(null, { status: 504 })),
+    )
+    const store = makeStore()
+    await store.sendMedia(png(), { senderId: '@me:hs' })
+    server.use(
+      http.post(UPLOAD_PATH, async () => {
+        await gate
+        return upload
+      }),
+    )
+    const second = store.sendMedia(png(), { senderId: '@me:hs' })
+    store.ingestLive(confirmed('$first', 'cat.png'))
+    expect(store.events.value[1].event_id).toBe('$first')
+    answer()
+    return { store, sent: await second }
+  }
+
+  it('comes back with its preview when its upload fails', async () => {
+    const { store, sent } = await resend(
+      new HttpResponse(null, { status: 502 }),
+    )
+
+    expect(sent).toBe(false)
+    expect(store.events.value).toHaveLength(2)
+    const [first, second] = store.events.value
+    expect(first.event_id).toBe('$first')
+    expect(second.localEcho).toMatchObject({
+      status: 'failed',
+      media: { previewUrl: 'blob:preview' },
+    })
+    expect(second.localEcho?.media?.file.name).toBe('cat.png')
+    // Two for the settled echoes; the one that came back made its own.
+    expect(URL.createObjectURL).toHaveBeenCalledTimes(3)
+    expect(revoked).toHaveLength(2)
+  })
+
+  it('comes back with what its request sent, for a retry to repeat', async () => {
+    const txnIds: unknown[] = []
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
+      ),
+      http.post(SEND_MEDIA_PATH, async ({ request }) => {
+        txnIds.push(((await request.json()) as { txn_id: string }).txn_id)
+        return new HttpResponse(null, { status: 504 })
+      }),
+    )
+    const store = makeStore()
+    const sending = store.sendMedia(png(), { senderId: '@me:hs' })
+    // Too old to be this send, so the lost answer brings the echo back.
+    const old = confirmed('$old', 'cat.png')
+    store.ingestLive({ ...old, origin_ts: old.origin_ts - 3_600_000 })
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$old'])
+
+    expect(await sending).toBe(false)
+    const echo = store.events.value[1]
+    expect(echo.localEcho?.status).toBe('unknown')
+    expect(echo.localEcho?.media?.plan.sent).toBeDefined()
+    await store.retrySend(echo.event_id)
+
+    expect(txnIds).toHaveLength(2)
+    expect(txnIds[1]).toBe(txnIds[0])
+  })
+})
+
+describe('a filename the server shortens', () => {
+  const pathNamed = () =>
+    new File(['bytes'], ' a\\b.png ', { type: 'image/png' })
+
+  it.each([
+    ['with a caption', 'a caption'],
+    ['with no caption', undefined],
+  ])('still matches its event %s', async (_, caption) => {
+    server.use(
+      http.post(UPLOAD_PATH, () =>
+        HttpResponse.json({ data: { upload_id: UPLOAD_ID } }),
+      ),
+      http.post(SEND_MEDIA_PATH, () => new HttpResponse(null, { status: 504 })),
+    )
+    const store = makeStore()
+    const file = pathNamed()
+    await store.sendMedia(file, { caption, senderId: '@me:hs' })
+    const [echo] = store.events.value
+    expect(echo.localEcho?.status).toBe('unknown')
+    expect(eventMedia(echo)?.media).toMatchObject({
+      filename: 'b.png',
+      caption: caption ?? null,
+    })
+
+    const body = caption ?? 'b.png'
+    store.ingestLive({
+      ...confirmed('$mine', body),
+      content: {
+        msgtype: 'm.image',
+        body,
+        filename: 'b.png',
+        url: 'mxc://hs/abc',
+        info: { size: file.size },
+      },
+    } as unknown as EventDto)
+
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$mine'])
+  })
+
+  it('is not sent as a caption by a retry', async () => {
+    const seen = serveSuccess()
+    server.use(
+      http.post(
+        SEND_MEDIA_PATH,
+        () => new HttpResponse(null, { status: 504 }),
+        {
+          once: true,
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.sendMedia(pathNamed(), { senderId: '@me:hs' })
+    await store.retrySend(store.events.value[0].event_id)
+
+    expect(seen.sendBody()).toMatchObject({ caption: null })
   })
 })
 
@@ -806,7 +939,7 @@ describe('sendMediaBatch', () => {
     })
     const firstEchoBody = store.events.value[0].localEcho!.body
 
-    store.ingestLive(confirmed('$live1', firstEchoBody))
+    store.ingestLive(confirmed('$img1', firstEchoBody))
     await pending
 
     // Image 1 must stay first, however it was confirmed.
