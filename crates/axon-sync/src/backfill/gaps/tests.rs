@@ -1437,7 +1437,7 @@ async fn live_write_gap_parks_if_the_homeserver_no_longer_serves_the_event() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
-async fn live_write_gap_parks_at_its_saved_page_budget() {
+async fn live_write_gap_resumes_past_its_saved_page_budget() {
     let mut h = Harness::with_recorder(&["budget"]).await;
     h.append("budget", PAGE as usize * 3);
     let failures = InjectedFailures::install(
@@ -1467,13 +1467,27 @@ async fn live_write_gap_parks_at_its_saved_page_budget() {
     .execute(h.store.pool())
     .await
     .unwrap();
-    h.fill().await;
+    let pass = h.fill().await;
     let row = h.gaps().await.pop().unwrap();
-    assert!(row.parked && !row.retry_due);
-    assert_eq!(row.from_token, None);
+    assert!(pass.backing_off && !row.retry_due && !row.parked);
+    assert_eq!(row.from_token, Some(format!("s{PAGE}")));
     assert_eq!(row.repair_pages_in_attempt, 0);
     assert_eq!(h.take_requests("budget"), [Some(format!("s{}", PAGE * 2))]);
-    assert!(!h.stored("budget").await.contains(&0));
+    assert_eq!(
+        h.stored("budget").await,
+        range(PAGE as usize, PAGE as usize * 2)
+    );
+
+    // The next pass must continue into older history to recover the target.
+    sqlx_core::query::query("UPDATE room_timeline_gaps SET retry_at = NULL WHERE id = $1")
+        .bind(row.id)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    h.fill().await;
+    assert_eq!(h.take_requests("budget"), [Some(format!("s{PAGE}"))]);
+    assert_eq!(h.stored("budget").await, range(0, PAGE as usize * 2));
+    assert!(h.gaps().await.is_empty());
     h.finish().await;
 }
 

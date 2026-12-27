@@ -291,7 +291,7 @@ async fn a_rejected_token_restarts_from_the_live_end() {
         GapCheck::Hole
     );
     store
-        .save_timeline_gap_page(id, "t-deeper", Some(7), 4)
+        .save_timeline_gap_page(id, "t-deeper", Some(7), 4, None)
         .await
         .expect("page");
     let paged = gap(&store, account_id, id).await.expect("row");

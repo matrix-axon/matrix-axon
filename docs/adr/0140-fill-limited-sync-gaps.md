@@ -465,6 +465,6 @@ A replay of a limited response keeps one copy of each identical hole in the reco
 The repair has one row per affected room in the batch.
 It is immediately pageable from the live end because a limited response's `prev_batch` points behind the delivered events.
 It closes once all its target events exist, including when the failed events came from a room's first window or a batch that stored nothing.
-A repair with missing targets is parked at the end of available history or after 100 pages in the current attempt, whichever comes first.
-The next attempt starts at the live end with a fresh page budget so it can find a target that became visible there.
+A repair with missing targets saves its cursor after 100 pages and pauses for a minute before continuing from that cursor with a fresh page budget.
+If it exhausts available history, it parks and the next attempt starts at the live end so it can find a target that became visible there.
 The existing limited-sync hole, when there is one, still covers the older history before the batch.

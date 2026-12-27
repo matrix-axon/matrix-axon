@@ -93,9 +93,10 @@ const PENDING_RETRY: Duration = Duration::from_secs(1);
 
 const PENDING_RETRY_MAX: Duration = Duration::from_secs(30);
 
-/// Maximum successful pages per live-write repair attempt. A known target
-/// can be invisible or permanently unstorable in the homeserver's history.
+/// Limit consecutive pages before a live-write repair pauses and lets
+/// other history work proceed.
 const LIVE_REPAIR_PAGE_LIMIT: i32 = 100;
+const LIVE_REPAIR_PAGE_PAUSE: Duration = Duration::from_secs(60);
 
 /// How often the account's drain task empties the broadcast between live
 /// events, so responses that carry no timeline events do not pile up into a
@@ -576,7 +577,7 @@ pub(super) struct GapPass {
     pub(super) progressed: bool,
     /// A row is still waiting for its batch to be stored.
     pub(super) awaiting_batch: bool,
-    /// A joined room's row is waiting out a failure backoff.
+    /// A joined room's row is waiting out a failure backoff or page-limit pause.
     pub(super) backing_off: bool,
 }
 
@@ -808,13 +809,7 @@ impl Filler<'_> {
         let close_reason = if !gap.repair_event_ids.is_empty() {
             match store.live_write_gap_repaired(account_id, gap).await {
                 Ok(true) => Some("recovered the failed live events"),
-                Ok(false)
-                    if end.is_some()
-                        && gap.repair_pages_in_attempt.saturating_add(1)
-                            < LIVE_REPAIR_PAGE_LIMIT =>
-                {
-                    None
-                }
+                Ok(false) if end.is_some() => None,
                 Ok(false) => {
                     return GapPage::Partial {
                         failure: PageFailure::MissingLiveEvents,
@@ -883,11 +878,20 @@ impl Filler<'_> {
                 };
             }
         };
+        let pause_for = (!gap.repair_event_ids.is_empty()
+            && gap.repair_pages_in_attempt.saturating_add(1) >= LIVE_REPAIR_PAGE_LIMIT)
+            .then_some(LIVE_REPAIR_PAGE_PAUSE);
         match store
-            .save_timeline_gap_page(gap.id, &end, position, inserted)
+            .save_timeline_gap_page(gap.id, &end, position, inserted, pause_for)
             .await
         {
-            Ok(()) => GapPage::Paged,
+            Ok(()) => {
+                if let Some(pause) = pause_for {
+                    tracing::info!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id,
+                        pause_secs = pause.as_secs(), "gap fill: pausing live repair at the page limit");
+                }
+                GapPage::Paged
+            }
             Err(err) => {
                 tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, "gap fill: saving progress failed");
                 GapPage::Failed(PageFailure::StoreWrite)

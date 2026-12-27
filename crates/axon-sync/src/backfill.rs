@@ -150,8 +150,8 @@ enum PageFailure {
     /// then parked. An event whose values the database rejects is skipped
     /// rather than counted here, so it cannot hold a cursor for good.
     StoreWrite,
-    /// A live write repair reached the end or its page budget with targets
-    /// still missing. Park it and retry from the live end.
+    /// A live write repair exhausted available history with targets still
+    /// missing. Park it and retry from the live end.
     MissingLiveEvents,
 }
 

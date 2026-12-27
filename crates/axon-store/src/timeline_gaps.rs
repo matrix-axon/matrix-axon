@@ -82,8 +82,8 @@ pub struct TimelineGap {
     pub stop_event_ids: Vec<String>,
     /// For a live write repair, every event that must exist before it closes.
     pub repair_event_ids: Vec<String>,
-    /// Pages advanced by a live write repair since it last started from the
-    /// live end. The budget survives process restarts.
+    /// Pages advanced by a live write repair since its last pause or cursor
+    /// reset. The budget survives process restarts.
     pub repair_pages_in_attempt: i32,
     pub pages_fetched: i32,
     pub events_recovered: i64,
@@ -483,27 +483,30 @@ impl Store {
         })
     }
 
-    /// Save progress after a page that did not close the row: resume from
-    /// `end` at `arrival_position`, count the page and what it inserted, and clear any failure
-    /// backoff or parking.
+    /// Save progress after a page that did not close the row. Clear failure
+    /// backoff and parking. If a live repair reached its page limit, set a
+    /// pause and renew its budget atomically with saving the cursor.
     pub async fn save_timeline_gap_page(
         &self,
         gap_id: i64,
         end: &str,
         arrival_position: Option<i64>,
         inserted: i64,
+        pause_for: Option<std::time::Duration>,
     ) -> Result<(), StoreError> {
         sqlx_core::query::query(
             "UPDATE room_timeline_gaps SET \
                  from_token = $2, \
                  arrival_position = $4, \
                  pages_fetched = pages_fetched + 1, \
-                 repair_pages_in_attempt = repair_pages_in_attempt \
-                     + CASE WHEN cardinality(repair_event_ids) > 0 THEN 1 ELSE 0 END, \
+                 repair_pages_in_attempt = CASE \
+                     WHEN $5::double precision IS NOT NULL THEN 0 \
+                     WHEN cardinality(repair_event_ids) > 0 THEN repair_pages_in_attempt + 1 \
+                     ELSE 0 END, \
                  events_recovered = events_recovered + $3, \
                  consecutive_failures = 0, \
                  last_failure = NULL, \
-                 retry_at = NULL, \
+                 retry_at = CASE WHEN $5 IS NOT NULL THEN now() + make_interval(secs => $5) END, \
                  parked = false \
              WHERE id = $1",
         )
@@ -511,6 +514,7 @@ impl Store {
         .bind(end)
         .bind(inserted)
         .bind(arrival_position)
+        .bind(pause_for.map(|delay| delay.as_secs_f64()))
         .execute(&self.pool)
         .await?;
         Ok(())
