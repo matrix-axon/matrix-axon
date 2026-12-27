@@ -106,7 +106,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     sendMediaThumbnails,
     messageSendReceipts,
     refresh() {
-      // All three are set together, so one stands for the answer.
+      // All flags are set together, so one stands for the answer.
       if (editUrlPreviews.peek() === null) ask()
     },
     recheck: ask,
@@ -118,6 +118,8 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
         if (mediaUploadKinds.peek() !== null) mediaUploadKinds.value = null
         if (sendMediaThumbnails.peek() !== null)
           sendMediaThumbnails.value = null
+        if (messageSendReceipts.peek() !== null)
+          messageSendReceipts.value = null
       })
     },
   }

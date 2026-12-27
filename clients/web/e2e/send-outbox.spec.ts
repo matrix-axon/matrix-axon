@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import {
   appUrl,
   expectRoomReady,
@@ -26,50 +26,25 @@ async function enableRecovery(page: Page) {
   await expectRoomReady(page)
 }
 
-async function trackReceipts(page: Page) {
-  return page.route('**/v1/capabilities', async (route) => {
-    const response = await route.fetch()
-    const body = await response.json()
-    body.data.message_send_receipts = true
-    await route.fulfill({ response, json: body })
-  })
-}
-
 async function compose(page: Page, body: string) {
   await page.getByRole('textbox', { name: /^Message/ }).fill(body)
   await page.getByRole('button', { name: 'Send', exact: true }).click()
 }
 
-// The mock's ordinary send handler publishes a real event on its WebSocket.
-function forwardReceiptSend(route: Route) {
-  return route.fetch({
-    url: route
-      .request()
-      .url()
-      .replace(/\/send-status\/[^/]+$/, '/send'),
-    postData: route.request().postDataJSON().message,
-  })
-}
-
 test('an interrupted text send can be retried with its original transaction', async ({
   page,
 }, info) => {
-  await trackReceipts(page)
+  // The first send starts before capabilities have returned an answer.
+  await page.route('**/v1/capabilities', (route) =>
+    route.abort('internetdisconnected'),
+  )
   const ids: string[] = []
   await page.route('**/send-status/*', async (route) => {
     const request = route.request()
-    if (request.method() === 'GET') {
-      await route.fulfill({
-        status: 404,
-        json: {
-          error: { code: 'message_send_not_found', message: 'No receipt' },
-        },
-      })
-      return
-    }
+    if (request.method() === 'GET') return route.continue()
     ids.push(new URL(request.url()).pathname.split('/').at(-1)!)
     if (ids.length === 1) await route.abort('internetdisconnected')
-    else await route.fulfill({ response: await forwardReceiptSend(route) })
+    else await route.continue()
   })
   await enableRecovery(page)
   const body = `Recover this interrupted message (${info.project.name})`
@@ -89,23 +64,19 @@ test('an interrupted text send can be retried with its original transaction', as
 test('a send whose response was lost settles by receipt after reload', async ({
   page,
 }, info) => {
-  await trackReceipts(page)
-  let eventId: string | undefined
   let canReadReceipt = false
   let posts = 0
   await page.route('**/send-status/*', async (route) => {
     if (route.request().method() === 'GET') {
-      await (canReadReceipt && eventId
-        ? route.fulfill({ json: { data: { event_id: eventId } } })
+      return canReadReceipt
+        ? route.continue()
         : route.fulfill({
             status: 409,
             json: { error: { code: 'send_outcome_unconfirmed' } },
-          }))
-      return
+          })
     }
     posts += 1
-    const response = await forwardReceiptSend(route)
-    eventId = (await response.json()).data.event_id
+    expect((await route.fetch()).ok()).toBe(true)
     await route.abort('connectionreset')
   })
   await enableRecovery(page)
@@ -122,18 +93,9 @@ test('a send whose response was lost settles by receipt after reload', async ({
 test('an interrupted reply reopens in the original thread', async ({
   page,
 }) => {
-  await trackReceipts(page)
   const replies: string[] = []
   await page.route('**/send-status/*', async (route) => {
-    if (route.request().method() === 'GET') {
-      await route.fulfill({
-        status: 404,
-        json: {
-          error: { code: 'message_send_not_found', message: 'No receipt' },
-        },
-      })
-      return
-    }
+    if (route.request().method() === 'GET') return route.continue()
     replies.push(route.request().postDataJSON().message.thread_root)
     await route.abort('internetdisconnected')
   })
@@ -151,6 +113,45 @@ test('an interrupted reply reopens in the original thread', async ({
     thread.getByRole('button', { name: 'Retry', exact: true }),
   ).toBeVisible()
   await expect(page.getByText(body, { exact: true })).toHaveCount(1)
+})
+
+test('a media send whose response was lost settles after reload', async ({
+  page,
+}, info) => {
+  let canReadReceipt = false
+  let posts = 0
+  await page.route('**/send-media', async (route) => {
+    posts += 1
+    expect((await route.fetch()).ok()).toBe(true)
+    await route.abort('connectionreset')
+  })
+  await page.route('**/send-media/status/*', (route) =>
+    canReadReceipt
+      ? route.continue()
+      : route.fulfill({
+          status: 409,
+          json: { error: { code: 'send_outcome_unconfirmed' } },
+        }),
+  )
+  await enableRecovery(page)
+  await page.getByLabel('Attach a file').setInputFiles({
+    name: 'receipt.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('content'),
+  })
+  const caption = `Recovered media send (${info.project.name})`
+  await compose(page, caption)
+  await expect(page.getByText(/Delivery unconfirmed/)).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Choose file again' }),
+  ).toHaveCount(0)
+  canReadReceipt = true
+  await reloadFromInsidePage(page)
+  await expect(page.getByText(caption, { exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('button', { name: 'Check delivery' }),
+  ).toHaveCount(0)
+  expect(posts).toBe(1)
 })
 
 test('reloading during an upload keeps the filename and sign-out erases it', async ({

@@ -422,9 +422,12 @@ export function UnsentStatus({
   const picker = useRef<HTMLInputElement>(null)
   const eventId = event.event_id
   const echo = event.localEcho
+  if (echo === undefined || echo.status === 'pending') {
+    return null
+  }
   if (
-    echo?.missingFile !== undefined ||
-    (echo?.outboxTicket !== undefined && echo.status === 'unknown')
+    echo.missingFile !== undefined ||
+    (echo.outboxTicket !== undefined && echo.status === 'unknown')
   ) {
     const unknown = echo.status === 'unknown'
     return (
@@ -472,9 +475,6 @@ export function UnsentStatus({
         </button>
       </span>
     )
-  }
-  if (echo === undefined || echo.status === 'pending') {
-    return null
   }
   if (echo.status === 'unknown') {
     return (

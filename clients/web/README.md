@@ -308,7 +308,8 @@ Recovery requires a remembered sign-in.
 Text, formatting, sticker references, file names, and captions are stored unencrypted on this device.
 Opening the room or thread shows the saved send with its recovery actions.
 A room with a saved thread reply offers **Review unsent replies** to reopen that thread.
-If a text or sticker send may have reached the server, **Check delivery** uses the original transaction to find the event.
+If a send may have reached the server, **Check delivery** uses the original transaction to find the event when the server supports delivery confirmation.
+A synchronous media send can stay unconfirmed while the server waits for sync to return its event.
 An interrupted upload offers **Choose file again** and keeps its caption and destination.
 Signing out or turning recovery off removes the saved sends.
 

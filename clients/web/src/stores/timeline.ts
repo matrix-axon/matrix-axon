@@ -2279,7 +2279,7 @@ export function createTimelineStore(
         entry.kind === 'file'
           ? { filename: entry.filename, caption: entry.caption }
           : undefined,
-      checkReceipt: entry.receipt ? true : undefined,
+      checkReceipt: entry.receipt || entry.kind === 'file' ? true : undefined,
     }
     return echo
   }
@@ -2322,25 +2322,26 @@ export function createTimelineStore(
           continue
         }
         if (entry.phase !== 'dispatching' && entry.phase !== 'unknown') continue
-        if (!entry.receipt || existing?.localEcho?.status === 'pending')
-          continue
+        if (existing?.localEcho?.status === 'pending') continue
+        if (entry.kind !== 'file' && !entry.receipt) continue
         try {
+          const statusRoute =
+            entry.kind === 'file'
+              ? '/v1/accounts/{account_id}/rooms/{room_id}/send-media/status/{txn_id}'
+              : '/v1/accounts/{account_id}/rooms/{room_id}/send-status/{txn_id}'
           const {
             data,
             error: receiptError,
             response,
-          } = await api.GET(
-            '/v1/accounts/{account_id}/rooms/{room_id}/send-status/{txn_id}',
-            {
-              params: {
-                path: {
-                  account_id: accountId,
-                  room_id: roomId,
-                  txn_id: entry.id,
-                },
+          } = await api.GET(statusRoute, {
+            params: {
+              path: {
+                account_id: accountId,
+                room_id: roomId,
+                txn_id: entry.id,
               },
             },
-          )
+          })
           if (
             disposed ||
             echoOf(localId)?.outboxTicket !==
@@ -2359,6 +2360,7 @@ export function createTimelineStore(
               roomKeyWithheld: data.data.room_key_withheld,
             })
           } else if (
+            entry.kind !== 'file' &&
             response.status === 404 &&
             receiptError?.error.code === 'message_send_not_found'
           ) {
@@ -2657,7 +2659,7 @@ export function createTimelineStore(
     const ticket = echoOf(localId)?.outboxTicket
     const receipted =
       options.requireReceipt === true ||
-      support?.messageSendReceipts?.peek() === true
+      support?.messageSendReceipts?.peek() !== false
     if (ticket !== undefined && globalThis.navigator?.onLine === false) {
       failEcho(localId)
       return false
@@ -2764,7 +2766,7 @@ export function createTimelineStore(
     const ticket = echoOf(localId)?.outboxTicket
     const receipted =
       options.requireReceipt === true ||
-      support?.messageSendReceipts?.peek() === true
+      support?.messageSendReceipts?.peek() !== false
     if (ticket !== undefined && globalThis.navigator?.onLine === false) {
       failEcho(localId)
       return false
@@ -3061,6 +3063,8 @@ export function createTimelineStore(
     patchMediaPlan(localId, {
       sent: { info, thumbnail: thumbnailUploadId !== undefined },
     })
+    const ticket = echoOf(localId)?.outboxTicket
+    if (ticket !== undefined) patchEcho(localId, { checkReceipt: true })
     const result = await dispatchMedia(
       staged.uploadId,
       options.caption,
@@ -3068,7 +3072,7 @@ export function createTimelineStore(
       {
         info,
         thumbnailUploadId,
-        txnId: echoOf(localId)?.outboxTicket?.id ?? plan.txnId,
+        txnId: ticket?.id ?? plan.txnId,
       },
     )
 

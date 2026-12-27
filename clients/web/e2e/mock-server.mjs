@@ -170,6 +170,8 @@ function account(id, userId) {
 const events = new Map()
 /** Staged uploads, by `upload_id`, awaiting the `send-media` that claims them. */
 const uploads = new Map()
+const messageReceipts = new Map()
+const confirmedMedia = new Map()
 /**
  * Resumes the staging requests held by `/__e2e/upload-hold?enabled=true`, or
  * `null` when it is off. A held request is read up to `UPLOAD_HOLD_BYTES` and
@@ -1070,7 +1072,9 @@ async function handleApi(req, res, url) {
   }
   // A current server: edits keep, remove and add link previews (ADR 0132 § 8).
   if (method === 'GET' && pathname === '/v1/capabilities') {
-    return json(res, { data: { edit_url_previews: true } })
+    return json(res, {
+      data: { edit_url_previews: true, message_send_receipts: true },
+    })
   }
   if (method === 'GET' && pathname === '/v1/status') {
     return json(res, {
@@ -1756,6 +1760,15 @@ async function handleApi(req, res, url) {
     })
     return
   }
+  const mediaReceipt = pathname.match(
+    /^(.*\/rooms\/[^/]+)\/send-media\/status\/([^/]+)$/,
+  )
+  if (method === 'GET' && mediaReceipt) {
+    const eventId = confirmedMedia.get(`${mediaReceipt[1]}/${mediaReceipt[2]}`)
+    return eventId === undefined
+      ? json(res, { error: { code: 'send_outcome_unconfirmed' } }, 409)
+      : json(res, { data: { event_id: eventId } })
+  }
   if (method === 'POST' && /\/rooms\/[^/]+\/send-media$/.test(pathname)) {
     let raw = ''
     req.on('data', (chunk) => (raw += chunk))
@@ -1788,6 +1801,11 @@ async function handleApi(req, res, url) {
         },
       }
       events.set(eventId, event)
+      if (request.txn_id !== undefined)
+        confirmedMedia.set(
+          `${pathname.slice(0, -'/send-media'.length)}/${request.txn_id}`,
+          eventId,
+        )
       // Deliberately *not* pushed onto `timeline`, unlike a text send. The
       // server outlives a single spec file (`reuseExistingServer`), so a sent
       // image appended to the seeded history would still be there for every
@@ -1803,20 +1821,61 @@ async function handleApi(req, res, url) {
     })
     return
   }
-  if (method === 'POST' && /\/rooms\/[^/]+\/send$/.test(pathname)) {
+  const isReceipt = /\/rooms\/[^/]+\/send-status\/[^/]+$/.test(pathname)
+  if (method === 'GET' && isReceipt) {
+    const receipt = messageReceipts.get(pathname)
+    return receipt === undefined
+      ? json(res, { error: { code: 'message_send_not_found' } }, 404)
+      : json(res, { data: { event_id: receipt.eventId } })
+  }
+  if (
+    method === 'POST' &&
+    (isReceipt || /\/rooms\/[^/]+\/send$/.test(pathname))
+  ) {
     let raw = ''
     req.on('data', (chunk) => (raw += chunk))
     req.on('end', () => {
-      const body = (parseJsonBody(raw).body ?? '').toString()
+      const request = parseJsonBody(raw)
+      const message = isReceipt ? request.message : request
+      if (
+        !message ||
+        (isReceipt && !['text', 'sticker'].includes(request.kind))
+      )
+        return json(res, { error: { code: 'bad_request' } }, 400)
+      const previous = isReceipt ? messageReceipts.get(pathname) : undefined
+      if (previous !== undefined)
+        return previous.request === JSON.stringify(request)
+          ? json(res, { data: { event_id: previous.eventId } })
+          : json(res, { error: { code: 'conflict' } }, 409)
+      const body = (message.body ?? '').toString()
       const eventId = `$${createHash('sha1')
         .update(body + Date.now())
         .digest('hex')
         .slice(0, 16)}:hs`
       const event = makeEvent(body, eventId)
+      if (request.kind === 'sticker') {
+        event.type = 'm.sticker'
+        event.content = { body, url: message.url, info: message.info }
+      }
+      if (message.thread_root || message.reply_to) {
+        event.relates_to = {
+          ...(message.thread_root && {
+            rel_type: 'm.thread',
+            event_id: message.thread_root,
+          }),
+          ...(message.reply_to && {
+            'm.in_reply_to': { event_id: message.reply_to },
+          }),
+        }
+      }
       events.set(eventId, event)
       timeline.push(event)
-      // Drive live delivery to every tab, exactly like the real bus — which is
-      // lossy: a tab that is disconnected right now simply misses this frame.
+      if (isReceipt)
+        messageReceipts.set(pathname, {
+          eventId,
+          request: JSON.stringify(request),
+        })
+      // A disconnected tab misses the live broadcast and reads the receipt later.
       broadcast({
         type: 'timeline.event',
         account_id: ACCOUNT_ID,

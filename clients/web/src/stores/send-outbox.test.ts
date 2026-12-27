@@ -1,5 +1,8 @@
 import { signal } from '@preact/signals'
 import { expect, test } from 'vitest'
+import { createApiClient } from '../api/client'
+import { createMediaService } from '../media/media-service'
+import { createTimelineStore, type EventDto } from './timeline'
 import { memoryStorage } from '../test/memory-storage'
 import {
   createSendOutbox,
@@ -87,3 +90,94 @@ test('closed storage permission fences a transaction delayed in another tab', as
   expect(await pending).toBe(false)
   expect(database.contents()).toBeUndefined()
 })
+
+test.each(['text', 'file'] as const)(
+  'the timeline retires a recovered %s only on transaction confirmation',
+  async (kind) => {
+    const { db } = testDatabase()
+    const auth = {
+      outboxReader: signal('reader'),
+      ownsOutboxReader: (reader: string) => reader === 'reader',
+      getToken: () => 'test-token',
+      onAuthFailure: () => {},
+      LoginBootstrap: () => null,
+    }
+    const outbox = createSendOutbox(
+      db,
+      memoryStorage(),
+      auth,
+      'https://axon.test',
+    )
+    await outbox.setEnabled(true)
+    const fields = {
+      ...entry,
+      threadRoot: undefined,
+      replyTo: undefined,
+      senderId: '@me:hs',
+      phase: 'dispatching' as const,
+    }
+    await outbox.add(
+      kind === 'file'
+        ? [{ ...fields, kind, filename: 'report.txt', caption: entry.body }]
+        : [{ ...fields, kind, receipt: true }],
+    )
+
+    const event = {
+      account_id: entry.accountId,
+      room_id: entry.roomId,
+      event_id: '$confirmed',
+      sender: '@me:hs',
+      origin_ts: Date.now(),
+      arrival_order: 1,
+      type: 'm.room.message',
+      body: entry.body,
+      content:
+        kind === 'file'
+          ? { msgtype: 'm.file', filename: 'report.txt', body: entry.body }
+          : { msgtype: 'm.text', body: entry.body },
+    } as unknown as EventDto
+    let confirmed = false
+    const route = kind === 'file' ? 'send-media/status' : 'send-status'
+    const expectedPath = `/v1/accounts/${entry.accountId}/rooms/${encodeURIComponent(entry.roomId)}/${route}/${entry.id}`
+    const requests: string[] = []
+    const api = createApiClient(auth, 'https://axon.test', {
+      fetch: (request) => {
+        requests.push(new URL(new Request(request).url).pathname)
+        return Promise.resolve(
+          confirmed
+            ? Response.json({ data: { event_id: event.event_id } })
+            : Response.json(
+                { error: { code: 'send_outcome_unconfirmed' } },
+                { status: 409 },
+              ),
+        )
+      },
+    })
+    const media = createMediaService({ auth, baseUrl: 'https://axon.test' })
+    const timeline = createTimelineStore(
+      api,
+      media,
+      entry.accountId,
+      entry.roomId,
+      undefined,
+      undefined,
+      outbox,
+    )
+    await timeline.refreshOutbox()
+    timeline.ingestLive(event)
+    expect(timeline.events.value).toHaveLength(2)
+    expect(await timeline.retrySend(`local:${entry.id}`)).toBe(false)
+    confirmed = true
+    await timeline.refreshOutbox()
+    expect(timeline.events.value.map((row) => row.event_id)).toEqual([
+      event.event_id,
+    ])
+    expect(await outbox.read(entry.accountId, entry.roomId, undefined)).toEqual(
+      [],
+    )
+    expect(requests.map(decodeURIComponent)).toEqual(
+      [expectedPath, expectedPath].map(decodeURIComponent),
+    )
+    timeline.dispose()
+  },
+)
