@@ -38,9 +38,11 @@ services:
       - axon-pgdata:/var/lib/postgresql/data
     healthcheck:
       # Report ready only once initdb has finished and the real server accepts
-      # connections. `$$VAR` escapes compose interpolation so the container shell
-      # reads its own env. Lets axon-server's depends_on block on real readiness.
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      # connections. Ask over TCP: the temporary initdb server listens only on the
+      # Unix socket, so without `-h` the check could pass on it. `$$VAR` escapes
+      # compose interpolation so the container shell reads its own env. Lets
+      # axon-server's depends_on block on real readiness.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 3s
       timeout: 5s
       retries: 20
