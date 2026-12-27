@@ -301,6 +301,17 @@ With the caret on a line and no selection, the shortcut quotes that line.
 The text renders as a block quote when you send the message.
 The shortcut is listed under **Messages** in keyboard help, and Undo reverses the formatting in one step.
 
+### Recover unsent messages
+
+Turn on **Settings → General → Recover unsent messages on this device** to keep failed and interrupted sends through a reload or app restart.
+Recovery requires a remembered sign-in.
+Text, formatting, sticker references, file names, and captions are stored unencrypted on this device.
+Opening the room or thread shows the saved send with its recovery actions.
+A room with a saved thread reply offers **Review unsent replies** to reopen that thread.
+If a text or sticker send may have reached the server, **Check delivery** uses the original transaction to find the event.
+An interrupted upload offers **Choose file again** and keeps its caption and destination.
+Signing out or turning recovery off removes the saved sends.
+
 ### Default Matrix account
 
 On **Settings → Accounts**, choose **Edit profile** on a signed-in account to change its global Matrix display name or avatar.

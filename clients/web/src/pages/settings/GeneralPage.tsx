@@ -190,6 +190,7 @@ export function GeneralPage() {
     <>
       <ThemeSettings />
       <MessageSettings />
+      <SendRecoverySettings />
       <LinkPreviewSettings />
       <RoomSettings />
       <MatrixLinkSettings />
@@ -197,6 +198,50 @@ export function GeneralPage() {
       <SharingSettings />
       <SettingsStorageNote />
     </>
+  )
+}
+
+function SendRecoverySettings() {
+  const { outbox } = useServices()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(false)
+  if (outbox === undefined) return null
+  const available = outbox.available.value !== null
+
+  return (
+    <section class="panel">
+      <h2>Unsent messages</h2>
+      <label class="setting-row">
+        <input
+          type="checkbox"
+          checked={outbox.enabled.value}
+          disabled={!available || saving}
+          onChange={(event) => {
+            const enabled = event.currentTarget.checked
+            setSaving(true)
+            setError(false)
+            void outbox
+              .setEnabled(enabled)
+              .catch(() => setError(true))
+              .finally(() => setSaving(false))
+          }}
+        />
+        Recover unsent messages on this device
+      </label>
+      <p class="muted">
+        Saves unsent text, captions, and file names unencrypted on this device.
+        You’ll need to pick interrupted files again. Signing out or turning this
+        off erases saved sends.
+      </p>
+      {!available && (
+        <p class="muted">Recovery requires a remembered sign-in.</p>
+      )}
+      {error && (
+        <p class="error" role="alert">
+          Could not update send recovery on this device.
+        </p>
+      )}
+    </section>
   )
 }
 

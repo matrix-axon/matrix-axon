@@ -419,7 +419,60 @@ export function UnsentStatus({
   event: TimelineEvent
   timeline: TimelineStore
 }) {
+  const picker = useRef<HTMLInputElement>(null)
+  const eventId = event.event_id
   const echo = event.localEcho
+  if (
+    echo?.missingFile !== undefined ||
+    (echo?.outboxTicket !== undefined && echo.status === 'unknown')
+  ) {
+    const unknown = echo.status === 'unknown'
+    return (
+      <span class="local-echo-status unsettled">
+        {unknown ? 'Delivery unconfirmed' : 'File wasn’t sent'}
+        {echo.missingFile !== undefined && ` · ${echo.missingFile.filename}`}
+        {echo.outboxError !== undefined && ` · ${echo.outboxError}`}
+        {unknown && echo.checkReceipt === true && (
+          <button
+            type="button"
+            class="ghost"
+            onClick={() => void timeline.refreshOutbox()}
+          >
+            Check delivery
+          </button>
+        )}
+        {!unknown && echo.missingFile !== undefined && (
+          <>
+            <input
+              ref={picker}
+              type="file"
+              hidden
+              onChange={(event) => {
+                const file = event.currentTarget.files?.[0]
+                event.currentTarget.value = ''
+                if (file !== undefined)
+                  void timeline.retryAttachment(eventId, file)
+              }}
+            />
+            <button
+              type="button"
+              class="ghost"
+              onClick={() => picker.current?.click()}
+            >
+              Choose file again
+            </button>
+          </>
+        )}
+        <button
+          type="button"
+          class="ghost"
+          onClick={() => timeline.discardSend(eventId)}
+        >
+          Discard
+        </button>
+      </span>
+    )
+  }
   if (echo === undefined || echo.status === 'pending') {
     return null
   }
@@ -446,13 +499,14 @@ export function UnsentStatus({
   }
   return (
     <span class="local-echo-status unsettled error">
-      {echo.previewsRejected
-        ? 'Failed to send: the server refused its link previews. Retry sends it without them.'
-        : echo.uploadStalled
-          ? UPLOAD_STALLED_MESSAGE
-          : echo.unknownReason
-            ? `Failed to send: ${echo.unknownReason}`
-            : 'Failed to send'}
+      {echo.outboxError ??
+        (echo.previewsRejected
+          ? 'Failed to send: the server refused its link previews. Retry sends it without them.'
+          : echo.uploadStalled
+            ? UPLOAD_STALLED_MESSAGE
+            : echo.unknownReason
+              ? `Failed to send: ${echo.unknownReason}`
+              : 'Failed to send')}
       {echo.trustFailure !== undefined && (
         <SendTrustRecovery
           accountId={event.account_id}

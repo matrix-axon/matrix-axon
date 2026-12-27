@@ -698,6 +698,15 @@ unavailable, including private browsing.
 inheritance** — it is the one decision here that trades privacy for latency,
 and it should be agreed to out loud.
 
+### Recovery of unsent messages
+
+The optional send outbox applies the timeline-body privacy default to messages the user authored.
+It stores a bounded set of plaintext records in a separate IndexedDB database so timeline eviction, cache schema changes, and the room-list setting cannot discard unsent work.
+Text and formatted bodies, reply and thread targets, sticker references, preview metadata, file names, and captions can be retained.
+File and preview image bytes are excluded.
+The opt-in requires a remembered sign-in and is scoped to the Axon instance and that sign-in's identity across OAuth renewals.
+Sign-out or credential replacement revokes the storage grant before purging, and opting out removes the grant and the saved sends.
+
 ## Alternatives considered
 
 - **Service worker / Workbox precache.** Caches the _application shell_, not

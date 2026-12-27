@@ -21,6 +21,7 @@ export interface MediaSendSupport {
    * `null` (not known) counts as no.
    */
   sendMediaThumbnails: ReadonlySignal<boolean | null>
+  messageSendReceipts?: ReadonlySignal<boolean | null>
 }
 
 /**
@@ -29,6 +30,7 @@ export interface MediaSendSupport {
  * none of them.
  */
 export interface ServerCapabilities extends MediaSendSupport {
+  messageSendReceipts: ReadonlySignal<boolean | null>
   /**
    * Whether an edit can keep, remove and add link previews: `true`, `false`
    * (a `404`, kept until the next reconnect), or `null` when not yet known,
@@ -54,6 +56,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
   const editUrlPreviews = signal<boolean | null>(null)
   const mediaUploadKinds = signal<readonly MediaUploadKind[] | null>(null)
   const sendMediaThumbnails = signal<boolean | null>(null)
+  const messageSendReceipts = signal<boolean | null>(null)
   /** Bumped by `reset`, so an answer from before it is dropped. */
   let generation = 0
   let asking = false
@@ -61,11 +64,13 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     edit: boolean,
     kinds: readonly MediaUploadKind[],
     thumbnails: boolean,
+    receipts: boolean,
   ) {
     batch(() => {
       editUrlPreviews.value = edit
       mediaUploadKinds.value = kinds
       sendMediaThumbnails.value = thumbnails
+      messageSendReceipts.value = receipts
     })
   }
   function ask() {
@@ -82,9 +87,10 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
               data.data.edit_url_previews === true,
               data.data.media_upload_kinds ?? LEGACY_UPLOAD_KINDS,
               data.data.send_media_thumbnails === true,
+              data.data.message_send_receipts === true,
             )
           else if (response.status === 404)
-            answer(false, LEGACY_UPLOAD_KINDS, false)
+            answer(false, LEGACY_UPLOAD_KINDS, false, false)
           // Any other failure is not an answer: what is known stands, and
           // an edit opened with nothing known asks again.
         },
@@ -98,6 +104,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     editUrlPreviews,
     mediaUploadKinds,
     sendMediaThumbnails,
+    messageSendReceipts,
     refresh() {
       // All three are set together, so one stands for the answer.
       if (editUrlPreviews.peek() === null) ask()

@@ -1,3 +1,8 @@
+import {
+  createSendOutbox,
+  indexedDbOutbox,
+  type SendOutbox,
+} from './stores/send-outbox'
 import { effect, signal, untracked, type Signal } from '@preact/signals'
 import {
   connectCapabilities,
@@ -252,6 +257,7 @@ export interface AppServices {
    * `RoomPage` acquires from here instead of building a store per mount.
    */
   timelines: TimelineStoreCache
+  outbox?: SendOutbox
   /**
    * Warm per-room member stores across room switches, so a return visit paints
    * names rather than raw ids. `RoomPage` acquires from here.
@@ -1980,11 +1986,20 @@ export function createServices(
   // Created here, ahead of its connection below, because media sends read
   // it (ADR 0142 § 1).
   const capabilities = createServerCapabilities(api)
+  const outbox = createSendOutbox(
+    indexedDbOutbox(appIndexedDb(), `${appCacheDatabaseName()}-send-outbox`),
+    storage,
+    auth,
+    baseUrl,
+    async () => platform.secureStorage?.settled(),
+  )
+  auth.onBeforeSignOut(() => outbox.disable())
   const timelines = createTimelineStoreCache(
     api,
     media,
     undefined,
     capabilities,
+    outbox,
   )
   const memberDirectory = createMemberDirectory()
   const memberStores = createMembersStoreCache(api, memberDirectory)
@@ -2038,7 +2053,11 @@ export function createServices(
       memberDirectory,
       threadStores,
     })
-    await incomingShares?.invalidateAccount(accountId)
+    try {
+      await outbox.forgetAccount(accountId)
+    } finally {
+      await incomingShares?.invalidateAccount(accountId)
+    }
   })
   const matrixOAuthQr = createMatrixOAuthQrStore(api, accounts, {
     storage: sessionStorage,
@@ -2296,6 +2315,7 @@ export function createServices(
     streamTickets,
     updates,
     timelines,
+    outbox,
     memberStores,
     memberDirectory,
     threadStores,

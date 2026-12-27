@@ -7,6 +7,7 @@ import type {
 } from './provider'
 import {
   createOAuthAuthProvider,
+  SESSION_KEY,
   type OAuthAuthOptions,
   type OAuthAuthProvider,
 } from './oauth'
@@ -18,6 +19,8 @@ import {
 
 export interface CompositeAuthProvider extends AppAuthProvider {
   sessionId: ReadonlySignal<string>
+  outboxReader: ReadonlySignal<string | null>
+  ownsOutboxReader(reader: string): boolean
   oauth: OAuthAuthProvider
   tokenPaste: TokenPasteProvider
   /**
@@ -72,6 +75,18 @@ export function createCompositeAuthProvider(
         ? `oauth:${oauth.sessionId.value}`
         : `token:${tokenPaste.sessionId.value}`,
     ),
+    outboxReader: computed(() =>
+      oauth.signedIn.value
+        ? oauth.outboxReader.value
+        : tokenPaste.outboxReader.value,
+    ),
+    ownsOutboxReader(reader) {
+      // Read the shared storage so a credential from another tab takes
+      // precedence even before that tab's storage event is delivered.
+      return persistence.read(SESSION_KEY) !== null
+        ? oauth.ownsOutboxReader(reader)
+        : tokenPaste.ownsOutboxReader(reader)
+    },
     oauth,
     tokenPaste,
     getToken: () => active().getToken(),

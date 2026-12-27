@@ -214,6 +214,7 @@ export function ThreadPanel({
     attachments: staging,
     linkPreviews: linkPreviewCache,
     capabilities,
+    outbox,
     platform,
   } = useServices()
   const location = useLocation()
@@ -221,9 +222,20 @@ export function ThreadPanel({
   const hideRedacted = settings.hideRedactedEvents.value
   const thread = useMemo(
     () =>
-      createTimelineStore(api, media, accountId, roomId, rootId, capabilities),
-    [api, media, accountId, roomId, rootId, capabilities],
+      createTimelineStore(
+        api,
+        media,
+        accountId,
+        roomId,
+        rootId,
+        capabilities,
+        outbox,
+      ),
+    [api, media, accountId, roomId, rootId, capabilities, outbox],
   )
+  useEffect(() => {
+    void thread.refreshOutbox()
+  }, [thread])
   const [root, setRoot] = useState<EventDto | undefined>(rootEvent)
   const [reactionPickerEventId, setReactionPickerEventId] = useState<
     string | null

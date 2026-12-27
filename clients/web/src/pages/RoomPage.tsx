@@ -279,6 +279,7 @@ export function RoomPage() {
     messageGestures,
     search,
     timelines,
+    outbox,
     memberStores,
     threadStores,
     attachments: staging,
@@ -517,6 +518,26 @@ export function RoomPage() {
 
   const highlighted = typeof query.event === 'string' ? query.event : null
   const openThread = typeof query.thread === 'string' ? query.thread : null
+  const recoverSends = outbox?.enabled.value === true
+  const outboxChanges = outbox?.changes.value
+  const [unsentThreads, setUnsentThreads] = useState<{
+    scope: string
+    roots: string[]
+  }>()
+  useEffect(() => {
+    if (!recoverSends || outbox === undefined) return
+    let active = true
+    void outbox.threadRoots(accountId, roomId).then(
+      (roots) => {
+        if (active) setUnsentThreads({ scope: viewScope, roots })
+      },
+      () => {},
+    )
+    return () => {
+      active = false
+    }
+  }, [outbox, recoverSends, outboxChanges, accountId, roomId, viewScope])
+
   /**
    * An `?event=` naming a reply in the thread that is open beside this stream —
    * the shape a thread notification tap lands on (`notificationPath`). The room
@@ -2704,6 +2725,28 @@ export function RoomPage() {
       />
 
       <ErrorBanner error={timeline.error} />
+      {recoverSends &&
+        unsentThreads?.scope === viewScope &&
+        unsentThreads.roots
+          .filter((rootId) => rootId !== openThread)
+          .map((rootId) => {
+            const root =
+              threads.roots.value.get(rootId) ??
+              timeline.events.value.find((event) => event.event_id === rootId)
+            return (
+              <button
+                key={rootId}
+                type="button"
+                class="ghost"
+                onClick={() => setThreadParam(rootId)}
+                title={root?.body?.slice(0, 100)}
+              >
+                Review unsent replies
+                {root?.body ? ` to “${root.body.slice(0, 50)}”` : ''}
+              </button>
+            )
+          })}
+
       <ReactionTrustRecovery
         key={JSON.stringify([accountId, roomId, timeline.threadRoot])}
         timeline={timeline}

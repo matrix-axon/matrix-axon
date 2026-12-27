@@ -92,6 +92,7 @@ shows it.
 | Room actions: invite, leave, pin (M19)                  | **not covered**       | **not covered**                                                                                                               | **not covered** |
 | Pinned message previews                                 | **n/a**               | **not covered**                                                                                                               | **not covered** |
 | Account cards and profile editing                       | **n/a**               | **not covered** — Settings → Accounts is outside the recorded tour                                                            | **not covered** |
+| Unsent-message recovery after restart                   | **n/a**               | **not covered**                                                                                                               | **not covered** |
 | Room settings: name, topic, avatar (M19-W6, ADR 0100)   | **n/a**               | **not covered**                                                                                                               | **not covered** |
 | Trust warnings (ADR 0136)                               | **not covered**       | **not covered**                                                                                                               | **not covered** |
 | Exclude insecure devices (ADR 0136)                     | **n/a**               | **not covered** — the demo leaves the policy off                                                                              | **not covered** |
@@ -109,6 +110,10 @@ shows it.
 | State-event notices (ADR 0083)                          | **not covered**       | **not covered**                                                                                                               | **not covered** |
 
 ## Why the uncovered rows are uncovered
+
+- **Unsent-message recovery after restart.**
+  The tour makes successful foreground sends.
+  `clients/web/e2e/send-outbox.spec.ts` exercises request interruption, reload, retry, and sign-out.
 
 - **Mobile foreground and notification recovery.**
   The mobile demo stays in the foreground.
