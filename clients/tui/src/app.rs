@@ -1170,6 +1170,10 @@ pub(crate) struct App {
     /// A room-list fetch was asked for while one was in flight; run one more
     /// when it lands rather than one per request.
     pub(crate) rooms_fetch_again: bool,
+    /// The fetch in flight, and the one remembered behind it, leave the status
+    /// line alone. See [`App::request_quiet_rooms_refresh`].
+    pub(crate) rooms_fetch_quiet: bool,
+    pub(crate) rooms_fetch_again_quiet: bool,
     /// Whether a room was selected when the in-flight fetch was requested, so
     /// the handler knows if the refresh revealed the session's first room.
     pub(crate) rooms_fetch_had_selection: bool,
@@ -1239,7 +1243,9 @@ pub(crate) struct App {
     /// Accounts whose homeserver ended the session, until the status line has
     /// said so (ADR 0154).
     unannounced_ended_sessions: HashSet<Uuid>,
-    /// When to say it, if a command held it up.
+    /// A command held the announcement up, so its result is shown first.
+    ended_sessions_after_command: bool,
+    /// When the command's result has been shown for long enough.
     announce_ended_sessions_at: Option<Instant>,
     /// Earliest instant a room may trigger another background `/members` refresh,
     /// rate-limiting the live unknown-sender path (see `spawn_members_refresh`).
@@ -1533,6 +1539,8 @@ impl App {
             config_generation: 0,
             rooms_fetch_inflight: false,
             rooms_fetch_again: false,
+            rooms_fetch_quiet: false,
+            rooms_fetch_again_quiet: false,
             rooms_fetch_had_selection: false,
             clear_media_preview: false,
             force_terminal_clear: false,
@@ -1551,6 +1559,7 @@ impl App {
             space_children: space_children::SpaceChildrenCache::default(),
             account_refresh: bootstrap::AccountRefresh::default(),
             unannounced_ended_sessions: HashSet::new(),
+            ended_sessions_after_command: false,
             announce_ended_sessions_at: None,
             members_refresh_after: HashMap::new(),
             members_workers: Arc::new(Semaphore::new(MEMBERS_WORKERS)),
@@ -1893,11 +1902,9 @@ impl App {
     }
 
     /// Note the accounts their homeserver signed out since the last read
-    /// (ADR 0154), or before the first one, to say so once. The status line
-    /// belongs to a command in progress, so then the announcement waits for
-    /// [`Self::poll_ended_sessions`].
+    /// (ADR 0154), or before the first one. [`Self::poll_ended_sessions`] says
+    /// so, once.
     fn note_ended_sessions(&mut self, accounts: &[AccountDto]) {
-        let waiting = !self.unannounced_ended_sessions.is_empty();
         for account in accounts {
             let ended_at = account.session_ended_at();
             let known = self.accounts.client_visible.iter().any(|known| {
@@ -1913,31 +1920,46 @@ impl App {
                 .iter()
                 .any(|account| account.account_id == *id && account.session_ended_at().is_some())
         });
-        if !waiting && !self.is_mid_command() {
-            self.announce_ended_sessions(accounts);
-        }
+        self.ended_sessions_after_command |= self.command_owns_status();
     }
 
-    /// Make the announcement that a command held up, once the command is over
-    /// and its own result has been on the status line for a moment. Called from
-    /// the main-loop tick.
+    /// Announce ended sessions once nothing is about to write over it: startup
+    /// and room reads report on the status line when they finish. A command or
+    /// a pending join owns the line, and its result stays for a moment. Called
+    /// from the main-loop tick.
     pub(crate) fn poll_ended_sessions(&mut self, now: Instant) {
         if self.unannounced_ended_sessions.is_empty() {
+            self.ended_sessions_after_command = false;
             self.announce_ended_sessions_at = None;
-        } else if self.is_mid_command() {
-            self.announce_ended_sessions_at = Some(now + ENDED_SESSION_PAUSE);
-        } else if now
-            >= *self
-                .announce_ended_sessions_at
-                .get_or_insert(now + ENDED_SESSION_PAUSE)
-        {
-            let accounts = self.accounts.client_visible.clone();
-            self.announce_ended_sessions(&accounts);
+            return;
         }
+        if self.command_owns_status() {
+            self.ended_sessions_after_command = true;
+            self.announce_ended_sessions_at = None;
+            return;
+        }
+        if !self.bootstrap.is_done() || self.rooms_fetch_inflight {
+            return;
+        }
+        if self.ended_sessions_after_command {
+            let due = *self
+                .announce_ended_sessions_at
+                .get_or_insert(now + ENDED_SESSION_PAUSE);
+            if now < due {
+                return;
+            }
+        }
+        self.announce_ended_sessions();
     }
 
-    fn announce_ended_sessions(&mut self, accounts: &[AccountDto]) {
-        let ended: Vec<&str> = accounts
+    fn command_owns_status(&self) -> bool {
+        self.is_mid_command() || self.pending_join_open.is_some()
+    }
+
+    fn announce_ended_sessions(&mut self) {
+        let ended: Vec<&str> = self
+            .accounts
+            .client_visible
             .iter()
             .filter(|account| {
                 self.unannounced_ended_sessions
@@ -1945,15 +1967,11 @@ impl App {
             })
             .map(|account| account.user_id.as_str())
             .collect();
-        if ended.is_empty() {
-            return;
-        }
         self.status = Status::from(format!(
             "The homeserver signed out {}. Sign in again with /login, or in the web client.",
             ended.join(", ")
         ));
         self.unannounced_ended_sessions.clear();
-        self.announce_ended_sessions_at = None;
     }
 
     pub(crate) fn toggle_accounts_panel(&mut self) {

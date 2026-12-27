@@ -208,11 +208,27 @@ impl App {
     /// re-trigger the per-room title fan-out. At most one fetch is in flight,
     /// and at most one more is remembered behind it.
     pub(crate) fn request_rooms_refresh(&mut self) {
+        self.request_rooms(false);
+    }
+
+    /// The same for a refresh nobody asked for, such as after a sign-in in
+    /// another client. "refreshed N rooms" would only replace what the status
+    /// line says, the result of a command for example.
+    pub(crate) fn request_quiet_rooms_refresh(&mut self) {
+        self.request_rooms(true);
+    }
+
+    fn request_rooms(&mut self, quiet: bool) {
         if self.rooms_fetch_inflight {
+            // One fetch serves every request behind it, and reports if any of
+            // them wants it to.
+            self.rooms_fetch_again_quiet =
+                quiet && (self.rooms_fetch_again_quiet || !self.rooms_fetch_again);
             self.rooms_fetch_again = true;
             return;
         }
         self.rooms_fetch_inflight = true;
+        self.rooms_fetch_quiet = quiet;
         self.rooms_fetch_had_selection = self.selected_room().is_some();
         let client = self.client.clone();
         let account_filter = self.account_filter;
@@ -320,7 +336,15 @@ impl App {
                     self.request_account_refresh();
                 } else {
                     match result {
-                        Ok(accounts) => self.set_accounts(accounts),
+                        Ok(accounts) => {
+                            let inactive = self.accounts.inactive_ids.clone();
+                            self.set_accounts(accounts);
+                            // A room list that arrived before this read was
+                            // filtered by the old set of active accounts.
+                            if inactive != self.accounts.inactive_ids {
+                                self.request_quiet_rooms_refresh();
+                            }
+                        }
                         Err(err) => {
                             if err.is_transient() {
                                 self.account_refresh.retry_at =
@@ -342,7 +366,7 @@ impl App {
                 // Keep this read marked in flight while applying it so overflow
                 // recovery queues behind it without replacing its selection flag.
                 match result {
-                    Ok(rooms) => self.apply_room_refresh(rooms),
+                    Ok(rooms) => self.apply_room_snapshot(rooms, self.rooms_fetch_quiet),
                     Err(err) => {
                         // Permit the next overflow frame to retry after failure.
                         self.title_update_overflow = None;
@@ -368,7 +392,7 @@ impl App {
                     && self.selected_room().is_some();
                 if self.rooms_fetch_again {
                     self.rooms_fetch_again = false;
-                    self.request_rooms_refresh();
+                    self.request_rooms(self.rooms_fetch_again_quiet);
                 }
                 if self.bootstrap == BootstrapStage::Rooms {
                     self.note_stage_elapsed("rooms");
@@ -570,6 +594,167 @@ mod tests {
             .await;
         assert!(!app.rooms_fetch_inflight);
         assert!(!app.rooms_fetch_again);
+    }
+
+    fn account(user_id: &str, ended: bool) -> AccountDto {
+        AccountDto {
+            account_id: Uuid::new_v4(),
+            user_id: user_id.to_owned(),
+            state: if ended {
+                crate::api::AccountState::Deactivated
+            } else {
+                crate::api::AccountState::Active
+            },
+            device_id: None,
+            verified: None,
+            own_identity_changed: false,
+            session_rejected_at: ended.then(|| "2026-12-26T18:00:00+00:00".to_owned()),
+            backup: Default::default(),
+            media_upload_limit: None,
+        }
+    }
+
+    fn room_of(account: &AccountDto) -> crate::api::RoomDto {
+        crate::api::RoomDto {
+            account_id: account.account_id,
+            ..test_room("!room:example.com")
+        }
+    }
+
+    const ANNOUNCEMENT: &str = "The homeserver signed out @bob:example.com.";
+
+    /// A session that ended while the TUI was closed. Startup's own reports,
+    /// "loaded N rooms" for one, come after the account list.
+    #[tokio::test]
+    async fn a_session_ended_before_startup_is_announced_after_it() {
+        let (mut app, _rx) = app();
+        let alice = account("@alice:example.com", false);
+        let bob = account("@bob:example.com", true);
+        let now = Instant::now();
+        app.handle_bootstrap_outcome(BootstrapOutcome::Accounts(Ok(vec![alice.clone(), bob])))
+            .await;
+        app.poll_ended_sessions(now);
+        assert!(!app.status.text(false).starts_with(ANNOUNCEMENT));
+        let rooms = vec![room_of(&alice)];
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(rooms.into())))
+            .await;
+        app.poll_ended_sessions(now);
+        assert_eq!(app.status.text(false), "loaded 1 rooms");
+
+        app.handle_bootstrap_outcome(BootstrapOutcome::DeviceState {
+            markers: Vec::new(),
+            drafts: Vec::new(),
+        })
+        .await;
+        assert!(app.bootstrap.is_done());
+        app.poll_ended_sessions(now);
+        assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+    }
+
+    /// The frame starts an account read and a room read, which end in either
+    /// order. Neither may hide the announcement, or say anything of its own.
+    #[tokio::test]
+    async fn a_live_sign_out_is_announced_whichever_read_ends_first() {
+        for rooms_first in [false, true] {
+            let (mut app, _rx) = app();
+            app.bootstrap = BootstrapStage::Done;
+            let alice = account("@alice:example.com", false);
+            let mut bob = account("@bob:example.com", false);
+            app.set_accounts(vec![alice.clone(), bob.clone()]);
+            app.apply_room_refresh(vec![room_of(&bob), room_of(&alice)]);
+            app.status = "logged out @carol:example.com".into();
+
+            assert_eq!(
+                app.handle_live_frame(crate::api::LiveFrame::AccountStateChanged),
+                crate::app::LiveFrameAction::None
+            );
+            assert!(app.rooms_fetch_inflight && app.account_refresh.inflight);
+            assert!(app.invites_fetch_inflight);
+
+            bob.state = crate::api::AccountState::Deactivated;
+            bob.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+            let now = Instant::now();
+            for rooms in [rooms_first, !rooms_first] {
+                let outcome = if rooms {
+                    BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into()))
+                } else {
+                    BootstrapOutcome::AccountRefresh {
+                        generation: app.account_refresh.generation,
+                        result: Ok(vec![alice.clone(), bob.clone()]),
+                    }
+                };
+                app.handle_bootstrap_outcome(outcome).await;
+                if app.rooms_fetch_inflight {
+                    app.poll_ended_sessions(now);
+                }
+                assert_eq!(app.status.text(false), "logged out @carol:example.com");
+            }
+            // The one that the changed set of accounts asked for.
+            assert!(app.rooms_fetch_inflight);
+            app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+                .await;
+            assert!(!app.rooms_fetch_inflight);
+            assert_eq!(app.status.text(false), "logged out @carol:example.com");
+            app.poll_ended_sessions(now);
+            assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+        }
+    }
+
+    /// Rooms that arrive while their account still counts as signed out are
+    /// dropped, so the account read that corrects this asks for them again.
+    #[tokio::test]
+    async fn rooms_that_arrive_before_their_account_is_active_are_read_again() {
+        let (mut app, _rx) = app();
+        app.bootstrap = BootstrapStage::Done;
+        let mut bob = account("@bob:example.com", true);
+        app.set_accounts(vec![bob.clone()]);
+        app.handle_live_frame(crate::api::LiveFrame::AccountStateChanged);
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&bob)].into())))
+            .await;
+        assert!(app.rooms.rooms.is_empty());
+        assert!(!app.rooms_fetch_inflight);
+
+        bob.state = crate::api::AccountState::Active;
+        bob.session_rejected_at = None;
+        for signed_in in [true, false] {
+            app.account_refresh.inflight = true;
+            app.handle_bootstrap_outcome(BootstrapOutcome::AccountRefresh {
+                generation: app.account_refresh.generation,
+                result: Ok(vec![bob.clone()]),
+            })
+            .await;
+            assert_eq!(app.rooms_fetch_inflight, signed_in, "only on a change");
+            if signed_in {
+                app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(
+                    vec![room_of(&bob)].into()
+                )))
+                .await;
+                assert_eq!(app.rooms.rooms.len(), 1);
+            }
+        }
+    }
+
+    /// `/refresh` still reports, even if it shares its fetch with a quiet one.
+    #[tokio::test]
+    async fn a_quiet_refresh_does_not_silence_a_requested_one() {
+        let (mut app, _rx) = app();
+        app.bootstrap = BootstrapStage::Done;
+        let alice = account("@alice:example.com", false);
+        app.apply_room_refresh(vec![room_of(&alice)]);
+        for requests in [[true, false], [false, true]] {
+            app.status = "before".into();
+            app.request_quiet_rooms_refresh();
+            for quiet in requests {
+                app.request_rooms(quiet);
+            }
+            for expected in ["before", "refreshed 1 rooms"] {
+                app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(
+                    vec![room_of(&alice)].into()
+                )))
+                .await;
+                assert_eq!(app.status.text(false), expected);
+            }
+        }
     }
 
     fn test_room(room_id: &str) -> crate::api::RoomDto {

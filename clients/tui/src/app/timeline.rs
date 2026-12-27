@@ -268,8 +268,10 @@ impl App {
             ),
             LiveFrame::AccountStateChanged => {
                 self.request_account_refresh();
-                // The account's rooms come or go with it.
-                LiveFrameAction::RefreshRooms
+                // The account's rooms and invites come or go with it.
+                self.request_quiet_rooms_refresh();
+                self.request_invites_refresh();
+                LiveFrameAction::None
             }
             LiveFrame::OwnIdentityChanged {
                 account_id,

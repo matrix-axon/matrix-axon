@@ -1443,6 +1443,8 @@ impl App {
             return;
         }
         self.lifecycle_busy = false;
+        // An ended session found by the reads below waits for the result.
+        self.ended_sessions_after_command = true;
         if !matches!(self.mode, Mode::Popup(_)) {
             self.pending_command_response = None;
         }
