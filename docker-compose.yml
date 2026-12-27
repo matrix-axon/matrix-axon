@@ -18,13 +18,14 @@ services:
     volumes:
       - axon-pgdata:/var/lib/postgresql/data
     healthcheck:
-      # `pg_isready` against the local socket — reports ready only once initdb
-      # has finished and the real server is accepting connections (the brief
-      # initdb bootstrap server doesn't count). Lets `docker compose up --wait`
+      # `pg_isready` over TCP — reports ready only once initdb has finished and
+      # the real server is accepting connections. The brief initdb bootstrap
+      # server listens only on the Unix socket, so without `-h` the check would
+      # pass on it too. Lets `docker compose up --wait`
       # and the integration script block on actual readiness rather than a fixed
       # sleep. `$$VAR` escapes compose interpolation so the container shell reads
       # its own env.
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 3s
       timeout: 5s
       retries: 20
