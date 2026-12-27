@@ -8,7 +8,9 @@ services:
     ports:
       - "127.0.0.1:${MATRIX_OAUTH_POSTGRES_PORT}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U axon -d axon"]
+      # Over TCP: the image's temporary first-boot server listens only on the
+      # Unix socket, so a check over the socket can pass just before it shuts down.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U axon -d axon"]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -20,7 +22,7 @@ services:
       POSTGRES_PASSWORD: mas
       POSTGRES_DB: mas
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U mas -d mas"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U mas -d mas"]
       interval: 2s
       timeout: 5s
       retries: 30

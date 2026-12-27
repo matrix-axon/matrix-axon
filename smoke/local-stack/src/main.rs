@@ -795,8 +795,21 @@ async fn wait_for_postgres(project: &str) -> anyhow::Result<()> {
     let pg = compose_container(project, "postgres")?;
     let deadline = Instant::now() + Duration::from_secs(120);
     loop {
+        // Ask over TCP. On a fresh volume the image first runs a temporary
+        // server that listens only on the Unix socket, then shuts it down, so a
+        // check over the socket can pass just before Postgres goes away again.
         let status = Command::new("docker")
-            .args(["exec", &pg, "pg_isready", "-U", "axon", "-d", "axon"])
+            .args([
+                "exec",
+                &pg,
+                "pg_isready",
+                "-h",
+                "127.0.0.1",
+                "-U",
+                "axon",
+                "-d",
+                "axon",
+            ])
             .status()
             .context("pg_isready")?;
         if status.success() {

@@ -54,9 +54,11 @@ itest_up() {
     # Up to ~120s (matching the Synapse budget below): on a cold CI runner Postgres
     # runs first-boot initdb on a fresh volume while the Synapse image is still
     # extracting, and that contention can push readiness past a tight 30s window.
+    # Ask over TCP: the image's temporary first-boot server listens only on the
+    # Unix socket, so a check over the socket can pass just before it shuts down.
     local pg_ready=0
     for _ in $(seq 1 60); do
-        if docker exec "$PG" pg_isready -U axon -d axon >/dev/null 2>&1; then pg_ready=1; break; fi
+        if docker exec "$PG" pg_isready -h 127.0.0.1 -U axon -d axon >/dev/null 2>&1; then pg_ready=1; break; fi
         sleep 2
     done
     if [ "$pg_ready" -ne 1 ]; then
