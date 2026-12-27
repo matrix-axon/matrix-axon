@@ -80,7 +80,7 @@ it('sends a standalone sticker with metadata and reply/thread context', async ()
   expect(store.events.value.map((e) => e.event_id)).toEqual(['$sticker'])
 })
 
-it('retries failed stickers using the sticker route and preserves the selection', async () => {
+it('retries unconfirmed stickers using the sticker route and preserves the selection', async () => {
   server.use(
     http.post(SEND, () =>
       HttpResponse.json(
@@ -92,7 +92,7 @@ it('retries failed stickers using the sticker route and preserves the selection'
   const store = makeStore()
   expect(await store.sendSticker(STICKER, { senderId: '@me:hs' })).toBe(false)
   const failed = store.events.value[0]
-  expect(failed.localEcho?.status).toBe('failed')
+  expect(failed.localEcho?.status).toBe('unknown')
   let body: unknown
   server.use(
     http.post(SEND, async ({ request }) => {

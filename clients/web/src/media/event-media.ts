@@ -1,3 +1,4 @@
+import { uploadedName } from './filename'
 import { parseMedia, type ParsedMedia } from './parse-media'
 import type { TimelineEvent } from '../stores/timeline'
 
@@ -32,14 +33,15 @@ function echoMedia(
   echo: NonNullable<TimelineEvent['localEcho']>,
   media: NonNullable<NonNullable<TimelineEvent['localEcho']>['media']>,
 ): ParsedMedia {
+  const filename = uploadedName(media.file)
   return {
     kind: media.kind,
     url: null,
     thumbnailUrl: null,
-    filename: media.file.name,
+    filename,
     // The echo's body is `caption ?? filename` (the server's own rule), so a
     // body that is just the filename is not a caption.
-    caption: echo.body === media.file.name ? null : echo.body,
+    caption: echo.body === filename ? null : echo.body,
     encrypted: false,
     mimetype: media.file.type === '' ? undefined : media.file.type,
     size: media.file.size,

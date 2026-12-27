@@ -289,7 +289,7 @@ describe('sending', () => {
     expect(textarea.value).toBe('')
     await waitFor(() => expect(sendBody.body).toBe('hello there'))
     expect(sendBody.thread_root).toBeNull()
-    expect(clearSearch).toHaveBeenCalledOnce()
+    await waitFor(() => expect(clearSearch).toHaveBeenCalledOnce())
     await waitFor(() => expect(queryByText('Sending…')).toBeNull())
   })
 
@@ -595,8 +595,8 @@ describe('sending', () => {
           attempts += 1
           return attempts === 1
             ? HttpResponse.json(
-                { error: { code: 'server_not_ready', message: 'nope' } },
-                { status: 503 },
+                { error: { code: 'forbidden', message: 'nope' } },
+                { status: 403 },
               )
             : HttpResponse.json({ data: { event_id: '$new' } })
         },
@@ -630,8 +630,8 @@ describe('sending', () => {
         `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/send`,
         () =>
           HttpResponse.json(
-            { error: { code: 'server_not_ready', message: 'nope' } },
-            { status: 503 },
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
           ),
       ),
     )

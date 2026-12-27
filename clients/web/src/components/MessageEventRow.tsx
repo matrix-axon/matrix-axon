@@ -34,7 +34,7 @@ import {
   ReactionContent,
   reactionLabel,
 } from './ReactionContent'
-import { EventTime, FailedSend } from './EventStatus'
+import { EventTime, UnsentStatus } from './EventStatus'
 import { UserAvatar } from './UserAvatar'
 import {
   UserOpenAvatar,
@@ -553,7 +553,7 @@ export function MessageEventRow({
               Room key withheld
             </button>
           )}
-          <FailedSend event={event} timeline={timeline} />
+          <UnsentStatus event={event} timeline={timeline} />
           {event.edited && (
             <button
               type="button"

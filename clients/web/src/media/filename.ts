@@ -27,6 +27,15 @@ export function basename(path: string, fallback = 'download'): string {
     : trimmed
 }
 
+/**
+ * The name the server gives an uploaded file: it applies the same rule as
+ * `basename` (`normalize_filename` in `axon-api`'s `routes/uploads.rs`), and
+ * refuses a file that has no usable name.
+ */
+export function uploadedName(file: File): string {
+  return basename(file.name, file.name)
+}
+
 /** The extension iOS needs to see a shared file as a photo or video. */
 const MEDIA_EXTENSIONS: Record<string, string> = {
   'image/jpeg': 'jpg',

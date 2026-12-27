@@ -192,15 +192,15 @@ describe('send', () => {
     server.use(
       http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/send`, () =>
         HttpResponse.json(
-          { error: { code: 'server_not_ready', message: 'still syncing' } },
-          { status: 503 },
+          { error: { code: 'forbidden', message: 'not allowed' } },
+          { status: 403 },
         ),
       ),
     )
 
     const store = makeStore()
     expect(await store.send('x')).toBe(false)
-    expect(store.error.value).toBe('still syncing')
+    expect(store.error.value).toBe('not allowed')
     expect(store.events.value).toHaveLength(1)
     expect(store.events.value[0].localEcho?.status).toBe('failed')
   })
@@ -212,8 +212,8 @@ describe('send', () => {
         attempts += 1
         return attempts === 1
           ? HttpResponse.json(
-              { error: { code: 'server_not_ready', message: 'nope' } },
-              { status: 503 },
+              { error: { code: 'forbidden', message: 'nope' } },
+              { status: 403 },
             )
           : HttpResponse.json({ data: { event_id: '$retried' } })
       }),
@@ -235,8 +235,8 @@ describe('send', () => {
     server.use(
       http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/send`, () =>
         HttpResponse.json(
-          { error: { code: 'server_not_ready', message: 'nope' } },
-          { status: 503 },
+          { error: { code: 'forbidden', message: 'nope' } },
+          { status: 403 },
         ),
       ),
     )

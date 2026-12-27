@@ -24,6 +24,7 @@ import {
   type MediaProbe,
   type SendMediaInfo,
 } from '../media/media-probe'
+import { uploadedName } from '../media/filename'
 import { needsClientThumbnail, probeImage } from '../media/image-probe'
 import { isPdf, probePdf } from '../media/pdf-probe'
 import type { MediaSendSupport } from './capabilities'
@@ -89,7 +90,37 @@ type ReactionFlight = {
 // Share only active sends, partitioned by the API client and reaction target.
 const reactionFlights = new WeakMap<ApiClient, Map<string, ReactionFlight>>()
 
-export type LocalEchoStatus = 'pending' | 'failed'
+/**
+ * `unknown`: the send was not answered, or not in a way that says whether the
+ * message was sent (issue #1379). The homeserver may still finish it, so the
+ * echo waits `UNKNOWN_SEND_GRACE_MS` for its event before it reads as failed.
+ */
+export type LocalEchoStatus = 'pending' | 'unknown' | 'failed'
+
+/**
+ * How long an echo with an unknown outcome waits for its event. In the
+ * incident behind issue #1379 the homeserver finished every send within 30 s
+ * of Axon's `504`; this doubles that.
+ */
+export const UNKNOWN_SEND_GRACE_MS = 60_000
+
+/**
+ * How much earlier than the send, by this device's clock, its event may be
+ * stamped by the homeserver's. An older one is another message.
+ */
+const SEND_CLOCK_SKEW_MS = 5 * 60_000
+
+/** When a send began, which bounds the events that can be its own. */
+interface SendStart {
+  /**
+   * The greatest `arrival_order` this store had seen (`newestArrival`). The
+   * send's event arrives after that. A store opened in history, or cut off for
+   * a while, has not seen the newest, which is why `at` is needed too.
+   */
+  arrival: number
+  /** This device's clock. */
+  at: number
+}
 
 /**
  * What one media send decided, kept on its echo so every retry of it sends
@@ -155,6 +186,11 @@ type SendOptions = {
   senderId?: string
   /** Already-rendered Matrix HTML from the composer context. */
   formattedBody?: string | null
+  /**
+   * Set by `retrySend` when an earlier attempt may have landed: when the first
+   * such attempt began, since its event settles this one too.
+   */
+  mayHaveSent?: SendStart
 }
 
 /**
@@ -168,12 +204,12 @@ export type TimelineEvent = EventDto & {
     status: LocalEchoStatus
     body: string
     options: SendOptions
+    began: SendStart
     /**
-     * The greatest `arrival_order` this store had seen when the send began
-     * (`newestArrival`). Its own event arrives after that, so nothing up to it
-     * can confirm this echo.
+     * The event the server's answer named. It alone confirms this echo, which
+     * is still here only because that event could not be fetched yet.
      */
-    sentAfter?: number
+    eventId?: string
     /**
      * Present on a media send (ADR 0065). The `File` is retained so a failed
      * upload can be retried with the same bytes — losing the user's chosen
@@ -204,8 +240,32 @@ export type TimelineEvent = EventDto & {
     previewsRejected?: true
     /** The upload stopped moving (ADR 0150 § 4), so the echo can say so. */
     uploadStalled?: true
+    /**
+     * This attempt, or one it retries, ended without saying whether the
+     * message was sent. Its event may still arrive, however late, so it
+     * confirms this echo whatever `status` has become.
+     */
+    mayHaveSent?: true
+    /** Why the outcome is unknown, shown once the echo reads as failed. */
+    unknownReason?: string
+    /**
+     * The event that matched this echo while the slice was parked in history,
+     * where it cannot be shown. If the send's own answer is then lost, this is
+     * what says the message was sent.
+     */
+    arrived?: EventDto
     trustFailure?: SendTrustFailure
   }
+}
+
+/**
+ * A pending send whose echo gave way to an event of the same content, before
+ * the send's own answer said which event is its own.
+ */
+interface EventGuess {
+  /** The echo as it was, to put back if the event was another send's. */
+  echo: TimelineEvent
+  event: EventDto
 }
 
 /** This event's thread root, or `null` — mirrors `threadRootId` locally to
@@ -221,29 +281,76 @@ function liveThreadRoot(event: EventDto): string | null {
     : null
 }
 
+/** Whether the homeserver stamped `event` too long before the send to be it. */
+function predatesSend(event: EventDto, began: SendStart): boolean {
+  return event.origin_ts < began.at - SEND_CLOCK_SKEW_MS
+}
+
+/** `list` with `event` at `index`, or at the end for `-1`. */
+function insertAt(
+  list: readonly TimelineEvent[],
+  index: number,
+  event: TimelineEvent,
+): TimelineEvent[] {
+  const at = index === -1 ? list.length : index
+  return [...list.slice(0, at), event, ...list.slice(at)]
+}
+
 /**
- * One live event confirms one matching kind of pending send, and only if it
- * arrived after the send began. A body is not unique: a file sent twice has the
- * same one, and its upload can outlast a reconnect, whose head still holds the
- * first.
+ * Whether `confirmed` can be the event of the send behind `unsent`: one that is
+ * pending or may have been sent, of the same content and relations, and from
+ * after the send began. A body is not unique: a file sent twice has the same
+ * one, and its upload can outlast a reconnect, whose head still holds the first.
+ *
+ * A pending send takes a `live` event whatever its timestamp, so that a device
+ * clock that runs fast does not move the message to the tail. Its answer
+ * corrects a wrong match (`EventGuess`).
  */
 function confirmsLocalEcho(
-  pending: TimelineEvent,
+  unsent: TimelineEvent,
   confirmed: EventDto,
+  live: boolean,
 ): boolean {
-  const echo = pending.localEcho
+  const echo = unsent.localEcho
   return (
-    echo?.status === 'pending' &&
+    echo !== undefined &&
+    (echo.status === 'pending' || echo.mayHaveSent === true) &&
     // Not `>`: an event with no arrival order still confirms.
-    !(confirmed.arrival_order <= (echo.sentAfter ?? -1)) &&
-    pending.sender === confirmed.sender &&
-    pending.type === confirmed.type &&
+    !(confirmed.arrival_order <= echo.began.arrival) &&
+    ((live && echo.status === 'pending') ||
+      !predatesSend(confirmed, echo.began)) &&
+    unsent.sender === confirmed.sender &&
+    unsent.type === confirmed.type &&
     echo.body === (confirmed.body ?? '') &&
-    (echo.sticker === undefined ||
-      ((confirmed.content as Record<string, unknown> | null | undefined)
-        ?.url === echo.sticker.url &&
-        liveThreadRoot(pending) === liveThreadRoot(confirmed) &&
-        inReplyToId(pending) === inReplyToId(confirmed)))
+    // Axon sends exactly the relations it was asked for.
+    liveThreadRoot(unsent) === liveThreadRoot(confirmed) &&
+    inReplyToId(unsent) === inReplyToId(confirmed) &&
+    sameContent(unsent, confirmed)
+  )
+}
+
+/**
+ * Whether `confirmed` holds what `unsent` does beyond its body: the message
+ * type, a sticker's URL, and a file's name and size. A type or size that the
+ * event leaves out rules nothing out.
+ */
+function sameContent(unsent: TimelineEvent, confirmed: EventDto): boolean {
+  type Content = {
+    msgtype?: unknown
+    filename?: unknown
+    url?: unknown
+    info?: { size?: unknown } | null
+  } | null
+  const own = unsent.content as Content
+  const theirs = confirmed.content as Content
+  const { sticker, media } = unsent.localEcho ?? {}
+  if (sticker !== undefined) return theirs?.url === sticker.url
+  return (
+    (theirs?.msgtype ?? own?.msgtype) === own?.msgtype &&
+    (media === undefined ||
+      // With no caption the filename is the body (MSC2530).
+      ((theirs?.filename ?? confirmed.body) === uploadedName(media.file) &&
+        (theirs?.info?.size ?? media.file.size) === media.file.size))
   )
 }
 
@@ -395,7 +502,9 @@ export interface TimelineStore {
   // `error`. Sends render a local echo synchronously, then reconcile it —
   // re-fetching the confirmed event and patching it in place on success, or
   // marking the echo `failed` (retryable/discardable) on error — the same
-  // "refetch and patch in place" shape edit/redact/react already use.
+  // "refetch and patch in place" shape edit/redact/react already use. A send
+  // whose outcome is unknown says so on its echo, not in `error`: its event
+  // may still arrive and settle it (issue #1379).
 
   /** Send a message; `replyTo`/`threadRoot` set the ADR 0032 relations. */
   send(body: string, options?: SendOptions): Promise<boolean>
@@ -426,9 +535,13 @@ export interface TimelineStore {
       senderId?: string
     },
   ): Promise<boolean>
-  /** Retry a failed local echo using its retained body/options (and file). */
+  /**
+   * Retry a failed local echo, or one whose outcome is unknown, using its
+   * retained body/options (and file). Only a media retry carries a transaction
+   * id, so any other can post a second copy if the first was sent (#1223).
+   */
   retrySend(localId: string): Promise<boolean>
-  /** Discard a failed local echo without retrying. */
+  /** Discard an echo that `retrySend` accepts, without retrying. */
   discardSend(localId: string): void
   /**
    * Replace an event's text (`m.replace`). `linkPreviews` sets the edit's
@@ -471,9 +584,9 @@ export interface TimelineStore {
    * Merge a live event pushed over `/v1/ws` into the loaded slice (M-W6): an
    * unseen event is appended (live frames arrive newest-last); a known id — a
    * reconnect refetch, a live edit/redact, or this client's own send echoing
-   * back — replaces in place. A pending local echo the event confirms is
-   * dropped so a send never shows twice. Events for another room/account (or
-   * thread, when this is a thread timeline) are ignored.
+   * back — replaces in place. A local echo the event confirms, pending or
+   * possibly sent, is dropped so a send never shows twice. Events for another
+   * room/account (or thread, when this is a thread timeline) are ignored.
    */
   ingestLive(event: EventDto): void
 
@@ -711,6 +824,19 @@ export function createTimelineStore(
    * slice parked in history. Never lowered: the server's sequence only grows.
    */
   let newestArrival = -1
+  /**
+   * Events known to belong to one send: the server's answer named them, or they
+   * settled its echo. A page or a replay can bring one again, and it must not
+   * settle another send of the same text, which may never have gone out. One id
+   * per send, so it stays small.
+   */
+  const claimedEvents = new Set<string>()
+  /**
+   * Pending sends whose echo an event of the same content replaced, by the
+   * echo's id. The event counts as claimed until the send's answer confirms the
+   * guess or `retractGuess` undoes it, so an entry lasts as long as its request.
+   */
+  const guesses = new Map<string, EventGuess>()
   const collapsedRelationTargets = new Map<string, string>()
 
   /**
@@ -761,6 +887,115 @@ export function createTimelineStore(
     if (previewUrl !== undefined && previewUrl !== null) {
       URL.revokeObjectURL(previewUrl)
     }
+  }
+
+  /**
+   * The echo `confirmed` settles, or `-1`: the one rule for a `live` frame, a
+   * page and a replay. An echo that knows its event takes only that one. Of
+   * several that match, a pending one goes first: when the user sends the same
+   * text again after an unknown outcome, the new send's event must not settle
+   * the old echo, which would hide a message that was never sent.
+   */
+  function confirmedEchoIndex(
+    list: readonly TimelineEvent[],
+    confirmed: EventDto,
+    live = false,
+  ): number {
+    const own = list.findIndex(({ localEcho }) => {
+      const known = localEcho?.eventId ?? localEcho?.arrived?.event_id
+      return known === confirmed.event_id
+    })
+    if (
+      own !== -1 ||
+      claimedEvents.has(confirmed.event_id) ||
+      guessOf(confirmed.event_id) !== undefined
+    )
+      return own
+    const matches = (e: TimelineEvent) =>
+      e.localEcho?.eventId === undefined &&
+      e.localEcho?.arrived === undefined &&
+      confirmsLocalEcho(e, confirmed, live)
+    const pending = list.findIndex(
+      (e) => e.localEcho?.status === 'pending' && matches(e),
+    )
+    return pending !== -1 ? pending : list.findIndex(matches)
+  }
+
+  function guessOf(eventId: string): EventGuess | undefined {
+    return [...guesses.values()].find(({ event }) => event.event_id === eventId)
+  }
+
+  /**
+   * Record that `event` settles `echo`, which the caller takes out of the slice.
+   * For a pending send whose answer is still to come, that is only a guess.
+   */
+  function claimEvent(echo: TimelineEvent, event: EventDto): void {
+    if (
+      echo.localEcho?.status === 'pending' &&
+      echo.localEcho.eventId === undefined
+    )
+      guesses.set(echo.event_id, { echo, event })
+    else claimedEvents.add(event.event_id)
+  }
+
+  /** The guess for this send was right, or nothing will say otherwise. */
+  function keepGuess(localId: string): void {
+    const guess = guesses.get(localId)
+    if (guess === undefined) return
+    guesses.delete(localId)
+    claimedEvents.add(guess.event.event_id)
+  }
+
+  /**
+   * The event that replaced this echo was not its own. The echo comes back, and
+   * the event goes to the send it does match, if any: usually an earlier one of
+   * the same text, whose outcome was unknown (issue #1379).
+   */
+  function retractGuess(localId: string): void {
+    const guess = guesses.get(localId)
+    if (guess === undefined) return
+    guesses.delete(localId)
+    const { echo, event } = guess
+    // Before the echo is back, or it would match again.
+    const others = dropConfirmedEchoes(events.value, [event])
+    const { localEcho } = echo
+    const restored = {
+      ...echo,
+      localEcho: {
+        ...localEcho,
+        ...(localEcho?.media && {
+          media: {
+            ...localEcho.media,
+            // The first one was revoked with the echo.
+            previewUrl:
+              localEcho.media.previewUrl &&
+              URL.createObjectURL(localEcho.media.file),
+          },
+        }),
+      },
+    } as TimelineEvent
+    const next = others.findIndex(
+      (e) => e.localEcho !== undefined && e.origin_ts > echo.origin_ts,
+    )
+    events.value = insertAt(others, next, restored)
+  }
+
+  /** The server's answer named this send's event: check any guess against it. */
+  function checkGuess(localId: string, eventId: string): void {
+    const guess = guesses.get(localId)
+    if (guess === undefined || guess.event.event_id === eventId) {
+      keepGuess(localId)
+      return
+    }
+    const holder = guessOf(eventId)
+    if (holder !== undefined) {
+      // Another pending send took it. Trade, and let that send's answer decide.
+      holder.event = guess.event
+      guesses.delete(localId)
+    } else if (events.value.some((e) => e.event_id === eventId)) {
+      // It settled the other send of this text, so both are in the room.
+      keepGuess(localId)
+    } else retractGuess(localId)
   }
 
   /** Remove events from a slice, revoking the preview of any echo among them —
@@ -1068,7 +1303,8 @@ export function createTimelineStore(
     }
     if (page !== null && generation === sliceGeneration) {
       portalHistory = page.portal
-      events.value = page.events
+      // As in `replaceSlice`: unsent work outlives the jump.
+      events.value = [...page.events, ...unconfirmedEchoes(page.events)]
       nextCursor.value = page.next
       reachedStart.value = page.next === null
       reachedEnd.value = false
@@ -1093,10 +1329,10 @@ export function createTimelineStore(
   }
 
   /**
-   * Drop any pending echo the fetched page confirms — matched on sender and
-   * body and event kind (plus sticker URL/context), the same rule `ingestLive` uses — so a send never shows twice. Both
-   * of `refreshHead`'s outcomes need it: an overlapping head and a disjoint one
-   * can each carry the confirmation of a send this client is still waiting on.
+   * Drop any echo the fetched page confirms (`confirmedEchoIndex`), so a send
+   * never shows twice. Both of `refreshHead`'s outcomes need it: an overlapping
+   * head and a disjoint one can each carry the confirmation of a send this
+   * client is still waiting on.
    */
   function dropConfirmedEchoes(
     list: TimelineEvent[],
@@ -1104,8 +1340,9 @@ export function createTimelineStore(
   ): TimelineEvent[] {
     let rest = list
     for (const fresh of fetched) {
-      const echoIndex = rest.findIndex((e) => confirmsLocalEcho(e, fresh))
+      const echoIndex = confirmedEchoIndex(rest, fresh)
       if (echoIndex !== -1) {
+        claimEvent(rest[echoIndex], fresh)
         rest = dropEchoes(rest, (_, i) => i === echoIndex)
       }
     }
@@ -1445,8 +1682,7 @@ export function createTimelineStore(
         return
       }
       const history = current.filter((e) => e.localEcho === undefined)
-      const echoes = current.filter((e) => e.localEcho !== undefined)
-      events.value = [...history, ...fresh, ...echoes]
+      events.value = [...history, ...fresh, ...unconfirmedEchoes(fresh)]
       resolveReplyTargets(fresh)
     } finally {
       // Unconditional: the `loadingNewer` guard means no sibling is in
@@ -1596,28 +1832,39 @@ export function createTimelineStore(
       // appending a live event would splice the present onto the past. It is
       // not lost — `loadNewer` (or the reconnect head re-read) walks forward
       // to it. Known-id replacements above still apply to loaded rows.
+      settleParkedEcho(event)
       return
     }
     event = withKeyReport(event)
-    // New event: drop a pending local echo it confirms (own-send live race,
+    // New event: drop the local echo it confirms (own-send live race,
     // where the broadcast beats this client's own reconcile), then append.
     // Only the *first* match: one frame confirms one send, and two quick
     // sends of the same body must keep their second echo for its own frame
     // (or reconcile) to confirm — the bus is lossy (WCR-07).
-    const confirmsEcho = (e: TimelineEvent) => confirmsLocalEcho(e, event)
-    const echoIndex = list.findIndex(confirmsEcho)
+    const echoIndex = confirmedEchoIndex(list, event, true)
     if (echoIndex !== -1) {
-      // Replace the echo *where it stands*, rather than dropping it and
+      const echo = list[echoIndex]
+      claimEvent(echo, event)
+      const rest = dropEchoes(list, (_, i) => i === echoIndex)
+      // Replace a pending echo *where it stands*, rather than dropping it and
       // appending. Appending is right for a genuinely new event, but this one
       // already had a place: the echo the user is watching. Moving it to the
       // tail reorders a multi-image send — a frame confirming image 1 while
       // 2..N are still pending renders the batch as 2, 3, …, 1, permanently,
       // because the server assigns room order and Matrix carries no album
       // marker (ADR 0081, #130).
-      revokePreview(list[echoIndex])
-      events.value = placePortalEvents(
-        list.map((existing, i) => (i === echoIndex ? event : existing)),
-      )
+      //
+      // Any other echo may have waited long enough for messages to arrive
+      // below it. The room has its event after those, but before the sends
+      // still waiting.
+      const place =
+        echo.localEcho?.status === 'pending'
+          ? echoIndex
+          : Math.max(
+              echoIndex,
+              rest.findLastIndex((e) => e.localEcho === undefined) + 1,
+            )
+      events.value = placePortalEvents(insertAt(rest, place, event))
     } else {
       const first = list.find((existing) => existing.localEcho === undefined)
       if (
@@ -1632,6 +1879,38 @@ export function createTimelineStore(
       events.value = placePortalEvents([...list, event])
     }
     resolveReplyTargets([event])
+  }
+
+  /**
+   * `event` arrived while the slice is parked in history. The echo it confirms
+   * goes, since the message is in the room and `loadNewer` will reach it. A
+   * pending one stays for its own answer to replace, and only notes the arrival
+   * in case that answer is lost.
+   */
+  function settleParkedEcho(event: EventDto): void {
+    const settled = events.value[confirmedEchoIndex(events.value, event)]
+    if (settled === undefined) return
+    if (settled.localEcho?.status === 'pending')
+      // Not claimed yet: the answer may still name another event.
+      patchEcho(settled.event_id, { arrived: event })
+    else dropSettledEcho(settled.event_id, event)
+  }
+
+  /** `event` is in the room, so its echo has nothing left to say. */
+  function dropSettledEcho(localId: string, event: EventDto): void {
+    claimedEvents.add(event.event_id)
+    events.value = dropEchoes(events.value, (e) => e.event_id === localId)
+  }
+
+  /**
+   * The event this echo noted while parked turned out not to be its own. Offer
+   * it to the others: an older send of the same text may have been waiting.
+   */
+  function releaseArrival(localId: string): void {
+    const event = echoOf(localId)?.arrived
+    if (event === undefined) return
+    patchEcho(localId, { arrived: undefined })
+    settleParkedEcho(event)
   }
 
   /** Shared mutation wrapper: run, surface the envelope on failure. */
@@ -1652,29 +1931,50 @@ export function createTimelineStore(
     }
   }
 
+  type MutationCall = () => Promise<{
+    data?: { data: components['schemas']['SendResultDto'] }
+    error?: unknown
+    response?: Response
+  }>
+
+  type FailedMutation = {
+    ok: false
+    /** Nothing says whether the homeserver carried it out. */
+    unknown: boolean
+    /** What to tell the user; absent when no request was made. */
+    message?: string
+    status?: number
+    code?: unknown
+    trustFailure?: SendTrustFailure
+  }
+
   /** Like `mutate`, but also returns the accepted send's event ID and report. */
   async function mutateWithResult(
-    call: () => Promise<{
-      data?: { data: components['schemas']['SendResultDto'] }
-      error?: unknown
-      response?: Response
-    }>,
+    call: MutationCall,
+  ): Promise<({ ok: true } & SentEvent) | FailedMutation> {
+    const result = await attemptMutation(call)
+    if (!result.ok) reportFailure(result)
+    return result
+  }
+
+  function reportFailure({ message }: FailedMutation): void {
+    if (message !== undefined) error.value = message
+  }
+
+  /**
+   * `mutateWithResult` for a caller that decides for itself where a failure is
+   * shown: this clears `error` on success, but never sets it.
+   */
+  async function attemptMutation(
+    call: MutationCall,
     progress?: SendProgress,
-  ): Promise<
-    | ({ ok: true } & SentEvent)
-    | {
-        ok: false
-        status?: number
-        code?: unknown
-        trustFailure?: SendTrustFailure
-      }
-  > {
+  ): Promise<({ ok: true } & SentEvent) | FailedMutation> {
     // Persistence must succeed BEFORE the request starts. A response received
     // before its event id is persisted remains dispatching on disk.
     try {
       if (progress !== undefined) await progress('dispatching')
     } catch {
-      return { ok: false }
+      return { ok: false, unknown: false }
     }
     try {
       const { data, error: apiError, response } = await call()
@@ -1697,10 +1997,17 @@ export function createTimelineStore(
             codes[status]?.includes(code) === true)
         if (progress !== undefined)
           await progress(definite ? 'failed' : 'unknown')
-        error.value = apiErrorMessage(apiError)
-        return { ok: false, status, code, trustFailure }
+        return {
+          ok: false,
+          unknown: !definite,
+          message: apiErrorMessage(apiError),
+          status,
+          code,
+          trustFailure,
+        }
       }
       error.value = null
+      claimedEvents.add(data.data.event_id)
       if (progress !== undefined) await progress('sent', data.data.event_id)
       return {
         ok: true,
@@ -1715,8 +2022,11 @@ export function createTimelineStore(
       } catch {
         /* Native fence remains authoritative. */
       }
-      error.value = cause instanceof Error ? cause.message : String(cause)
-      return { ok: false }
+      return {
+        ok: false,
+        unknown: true,
+        message: cause instanceof Error ? cause.message : String(cause),
+      }
     }
   }
 
@@ -1798,13 +2108,38 @@ export function createTimelineStore(
         status: 'pending',
         body,
         options,
-        sentAfter: newestArrival,
+        began: options.mayHaveSent ?? {
+          arrival: newestArrival,
+          at: Date.now(),
+        },
+        ...(options.mayHaveSent && { mayHaveSent: true }),
       },
     } as unknown as TimelineEvent
   }
 
+  /** The local echo with this id, if it is still in the slice. */
+  function echoOf(localId: string): TimelineEvent['localEcho'] {
+    return events.value.find((event) => event.event_id === localId)?.localEcho
+  }
+
+  /** Update a local echo in place, if it is still in the slice. */
+  function patchEcho(
+    localId: string,
+    patch: Partial<NonNullable<TimelineEvent['localEcho']>>,
+  ): void {
+    const patched = (event: TimelineEvent): TimelineEvent =>
+      event.event_id === localId && event.localEcho !== undefined
+        ? { ...event, localEcho: { ...event.localEcho, ...patch } }
+        : event
+    events.value = events.value.map(patched)
+    // An echo that an event replaced may come back (`retractGuess`).
+    const guess = guesses.get(localId)
+    if (guess !== undefined) guess.echo = patched(guess.echo)
+  }
+
   /** Mark a pending echo failed. Its body/options — and, for media, its `File`
-   *  — are retained, so Retry has everything it needs. */
+   *  — are retained, so Retry has everything it needs. An event that replaced
+   *  it was then another send's. */
   function failEcho(
     localId: string,
     {
@@ -1817,20 +2152,68 @@ export function createTimelineStore(
       uploadStalled?: boolean
     } = {},
   ): void {
-    events.value = events.value.map((event) =>
-      event.event_id === localId
-        ? {
-            ...event,
-            localEcho: {
-              ...event.localEcho!,
-              status: 'failed' as const,
-              ...(trustFailure !== undefined && { trustFailure }),
-              ...(previewsRejected && { previewsRejected: true as const }),
-              ...(uploadStalled && { uploadStalled: true as const }),
-            },
-          }
-        : event,
-    )
+    retractGuess(localId)
+    patchEcho(localId, {
+      status: 'failed',
+      ...(trustFailure !== undefined && { trustFailure }),
+      ...(previewsRejected && { previewsRejected: true }),
+      ...(uploadStalled && { uploadStalled: true }),
+    })
+    releaseArrival(localId)
+  }
+
+  /**
+   * Whether the message is in the room although this attempt at it failed. Its
+   * event has then replaced the echo already, or came while parked, and the
+   * echo goes now. A live event may have replaced it despite its timestamp;
+   * with no answer to go by, one too old is not taken for the send's own.
+   */
+  function landedAnyway(localId: string): boolean {
+    const guess = guesses.get(localId)
+    const began = guess?.echo.localEcho?.began
+    if (guess && began && predatesSend(guess.event, began))
+      retractGuess(localId)
+    else keepGuess(localId)
+    const echo = echoOf(localId)
+    if (echo === undefined) return true
+    if (echo.arrived === undefined) return false
+    dropSettledEcho(localId, echo.arrived)
+    return true
+  }
+
+  /**
+   * Settle the echo of a send that came back without an event id, and resolve
+   * to whether the message was sent after all.
+   *
+   * A definite failure marks it failed, unless it was a retry (`mayHaveSent`)
+   * and an earlier attempt's event has arrived. An unknown outcome waits for
+   * the event, and reads as failed only once `UNKNOWN_SEND_GRACE_MS` has passed
+   * without one; even then a later event settles it.
+   */
+  function settleUnsentEcho(
+    localId: string,
+    result: FailedMutation,
+    mayHaveSent: SendStart | undefined,
+    marks?: Parameters<typeof failEcho>[1],
+  ): boolean {
+    if ((result.unknown || mayHaveSent !== undefined) && landedAnyway(localId))
+      return true
+    if (!result.unknown) {
+      reportFailure(result)
+      failEcho(localId, marks)
+      return false
+    }
+    patchEcho(localId, {
+      status: 'unknown',
+      mayHaveSent: true,
+      unknownReason: result.message,
+    })
+    // Not cancelled when the echo leaves the slice: ids are never reused, so
+    // it then finds nothing to change.
+    setTimeout(() => {
+      if (echoOf(localId)?.status === 'unknown') failEcho(localId)
+    }, UNKNOWN_SEND_GRACE_MS)
+    return false
   }
 
   /**
@@ -1866,6 +2249,9 @@ export function createTimelineStore(
     localId: string,
     { eventId, roomKeyWithheld }: SentEvent,
   ): Promise<void> {
+    checkGuess(localId, eventId)
+    patchEcho(localId, { eventId })
+    if (echoOf(localId)?.arrived?.event_id !== eventId) releaseArrival(localId)
     if (roomKeyWithheld != null) {
       recentKeyReports.set(eventId, roomKeyWithheld)
       if (recentKeyReports.size > PAGE_LIMIT) {
@@ -1937,7 +2323,7 @@ export function createTimelineStore(
         buildLocalEcho(localId, body, options, options.senderId),
       ]
 
-    const result = await mutateWithResult(async () => {
+    const result = await attemptMutation(async () => {
       const previews =
         options.linkPreviews === undefined
           ? options.urlPreviews
@@ -1960,20 +2346,25 @@ export function createTimelineStore(
       ) {
         // Native shares have their own draft and delivery state. Route
         // their trust retry through that state, without a second retry button.
+        retractGuess(localId)
         events.value = dropEchoes(
           events.value,
           (event) => event.event_id === localId,
         )
+        reportFailure(result)
         options.onTrustFailure(result.trustFailure)
-      } else {
-        failEcho(localId, {
-          trustFailure: result.trustFailure,
-          previewsRejected:
-            options.linkPreviews !== undefined &&
-            isPreviewRejection(result.status, result.code),
-        })
+        return false
       }
-      return false
+      if (options.progress !== undefined) {
+        reportFailure(result)
+        return false
+      }
+      return settleUnsentEcho(localId, result, options.mayHaveSent, {
+        trustFailure: result.trustFailure,
+        previewsRejected:
+          options.linkPreviews !== undefined &&
+          isPreviewRejection(result.status, result.code),
+      })
     }
     await reconcileEcho(localId, result)
     return true
@@ -2003,7 +2394,7 @@ export function createTimelineStore(
         localEcho: { ...echo.localEcho!, sticker },
       } as unknown as TimelineEvent,
     ]
-    const result = await mutateWithResult(() =>
+    const result = await attemptMutation(() =>
       api.POST('/v1/accounts/{account_id}/rooms/{room_id}/send-sticker', {
         params: { path: { account_id: accountId, room_id: roomId } },
         body: {
@@ -2014,8 +2405,9 @@ export function createTimelineStore(
       }),
     )
     if (!result.ok) {
-      failEcho(localId, { trustFailure: result.trustFailure })
-      return false
+      return settleUnsentEcho(localId, result, options.mayHaveSent, {
+        trustFailure: result.trustFailure,
+      })
     }
     await reconcileEcho(localId, result)
     return true
@@ -2027,8 +2419,9 @@ export function createTimelineStore(
     replyTo?: string
     threadRoot?: string
     senderId?: string
+    mayHaveSent?: SendStart
     /** What a retry carries from its failed echo. */
-    retry?: { kind: UploadKind; plan: MediaSendPlan; sentAfter?: number }
+    retry?: { kind: UploadKind; plan: MediaSendPlan; began: SendStart }
   }
 
   /** ADR 0142 § 4's additions to a `send-media` body. */
@@ -2045,8 +2438,11 @@ export function createTimelineStore(
   ): Promise<boolean> {
     const result = await dispatchMedia(uploadId, caption, options)
     if (result.ok) await refreshEvent(result.eventId)
-    else if (result.trustFailure !== undefined)
-      options.onTrustFailure?.(result.trustFailure)
+    else {
+      reportFailure(result)
+      if (result.trustFailure !== undefined)
+        options.onTrustFailure?.(result.trustFailure)
+    }
     return result.ok
   }
 
@@ -2056,7 +2452,7 @@ export function createTimelineStore(
     options: SendOptions,
     extras: MediaExtras = {},
   ) {
-    return mutateWithResult(
+    return attemptMutation(
       () =>
         api.POST('/v1/accounts/{account_id}/rooms/{room_id}/send-media', {
           params: { path: { account_id: accountId, room_id: roomId } },
@@ -2098,25 +2494,18 @@ export function createTimelineStore(
     uploadProgress.value = next
   }
 
-  /** Update a media echo's plan in place, if the echo is still there. */
+  /** Update a media echo's plan in place. */
   function patchMediaPlan(localId: string, patch: Partial<MediaSendPlan>) {
-    events.value = events.value.map((event) => {
-      const echo = event.localEcho
-      if (event.event_id !== localId || echo?.media === undefined) return event
-      return {
-        ...event,
-        localEcho: {
-          ...echo,
-          media: { ...echo.media, plan: { ...echo.media.plan, ...patch } },
-        },
-      }
+    const echoMedia = echoMediaOf(localId)
+    if (echoMedia === undefined) return
+    patchEcho(localId, {
+      media: { ...echoMedia, plan: { ...echoMedia.plan, ...patch } },
     })
   }
 
-  /** The media on an echo still in the slice. */
+  /** The media on an echo in the slice, or on one an event has replaced. */
   function echoMediaOf(localId: string) {
-    return events.value.find((event) => event.event_id === localId)?.localEcho
-      ?.media
+    return (echoOf(localId) ?? guesses.get(localId)?.echo.localEcho)?.media
   }
 
   /**
@@ -2160,7 +2549,8 @@ export function createTimelineStore(
     // The server sets the event body to the caption, or to the filename when
     // there is none — so an echo built with the same rule is what the confirming
     // live frame's `confirmsEcho` body match recognizes, for free.
-    const body = options.caption ?? file.name
+    const filename = uploadedName(file)
+    const body = options.caption ?? filename
     const localId = `local:${randomId()}`
     const previewUrl = kind === 'image' ? URL.createObjectURL(file) : null
 
@@ -2179,7 +2569,7 @@ export function createTimelineStore(
         content: {
           msgtype: `m.${kind}`,
           body,
-          filename: file.name,
+          filename,
           ...(options.formattedBody
             ? {
                 format: 'org.matrix.custom.html',
@@ -2195,7 +2585,9 @@ export function createTimelineStore(
           ...echo.localEcho!,
           // Once a request has gone out, the server may join this retry to the
           // event that one made, which can be here already.
-          ...(plan.sent === undefined ? {} : { sentAfter: retry?.sentAfter }),
+          ...(plan.sent !== undefined && retry !== undefined
+            ? { began: retry.began }
+            : {}),
           media: { file, kind, previewUrl, plan },
           ...(batch === undefined ? {} : { batch }),
         },
@@ -2245,6 +2637,8 @@ export function createTimelineStore(
       // compares whether a thumbnail is sent, not which.
       const staged = await poster
       if (staged === null || !staged.ok) {
+        if (options.mayHaveSent !== undefined && landedAnyway(localId))
+          return true
         error.value =
           staged === null ? 'Upload failed' : uploadFailureMessage(staged.error)
         failEcho(localId, { uploadStalled: staged?.error.kind === 'stalled' })
@@ -2258,6 +2652,8 @@ export function createTimelineStore(
       )
       .finally(() => noteUploadProgress(localId, null))
     if (!staged.ok) {
+      if (options.mayHaveSent !== undefined && landedAnyway(localId))
+        return true
       error.value = uploadFailureMessage(staged.error)
       failEcho(localId, { uploadStalled: staged.error.kind === 'stalled' })
       return false
@@ -2287,8 +2683,9 @@ export function createTimelineStore(
         (info !== null || thumbnailUploadId !== undefined)
       )
         patchMediaPlan(localId, { sent: { info: null, thumbnail: false } })
-      failEcho(localId, { trustFailure: result.trustFailure })
-      return false
+      return settleUnsentEcho(localId, result, options.mayHaveSent, {
+        trustFailure: result.trustFailure,
+      })
     }
     await reconcileEcho(localId, result)
     return true
@@ -2343,17 +2740,20 @@ export function createTimelineStore(
     }
 
     let failures = 0
+    let unknown = 0
     for (const job of jobs) {
       const ok = await completeMediaSend(job.localId, job.file, job.options)
       if (!ok) {
-        failures += 1
+        // An unknown outcome is not a failure to count: its own row says so.
+        if (echoOf(job.localId)?.status === 'unknown') unknown += 1
+        else failures += 1
       }
     }
     if (failures > 0 && files.length > 1) {
       // One error slot, so say how much of the batch it covers.
       error.value = `${failures} of ${files.length} files failed to send`
     }
-    return failures === 0
+    return failures + unknown === 0
   }
 
   function sendReaction(
@@ -2539,7 +2939,10 @@ export function createTimelineStore(
 
     async retrySend(localId) {
       const failed = events.value.find((event) => event.event_id === localId)
-      if (failed?.localEcho?.status !== 'failed') {
+      if (
+        failed?.localEcho === undefined ||
+        failed.localEcho.status === 'pending'
+      ) {
         return false
       }
       const {
@@ -2551,9 +2954,13 @@ export function createTimelineStore(
       // A rejection for the previews retries the text with the "no previews"
       // marker (ADR 0132 § 6). `[]` passed the composer's size check whenever
       // the rejected cards did, since fewer previews are never larger.
-      const options = previewsRejected
-        ? { ...failed.localEcho.options, linkPreviews: [] }
-        : failed.localEcho.options
+      const options: SendOptions = {
+        ...failed.localEcho.options,
+        ...(previewsRejected && { linkPreviews: [] }),
+        ...(failed.localEcho.mayHaveSent && {
+          mayHaveSent: failed.localEcho.began,
+        }),
+      }
       // Drops the old echo (and its preview url); the retry builds a fresh one.
       events.value = dropEchoes(
         events.value,
@@ -2572,7 +2979,8 @@ export function createTimelineStore(
             // *was* the filename round-trips as "no caption" unless formatted
             // HTML must be preserved alongside it.
             caption:
-              body === failedMedia.file.name && options.formattedBody == null
+              body === uploadedName(failedMedia.file) &&
+              options.formattedBody == null
                 ? undefined
                 : body,
             senderId,
@@ -2581,7 +2989,7 @@ export function createTimelineStore(
             retry: {
               kind: failedMedia.kind,
               plan: failedMedia.plan,
-              sentAfter: failed.localEcho.sentAfter,
+              began: failed.localEcho.began,
             },
           })
     },

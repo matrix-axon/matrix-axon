@@ -128,7 +128,10 @@ describe('createTimelineStore', () => {
         http.post(SEND_PATH, async () => {
           await sendGate
           return status === 'failed'
-            ? new HttpResponse(null, { status: 500 })
+            ? HttpResponse.json(
+                { error: { code: 'forbidden', message: 'nope' } },
+                { status: 403 },
+              )
             : HttpResponse.json({ data: { event_id: '$mine' } })
         }),
         http.get(EVENT_PATH, () =>
@@ -511,7 +514,12 @@ describe('createTimelineStore', () => {
     it('keeps unsent work through a notification jump', async () => {
       server.use(
         http.get(TIMELINE_PATH, () => page([event('$target', 100)])),
-        http.post(SEND_PATH, () => HttpResponse.json({}, { status: 503 })),
+        http.post(SEND_PATH, () =>
+          HttpResponse.json(
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
+          ),
+        ),
       )
       const store = makeStore()
       await store.send('unsent', { senderId: '@alice:hs' })
@@ -699,8 +707,8 @@ describe('createTimelineStore', () => {
           }),
           http.post(SEND_PATH, () =>
             HttpResponse.json(
-              { error: { code: 'x', message: 'nope' } },
-              { status: 500 },
+              { error: { code: 'forbidden', message: 'nope' } },
+              { status: 403 },
             ),
           ),
         )
@@ -1229,8 +1237,8 @@ describe('createTimelineStore', () => {
         pagedTimeline(all),
         http.post(SEND_PATH, () =>
           HttpResponse.json(
-            { error: { code: 'x', message: 'nope' } },
-            { status: 500 },
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
           ),
         ),
       )
@@ -1559,8 +1567,8 @@ describe('createTimelineStore', () => {
         }),
         http.post(SEND_PATH, () =>
           HttpResponse.json(
-            { error: { code: 'bad_gateway', message: 'homeserver down' } },
-            { status: 502 },
+            { error: { code: 'forbidden', message: 'nope' } },
+            { status: 403 },
           ),
         ),
       )
@@ -1596,6 +1604,7 @@ describe('createTimelineStore', () => {
                 : {
                     events: [
                       event('$9', 900, {
+                        origin_ts: Date.now(),
                         sender: '@alice:hs',
                         body: 'landed after all',
                       }),
@@ -1605,9 +1614,10 @@ describe('createTimelineStore', () => {
           })
         }),
         // The send reached the server and the response never came back, so
-        // the echo is still *pending* — the only status a confirming page may
-        // silently drop. A `failed` echo belongs to the user, to retry or
-        // discard, and the merge leaves it alone by the same rule.
+        // the echo is still *pending*. A confirming page may also drop an echo
+        // that may have been sent (`mayHaveSent`, covered in
+        // `timeline-unknown-send.test.ts`), but never one that was definitely
+        // refused: that belongs to the user, to retry or discard.
         http.post(SEND_PATH, () => new Promise<Response>(() => {})),
       )
       const store = makeStore()
@@ -1625,7 +1635,12 @@ describe('createTimelineStore', () => {
     describe('a pending echo that repeats an older message', () => {
       // A file sent a second time has the same body, its filename, and its
       // upload can outlast a reconnect, which reads the head again.
-      const older = event('$old', 100, { sender: '@alice:hs', body: 'a.bin' })
+      // Recent, so that only its arrival order says it came before the send.
+      const older = event('$old', 100, {
+        origin_ts: Date.now(),
+        sender: '@alice:hs',
+        body: 'a.bin',
+      })
       const heads = (...pages: EventDto[][]) => {
         let head = 0
         server.use(
@@ -1668,7 +1683,11 @@ describe('createTimelineStore', () => {
       })
 
       it('is still confirmed by its own event, beside that message', async () => {
-        const own = event('$new', 200, { sender: '@alice:hs', body: 'a.bin' })
+        const own = event('$new', 200, {
+          origin_ts: Date.now(),
+          sender: '@alice:hs',
+          body: 'a.bin',
+        })
         heads([older], [own, older])
         const store = makeStore()
         await store.loadLatest()
@@ -1680,7 +1699,7 @@ describe('createTimelineStore', () => {
       })
 
       describe('when the send began away from the newest messages', () => {
-        const newest = { ...older, arrival_order: 500, origin_ts: 500 }
+        const newest = { ...older, arrival_order: 500 }
         const history = event('$then', 100)
 
         it('survives the return, with that message seen in a page', async () => {

@@ -8,7 +8,7 @@ import {
 } from '@testing-library/preact'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { TimelineEvent, TimelineStore } from '../stores/timeline'
-import { EventTime, FailedSend, formatEventTime } from './EventStatus'
+import { EventTime, UnsentStatus, formatEventTime } from './EventStatus'
 
 describe('formatEventTime', () => {
   it('renders compact 12-hour row timestamps', () => {
@@ -461,6 +461,7 @@ describe('EventTime event permalink copy', () => {
             status: 'failed',
             body: 'hello',
             options: {},
+            began: { arrival: -1, at: 0 },
           },
         })}
       />,
@@ -474,7 +475,12 @@ describe('EventTime event permalink copy', () => {
 describe('a media send in progress (ADR 0150 § 5)', () => {
   const pending = event({
     event_id: 'local:1',
-    localEcho: { status: 'pending', body: 'cat.png', options: {} },
+    localEcho: {
+      status: 'pending',
+      body: 'cat.png',
+      options: {},
+      began: { arrival: -1, at: 0 },
+    },
   })
 
   it('shows the percentage while the original uploads, then "Sending…"', async () => {
@@ -501,13 +507,14 @@ describe('a media send in progress (ADR 0150 § 5)', () => {
   it('says that an upload stalled, and offers Retry', () => {
     const retrySend = vi.fn(() => Promise.resolve(true))
     const { getByRole, getByText } = render(
-      <FailedSend
+      <UnsentStatus
         event={event({
           event_id: 'local:1',
           localEcho: {
             status: 'failed',
             body: 'cat.png',
             options: {},
+            began: { arrival: -1, at: 0 },
             uploadStalled: true,
           },
         })}
@@ -517,5 +524,52 @@ describe('a media send in progress (ADR 0150 § 5)', () => {
     expect(getByText(/Upload stalled\. Check your connection/)).toBeTruthy()
     fireEvent.click(getByRole('button', { name: 'Retry' }))
     expect(retrySend).toHaveBeenCalledWith('local:1')
+  })
+})
+
+describe('a send whose outcome is unknown (issue #1379)', () => {
+  const unsent = (echo: object) =>
+    event({
+      event_id: 'local:1',
+      localEcho: {
+        status: 'unknown',
+        body: 'hi',
+        options: {},
+        began: { arrival: -1, at: 0 },
+        ...echo,
+      },
+    })
+
+  it('does not say it failed, and offers to send again last', () => {
+    const retrySend = vi.fn(() => Promise.resolve(true))
+    const discardSend = vi.fn()
+    const { getAllByRole, getByText, queryByText } = render(
+      <UnsentStatus
+        event={unsent({})}
+        timeline={{ retrySend, discardSend } as unknown as TimelineStore}
+      />,
+    )
+    expect(getByText(/May not have been sent/)).toBeTruthy()
+    expect(queryByText(/Failed to send/)).toBeNull()
+    const buttons = getAllByRole('button')
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Discard',
+      'Send again anyway',
+    ])
+    fireEvent.click(buttons[0])
+    expect(discardSend).toHaveBeenCalledWith('local:1')
+    fireEvent.click(buttons[1])
+    expect(retrySend).toHaveBeenCalledWith('local:1')
+  })
+
+  it('gives the reason and Retry once it reads as failed', () => {
+    const { getByRole, getByText } = render(
+      <UnsentStatus
+        event={unsent({ status: 'failed', unknownReason: 'send timed out' })}
+        timeline={{} as TimelineStore}
+      />,
+    )
+    expect(getByText('Failed to send: send timed out')).toBeTruthy()
+    expect(getByRole('button', { name: 'Retry' })).toBeTruthy()
   })
 })
