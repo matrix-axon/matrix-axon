@@ -88,3 +88,14 @@ That should be one setting for all receipts, not a property of this button.
 - The endpoint is additive.
 - Rooms that Axon shows as read although the homeserver counts unread messages in them (#1313) are not affected: a client has no reason to send them.
 - Each cleared room costs a room-read push per Android device, as ADR 0129 already accepts.
+
+## Amendment: one room from its menu
+
+The web client's room menu has **Mark read**, which sends that one room to `POST /v1/rooms/read`.
+It does not ask first: the user picked the action on the room they meant.
+It sends the room whether or not it looks unread, because the client does not know all of a room's unread threads.
+The receipt is unthreaded, so it covers them on the homeserver.
+The client reads the room's thread list first, then sends the room, then moves its own thread markers to each listed thread's latest reply.
+That order means the receipt covers every reply whose marker moves.
+The receipt waits at most five seconds for the list; without it, the room is still sent and the user is told that threads may still look unread.
+The bulk paths still clear only the threads the client already lists.
