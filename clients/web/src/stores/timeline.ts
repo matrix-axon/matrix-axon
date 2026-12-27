@@ -7,7 +7,12 @@ import {
   type Signal,
 } from '@preact/signals'
 import { recoveryRead, type Recovery } from '../api/recovery'
-import { apiErrorMessage, inBackground, type ApiClient } from '../api/client'
+import {
+  apiErrorMessage,
+  inBackground,
+  isMissingRoute,
+  type ApiClient,
+} from '../api/client'
 import { sendTrustFailure, type SendTrustFailure } from '../api/send-trust'
 import type { components } from '../api/schema'
 import { markdownToHtmlIfFormatted } from '../markdown/markdown'
@@ -2201,6 +2206,40 @@ export function createTimelineStore(
     }
   }
 
+  /** A cached legacy answer cannot establish that an untracked POST can start. */
+  async function prepareOutboxMessage(
+    localId: string,
+    requireReceipt: boolean | undefined,
+  ): Promise<boolean | null> {
+    if (globalThis.navigator?.onLine === false) {
+      failEcho(localId)
+      return null
+    }
+    if (requireReceipt || support?.messageSendReceipts?.peek() !== false)
+      return true
+
+    // Older servers still accept sends. Before falling back to an untracked
+    // POST, verify the current server is reachable and still lacks receipts.
+    // The send stays ready on disk throughout this read, even if the app is killed.
+    try {
+      const {
+        data,
+        error: capabilityError,
+        response,
+      } = await api.GET('/v1/capabilities')
+      if (data?.data !== undefined)
+        return data.data.message_send_receipts === true
+      if (isMissingRoute(response.status, capabilityError)) return false
+    } catch {
+      // Only a read was attempted, so no message can have been sent.
+    }
+    failEcho(localId)
+    patchEcho(localId, {
+      outboxError: 'Could not check send support. Retry when connected.',
+    })
+    return null
+  }
+
   function sendProgress(
     localId: string,
     receipt: boolean,
@@ -2658,12 +2697,10 @@ export function createTimelineStore(
 
     const ticket = echoOf(localId)?.outboxTicket
     const receipted =
-      options.requireReceipt === true ||
-      support?.messageSendReceipts?.peek() !== false
-    if (ticket !== undefined && globalThis.navigator?.onLine === false) {
-      failEcho(localId)
-      return false
-    }
+      ticket === undefined
+        ? false
+        : await prepareOutboxMessage(localId, options.requireReceipt)
+    if (receipted === null) return false
     const progress = options.progress ?? sendProgress(localId, receipted)
     if (ticket !== undefined && receipted)
       patchEcho(localId, { checkReceipt: true })
@@ -2765,12 +2802,10 @@ export function createTimelineStore(
       return false
     const ticket = echoOf(localId)?.outboxTicket
     const receipted =
-      options.requireReceipt === true ||
-      support?.messageSendReceipts?.peek() !== false
-    if (ticket !== undefined && globalThis.navigator?.onLine === false) {
-      failEcho(localId)
-      return false
-    }
+      ticket === undefined
+        ? false
+        : await prepareOutboxMessage(localId, options.requireReceipt)
+    if (receipted === null) return false
     if (ticket !== undefined && receipted)
       patchEcho(localId, { checkReceipt: true })
     const path = { account_id: accountId, room_id: roomId }

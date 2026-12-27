@@ -22,7 +22,13 @@ async function enableRecovery(page: Page) {
   await expect(setting).not.toBeChecked()
   await setting.click()
   await expect(setting).toBeChecked()
+  const capabilities = page.waitForRequest((request) =>
+    request.url().endsWith('/v1/capabilities'),
+  )
   await page.goto(ROOM_URL)
+  const capabilityRequest = await capabilities
+  const capabilityResponse = await capabilityRequest.response()
+  if (capabilityResponse !== null) await capabilityResponse.finished()
   await expectRoomReady(page)
 }
 
@@ -59,6 +65,52 @@ test('an interrupted text send can be retried with its original transaction', as
   expect(ids).toHaveLength(2)
   expect(ids[0]).toMatch(/^[\da-f-]{36}$/)
   expect(ids[1]).toBe(ids[0])
+})
+
+test('an offline send remains retryable with a cached legacy capability', async ({
+  page,
+}, info) => {
+  // The webview may still report online when its Axon connection is down.
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'onLine', { get: () => true })
+  })
+  let unreachable = false
+  let upgraded = false
+  let legacyPosts = 0
+  let receiptPosts = 0
+  await page.route('**/v1/capabilities', (route) => {
+    if (unreachable) return route.abort('internetdisconnected')
+    if (upgraded) return route.continue()
+    return route.fulfill({ json: { data: { edit_url_previews: true } } })
+  })
+  await page.route('**/rooms/*/send', (route) => {
+    legacyPosts += 1
+    return route.abort('internetdisconnected')
+  })
+  await page.route('**/send-status/*', (route) => {
+    if (route.request().method() === 'POST') receiptPosts += 1
+    return route.continue()
+  })
+
+  await enableRecovery(page)
+  unreachable = true
+  const body = `Offline with a legacy capability (${info.project.name})`
+  await compose(page, body)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeVisible()
+  expect(legacyPosts).toBe(0)
+  expect(receiptPosts).toBe(0)
+
+  unreachable = false
+  upgraded = true
+  await reloadFromInsidePage(page)
+  await expect(retry).toBeVisible()
+  await retry.click()
+  await expect(
+    page.getByRole('button', { name: 'Discard', exact: true }),
+  ).toHaveCount(0)
+  await expect(page.getByText(body, { exact: true })).toHaveCount(1)
+  expect(receiptPosts).toBe(1)
 })
 
 test('a send whose response was lost settles by receipt after reload', async ({
