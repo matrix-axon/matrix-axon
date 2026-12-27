@@ -183,6 +183,23 @@ mod tests {
     }
 
     #[test]
+    fn message_receipt_requires_an_own_event_and_the_message_prefix() {
+        let txn = format!("{}{SEND}", axon_core::MESSAGE_SEND_TXN_PREFIX);
+        let raw = event(json!(txn));
+        assert_eq!(
+            message_receipt(&raw, ME, ME),
+            Some(Uuid::parse_str(SEND).unwrap())
+        );
+        assert_eq!(message_receipt(&raw, "@another:localhost", ME), None);
+        assert_eq!(
+            message_receipt(&event(json!(format!("axon-media-async-{SEND}-1"))), ME, ME),
+            None
+        );
+        assert_eq!(message_receipt(&event(json!(null)), ME, ME), None);
+        assert_eq!(message_receipt(&json!({}), ME, ME), None);
+    }
+
+    #[test]
     fn an_own_event_with_our_transaction_id_names_its_attempt() {
         let raw = event(json!(format!("axon-media-async-{SEND}-3")));
         assert_eq!(
@@ -402,6 +419,17 @@ mod sync_tests {
         let (unstored, unstored_attempt) = dispatched(&store, account_id, &user, room).await;
         let (unwritten, unwritten_attempt) = dispatched(&store, account_id, &user, room).await;
 
+        let message_key = axon_store::MessageSendKey {
+            account_id,
+            room_id: room,
+            txn_id: Uuid::new_v4(),
+        };
+        let message_receipt = Uuid::new_v4();
+        assert!(store
+            .reserve_message_send(&message_key, message_receipt, &[0; 32])
+            .await
+            .unwrap());
+
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
         let message = |id: &str, sender: &str, send_id: Uuid, attempt: i32| {
             json!({
@@ -430,12 +458,18 @@ mod sync_tests {
             },
             "unsigned": { "transaction_id": matrix_transaction_id(sealed, sealed_attempt) },
         });
+        let mut receipt_event = message("$receipt", &user, plain, plain_attempt);
+        receipt_event["unsigned"]["transaction_id"] = json!(format!(
+            "{}{message_receipt}",
+            axon_core::MESSAGE_SEND_TXN_PREFIX
+        ));
         let response = json!({"pos": "1", "lists": {}, "rooms": { (room): {
             "initial": true,
             "required_state": [join],
             "timeline": [
                 join,
                 message("$plain", &user, plain, plain_attempt),
+                receipt_event,
                 encrypted,
                 message("$foreign", "@someone:localhost", foreign, foreign_attempt),
                 message("$in-flight", &user, in_flight, in_flight_attempt),
@@ -523,6 +557,13 @@ mod sync_tests {
                     .unwrap()
             }
         };
+        let receipt = store
+            .message_send_receipt(&message_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.event_id.as_deref(), Some("$receipt"));
+
         let sealed_row = store.get_event(account_id, "$sealed").await.unwrap();
         assert!(sealed_row.is_some(), "the UTD was stored");
         for (send_id, event_id) in [

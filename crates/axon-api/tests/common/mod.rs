@@ -2600,8 +2600,11 @@ impl MessageSender for StubSender {
         room_id: &str,
         sticker: &axon_core::image_pack::Sticker,
         relation: Relation<'_>,
-        _matrix_txn: Option<&str>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
+        if let Some(txn) = matrix_txn {
+            self.txn_ids.lock().unwrap().push(Some(txn.to_owned()));
+        }
         self.calls.lock().unwrap().push(Call::Sticker {
             account_id,
             room_id: room_id.into(),
@@ -2619,8 +2622,11 @@ impl MessageSender for StubSender {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
-        _matrix_txn: Option<&str>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
+        if let Some(txn) = matrix_txn {
+            self.txn_ids.lock().unwrap().push(Some(txn.to_owned()));
+        }
         self.calls.lock().unwrap().push(Call::Send {
             account_id,
             room_id: room_id.to_owned(),

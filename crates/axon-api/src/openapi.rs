@@ -188,6 +188,7 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::events::get_verification_bundle,
         crate::routes::messages::send_message,
         crate::routes::message_send_receipts::get_message_send_receipt,
+        crate::routes::message_send_receipts::get_media_send_event,
         crate::routes::message_send_receipts::post_receipted_message,
         crate::routes::messages::send_media,
         crate::routes::media_send_async::send_media_async,

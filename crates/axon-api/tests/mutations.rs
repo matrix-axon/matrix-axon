@@ -73,6 +73,135 @@ async fn message_send_receipts_replay_success_and_fence_unknown_delivery() {
         assert_eq!(response.1["error"]["code"], "send_outcome_unconfirmed");
     }
     assert_eq!(second.calls().len(), 1);
+    assert!(second.txn_ids()[0]
+        .as_deref()
+        .unwrap()
+        .starts_with(axon_core::MESSAGE_SEND_TXN_PREFIX));
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn plain_send_receipt_releases_pre_dispatch_refusals() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@receipt-{}:localhost", Uuid::new_v4()),
+            "https://localhost",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/accounts/{}/rooms/!room:localhost", account.account_id);
+    let success = Arc::new(StubSender::ok("$delivered"));
+    let working = app(store.clone(), success.clone());
+
+    for (outcome, status) in [
+        (
+            Outcome::Unavailable("account disconnected".into()),
+            StatusCode::SERVICE_UNAVAILABLE,
+        ),
+        (
+            Outcome::Invalid("invalid reply".into()),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let txn = Uuid::new_v4();
+        let body = json!({"body": "plain text", "txn_id": txn});
+        let sender = Arc::new(StubSender::failing(outcome));
+        let failing = app(store.clone(), sender.clone());
+        assert_eq!(
+            send(
+                &failing,
+                "POST",
+                &format!("{path}/send"),
+                Some(body.clone())
+            )
+            .await
+            .0,
+            status
+        );
+        assert_eq!(
+            send(&working, "GET", &format!("{path}/send-status/{txn}"), None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&working, "POST", &format!("{path}/send"), Some(body))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let ids = sender.txn_ids();
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0]
+            .as_deref()
+            .unwrap()
+            .starts_with(axon_core::MESSAGE_SEND_TXN_PREFIX));
+        assert_ne!(ids[0], *success.txn_ids().last().unwrap());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn media_send_status_requires_exact_own_event_in_the_room() {
+    let store = store().await;
+    let sender = format!("@media-{}:localhost", Uuid::new_v4());
+    let account_id = store
+        .upsert_account(&sender, "https://localhost")
+        .await
+        .unwrap()
+        .account_id;
+    let room = "!room:localhost";
+    let txn = Uuid::new_v4();
+    let path = format!("/v1/accounts/{account_id}/rooms/{room}/send-media/status/{txn}");
+    let router = app(store.clone(), Arc::new(StubSender::ok("$unused")));
+    let matrix_txn = axon_core::media::media_transaction_id(room, &txn.to_string());
+
+    for (event_room, event_sender, event_txn, expected) in [
+        (
+            "!elsewhere:localhost",
+            sender.as_str(),
+            matrix_txn.as_str(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            room,
+            "@another:localhost",
+            matrix_txn.as_str(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            room,
+            sender.as_str(),
+            "another-transaction",
+            StatusCode::CONFLICT,
+        ),
+        (room, sender.as_str(), matrix_txn.as_str(), StatusCode::OK),
+    ] {
+        let event_id = format!("${}", Uuid::new_v4());
+        store
+            .upsert_event(&axon_store::NewEvent {
+                event_id: &event_id,
+                room_id: event_room,
+                account_id,
+                sender: event_sender,
+                origin_ts: 1,
+                event_type: "m.room.message",
+                content: None,
+                raw_event: json!({"unsigned": {"transaction_id": event_txn}}),
+                megolm_session_id: None,
+                redacts: None,
+                relates_to: None,
+                decrypted_body_text: None,
+            })
+            .await
+            .unwrap();
+        let reply = send(&router, "GET", &path, None).await;
+        assert_eq!(reply.0, expected);
+        if expected == StatusCode::OK {
+            assert_eq!(reply.1["data"]["event_id"], event_id);
+        }
+    }
 }
 
 #[tokio::test]

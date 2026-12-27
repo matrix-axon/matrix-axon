@@ -641,6 +641,10 @@ fn routes(state: AppState) -> Router {
             post(routes::messages::send_media),
         )
         .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/send-media/status/{txn_id}",
+            get(routes::message_send_receipts::get_media_send_event),
+        )
+        .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/send-media/async",
             post(routes::media_send_async::send_media_async),
         )

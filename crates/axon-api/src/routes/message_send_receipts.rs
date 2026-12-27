@@ -66,6 +66,8 @@ where
                 // These are explicit validation, authorization, missing-target,
                 // or trust refusals. A transport/upstream failure is ambiguous.
                 let rejected = matches!(status, 400 | 403 | 404 | 413)
+                    // The sender and preview slots return 503 before any event request.
+                    || (status == 503 && code == "service_unavailable")
                     || matches!(
                         code,
                         "cross_signing_not_set_up"
@@ -150,6 +152,7 @@ pub async fn get_message_send_receipt(
         (status = 404, description = "Account, room or upload not found", body = crate::response::ErrorResponse),
         (status = 409, description = "Trust refusal, different request for this transaction, or unconfirmed outcome", body = crate::response::SendConflictResponse),
         (status = 413, description = "Message or preview is too large", body = crate::response::ErrorResponse),
+        (status = 503, description = "Account or preview send slot unavailable before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),
     ),
     tag = "messages",
 )]
@@ -171,4 +174,34 @@ pub async fn post_receipted_message(
             super::messages::send_sticker(sender, store, path, Json(message)).await
         }
     }
+}
+
+/// Find a sent media event
+///
+/// Returns an event confirmed by sync for the synchronous media send's transaction.
+/// A missing event does not establish that the send failed or can safely be repeated.
+#[utoipa::path(
+    get,
+    path = "/v1/accounts/{account_id}/rooms/{room_id}/send-media/status/{txn_id}",
+    params(
+        ("account_id" = Uuid, Path, description = "Axon account id"),
+        ("room_id" = String, Path, description = "Matrix room id"),
+        ("txn_id" = Uuid, Path, description = "Client transaction UUID")
+    ),
+    responses(
+        (status = 200, description = "The synced media event", body = ApiResponse<SendResultDto>),
+        (status = 409, description = "send_outcome_unconfirmed: sync has not confirmed the media event", body = crate::response::ErrorResponse),
+    ),
+    tag = "messages",
+)]
+pub async fn get_media_send_event(
+    State(store): State<Store>,
+    Path((account_id, room_id, txn_id)): Path<(Uuid, String, Uuid)>,
+) -> SendResponse {
+    let matrix_txn = axon_core::media::media_transaction_id(&room_id, &txn_id.to_string());
+    confirmed(
+        store
+            .synced_media_send_event(account_id, &room_id, &matrix_txn)
+            .await?,
+    )
 }

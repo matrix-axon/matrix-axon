@@ -1417,20 +1417,8 @@ impl MediaClock {
     }
 }
 
-/// The Matrix transaction id for a client's `txn_id` in `room` (ADR 0142
-/// section 4). Every Axon client of an account shares one Matrix device, so
-/// the prefix keeps these apart from the SDK's own random ids.
-///
-/// The spec scopes a transaction id to the device and the endpoint, and the
-/// endpoint names the room, which is how Axon's own retry map is keyed too.
-/// A homeserver that keyed on the device alone could answer a send to room B
-/// with room A's event, so the id also carries a stable hash of the room id:
-/// the same `txn_id` in two rooms is two transactions everywhere.
 fn media_transaction_id(room_id: &RoomId, txn_id: &str) -> OwnedTransactionId {
-    use sha2::{Digest, Sha256};
-    let room = Sha256::digest(room_id.as_bytes());
-    let room: String = room[..8].iter().map(|b| format!("{b:02x}")).collect();
-    OwnedTransactionId::from(format!("axon-media-{room}-{txn_id}"))
+    axon_core::media::media_transaction_id(room_id.as_str(), txn_id).into()
 }
 
 /// Upload a thumbnail on a best-effort basis (ADR 0142 section 6): a

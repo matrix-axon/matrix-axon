@@ -449,7 +449,9 @@ The web client's 115 s is that 110 s and its usual `PAST_AXON_MS` margin.
 A packaged shell built before delivery step 5 still waits 65 s, and the 2026-11-23 interim already exceeded that (about 75 s).
 The per-step bounds widen the gap to up to 100 s for such a client, which sends no client thumbnail.
 A text send with link previews has no attachment and keeps one upload budget for the whole send.
-The web client allows it only that budget (`AXON_PREVIEW_SEND_MS`), and a text send carries no `txn_id` ([issue 1223](https://github.com/matrix-axon/matrix-axon/issues/1223)).
+The web client allows that budget for previewed text sends (`AXON_PREVIEW_SEND_MS`).
+Text and stickers can use durable transaction receipts under [issue 1223](https://github.com/matrix-axon/matrix-axon/issues/1223).
+See [Delivery confirmation](../technical-reference.md#delivery-confirmation-for-text-stickers-and-synchronous-media) for the receipt's dispatch fence and the synchronous media event lookup.
 The TUI still gives up on `send-media` after 60 s and sends no `txn_id` ([issue 1212](https://github.com/matrix-axon/matrix-axon/issues/1212)).
 It never retries a send on its own, but a person who sends the file again after a late success posts it twice.
 

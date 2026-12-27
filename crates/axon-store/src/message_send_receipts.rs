@@ -19,6 +19,27 @@ pub struct MessageSendReceipt {
 }
 
 impl Store {
+    /// Positive evidence from sync for a synchronous media transaction.
+    pub async fn synced_media_send_event(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        matrix_txn: &str,
+    ) -> Result<Option<String>, StoreError> {
+        Ok(sqlx_core::query_scalar::query_scalar(
+            "SELECT e.event_id FROM events e JOIN accounts a USING (account_id)
+             WHERE e.account_id = $1 AND e.room_id = $2 AND e.sender = a.user_id
+               AND (e.raw_event -> 'unsigned' ->> 'transaction_id') LIKE 'axon-media-%'
+               AND (e.raw_event -> 'unsigned' ->> 'transaction_id') = $3
+             ORDER BY e.id LIMIT 1",
+        )
+        .bind(account_id)
+        .bind(room_id)
+        .bind(matrix_txn)
+        .fetch_optional(&self.read_pool)
+        .await?)
+    }
+
     pub async fn reserve_message_send(
         &self,
         key: &MessageSendKey<'_>,
