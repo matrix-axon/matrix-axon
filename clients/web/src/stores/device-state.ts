@@ -59,6 +59,11 @@ export interface DeviceStateStore {
    */
   ensureHydrated(accountId: string, namespace: string): Promise<void>
   /**
+   * `ensureHydrated`, reading once more if an earlier fetch failed. Resolves to
+   * whether the scope is hydrated, for a writer that must not write otherwise.
+   */
+  hydrateOrRetry(accountId: string, namespace: string): Promise<boolean>
+  /**
    * Send every debounced write now and resolve once the server has answered.
    * Called before an automatic reload (ADR 0087): drafts are durable, but only
    * once the `PUT` behind the 800 ms debounce has actually gone out, so without
@@ -1010,6 +1015,20 @@ export function createDeviceStateStore(
     return started
   }
 
+  async function hydrateOrRetry(
+    accountId: string,
+    namespace: string,
+  ): Promise<boolean> {
+    const sk = scopeKey(accountId, namespace)
+    const hydrated = () => scopes.value.get(sk)?.hydrated === true
+    const earlier = hydrations.has(sk)
+    await ensureHydrated(accountId, namespace)
+    if (earlier && !hydrated()) {
+      await readScope(accountId, namespace)
+    }
+    return hydrated()
+  }
+
   async function flushPending(): Promise<void> {
     for (const scope of [...pending.keys()]) {
       const timer = timers.get(scope)
@@ -1053,6 +1072,7 @@ export function createDeviceStateStore(
     },
     hydrate,
     ensureHydrated,
+    hydrateOrRetry,
     flushPending,
     hydrated(accountId, namespace) {
       return scopes.value.get(scopeKey(accountId, namespace))?.hydrated === true
