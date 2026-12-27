@@ -78,7 +78,7 @@ const ENGINE_TRACKER_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 /// broadcast (see `capture_unread_counts`, which casts this back to `u64`
 /// rather than re-deriving from the unclamped source) can't diverge at the
 /// boundary.
-fn saturating_i64(value: u64) -> i64 {
+pub(crate) fn saturating_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
