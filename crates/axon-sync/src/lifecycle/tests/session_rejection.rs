@@ -598,8 +598,8 @@ async fn a_logout_that_fails_part_way_is_announced() {
         ),
         format!(
             "CREATE TRIGGER {name} BEFORE UPDATE OF verified ON accounts FOR EACH ROW \
-             WHEN (NEW.account_id = '{}') EXECUTE FUNCTION {name}()",
-            fx.account_id
+             WHEN (NEW.homeserver_url = '{}') EXECUTE FUNCTION {name}()",
+            fx.hs.url
         ),
     ] {
         execute(&fx.lc, &sql).await;
