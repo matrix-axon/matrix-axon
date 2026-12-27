@@ -93,6 +93,10 @@ const PENDING_RETRY: Duration = Duration::from_secs(1);
 
 const PENDING_RETRY_MAX: Duration = Duration::from_secs(30);
 
+/// Maximum successful pages per live-write repair attempt. A known target
+/// can be invisible or permanently unstorable in the homeserver's history.
+const LIVE_REPAIR_PAGE_LIMIT: i32 = 100;
+
 /// How often the account's drain task empties the broadcast between live
 /// events, so responses that carry no timeline events do not pile up into a
 /// lag, and work the database refused is retried.
@@ -142,7 +146,7 @@ pub(crate) fn joined_room_ids(client: &Client) -> Vec<String> {
 
 /// A limited response's hole whose insert the database refused, kept exactly
 /// as the response described it until a retry commits it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingHole {
     room_id: String,
     prev_batch: Option<String>,
@@ -280,6 +284,11 @@ impl GapWatcher {
     /// database still refuses is kept, unchanged, for
     /// [`retry_pending`](Self::retry_pending).
     async fn record_limited(&mut self, hole: PendingHole) {
+        // The SDK can replay a response whose checkpoint was canceled or
+        // failed to save. Keep one pending copy of its limited hole.
+        if self.pending.holes.contains(&hole) {
+            return;
+        }
         // A hole already waiting in memory means the database is refusing
         // these inserts: queue behind it rather than stall the handler for a
         // whole budget per room. Its retry records this one too.
@@ -495,11 +504,16 @@ impl GapRecorder {
         }
     }
 
-    pub(crate) fn attach_live_write_checkpoint(self: &Arc<Self>, client: &Client) {
+    pub(crate) fn attach_live_write_checkpoint(
+        self: &Arc<Self>,
+        client: &Client,
+        cancel: CancellationToken,
+    ) {
         let recorder = Arc::clone(self);
         client.set_sliding_sync_pre_checkpoint(move |client| {
             let recorder = Arc::clone(&recorder);
-            async move { recorder.live_writes.checkpoint(&client).await }
+            let cancel = cancel.clone();
+            async move { recorder.live_writes.checkpoint(&client, &cancel).await }
         });
     }
 
@@ -794,7 +808,13 @@ impl Filler<'_> {
         let close_reason = if !gap.repair_event_ids.is_empty() {
             match store.live_write_gap_repaired(account_id, gap).await {
                 Ok(true) => Some("recovered the failed live events"),
-                Ok(false) if end.is_some() => None,
+                Ok(false)
+                    if end.is_some()
+                        && gap.repair_pages_in_attempt.saturating_add(1)
+                            < LIVE_REPAIR_PAGE_LIMIT =>
+                {
+                    None
+                }
                 Ok(false) => {
                     return GapPage::Partial {
                         failure: PageFailure::MissingLiveEvents,
@@ -826,7 +846,7 @@ impl Filler<'_> {
                         });
                         let pages_fetched = totals.pages_fetched + 1;
                         let events_recovered = totals.events_recovered + inserted;
-                        if events_recovered == 0 && gap.origin == GapOrigin::Limited {
+                        if events_recovered == 0 && gap.repair_event_ids.is_empty() {
                             // A room coming back into the sliding-sync window can
                             // be reported limited with nothing missing (ADR 0140,
                             // Consequences). Logged apart from real holes, so
@@ -889,7 +909,7 @@ impl Filler<'_> {
         let retry_in_secs = record.retry_after.as_secs();
         if record.parked && !gap.parked {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failure = record.kind, failures, retry_in_secs, "gap fill: parking row after repeated failures");
-        } else if record.clear_token {
+        } else if failure == PageFailure::Rejected {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, "gap fill: homeserver rejected the saved token; restarting the row from the live end");
         } else {
             tracing::info!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failure = record.kind, failures, retry_in_secs, "gap fill: backing off row");

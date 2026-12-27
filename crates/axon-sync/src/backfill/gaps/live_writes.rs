@@ -8,9 +8,10 @@ use axon_store::Store;
 use matrix_sdk::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::GapSignal;
+use super::{GapSignal, PENDING_RETRY, PENDING_RETRY_MAX};
 
 pub(super) const JOURNAL_KEY: &[u8] = b"axon.live_timeline_gaps.v1";
 
@@ -65,21 +66,53 @@ impl LiveWrites {
             .insert(event_id.to_owned());
     }
 
-    pub(super) async fn checkpoint(&self, client: &Client) -> matrix_sdk::Result<()> {
+    pub(super) async fn checkpoint(
+        &self,
+        client: &Client,
+        cancel: &CancellationToken,
+    ) -> matrix_sdk::Result<()> {
         let mut staged = self.staged.lock().await;
         let Some(batch) = staged.as_ref() else {
             return Ok(());
         };
-        let mut journal_dirty = self.journal_dirty.lock().await;
-        // Keep at most one response in SQLite. If Postgres still refuses its
-        // repair, leave the previous response journaled and let the SDK retry
-        // this response from its old position.
-        self.promote(client, &mut journal_dirty).await?;
-        *journal_dirty = true;
-        client
-            .state_store()
-            .set_custom_value(JOURNAL_KEY, serde_json::to_vec(batch)?)
-            .await?;
+        let bytes = serde_json::to_vec(batch)?;
+        let mut delay = PENDING_RETRY;
+        // Retain the SDK's position lock through a refusal. Returning an
+        // error here would let offline mode immediately replay the whole
+        // response as long as the homeserver's versions endpoint answers.
+        loop {
+            if cancel.is_cancelled() {
+                return Err(matrix_sdk::Error::UnknownError(Box::new(
+                    std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "live timeline repair checkpoint canceled",
+                    ),
+                )));
+            }
+            let result = async {
+                let mut journal_dirty = self.journal_dirty.lock().await;
+                // Keep one response in SQLite. Leave it intact until
+                // Postgres accepts its repair.
+                self.promote(client, &mut journal_dirty).await?;
+                *journal_dirty = true;
+                client
+                    .state_store()
+                    .set_custom_value(JOURNAL_KEY, bytes.clone())
+                    .await?;
+                Ok::<_, matrix_sdk::Error>(())
+            }
+            .await;
+            let Err(err) = result else { break };
+            tracing::warn!(account_id = %self.account_id, error = %err,
+                retry_in_secs = delay.as_secs(), "live timeline repair checkpoint waiting for storage");
+            // Release the journal lock during the wait so the worker can
+            // make progress independently.
+            tokio::select! {
+                _ = cancel.cancelled() => {},
+                _ = tokio::time::sleep(delay) => {},
+            }
+            delay = delay.saturating_mul(2).min(PENDING_RETRY_MAX);
+        }
         tracing::info!(account_id = %self.account_id, repair_batch_id = %batch.id,
             rooms = batch.rooms.len(), "journaled missing live timeline events");
         *staged = None;

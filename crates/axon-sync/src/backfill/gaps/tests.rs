@@ -285,6 +285,7 @@ impl Harness {
         let (live_tx, _) = broadcast::channel(64);
         let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
         let signal = Arc::new(GapSignal::default());
+        let cancel = CancellationToken::new();
         let recorder = if inline {
             let watcher = GapWatcher::new(account_id, store.clone(), 5, Arc::clone(&signal))
                 .await
@@ -293,7 +294,7 @@ impl Harness {
                 client.subscribe_to_all_room_updates(),
                 watcher,
             ));
-            recorder.attach_live_write_checkpoint(&client);
+            recorder.attach_live_write_checkpoint(&client, cancel.clone());
             Some(recorder)
         } else {
             None
@@ -327,7 +328,7 @@ impl Harness {
             signal,
             gate: HomeserverGate::for_test(),
             health: BackfillHealth::new(None),
-            cancel: CancellationToken::new(),
+            cancel,
             rooms,
             pos: 0,
             server,
@@ -347,7 +348,7 @@ impl Harness {
             client.subscribe_to_all_room_updates(),
             self.watcher().await,
         ));
-        recorder.attach_live_write_checkpoint(&client);
+        recorder.attach_live_write_checkpoint(&client, self.cancel.clone());
         self.ctx.ingestion = crate::client::IngestionClient::sdk_only(&client, self.account_id);
         self.ctx.gaps = Some(Arc::clone(&recorder));
         client.add_event_handler_context(self.ctx.clone());
@@ -1275,12 +1276,41 @@ async fn live_write_gap_holds_position_if_the_previous_journal_cannot_move() {
     .await;
     h.sync(&[deliver("held", 0, 1)]).await;
     h.queue(&[deliver("held", 1, 2)]);
-    assert!(h.sync.sync_once().await.is_err());
-    assert_eq!(gap_failures.attempts().await, 1);
+    let started = Instant::now();
+    let sync = h.sync.clone();
+    let response = tokio::spawn(async move { sync.sync_once().await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gap_failures.attempts().await < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("promotion is retried inside the checkpoint");
+    assert!(started.elapsed() >= PENDING_RETRY);
+    assert!(
+        !response.is_finished(),
+        "the SDK is still handling this response"
+    );
+    assert_eq!(
+        h.upstream.lock().unwrap().sync_positions,
+        [None, Some("1".into())]
+    );
+
+    h.cancel.cancel();
+    assert!(tokio::time::timeout(Duration::from_secs(1), response)
+        .await
+        .expect("cancellation interrupts checkpoint backoff")
+        .unwrap()
+        .is_err());
     let _ = h.updates.try_recv().unwrap();
 
     gap_failures.remove().await;
     event_failures.remove().await;
+    h.cancel = CancellationToken::new();
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .attach_live_write_checkpoint(&h.client, h.cancel.clone());
     h.sync(&[deliver("held", 1, 2)]).await;
     assert_eq!(
         h.upstream.lock().unwrap().sync_positions,
@@ -1350,13 +1380,23 @@ async fn live_write_gap_parks_if_the_homeserver_no_longer_serves_the_event() {
     .await;
     h.sync(&[deliver("expired", 0, 1)]).await;
     failures.remove().await;
-    h.upstream
+    let target = h
+        .upstream
         .lock()
         .unwrap()
         .rooms
         .get_mut(h.room("expired"))
         .unwrap()
-        .clear();
+        .pop()
+        .unwrap();
+    h.append("expired", PAGE as usize * 2);
+    // Leave enough visible history that the last page has its own token.
+    // Give the replacement history different IDs from the failed event.
+    for i in 0..PAGE as usize * 2 {
+        h.edit("expired", i, |event| {
+            event["event_id"] = json!(Harness::event_id("other", i));
+        });
+    }
     h.recorder
         .as_ref()
         .unwrap()
@@ -1367,8 +1407,73 @@ async fn live_write_gap_parks_if_the_homeserver_no_longer_serves_the_event() {
     h.fill().await;
     let rows = h.gaps().await;
     assert_eq!(rows.len(), 1);
-    assert!(rows[0].parked && !rows[0].retry_due);
+    let parked = &rows[0];
+    assert!(parked.parked && !parked.retry_due);
+    assert_eq!(parked.origin, GapOrigin::LiveWrite);
+    assert_eq!(parked.from_token, None);
+    assert_eq!(parked.repair_pages_in_attempt, 0);
+    assert_eq!(h.take_requests("expired"), [None, Some(format!("s{PAGE}"))]);
     assert!(h.stored("expired").await.is_empty());
+
+    // The previously invisible event is now served at the live end.
+    h.upstream
+        .lock()
+        .unwrap()
+        .rooms
+        .get_mut(h.room("expired"))
+        .unwrap()
+        .push(target);
+    sqlx_core::query::query("UPDATE room_timeline_gaps SET retry_at = NULL WHERE id = $1")
+        .bind(parked.id)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    h.fill().await;
+    assert_eq!(h.take_requests("expired"), [None]);
+    assert_eq!(h.stored("expired").await, range(0, 1));
+    assert!(h.gaps().await.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_parks_at_its_saved_page_budget() {
+    let mut h = Harness::with_recorder(&["budget"]).await;
+    h.append("budget", PAGE as usize * 3);
+    let failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!("NEW.room_id = '{}'", h.room("budget")),
+        1,
+    )
+    .await;
+    h.sync(&[deliver("budget", 0, 1)]).await;
+    failures.remove().await;
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .live_writes
+        .flush(&h.client)
+        .await
+        .unwrap();
+    let row = h.gaps().await.pop().unwrap();
+    // Resume a repair that has already used all but one page of its budget.
+    sqlx_core::query::query(
+        "UPDATE room_timeline_gaps SET from_token = $2, repair_pages_in_attempt = $3 WHERE id = $1",
+    )
+    .bind(row.id)
+    .bind(format!("s{}", PAGE * 2))
+    .bind(LIVE_REPAIR_PAGE_LIMIT - 1)
+    .execute(h.store.pool())
+    .await
+    .unwrap();
+    h.fill().await;
+    let row = h.gaps().await.pop().unwrap();
+    assert!(row.parked && !row.retry_due);
+    assert_eq!(row.from_token, None);
+    assert_eq!(row.repair_pages_in_attempt, 0);
+    assert_eq!(h.take_requests("budget"), [Some(format!("s{}", PAGE * 2))]);
+    assert!(!h.stored("budget").await.contains(&0));
     h.finish().await;
 }
 
@@ -1482,11 +1587,21 @@ async fn a_refused_hole_is_kept_and_recorded_exactly_on_retry() {
         1_000,
     )
     .await;
-    h.sync(&[deliver("f", 30, 35).limited()]).await;
+    let failed_response = h.sync(&[deliver("f", 30, 35).limited()]).await;
     let in_handler = failures.attempts().await;
     assert!(in_handler > 1, "retried while the handler waited");
     assert!(h.gaps().await.is_empty(), "refused");
     assert_eq!(h.stored("f").await, &range(0, 5) | &range(30, 35));
+    // A replay of the same broadcast still represents one pending hole.
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .state
+        .lock()
+        .await
+        .1
+        .observe(&failed_response)
+        .await;
 
     // A second hole meanwhile queues behind it without another budget's
     // wait: the gap table is known to be refusing inserts.

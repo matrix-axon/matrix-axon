@@ -459,10 +459,12 @@ The response's position cannot safely advance until it has a durable repair, inc
 After the room handlers finish, the SDK's pre-checkpoint hook saves one batch of failed room and event IDs to the account's SQLite state store.
 The recorder promotes that journal to Postgres and removes it after the repair rows commit.
 Promotion uses a stable batch ID so it can be retried after a restart.
-If a later response has write failures while that slot is still occupied, the hook tries to promote the earlier batch and leaves the later response's position unchanged if promotion fails.
+If a later response has write failures while that slot is still occupied, the hook holds the checkpoint and retries promotion with a cancellation-aware delay that grows from one to 30 seconds.
+A replay of a limited response keeps one copy of each identical hole in the recorder's pending queue.
 
 The repair has one row per affected room in the batch.
 It is immediately pageable from the live end because a limited response's `prev_batch` points behind the delivered events.
 It closes once all its target events exist, including when the failed events came from a room's first window or a batch that stored nothing.
-At the end of available history, a repair with missing targets is parked.
+A repair with missing targets is parked at the end of available history or after 100 pages in the current attempt, whichever comes first.
+The next attempt starts at the live end with a fresh page budget so it can find a target that became visible there.
 The existing limited-sync hole, when there is one, still covers the older history before the batch.

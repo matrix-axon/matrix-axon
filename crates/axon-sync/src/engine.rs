@@ -2396,7 +2396,8 @@ async fn run_account(
         )
         .await,
     ));
-    gap_recorder.attach_live_write_checkpoint(&client);
+    let live_checkpoint_cancel = cancel.child_token();
+    gap_recorder.attach_live_write_checkpoint(&client, live_checkpoint_cancel.clone());
     let persist_ctx = PersistContext {
         ingestion: account_client.for_ingestion(account.account_id),
         store: store.clone(),
@@ -3009,6 +3010,7 @@ async fn run_account(
     // Always drain the service so its SQLite store flushes before we drop it,
     // then stop and join the re-decryption queue so it doesn't outlive this run
     // (which would leak a task or duplicate one across a supervised restart).
+    live_checkpoint_cancel.cancel();
     sync_service.stop().await;
     redecrypt_cancel.cancel();
     if let Err(err) = redecrypt_handle.await {

@@ -82,6 +82,9 @@ pub struct TimelineGap {
     pub stop_event_ids: Vec<String>,
     /// For a live write repair, every event that must exist before it closes.
     pub repair_event_ids: Vec<String>,
+    /// Pages advanced by a live write repair since it last started from the
+    /// live end. The budget survives process restarts.
+    pub repair_pages_in_attempt: i32,
     pub pages_fetched: i32,
     pub events_recovered: i64,
     pub consecutive_failures: i32,
@@ -104,6 +107,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineGap {
             batch_checked: row.try_get("batch_checked")?,
             stop_event_ids: row.try_get("stop_event_ids")?,
             repair_event_ids: row.try_get("repair_event_ids")?,
+            repair_pages_in_attempt: row.try_get("repair_pages_in_attempt")?,
             pages_fetched: row.try_get("pages_fetched")?,
             events_recovered: row.try_get("events_recovered")?,
             consecutive_failures: row.try_get("consecutive_failures")?,
@@ -192,7 +196,8 @@ type CheckRow = (Option<DateTime<Utc>>, bool, bool, Option<String>);
 /// The columns [`TimelineGap`] reads.
 const GAP_COLUMNS: &str =
     "id, room_id, origin, from_token, arrival_position, stored_before, batch_checked, \
-     stop_event_ids, repair_event_ids, pages_fetched, events_recovered, consecutive_failures, parked, \
+     stop_event_ids, repair_event_ids, repair_pages_in_attempt, pages_fetched, events_recovered, \
+     consecutive_failures, parked, \
      (retry_at IS NULL OR retry_at <= now()) AS retry_due";
 
 impl Store {
@@ -493,6 +498,8 @@ impl Store {
                  from_token = $2, \
                  arrival_position = $4, \
                  pages_fetched = pages_fetched + 1, \
+                 repair_pages_in_attempt = repair_pages_in_attempt \
+                     + CASE WHEN cardinality(repair_event_ids) > 0 THEN 1 ELSE 0 END, \
                  events_recovered = events_recovered + $3, \
                  consecutive_failures = 0, \
                  last_failure = NULL, \
@@ -525,10 +532,10 @@ impl Store {
         }))
     }
 
-    /// Record a failed page against a gap row (ADR 0121). With
-    /// [`clear_token`](RoomBackfillFailure::clear_token) — the homeserver
-    /// rejected the saved token — the row restarts from the live end
-    /// (ADR 0140 decision 2): its origin becomes `token_rejected` and its
+    /// Record a failed page against a gap row (ADR 0121).
+    /// [`clear_token`](RoomBackfillFailure::clear_token) restarts the walk
+    /// at the live end and renews its live-write page budget. When the homeserver
+    /// rejects the token (ADR 0140 decision 2), the origin becomes `token_rejected` and the
     /// boundary the earliest `received_at` among the batch's stored events, so
     /// the walk passes through the batch and everything stored after it and
     /// stops at the history before the hole. The boundary only ever moves
@@ -551,9 +558,11 @@ impl Store {
                  last_failure = $2, \
                  retry_at = now() + make_interval(secs => $3), \
                  parked = $4, \
-                 origin = CASE WHEN $5 THEN 'token_rejected' ELSE g.origin END, \
+                 origin = CASE WHEN $5 AND $2 = 'rejected' THEN 'token_rejected' ELSE g.origin END, \
                  from_token = CASE WHEN $5 THEN NULL ELSE g.from_token END, \
-                 stored_before = CASE WHEN $5 THEN LEAST( \
+                 arrival_position = CASE WHEN $5 THEN NULL ELSE g.arrival_position END, \
+                 repair_pages_in_attempt = CASE WHEN $5 THEN 0 ELSE g.repair_pages_in_attempt END, \
+                 stored_before = CASE WHEN $5 AND $2 = 'rejected' THEN LEAST( \
                      (SELECT min(e.received_at) FROM events e \
                       WHERE e.account_id = g.account_id \
                         AND e.event_id = ANY(g.batch_event_ids)), \

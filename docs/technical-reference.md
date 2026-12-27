@@ -196,9 +196,10 @@ A busy room while sync is slow, a restart after an outage, or a bulk import can 
   Any other error, including one that would refuse every write (a broken connection setup, a schema mismatch), holds the page, so it can't skip events wholesale.
 - When live sync cannot write a delivered event, Axon journals its event ID and room in the account's local SDK store before the SDK advances the sync position.
   The gap worker transfers these repairs to Postgres when writes are available, including after a restart.
-  If a previous repair is still waiting in the local store, a later response with its own write failures retries from the same sync position until the previous repair can be transferred.
+  If a previous repair is still waiting in the local store, a later response with its own write failures holds its checkpoint while promotion retries with backoff.
   Live write repairs page from the room's live end and close when all their failed events are stored.
-  A repair that reaches the start of available history with events still missing is parked and logged with `failure=missing_live_events`.
+  A repair with events still missing is parked at the start of available history or after 100 pages in its current attempt and logged with `failure=missing_live_events`.
+  Its next attempt starts from the live end.
 - The task runs even when `sync.backfill_enabled = false`; it skips ordinary backfill and still fills these holes.
   `sync.backfill_target_depth` does not apply to them.
 - If the broadcast lags, the watcher cannot tell which lost responses were limited, so it probes every joined room that stored events during the lag (a `WARN` line with the boundary and the number of rooms).

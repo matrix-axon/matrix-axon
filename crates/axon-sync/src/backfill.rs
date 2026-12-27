@@ -150,8 +150,8 @@ enum PageFailure {
     /// then parked. An event whose values the database rejects is skipped
     /// rather than counted here, so it cannot hold a cursor for good.
     StoreWrite,
-    /// A live write repair reached the start of the history the homeserver
-    /// serves and still could not recover all its events. Park the repair.
+    /// A live write repair reached the end or its page budget with targets
+    /// still missing. Park it and retry from the live end.
     MissingLiveEvents,
 }
 
@@ -233,7 +233,8 @@ fn failure_record(
     let (retry_after, parked, clear_token) = match failure {
         PageFailure::Rejected if prior_rejections > 0 => (PARK_FOR, true, true),
         PageFailure::Rejected => (Duration::ZERO, false, true),
-        PageFailure::Inaccessible | PageFailure::MissingLiveEvents => (PARK_FOR, true, false),
+        PageFailure::Inaccessible => (PARK_FOR, true, false),
+        PageFailure::MissingLiveEvents => (PARK_FOR, true, true),
         PageFailure::TimedOut | PageFailure::Retryable | PageFailure::StoreWrite
             if failures >= PARK_AFTER =>
         {
