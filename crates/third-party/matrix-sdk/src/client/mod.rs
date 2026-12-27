@@ -30,7 +30,11 @@ use async_stream::stream;
 use eyeball::{SharedObservable, Subscriber};
 use eyeball_im::{Vector, VectorDiff};
 use futures_core::Stream;
-use futures_util::{StreamExt, future::OptionFuture, join};
+use futures_util::{
+    StreamExt,
+    future::{BoxFuture, OptionFuture},
+    join,
+};
 #[cfg(feature = "e2e-encryption")]
 use matrix_sdk_base::crypto::{
     DecryptionSettings, store::LockableCryptoStore, store::types::RoomPendingKeyBundleDetails,
@@ -235,6 +239,9 @@ pub struct Client {
     pub(crate) inner: Arc<ClientInner>,
 }
 
+pub(crate) type SlidingSyncPreCheckpoint =
+    dyn Fn(Client) -> BoxFuture<'static, Result<()>> + Send + Sync;
+
 #[derive(Default)]
 pub(crate) struct ClientLocks {
     /// Lock ensuring that only a single room may be marked as a DM at once.
@@ -380,6 +387,8 @@ pub(crate) struct ClientInner {
 
     /// Event handlers. See `add_event_handler`.
     pub(crate) event_handlers: EventHandlerStore,
+
+    pub(crate) sliding_sync_pre_checkpoint: StdRwLock<Option<Arc<SlidingSyncPreCheckpoint>>>,
 
     /// Notification handlers. See `register_notification_handler`.
     notification_handlers: RwLock<Vec<NotificationHandlerFn>>,
@@ -527,6 +536,7 @@ impl ClientInner {
             cross_process_lock_config,
             typing_notice_times: Default::default(),
             event_handlers: Default::default(),
+            sliding_sync_pre_checkpoint: Default::default(),
             notification_handlers: Default::default(),
             room_update_channels: Default::default(),
             // A single `RoomUpdates` is sent once per sync, so we assume that
@@ -1495,6 +1505,18 @@ impl Client {
         T: Clone + Send + Sync + 'static,
     {
         self.inner.event_handlers.add_context(ctx);
+    }
+
+    /// Run a hook after Sliding Sync room-response handlers and before
+    /// advancing the position. An error leaves the current position intact.
+    /// Installing a hook replaces the previous one for this client.
+    pub fn set_sliding_sync_pre_checkpoint<F, Fut>(&self, hook: F)
+    where
+        F: Fn(Client) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<()>> + Send + 'static,
+    {
+        *self.inner.sliding_sync_pre_checkpoint.write().unwrap() =
+            Some(Arc::new(move |client| Box::pin(hook(client))));
     }
 
     /// Register a handler for a notification.

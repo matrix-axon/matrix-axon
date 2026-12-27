@@ -150,6 +150,9 @@ enum PageFailure {
     /// then parked. An event whose values the database rejects is skipped
     /// rather than counted here, so it cannot hold a cursor for good.
     StoreWrite,
+    /// A live write repair exhausted available history with targets still
+    /// missing. Park it and retry from the live end.
+    MissingLiveEvents,
 }
 
 impl PageFailure {
@@ -161,6 +164,7 @@ impl PageFailure {
             PageFailure::TimedOut => "timed_out",
             PageFailure::Retryable => "retryable",
             PageFailure::StoreWrite => "store_write",
+            PageFailure::MissingLiveEvents => "missing_live_events",
         }
     }
 
@@ -230,6 +234,7 @@ fn failure_record(
         PageFailure::Rejected if prior_rejections > 0 => (PARK_FOR, true, true),
         PageFailure::Rejected => (Duration::ZERO, false, true),
         PageFailure::Inaccessible => (PARK_FOR, true, false),
+        PageFailure::MissingLiveEvents => (PARK_FOR, true, true),
         PageFailure::TimedOut | PageFailure::Retryable | PageFailure::StoreWrite
             if failures >= PARK_AFTER =>
         {
@@ -992,7 +997,7 @@ async fn write_page(
                 }
                 utd_reasons.extend(persisted.utd);
             }
-            Err(EventWriteFailed) => failed_writes += 1,
+            Err(EventWriteFailed::EventRow | EventWriteFailed::ExistingUtd) => failed_writes += 1,
         }
     }
     // Live sync may have stored a newer event of the page meanwhile. Checked even

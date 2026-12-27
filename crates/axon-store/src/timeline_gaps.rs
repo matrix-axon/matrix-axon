@@ -1,19 +1,21 @@
-//! Store support for filling the holes that limited syncs leave in a room's
-//! history (ADR 0140, #1125).
+//! Store support for filling holes in synced room history (ADR 0140).
 //!
 //! The room-update watcher records a row in `room_timeline_gaps` for every
 //! limited sliding-sync response ([`Store::record_limited_gap`]) and, when its
 //! broadcast lags, a probe for every room that stored events during the lag
-//! ([`Store::record_lag_probes`]). The backfill task pages each row backward
-//! until it meets history stored before the hole.
+//! ([`Store::record_lag_probes`]). These walks stop at history stored before
+//! the hole. Live-write repairs ([`Store::record_live_write_gaps`])
+//! page from the live end and close when all their target event IDs exist.
 //!
-//! Every stop decision compares `events.received_at`, the time a row was first
+//! Time boundaries use `events.received_at`, the time a row was first
 //! stored, which `ON CONFLICT DO NOTHING` never changes. Nothing here orders by
 //! `origin_ts`: imported events carry timestamps years older than the events
 //! stored around them.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use chrono::{DateTime, Utc};
-use sqlx_core::row::Row;
+use sqlx_core::{row::Row, types::Json};
 use sqlx_postgres::{PgRow, Postgres};
 use uuid::Uuid;
 
@@ -28,6 +30,8 @@ pub enum GapOrigin {
     /// The watcher's room-update broadcast lagged, so a room that stored events
     /// during the lag is walked back to history stored before it.
     LagProbe,
+    /// Live sync could not store one or more events delivered in a response.
+    LiveWrite,
     /// The homeserver rejected a saved token, so the row restarted from the
     /// live end.
     TokenRejected,
@@ -39,6 +43,7 @@ impl GapOrigin {
         match self {
             GapOrigin::Limited => "limited",
             GapOrigin::LagProbe => "lag_probe",
+            GapOrigin::LiveWrite => "live_write",
             GapOrigin::TokenRejected => "token_rejected",
         }
     }
@@ -47,6 +52,7 @@ impl GapOrigin {
         match value {
             "limited" => Ok(GapOrigin::Limited),
             "lag_probe" => Ok(GapOrigin::LagProbe),
+            "live_write" => Ok(GapOrigin::LiveWrite),
             "token_rejected" => Ok(GapOrigin::TokenRejected),
             other => Err(sqlx_core::Error::Decode(
                 format!("unknown room_timeline_gaps.origin {other:?}").into(),
@@ -74,6 +80,11 @@ pub struct TimelineGap {
     /// A lag probe's extra stop: the room's lowest-id event when it was
     /// recorded.
     pub stop_event_ids: Vec<String>,
+    /// For a live write repair, every event that must exist before it closes.
+    pub repair_event_ids: Vec<String>,
+    /// Pages advanced by a live write repair since its last pause or cursor
+    /// reset. The budget survives process restarts.
+    pub repair_pages_in_attempt: i32,
     pub pages_fetched: i32,
     pub events_recovered: i64,
     pub consecutive_failures: i32,
@@ -95,6 +106,8 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineGap {
             stored_before: row.try_get("stored_before")?,
             batch_checked: row.try_get("batch_checked")?,
             stop_event_ids: row.try_get("stop_event_ids")?,
+            repair_event_ids: row.try_get("repair_event_ids")?,
+            repair_pages_in_attempt: row.try_get("repair_pages_in_attempt")?,
             pages_fetched: row.try_get("pages_fetched")?,
             events_recovered: row.try_get("events_recovered")?,
             consecutive_failures: row.try_get("consecutive_failures")?,
@@ -183,7 +196,8 @@ type CheckRow = (Option<DateTime<Utc>>, bool, bool, Option<String>);
 /// The columns [`TimelineGap`] reads.
 const GAP_COLUMNS: &str =
     "id, room_id, origin, from_token, arrival_position, stored_before, batch_checked, \
-     stop_event_ids, pages_fetched, events_recovered, consecutive_failures, parked, \
+     stop_event_ids, repair_event_ids, repair_pages_in_attempt, pages_fetched, events_recovered, \
+     consecutive_failures, parked, \
      (retry_at IS NULL OR retry_at <= now()) AS retry_due";
 
 impl Store {
@@ -230,6 +244,60 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         Ok(id)
+    }
+
+    /// Promote a journaled sync response to one repair per affected room.
+    /// Each room starts at the live end and stops when its target events
+    /// exist, including rooms that have no successfully stored event yet.
+    /// Skip targets that a replay or an earlier promotion already repaired.
+    pub async fn record_live_write_gaps(
+        &self,
+        account_id: Uuid,
+        batch_id: Uuid,
+        rooms: &BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<(), StoreError> {
+        sqlx_core::query::query(
+            "INSERT INTO room_timeline_gaps \
+                 (account_id, room_id, origin, batch_checked, repair_batch_id, repair_event_ids) \
+             SELECT $1, room_id, 'live_write', true, $2, missing.event_ids \
+             FROM jsonb_each($3) AS rooms(room_id, event_ids) \
+             CROSS JOIN LATERAL ( \
+                 SELECT array_agg(target.event_id ORDER BY target.event_id) AS event_ids \
+                 FROM jsonb_array_elements_text(rooms.event_ids) AS target(event_id) \
+                 WHERE NOT EXISTS (SELECT 1 FROM events e \
+                                   WHERE e.account_id = $1 AND e.room_id = rooms.room_id \
+                                     AND e.event_id = target.event_id) \
+             ) missing \
+             WHERE missing.event_ids IS NOT NULL \
+             ON CONFLICT (account_id, room_id, repair_batch_id) \
+                 WHERE repair_batch_id IS NOT NULL DO NOTHING",
+        )
+        .bind(account_id)
+        .bind(batch_id)
+        .bind(Json(rooms))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Check after writing a page so a target on that page counts as repaired.
+    pub async fn live_write_gap_repaired(
+        &self,
+        account_id: Uuid,
+        gap: &TimelineGap,
+    ) -> Result<bool, StoreError> {
+        Ok(sqlx_core::query_scalar::query_scalar(
+            "SELECT NOT EXISTS ( \
+                 SELECT 1 FROM unnest($3::text[]) AS targets(event_id) \
+                 WHERE NOT EXISTS (SELECT 1 FROM events e \
+                                   WHERE e.account_id = $1 AND e.room_id = $2 \
+                                     AND e.event_id = targets.event_id))",
+        )
+        .bind(account_id)
+        .bind(&gap.room_id)
+        .bind(&gap.repair_event_ids)
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// The latest `received_at` and the highest `id` among the stored events
@@ -415,25 +483,30 @@ impl Store {
         })
     }
 
-    /// Save progress after a page that did not close the row: resume from
-    /// `end` at `arrival_position`, count the page and what it inserted, and clear any failure
-    /// backoff or parking.
+    /// Save progress after a page that did not close the row. Clear failure
+    /// backoff and parking. If a live repair reached its page limit, set a
+    /// pause and renew its budget atomically with saving the cursor.
     pub async fn save_timeline_gap_page(
         &self,
         gap_id: i64,
         end: &str,
         arrival_position: Option<i64>,
         inserted: i64,
+        pause_for: Option<std::time::Duration>,
     ) -> Result<(), StoreError> {
         sqlx_core::query::query(
             "UPDATE room_timeline_gaps SET \
                  from_token = $2, \
                  arrival_position = $4, \
                  pages_fetched = pages_fetched + 1, \
+                 repair_pages_in_attempt = CASE \
+                     WHEN $5::double precision IS NOT NULL THEN 0 \
+                     WHEN cardinality(repair_event_ids) > 0 THEN repair_pages_in_attempt + 1 \
+                     ELSE 0 END, \
                  events_recovered = events_recovered + $3, \
                  consecutive_failures = 0, \
                  last_failure = NULL, \
-                 retry_at = NULL, \
+                 retry_at = CASE WHEN $5 IS NOT NULL THEN now() + make_interval(secs => $5) END, \
                  parked = false \
              WHERE id = $1",
         )
@@ -441,6 +514,7 @@ impl Store {
         .bind(end)
         .bind(inserted)
         .bind(arrival_position)
+        .bind(pause_for.map(|delay| delay.as_secs_f64()))
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -462,10 +536,10 @@ impl Store {
         }))
     }
 
-    /// Record a failed page against a gap row (ADR 0121). With
-    /// [`clear_token`](RoomBackfillFailure::clear_token) — the homeserver
-    /// rejected the saved token — the row restarts from the live end
-    /// (ADR 0140 decision 2): its origin becomes `token_rejected` and its
+    /// Record a failed page against a gap row (ADR 0121).
+    /// [`clear_token`](RoomBackfillFailure::clear_token) restarts the walk
+    /// at the live end and renews its live-write page budget. When the homeserver
+    /// rejects the token (ADR 0140 decision 2), the origin becomes `token_rejected` and the
     /// boundary the earliest `received_at` among the batch's stored events, so
     /// the walk passes through the batch and everything stored after it and
     /// stops at the history before the hole. The boundary only ever moves
@@ -488,9 +562,11 @@ impl Store {
                  last_failure = $2, \
                  retry_at = now() + make_interval(secs => $3), \
                  parked = $4, \
-                 origin = CASE WHEN $5 THEN 'token_rejected' ELSE g.origin END, \
+                 origin = CASE WHEN $5 AND $2 = 'rejected' THEN 'token_rejected' ELSE g.origin END, \
                  from_token = CASE WHEN $5 THEN NULL ELSE g.from_token END, \
-                 stored_before = CASE WHEN $5 THEN LEAST( \
+                 arrival_position = CASE WHEN $5 THEN NULL ELSE g.arrival_position END, \
+                 repair_pages_in_attempt = CASE WHEN $5 THEN 0 ELSE g.repair_pages_in_attempt END, \
+                 stored_before = CASE WHEN $5 AND $2 = 'rejected' THEN LEAST( \
                      (SELECT min(e.received_at) FROM events e \
                       WHERE e.account_id = g.account_id \
                         AND e.event_id = ANY(g.batch_event_ids)), \

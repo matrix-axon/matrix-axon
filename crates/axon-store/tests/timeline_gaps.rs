@@ -10,6 +10,7 @@
 
 mod common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use axon_store::{GapCheck, GapOrigin, NewEvent, RoomBackfillFailure, Store, TimelineGap};
@@ -40,6 +41,76 @@ async fn store_events(store: &Store, account_id: Uuid, room_id: &str, n: usize) 
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     ids
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_promotion_is_idempotent_and_keeps_only_missing_targets() {
+    let store = migrated_store().await;
+    let account_id = test_account(&store, "gaps-live").await;
+    let room_id = room();
+    let present = insert_message(&store, account_id, &room_id, 1, "present").await;
+    let target = format!("$missing-{}:localhost", Uuid::new_v4());
+    let batch_id = Uuid::new_v4();
+    let rooms = BTreeMap::from([(room_id.clone(), BTreeSet::from([present, target.clone()]))]);
+    store
+        .record_live_write_gaps(account_id, batch_id, &rooms)
+        .await
+        .unwrap();
+    let original = store.list_timeline_gaps(account_id).await.unwrap();
+    assert_eq!(original.len(), 1);
+    let row = &original[0];
+    assert_eq!(row.origin, GapOrigin::LiveWrite);
+    assert_eq!(
+        row.repair_event_ids.as_slice(),
+        std::slice::from_ref(&target)
+    );
+    assert!(row.batch_checked && row.from_token.is_none());
+    assert!(!store
+        .live_write_gap_repaired(account_id, row)
+        .await
+        .unwrap());
+
+    store
+        .record_live_write_gaps(account_id, batch_id, &rooms)
+        .await
+        .unwrap();
+    let repeated = store.list_timeline_gaps(account_id).await.unwrap();
+    assert_eq!(repeated.len(), 1);
+    assert_eq!(repeated[0].id, row.id);
+
+    store
+        .upsert_event(&NewEvent {
+            event_id: &target,
+            room_id: &room_id,
+            account_id,
+            sender: "@alice:localhost",
+            origin_ts: 2,
+            event_type: "m.room.message",
+            content: None,
+            raw_event: serde_json::json!({ "type": "m.room.message" }),
+            megolm_session_id: None,
+            redacts: None,
+            relates_to: None,
+            decrypted_body_text: None,
+        })
+        .await
+        .unwrap();
+    assert!(store
+        .live_write_gap_repaired(account_id, row)
+        .await
+        .unwrap());
+    store.delete_timeline_gap(row.id).await.unwrap();
+    store
+        .record_live_write_gaps(account_id, batch_id, &rooms)
+        .await
+        .unwrap();
+    assert!(store
+        .list_timeline_gaps(account_id)
+        .await
+        .unwrap()
+        .is_empty());
+    store.delete_account_row(account_id).await.unwrap();
 }
 
 /// The first-window test: a batch with nothing stored before it is the room's
@@ -220,7 +291,7 @@ async fn a_rejected_token_restarts_from_the_live_end() {
         GapCheck::Hole
     );
     store
-        .save_timeline_gap_page(id, "t-deeper", Some(7), 4)
+        .save_timeline_gap_page(id, "t-deeper", Some(7), 4, None)
         .await
         .expect("page");
     let paged = gap(&store, account_id, id).await.expect("row");

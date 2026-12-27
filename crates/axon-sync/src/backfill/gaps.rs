@@ -1,5 +1,5 @@
-//! Filling the holes that limited syncs leave in a room's history (ADR 0140,
-//! #1125).
+//! Filling holes left by limited syncs or failed live timeline writes
+//! (ADR 0140).
 //!
 //! When more than `sync.timeline_limit` events reach a room between two
 //! sliding-sync responses, the homeserver returns only the newest ones, with
@@ -7,16 +7,19 @@
 //! backfill never reaches what lies between those events and what Axon already
 //! had, because it only pages behind the oldest stored event.
 //!
-//! Two halves, joined by the durable `room_timeline_gaps` table:
+//! The recorder and filler share the durable `room_timeline_gaps` table:
 //!
 //! * [`GapWatcher`] reads the SDK's room-update broadcast, which carries each
 //!   room's `limited` flag and `prev_batch`, and records a row for every hole.
 //!   If the broadcast lags, it cannot tell which lost responses were limited,
 //!   so it records a probe for every room that stored events during the lag
 //!   (decision 3).
+//! * Failed live event writes are journaled in the SDK store before sync
+//!   advances, then promoted to gap rows by the recorder.
 //! * [`Filler`] runs inside the backfill task, ahead of ordinary backfill, and
-//!   pages each row backward until a page holds an event stored before the
-//!   hole (decision 2). It runs whatever `sync.backfill_enabled` says.
+//!   pages backward to history stored before a limited hole or lag (decision
+//!   2). A live-write repair pages from the live end until every target ID
+//!   exists. The filler runs whatever `sync.backfill_enabled` says.
 //!
 //! The watcher is not a task of its own. The live ingestion handler drains it
 //! ([`GapRecorder::drain`]) before it stores an event. The SDK sends a
@@ -26,7 +29,7 @@
 //! restart could resume past the response. A row the database refuses is kept
 //! and retried with the same room, token and batch.
 //!
-//! Every boundary is a stored row's `events.received_at`, which
+//! Time boundaries use a stored row's `events.received_at`, which
 //! `ON CONFLICT DO NOTHING` never changes; nothing here reads the application
 //! clock or orders by `origin_ts`.
 
@@ -52,6 +55,9 @@ use super::{
 };
 use crate::engine::PersistContext;
 use crate::homeserver_gate::HomeserverGate;
+
+mod live_writes;
+use live_writes::LiveWrites;
 
 /// How long a limited row may wait for any of its batch to be stored before it
 /// is dropped unpaged (ADR 0140 decision 1). The response's own handlers store
@@ -86,6 +92,11 @@ const INSERT_RETRY_MAX: Duration = Duration::from_secs(5);
 const PENDING_RETRY: Duration = Duration::from_secs(1);
 
 const PENDING_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// Limit consecutive pages before a live-write repair pauses and lets
+/// other history work proceed.
+const LIVE_REPAIR_PAGE_LIMIT: i32 = 100;
+const LIVE_REPAIR_PAGE_PAUSE: Duration = Duration::from_secs(60);
 
 /// How often the account's drain task empties the broadcast between live
 /// events, so responses that carry no timeline events do not pile up into a
@@ -136,7 +147,7 @@ pub(crate) fn joined_room_ids(client: &Client) -> Vec<String> {
 
 /// A limited response's hole whose insert the database refused, kept exactly
 /// as the response described it until a retry commits it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingHole {
     room_id: String,
     prev_batch: Option<String>,
@@ -274,6 +285,11 @@ impl GapWatcher {
     /// database still refuses is kept, unchanged, for
     /// [`retry_pending`](Self::retry_pending).
     async fn record_limited(&mut self, hole: PendingHole) {
+        // The SDK can replay a response whose checkpoint was canceled or
+        // failed to save. Keep one pending copy of its limited hole.
+        if self.pending.holes.contains(&hole) {
+            return;
+        }
         // A hole already waiting in memory means the database is refusing
         // these inserts: queue behind it rather than stall the handler for a
         // whole budget per room. Its retry records this one too.
@@ -452,11 +468,19 @@ impl GapWatcher {
     }
 }
 
-/// The event ids of a sync batch, in its order (oldest first), or of a page.
+/// Postgres refuses NUL even in an array lookup. A malformed event ID must
+/// not prevent a cursor from advancing past the usable events in its page.
+fn storable_event_id(id: &str) -> bool {
+    !id.contains('\0')
+}
+
+/// The storable event ids of a sync batch or page, in its original order.
 pub(super) fn event_ids(events: &[TimelineEvent]) -> Vec<String> {
     events
         .iter()
-        .filter_map(|event| event.event_id().map(ToString::to_string))
+        .filter_map(|event| event.event_id())
+        .filter(|id| storable_event_id(id.as_str()))
+        .map(|id| id.to_string())
         .collect()
 }
 
@@ -464,6 +488,7 @@ pub(super) fn event_ids(events: &[TimelineEvent]) -> Vec<String> {
 /// room-update broadcast, drained in-line by the live ingestion handler.
 pub(crate) struct GapRecorder {
     state: Mutex<(broadcast::Receiver<RoomUpdates>, GapWatcher)>,
+    live_writes: LiveWrites,
 }
 
 impl GapRecorder {
@@ -471,8 +496,30 @@ impl GapRecorder {
     /// missed.
     pub(crate) fn new(updates: broadcast::Receiver<RoomUpdates>, watcher: GapWatcher) -> Self {
         Self {
+            live_writes: LiveWrites::new(
+                watcher.account_id,
+                watcher.store.clone(),
+                Arc::clone(&watcher.signal),
+            ),
             state: Mutex::new((updates, watcher)),
         }
+    }
+
+    pub(crate) fn attach_live_write_checkpoint(
+        self: &Arc<Self>,
+        client: &Client,
+        cancel: CancellationToken,
+    ) {
+        let recorder = Arc::clone(self);
+        client.set_sliding_sync_pre_checkpoint(move |client| {
+            let recorder = Arc::clone(&recorder);
+            let cancel = cancel.clone();
+            async move { recorder.live_writes.checkpoint(&client, &cancel).await }
+        });
+    }
+
+    pub(crate) async fn stage_live_write_failure(&self, room_id: &str, event_id: &str) {
+        self.live_writes.stage(room_id, event_id).await;
     }
 
     /// Record the holes of every response broadcast so far. The live
@@ -504,13 +551,21 @@ impl GapRecorder {
 /// live events, responses that carry none still go through it, so they do not
 /// fill the broadcast into a lag, and refused work is retried.
 pub(crate) async fn watch(recorder: Arc<GapRecorder>, client: Client, cancel: CancellationToken) {
-    let joined = move || joined_room_ids(&client);
+    let joined = || joined_room_ids(&client);
     let mut tick = tokio::time::interval(DRAIN_INTERVAL);
+    let mut retry_journal_at = Instant::now();
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = cancel.cancelled() => return,
-            _ = tick.tick() => recorder.drain(&joined).await,
+            _ = tick.tick() => {
+                if Instant::now() >= retry_journal_at
+                    && recorder.live_writes.flush(&client).await.is_err()
+                {
+                    retry_journal_at = Instant::now() + PENDING_RETRY_MAX;
+                }
+                recorder.drain(&joined).await;
+            }
         }
     }
 }
@@ -522,7 +577,7 @@ pub(super) struct GapPass {
     pub(super) progressed: bool,
     /// A row is still waiting for its batch to be stored.
     pub(super) awaiting_batch: bool,
-    /// A joined room's row is waiting out a failure backoff.
+    /// A joined room's row is waiting out a failure backoff or page-limit pause.
     pub(super) backing_off: bool,
 }
 
@@ -544,10 +599,9 @@ enum GapPage {
     /// was written or the row updated. Recorded against the row, so it backs
     /// off rather than being fetched again every sweep.
     Failed(PageFailure),
-    /// Written, but some events could not be stored ([`PageFailure::StoreWrite`]):
-    /// recorded as a failure, with the `inserted` events that were stored, which
-    /// the retry will find already stored.
-    Unstored { inserted: i64 },
+    /// Written, but the row cannot advance. Count the events already inserted
+    /// so a retry can count only the remaining ones.
+    Partial { failure: PageFailure, inserted: i64 },
     /// Cancelled. Nothing is recorded against the row.
     Abandoned,
 }
@@ -617,9 +671,8 @@ impl Filler<'_> {
                         }
                     }
                     GapPage::Failed(failure) => self.record_failure(&gap, failure, 0).await,
-                    GapPage::Unstored { inserted } => {
-                        self.record_failure(&gap, PageFailure::StoreWrite, inserted)
-                            .await;
+                    GapPage::Partial { failure, inserted } => {
+                        self.record_failure(&gap, failure, inserted).await;
                     }
                     GapPage::Abandoned => {}
                 }
@@ -747,17 +800,39 @@ impl Filler<'_> {
         // they are counted now.
         if failed > 0 {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failed, "gap fill: events on the page could not be stored; keeping the row's token to fetch it again");
-            return GapPage::Unstored { inserted };
+            return GapPage::Partial {
+                failure: PageFailure::StoreWrite,
+                inserted,
+            };
         }
 
-        let end = match end {
-            Some(end) if !lookup.reaches_stored_history => end,
-            _ => {
-                let reason = if lookup.reaches_stored_history {
-                    "reached history stored before the hole"
-                } else {
-                    "reached the room's start"
-                };
+        let close_reason = if !gap.repair_event_ids.is_empty() {
+            match store.live_write_gap_repaired(account_id, gap).await {
+                Ok(true) => Some("recovered the failed live events"),
+                Ok(false) if end.is_some() => None,
+                Ok(false) => {
+                    return GapPage::Partial {
+                        failure: PageFailure::MissingLiveEvents,
+                        inserted,
+                    };
+                }
+                Err(err) => {
+                    tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, "gap fill: live write repair lookup failed");
+                    return GapPage::Partial {
+                        failure: PageFailure::StoreWrite,
+                        inserted,
+                    };
+                }
+            }
+        } else if lookup.reaches_stored_history {
+            Some("reached history stored before the hole")
+        } else {
+            None
+        };
+        let end = match (end, close_reason) {
+            (Some(end), None) => end,
+            (_, reason) => {
+                let reason = reason.unwrap_or("reached the room's start");
                 return match store.delete_timeline_gap(gap.id).await {
                     Ok(totals) => {
                         let totals = totals.unwrap_or(axon_store::GapTotals {
@@ -766,7 +841,7 @@ impl Filler<'_> {
                         });
                         let pages_fetched = totals.pages_fetched + 1;
                         let events_recovered = totals.events_recovered + inserted;
-                        if events_recovered == 0 {
+                        if events_recovered == 0 && gap.repair_event_ids.is_empty() {
                             // A room coming back into the sliding-sync window can
                             // be reported limited with nothing missing (ADR 0140,
                             // Consequences). Logged apart from real holes, so
@@ -803,11 +878,20 @@ impl Filler<'_> {
                 };
             }
         };
+        let pause_for = (!gap.repair_event_ids.is_empty()
+            && gap.repair_pages_in_attempt.saturating_add(1) >= LIVE_REPAIR_PAGE_LIMIT)
+            .then_some(LIVE_REPAIR_PAGE_PAUSE);
         match store
-            .save_timeline_gap_page(gap.id, &end, position, inserted)
+            .save_timeline_gap_page(gap.id, &end, position, inserted, pause_for)
             .await
         {
-            Ok(()) => GapPage::Paged,
+            Ok(()) => {
+                if let Some(pause) = pause_for {
+                    tracing::info!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id,
+                        pause_secs = pause.as_secs(), "gap fill: pausing live repair at the page limit");
+                }
+                GapPage::Paged
+            }
             Err(err) => {
                 tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, "gap fill: saving progress failed");
                 GapPage::Failed(PageFailure::StoreWrite)
@@ -829,7 +913,7 @@ impl Filler<'_> {
         let retry_in_secs = record.retry_after.as_secs();
         if record.parked && !gap.parked {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failure = record.kind, failures, retry_in_secs, "gap fill: parking row after repeated failures");
-        } else if record.clear_token {
+        } else if failure == PageFailure::Rejected {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, "gap fill: homeserver rejected the saved token; restarting the row from the live end");
         } else {
             tracing::info!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failure = record.kind, failures, retry_in_secs, "gap fill: backing off row");

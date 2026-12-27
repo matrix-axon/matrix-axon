@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
+use std::path::Path as FsPath;
 use std::sync::Mutex;
 
 use axum::extract::{Path, Query, Request, State};
@@ -16,6 +17,8 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use matrix_sdk::authentication::matrix::MatrixSession;
+use matrix_sdk::deserialized_responses::{AlgorithmInfo, EncryptionInfo, VerificationState};
+use matrix_sdk::event_handler::{Ctx, RawEvent};
 use matrix_sdk::sliding_sync::SlidingSync;
 use matrix_sdk::store::RoomLoadSettings;
 use matrix_sdk::{SessionMeta, SessionTokens};
@@ -40,6 +43,7 @@ const INSERT_BUDGET_FOR_TESTS: Duration = Duration::from_millis(500);
 pub(crate) struct Upstream {
     pub(crate) rooms: HashMap<String, Vec<Value>>,
     pub(crate) sync: VecDeque<Value>,
+    sync_positions: Vec<Option<String>>,
     pub(crate) rejected: HashSet<String>,
     pub(crate) messages: Vec<(String, Option<String>)>,
     /// Answer every `/messages` request with an empty chunk, still moving the
@@ -147,6 +151,53 @@ pub(crate) struct Harness {
     /// The gap recorder the ingestion handler drains, as in the engine; `None`
     /// for tests that hand updates to a watcher themselves.
     pub(crate) recorder: Option<Arc<GapRecorder>>,
+    sdk_dir: Option<tempfile::TempDir>,
+}
+
+async fn open_sdk(homeserver: &str, user: &str, sdk_dir: Option<&FsPath>) -> Client {
+    let mut builder = Client::builder()
+        .homeserver_url(homeserver)
+        .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
+        .request_config(matrix_sdk::config::RequestConfig::new().disable_retry());
+    if let Some(path) = sdk_dir {
+        builder = builder.sqlite_store(path, None);
+    }
+    let client = builder.build().await.unwrap();
+    client
+        .matrix_auth()
+        .restore_session(
+            MatrixSession {
+                meta: SessionMeta {
+                    user_id: user.parse().unwrap(),
+                    device_id: "GAPTEST".into(),
+                },
+                tokens: SessionTokens {
+                    access_token: "fixture-token".to_owned(),
+                    refresh_token: None,
+                },
+            },
+            RoomLoadSettings::default(),
+        )
+        .await
+        .unwrap();
+    client
+}
+
+async fn make_sync(
+    client: &Client,
+    rooms: &HashMap<&'static str, String>,
+    share_pos: bool,
+) -> SlidingSync {
+    let mut builder = client.sliding_sync("gap-test").unwrap();
+    if share_pos {
+        builder = builder.share_pos();
+    }
+    let sync = builder.build().await.unwrap();
+    let ids: Vec<matrix_sdk::ruma::OwnedRoomId> =
+        rooms.values().map(|id| id.parse().unwrap()).collect();
+    let refs: Vec<&matrix_sdk::ruma::RoomId> = ids.iter().map(AsRef::as_ref).collect();
+    sync.add_room_subscriptions(&refs, None, false);
+    sync
 }
 
 impl Harness {
@@ -162,6 +213,14 @@ impl Harness {
     }
 
     pub(crate) async fn build(tags: &[&'static str], inline: bool) -> Self {
+        Self::build_with_store(tags, inline, None).await
+    }
+
+    async fn build_with_store(
+        tags: &[&'static str],
+        inline: bool,
+        sdk_dir: Option<tempfile::TempDir>,
+    ) -> Self {
         let store = Store::connect(&std::env::var("DATABASE_URL").unwrap(), 5)
             .await
             .unwrap();
@@ -194,7 +253,16 @@ impl Harness {
                     if request.method() == axum::http::Method::POST
                         && request.uri().path().ends_with("/sync")
                     {
-                        let next = queue.lock().unwrap().sync.pop_front();
+                        let pos = request.uri().query().and_then(|query| {
+                            url::form_urlencoded::parse(query.as_bytes())
+                                .find(|(key, _)| key == "pos")
+                                .map(|(_, value)| value.into_owned())
+                        });
+                        let next = {
+                            let mut up = queue.lock().unwrap();
+                            up.sync_positions.push(pos);
+                            up.sync.pop_front()
+                        };
                         Json(next.expect("a queued sync response")).into_response()
                     } else {
                         (
@@ -208,41 +276,26 @@ impl Harness {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address: SocketAddr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let client = Client::builder()
-            .homeserver_url(format!("http://{address}"))
-            .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
-            .request_config(matrix_sdk::config::RequestConfig::new().disable_retry())
-            .build()
-            .await
-            .unwrap();
-        client
-            .matrix_auth()
-            .restore_session(
-                MatrixSession {
-                    meta: SessionMeta {
-                        user_id: user.parse().unwrap(),
-                        device_id: "GAPTEST".into(),
-                    },
-                    tokens: SessionTokens {
-                        access_token: "fixture-token".to_owned(),
-                        refresh_token: None,
-                    },
-                },
-                RoomLoadSettings::default(),
-            )
-            .await
-            .unwrap();
+        let client = open_sdk(
+            &format!("http://{address}"),
+            &user,
+            sdk_dir.as_ref().map(tempfile::TempDir::path),
+        )
+        .await;
         let (live_tx, _) = broadcast::channel(64);
         let (state_redaction_tx, _) = tokio::sync::mpsc::channel(32);
         let signal = Arc::new(GapSignal::default());
+        let cancel = CancellationToken::new();
         let recorder = if inline {
             let watcher = GapWatcher::new(account_id, store.clone(), 5, Arc::clone(&signal))
                 .await
                 .with_insert_budget(INSERT_BUDGET_FOR_TESTS);
-            Some(Arc::new(GapRecorder::new(
+            let recorder = Arc::new(GapRecorder::new(
                 client.subscribe_to_all_room_updates(),
                 watcher,
-            )))
+            ));
+            recorder.attach_live_write_checkpoint(&client, cancel.clone());
+            Some(recorder)
         } else {
             None
         };
@@ -262,16 +315,7 @@ impl Harness {
         client.add_event_handler(persist_timeline_event);
         // Subscribed before the first response, as the engine does.
         let updates = client.subscribe_to_all_room_updates();
-        let sync = client
-            .sliding_sync("gap-test")
-            .unwrap()
-            .build()
-            .await
-            .unwrap();
-        let ids: Vec<matrix_sdk::ruma::OwnedRoomId> =
-            rooms.values().map(|id| id.parse().unwrap()).collect();
-        let refs: Vec<&matrix_sdk::ruma::RoomId> = ids.iter().map(AsRef::as_ref).collect();
-        sync.add_room_subscriptions(&refs, None, false);
+        let sync = make_sync(&client, &rooms, sdk_dir.is_some()).await;
         Self {
             store,
             account_id,
@@ -284,12 +328,35 @@ impl Harness {
             signal,
             gate: HomeserverGate::for_test(),
             health: BackfillHealth::new(None),
-            cancel: CancellationToken::new(),
+            cancel,
             rooms,
             pos: 0,
             server,
             recorder,
+            sdk_dir,
         }
+    }
+
+    async fn reopen_sdk(&mut self) {
+        let client = open_sdk(
+            self.client.homeserver().as_str(),
+            &self.user,
+            Some(self.sdk_dir.as_ref().unwrap().path()),
+        )
+        .await;
+        let recorder = Arc::new(GapRecorder::new(
+            client.subscribe_to_all_room_updates(),
+            self.watcher().await,
+        ));
+        recorder.attach_live_write_checkpoint(&client, self.cancel.clone());
+        self.ctx.ingestion = crate::client::IngestionClient::sdk_only(&client, self.account_id);
+        self.ctx.gaps = Some(Arc::clone(&recorder));
+        client.add_event_handler_context(self.ctx.clone());
+        client.add_event_handler(persist_timeline_event);
+        self.sync = make_sync(&client, &self.rooms, true).await;
+        self.updates = client.subscribe_to_all_room_updates();
+        self.client = client;
+        self.recorder = Some(recorder);
     }
 
     pub(crate) fn room(&self, tag: &str) -> &str {
@@ -1106,6 +1173,414 @@ async fn a_failed_progress_save_backs_the_row_off() {
     h.finish().await;
 }
 
+/// Both writes can fail on the first observed batch of a room. Try promoting
+/// while Postgres refuses it, then reopen the account's SQLite store and let
+/// the actual gap worker recover the events with both history walks disabled.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_survives_restart_when_postgres_refuses_both_writes() {
+    let sdk_dir = tempfile::tempdir().unwrap();
+    let mut h = Harness::build_with_store(&["live"], true, Some(sdk_dir)).await;
+    h.append("live", 29);
+    let event_failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!("NEW.room_id = '{}'", h.room("live")),
+        2,
+    )
+    .await;
+    let gap_failures = InjectedFailures::install(
+        &h.store,
+        "room_timeline_gaps",
+        &format!(
+            "NEW.room_id = '{}' AND NEW.origin = 'live_write'",
+            h.room("live")
+        ),
+        u32::MAX,
+    )
+    .await;
+    h.sync(&[deliver("live", 20, 22)]).await;
+    assert!(h.stored("live").await.is_empty());
+    let recorder = h.recorder.as_ref().unwrap();
+    assert!(recorder.live_writes.flush(&h.client).await.is_err());
+    assert_eq!(gap_failures.attempts().await, 1);
+    assert!(h.gaps().await.is_empty());
+    event_failures.remove().await;
+
+    h.sync(&[deliver("live", 22, 29)]).await;
+    assert_eq!(h.stored("live").await, range(22, 29));
+    h.reopen_sdk().await;
+    h.sync(&[]).await;
+    assert_eq!(
+        h.upstream
+            .lock()
+            .unwrap()
+            .sync_positions
+            .last()
+            .unwrap()
+            .as_deref(),
+        Some("2"),
+        "resumed past the failed response"
+    );
+    gap_failures.remove().await;
+
+    let cancel = CancellationToken::new();
+    let worker = tokio::spawn(watch(
+        Arc::clone(h.recorder.as_ref().unwrap()),
+        h.client.clone(),
+        cancel.clone(),
+    ));
+    let promoted = tokio::time::timeout(Duration::from_secs(10), h.signal.recorded()).await;
+    cancel.cancel();
+    worker.await.unwrap();
+    promoted.unwrap();
+    let mut rows = h.gaps().await;
+    assert_eq!(rows.len(), 1);
+    let row = rows.pop().unwrap();
+    assert_eq!(row.origin, GapOrigin::LiveWrite);
+    assert_eq!(
+        row.repair_event_ids,
+        [Harness::event_id("live", 20), Harness::event_id("live", 21)]
+    );
+    h.fill().await;
+    assert!(h.gaps().await.is_empty());
+    assert_eq!(h.stored("live").await, range(17, 29));
+    assert_eq!(
+        h.take_requests("live"),
+        [None, Some("s25".into()), Some("s21".into())]
+    );
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_holds_position_if_the_previous_journal_cannot_move() {
+    let mut h = Harness::with_recorder(&["held"]).await;
+    h.append("held", 2);
+    let event_failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!("NEW.room_id = '{}'", h.room("held")),
+        u32::MAX,
+    )
+    .await;
+    let gap_failures = InjectedFailures::install(
+        &h.store,
+        "room_timeline_gaps",
+        &format!(
+            "NEW.room_id = '{}' AND NEW.origin = 'live_write'",
+            h.room("held")
+        ),
+        u32::MAX,
+    )
+    .await;
+    h.sync(&[deliver("held", 0, 1)]).await;
+    h.queue(&[deliver("held", 1, 2)]);
+    let started = Instant::now();
+    let sync = h.sync.clone();
+    let response = tokio::spawn(async move { sync.sync_once().await });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gap_failures.attempts().await < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("promotion is retried inside the checkpoint");
+    assert!(started.elapsed() >= PENDING_RETRY);
+    assert!(
+        !response.is_finished(),
+        "the SDK is still handling this response"
+    );
+    assert_eq!(
+        h.upstream.lock().unwrap().sync_positions,
+        [None, Some("1".into())]
+    );
+
+    h.cancel.cancel();
+    assert!(tokio::time::timeout(Duration::from_secs(1), response)
+        .await
+        .expect("cancellation interrupts checkpoint backoff")
+        .unwrap()
+        .is_err());
+    let _ = h.updates.try_recv().unwrap();
+
+    gap_failures.remove().await;
+    event_failures.remove().await;
+    h.cancel = CancellationToken::new();
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .attach_live_write_checkpoint(&h.client, h.cancel.clone());
+    h.sync(&[deliver("held", 1, 2)]).await;
+    assert_eq!(
+        h.upstream.lock().unwrap().sync_positions,
+        [None, Some("1".into()), Some("1".into())],
+    );
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .live_writes
+        .flush(&h.client)
+        .await
+        .unwrap();
+    h.fill().await;
+    assert_eq!(h.stored("held").await, range(0, 2));
+    assert!(h.gaps().await.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_recovers_inside_a_limited_batch() {
+    let mut h = Harness::with_recorder(&["limited"]).await;
+    h.append("limited", 35);
+    h.sync(&[deliver("limited", 0, 5)]).await;
+    let failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!(
+            "NEW.room_id = '{}' AND NEW.event_id = '{}'",
+            h.room("limited"),
+            Harness::event_id("limited", 32)
+        ),
+        1,
+    )
+    .await;
+    h.sync(&[deliver("limited", 30, 35).limited()]).await;
+    assert!(!h.stored("limited").await.contains(&32));
+    failures.remove().await;
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .live_writes
+        .flush(&h.client)
+        .await
+        .unwrap();
+    assert_eq!(h.gaps().await.len(), 2);
+    h.fill().await;
+    let requests = h.take_requests("limited");
+    assert_eq!(requests.first(), Some(&None));
+    assert!(requests.contains(&Some("s30".into())));
+    assert_eq!(h.stored("limited").await, range(0, 35));
+    assert!(h.gaps().await.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_parks_if_the_homeserver_no_longer_serves_the_event() {
+    let mut h = Harness::with_recorder(&["expired"]).await;
+    h.append("expired", 1);
+    let failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!("NEW.room_id = '{}'", h.room("expired")),
+        1,
+    )
+    .await;
+    h.sync(&[deliver("expired", 0, 1)]).await;
+    failures.remove().await;
+    let target = h
+        .upstream
+        .lock()
+        .unwrap()
+        .rooms
+        .get_mut(h.room("expired"))
+        .unwrap()
+        .pop()
+        .unwrap();
+    h.append("expired", PAGE as usize * 2);
+    // Leave enough visible history that the last page has its own token.
+    // Give the replacement history different IDs from the failed event.
+    for i in 0..PAGE as usize * 2 {
+        h.edit("expired", i, |event| {
+            event["event_id"] = json!(Harness::event_id("other", i));
+        });
+    }
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .live_writes
+        .flush(&h.client)
+        .await
+        .unwrap();
+    h.fill().await;
+    let rows = h.gaps().await;
+    assert_eq!(rows.len(), 1);
+    let parked = &rows[0];
+    assert!(parked.parked && !parked.retry_due);
+    assert_eq!(parked.origin, GapOrigin::LiveWrite);
+    assert_eq!(parked.from_token, None);
+    assert_eq!(parked.repair_pages_in_attempt, 0);
+    assert_eq!(h.take_requests("expired"), [None, Some(format!("s{PAGE}"))]);
+    assert!(h.stored("expired").await.is_empty());
+
+    // The previously invisible event is now served at the live end.
+    h.upstream
+        .lock()
+        .unwrap()
+        .rooms
+        .get_mut(h.room("expired"))
+        .unwrap()
+        .push(target);
+    sqlx_core::query::query("UPDATE room_timeline_gaps SET retry_at = NULL WHERE id = $1")
+        .bind(parked.id)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    h.fill().await;
+    assert_eq!(h.take_requests("expired"), [None]);
+    assert_eq!(h.stored("expired").await, range(0, 1));
+    assert!(h.gaps().await.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_resumes_past_its_saved_page_budget() {
+    let mut h = Harness::with_recorder(&["budget"]).await;
+    h.append("budget", PAGE as usize * 3);
+    let failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!("NEW.room_id = '{}'", h.room("budget")),
+        1,
+    )
+    .await;
+    h.sync(&[deliver("budget", 0, 1)]).await;
+    failures.remove().await;
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .live_writes
+        .flush(&h.client)
+        .await
+        .unwrap();
+    let row = h.gaps().await.pop().unwrap();
+    // Resume a repair that has already used all but one page of its budget.
+    sqlx_core::query::query(
+        "UPDATE room_timeline_gaps SET from_token = $2, repair_pages_in_attempt = $3 WHERE id = $1",
+    )
+    .bind(row.id)
+    .bind(format!("s{}", PAGE * 2))
+    .bind(LIVE_REPAIR_PAGE_LIMIT - 1)
+    .execute(h.store.pool())
+    .await
+    .unwrap();
+    let pass = h.fill().await;
+    let row = h.gaps().await.pop().unwrap();
+    assert!(pass.backing_off && !row.retry_due && !row.parked);
+    assert_eq!(row.from_token, Some(format!("s{PAGE}")));
+    assert_eq!(row.repair_pages_in_attempt, 0);
+    assert_eq!(h.take_requests("budget"), [Some(format!("s{}", PAGE * 2))]);
+    assert_eq!(
+        h.stored("budget").await,
+        range(PAGE as usize, PAGE as usize * 2)
+    );
+
+    // The next pass must continue into older history to recover the target.
+    sqlx_core::query::query("UPDATE room_timeline_gaps SET retry_at = NULL WHERE id = $1")
+        .bind(row.id)
+        .execute(h.store.pool())
+        .await
+        .unwrap();
+    h.fill().await;
+    assert_eq!(h.take_requests("budget"), [Some(format!("s{PAGE}"))]);
+    assert_eq!(h.stored("budget").await, range(0, PAGE as usize * 2));
+    assert!(h.gaps().await.is_empty());
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_skips_a_failed_recheck_of_an_existing_utd() {
+    let mut h = Harness::with_recorder(&["utd"]).await;
+    h.append("utd", 1);
+    let plaintext = h.upstream.lock().unwrap().rooms[h.room("utd")][0].clone();
+    h.edit("utd", 0, |event| {
+        event["type"] = json!("m.room.encrypted");
+        event["content"] = json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "ciphertext": "fixture-ciphertext",
+            "sender_key": "fixture-key",
+            "device_id": "FIXTURE",
+            "session_id": "fixture-session",
+        });
+    });
+    h.sync(&[deliver("utd", 0, 1)]).await;
+    assert_eq!(h.stored("utd").await, range(0, 1));
+
+    // The SDK redelivers the same event decrypted. The store finds the
+    // original pending row. Give its local recheck an unavailable ingestion
+    // pair so it returns WriteFailed for that existing row.
+    let mut ctx = h.ctx.clone();
+    ctx.ingestion = crate::client::IngestionClient::sdk_only(&h.client, Uuid::nil());
+    persist_timeline_event(
+        serde_json::from_value(plaintext.clone()).unwrap(),
+        h.joined("utd"),
+        RawEvent(serde_json::value::to_raw_value(&plaintext).unwrap()),
+        Some(EncryptionInfo {
+            sender: h.user.parse().unwrap(),
+            sender_device: None,
+            forwarder: None,
+            algorithm_info: AlgorithmInfo::OlmV1Curve25519AesSha2 {
+                curve25519_public_key_base64: "fixture-key".to_owned(),
+            },
+            verification_state: VerificationState::Verified,
+        }),
+        Ctx(ctx),
+    )
+    .await;
+    h.sync(&[]).await;
+    assert!(h
+        .client
+        .state_store()
+        .get_custom_value(live_writes::JOURNAL_KEY)
+        .await
+        .unwrap()
+        .is_none());
+    h.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn live_write_gap_skips_an_id_postgres_cannot_store() {
+    let mut h = Harness::with_recorder(&["invalid"]).await;
+    h.append("invalid", 2);
+    // A connection failure can happen before Postgres rejects the input.
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .stage_live_write_failure(h.room("invalid"), "$invalid\0")
+        .await;
+    h.edit("invalid", 0, |event| {
+        event["event_id"] = json!("$invalid\0")
+    });
+    let failures = InjectedFailures::install(
+        &h.store,
+        "events",
+        &format!("NEW.room_id = '{}'", h.room("invalid")),
+        u32::MAX,
+    )
+    .await;
+    h.sync(&[deliver("invalid", 0, 2)]).await;
+    failures.remove().await;
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .live_writes
+        .flush(&h.client)
+        .await
+        .unwrap();
+    let rows = h.gaps().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].repair_event_ids, [Harness::event_id("invalid", 1)]);
+    h.fill().await;
+    assert!(h.gaps().await.is_empty());
+    assert_eq!(h.stored("invalid").await, range(1, 2));
+    h.finish().await;
+}
+
 /// Review finding: a hole whose insert the database refuses, while the
 /// handler waits, is kept exactly and retried, even though its batch is not
 /// stored yet when it is first refused. Nothing falls back to a probe that
@@ -1126,11 +1601,21 @@ async fn a_refused_hole_is_kept_and_recorded_exactly_on_retry() {
         1_000,
     )
     .await;
-    h.sync(&[deliver("f", 30, 35).limited()]).await;
+    let failed_response = h.sync(&[deliver("f", 30, 35).limited()]).await;
     let in_handler = failures.attempts().await;
     assert!(in_handler > 1, "retried while the handler waited");
     assert!(h.gaps().await.is_empty(), "refused");
     assert_eq!(h.stored("f").await, &range(0, 5) | &range(30, 35));
+    // A replay of the same broadcast still represents one pending hole.
+    h.recorder
+        .as_ref()
+        .unwrap()
+        .state
+        .lock()
+        .await
+        .1
+        .observe(&failed_response)
+        .await;
 
     // A second hole meanwhile queues behind it without another budget's
     // wait: the gap table is known to be refusing inserts.
