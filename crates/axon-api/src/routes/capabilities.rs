@@ -33,5 +33,6 @@ pub async fn get_capabilities(
         // Only once the binary has started the worker that runs accepted
         // sends (ADR 0143 section 1: the complete contract or nothing).
         send_media_async: media_sends.is_some(),
+        message_send_receipts: true,
     })
 }

@@ -23,6 +23,7 @@ use crate::sender::MessageSender;
 use crate::uploads::StagedUploadService;
 
 use super::media_send::{self, deduplicated, MediaFields};
+use super::message_send_receipts;
 
 /// The only `format` Matrix defines for `formatted_body`.
 const HTML_FORMAT: &str = "org.matrix.custom.html";
@@ -67,12 +68,12 @@ async fn include_room_key_withheld(
     params(("account_id" = Uuid, Path), ("room_id" = String, Path)),
     request_body = crate::dto::SendStickerRequest,
     responses(
-        (status = 200, description = "Sticker sent", body = ApiResponse<SendResultDto>),
+        (status = 200, description = "Sticker sent, or the event ID of a confirmed replay", body = ApiResponse<SendResultDto>),
         (status = 400, description = "Invalid sticker", body = crate::response::ErrorResponse),
         (status = 401, description = "Unauthorized", body = crate::response::ErrorResponse),
         (status = 403, description = "Forbidden", body = crate::response::ErrorResponse),
         (status = 404, description = "Account or room not found", body = crate::response::ErrorResponse),
-        (status = 409, description = "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.", body = crate::response::SendConflictResponse),
+        (status = 409, description = "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.", body = crate::response::SendConflictResponse),
         (status = 502, description = "Upstream failure", body = crate::response::ErrorResponse),
         (status = 503, description = "Account unavailable", body = crate::response::ErrorResponse),
         (status = 504, description = "Send deadline exceeded", body = crate::response::ErrorResponse),
@@ -96,21 +97,34 @@ pub async fn send_sticker(
             "invalid sticker URL, body, or image metadata",
         ));
     }
-    let relation = Relation {
-        reply_to: req.reply_to.as_deref(),
-        thread_root: req.thread_root.as_deref(),
-    };
-    let event_id = sender
-        .send_sticker(account_id, &room_id, &sticker, relation)
-        .await?;
-    tracing::info!(%account_id, %room_id, %event_id, "sticker sent");
-    Ok(include_room_key_withheld(
-        ApiResponse::new(SendResultDto::new(event_id)),
-        &store,
+    let fingerprint = serde_json::json!([
+        "sticker",
+        &sticker.body,
+        &sticker.url,
+        &sticker.info,
+        &req.reply_to,
+        &req.thread_root
+    ]);
+    let response = message_send_receipts::send(
+        store.clone(),
         account_id,
-        &room_id,
+        room_id.clone(),
+        req.txn_id,
+        fingerprint,
+        move |txn, room_id| async move {
+            let relation = Relation {
+                reply_to: req.reply_to.as_deref(),
+                thread_root: req.thread_root.as_deref(),
+            };
+            let event_id = sender
+                .send_sticker(account_id, &room_id, &sticker, relation, txn.as_deref())
+                .await?;
+            tracing::info!(%account_id, %room_id, %event_id, "sticker sent");
+            Ok(ApiResponse::new(SendResultDto::new(event_id)))
+        },
     )
-    .await)
+    .await?;
+    Ok(include_room_key_withheld(response, &store, account_id, &room_id).await)
 }
 
 /// Validate and pair a request's optional `format` / `formatted_body` into a
@@ -177,12 +191,12 @@ pub(super) fn check_send_media(
     ),
     request_body = SendMessageRequest,
     responses(
-        (status = 200, description = "Message sent", body = ApiResponse<SendResultDto>),
+        (status = 200, description = "Message sent, or the event ID of a confirmed replay", body = ApiResponse<SendResultDto>),
         (status = 400, description = "Malformed request", body = crate::response::ErrorResponse),
         (status = 404, description = "Account, room or preview upload not found", body = crate::response::ErrorResponse),
         (status = 413, description = "Definite validation rejection: event_too_large (40960-byte content budget), preview_too_large (32768-byte preview budget), or payload_too_large (thumbnail bytes). No event dispatched by preflight; preserve the draft. An explicit homeserver M_TOO_LARGE is also event_too_large.", body = crate::response::ErrorResponse),
         (status = 403, description = "Operation not permitted", body = crate::response::ErrorResponse),
-        (status = 409, description = "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.", body = crate::response::SendConflictResponse),
+        (status = 409, description = "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.", body = crate::response::SendConflictResponse),
         (status = 502, description = "Upstream homeserver error", body = crate::response::ErrorResponse),
         (status = 503, description = "Account not reachable", body = crate::response::ErrorResponse),
         (status = 504, description = "Timed out waiting on the SDK gateway (ADR 0030 decision #4, issue #241) — most likely the account's sync engine hasn't completed its first sync yet (see `AccountDto.sync_state`)", body = crate::response::ErrorResponse),
@@ -196,34 +210,63 @@ pub async fn send_message(
     Path((account_id, room_id)): Path<(Uuid, String)>,
     Json(req): Json<SendMessageRequest>,
 ) -> Result<ApiResponse<SendResultDto>, ApiError> {
-    if req.url_previews.is_some() {
-        let response = super::bundled_previews::send(
-            sender,
-            uploads,
-            account_id,
-            room_id.clone(),
-            req.into(),
-            None,
-            None,
-        )
-        .await?;
-        return Ok(include_room_key_withheld(response, &store, account_id, &room_id).await);
-    }
-    let fmt = formatted(&req.format, &req.formatted_body)?;
-    let relation = Relation {
-        reply_to: req.reply_to.as_deref(),
-        thread_root: req.thread_root.as_deref(),
-    };
-    let event_id = sender
-        .send_message(account_id, &room_id, &req.body, fmt, relation)
-        .await?;
-    Ok(include_room_key_withheld(
-        ApiResponse::new(SendResultDto::new(event_id)),
-        &store,
+    formatted(&req.format, &req.formatted_body)?;
+    let previews = req.url_previews.as_ref().map(|previews| {
+        previews
+            .iter()
+            .map(|preview| preview.metadata())
+            .collect::<Vec<_>>()
+    });
+    // Staged preview IDs expire and are replaced on retry. The visible
+    // metadata and the explicit no-previews marker remain part of the send.
+    let fingerprint = serde_json::json!([
+        "text",
+        &req.body,
+        &req.format,
+        &req.formatted_body,
+        &req.reply_to,
+        &req.thread_root,
+        previews
+    ]);
+    let response = message_send_receipts::send(
+        store.clone(),
         account_id,
-        &room_id,
+        room_id.clone(),
+        req.txn_id,
+        fingerprint,
+        move |txn, room_id| async move {
+            if req.url_previews.is_some() {
+                return super::bundled_previews::send(
+                    sender,
+                    uploads,
+                    account_id,
+                    room_id,
+                    super::bundled_previews::Request::from(req).with_matrix_txn(txn),
+                    None,
+                    None,
+                )
+                .await;
+            }
+            let fmt = formatted(&req.format, &req.formatted_body)?;
+            let relation = Relation {
+                reply_to: req.reply_to.as_deref(),
+                thread_root: req.thread_root.as_deref(),
+            };
+            let event_id = sender
+                .send_message(
+                    account_id,
+                    &room_id,
+                    &req.body,
+                    fmt,
+                    relation,
+                    txn.as_deref(),
+                )
+                .await?;
+            Ok(ApiResponse::new(SendResultDto::new(event_id)))
+        },
     )
-    .await)
+    .await?;
+    Ok(include_room_key_withheld(response, &store, account_id, &room_id).await)
 }
 
 /// Send media

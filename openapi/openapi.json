@@ -7356,7 +7356,7 @@
         },
         "responses": {
           "200": {
-            "description": "Message sent",
+            "description": "Message sent, or the event ID of a confirmed replay",
             "content": {
               "application/json": {
                 "schema": {
@@ -7414,7 +7414,7 @@
             }
           },
           "409": {
-            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7855,6 +7855,226 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/rooms/{room_id}/send-status/{txn_id}": {
+      "get": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Get a message send receipt",
+        "description": "Returns the confirmed event ID for a text or sticker transaction.\nA missing receipt can be submitted with the original transaction ID.\nAn unconfirmed receipt stays reserved while sync looks for the event.",
+        "operationId": "get_message_send_receipt",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "txn_id",
+            "in": "path",
+            "description": "Client transaction UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The confirmed send",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_SendResultDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "message_send_not_found: no receipt for this transaction",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "send_outcome_unconfirmed: still processing or unable to confirm delivery",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Submit a message with a receipt",
+        "description": "Reserves the transaction from the path before dispatching text or a sticker.\nClients requiring safe recovery use this route so an older server cannot\naccept the send while ignoring its transaction ID.",
+        "operationId": "post_receipted_message",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "txn_id",
+            "in": "path",
+            "description": "Client transaction UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReceiptedMessageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Message sent or confirmed replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_SendResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid send",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Send not permitted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account, room or upload not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Trust refusal, different request for this transaction, or unconfirmed outcome",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Message or preview is too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/rooms/{room_id}/send-sticker": {
       "post": {
         "tags": [
@@ -7894,7 +8114,7 @@
         },
         "responses": {
           "200": {
-            "description": "Sticker sent",
+            "description": "Sticker sent, or the event ID of a confirmed replay",
             "content": {
               "application/json": {
                 "schema": {
@@ -7944,7 +8164,7 @@
             }
           },
           "409": {
-            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent.",
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13578,6 +13798,10 @@
                 },
                 "description": "The kinds `POST …/media/uploads` accepts (ADR 0142 section 1). A server\nwithout this field accepts only `image` and `file`, and rejects any\nother kind when staging, so a client stages a video or audio file as\n`video` or `audio` only when it is listed here, and as `file` otherwise.\nThis server always sends it; the schema marks it optional because a\nserver that predates it answers without it."
               },
+              "message_send_receipts": {
+                "type": "boolean",
+                "description": "Durable transaction receipts for text and sticker sends."
+              },
               "send_media_async": {
                 "type": "boolean",
                 "description": "`POST …/send-media/async` and its status route are available (ADR\n0143 section 1). A server without this field has neither, so a client\nsends media with `POST …/send-media` then. The schema marks it\noptional because a server that predates it answers without it."
@@ -17957,6 +18181,10 @@
             },
             "description": "The kinds `POST …/media/uploads` accepts (ADR 0142 section 1). A server\nwithout this field accepts only `image` and `file`, and rejects any\nother kind when staging, so a client stages a video or audio file as\n`video` or `audio` only when it is listed here, and as `file` otherwise.\nThis server always sends it; the schema marks it optional because a\nserver that predates it answers without it."
           },
+          "message_send_receipts": {
+            "type": "boolean",
+            "description": "Durable transaction receipts for text and sticker sends."
+          },
           "send_media_async": {
             "type": "boolean",
             "description": "`POST …/send-media/async` and its status route are available (ADR\n0143 section 1). A server without this field has neither, so a client\nsends media with `POST …/send-media` then. The schema marks it\noptional because a server that predates it answers without it."
@@ -21436,6 +21664,47 @@
           }
         }
       },
+      "ReceiptedMessageRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "message",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              },
+              "message": {
+                "$ref": "#/components/schemas/SendMessageRequest"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "message",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sticker"
+                ]
+              },
+              "message": {
+                "$ref": "#/components/schemas/SendStickerRequest"
+              }
+            }
+          }
+        ],
+        "description": "A text or sticker message submitted through the receipt route."
+      },
       "RecoverRequest": {
         "type": "object",
         "description": "Request body for recovery-key key acquisition\n(`POST /v1/accounts/{account_id}/recover`). The Secure-Storage (4S) recovery\nkey imports the account's megolm key backup + cross-signing keys, self-verifies\naxon's device, and unlocks stored UTDs. When 4S has cross-signing but the\nhomeserver has no megolm backup, recover auto-enables backup and exports\n`m.megolm_backup.v1` into the existing 4S (ADR 0098). Like the login\npassword it is a crown-jewel secret: used once to recover and **never\npersisted** or echoed back.",
@@ -22512,6 +22781,14 @@
             ],
             "description": "Send into this thread, identified by its root event id\n(`rel_type: m.thread`). Optional; when set with `reply_to`, the reply is\nscoped to the thread. Without `reply_to`, this is a thread member, not a\nreply."
           },
+          "txn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional client transaction UUID. Keep it across retries of the same send."
+          },
           "url_previews": {
             "type": [
               "array",
@@ -22582,6 +22859,14 @@
               "string",
               "null"
             ]
+          },
+          "txn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional client transaction UUID. Keep it across retries of the same send."
           },
           "url": {
             "type": "string"

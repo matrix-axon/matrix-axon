@@ -15,6 +15,68 @@ mod common;
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn message_send_receipts_replay_success_and_fence_unknown_delivery() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@receipt-{}:localhost", Uuid::new_v4()),
+            "https://localhost",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/accounts/{}/rooms/!room:localhost", account.account_id);
+    let txn_id = Uuid::new_v4();
+    let status_path = format!("{path}/send-status/{txn_id}");
+    let request = json!({"kind":"text","message":{"body":"thread reply","thread_root":"$thread","reply_to":"$parent","url_previews":[]}});
+    let first = Arc::new(StubSender::ok("$delivered"));
+    let router = app(store.clone(), first.clone());
+    let missing = send(&router, "GET", &status_path, None).await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    assert_eq!(missing.1["error"]["code"], "message_send_not_found");
+    assert_eq!(
+        send(&router, "POST", &status_path, Some(request.clone()))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(first.calls().len(), 1);
+    assert_eq!(first.txn_ids().len(), 1);
+    assert!(first.txn_ids()[0]
+        .as_deref()
+        .unwrap()
+        .starts_with(axon_core::MESSAGE_SEND_TXN_PREFIX));
+
+    let second = Arc::new(StubSender::failing(Outcome::Upstream(
+        "response lost".into(),
+    )));
+    let restarted = app(store, second.clone());
+    let receipt = send(&restarted, "GET", &status_path, None).await;
+    assert_eq!(receipt.0, StatusCode::OK);
+    assert_eq!(receipt.1["data"]["event_id"], "$delivered");
+    let replay = send(&restarted, "POST", &status_path, Some(request)).await;
+    assert_eq!(replay.1["data"]["event_id"], "$delivered");
+    let changed = json!({"kind":"text","message":{"body":"different"}});
+    assert_eq!(
+        send(&restarted, "POST", &status_path, Some(changed))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(second.calls().is_empty());
+
+    let unknown = format!("{path}/send-status/{}", Uuid::new_v4());
+    let request =
+        json!({"kind":"sticker","message":{"body":"uncertain","url":"mxc://localhost/sticker"}});
+    for _ in 0..2 {
+        let response = send(&restarted, "POST", &unknown, Some(request.clone())).await;
+        assert_eq!(response.0, StatusCode::CONFLICT);
+        assert_eq!(response.1["error"]["code"], "send_outcome_unconfirmed");
+    }
+    assert_eq!(second.calls().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn saturated_preview_uploads_do_not_block_text_opt_out_or_other_accounts() {
     let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
     let sender = Arc::new(StubSender::ok("$preview").with_preview_gate(gate.clone()));
@@ -530,6 +592,7 @@ async fn capabilities_report_edit_url_previews_and_media_upload_kinds() {
             "media_upload_kinds": ["image", "file", "video", "audio"],
             "send_media_thumbnails": true,
             "send_media_async": false,
+            "message_send_receipts": true,
         }})
     );
 }

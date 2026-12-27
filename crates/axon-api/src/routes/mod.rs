@@ -51,6 +51,7 @@ pub(crate) mod media_send;
 pub mod media_send_async;
 pub mod member_page;
 pub mod membership;
+pub mod message_send_receipts;
 pub mod messages;
 pub mod notification_settings;
 pub mod oauth;

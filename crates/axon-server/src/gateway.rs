@@ -295,12 +295,13 @@ impl MessageSender for GatewayAdapter {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         self.with_mutation_timeout(
             account_id,
             "send",
             self.gateway
-                .send_message(account_id, room_id, body, formatted, relation),
+                .send_message(account_id, room_id, body, formatted, relation, matrix_txn),
         )
         .await
     }
@@ -311,12 +312,13 @@ impl MessageSender for GatewayAdapter {
         room_id: &str,
         sticker: &axon_core::image_pack::Sticker,
         relation: Relation<'_>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         self.with_mutation_timeout(
             account_id,
             "sticker send",
             self.gateway
-                .send_sticker(account_id, room_id, sticker, relation),
+                .send_sticker(account_id, room_id, sticker, relation, matrix_txn),
         )
         .await
     }

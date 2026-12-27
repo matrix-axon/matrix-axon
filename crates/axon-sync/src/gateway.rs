@@ -1189,7 +1189,8 @@ async fn send_with_previews_in_room(
     // A cached false state can also expose the message itself. Keep one
     // fresh lookup even for metadata-only sends, including explicit opt-out.
     let encrypted = clock.run(fresh_room_encryption(room, account_id)).await?;
-    let has_uploads = attachment.is_some() || message.previews.iter().any(|p| p.image.is_some());
+    let is_media = attachment.is_some();
+    let has_uploads = is_media || message.previews.iter().any(|p| p.image.is_some());
     use futures_util::{FutureExt, StreamExt, TryStreamExt};
     // At most two uploads per send run at once. Consume the owned bytes;
     // avoid cloning up to 16 MiB while preserving input card order.
@@ -1249,7 +1250,13 @@ async fn send_with_previews_in_room(
                 ));
             }
             let mut send = room.send_raw("m.room.message", content);
-            let txn_id = txn_id.map(|txn_id| media_transaction_id(room.room_id(), txn_id));
+            let txn_id = txn_id.map(|txn_id| {
+                if is_media {
+                    media_transaction_id(room.room_id(), txn_id)
+                } else {
+                    OwnedTransactionId::from(txn_id)
+                }
+            });
             if let Some(txn_id) = &txn_id {
                 send = send.with_transaction_id(txn_id);
             }
@@ -2090,6 +2097,7 @@ impl SdkGateway {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, GatewayError> {
         let room = self.room(account_id, room_id).await?;
 
@@ -2101,12 +2109,14 @@ impl SdkGateway {
                 None => RoomMessageEventContent::text_plain(body),
                 Some(f) => RoomMessageEventContent::text_html(body, f.body),
             };
-            let resp = room
-                .send(content)
-                .await
-                .map_err(map_send_err(account_id, &room))?;
+            let mut send = room.send(content);
+            let txn = matrix_txn.map(OwnedTransactionId::from);
+            if let Some(txn) = txn {
+                send = send.with_transaction_id(txn);
+            }
+            let resp = send.await.map_err(map_send_err(account_id, &room))?;
             return Ok(self
-                .finish_outgoing_send(account_id, &room, resp, false)
+                .finish_outgoing_send(account_id, &room, resp, matrix_txn.is_some())
                 .await);
         }
 
@@ -2115,12 +2125,14 @@ impl SdkGateway {
         // referenced event ids up front so a bad id is a clean 400, not a 502.
         message_relates_to(relation)?;
         let content = axon_core::link_preview::text_content(body, formatted, relation);
-        let resp = room
-            .send_raw("m.room.message", content)
-            .await
-            .map_err(map_send_err(account_id, &room))?;
+        let mut send = room.send_raw("m.room.message", content);
+        let txn = matrix_txn.map(OwnedTransactionId::from);
+        if let Some(txn) = &txn {
+            send = send.with_transaction_id(txn);
+        }
+        let resp = send.await.map_err(map_send_err(account_id, &room))?;
         Ok(self
-            .finish_outgoing_send(account_id, &room, resp, false)
+            .finish_outgoing_send(account_id, &room, resp, matrix_txn.is_some())
             .await)
     }
 
@@ -2131,15 +2143,18 @@ impl SdkGateway {
         room_id: &str,
         sticker: &axon_core::image_pack::Sticker,
         relation: Relation<'_>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, GatewayError> {
         let content = sticker_content(sticker, relation)?;
         let room = self.room(account_id, room_id).await?;
-        let response = room
-            .send_raw("m.sticker", content)
-            .await
-            .map_err(map_send_err(account_id, &room))?;
+        let mut send = room.send_raw("m.sticker", content);
+        let txn = matrix_txn.map(OwnedTransactionId::from);
+        if let Some(txn) = &txn {
+            send = send.with_transaction_id(txn);
+        }
+        let response = send.await.map_err(map_send_err(account_id, &room))?;
         Ok(self
-            .finish_outgoing_send(account_id, &room, response, false)
+            .finish_outgoing_send(account_id, &room, response, matrix_txn.is_some())
             .await)
     }
 

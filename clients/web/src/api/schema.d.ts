@@ -1663,6 +1663,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/rooms/{room_id}/send-status/{txn_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a message send receipt
+         * @description Returns the confirmed event ID for a text or sticker transaction.
+         *     A missing receipt can be submitted with the original transaction ID.
+         *     An unconfirmed receipt stays reserved while sync looks for the event.
+         */
+        get: operations["get_message_send_receipt"];
+        put?: never;
+        /**
+         * Submit a message with a receipt
+         * @description Reserves the transaction from the path before dispatching text or a sticker.
+         *     Clients requiring safe recovery use this route so an older server cannot
+         *     accept the send while ignoring its transaction ID.
+         */
+        post: operations["post_receipted_message"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/rooms/{room_id}/send-sticker": {
         parameters: {
             query?: never;
@@ -3344,6 +3372,8 @@ export interface components {
                  *     server that predates it answers without it.
                  */
                 media_upload_kinds?: components["schemas"]["MediaUploadKindDto"][];
+                /** @description Durable transaction receipts for text and sticker sends. */
+                message_send_receipts?: boolean;
                 /**
                  * @description `POST …/send-media/async` and its status route are available (ADR
                  *     0143 section 1). A server without this field has neither, so a client
@@ -5457,6 +5487,8 @@ export interface components {
              *     server that predates it answers without it.
              */
             media_upload_kinds?: components["schemas"]["MediaUploadKindDto"][];
+            /** @description Durable transaction receipts for text and sticker sends. */
+            message_send_receipts?: boolean;
             /**
              * @description `POST …/send-media/async` and its status route are available (ADR
              *     0143 section 1). A server without this field has neither, so a client
@@ -7349,6 +7381,16 @@ export interface components {
              */
             event_id: string;
         };
+        /** @description A text or sticker message submitted through the receipt route. */
+        ReceiptedMessageRequest: {
+            /** @enum {string} */
+            kind: "text";
+            message: components["schemas"]["SendMessageRequest"];
+        } | {
+            /** @enum {string} */
+            kind: "sticker";
+            message: components["schemas"]["SendStickerRequest"];
+        };
         /**
          * @description Request body for recovery-key key acquisition
          *     (`POST /v1/accounts/{account_id}/recover`). The Secure-Storage (4S) recovery
@@ -8014,6 +8056,11 @@ export interface components {
              */
             thread_root?: string | null;
             /**
+             * Format: uuid
+             * @description Optional client transaction UUID. Keep it across retries of the same send.
+             */
+            txn_id?: string | null;
+            /**
              * @description Bundled URL previews (ADR 0125). Omitted/null preserves legacy sending;
              *     [] explicitly disables previews. At most 8; individual string ceilings
              *     use UTF-16 code units (URL 4096, title 300, description 1000, site 120).
@@ -8041,6 +8088,11 @@ export interface components {
             info?: null | components["schemas"]["StickerInfoDto"];
             reply_to?: string | null;
             thread_root?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional client transaction UUID. Keep it across retries of the same send.
+             */
+            txn_id?: string | null;
             url: string;
         };
         /**
@@ -13868,7 +13920,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Message sent */
+            /** @description Message sent, or the event ID of a confirmed replay */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -13915,7 +13967,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. */
+            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -14228,6 +14280,149 @@ export interface operations {
             };
         };
     };
+    get_message_send_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+                /** @description Client transaction UUID */
+                txn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The confirmed send */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_SendResultDto"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description message_send_not_found: no receipt for this transaction */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description send_outcome_unconfirmed: still processing or unable to confirm delivery */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    post_receipted_message: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+                /** @description Client transaction UUID */
+                txn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReceiptedMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Message sent or confirmed replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_SendResultDto"];
+                };
+            };
+            /** @description Invalid send */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Send not permitted */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account, room or upload not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Trust refusal, different request for this transaction, or unconfirmed outcome */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendConflictResponse"];
+                };
+            };
+            /** @description Message or preview is too large */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     send_sticker: {
         parameters: {
             query?: never;
@@ -14244,7 +14439,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Sticker sent */
+            /** @description Sticker sent, or the event ID of a confirmed replay */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -14289,7 +14484,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. */
+            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed. */
             409: {
                 headers: {
                     [name: string]: unknown;

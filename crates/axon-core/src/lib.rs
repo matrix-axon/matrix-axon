@@ -65,3 +65,6 @@ pub use room_details::{
 pub use room_entry::{CreateRoomRequest, RoomPreset};
 pub use secret::{generate_opaque_secret, hash_secret};
 pub use utd_reason::{UtdReason, UtdReasonKind};
+
+/// Identifies text and sticker send receipts in Matrix transaction IDs.
+pub const MESSAGE_SEND_TXN_PREFIX: &str = "axon-message-";

@@ -54,11 +54,42 @@ pub(crate) fn observed_send(
     Some(ObservedSend { send_id, attempt })
 }
 
+/// Read the receipt ID of an own text or sticker send confirmed by sync.
+pub(crate) fn message_receipt(
+    raw: &serde_json::Value,
+    sender: &str,
+    own_user_id: &str,
+) -> Option<Uuid> {
+    if sender != own_user_id {
+        return None;
+    }
+    let txn = raw.get("unsigned")?.get("transaction_id")?.as_str()?;
+    Uuid::parse_str(txn.strip_prefix(axon_core::MESSAGE_SEND_TXN_PREFIX)?).ok()
+}
+
+pub(crate) async fn confirm_message_receipt(
+    ctx: &PersistContext,
+    room_id: &str,
+    event_id: &str,
+    receipt_id: Uuid,
+) {
+    let account_id = ctx.account_id;
+    if let Err(error) = ctx
+        .store
+        .confirm_message_send(account_id, room_id, receipt_id, event_id)
+        .await
+    {
+        tracing::warn!(%account_id, room_id, event_id, %receipt_id, reason = error.diagnostic_reason(), "could not reconcile message send receipt");
+    }
+}
+
 /// Record an event of the account's own sends that ingest does not store:
 /// one in a room purged after the account left it. `raw_json` is the event
 /// as the homeserver sent it.
 pub(crate) async fn reconcile_unstored(ctx: &PersistContext, room_id: &str, raw_json: &str) {
-    if !raw_json.contains(MATRIX_TRANSACTION_PREFIX) {
+    if !raw_json.contains(MATRIX_TRANSACTION_PREFIX)
+        && !raw_json.contains(axon_core::MESSAGE_SEND_TXN_PREFIX)
+    {
         return;
     }
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(raw_json) else {
@@ -70,6 +101,9 @@ pub(crate) async fn reconcile_unstored(ctx: &PersistContext, room_id: &str, raw_
     };
     if let Some(observed) = observed_send(&raw, sender, &ctx.local_user_id) {
         reconcile(ctx, room_id, event_id, observed).await;
+    }
+    if let Some(receipt) = message_receipt(&raw, sender, &ctx.local_user_id) {
+        confirm_message_receipt(ctx, room_id, event_id, receipt).await;
     }
 }
 

@@ -2569,7 +2569,7 @@ impl MessageSender for StubSender {
         attachment: Option<axon_core::MediaSend>,
         txn_id: Option<&str>,
     ) -> Result<String, SendError> {
-        if attachment.is_some() {
+        if attachment.is_some() || txn_id.is_some() {
             self.txn_ids.lock().unwrap().push(txn_id.map(str::to_owned));
         }
         let attachment = match attachment {
@@ -2600,6 +2600,7 @@ impl MessageSender for StubSender {
         room_id: &str,
         sticker: &axon_core::image_pack::Sticker,
         relation: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         self.calls.lock().unwrap().push(Call::Sticker {
             account_id,
@@ -2618,6 +2619,7 @@ impl MessageSender for StubSender {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         self.calls.lock().unwrap().push(Call::Send {
             account_id,

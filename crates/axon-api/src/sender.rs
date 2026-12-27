@@ -92,6 +92,7 @@ pub trait MessageSender: Send + Sync {
         _room_id: &str,
         _sticker: &axon_core::image_pack::Sticker,
         _relation: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         Err(SendError::Unavailable("sticker sends unavailable".into()))
     }
@@ -108,6 +109,7 @@ pub trait MessageSender: Send + Sync {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError>;
 
     /// Send a staged media attachment as the event its kind names (ADR 0142

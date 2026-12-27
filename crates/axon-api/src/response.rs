@@ -240,6 +240,22 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
+    pub(crate) fn message_send_not_found() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "message_send_not_found",
+            "Message send receipt not found.",
+        )
+    }
+
+    pub(crate) fn send_outcome_unconfirmed() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "send_outcome_unconfirmed",
+            "The earlier send has no confirmed outcome yet.",
+        )
+    }
+
     /// `502 Bad Gateway` — the upstream homeserver rejected or failed the request.
     pub fn bad_gateway(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)
