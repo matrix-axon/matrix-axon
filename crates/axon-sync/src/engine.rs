@@ -654,6 +654,17 @@ pub(crate) fn spawn_supervised(
     }
 }
 
+/// How long to wait after a failed run that lasted `ran_for`, when `backoff` is
+/// next. A run that stayed up for [`BACKOFF_MAX`] worked, so its failure is a
+/// new one and starts over.
+fn backoff_after(ran_for: Duration, backoff: Duration) -> Duration {
+    if ran_for >= BACKOFF_MAX {
+        BACKOFF_START
+    } else {
+        backoff
+    }
+}
+
 /// Supervise a single account: run it, and on failure restart with exponential
 /// backoff until the cancellation token fires.
 #[allow(clippy::too_many_arguments)]
@@ -681,6 +692,7 @@ async fn supervise_account(
             return;
         }
 
+        let started = tokio::time::Instant::now();
         match run_account(
             &store,
             &config,
@@ -704,6 +716,7 @@ async fn supervise_account(
                 return;
             }
             Err(err) => {
+                backoff = backoff_after(started.elapsed(), backoff);
                 // Every failed supervised run currently evicts its cached
                 // client before retrying. Cancel any secret-bearing grant
                 // before waiting for the identity lock its driver holds, then
@@ -4988,6 +5001,14 @@ mod invite_watcher_tests {
 #[cfg(test)]
 mod offline_flap_tests {
     use super::*;
+
+    #[test]
+    fn a_run_that_stayed_up_resets_the_backoff() {
+        let next = BACKOFF_START * 8;
+        let short = BACKOFF_MAX - Duration::from_millis(1);
+        assert_eq!(backoff_after(short, next), next);
+        assert_eq!(backoff_after(BACKOFF_MAX, next), BACKOFF_START);
+    }
 
     #[test]
     fn a_loop_reaches_the_limit_and_separate_outages_do_not() {

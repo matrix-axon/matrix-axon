@@ -1622,10 +1622,14 @@ impl AccountLifecycle {
         // client-visible. Safe under the identity lock we hold: the verification
         // watcher takes the same lock for its own write, so it can't clobber this
         // (and on the retry/already-`deactivated` path it re-clears harmlessly).
-        self.store.set_account_verified(account_id, false).await?;
+        let cleared = self.store.set_account_verified(account_id, false).await;
+        // After that write, so a client that reads the account again sees it,
+        // but whether or not it worked: a retry finds the account already
+        // `deactivated` and would not say so.
         if account.state == AccountState::Active {
             self.publish_account_state(account_id, AccountState::Deactivated, None);
         }
+        cleared?;
 
         // Settle the account's asynchronous media sends at the dispatch
         // boundary, and give its sync, still running, a few seconds to bring

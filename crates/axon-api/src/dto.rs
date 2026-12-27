@@ -2661,8 +2661,8 @@ pub struct AccountDto {
     pub homeserver_url: String,
     /// Device ID of axon's current session, once it has logged in.
     pub device_id: Option<String>,
-    /// Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-    /// read can return any state.
+    /// Lifecycle state. The list endpoint returns `active` and `deactivated`
+    /// accounts; a by-id read can return any state.
     pub state: AccountStateDto,
     /// Whether axon's own device is currently cross-signed (orthogonal to
     /// `state`), derived from the SDK and kept fresh by the verification watcher

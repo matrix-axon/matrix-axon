@@ -23,6 +23,8 @@ enum Session {
     /// The access token is refused, but the token endpoint is down, so nobody
     /// can say whether the session has ended.
     RefreshUnavailable,
+    /// The token endpoint works, but the homeserver refuses what it issues.
+    NewTokensRefused,
 }
 
 struct Homeserver {
@@ -132,7 +134,7 @@ impl Homeserver {
         hs.authenticated.fetch_add(1, Ordering::SeqCst);
         if path == "/token" {
             return match session {
-                Session::Accepted => {
+                Session::Accepted | Session::NewTokensRefused => {
                     let form = axum::body::to_bytes(request.into_body(), 64 * 1024)
                         .await
                         .unwrap();
@@ -428,6 +430,29 @@ async fn a_failed_refresh_keeps_the_account_signed_in() {
     fx.finish().await;
 }
 
+/// The two servers disagree, so Axon does not decide that the session is over,
+/// but it must not loop either (ADR 0154).
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_homeserver_that_refuses_new_tokens_keeps_the_account_signed_in() {
+    let fx = Fixture::new(AccountAuthKind::OAuth, Session::Accepted).await;
+    fx.start().await;
+    fx.hs.wait_for_syncs(2).await;
+
+    fx.hs.set(Session::NewTokensRefused);
+    let before = fx.hs.requests();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let sent = fx.hs.requests() - before;
+    assert!(sent < 300, "sent {sent} requests in four seconds");
+    let account = fx.account().await;
+    assert_eq!(account.state, AccountState::Active);
+    assert_eq!(account.session_rejected_at, None);
+
+    fx.hs.set(Session::Accepted);
+    fx.hs.wait_for_syncs(3).await;
+    fx.finish().await;
+}
+
 /// The confirmation gives up on a refresh that takes too long, but the new
 /// token still has to be stored: the homeserver no longer accepts the old one.
 #[tokio::test]
@@ -557,4 +582,43 @@ async fn lifecycle_changes_are_announced_and_signing_in_clears_the_reason() {
     fx.lc.delete(fx.account_id).await.unwrap();
     assert_eq!(fx.next_state_frame().await.state, "deleting");
     fx.finish().await;
+}
+
+/// A logout that fails after the account left `active` is still announced: the
+/// retry finds it `deactivated` already and has nothing to say.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_logout_that_fails_part_way_is_announced() {
+    let mut fx = Fixture::new(AccountAuthKind::Matrix, Session::Accepted).await;
+    let name = format!("logout_fails_{}", Uuid::new_v4().simple());
+    for sql in [
+        format!(
+            "CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN RAISE EXCEPTION 'no'; END $$"
+        ),
+        format!(
+            "CREATE TRIGGER {name} BEFORE UPDATE OF verified ON accounts FOR EACH ROW \
+             WHEN (NEW.account_id = '{}') EXECUTE FUNCTION {name}()",
+            fx.account_id
+        ),
+    ] {
+        execute(&fx.lc, &sql).await;
+    }
+    let failed = fx.lc.logout(fx.account_id).await;
+    execute(&fx.lc, &format!("DROP FUNCTION {name}() CASCADE")).await;
+
+    assert!(
+        matches!(failed, Err(LifecycleError::Store(_))),
+        "{failed:?}"
+    );
+    assert_eq!(fx.account().await.state, AccountState::Deactivated);
+    assert_eq!(fx.next_state_frame().await.state, "deactivated");
+    fx.finish().await;
+}
+
+async fn execute(lc: &AccountLifecycle, sql: &str) {
+    sqlx_core::query::query(sql)
+        .execute(lc.store.pool())
+        .await
+        .unwrap();
 }

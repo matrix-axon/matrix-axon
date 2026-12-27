@@ -13305,7 +13305,7 @@
           },
           "state": {
             "$ref": "#/components/schemas/AccountStateDto",
-            "description": "Lifecycle state. The list endpoint returns only `active` accounts; a by-id\nread can return any state."
+            "description": "Lifecycle state. The list endpoint returns `active` and `deactivated`\naccounts; a by-id read can return any state."
           },
           "sync_state": {
             "$ref": "#/components/schemas/SyncStateDto",
@@ -13427,7 +13427,7 @@
               },
               "state": {
                 "$ref": "#/components/schemas/AccountStateDto",
-                "description": "Lifecycle state. The list endpoint returns only `active` accounts; a by-id\nread can return any state."
+                "description": "Lifecycle state. The list endpoint returns `active` and `deactivated`\naccounts; a by-id read can return any state."
               },
               "sync_state": {
                 "$ref": "#/components/schemas/SyncStateDto",
@@ -15923,7 +15923,7 @@
                 },
                 "state": {
                   "$ref": "#/components/schemas/AccountStateDto",
-                  "description": "Lifecycle state. The list endpoint returns only `active` accounts; a by-id\nread can return any state."
+                  "description": "Lifecycle state. The list endpoint returns `active` and `deactivated`\naccounts; a by-id read can return any state."
                 },
                 "sync_state": {
                   "$ref": "#/components/schemas/SyncStateDto",

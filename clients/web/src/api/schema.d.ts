@@ -3120,8 +3120,8 @@ export interface components {
              */
             session_rejected_at?: string | null;
             /**
-             * @description Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-             *     read can return any state.
+             * @description Lifecycle state. The list endpoint returns `active` and `deactivated`
+             *     accounts; a by-id read can return any state.
              */
             state: components["schemas"]["AccountStateDto"];
             /**
@@ -3234,8 +3234,8 @@ export interface components {
                  */
                 session_rejected_at?: string | null;
                 /**
-                 * @description Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-                 *     read can return any state.
+                 * @description Lifecycle state. The list endpoint returns `active` and `deactivated`
+                 *     accounts; a by-id read can return any state.
                  */
                 state: components["schemas"]["AccountStateDto"];
                 /**
@@ -4524,8 +4524,8 @@ export interface components {
                  */
                 session_rejected_at?: string | null;
                 /**
-                 * @description Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-                 *     read can return any state.
+                 * @description Lifecycle state. The list endpoint returns `active` and `deactivated`
+                 *     accounts; a by-id read can return any state.
                  */
                 state: components["schemas"]["AccountStateDto"];
                 /**

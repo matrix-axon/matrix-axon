@@ -37,6 +37,10 @@ The supervised task listens for it on every account, whatever its kind of sessio
 3. Only a second refusal counts.
    If the homeserver accepts the session, fails, or does not answer within 15 seconds, the account stays signed in and the supervisor retries with its usual backoff.
 
+One case is left out on purpose: the homeserver refuses the access token, but the authorization server keeps issuing new ones.
+matrix-sdk does not report that as a refused session, and the authorization server says that the session is still there, so a new sign-in might not help.
+The account stays signed in, and the bound on the offline loop below limits how often Axon tries.
+
 The writer that stores rotated OAuth tokens runs until step 3 is over, because `whoami` may refresh the token.
 Every run of an OAuth account also waits for a refresh that is still in progress before that writer stops.
 matrix-sdk refreshes in a task of its own, so the server may already have replaced a token that Axon still has stored, and may end the session when it sees the old one.
