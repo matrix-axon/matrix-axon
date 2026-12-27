@@ -11,6 +11,9 @@ import type { ThreadSummaryDto } from './threads'
 /** Rooms per `POST /v1/rooms/read`: the server's cap. */
 export const MARK_READ_BATCH_ROOMS = 100
 
+/** The longest one room's receipt is held back for its thread list. */
+export const THREAD_READ_WAIT_MS = 5_000
+
 /** What marking a set of rooms read came to. */
 export interface MarkReadOutcome {
   marked: number
@@ -22,7 +25,8 @@ export interface MarkReadOutcome {
 
 /**
  * What marking one room read came to. `threads_failed` is a room marked read
- * whose thread list could not be read, so a thread may still look unread here.
+ * whose thread list or thread markers could not be read, so a thread may still
+ * look unread here.
  */
 export type MarkRoomReadResult =
   'read' | 'threads_failed' | 'failed' | 'unsupported'
@@ -49,8 +53,9 @@ export interface MarkReadStore {
   /**
    * Mark everything in one room read, its threads included, for the user who
    * picked "Mark read" on it. Sent even when nothing here looks unread: the
-   * unread threads this client knows of are only some of them. Never rejects.
-   * `null` when the session ended before it finished.
+   * unread threads this client knows of are only some of them. A call for a
+   * room already being marked joins it. Never rejects. `null` when the session
+   * ended before it finished.
    */
   markRoomRead(room: RoomDto): Promise<MarkRoomReadResult | null>
   /** The Axon session ended: send nothing more under the next one. */
@@ -117,13 +122,17 @@ export function createMarkReadStore({
   rooms,
   deviceState,
   threadUnread,
+  threadReadWaitMs = THREAD_READ_WAIT_MS,
 }: {
   api: ApiClient
   rooms: RoomsStore
   deviceState: DeviceStateStore
   threadUnread: ThreadUnreadStore
+  threadReadWaitMs?: number
 }): MarkReadStore {
   let session = new AbortController()
+  /** The rooms `markRoomRead` is busy with, by `roomKey`. */
+  const marking = new Map<string, Promise<MarkRoomReadResult | null>>()
 
   function isUnread(room: RoomDto): boolean {
     const key = roomKey(room)
@@ -179,6 +188,14 @@ export function createMarkReadStore({
     marked: readonly RoomDto[],
     threads: readonly ThreadUnreadEntry[],
   ): void {
+    advanceListedThreads(marked, threads)
+    advanceRoomMarkers(marked)
+  }
+
+  function advanceListedThreads(
+    marked: readonly RoomDto[],
+    threads: readonly ThreadUnreadEntry[],
+  ): void {
     const keys = new Set(marked.map(roomKey))
     const latest = new Set(
       threadUnread.entries.peek().map((thread) => thread.latestEventId),
@@ -199,6 +216,9 @@ export function createMarkReadStore({
         threadUnread.markThreadRead(accountId, roomId, rootEventId)
       }
     }
+  }
+
+  function advanceRoomMarkers(marked: readonly RoomDto[]): void {
     for (const accountId of new Set(marked.map((room) => room.account_id))) {
       void deviceState.markRoomSummariesRead(accountId, marked).catch(() => {})
     }
@@ -239,20 +259,21 @@ export function createMarkReadStore({
     return outcome
   }
 
-  /** The room's threads, or `null` when they could not be read. */
+  /** The room's threads, or `null` when they could not be read in time. */
   async function roomThreads(
     { account_id, room_id }: RoomDto,
     signal: AbortSignal,
   ): Promise<readonly ThreadSummaryDto[] | null> {
     try {
-      // Waited for so the forward-only guard sees what other devices wrote.
-      await deviceState.ensureHydrated(
-        account_id,
-        THREAD_READ_MARKERS_NAMESPACE,
-      )
       const { data } = await api.GET(
         '/v1/accounts/{account_id}/rooms/{room_id}/threads',
-        { params: { path: { account_id, room_id } }, signal },
+        {
+          params: { path: { account_id, room_id } },
+          signal: AbortSignal.any([
+            signal,
+            AbortSignal.timeout(threadReadWaitMs),
+          ]),
+        },
       )
       return data?.data ?? null
     } catch {
@@ -265,15 +286,20 @@ export function createMarkReadStore({
    * `threadUnread` still needs this: opening the room compares its latest reply
    * against its own marker, and would show it as unread again.
    *
-   * `sent` is the unread threads as of when the receipt was sent. A thread that
-   * has become unread since then has a reply nobody has seen, so it is left.
+   * `threads` was read before the receipt was sent, so the receipt covers every
+   * reply in it. A thread whose unread entry names a reply that is neither in
+   * `threads` nor in `sent` (the entries at the time of the click) has one that
+   * arrived since, which nobody has seen, so it is left.
    */
   function advanceThreadMarkers(
     { account_id: accountId, room_id: roomId }: RoomDto,
     threads: readonly ThreadSummaryDto[],
     sent: readonly ThreadUnreadEntry[],
   ): void {
-    const seen = new Set(sent.map((thread) => thread.latestEventId))
+    const covered = new Set([
+      ...sent.map((thread) => thread.latestEventId),
+      ...threads.map((thread) => thread.latest_reply_event_id),
+    ])
     const arrived = new Set(
       threadUnread.entries
         .peek()
@@ -281,7 +307,7 @@ export function createMarkReadStore({
           (thread) =>
             thread.accountId === accountId &&
             thread.roomId === roomId &&
-            !seen.has(thread.latestEventId),
+            !covered.has(thread.latestEventId),
         )
         .map((thread) => thread.rootEventId),
     )
@@ -307,18 +333,24 @@ export function createMarkReadStore({
     }
   }
 
-  async function markRoomRead(
+  async function sendRoomRead(
     requested: RoomDto,
   ): Promise<MarkRoomReadResult | null> {
     const { signal } = session
     // A copy, as in `markRoomsRead`.
     const room = { ...requested }
-    const restore = rooms.clearUnreadCounts([requested])
+    // Nothing to clear is nothing to put back. A clear of zero counts would
+    // also stop a request already in flight from restoring its badge.
+    const restore = isUnread(requested)
+      ? rooms.clearUnreadCounts([requested])
+      : () => {}
     const sent = threadUnread.entries.peek()
-    const [answer, threads] = await Promise.all([
-      send([room], signal),
-      roomThreads(room, signal),
-    ])
+    // Before the receipt, so that the receipt covers every reply listed.
+    const threads = await roomThreads(room, signal)
+    if (signal.aborted) {
+      return null
+    }
+    const answer = await send([room], signal)
     if (signal.aborted) {
       return null
     }
@@ -326,12 +358,39 @@ export function createMarkReadStore({
       restore([room])
       return answer === 'unsupported' ? 'unsupported' : 'failed'
     }
-    advanceMarkers([room], sent)
+    advanceRoomMarkers([room])
+    // The forward-only guard of a thread marker needs what other devices wrote.
+    const hydrated = await deviceState.hydrateOrRetry(
+      room.account_id,
+      THREAD_READ_MARKERS_NAMESPACE,
+    )
+    if (signal.aborted) {
+      return null
+    }
+    if (!hydrated) {
+      return 'threads_failed'
+    }
+    advanceListedThreads([room], sent)
     if (threads === null) {
       return 'threads_failed'
     }
     advanceThreadMarkers(room, threads, sent)
     return 'read'
+  }
+
+  function markRoomRead(room: RoomDto): Promise<MarkRoomReadResult | null> {
+    const key = roomKey(room)
+    const running = marking.get(key)
+    if (running !== undefined) {
+      return running
+    }
+    const next = sendRoomRead(room).finally(() => {
+      if (marking.get(key) === next) {
+        marking.delete(key)
+      }
+    })
+    marking.set(key, next)
+    return next
   }
 
   return {
@@ -341,6 +400,7 @@ export function createMarkReadStore({
     resetSession() {
       session.abort()
       session = new AbortController()
+      marking.clear()
     },
   }
 }
