@@ -234,6 +234,7 @@ fn timed_out(verb: &str, timeout: Duration) -> SendError {
 /// unavailable, bad input → invalid, a homeserver failure → upstream.
 fn map_err(err: GatewayError) -> SendError {
     match err {
+        GatewayError::SendRejected(error) => SendError::Rejected(Box::new(map_err(*error))),
         GatewayError::EventTooLarge => SendError::EventTooLarge,
         GatewayError::PreviewsChanged => SendError::PreviewsChanged,
         GatewayError::PushRulesChanged => SendError::PushRulesChanged,

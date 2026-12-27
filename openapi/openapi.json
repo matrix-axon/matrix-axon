@@ -7886,11 +7886,10 @@
           {
             "name": "txn_id",
             "in": "path",
-            "description": "Client transaction UUID",
+            "description": "Original case-sensitive send-media transaction ID",
             "required": true,
             "schema": {
-              "type": "string",
-              "format": "uuid"
+              "type": "string"
             }
           }
         ],
@@ -7901,6 +7900,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ApiResponse_SendResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid media transaction ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -8153,8 +8162,28 @@
               }
             }
           },
+          "502": {
+            "description": "Send preparation failed upstream or Matrix refused the event. The same transaction may be retried.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Account or preview send slot unavailable before dispatch. The same transaction may be retried.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Send preparation timed out before dispatch. The same transaction may be retried.",
             "content": {
               "application/json": {
                 "schema": {

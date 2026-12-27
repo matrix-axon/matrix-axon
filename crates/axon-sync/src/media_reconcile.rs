@@ -425,10 +425,13 @@ mod sync_tests {
             txn_id: Uuid::new_v4(),
         };
         let message_receipt = Uuid::new_v4();
-        assert!(store
-            .reserve_message_send(&message_key, message_receipt, &[0; 32])
-            .await
-            .unwrap());
+        assert_eq!(
+            store
+                .reserve_message_send(&message_key, message_receipt, &[0; 32])
+                .await
+                .unwrap(),
+            axon_store::MessageSendReservation::Reserved,
+        );
 
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
         let message = |id: &str, sender: &str, send_id: Uuid, attempt: i32| {

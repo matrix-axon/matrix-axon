@@ -14310,7 +14310,7 @@ export interface operations {
                 account_id: string;
                 /** @description Matrix room id */
                 room_id: string;
-                /** @description Client transaction UUID */
+                /** @description Original case-sensitive send-media transaction ID */
                 txn_id: string;
             };
             cookie?: never;
@@ -14324,6 +14324,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiResponse_SendResultDto"];
+                };
+            };
+            /** @description Invalid media transaction ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Missing, malformed, or revoked bearer token */
@@ -14489,8 +14498,26 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Send preparation failed upstream or Matrix refused the event. The same transaction may be retried. */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Account or preview send slot unavailable before dispatch. The same transaction may be retried. */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Send preparation timed out before dispatch. The same transaction may be retried. */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };

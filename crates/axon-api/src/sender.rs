@@ -26,6 +26,8 @@ use uuid::Uuid;
 /// into one of these so the handler layer maps a stable set of statuses.
 #[derive(Debug)]
 pub enum SendError {
+    /// Known not to have created an event, with the original wire error.
+    Rejected(Box<Self>),
     /// Definite pre-dispatch or explicit homeserver size rejection. -> 413.
     EventTooLarge,
     /// An edit kept a link preview the message no longer has, because another

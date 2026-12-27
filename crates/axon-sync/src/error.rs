@@ -11,6 +11,9 @@ use uuid::Uuid;
 /// → 400, an upstream homeserver failure → 502, no answer in time → 504.
 #[derive(Debug, Error)]
 pub enum GatewayError {
+    /// The event never left Axon or the homeserver explicitly rejected it.
+    #[error(transparent)]
+    SendRejected(Box<Self>),
     #[error("message exceeds the event size budget")]
     EventTooLarge,
     /// An edit kept a link preview the message no longer has, because another

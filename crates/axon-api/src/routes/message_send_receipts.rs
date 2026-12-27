@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::Arc};
 
-use axon_store::{MessageSendKey, Store};
+use axon_store::{MessageSendKey, MessageSendReservation, Store};
 use axum::extract::State;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -41,31 +41,42 @@ where
             txn_id,
         };
         let fingerprint = Sha256::digest(content.to_string().as_bytes());
-        if !store.reserve_message_send(&key, receipt_id, &fingerprint).await? {
-            let receipt = store
-                .message_send_receipt(&key)
-                .await?
-                .ok_or_else(ApiError::send_outcome_unconfirmed)?;
-            if receipt.fingerprint.as_slice() != fingerprint.as_slice() {
-                return Err(ApiError::conflict("txn_id was already used for a different send"));
+        match store.reserve_message_send(&key, receipt_id, &fingerprint).await? {
+            MessageSendReservation::Reserved => {}
+            MessageSendReservation::AccountMissing => {
+                return Err(ApiError::not_found(format!("no such account: {account_id}")));
             }
-            return confirmed(receipt.event_id);
+            MessageSendReservation::AlreadyReserved => {
+                let receipt = store.message_send_receipt(&key).await?
+                    .ok_or_else(ApiError::send_outcome_unconfirmed)?;
+                if receipt.fingerprint.as_slice() != fingerprint.as_slice() {
+                    return Err(ApiError::conflict("txn_id was already used for a different send"));
+                }
+                tracing::debug!(%account_id, %room_id, %txn_id, confirmed = receipt.event_id.is_some(), "replaying message send receipt");
+                return confirmed(receipt.event_id);
+            }
         }
 
         let matrix_txn = format!("{}{receipt_id}", axon_core::MESSAGE_SEND_TXN_PREFIX);
         let result = work(Some(matrix_txn), room_id.clone()).await;
         match result {
             Ok(response) => {
-                store
-                    .confirm_message_send(account_id, &room_id, receipt_id, &response.data.event_id)
-                    .await?;
+                let event_id = &response.data.event_id;
+                if let Err(error) = store
+                    .confirm_message_send(account_id, &room_id, receipt_id, event_id)
+                    .await
+                {
+                    tracing::warn!(%account_id, %room_id, %txn_id, %receipt_id, %event_id,
+                        reason = error.diagnostic_reason(), "message sent but receipt confirmation failed");
+                }
                 Ok(response)
             }
             Err(error) => {
                 let (status, code) = error.diagnostics();
                 // These are explicit validation, authorization, missing-target,
                 // or trust refusals. A transport/upstream failure is ambiguous.
-                let rejected = matches!(status, 400 | 403 | 404 | 413)
+                let rejected = error.send_rejected()
+                    || matches!(status, 400 | 403 | 404 | 413)
                     // The sender and preview slots return 503 before any event request.
                     || (status == 503 && code == "service_unavailable")
                     || matches!(
@@ -77,6 +88,8 @@ where
                 if rejected && store.release_message_send(receipt_id).await? {
                     return Err(error);
                 }
+                tracing::warn!(%account_id, %room_id, %txn_id, %receipt_id, status, code,
+                    "message send outcome unconfirmed");
                 let key = MessageSendKey { account_id, room_id: &room_id, txn_id };
                 confirmed(store.message_send_receipt(&key).await?.and_then(|row| row.event_id))
             }
@@ -152,7 +165,9 @@ pub async fn get_message_send_receipt(
         (status = 404, description = "Account, room or upload not found", body = crate::response::ErrorResponse),
         (status = 409, description = "Trust refusal, different request for this transaction, or unconfirmed outcome", body = crate::response::SendConflictResponse),
         (status = 413, description = "Message or preview is too large", body = crate::response::ErrorResponse),
+        (status = 502, description = "Send preparation failed upstream or Matrix refused the event. The same transaction may be retried.", body = crate::response::ErrorResponse),
         (status = 503, description = "Account or preview send slot unavailable before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),
+        (status = 504, description = "Send preparation timed out before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),
     ),
     tag = "messages",
 )]
@@ -186,19 +201,21 @@ pub async fn post_receipted_message(
     params(
         ("account_id" = Uuid, Path, description = "Axon account id"),
         ("room_id" = String, Path, description = "Matrix room id"),
-        ("txn_id" = Uuid, Path, description = "Client transaction UUID")
+        ("txn_id" = String, Path, description = "Original case-sensitive send-media transaction ID")
     ),
     responses(
         (status = 200, description = "The synced media event", body = ApiResponse<SendResultDto>),
+        (status = 400, description = "Invalid media transaction ID", body = crate::response::ErrorResponse),
         (status = 409, description = "send_outcome_unconfirmed: sync has not confirmed the media event", body = crate::response::ErrorResponse),
     ),
     tag = "messages",
 )]
 pub async fn get_media_send_event(
     State(store): State<Store>,
-    Path((account_id, room_id, txn_id)): Path<(Uuid, String, Uuid)>,
+    Path((account_id, room_id, txn_id)): Path<(Uuid, String, String)>,
 ) -> SendResponse {
-    let matrix_txn = axon_core::media::media_transaction_id(&room_id, &txn_id.to_string());
+    super::media_send::validate_txn_id(&txn_id)?;
+    let matrix_txn = axon_core::media::media_transaction_id(&room_id, &txn_id);
     confirmed(
         store
             .synced_media_send_event(account_id, &room_id, &matrix_txn)

@@ -18,6 +18,13 @@ pub struct MessageSendReceipt {
     pub event_id: Option<String>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum MessageSendReservation {
+    Reserved,
+    AlreadyReserved,
+    AccountMissing,
+}
+
 impl Store {
     /// Positive evidence from sync for a synchronous media transaction.
     pub async fn synced_media_send_event(
@@ -45,7 +52,7 @@ impl Store {
         key: &MessageSendKey<'_>,
         receipt_id: Uuid,
         fingerprint: &[u8],
-    ) -> Result<bool, StoreError> {
+    ) -> Result<MessageSendReservation, StoreError> {
         let result = sqlx_core::query::query(
             "INSERT INTO message_send_receipts (receipt_id, account_id, room_id, txn_id, fingerprint)
              VALUES ($1, $2, $3, $4, $5)
@@ -57,8 +64,18 @@ impl Store {
         .bind(key.txn_id)
         .bind(fingerprint)
         .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
+        .await;
+        match result {
+            Ok(result) if result.rows_affected() == 1 => Ok(MessageSendReservation::Reserved),
+            Ok(_) => Ok(MessageSendReservation::AlreadyReserved),
+            Err(sqlx_core::Error::Database(error))
+                if error.is_foreign_key_violation()
+                    && error.constraint() == Some("message_send_receipts_account_id_fkey") =>
+            {
+                Ok(MessageSendReservation::AccountMissing)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub async fn message_send_receipt(

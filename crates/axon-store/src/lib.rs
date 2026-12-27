@@ -89,7 +89,7 @@ pub use media_uploads::{
     MediaUpload, MediaUploadFootprint, MediaUploadKind, MediaUploadState, NewMediaUpload,
 };
 pub use member_counts::{MemberCountWrite, RoomMemberCounts};
-pub use message_send_receipts::{MessageSendKey, MessageSendReceipt};
+pub use message_send_receipts::{MessageSendKey, MessageSendReceipt, MessageSendReservation};
 pub use migrations::{embedded_migrations, EmbeddedMigration};
 pub use oauth_authorization_requests::{AuthorizationRequest, NewAuthorizationRequest};
 pub use oauth_bind_requests::BindRequest;

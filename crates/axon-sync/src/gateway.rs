@@ -28,7 +28,8 @@ use axon_core::{
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
 };
-use matrix_sdk::room::futures::SendMessageLikeEventResult;
+use matrix_sdk::config::RequestConfig;
+use matrix_sdk::room::futures::{SendMessageLikeEventResult, SendRawMessageLikeEvent};
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
@@ -158,6 +159,51 @@ fn map_preview_send_err(
 ) -> impl FnOnce(matrix_sdk::Error) -> GatewayError {
     let room_id = room.room_id().to_owned();
     move |err| log_trust_refusal(account_id, &room_id, map_preview_send_error(err))
+}
+
+fn send_rejected(error: GatewayError) -> GatewayError {
+    GatewayError::SendRejected(Box::new(error))
+}
+
+/// Bound SDK preparation separately from dispatch when a media clock is in
+/// use. Disable transient retries so a final Matrix refusal cannot hide an
+/// earlier transmission with an unknown outcome.
+async fn send_receipted_event(
+    room: &Room,
+    account_id: Uuid,
+    send: SendRawMessageLikeEvent<'_>,
+    clock: Option<&MediaClock>,
+) -> Result<SendMessageLikeEventResult, GatewayError> {
+    let prepare = async {
+        send.with_request_config(RequestConfig::new().disable_retry())
+            .prepare()
+            .await
+            .map_err(map_send_err(account_id, room))
+    };
+    let prepared = match clock {
+        Some(clock) => clock.run(prepare).await,
+        None => prepare.await,
+    }
+    .map_err(send_rejected)?;
+    let dispatch = async {
+        prepared.await.map_err(|error| {
+            use crate::media_attempt::{classify, Ended};
+            match classify(&error, true, false) {
+                Ended::Failed(_) => send_rejected(map_preview_send_err(account_id, room)(error)),
+                Ended::Unknown => match map_send_err(account_id, room)(error) {
+                    // Only a Matrix refusal proves that the event did not land.
+                    GatewayError::Forbidden(_) | GatewayError::Invalid(_) => {
+                        GatewayError::Upstream("homeserver did not confirm the send".into())
+                    }
+                    other => other,
+                },
+            }
+        })
+    };
+    match clock {
+        Some(clock) => clock.run(dispatch).await,
+        None => dispatch.await,
+    }
 }
 
 fn log_trust_refusal(account_id: Uuid, room_id: &RoomId, err: GatewayError) -> GatewayError {
@@ -1188,7 +1234,10 @@ async fn send_with_previews_in_room(
     ensure_joined(room)?;
     // A cached false state can also expose the message itself. Keep one
     // fresh lookup even for metadata-only sends, including explicit opt-out.
-    let encrypted = clock.run(fresh_room_encryption(room, account_id)).await?;
+    let encrypted = clock
+        .run(fresh_room_encryption(room, account_id))
+        .await
+        .map_err(send_rejected)?;
     let is_media = attachment.is_some();
     let has_uploads = is_media || message.previews.iter().any(|p| p.image.is_some());
     use futures_util::{FutureExt, StreamExt, TryStreamExt};
@@ -1201,7 +1250,8 @@ async fn send_with_previews_in_room(
                 .buffered(2)
                 .try_collect::<Vec<_>>(),
         )
-        .await?;
+        .await
+        .map_err(send_rejected)?;
     let media = if let Some((send, mime)) = attachment {
         let (attachment, source) = upload_original(room, send, &mime, encrypted, &clock).await?;
         validate_preview_media_source(&source)?;
@@ -1224,7 +1274,7 @@ async fn send_with_previews_in_room(
     } else {
         None
     };
-    clock
+    let content = clock
         .run(async {
             let mut content = match media {
                 Some(media) => serde_json::to_value(
@@ -1249,19 +1299,20 @@ async fn send_with_previews_in_room(
                     "room encryption changed; review and retry the send".into(),
                 ));
             }
-            let mut send = room.send_raw("m.room.message", content);
-            let txn_id = txn_id.map(|txn_id| {
-                if is_media {
-                    media_transaction_id(room.room_id(), txn_id)
-                } else {
-                    OwnedTransactionId::from(txn_id)
-                }
-            });
-            if let Some(txn_id) = &txn_id {
-                send = send.with_transaction_id(txn_id);
-            }
-            send.await.map_err(map_preview_send_err(account_id, room))
+            Ok(content)
         })
+        .await
+        .map_err(send_rejected)?;
+    let mut send = room.send_raw("m.room.message", content);
+    if let Some(txn_id) = txn_id {
+        if !is_media {
+            send = send.with_transaction_id(&OwnedTransactionId::from(txn_id));
+            return send_receipted_event(room, account_id, send, Some(&clock)).await;
+        }
+        send = send.with_transaction_id(&media_transaction_id(room.room_id(), txn_id));
+    }
+    clock
+        .run(async { send.await.map_err(map_preview_send_err(account_id, room)) })
         .await
 }
 
@@ -2064,7 +2115,10 @@ impl SdkGateway {
         // The upload step's bound starts before the room is resolved, as the
         // adapter's single timeout did.
         let clock = MediaClock::start(bounds).uploading_with(self.originals.clone());
-        let room = clock.run(self.room(account_id, room_id)).await?;
+        let room = clock
+            .run(self.room(account_id, room_id))
+            .await
+            .map_err(send_rejected)?;
         let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed as a trait object: the send future is deep enough that,
         // nested once more inside the server's adapter, proving it `Send`
@@ -2087,7 +2141,22 @@ impl SdkGateway {
         relation: Relation<'_>,
         matrix_txn: Option<&str>,
     ) -> Result<String, GatewayError> {
-        let room = self.room(account_id, room_id).await?;
+        let room = self
+            .room(account_id, room_id)
+            .await
+            .map_err(send_rejected)?;
+
+        if let Some(txn) = matrix_txn {
+            message_relates_to(relation)?;
+            let content = axon_core::link_preview::text_content(body, formatted, relation);
+            let send = room
+                .send_raw("m.room.message", content)
+                .with_transaction_id(&OwnedTransactionId::from(txn));
+            let sent = send_receipted_event(&room, account_id, send, None).await?;
+            return Ok(self
+                .finish_outgoing_send(account_id, &room, sent, true)
+                .await);
+        }
 
         // Plain, unrelated message: use the typed constructor. `format` is
         // validated to `org.matrix.custom.html` at the API boundary, so
@@ -2097,14 +2166,12 @@ impl SdkGateway {
                 None => RoomMessageEventContent::text_plain(body),
                 Some(f) => RoomMessageEventContent::text_html(body, f.body),
             };
-            let mut send = room.send(content);
-            let txn = matrix_txn.map(OwnedTransactionId::from);
-            if let Some(txn) = txn {
-                send = send.with_transaction_id(txn);
-            }
-            let resp = send.await.map_err(map_send_err(account_id, &room))?;
+            let resp = room
+                .send(content)
+                .await
+                .map_err(map_send_err(account_id, &room))?;
             return Ok(self
-                .finish_outgoing_send(account_id, &room, resp, matrix_txn.is_some())
+                .finish_outgoing_send(account_id, &room, resp, false)
                 .await);
         }
 
@@ -2113,14 +2180,12 @@ impl SdkGateway {
         // referenced event ids up front so a bad id is a clean 400, not a 502.
         message_relates_to(relation)?;
         let content = axon_core::link_preview::text_content(body, formatted, relation);
-        let mut send = room.send_raw("m.room.message", content);
-        let txn = matrix_txn.map(OwnedTransactionId::from);
-        if let Some(txn) = &txn {
-            send = send.with_transaction_id(txn);
-        }
-        let resp = send.await.map_err(map_send_err(account_id, &room))?;
+        let resp = room
+            .send_raw("m.room.message", content)
+            .await
+            .map_err(map_send_err(account_id, &room))?;
         Ok(self
-            .finish_outgoing_send(account_id, &room, resp, matrix_txn.is_some())
+            .finish_outgoing_send(account_id, &room, resp, false)
             .await)
     }
 
@@ -2134,13 +2199,17 @@ impl SdkGateway {
         matrix_txn: Option<&str>,
     ) -> Result<String, GatewayError> {
         let content = sticker_content(sticker, relation)?;
-        let room = self.room(account_id, room_id).await?;
-        let mut send = room.send_raw("m.sticker", content);
-        let txn = matrix_txn.map(OwnedTransactionId::from);
-        if let Some(txn) = &txn {
-            send = send.with_transaction_id(txn);
-        }
-        let response = send.await.map_err(map_send_err(account_id, &room))?;
+        let room = self
+            .room(account_id, room_id)
+            .await
+            .map_err(send_rejected)?;
+        let send = room.send_raw("m.sticker", content);
+        let response = if let Some(txn) = matrix_txn {
+            let send = send.with_transaction_id(&OwnedTransactionId::from(txn));
+            send_receipted_event(&room, account_id, send, None).await?
+        } else {
+            send.await.map_err(map_send_err(account_id, &room))?
+        };
         Ok(self
             .finish_outgoing_send(account_id, &room, response, matrix_txn.is_some())
             .await)

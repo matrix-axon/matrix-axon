@@ -288,6 +288,7 @@ pub enum Outcome {
     Unavailable(String),
     Invalid(String),
     Upstream(String),
+    PreDispatchUpstream(String),
     Timeout(String),
     PreviewsChanged,
     /// An insecure-device exclusion refusal (ADR 0136).
@@ -306,6 +307,9 @@ impl Outcome {
             Outcome::Unavailable(m) => Err(SendError::Unavailable(m.clone())),
             Outcome::Invalid(m) => Err(SendError::Invalid(m.clone())),
             Outcome::Upstream(m) => Err(SendError::Upstream(m.clone())),
+            Outcome::PreDispatchUpstream(m) => Err(SendError::Rejected(Box::new(
+                SendError::Upstream(m.clone()),
+            ))),
             Outcome::Timeout(m) => Err(SendError::Timeout(m.clone())),
             Outcome::PreviewsChanged => Err(SendError::PreviewsChanged),
             Outcome::TrustRefused(refusal) => Err(SendError::TrustRefused(refusal.clone())),

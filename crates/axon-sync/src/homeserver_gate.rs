@@ -932,6 +932,7 @@ impl InteractiveCall {
 impl GateError for GatewayError {
     fn outcome(&self) -> Outcome {
         match self {
+            GatewayError::SendRejected(error) => error.outcome(),
             GatewayError::Timeout(_) => Outcome::TimedOut,
             GatewayError::Overloaded(_) => Outcome::Overloaded,
             GatewayError::EventTooLarge
