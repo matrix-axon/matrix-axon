@@ -515,10 +515,11 @@ impl App {
                     // pending: a successful forget proves the leave happened.
                     self.end_pending_memberships(&outcome.action.key);
                 }
-                let departed_selected =
-                    self.selected_room().map(RoomKey::from) == Some(outcome.action.key.clone());
+                let selected = self.selected_room().map(RoomKey::from);
+                let departed_selected = selected.as_ref() == Some(&outcome.action.key);
                 let refresh_warning = self.refresh_room_list().await;
-                if outcome.action.kind.removes_room_from_list() && departed_selected {
+                let moved = self.selected_room().map(RoomKey::from) != selected;
+                if moved || (outcome.action.kind.removes_room_from_list() && departed_selected) {
                     self.sync_draft_on_room_change();
                     if self.selected_room().is_some() {
                         self.load_selected_timeline().await;

@@ -7,7 +7,7 @@ use crate::api::{ApiError, AxonClient, EventDto, MemberDto, RoomDto, TimelinePag
 
 use super::{
     display_body_with_sender, format_time, match_status, next_match_index, relative_room_index,
-    AccountSelection, App, LiveFrameAction, RoomKey, RoomSort, RoomTargetResolution, Status,
+    AccountSelection, App, LiveFrameAction, Mode, RoomKey, RoomSort, RoomTargetResolution, Status,
     TIMELINE_LIMIT,
 };
 
@@ -160,11 +160,12 @@ impl App {
             }
         }
         self.rooms.selected = selected_key
+            .as_ref()
             .and_then(|key| {
                 self.rooms
                     .rooms
                     .iter()
-                    .position(|room| RoomKey::from(room) == key)
+                    .position(|room| RoomKey::from(room) == *key)
             })
             .or_else(|| {
                 self.rooms
@@ -199,10 +200,41 @@ impl App {
         if self.space_launch_pending() {
             self.rooms.selected = None;
         }
+        if selected_key.is_some() && self.selected_room().map(RoomKey::from) != selected_key {
+            self.leave_unlisted_room();
+        }
         self.maybe_start_pin_migration();
         self.settle_pending_leaves(read);
         self.note_pending_join_open(read);
         self.recover_title_overflow();
+    }
+
+    /// A room list moved the selection, because the selected room is gone from
+    /// it. What the user was writing belongs to that room: Enter must not send
+    /// it to the next one, which can be another account's. The text is kept as
+    /// the old room's draft. The caller loads the new room's timeline.
+    fn leave_unlisted_room(&mut self) {
+        let replying = self.pending_reply.take().is_some() | self.pending_thread.take().is_some();
+        // These prompts act on a message of the selected room.
+        let prompting = matches!(
+            self.mode,
+            Mode::Editing { .. } | Mode::Reacting { .. } | Mode::Unreacting { .. } | Mode::DateJump
+        );
+        if prompting {
+            self.clear_input_buffer();
+            self.input.react_tab = None;
+            self.mode = Mode::Compose;
+        }
+        if replying || prompting {
+            // The status line still tells the user how to go on with it.
+            self.status = Status::from("canceled: the room is no longer listed".to_owned());
+        }
+        self.thread_panel = None;
+        self.messages.selection = None;
+        self.messages.scroll = usize::MAX;
+        self.last_jump_ts = None;
+        self.sync_draft_on_room_change();
+        self.reset_completion_state();
     }
 
     /// A skipped snapshot cannot discharge overflow newer than the last applied
@@ -366,6 +398,13 @@ impl App {
     }
 
     pub(crate) async fn load_selected_timeline(&mut self) {
+        self.open_selected_timeline(false).await;
+    }
+
+    /// Load the selected room's timeline. With `quiet`, "showing …" does not
+    /// replace what the status line says. A failure is reported either way,
+    /// because it leaves the message pane empty.
+    pub(super) async fn open_selected_timeline(&mut self, quiet: bool) {
         let Some(room) = self.selected_room().cloned() else {
             return;
         };
@@ -384,7 +423,11 @@ impl App {
                     .room_members(room.account_id, &room.room_id)
                     .await
                     .ok();
+                let status = quiet.then(|| self.status.clone());
                 self.apply_timeline_page(&room, page, members.as_deref());
+                if let Some(status) = status {
+                    self.status = status;
+                }
             }
             Err(err) => {
                 if !self.is_mid_command() {
