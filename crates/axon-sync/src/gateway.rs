@@ -22,8 +22,8 @@ use axon_core::{
     AccountDataFrame, AccountNotificationSettings, AccountNotificationSettingsChange,
     AttachmentBody, CreateRoomRequest, Formatted, LiveFrame, MatrixProfile, MediaAttachment,
     MediaSend, MediaSendKind, PowerLevelChanges, PublicRoomSummary, PublicRoomsPage,
-    PublicRoomsQuery, Relation, ResolvedPowerLevels, ResolvedUserLevel, RoomNotificationSetting,
-    RoomNotificationState, RoomPreset,
+    PublicRoomsQuery, Relation, ResolvedPowerLevels, ResolvedUserLevel, RoomDetailSource,
+    RoomDetailsFrame, RoomNotificationSetting, RoomNotificationState, RoomPreset,
 };
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
@@ -2708,7 +2708,8 @@ impl SdkGateway {
     ///
     /// The leave has already succeeded, so the caller bounds this and logs a
     /// failure instead of reporting it. The room then stays listed, and leaving
-    /// it again retries.
+    /// it again retries. That does not help with a room the account has
+    /// forgotten: Synapse refuses this read each time (issue #143).
     pub async fn record_unsynced_departure(
         &self,
         account_id: Uuid,
@@ -2794,11 +2795,20 @@ impl SdkGateway {
             )
             .await
             .map_err(|err| GatewayError::Internal(format!("storing the member event: {err}")))?;
-        Ok(if changes.changed {
-            DepartureRecord::Stored
-        } else {
-            DepartureRecord::Unchanged
-        })
+        if !changes.changed {
+            return Ok(DepartureRecord::Unchanged);
+        }
+        // What `mark_room_state_changes` marks when sync stores this account's
+        // own membership. Its coalescer belongs to the account's sync run, and
+        // one event needs no coalescing.
+        let _ = self
+            .live_tx
+            .send(LiveFrame::RoomDetailsChanged(RoomDetailsFrame {
+                account_id,
+                room_id: room_id.to_string(),
+                sources: [RoomDetailSource::Members, RoomDetailSource::SpaceGraph].into(),
+            }));
+        Ok(DepartureRecord::Stored)
     }
 
     /// Record that the homeserver disowned this room, in both places that
@@ -6994,6 +7004,8 @@ mod disowned_room_tests {
         stored: String,
         /// Whether the room's history is still there after a purge pass.
         history: bool,
+        /// What clients were told to re-read.
+        invalidated: Vec<RoomDetailSource>,
     }
 
     impl AfterLeave {
@@ -7003,6 +7015,7 @@ mod disowned_room_tests {
                 listed: false,
                 stored: "$current".to_owned(),
                 history: true,
+                invalidated: vec![RoomDetailSource::SpaceGraph, RoomDetailSource::Members],
             }
         }
 
@@ -7012,6 +7025,7 @@ mod disowned_room_tests {
                 listed: true,
                 stored: "$joined".to_owned(),
                 history: true,
+                invalidated: Vec::new(),
             }
         }
     }
@@ -7098,6 +7112,7 @@ mod disowned_room_tests {
             ..Default::default()
         };
         let (gateway, _manager) = gateway_configured(client, account_id, config).await;
+        let mut live = gateway.live_tx.subscribe();
         let outcome = gateway.leave(account_id, DEAD_ROOM).await;
         assert!(
             matches!(outcome, Ok(LeaveOutcome::LeftUnsynced)),
@@ -7108,6 +7123,17 @@ mod disowned_room_tests {
             "the leave itself must not read or store the membership"
         );
         let record = gateway.store_departure(account_id, DEAD_ROOM).await.ok();
+        let mut invalidated = Vec::new();
+        while let Ok(frame) = live.try_recv() {
+            let LiveFrame::RoomDetailsChanged(frame) = frame else {
+                panic!("unexpected frame {frame:?}");
+            };
+            assert_eq!(
+                (frame.account_id, frame.room_id.as_str()),
+                (account_id, DEAD_ROOM)
+            );
+            invalidated.extend(frame.sources);
+        }
 
         let listed = listed().await;
         let stored = store
@@ -7128,6 +7154,7 @@ mod disowned_room_tests {
             listed,
             stored,
             history,
+            invalidated,
         }
     }
 
@@ -7183,6 +7210,7 @@ mod disowned_room_tests {
             ((StatusCode::OK, other), None),
             // A homeserver that ignores `format=event`.
             ((StatusCode::OK, json!({ "membership": "leave" })), None),
+            // Synapse, for a room the account has forgotten.
             (
                 (
                     StatusCode::FORBIDDEN,

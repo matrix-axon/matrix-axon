@@ -499,19 +499,23 @@ impl MembershipSender for GatewayAdapter {
             self.gateway.leave(account_id, room_id),
         );
         leave_then_record(self.room_entry_timeout, leave, |timeout| async move {
-            let recorded = self
-                .bounded(
-                    account_id,
-                    timeout,
-                    "recording the departure",
-                    self.gateway.record_unsynced_departure(account_id, room_id),
-                )
-                .await;
+            // Not `bounded`: a timeout here says as much about how long the
+            // leave took, and about Axon's store, as about the homeserver, so
+            // it is not reported to the gate.
+            let recorded = run_bounded(
+                self.gateway
+                    .interactive_call(account_id)
+                    .ignoring_timeouts(),
+                Some(timeout),
+                "recording the departure",
+                self.gateway.record_unsynced_departure(account_id, room_id),
+            )
+            .await;
             if let Err(err) = recorded {
                 tracing::warn!(
                     %account_id, %room_id, error = ?err,
                     "leave: succeeded, but the departure could not be stored; \
-                     the room may stay listed until it is left again"
+                     the room may stay listed"
                 );
             }
         })

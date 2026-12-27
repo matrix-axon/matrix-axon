@@ -101,6 +101,7 @@ The decision above relies on sync to store the local user's leave.
 A new session breaks that: its first sync omits rooms the account has already left.
 If the account left a room while Axon had no working session, `room_state` keeps the old `join` after the next sign-in, and the room stays listed.
 The SDK does not know the room, so most calls for it answer "room not found".
+Kicks and bans do not have this problem on Synapse: a new session's first sync reports those rooms, and Axon hides them (checked on 1.163.0).
 
 Leaving such a room from Axon did not help either.
 The homeserver accepts a leave from an account that is already out, but nothing changes there, so no event follows.
@@ -114,5 +115,8 @@ Leaving the room again retries.
 The read starts only once the leave has succeeded, so it cannot turn that success into an error.
 It gets at most 5 seconds, and never more than what is left of the leave's own timeout, so clients need not wait longer for a leave than before.
 
-This needs the user to act on each room.
-Finding such rooms without that, and rooms the homeserver has purged, is still open in issue #143.
+This has two limits, both still open in issue #143:
+
+- The user must act on each room; Axon does not look for such rooms itself.
+- A room that gives Axon no event to store stays listed however often it is left.
+  Synapse refuses the membership read once the account has forgotten the room (also checked on 1.163.0), and a purged room has no membership to read.
