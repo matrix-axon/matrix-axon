@@ -15,7 +15,7 @@ export type EventDto = components['schemas']['EventDto']
  * `unread_counts.changed`, `room_display_name.changed`, `invite.added`,
  * `invite.removed`, `account_data.changed`, `preferences.changed`,
  * `room_details.changed`, `account.own_identity_changed`,
- * `notification_settings.changed`, `heartbeat`.
+ * `account.state_changed`, `notification_settings.changed`, `heartbeat`.
  */
 export interface LiveFrame {
   /** Namespaced tag, e.g. `timeline.event`. */
@@ -52,6 +52,12 @@ export const ROOM_DETAILS_CHANGED = 'room_details.changed'
 
 /** An account's master key was replaced or its identity warning cleared. */
 export const ACCOUNT_OWN_IDENTITY_CHANGED = 'account.own_identity_changed'
+
+/**
+ * An account was signed in, signed out or deleted, by any client or by its
+ * homeserver (`ws.rs` `ACCOUNT_STATE_CHANGED`, ADR 0154).
+ */
+export const ACCOUNT_STATE_CHANGED = 'account.state_changed'
 
 /** The `type` tag for a newly persisted pending invite (ADR 0091). */
 export const INVITE_ADDED = 'invite.added'

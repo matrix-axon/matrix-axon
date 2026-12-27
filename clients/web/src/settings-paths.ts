@@ -28,6 +28,11 @@ export function encryptionRecoverySettingsPath(
   return `${SETTINGS_ACCOUNTS_PATH}?${query}`
 }
 
+/** The Accounts page with the sign-in form open for a signed-out account. */
+export function signInAgainPath(accountId: string): string {
+  return `${SETTINGS_ACCOUNTS_PATH}?${new URLSearchParams({ signIn: accountId })}`
+}
+
 /** The path that predates ADR 0148 and now redirects (§ 5). */
 export const LEGACY_ACCOUNTS_PATH = '/accounts'
 

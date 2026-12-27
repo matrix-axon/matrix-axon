@@ -23,6 +23,7 @@ const PREFIXED_SPECS = [
   /update-refresh\.spec\.ts/,
   /composer-emoji\.spec\.ts/,
   /room-list-cache\.spec\.ts/,
+  /session-ended\.spec\.ts/,
 ]
 
 /**

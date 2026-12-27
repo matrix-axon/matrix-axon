@@ -1482,11 +1482,18 @@ h2 {
 /* New-build notice (ADR 0087). Only shown when reloading is *not* free, so it
    has to survive being ignored: it sits under the topbar and never traps focus,
    because the update applies itself the next time the app goes idle. */
-.update-banner {
+.update-banner,
+.session-ended-banner {
   flex-wrap: wrap;
 }
 
-.update-banner-actions {
+/* A Matrix ID has no spaces to break at. */
+.session-ended-banner {
+  overflow-wrap: anywhere;
+}
+
+.update-banner-actions,
+.session-ended-banner-actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;

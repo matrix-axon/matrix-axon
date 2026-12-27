@@ -29,10 +29,14 @@ import { isValidRecoveryKey } from '../../recovery-key'
 import { appLocalStorage } from '../../app-base'
 import { SINGLE_PANE_QUERY, useMediaQuery } from '../../layout'
 import { disconnectFromServer } from '../../server-url'
-import { encryptionRecoverySettingsPath } from '../../settings-paths'
+import {
+  SETTINGS_ACCOUNTS_PATH,
+  encryptionRecoverySettingsPath,
+} from '../../settings-paths'
 import { resolveApiBaseUrl, useServices } from '../../services'
 import {
   hasActiveAccount,
+  sessionEnded,
   type Account,
   type SyncState,
 } from '../../stores/accounts'
@@ -61,8 +65,8 @@ import { MatrixOAuthQrGrant } from './accounts/MatrixOAuthQrGrant'
  * everything here must work with no active account.
  */
 export function AccountsPage() {
-  const { query } = useLocation()
-  const { setupRecovery, resetRecovery } = query
+  const { query, route } = useLocation()
+  const { setupRecovery, resetRecovery, signIn } = query
   const compact = useMediaQuery(
     `${SINGLE_PANE_QUERY}, (pointer: coarse) and (max-height: 47.99rem)`,
   )
@@ -132,6 +136,18 @@ export function AccountsPage() {
       setAcquisition({ reactivation: account, method: 'password' }),
     [],
   )
+  // The notice that a homeserver ended a session links here to sign in again
+  // (ADR 0154). The query goes once the form is open, so cancelling, a reload
+  // or Back does not open it again, over a browser sign-in for example.
+  useEffect(() => {
+    if (typeof signIn !== 'string') return
+    const account = accountList.find(
+      (row) => row.account_id === signIn && row.state === 'deactivated',
+    )
+    if (account === undefined) return
+    beginReactivation(account)
+    route(SETTINGS_ACCOUNTS_PATH, true)
+  }, [accountList, beginReactivation, route, signIn])
   // A sign-in that refuses to be cancelled says why on its own tab, which
   // need not be the one on screen when the user cancels.
   const showMethod = useCallback(
@@ -641,6 +657,13 @@ function AccountCard({
       {OWN_IDENTITY_WARNING}
     </p>
   )
+  const endedNotice = sessionEnded(account) && (
+    <p class="trust-warning" role="status">
+      The homeserver ended this account’s session on{' '}
+      {new Date(account.session_rejected_at ?? '').toLocaleString()}. Sign in
+      again to use it here. Its messages are kept.
+    </p>
+  )
   const verifyDevice = active && (
     <button
       type="button"
@@ -966,6 +989,7 @@ function AccountCard({
       {compact ? (
         <>
           {identityWarning}
+          {endedNotice}
           {resumeVerification}
           <div class="account-sections">
             {(active || snapshot !== undefined || insecureDevicesStatus) && (
@@ -1070,6 +1094,7 @@ function AccountCard({
             </div>
           )}
           {identityWarning}
+          {endedNotice}
           <div class="card-actions account-card-actions">
             {signInAgain}
             {verifyDevice}
