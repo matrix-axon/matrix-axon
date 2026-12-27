@@ -40,6 +40,12 @@ const PERSIST_RETRY_DELAYS: [Duration; 4] = [
     Duration::from_secs(5),
 ];
 const SHUTDOWN_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
+/// Bound on [`finish_refresh`]. Longer than the SDK's 30-second limit on the
+/// request itself, so only a stuck task reaches it.
+const REFRESH_LIMIT: Duration = Duration::from_secs(35);
+/// The same bound once the run is cancelled. A logout or a shutdown is waiting
+/// then, and gives the run 30 seconds in all.
+const REFRESH_LIMIT_CANCELLED: Duration = Duration::from_secs(5);
 
 /// Serializes the low-frequency lookup/register/write critical section.
 ///
@@ -511,6 +517,33 @@ fn fingerprint_metadata_json(json: &str) -> Result<String, SyncError> {
     Ok(format!("{:x}", sha2::Sha256::digest(canonical)))
 }
 
+/// Wait for a token refresh that is still running to finish.
+///
+/// The SDK refreshes in a task of its own, which outlives the request that
+/// needed it. The server may already have replaced the stored refresh token,
+/// and may end the session when it sees the old one. Call this after the run's
+/// requests have stopped and before its [`watch_session_changes`] does its
+/// final flush.
+pub(crate) async fn finish_refresh(client: &Client, account_id: Uuid, cancel: &CancellationToken) {
+    let limit = async {
+        tokio::select! {
+            () = tokio::time::sleep(REFRESH_LIMIT) => {}
+            () = async {
+                cancel.cancelled().await;
+                tokio::time::sleep(REFRESH_LIMIT_CANCELLED).await;
+            } => {}
+        }
+    };
+    tokio::select! {
+        biased;
+        () = client.wait_for_token_refresh() => {}
+        () = limit => tracing::warn!(
+            %account_id,
+            "a Matrix OAuth token refresh did not finish before sync stopped; the account may need a new sign-in"
+        ),
+    }
+}
+
 /// Persist the newest OAuth session after every SDK refresh notification.
 ///
 /// The caller creates `changes` before starting sync, closing the normal
@@ -556,12 +589,9 @@ pub(crate) async fn watch_session_changes(
                         &cancel,
                     ).await;
                 }
-                Ok(SessionChange::UnknownToken(_)) => {
-                    tracing::warn!(
-                        %account_id,
-                        "Matrix OAuth session was rejected; account requires a fresh login"
-                    );
-                }
+                // `run_account` ends the run and decides (ADR 0154). There is
+                // nothing new to store.
+                Ok(SessionChange::UnknownToken(_)) => {}
                 Err(broadcast::error::RecvError::Closed) => break,
             }
         }

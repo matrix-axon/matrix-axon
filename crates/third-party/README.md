@@ -241,3 +241,19 @@ Upstream issue [7422](https://github.com/matrix-org/matrix-rust-sdk/issues/7422)
 Run `cargo test -p axon-sync --test room_verification_replies` to check Axon.
 On an upgrade, run `cargo test --locked -p matrix-sdk --features testing --lib sliding_sync` in the patched upstream checkout.
 Remove both patches once a released SDK passes these tests without them.
+
+## Waiting for a token refresh
+
+Apply `token-refresh-wait-sdk.patch` after `verification-replies-sdk.patch` in the SDK crate.
+It adds `Client::wait_for_token_refresh()` to `src/client/mod.rs`, and makes the field that it reads in `src/authentication/mod.rs` visible to the crate.
+
+The SDK runs an OAuth refresh in a task of its own and does not say when one is in progress.
+Axon stops a sync run and drops its client on every restart, logout and shutdown.
+If a refresh is still running then, the server may already have replaced the refresh token that Axon has stored.
+The new one is lost, and a server may answer the old one by ending the session.
+Matrix Authentication Service accepts it as long as the new tokens are unused, but other servers need not.
+Axon therefore waits for the refresh first ([ADR 0154](../../docs/adr/0154-sign-out-accounts-whose-session-ended.md)).
+
+No exact upstream issue was found.
+Run the PostgreSQL-gated tests `cargo test -p axon-sync --lib a_refresh_ -- --ignored` to check Axon.
+Remove the patch once a released SDK can say whether a refresh is in progress.

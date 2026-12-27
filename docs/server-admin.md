@@ -138,6 +138,27 @@ On `/v1/ws`, `account.own_identity_changed` carries the account ID in the envelo
 `identity_replaced` is true when this update observed a replacement key, including when the device is already cross-signed by that identity.
 Clients can re-read the account on reconnect to recover its pending warning.
 
+## When a homeserver ends a session
+
+A homeserver can end Axon's session, for example when its device is signed out from another client or deleted by an admin.
+Axon then signs the account out ([ADR 0154](adr/0154-sign-out-accounts-whose-session-ended.md)).
+It first asks the homeserver a second time, so one stray refusal does not sign anyone out.
+
+The account becomes `deactivated`, and `session_rejected_at` in `GET /v1/accounts` holds the time.
+Its messages and settings are kept.
+Sign in again to resume; Axon gets a new Matrix device, which has to be verified again.
+`session_rejected_at` is null after an ordinary logout, and it is cleared by signing in.
+
+The server log has a warning that names the device:
+
+```text
+homeserver ended this account's session; signed it out until the user signs in again
+```
+
+On `/v1/ws`, `account.state_changed` carries the account ID in the envelope, and `state` and `session_rejected_at` in the payload.
+It is sent for every login, logout and deletion as well.
+Clients can re-read the accounts on reconnect to recover a change they missed.
+
 ## Excluding devices that are not cross-signed
 
 Axon can restrict encrypted message exchange to devices their owners have cross-signed ([ADR 0136](adr/0136-exclude-insecure-devices-msc4153.md)).

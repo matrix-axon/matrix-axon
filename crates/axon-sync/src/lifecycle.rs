@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axon_core::media_attempt::MediaSendsAtLogout;
-use axon_core::{insecure_devices::InsecureDeviceImpact, LiveFrame, SyncConfig};
+use axon_core::{insecure_devices::InsecureDeviceImpact, AccountStateFrame, LiveFrame, SyncConfig};
 use axon_media::MediaCacheHandle;
 use axon_search::IndexHandle;
 use axon_store::{
     Account, AccountState, CommitMatrixOAuthAcquire, FinalizeMatrixOAuthAcquire, Store, StoreError,
 };
+use chrono::{DateTime, Utc};
 use matrix_sdk::authentication::oauth::OAuthSession;
 use matrix_sdk::encryption::recovery::RecoveryError;
 use matrix_sdk::encryption::secret_storage::{SecretStorageError, SecretStore};
@@ -53,6 +54,7 @@ use crate::manager::{ClientManager, ClientRequest};
 use crate::matrix_oauth_grant::MatrixOAuthGrantRegistry;
 use crate::own_identity;
 use crate::redecrypt::{BackupSource, RedecryptContext, RedecryptSummary, SweepScope};
+use crate::session_rejection::{SessionRejection, SessionRejections};
 use crate::sync_health::SyncHealth;
 use crate::verification::{cancel_account_flows, FlowRegistry, VerificationRooms};
 
@@ -420,6 +422,17 @@ pub struct AccountLifecycle {
     /// the account's sends (ADR 0143 section 2). `None` until wired in with
     /// [`with_media_sends`](Self::with_media_sends).
     media_sends: Option<Arc<dyn MediaSendsAtLogout>>,
+}
+
+/// Whether the homeserver still accepts the session that
+/// [`AccountLifecycle::end_session`] is ending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpstreamSession {
+    /// The user is logging out of a working session: use it to settle what it
+    /// can, then invalidate it.
+    Live,
+    /// The homeserver ended it (ADR 0154): requests on it only fail.
+    Ended,
 }
 
 /// Outcome of [`AccountLifecycle::resolve_login_target`], the identity
@@ -1285,7 +1298,9 @@ impl AccountLifecycle {
                 return Err(err);
             }
         };
-        Ok(self.supervise(active))
+        let account_id = self.supervise(active);
+        self.publish_account_state(account_id, AccountState::Active, None);
+        Ok(account_id)
     }
 
     /// Register an already-active account on the engine's ordinary supervised
@@ -1444,6 +1459,7 @@ impl AccountLifecycle {
             own_identity::publish_update(active.account_id, false, false, &self.live_tx);
         }
         let account_id = self.supervise(active);
+        self.publish_account_state(account_id, AccountState::Active, None);
         tracing::info!(
             %flow_id,
             %account_id,
@@ -1606,30 +1622,132 @@ impl AccountLifecycle {
         // client-visible. Safe under the identity lock we hold: the verification
         // watcher takes the same lock for its own write, so it can't clobber this
         // (and on the retry/already-`deactivated` path it re-clears harmlessly).
-        self.store.set_account_verified(account_id, false).await?;
+        let cleared = self.store.set_account_verified(account_id, false).await;
+        // After that write, so a client that reads the account again sees it,
+        // but whether or not it worked: a retry finds the account already
+        // `deactivated` and would not say so.
+        if account.state == AccountState::Active {
+            self.publish_account_state(account_id, AccountState::Deactivated, None);
+        }
+        cleared?;
 
         // Settle the account's asynchronous media sends at the dispatch
         // boundary, and give its sync, still running, a few seconds to bring
         // back the events of the ambiguous ones (ADR 0143 section 2). The
         // row left `active` above, so no new send or event request starts.
+        self.end_session(account_id, UpstreamSession::Live).await?;
+
+        tracing::info!(%account_id, user_id = %account.user_id, "account logged out");
+        Ok(())
+    }
+
+    /// Sign out an account whose homeserver ended its session (ADR 0154): the
+    /// same transition as [`logout`](Self::logout), stamped with the reason, so
+    /// a later sign-in reactivates the same `account_id` with its data.
+    ///
+    /// A no-op if the session was replaced or ended since the report. That is
+    /// decided under the identity lock, so a sign-in or a logout that won the
+    /// race is never undone.
+    pub(crate) async fn sign_out_rejected(
+        &self,
+        rejection: SessionRejection,
+    ) -> Result<(), LifecycleError> {
+        let SessionRejection { account_id, run } = rejection;
+        let Some(account) = self.store.get_account(account_id).await? else {
+            return Ok(());
+        };
+        // Checked before the lock as well, because taking it cancels the
+        // account's device grant, and that may belong to a newer session.
+        if run.is_cancelled() {
+            return Ok(());
+        }
+        let lock = self.lock_for(&account.user_id, &account.homeserver_url);
+        let _guard = self
+            .matrix_oauth_grants
+            .cancel_before_identity_lock(account_id, lock)
+            .await;
+        if run.is_cancelled() {
+            tracing::debug!(%account_id, "ended session was already replaced or logged out");
+            return Ok(());
+        }
+        let Some(rejected_at) = self.store.reject_account_session(account_id).await? else {
+            return Ok(());
+        };
+        self.publish_account_state(account_id, AccountState::Deactivated, Some(rejected_at));
+        tracing::warn!(
+            %account_id,
+            user_id = %account.user_id,
+            device_id = account.device_id.as_deref(),
+            auth_kind = account.auth_kind.as_str(),
+            "homeserver ended this account's session; signed it out until the user signs in again"
+        );
+        self.end_session(account_id, UpstreamSession::Ended).await
+    }
+
+    /// The tail shared by [`logout`](Self::logout) and
+    /// [`sign_out_rejected`](Self::sign_out_rejected), once the row has left
+    /// `active`: settle the account's media sends around stopping its sync, then
+    /// drop its client. The caller holds the identity lock.
+    async fn end_session(
+        &self,
+        account_id: Uuid,
+        upstream: UpstreamSession,
+    ) -> Result<(), LifecycleError> {
         self.stop_media_sends(account_id).await;
-        self.drain_media_send_evidence(account_id).await;
+        // An ended session cannot sync, so there is no evidence to wait for.
+        if upstream == UpstreamSession::Live {
+            self.drain_media_send_evidence(account_id).await;
+        }
 
         // Reap the supervised task (awaiting its drain). A wedged task surfaces
         // as `Draining` and leaves the row `deactivated` for a retry to reap.
         self.reap_task(account_id).await?;
         // With sync stopped, close reconciliation for good on what it did not
-        // resolve, then take + upstream-invalidate the cached client. The
-        // close needs only the store, so the session goes whatever it
-        // returns: a `deactivated` account must not keep a live client. A
-        // failed close is finished by a retry, which the `Deactivated` arm
-        // above lets through, or by the next boot.
+        // resolve, then take the cached client, invalidating its device token
+        // upstream if there is still one. The close needs only the store, so
+        // the session goes whatever it returns: a `deactivated` account must
+        // not keep a live client. A failed close is finished by a logout retry,
+        // which accepts a `deactivated` row, or by the next boot.
         let settled = self.settle_media_sends(account_id).await;
-        self.invalidate_session(account_id).await;
-        settled?;
+        match upstream {
+            UpstreamSession::Live => self.invalidate_session(account_id).await,
+            UpstreamSession::Ended => drop(self.manager.take(account_id).await),
+        }
+        settled
+    }
 
-        tracing::info!(%account_id, user_id = %account.user_id, "account logged out");
-        Ok(())
+    /// Tell connected clients that an account's lifecycle state changed (ADR
+    /// 0154). They re-read `GET /v1/accounts`, so call this after the write.
+    fn publish_account_state(
+        &self,
+        account_id: Uuid,
+        state: AccountState,
+        session_rejected_at: Option<DateTime<Utc>>,
+    ) {
+        // No subscriber is not an error: clients read the state on connecting.
+        let _ = self.live_tx.send(
+            AccountStateFrame {
+                account_id,
+                state: state.as_str(),
+                session_rejected_at: session_rejected_at.map(|at| at.to_rfc3339()),
+            }
+            .into(),
+        );
+    }
+
+    /// Where the supervised tasks report a session their homeserver ended.
+    pub(crate) fn session_rejections(&self) -> SessionRejections {
+        self.manager.session_rejections()
+    }
+
+    /// The engine-wide cancellation token.
+    pub(crate) fn engine_cancel(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
+    /// The engine's task tracker.
+    pub(crate) fn task_tracker(&self) -> &TaskTracker {
+        &self.tracker
     }
 
     /// Acquire E2EE keys for an account from its Secure-Storage (4S) **recovery
@@ -1967,6 +2085,7 @@ impl AccountLifecycle {
             self.store
                 .set_account_state(account_id, AccountState::Deleting)
                 .await?;
+            self.publish_account_state(account_id, AccountState::Deleting, None);
         }
 
         // Its media sends stop first: a running attempt settles now rather
@@ -2113,6 +2232,7 @@ pub(crate) mod tests {
 
     mod insecure_devices;
     mod media_sends;
+    mod session_rejection;
 
     /// A media-cache handle over a throwaway temp directory, for the lifecycle
     /// tests (the delete path calls `purge_account`, which is a no-op when the

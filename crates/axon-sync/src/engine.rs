@@ -54,6 +54,7 @@ use crate::matrix_oauth;
 use crate::matrix_oauth_acquire::MatrixOAuthAcquireEngine;
 use crate::matrix_oauth_grant::{MatrixOAuthGrantEngine, MatrixOAuthGrantRegistry};
 use crate::redecrypt;
+use crate::session_rejection::{self, SessionRejection};
 use crate::sync_health::SyncHealth;
 use crate::verification::{
     active_flow_rooms, cancel_account_flows, new_registry, on_incoming_request,
@@ -64,6 +65,9 @@ use crate::verification::{
 /// Backoff bounds for restarting a failed per-account task.
 const BACKOFF_START: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(60);
+/// How often a run may go offline within [`OFFLINE_FLAP_WINDOW`] before it ends.
+const OFFLINE_FLAP_LIMIT: usize = 5;
+const OFFLINE_FLAP_WINDOW: Duration = Duration::from_secs(10);
 /// Outer process-shutdown budget for all tasks on the engine tracker. This is
 /// deliberately not the lifecycle per-account reap path: HTTP has already drained,
 /// so there are no lifecycle callers waiting on store-dir quiescence, and the
@@ -492,6 +496,13 @@ impl SyncEngine {
         crate::upload_limits::UploadLimits::new(self.manager.clone())
     }
 
+    /// Sign out accounts whose homeserver ends their session (ADR 0154), until
+    /// the engine shuts down. Call it once, with the same fully wired port the
+    /// API uses, so the sign-out also settles the account's media sends.
+    pub fn sign_out_rejected_sessions(&self, lifecycle: AccountLifecycle) {
+        self.tracker.spawn(lifecycle.sign_out_rejected_sessions());
+    }
+
     /// The runtime device-verification port, for the API layer's verify routes.
     /// `axon-server` wraps this in an adapter implementing its `VerificationService`
     /// port. Shares this engine's flow registry, task tracker, and cancel token, so
@@ -643,6 +654,17 @@ pub(crate) fn spawn_supervised(
     }
 }
 
+/// How long to wait after a failed run that lasted `ran_for`, when `backoff` is
+/// next. A run that stayed up for [`BACKOFF_MAX`] worked, so its failure is a
+/// new one and starts over.
+fn backoff_after(ran_for: Duration, backoff: Duration) -> Duration {
+    if ran_for >= BACKOFF_MAX {
+        BACKOFF_START
+    } else {
+        backoff
+    }
+}
+
 /// Supervise a single account: run it, and on failure restart with exponential
 /// backoff until the cancellation token fires.
 #[allow(clippy::too_many_arguments)]
@@ -670,6 +692,7 @@ async fn supervise_account(
             return;
         }
 
+        let started = tokio::time::Instant::now();
         match run_account(
             &store,
             &config,
@@ -693,6 +716,7 @@ async fn supervise_account(
                 return;
             }
             Err(err) => {
+                backoff = backoff_after(started.elapsed(), backoff);
                 // Every failed supervised run currently evicts its cached
                 // client before retrying. Cancel any secret-bearing grant
                 // before waiting for the identity lock its driver holds, then
@@ -736,12 +760,26 @@ async fn supervise_account(
                         .into(),
                     );
                 }
-                tracing::error!(
-                    account_id = %account.account_id,
-                    error = %err,
-                    backoff_secs = backoff.as_secs(),
-                    "account sync task failed; restarting after backoff"
-                );
+                // Signing out cancels this task and waits for it, so another
+                // task does it. Until then this one keeps its backoff, and
+                // reports again if the sign-out failed.
+                if matches!(err, SyncError::SessionRejected) {
+                    manager.session_rejections().report(SessionRejection {
+                        account_id: account.account_id,
+                        run: cancel.clone(),
+                    });
+                    tracing::info!(
+                        account_id = %account.account_id,
+                        "stopped syncing an account whose session ended; signing it out"
+                    );
+                } else {
+                    tracing::error!(
+                        account_id = %account.account_id,
+                        error = %err,
+                        backoff_secs = backoff.as_secs(),
+                        "account sync task failed; restarting after backoff"
+                    );
+                }
             }
         }
 
@@ -2263,6 +2301,27 @@ async fn maybe_resubscribe_verification_rooms(
     *subscribed = desired;
 }
 
+/// Notices when the SDK's offline mode is looping instead of waiting (ADR 0154).
+///
+/// Offline mode resumes sync as soon as `/versions` answers. When sync itself
+/// keeps failing against a homeserver that is reachable, for example while its
+/// token endpoint is down, that is at once, and nothing in the SDK slows it: a
+/// stub homeserver took about a thousand requests a second. A real outage goes
+/// offline once and stays there, so it never reaches the limit.
+#[derive(Debug, Default)]
+struct OfflineFlaps(std::collections::VecDeque<tokio::time::Instant>);
+
+impl OfflineFlaps {
+    /// Record going offline. `true` once the run should end and leave the
+    /// retries to the supervisor's backoff.
+    fn looping(&mut self, now: tokio::time::Instant) -> bool {
+        self.0.push_back(now);
+        self.0
+            .retain(|at| now.duration_since(*at) < OFFLINE_FLAP_WINDOW);
+        self.0.len() >= OFFLINE_FLAP_LIMIT
+    }
+}
+
 /// Run one account's sync to completion: authenticate, start the sync service,
 /// and monitor its state until cancellation (returns `Ok`) or an error/terminal
 /// state (returns `Err`, triggering a supervised restart).
@@ -2303,6 +2362,8 @@ async fn run_account(
     // a gateway that lazily connected this client before the supervisor arrived.
     let oauth_session_changes = (account.auth_kind == AccountAuthKind::OAuth)
         .then(|| client.subscribe_to_session_changes());
+    // The homeserver ending the session, for every kind of account (ADR 0154).
+    let mut session_changes = client.subscribe_to_session_changes();
 
     // Register event persistence before starting the sync service so no events
     // are missed between SyncService::start() and handler registration.
@@ -2453,8 +2514,11 @@ async fn run_account(
 
     // OAuth refresh durability is part of this account run's supervised
     // lifetime. One writer per run serializes snapshots, and teardown drains it
-    // before the cached client can be revoked or replaced.
-    let oauth_session_cancel = cancel.child_token();
+    // before the cached client can be revoked or replaced. Cancelling the run
+    // must not stop the writer directly: teardown first waits for a refresh
+    // that is still running. The guard stops it if this run is dropped instead.
+    let oauth_session_cancel = CancellationToken::new();
+    let _oauth_session_guard = oauth_session_cancel.clone().drop_guard();
     let oauth_session_handle = oauth_session_changes.map(|changes| {
         let store_key = config
             .store_key
@@ -2780,6 +2844,7 @@ async fn run_account(
     // logs a matching "back online" line rather than silently clearing the flag
     // (see the M10-style `/v1/status` sync-health surface this feeds).
     let mut was_offline = false;
+    let mut offline_flaps = OfflineFlaps::default();
 
     // ADR 0030 (issue #241): the room-list service's own state is more granular
     // than `SyncService::State` above — `Running` there means "the underlying
@@ -2822,9 +2887,19 @@ async fn run_account(
         }
     }
 
+    let mut session_refused = false;
     let result = loop {
         tokio::select! {
             _ = cancel.cancelled() => break Ok(()),
+            // The homeserver refused the session. The SDK would keep trying
+            // it, several times a second for an OAuth account: offline mode
+            // takes a refused token refresh for a lost connection. So the run
+            // ends here whether or not the refusal is confirmed below
+            // (ADR 0154).
+            () = session_rejection::refused(&mut session_changes) => {
+                session_refused = true;
+                break Err(SyncError::Sdk("the homeserver refused the session".into()));
+            }
             // A flow started/accepted or a candidate was added: recompute the set.
             _ = sub_rx.recv() => {
                 maybe_resubscribe_verification_rooms(
@@ -2854,6 +2929,11 @@ async fn run_account(
                     if !was_offline {
                         was_offline = true;
                         tracing::warn!(account_id = %account.account_id, "sync service went offline");
+                        if offline_flaps.looping(tokio::time::Instant::now()) {
+                            break Err(SyncError::Sdk(
+                                "sync keeps failing although the homeserver is reachable".into(),
+                            ));
+                        }
                     }
                     continue;
                 }
@@ -2885,6 +2965,8 @@ async fn run_account(
             },
         }
     };
+    // The sync service can report the same refusal first, as its own error.
+    session_refused |= result.is_err() && session_rejection::already_refused(&mut session_changes);
     verification_rooms.unregister(account.account_id, verification_room_run_id);
 
     supplementary_state_cancel.cancel();
@@ -2924,16 +3006,6 @@ async fn run_account(
     // then stop and join the re-decryption queue so it doesn't outlive this run
     // (which would leak a task or duplicate one across a supervised restart).
     sync_service.stop().await;
-    oauth_session_cancel.cancel();
-    if let Some(handle) = oauth_session_handle {
-        if let Err(err) = handle.await {
-            tracing::warn!(
-                account_id = %account.account_id,
-                error = %err,
-                "OAuth session watcher did not shut down cleanly"
-            );
-        }
-    }
     redecrypt_cancel.cancel();
     if let Err(err) = redecrypt_handle.await {
         tracing::warn!(
@@ -3022,6 +3094,27 @@ async fn run_account(
     // reached by token cascade on a single-account stop — this sweep covers both.)
     cancel_account_flows(verifications, account.account_id).await;
 
+    // Nothing else of this run makes requests now. The OAuth session writer
+    // stops last, because the confirmation may refresh the token.
+    let session_ended =
+        session_refused && session_rejection::confirm(&client, account.account_id, cancel).await;
+    if oauth_session_handle.is_some() {
+        matrix_oauth::finish_refresh(&client, account.account_id, cancel).await;
+    }
+    oauth_session_cancel.cancel();
+    if let Some(handle) = oauth_session_handle {
+        if let Err(err) = handle.await {
+            tracing::warn!(
+                account_id = %account.account_id,
+                error = %err,
+                "OAuth session watcher did not shut down cleanly"
+            );
+        }
+    }
+
+    if session_ended {
+        return Err(SyncError::SessionRejected);
+    }
     result
 }
 
@@ -4902,6 +4995,37 @@ mod invite_watcher_tests {
         watcher.stop().await;
         assert_eq!(fixture.candidates(), std::slice::from_ref(&fixture.room_id));
         fixture.finish().await;
+    }
+}
+
+#[cfg(test)]
+mod offline_flap_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_that_stayed_up_resets_the_backoff() {
+        let next = BACKOFF_START * 8;
+        let short = BACKOFF_MAX - Duration::from_millis(1);
+        assert_eq!(backoff_after(short, next), next);
+        assert_eq!(backoff_after(BACKOFF_MAX, next), BACKOFF_START);
+    }
+
+    #[test]
+    fn a_loop_reaches_the_limit_and_separate_outages_do_not() {
+        let start = tokio::time::Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+
+        let mut flaps = OfflineFlaps::default();
+        let looping: Vec<bool> = (0..5).map(|n| flaps.looping(at(n * 100))).collect();
+        assert_eq!(looping, [false, false, false, false, true]);
+
+        // One blip every three seconds, for five minutes.
+        let mut flaps = OfflineFlaps::default();
+        assert!((0..100).all(|n| !flaps.looping(at(n * 3_000))));
+        assert!(
+            flaps.0.len() < OFFLINE_FLAP_LIMIT,
+            "old entries are dropped"
+        );
     }
 }
 

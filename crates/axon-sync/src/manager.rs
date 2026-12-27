@@ -242,6 +242,9 @@ pub struct ClientManager {
     /// Each running account's room-detail acquisition queue (ADR 0126).
     acquisitions: crate::acquisition::RoomDetailAcquisitions,
     room_identity_changes: crate::room_identity::RoomIdentityChanges,
+    /// Sessions the homeserver ended, from the supervisor to the sign-out task
+    /// (ADR 0154).
+    session_rejections: crate::session_rejection::SessionRejections,
     /// Each account's homeserver upload limit (ADR 0143 section 6).
     upload_limits: crate::upload_limits::HomeserverUploadLimitCache,
 }
@@ -260,6 +263,7 @@ impl ClientManager {
             gates: HomeserverGates::default(),
             acquisitions: Default::default(),
             room_identity_changes: Default::default(),
+            session_rejections: Default::default(),
             upload_limits: Default::default(),
         }
     }
@@ -291,6 +295,11 @@ impl ClientManager {
 
     pub(crate) fn room_identity_changes(&self) -> crate::room_identity::RoomIdentityChanges {
         self.room_identity_changes.clone()
+    }
+
+    /// Where the supervisor reports a session the homeserver ended (ADR 0154).
+    pub(crate) fn session_rejections(&self) -> crate::session_rejection::SessionRejections {
+        self.session_rejections.clone()
     }
 
     async fn finish_adoption_cleanup(&self, account_id: Uuid) {

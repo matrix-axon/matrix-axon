@@ -17,6 +17,8 @@ refresh mechanism (MSC2918), but support is not universal.
 **Treat the access token as long-lived for M3.** We store it once and reuse it
 across restarts without proactive refresh.
 
+*(Superseded by ADR 0154: Axon stores no credential to log in with, so it signs the account out and the user signs in again.)*
+
 **Recover from revocation by re-authenticating.** When the SDK reports
 `M_UNKNOWN_TOKEN` (HTTP 401) — the token was invalidated — the correct recovery is
 to re-login from the provisioned credential (if one is configured), update the

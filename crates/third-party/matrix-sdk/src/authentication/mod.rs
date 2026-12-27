@@ -87,7 +87,7 @@ pub(crate) struct AuthCtx {
     pub(crate) handle_refresh_tokens: bool,
 
     /// Lock making sure we're only doing one token refresh at a time.
-    refresh_token_lock: Arc<AsyncMutex<Result<(), RefreshTokenError>>>,
+    pub(crate) refresh_token_lock: Arc<AsyncMutex<Result<(), RefreshTokenError>>>,
 
     /// Session change publisher. Allows the subscriber to handle changes to the
     /// session such as logging out when the access token is invalid or

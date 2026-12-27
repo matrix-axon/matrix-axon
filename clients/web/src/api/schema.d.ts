@@ -3108,8 +3108,20 @@ export interface components {
              */
             own_identity_changed?: boolean;
             /**
-             * @description Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-             *     read can return any state.
+             * @description When the homeserver ended this account's session, RFC 3339 (ADR 0154).
+             *     Set only on a `deactivated` account that Axon signed out because the
+             *     homeserver no longer accepts its session, for example after its device
+             *     was deleted from another client. `null` after an ordinary logout, and
+             *     again once the account signs in. A client uses it to say why the
+             *     account is signed out and to offer signing in again. Changes to it are
+             *     pushed on `/v1/ws` as `account.state_changed`.
+             *     Current servers always send this field. Treat it as null when absent on
+             *     an older server.
+             */
+            session_rejected_at?: string | null;
+            /**
+             * @description Lifecycle state. The list endpoint returns `active` and `deactivated`
+             *     accounts; a by-id read can return any state.
              */
             state: components["schemas"]["AccountStateDto"];
             /**
@@ -3210,8 +3222,20 @@ export interface components {
                  */
                 own_identity_changed?: boolean;
                 /**
-                 * @description Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-                 *     read can return any state.
+                 * @description When the homeserver ended this account's session, RFC 3339 (ADR 0154).
+                 *     Set only on a `deactivated` account that Axon signed out because the
+                 *     homeserver no longer accepts its session, for example after its device
+                 *     was deleted from another client. `null` after an ordinary logout, and
+                 *     again once the account signs in. A client uses it to say why the
+                 *     account is signed out and to offer signing in again. Changes to it are
+                 *     pushed on `/v1/ws` as `account.state_changed`.
+                 *     Current servers always send this field. Treat it as null when absent on
+                 *     an older server.
+                 */
+                session_rejected_at?: string | null;
+                /**
+                 * @description Lifecycle state. The list endpoint returns `active` and `deactivated`
+                 *     accounts; a by-id read can return any state.
                  */
                 state: components["schemas"]["AccountStateDto"];
                 /**
@@ -4488,8 +4512,20 @@ export interface components {
                  */
                 own_identity_changed?: boolean;
                 /**
-                 * @description Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-                 *     read can return any state.
+                 * @description When the homeserver ended this account's session, RFC 3339 (ADR 0154).
+                 *     Set only on a `deactivated` account that Axon signed out because the
+                 *     homeserver no longer accepts its session, for example after its device
+                 *     was deleted from another client. `null` after an ordinary logout, and
+                 *     again once the account signs in. A client uses it to say why the
+                 *     account is signed out and to offer signing in again. Changes to it are
+                 *     pushed on `/v1/ws` as `account.state_changed`.
+                 *     Current servers always send this field. Treat it as null when absent on
+                 *     an older server.
+                 */
+                session_rejected_at?: string | null;
+                /**
+                 * @description Lifecycle state. The list endpoint returns `active` and `deactivated`
+                 *     accounts; a by-id read can return any state.
                  */
                 state: components["schemas"]["AccountStateDto"];
                 /**

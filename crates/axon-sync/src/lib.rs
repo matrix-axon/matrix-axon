@@ -65,6 +65,7 @@ mod room_details;
 mod room_identity;
 mod room_modes;
 mod room_sweep;
+mod session_rejection;
 mod state_redaction;
 mod supplementary_state;
 mod sync_health;

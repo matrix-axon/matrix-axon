@@ -65,6 +65,10 @@ pub enum LiveFrame {
     /// connected client update its per-account status without polling
     /// `GET /v1/accounts`.
     SyncStateChanged(SyncStateFrame),
+    /// An account signed in, signed out, or started being deleted (ADR 0154).
+    /// Lets every connected client follow a change another client made, or one
+    /// Axon made because the homeserver ended the session.
+    AccountStateChanged(AccountStateFrame),
     /// A pending invite was added or its display fields changed (ADR 0091).
     InviteAdded(InviteAddedFrame),
     /// A pending invite is gone — accepted, rejected, or withdrawn (ADR 0091).
@@ -149,6 +153,12 @@ impl From<RoomDetailsFrame> for LiveFrame {
 impl From<SyncStateFrame> for LiveFrame {
     fn from(frame: SyncStateFrame) -> Self {
         LiveFrame::SyncStateChanged(frame)
+    }
+}
+
+impl From<AccountStateFrame> for LiveFrame {
+    fn from(frame: AccountStateFrame) -> Self {
+        LiveFrame::AccountStateChanged(frame)
     }
 }
 
@@ -291,6 +301,20 @@ pub struct SyncStateFrame {
     pub account_id: Uuid,
     /// The new state: `"connecting"`, `"syncing"`, `"ready"`, or `"offline"`.
     pub sync_state: &'static str,
+}
+
+/// An account's lifecycle transition (ADRs 0022 and 0154). `GET /v1/accounts`
+/// is the source of truth: a client re-reads it on this frame.
+#[derive(Debug, Clone)]
+pub struct AccountStateFrame {
+    /// Axon account whose lifecycle state changed.
+    pub account_id: Uuid,
+    /// The new state: `"active"`, `"deactivated"` or `"deleting"`, as in
+    /// `AccountDto.state`.
+    pub state: &'static str,
+    /// When the homeserver ended the session, RFC 3339, if that is why the
+    /// account is signed out. `None` for every other transition.
+    pub session_rejected_at: Option<String>,
 }
 
 /// Live change to an account's own cross-signing identity (ADR 0136).

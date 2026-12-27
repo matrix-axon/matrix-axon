@@ -2661,8 +2661,8 @@ pub struct AccountDto {
     pub homeserver_url: String,
     /// Device ID of axon's current session, once it has logged in.
     pub device_id: Option<String>,
-    /// Lifecycle state. The list endpoint returns only `active` accounts; a by-id
-    /// read can return any state.
+    /// Lifecycle state. The list endpoint returns `active` and `deactivated`
+    /// accounts; a by-id read can return any state.
     pub state: AccountStateDto,
     /// Whether axon's own device is currently cross-signed (orthogonal to
     /// `state`), derived from the SDK and kept fresh by the verification watcher
@@ -2702,6 +2702,17 @@ pub struct AccountDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(required = false, nullable = false)]
     pub media_upload_limit: Option<MediaUploadLimitDto>,
+    /// When the homeserver ended this account's session, RFC 3339 (ADR 0154).
+    /// Set only on a `deactivated` account that Axon signed out because the
+    /// homeserver no longer accepts its session, for example after its device
+    /// was deleted from another client. `null` after an ordinary logout, and
+    /// again once the account signs in. A client uses it to say why the
+    /// account is signed out and to offer signing in again. Changes to it are
+    /// pushed on `/v1/ws` as `account.state_changed`.
+    /// Current servers always send this field. Treat it as null when absent on
+    /// an older server.
+    #[schema(required = false)]
+    pub session_rejected_at: Option<String>,
     /// Row creation time, RFC 3339.
     pub created_at: String,
     /// Last update time, RFC 3339.
@@ -2765,6 +2776,7 @@ impl AccountDto {
             sync_state,
             backup,
             media_upload_limit,
+            session_rejected_at: a.session_rejected_at.map(|at| at.to_rfc3339()),
             created_at: a.created_at.to_rfc3339(),
             updated_at: a.updated_at.to_rfc3339(),
         }

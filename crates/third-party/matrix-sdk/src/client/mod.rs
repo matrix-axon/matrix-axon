@@ -1931,6 +1931,16 @@ impl Client {
         Ok(())
     }
 
+    /// Wait until no token refresh is in progress. Does not start one.
+    ///
+    /// An OAuth 2.0 refresh runs in its own task, so it outlives the request
+    /// that needed it. Call this before giving up a client whose session is
+    /// stored elsewhere: afterwards [`Client::session_tokens()`] returns the
+    /// tokens of the last refresh.
+    pub async fn wait_for_token_refresh(&self) {
+        drop(self.auth_ctx().refresh_token_lock.lock().await);
+    }
+
     /// Log out the current session using the proper authentication API.
     ///
     /// Once the session is logged out, the background work of the
