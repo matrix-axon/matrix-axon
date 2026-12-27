@@ -38,6 +38,9 @@ The supervised task listens for it on every account, whatever its kind of sessio
    If the homeserver accepts the session, fails, or does not answer within 15 seconds, the account stays signed in and the supervisor retries with its usual backoff.
 
 The writer that stores rotated OAuth tokens runs until step 3 is over, because `whoami` may refresh the token.
+Every run of an OAuth account also waits for a refresh that is still in progress before that writer stops.
+matrix-sdk refreshes in a task of its own, so the server may already have replaced a token that Axon still has stored, and may end the session when it sees the old one.
+The wait lasts as long as the SDK allows the request, or five seconds once a logout or a shutdown is waiting.
 
 ### Signing out
 

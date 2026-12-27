@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axon_core::LiveFrame;
-use axon_store::AccountAuthKind;
+use axon_store::{AccountAuthKind, StoredAccountSession};
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -31,6 +31,16 @@ struct Homeserver {
     session: Mutex<Session>,
     /// Refuse this many requests, then follow `session`.
     refuse_next: AtomicUsize,
+    /// The number in the newest tokens, `access-N` and `refresh-N`. Refreshing
+    /// replaces both, and only the newest refresh token works.
+    issued: AtomicUsize,
+    /// Access tokens with a lower number have expired.
+    oldest_access: AtomicUsize,
+    /// Refuse this many refreshes, then follow `session`.
+    refuse_refreshes: AtomicUsize,
+    refused_refreshes: AtomicUsize,
+    /// How long the answer to a refresh takes. The tokens are replaced at once.
+    refresh_delay: Mutex<Duration>,
     /// Requests that carried an access token, or tried to refresh one.
     authenticated: AtomicUsize,
     synced: AtomicUsize,
@@ -39,6 +49,47 @@ struct Homeserver {
 impl Homeserver {
     fn set(&self, session: Session) {
         *self.session.lock().unwrap() = session;
+    }
+
+    /// Expire the access token, and answer the refresh that follows slowly.
+    fn expire_access_token(&self, refresh_delay: Duration) {
+        *self.refresh_delay.lock().unwrap() = refresh_delay;
+        self.oldest_access
+            .store(self.issued.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+    }
+
+    /// Answer a refresh the way a server that rotates refresh tokens does.
+    async fn refresh(&self, form: &str) -> Response {
+        let current = self.issued.load(Ordering::SeqCst);
+        let is_current = form
+            .split('&')
+            .any(|field| field == format!("refresh_token=refresh-{current}"));
+        if take_one(&self.refuse_refreshes) || !is_current {
+            self.refused_refreshes.fetch_add(1, Ordering::SeqCst);
+            return invalid_grant();
+        }
+        let next = current + 1;
+        self.issued.store(next, Ordering::SeqCst);
+        let delay = *self.refresh_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
+        Json(json!({
+            "access_token": format!("access-{next}"),
+            "refresh_token": format!("refresh-{next}"),
+            "token_type": "Bearer",
+            "expires_in": 300,
+        }))
+        .into_response()
+    }
+
+    /// Whether the request carries an access token that has not expired.
+    fn has_live_token(&self, request: &Request) -> bool {
+        let number = request
+            .headers()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer access-"))
+            .and_then(|number| number.parse::<usize>().ok());
+        number.is_none_or(|number| number >= self.oldest_access.load(Ordering::SeqCst))
     }
 
     fn requests(&self) -> usize {
@@ -81,28 +132,18 @@ impl Homeserver {
         hs.authenticated.fetch_add(1, Ordering::SeqCst);
         if path == "/token" {
             return match session {
-                Session::Accepted => Json(json!({
-                    "access_token": "access-2",
-                    "refresh_token": "refresh-2",
-                    "token_type": "Bearer",
-                    "expires_in": 300,
-                }))
-                .into_response(),
-                Session::Ended => (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error": "invalid_grant"})),
-                )
-                    .into_response(),
+                Session::Accepted => {
+                    let form = axum::body::to_bytes(request.into_body(), 64 * 1024)
+                        .await
+                        .unwrap();
+                    hs.refresh(std::str::from_utf8(&form).unwrap()).await
+                }
+                Session::Ended => invalid_grant(),
                 Session::RefreshUnavailable => StatusCode::SERVICE_UNAVAILABLE.into_response(),
             };
         }
-        let refuse_once = hs
-            .refuse_next
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok();
-        if refuse_once || session != Session::Accepted {
+        if take_one(&hs.refuse_next) || session != Session::Accepted || !hs.has_live_token(&request)
+        {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({"errcode": "M_UNKNOWN_TOKEN", "error": "Token is not active"})),
@@ -120,6 +161,22 @@ impl Homeserver {
         }
         Json(json!({"one_time_key_counts": {"signed_curve25519": 50}})).into_response()
     }
+}
+
+/// Use up one of the `left` refusals, if there are any.
+fn take_one(left: &AtomicUsize) -> bool {
+    left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    })
+    .is_ok()
+}
+
+fn invalid_grant() -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({"error": "invalid_grant"})),
+    )
+        .into_response()
 }
 
 /// Poll until `check` holds. Generous, because the checks normally pass well
@@ -161,6 +218,11 @@ impl Fixture {
             user_id: format!("@ended-{}:localhost", Uuid::new_v4().simple()),
             session: Mutex::new(session),
             refuse_next: AtomicUsize::new(0),
+            issued: AtomicUsize::new(1),
+            oldest_access: AtomicUsize::new(1),
+            refuse_refreshes: AtomicUsize::new(0),
+            refused_refreshes: AtomicUsize::new(0),
+            refresh_delay: Mutex::new(Duration::ZERO),
             authenticated: AtomicUsize::new(0),
             synced: AtomicUsize::new(0),
         });
@@ -363,6 +425,59 @@ async fn a_failed_refresh_keeps_the_account_signed_in() {
     let account = fx.account().await;
     assert_eq!(account.state, AccountState::Active);
     assert_eq!(account.session_rejected_at, None);
+    fx.finish().await;
+}
+
+/// The confirmation gives up on a refresh that takes too long, but the new
+/// token still has to be stored: the homeserver no longer accepts the old one.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_refresh_that_outlives_the_confirmation_keeps_the_account_signed_in() {
+    let fx = Fixture::new(AccountAuthKind::OAuth, Session::Accepted).await;
+    fx.start().await;
+    fx.hs.wait_for_syncs(2).await;
+
+    fx.hs.refuse_refreshes.store(1, Ordering::SeqCst);
+    fx.hs.expire_access_token(Duration::from_secs(4));
+    fx.hs.wait_for_syncs(3).await;
+    let account = fx.account().await;
+    assert_eq!(account.state, AccountState::Active);
+    assert_eq!(account.session_rejected_at, None);
+    assert_eq!(
+        fx.hs.refused_refreshes.load(Ordering::SeqCst),
+        1,
+        "used a refresh token that had been replaced"
+    );
+    fx.finish().await;
+}
+
+/// Stopping Axon while a refresh is on its way must not lose the new token.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_refresh_in_progress_at_shutdown_is_stored() {
+    let fx = Fixture::new(AccountAuthKind::OAuth, Session::Accepted).await;
+    fx.start().await;
+    fx.hs.wait_for_syncs(2).await;
+
+    fx.hs.expire_access_token(Duration::from_secs(1));
+    eventually("the homeserver replaces the token", || async {
+        fx.hs.issued.load(Ordering::SeqCst) == 2
+    })
+    .await;
+    fx.lc.cancel.cancel();
+    fx.lc.tracker.close();
+    fx.lc.tracker.wait().await;
+    let stored = fx
+        .lc
+        .store
+        .account_session(fx.account_id, "test-key")
+        .await
+        .unwrap()
+        .unwrap();
+    let StoredAccountSession::OAuth { refresh_token, .. } = stored else {
+        panic!("an OAuth account keeps its kind of session");
+    };
+    assert_eq!(refresh_token, "refresh-2");
     fx.finish().await;
 }
 

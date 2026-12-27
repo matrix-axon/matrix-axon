@@ -38,8 +38,8 @@ const CONFIRM_DELAY: Duration = Duration::from_secs(5);
 const CONFIRM_DELAY: Duration = Duration::from_millis(50);
 
 /// Bound on the confirming request, including the SDK's own retries and a token
-/// refresh. Timing out is safe for the refresh: the SDK detaches it, so a
-/// rotated token still reaches the session writer.
+/// refresh. A refresh that takes longer carries on in the SDK, and the run
+/// waits for it before its session writer stops.
 #[cfg(not(test))]
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(test)]

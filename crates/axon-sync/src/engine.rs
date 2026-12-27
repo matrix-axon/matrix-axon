@@ -755,13 +755,18 @@ async fn supervise_account(
                         account_id: account.account_id,
                         run: cancel.clone(),
                     });
+                    tracing::info!(
+                        account_id = %account.account_id,
+                        "stopped syncing an account whose session ended; signing it out"
+                    );
+                } else {
+                    tracing::error!(
+                        account_id = %account.account_id,
+                        error = %err,
+                        backoff_secs = backoff.as_secs(),
+                        "account sync task failed; restarting after backoff"
+                    );
                 }
-                tracing::error!(
-                    account_id = %account.account_id,
-                    error = %err,
-                    backoff_secs = backoff.as_secs(),
-                    "account sync task failed; restarting after backoff"
-                );
             }
         }
 
@@ -2496,8 +2501,11 @@ async fn run_account(
 
     // OAuth refresh durability is part of this account run's supervised
     // lifetime. One writer per run serializes snapshots, and teardown drains it
-    // before the cached client can be revoked or replaced.
-    let oauth_session_cancel = cancel.child_token();
+    // before the cached client can be revoked or replaced. Cancelling the run
+    // must not stop the writer directly: teardown first waits for a refresh
+    // that is still running. The guard stops it if this run is dropped instead.
+    let oauth_session_cancel = CancellationToken::new();
+    let _oauth_session_guard = oauth_session_cancel.clone().drop_guard();
     let oauth_session_handle = oauth_session_changes.map(|changes| {
         let store_key = config
             .store_key
@@ -3077,6 +3085,9 @@ async fn run_account(
     // stops last, because the confirmation may refresh the token.
     let session_ended =
         session_refused && session_rejection::confirm(&client, account.account_id, cancel).await;
+    if oauth_session_handle.is_some() {
+        matrix_oauth::finish_refresh(&client, account.account_id, cancel).await;
+    }
     oauth_session_cancel.cancel();
     if let Some(handle) = oauth_session_handle {
         if let Err(err) = handle.await {
