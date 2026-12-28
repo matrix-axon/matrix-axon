@@ -7433,6 +7433,26 @@
               }
             }
           },
+          "429": {
+            "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying, when supplied"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream homeserver error",
             "content": {
@@ -8164,6 +8184,16 @@
           },
           "429": {
             "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying, when supplied"
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
@@ -8299,6 +8329,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SendConflictResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying, when supplied"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

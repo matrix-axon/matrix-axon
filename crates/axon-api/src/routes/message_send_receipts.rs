@@ -2,7 +2,7 @@
 
 use std::{future::Future, sync::Arc};
 
-use axon_store::{MessageSendKey, MessageSendReservation, Store};
+use axon_store::{MessageSendKey, MessageSendReceipt, MessageSendReservation, Store};
 use axum::extract::State;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -47,8 +47,7 @@ where
                 return Err(ApiError::not_found(format!("no such account: {account_id}")));
             }
             MessageSendReservation::AlreadyReserved => {
-                let receipt = store.message_send_receipt(&key).await?
-                    .ok_or_else(ApiError::send_outcome_unconfirmed)?;
+                let receipt = read_reserved_receipt(&store, &key).await?;
                 if receipt.fingerprint.as_slice() != fingerprint.as_slice() {
                     return Err(ApiError::conflict("txn_id was already used for a different send"));
                 }
@@ -99,7 +98,7 @@ where
                 tracing::warn!(%account_id, %room_id, %txn_id, %receipt_id, status, code,
                     "message send outcome unconfirmed");
                 let key = MessageSendKey { account_id, room_id: &room_id, txn_id };
-                confirmed(store.message_send_receipt(&key).await?.and_then(|row| row.event_id))
+                confirmed(read_reserved_receipt(&store, &key).await?.event_id)
             }
         }
     })
@@ -108,6 +107,24 @@ where
         tracing::warn!(%account_id, %receipt_id, cancelled = error.is_cancelled(), "message send task ended");
         ApiError::send_outcome_unconfirmed()
     })?
+}
+
+// Once a reservation exists, a failed read leaves its outcome unknown.
+async fn read_reserved_receipt(
+    store: &Store,
+    key: &MessageSendKey<'_>,
+) -> Result<MessageSendReceipt, ApiError> {
+    store
+        .message_send_receipt(key)
+        .await
+        .map_err(|error| {
+            tracing::warn!(
+                account_id = %key.account_id, room_id = %key.room_id, txn_id = %key.txn_id,
+                reason = error.diagnostic_reason(), "could not read reserved message send receipt"
+            );
+            ApiError::send_outcome_unconfirmed()
+        })?
+        .ok_or_else(ApiError::send_outcome_unconfirmed)
 }
 
 fn confirmed(event_id: Option<String>) -> SendResponse {
@@ -173,7 +190,8 @@ pub async fn get_message_send_receipt(
         (status = 404, description = "Account, room or upload not found", body = crate::response::ErrorResponse),
         (status = 409, description = "Trust refusal, different request for this transaction, or unconfirmed outcome", body = crate::response::SendConflictResponse),
         (status = 413, description = "Message or preview is too large", body = crate::response::ErrorResponse),
-        (status = 429, description = "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.", body = crate::response::ErrorResponse),
+        (status = 429, description = "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.", body = crate::response::ErrorResponse,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying, when supplied"))),
         (status = 502, description = "Send preparation failed upstream or Matrix refused the event. The same transaction may be retried.", body = crate::response::ErrorResponse),
         (status = 503, description = "Account or preview send slot unavailable before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),
         (status = 504, description = "Send preparation timed out before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),

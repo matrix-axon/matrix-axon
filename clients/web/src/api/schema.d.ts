@@ -14006,6 +14006,17 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before retrying, when supplied */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Upstream homeserver error */
             502: {
                 headers: {
@@ -14501,6 +14512,8 @@ export interface operations {
             /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
             429: {
                 headers: {
+                    /** @description Seconds to wait before retrying, when supplied */
+                    "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -14604,6 +14617,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SendConflictResponse"];
+                };
+            };
+            /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before retrying, when supplied */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
             /** @description Upstream failure */

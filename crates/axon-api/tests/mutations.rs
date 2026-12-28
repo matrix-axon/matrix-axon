@@ -167,6 +167,55 @@ async fn message_send_receipt_releases_pre_dispatch_refusals() {
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn message_send_receipt_releases_after_internal_preview_claim_failure() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@receipt-{}:localhost", Uuid::new_v4()),
+            "https://localhost",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/accounts/{}/rooms/!room:localhost", account.account_id);
+    let txn = Uuid::new_v4();
+    let request = json!({
+        "body": "https://example.org",
+        "txn_id": txn,
+        "url_previews": [{
+            "matched_url": "https://example.org",
+            "image_upload_id": Uuid::new_v4(),
+        }],
+    });
+    let sender = Arc::new(StubSender::ok("$delivered"));
+    let failing = app_with_uploads(
+        store.clone(),
+        sender.clone(),
+        Arc::new(StubUploads::failing(UploadOutcome::Internal(
+            "could not read staged image".into(),
+        ))),
+    );
+    let response = send(
+        &failing,
+        "POST",
+        &format!("{path}/send"),
+        Some(request.clone()),
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(sender.calls().is_empty());
+
+    let working = app(store, sender.clone());
+    let receipt = send(&working, "GET", &format!("{path}/send-status/{txn}"), None).await;
+    assert_eq!(receipt.0, StatusCode::NOT_FOUND);
+    assert_eq!(receipt.1["error"]["code"], "message_send_not_found");
+    let retry = send(&working, "POST", &format!("{path}/send"), Some(request)).await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(retry.1["data"]["event_id"], "$delivered");
+    assert_eq!(sender.calls().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn media_send_status_requires_exact_own_event_in_the_room() {
     let store = store().await;
     let sender = format!("@media-{}:localhost", Uuid::new_v4());
@@ -441,7 +490,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{
     Call, Outcome, StubDeviceList, StubLifecycle, StubMediaProxy, StubSender, StubTokenVerifier,
-    StubTrust, StubUploads, StubVerification, TEST_TOKEN,
+    StubTrust, StubUploads, StubVerification, UploadOutcome, TEST_TOKEN,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt; // for `oneshot`

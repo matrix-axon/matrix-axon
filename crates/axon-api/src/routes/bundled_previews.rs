@@ -158,7 +158,9 @@ pub(super) async fn send(
         tracing::debug!(%account_id, %room_id, preview_count = request.previews.len(), "preview-aware send started");
         let mut claims = Claims::new(uploads.clone(), account_id, &room_id);
         let result = async {
-            let previews = claim_previews(&*uploads, account_id, &request.previews, &mut claims.ids).await?;
+            let previews = claim_previews(&*uploads, account_id, &request.previews, &mut claims.ids)
+                .await
+                .map_err(ApiError::reject_send)?;
             let attachment = match &request.media {
                 Some(media) => {
                     let attachment = super::media_send::claim_attachment(
