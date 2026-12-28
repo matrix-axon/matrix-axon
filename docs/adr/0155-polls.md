@@ -5,11 +5,12 @@ Builds on the relation handling of milestone 8, [ADR 0113](0113-remote-push-for-
 
 ## Context
 
-Axon stores and decrypts poll events, but neither client shows them.
-The web client hides them as unsupported events without a body, and the TUI shows them only with `show_state_events` on.
+Axon stores and decrypts poll events, but neither client shows a poll.
+The web client hides events without a body, which covers poll starts and votes, and the TUI shows them only with `show_state_events` on.
 A poll still raises the room's unread message count, because matrix-sdk counts poll starts and ends as unread.
 So a poll can leave an unread mark with nothing on screen to explain it.
-Polls also have no `content.body`, so search, room previews and mobile push skip them.
+Poll starts also have no `content.body`, so search, room previews and mobile push skip them.
+Ends sent by Element Web do have one, so Axon already stores, indexes and shows their text, whoever sent them.
 
 ### Polls are accepted, but not in the specification
 
@@ -47,20 +48,22 @@ The reader also accepts `m.poll.disclosed` and `m.poll.undisclosed`, the stable 
 
 ### 2. The server counts the votes
 
-The rules live in one pure function in the server:
+The rules live in one place in the server and apply in this order:
 
-- Only a sender's latest response counts, by `origin_server_ts`, with the store `id` breaking ties.
-  This holds even if that response is invalid.
-- A response naming an unknown answer is spoiled: the sender has no vote.
-- Selections are cut to `max_selections`, and repeats count once.
-  An empty selection withdraws the vote.
-- A redacted response is ignored, so the sender's previous one counts again.
-- Responses after the closing time are ignored.
-- The closing time is the `origin_server_ts` of the first valid end event.
-  An end is valid if it is not redacted and its sender started the poll or has the power to redact other people's messages.
-- Answers after the twentieth are dropped.
+1. Only responses and ends in the start's own room are considered, as with edits and reactions.
+2. The poll closes at the `origin_server_ts` of the first valid end event.
+   An end is valid if it is not redacted and its sender started the poll or has the power, in that room, to redact other people's messages.
+3. Redacted responses, and responses later than the closing time, are dropped as if never sent.
+4. Of what is left, each sender's latest response is picked, by `origin_server_ts`, with the store `id` breaking ties.
+5. Only then is that response checked.
+   One naming an unknown answer is spoiled: the sender has no vote, and their earlier responses do not come back.
+   Selections are cut to `max_selections`, and repeats count once.
+   An empty selection withdraws the vote.
 
-The query picks each sender's latest response before any cap applies.
+Step 3 has to come before step 4: someone who voted in time and again after the close keeps the first vote.
+Answers after the twentieth are dropped from the poll, so a vote for one is spoiled.
+
+Any cap on the number of responses applies after step 4.
 Reading a capped list of raw responses would let one person's repeated votes push out someone else's.
 
 Two existing pieces look reusable and are not:
@@ -78,12 +81,13 @@ Two existing pieces look reusable and are not:
 - `my_answers`, the account's own current vote;
 - `voter_count`, and a count per answer;
 - `closed_at` and `end_event_id`, once closed;
+- `thread_root`, if the start is in a thread;
 - `undecryptable_count` (section 5).
 
 An end row describes the poll it points at.
 A client shows the row only if it is that poll's `end_event_id`, which hides ends from people not allowed to close it.
 
-`GET /v1/accounts/{account_id}/events/{event_id}/poll` returns the same object, plus who voted for each answer.
+`GET /v1/accounts/{account_id}/events/{event_id}/poll` returns the same object, plus who voted for each answer where section 4 allows it.
 Voter lists stay off the timeline so that a busy poll does not grow every page that contains it.
 
 Timeline reads fill `poll` with one extra query per page, and only when the page has a poll row.
@@ -92,23 +96,49 @@ Timeline reads fill `poll` with one extra query per page, and only when the page
 Response rows are dropped from the timeline, room previews and the search index, as reactions are.
 The exclusion is repeated in each of those queries today, so they change together.
 
-**Text.** The poll's fallback text is stored as `decrypted_body_text` for start and end rows, at ingestion and at re-decryption.
-A migration fills it for existing rows and queues them in `search_outbox`.
+**Redacted polls.** Once the start is redacted, no row has a `poll` object, neither the start's nor any end's.
+The poll endpoint, votes and ends return `404`.
+The redaction masking in `TIMELINE_SELECT` covers only `content` and `decrypted_body_text`, so the poll query checks for the redaction itself.
+An end row also has no `poll` if its start is missing or not decrypted, and clients hide it.
+
+**Threads.** A poll's closing row belongs where the poll is.
+An end event has only its `m.reference` to the start, and the specification places such an event by following its relation, so the end of a threaded poll is in that thread.
+
+- `thread_timeline` selects only `m.thread` members today.
+  It gains the end rows whose start is a member of the thread, under the same cursor, read through a partial index on end rows.
+- The room timeline still returns those rows, as it does thread members.
+  Clients use `poll.thread_root` to keep them out of the main view.
+- The end does not count towards a thread's `reply_count` or latest reply.
+
+**Text.** The poll's fallback text is stored as `decrypted_body_text` for start rows, at ingestion and at re-decryption.
 Search and reply quotes then work, and a web client that predates polls shows the question and answers as text.
 Room previews also need the start type added to their `m.room.message` filter.
 The edit query reads `m.new_content.body`, which an edited poll lacks, so it has to read the poll text too or an edited poll keeps its old text.
 
+A migration fills the text for existing start rows and queues them in `search_outbox`.
+It also updates `room_summaries` for their rooms, or a room whose latest activity is an old poll would keep its old place in the list.
+
+End rows get no stored text, even when the event has a `body`.
+Any member can send an end event saying anything, such as a false winner, and whether it is valid depends on the start and the power levels, which may not be known at ingestion and can change later.
+Stored text reaches search, reply quotes, room activity and older clients without that check.
+So ingestion and re-decryption skip the body of both end types, and the migration clears the text already stored, queues those rows in `search_outbox` and recomputes `room_summaries` for their rooms.
+
+Clients word the closing row, and any quote of it, from `poll`, and never show the event's own text.
+Ends are therefore not searchable and do not move a room up the list.
+A client that predates polls hides them, including the Element Web ones it shows today.
+
 ### 4. Hidden results
 
-While a poll with hidden results is open, the server leaves out the count per answer and the voter lists.
+While an undisclosed poll is open, the server leaves out the count per answer and the voter lists.
 `voter_count` and `my_answers` are still sent.
 No Axon client can then show the results early by mistake.
 
 This is not a secrecy boundary.
 The votes are ordinary room events, and the live stream and `GET …/events/{event_id}` still return them.
 
-Voter lists are returned only for polls with open results, including after closing.
-Votes in Matrix are never anonymous, so clients say so next to the voting controls of a hidden-results poll.
+Voter lists depend on the poll's kind, not on whether it has closed.
+A disclosed poll returns them before and after it closes, and an undisclosed poll never does.
+Votes in Matrix are never anonymous, so clients say so next to the voting controls of an undisclosed poll.
 
 ### 5. Incomplete counts
 
@@ -127,7 +157,12 @@ A new `poll.changed` frame names the account, the room and the poll's start even
 It carries no counts, and clients that show the poll read it again, coalescing bursts.
 Existing clients ignore unknown frame types.
 
-The server sends it when a response or end is stored, decrypted later, or redacted, and when the start is edited.
+The server sends it when:
+
+- a response or end is stored, decrypted later, or redacted;
+- the start is edited or redacted;
+- an undecryptable event with an `m.reference` to a known poll is stored, or is later decrypted into anything at all, since either changes `undecryptable_count`.
+
 A client folding raw vote frames itself would have to repeat section 2, and would miss late decryption and redaction.
 
 ### 7. Sending
@@ -151,9 +186,16 @@ Three endpoints under `/v1/accounts/{account_id}/rooms/{room_id}`:
 
 ### 8. Notifications
 
-A poll start becomes eligible for mobile push (ADR 0113), with the question as its text.
-Whether it notifies is still the push rules' decision (ADR 0145), and Axon adds no rule of its own.
+Poll starts and valid ends become eligible for mobile push (ADR 0113).
+A start's text is the question.
+An end's text is written by Axon and names the question ("Poll ended: …"), never the event's own text or the result.
 Votes never notify.
+
+Whether a start or end notifies is still the push rules' decision (ADR 0145), and Axon adds no rule of its own.
+MSC3930 has rules for both.
+
+`consider_event` sees only the raw event, so an end needs a further check against the store, using the rule in section 2.
+If the end is not valid, or the start is redacted, missing or not decrypted, nothing is pushed.
 
 Synapse serves the poll rules only with this setting, which is off by default:
 
@@ -162,7 +204,7 @@ experimental_features:
   msc3381_polls_enabled: true
 ```
 
-Without it, a poll notifies only where a broader rule matches, such as a room set to All messages.
+Without it, a start or end notifies only where a broader rule matches, such as a room set to All messages.
 `docs/server-admin.md` will say so.
 
 ## Order of work
@@ -201,5 +243,7 @@ It would write to the user's account data, and to every other client's behavior,
 - Closing authority is checked against the room's current power levels.
   If a moderator closes someone else's poll and is later demoted, the poll shows as open again.
   Redactions avoid this by recording proof, which seems more than a poll needs.
+- An end from someone not allowed to close the poll is hidden, but it still raises the room's unread message count, because matrix-sdk counts every end.
+  The homeserver may count it as a notification too.
 - The first version cannot edit polls or list a room's past polls.
   Edits made in other clients are shown.
