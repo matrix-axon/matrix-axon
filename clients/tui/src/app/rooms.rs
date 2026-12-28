@@ -7,7 +7,7 @@ use crate::api::{ApiError, AxonClient, EventDto, MemberDto, RoomDto, TimelinePag
 
 use super::{
     display_body_with_sender, format_time, match_status, next_match_index, relative_room_index,
-    AccountSelection, App, LiveFrameAction, RoomKey, RoomSort, RoomTargetResolution, Status,
+    AccountSelection, App, LiveFrameAction, Mode, RoomKey, RoomSort, RoomTargetResolution, Status,
     TIMELINE_LIMIT,
 };
 
@@ -99,6 +99,15 @@ impl App {
     }
 
     pub(crate) fn apply_room_refresh(&mut self, snapshot: impl Into<crate::api::RoomListSnapshot>) {
+        self.apply_room_snapshot(snapshot, false);
+    }
+
+    /// Replace the room list, saying so on the status line unless `quiet`.
+    pub(super) fn apply_room_snapshot(
+        &mut self,
+        snapshot: impl Into<crate::api::RoomListSnapshot>,
+        quiet: bool,
+    ) {
         let crate::api::RoomListSnapshot {
             mut rooms,
             started,
@@ -151,11 +160,12 @@ impl App {
             }
         }
         self.rooms.selected = selected_key
+            .as_ref()
             .and_then(|key| {
                 self.rooms
                     .rooms
                     .iter()
-                    .position(|room| RoomKey::from(room) == key)
+                    .position(|room| RoomKey::from(room) == *key)
             })
             .or_else(|| {
                 self.rooms
@@ -165,10 +175,10 @@ impl App {
         self.seed_own_senders_from_rooms();
         // A join watch owns the status line until it opens the room or gives
         // up. "refreshed N rooms" would hide "isn't in the room list yet".
-        let hold_join_status = self.pending_join_open.is_some();
+        let report = !quiet && !self.is_mid_command() && self.pending_join_open.is_none();
         if self.rooms.rooms.is_empty() {
             self.rooms.selected = None;
-            if !self.is_mid_command() && !hold_join_status {
+            if report {
                 self.status = Status::from("no rooms returned by Axon".to_owned());
             }
         } else if self.rooms.selected.is_none_or(|selected| {
@@ -178,10 +188,10 @@ impl App {
         }) {
             let visible = self.visible_room_indices();
             self.rooms.selected = visible.first().copied();
-            if !self.is_mid_command() && !hold_join_status {
+            if report {
                 self.status = Status::from(format!("loaded {} rooms", self.rooms.rooms.len()));
             }
-        } else if !self.is_mid_command() && !hold_join_status {
+        } else if report {
             self.status = Status::from(format!("refreshed {} rooms", self.rooms.rooms.len()));
         }
         if self.bootstrap == super::BootstrapStage::Rooms {
@@ -190,10 +200,79 @@ impl App {
         if self.space_launch_pending() {
             self.rooms.selected = None;
         }
+        if selected_key.is_some() && self.selected_room().map(RoomKey::from) != selected_key {
+            self.leave_unlisted_room();
+        }
         self.maybe_start_pin_migration();
         self.settle_pending_leaves(read);
         self.note_pending_join_open(read);
         self.recover_title_overflow();
+    }
+
+    /// A room list moved the selection, because the selected room is gone from
+    /// it. What the user was writing belongs to that room: Enter must not send
+    /// it to the next one, which can be another account's. The text is kept as
+    /// the old room's draft. [`Self::open_replacement_room`] loads the new room.
+    fn leave_unlisted_room(&mut self) {
+        let replying = self.pending_reply.take().is_some() | self.pending_thread.take().is_some();
+        // These prompts act on a message of the selected room.
+        let prompting = matches!(
+            self.mode,
+            Mode::Editing { .. } | Mode::Reacting { .. } | Mode::Unreacting { .. } | Mode::DateJump
+        );
+        if prompting {
+            self.clear_input_buffer();
+            self.input.react_tab = None;
+            self.mode = Mode::Compose;
+        }
+        // A command is no draft, and left where it is it would act on the
+        // next room.
+        let commanding = self.buffer_holds_draft() && self.buffer_holds_command();
+        let notice = if prompting {
+            Some("canceled: the room is no longer listed")
+        } else if replying {
+            Some("reply canceled: the room is no longer listed")
+        } else if commanding {
+            Some("command discarded: the room is no longer listed")
+        } else {
+            None
+        };
+        if let Some(notice) = notice {
+            if self.prompt_owns_entry_line() {
+                // The status line tells the user what to answer or type.
+                self.held_room_notice = Some(notice);
+            } else {
+                self.show_notice(notice.to_owned(), std::time::Instant::now());
+            }
+        }
+        self.thread_panel = None;
+        self.messages.selection = None;
+        self.messages.scroll = usize::MAX;
+        self.last_jump_ts = None;
+        self.sync_draft_on_room_change();
+        self.reset_completion_state();
+        self.unopened_room = self.selected_room().map(RoomKey::from);
+    }
+
+    /// Load the room that took the place of one that is no longer listed. Every
+    /// path that reads the room list can cause that, so the main-loop tick
+    /// calls this for the ones that do not load a room themselves.
+    pub(crate) async fn open_replacement_room(&mut self, quiet: bool) {
+        if !self.bootstrap.is_done() {
+            return;
+        }
+        let Some(key) = self.unopened_room.take() else {
+            return;
+        };
+        if self.selected_room().map(RoomKey::from).as_ref() == Some(&key) {
+            // A read that the user did not ask for: they may not be there.
+            self.unattended_room = quiet.then_some(key);
+            let quiet = quiet
+                || self
+                    .notice_until
+                    .is_some_and(|until| std::time::Instant::now() < until);
+            self.open_selected_timeline(quiet).await;
+        }
     }
 
     /// A skipped snapshot cannot discharge overflow newer than the last applied
@@ -357,7 +436,17 @@ impl App {
     }
 
     pub(crate) async fn load_selected_timeline(&mut self) {
+        self.open_selected_timeline(false).await;
+    }
+
+    /// Load the selected room's timeline. With `quiet`, "showing …" does not
+    /// replace what the status line says. A failure is reported either way,
+    /// because it leaves the message pane empty.
+    pub(super) async fn open_selected_timeline(&mut self, quiet: bool) {
+        self.unopened_room = None;
         let Some(room) = self.selected_room().cloned() else {
+            // An account with no rooms: the last room's text goes with it.
+            self.sync_draft_on_room_change();
             return;
         };
         self.messages.selection = None;
@@ -375,11 +464,18 @@ impl App {
                     .room_members(room.account_id, &room.room_id)
                     .await
                     .ok();
+                let status = quiet.then(|| self.status.clone());
                 self.apply_timeline_page(&room, page, members.as_deref());
+                if let Some(status) = status {
+                    self.status = status;
+                }
             }
             Err(err) => {
                 if !self.is_mid_command() {
-                    self.status = Status::from(format!("timeline load failed: {err}"));
+                    self.show_notice(
+                        format!("timeline load failed: {err}"),
+                        std::time::Instant::now(),
+                    );
                 }
             }
         }

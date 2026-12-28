@@ -1097,6 +1097,15 @@ pub(crate) fn draw(frame: &mut Frame<'_>, app: &mut App) {
     }) {
         messages_title.push_str(" · Own identity changed /status");
     }
+    // Not limited to the selected account: a signed-out one cannot be selected.
+    if app
+        .accounts
+        .client_visible
+        .iter()
+        .any(|account| account.session_ended_at().is_some())
+    {
+        messages_title.push_str(" · Signed out by homeserver /status");
+    }
     if app.has_room_identity_changes() {
         messages_title.push_str(" · Identity changes /identity");
     }
@@ -3223,6 +3232,20 @@ pub(crate) fn popup_status_lines(app: &App) -> Vec<String> {
                 "  {marker} {identity}  ({state_label}, {rooms_for_account} rooms)",
             ));
             lines.push(format!("      device: {device_str}  [{verified_str}]",));
+            if let Some(at) = account.session_ended_at() {
+                let at = chrono::DateTime::parse_from_rfc3339(at).map_or_else(
+                    |_| at.to_owned(),
+                    |at| {
+                        at.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    },
+                );
+                lines.push(format!(
+                    "      The homeserver ended this session on {at}. Sign in again with /login {}, or in the web client. Messages are kept.",
+                    account.user_id
+                ));
+            }
             if account.own_identity_changed {
                 lines.push("      Your Matrix identity changed. Select this account and use /verify, or use /recover with its recovery key.".to_owned());
             }
@@ -3794,6 +3817,7 @@ mod tests {
                 device_id: None,
                 verified: Some(true),
                 own_identity_changed: false,
+                session_rejected_at: None,
                 backup: Default::default(),
                 media_upload_limit: None,
             });

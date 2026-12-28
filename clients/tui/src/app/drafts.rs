@@ -120,15 +120,16 @@ impl App {
         if self.mode != Mode::Compose {
             return;
         }
+        self.settle_compose_room();
         let Some(room) = self.selected_room() else {
             return;
         };
         let room = RoomKey::from(room);
-        // The buffer now belongs to this room; a room switch reconciles the
+        // The buffer belongs to this room; a room switch reconciles the
         // outgoing buffer against it ([`App::sync_draft_on_room_change`]).
         self.compose_room = Some(room.clone());
         let text = self.input.buffer.as_str();
-        if text.starts_with('/') && !text.starts_with("//") {
+        if self.buffer_holds_command() {
             // A slash command in progress is not a draft (the `//` literal-slash
             // escape still is). Cancel any pending PUT for this room so a
             // half-typed command's text is never flushed once the buffer no
@@ -311,6 +312,7 @@ impl App {
     /// True while the compose buffer holds a room draft — i.e. no transient
     /// input mode (login, edit, react, date-jump, …) has borrowed it for its
     /// own text. Draft save/restore only touches the buffer in these states.
+    /// The verification modal opens over the text and leaves it there.
     pub(crate) fn buffer_holds_draft(&self) -> bool {
         !matches!(
             self.mode,
@@ -322,9 +324,26 @@ impl App {
                 | Mode::Editing { .. }
                 | Mode::Reacting { .. }
                 | Mode::Unreacting { .. }
-                | Mode::Verification
                 | Mode::DateJump
         )
+    }
+
+    /// A slash command in progress is not a draft (`//`, the literal-slash
+    /// escape, still is).
+    pub(super) fn buffer_holds_command(&self) -> bool {
+        self.input.buffer.starts_with('/') && !self.input.buffer.starts_with("//")
+    }
+
+    /// Reconcile a buffer whose room is not the selected one any more. The
+    /// selection can move under a prompt that borrowed the buffer, which leaves
+    /// this to be done once the prompt has ended, and before a key can act on
+    /// the text or [`Self::note_draft_activity`] can take it for the new room's.
+    /// Not only while composing: a `/` in a list pane starts a command, which
+    /// a later reconcile would erase.
+    pub(crate) fn settle_compose_room(&mut self) {
+        if self.compose_room.is_some() {
+            self.sync_draft_on_room_change();
+        }
     }
 
     /// Load the current room's draft into the compose buffer, when doing so

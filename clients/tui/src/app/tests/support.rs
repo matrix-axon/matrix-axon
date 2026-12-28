@@ -310,6 +310,7 @@ pub(super) fn account_with_id(account_id: Uuid, user_id: &str, state: AccountSta
         device_id: None,
         verified: Some(false),
         own_identity_changed: false,
+        session_rejected_at: None,
         backup: BackupSnapshot::default(),
         media_upload_limit: None,
     }

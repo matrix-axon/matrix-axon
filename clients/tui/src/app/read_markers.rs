@@ -122,9 +122,10 @@ pub(crate) struct ReadTargets {
 /// arrival-max.
 ///
 /// `thread_visible` is checked with `thread_panel: None`, because this answers
-/// "what does the *main* timeline show" and the only caller (room open) clears
-/// the panel moments later. Without it a thread reply could be receipted while
-/// hidden behind its root's badge, on two paths — a room's first-ever load,
+/// "what does the *main* timeline show" and a room open clears the panel moments
+/// later. (The other caller, [`App::note_user_present`], follows such an open.)
+/// Without it a thread reply could be receipted while hidden behind its root's
+/// badge, on two paths — a room's first-ever load,
 /// where `collect_unseen_thread_promotions` has no marker to measure against
 /// and promotes nothing at all; and any load where the reply is *backfilled*,
 /// since promotion requires `origin_ts > marker_ts` and a backfilled reply is
@@ -283,6 +284,9 @@ impl App {
         marker: ReadMarker,
         receipt: Option<ReceiptTarget>,
     ) {
+        if self.unattended_room.as_ref() == Some(&room) {
+            return;
+        }
         let fallback = marker.clone();
         let marker_advanced = self.apply_marker(room.clone(), marker);
         let receipt_advanced =
@@ -317,6 +321,26 @@ impl App {
             marker,
             due: Instant::now() + DRAFT_DEBOUNCE,
         });
+    }
+
+    /// A key or a paste. A room that was opened with nobody asking for it is
+    /// now seen, so [`Self::note_room_read`] stops ignoring it, and what it has
+    /// shown until now is read.
+    pub(crate) fn note_user_present(&mut self) {
+        let Some(room) = self.unattended_room.take() else {
+            return;
+        };
+        if self.selected_room().map(RoomKey::from).as_ref() != Some(&room)
+            || self.last_jump_ts.is_some()
+        {
+            return;
+        }
+        let targets = self.messages.events.get(&room).and_then(|events| {
+            read_targets_for(events, &self.display, &self.promoted_thread_events)
+        });
+        if let Some(targets) = targets {
+            self.note_room_read(room, targets.marker, Some(targets.receipt));
+        }
     }
 
     /// A receipt for `target` was not accepted. Mark it failed if it is still

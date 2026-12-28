@@ -1039,6 +1039,8 @@ impl App {
         if let Some(pending) = self.spaces.timeline.take() {
             pending.abort.abort();
         }
+        // The caller loads what it selects.
+        self.unopened_room = None;
         self.rooms.selected = Some(index);
         if self
             .active_account_filter()

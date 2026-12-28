@@ -542,6 +542,8 @@ async fn run_app(
                 // The /space popup: backoff deadlines and closed-popup cleanup.
                 app.poll_space_children(now);
                 app.poll_account_refresh(now);
+                app.open_replacement_room(true).await;
+                app.poll_ended_sessions(now);
                 // Re-read the room list for a leave axon timed out on, until
                 // the room drops off it (ADR 0121 decision 5, #743).
                 app.poll_pending_memberships(now);

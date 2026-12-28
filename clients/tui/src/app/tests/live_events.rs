@@ -826,6 +826,213 @@ fn own_identity_live_alert_and_clearance_only_update_the_affected_account() {
     }
 }
 
+/// ADR 0154: the reason is announced once, stays in `/status` and the title, and
+/// goes with the next sign-in.
+#[test]
+fn a_session_ended_by_the_homeserver_is_announced_once() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(key.account_id, "@alice:example.com", AccountState::Active);
+    app.bootstrap = BootstrapStage::Done;
+    let now = Instant::now();
+    app.set_accounts(vec![account.clone()]);
+    app.status = "before".into();
+
+    account.state = AccountState::Deactivated;
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(now);
+    assert_eq!(app.status.text(false), "before", "an ordinary logout");
+    assert!(!popup_status_lines(&app)
+        .join("\n")
+        .contains("The homeserver"));
+
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(now);
+    assert_eq!(
+        app.status.text(false),
+        "The homeserver signed out @alice:example.com. Sign in again with /login, or in the web client."
+    );
+    let status = popup_status_lines(&app).join("\n");
+    assert!(status.contains("The homeserver ended this session on 2026-12-2"));
+    assert!(status.contains("Sign in again with /login @alice:example.com"));
+
+    app.status = "later".into();
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(now);
+    assert_eq!(app.status.text(false), "later", "not repeated on each read");
+
+    account.state = AccountState::Active;
+    account.session_rejected_at = None;
+    app.set_accounts(vec![account]);
+    assert_eq!(app.status.text(false), "later");
+    assert!(!popup_status_lines(&app)
+        .join("\n")
+        .contains("The homeserver"));
+}
+
+/// The status line belongs to the prompt, and then for a moment to its result.
+/// The announcement waits, however often the accounts are read meanwhile.
+#[test]
+fn an_ended_session_is_announced_after_a_prompt() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.bootstrap = BootstrapStage::Done;
+    let start = Instant::now();
+    app.mode = Mode::LoginUsername;
+    app.status = "Matrix user ID:".into();
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(start);
+    assert_eq!(app.status.text(false), "Matrix user ID:");
+    assert!(popup_status_lines(&app)
+        .join("\n")
+        .contains("The homeserver ended this session"));
+
+    app.mode = Mode::Compose;
+    app.status = "login failed".into();
+    app.set_accounts(vec![account.clone()]);
+    let ended = start + ENDED_SESSION_PAUSE * 2;
+    app.poll_ended_sessions(ended);
+    app.poll_ended_sessions(ended + ENDED_SESSION_PAUSE / 2);
+    assert_eq!(app.status.text(false), "login failed");
+    let later = ended + ENDED_SESSION_PAUSE;
+    app.poll_ended_sessions(later);
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("The homeserver signed out @alice:example.com."));
+
+    app.status = "later".into();
+    app.set_accounts(vec![account]);
+    app.poll_ended_sessions(later + ENDED_SESSION_PAUSE * 2);
+    assert_eq!(app.status.text(false), "later", "said once");
+}
+
+/// The result keeps its moment even if the command ended before the next tick.
+#[test]
+fn an_ended_session_waits_after_a_command_no_tick_saw() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.bootstrap = BootstrapStage::Done;
+    app.media_send_busy = true;
+    app.set_accounts(vec![account]);
+    app.media_send_busy = false;
+    app.status = "send failed".into();
+
+    let start = Instant::now();
+    app.poll_ended_sessions(start);
+    assert_eq!(app.status.text(false), "send failed");
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE);
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("The homeserver signed out"));
+}
+
+/// The prompt may be the very sign-in that repairs the account.
+#[test]
+fn signing_in_again_drops_an_announcement_that_was_held_up() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.bootstrap = BootstrapStage::Done;
+    let start = Instant::now();
+    app.mode = Mode::LoginUsername;
+    app.set_accounts(vec![account.clone()]);
+    app.poll_ended_sessions(start);
+
+    account.state = AccountState::Active;
+    account.session_rejected_at = None;
+    app.mode = Mode::Compose;
+    app.status = "signed in".into();
+    app.set_accounts(vec![account]);
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE * 2);
+    assert_eq!(app.status.text(false), "signed in");
+}
+
+/// The end of an account command reads the accounts after its busy flag is
+/// cleared, and then reports.
+#[tokio::test]
+async fn an_ended_session_found_by_an_account_command_waits_for_its_result() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    app.bootstrap = BootstrapStage::Done;
+    app.lifecycle_busy = true;
+    app.handle_lifecycle_outcome(crate::app::lifecycle::LifecycleOutcome::RecoverReady {
+        target: Some("@nobody:example.com".to_owned()),
+        result: Ok(vec![account]),
+    })
+    .await;
+    let result = app.status.text(false);
+    let start = Instant::now();
+    app.poll_ended_sessions(start);
+    assert_eq!(app.status.text(false), result);
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE);
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("The homeserver signed out"));
+}
+
+/// A join that waits for its room to be listed owns the status line too.
+#[test]
+fn an_ended_session_is_announced_after_a_pending_join() {
+    let (mut app, key) = selected_room_app();
+    let mut account = account_with_id(
+        key.account_id,
+        "@alice:example.com",
+        AccountState::Deactivated,
+    );
+    account.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+    let start = Instant::now();
+    app.bootstrap = BootstrapStage::Done;
+    app.pending_join_open = Some(crate::app::room_actions::PendingJoinOpen {
+        account_id: key.account_id,
+        target: "!joined:example.com".to_owned(),
+        anchor: None,
+        room_choice: app.room_choice,
+        since: start,
+        reads_remaining: 2,
+        next_read_at: start,
+        deadline: start,
+        ready: false,
+        last_read_started: None,
+        held_status: None,
+    });
+    app.status = "joined; not in the room list yet".into();
+    app.set_accounts(vec![account]);
+    app.poll_ended_sessions(start);
+    assert_eq!(app.status.text(false), "joined; not in the room list yet");
+
+    app.pending_join_open = None;
+    app.status = "opened".into();
+    app.poll_ended_sessions(start);
+    assert_eq!(app.status.text(false), "opened");
+    app.poll_ended_sessions(start + ENDED_SESSION_PAUSE);
+    assert!(app
+        .status
+        .text(false)
+        .starts_with("The homeserver signed out"));
+}
+
 #[test]
 fn live_redaction_of_a_loaded_message_is_a_tombstone_and_moves_nothing() {
     let (mut app, key) = selected_room_app();

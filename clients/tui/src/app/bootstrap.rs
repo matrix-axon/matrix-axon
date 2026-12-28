@@ -208,11 +208,27 @@ impl App {
     /// re-trigger the per-room title fan-out. At most one fetch is in flight,
     /// and at most one more is remembered behind it.
     pub(crate) fn request_rooms_refresh(&mut self) {
+        self.request_rooms(false);
+    }
+
+    /// The same for a refresh nobody asked for, such as after a sign-in in
+    /// another client. "refreshed N rooms" would only replace what the status
+    /// line says, the result of a command for example.
+    pub(crate) fn request_quiet_rooms_refresh(&mut self) {
+        self.request_rooms(true);
+    }
+
+    fn request_rooms(&mut self, quiet: bool) {
         if self.rooms_fetch_inflight {
+            // One fetch serves every request behind it, and reports if any of
+            // them wants it to.
+            self.rooms_fetch_again_quiet =
+                quiet && (self.rooms_fetch_again_quiet || !self.rooms_fetch_again);
             self.rooms_fetch_again = true;
             return;
         }
         self.rooms_fetch_inflight = true;
+        self.rooms_fetch_quiet = quiet;
         self.rooms_fetch_had_selection = self.selected_room().is_some();
         let client = self.client.clone();
         let account_filter = self.account_filter;
@@ -320,7 +336,15 @@ impl App {
                     self.request_account_refresh();
                 } else {
                     match result {
-                        Ok(accounts) => self.set_accounts(accounts),
+                        Ok(accounts) => {
+                            let inactive = self.accounts.inactive_ids.clone();
+                            self.set_accounts(accounts);
+                            // A room list that arrived before this read was
+                            // filtered by the old set of active accounts.
+                            if inactive != self.accounts.inactive_ids {
+                                self.request_quiet_rooms_refresh();
+                            }
+                        }
                         Err(err) => {
                             if err.is_transient() {
                                 self.account_refresh.retry_at =
@@ -341,8 +365,9 @@ impl App {
             BootstrapOutcome::Rooms(result) => {
                 // Keep this read marked in flight while applying it so overflow
                 // recovery queues behind it without replacing its selection flag.
+                let quiet = self.rooms_fetch_quiet;
                 match result {
-                    Ok(rooms) => self.apply_room_refresh(rooms),
+                    Ok(rooms) => self.apply_room_snapshot(rooms, quiet),
                     Err(err) => {
                         // Permit the next overflow frame to retry after failure.
                         self.title_update_overflow = None;
@@ -368,7 +393,7 @@ impl App {
                     && self.selected_room().is_some();
                 if self.rooms_fetch_again {
                     self.rooms_fetch_again = false;
-                    self.request_rooms_refresh();
+                    self.request_rooms(self.rooms_fetch_again_quiet);
                 }
                 if self.bootstrap == BootstrapStage::Rooms {
                     self.note_stage_elapsed("rooms");
@@ -377,7 +402,9 @@ impl App {
                 } else if revealed_first_selection {
                     // A refresh revealed the first room this session: open it,
                     // as the inline refresh path used to.
-                    self.load_selected_timeline().await;
+                    self.open_selected_timeline(quiet).await;
+                } else {
+                    self.open_replacement_room(quiet).await;
                 }
             }
             BootstrapOutcome::DeviceState { markers, drafts } => {
@@ -448,6 +475,7 @@ mod tests {
             device_id: None,
             verified: None,
             own_identity_changed: false,
+            session_rejected_at: None,
             backup: Default::default(),
             media_upload_limit: None,
         };
@@ -569,6 +597,642 @@ mod tests {
             .await;
         assert!(!app.rooms_fetch_inflight);
         assert!(!app.rooms_fetch_again);
+    }
+
+    fn account(user_id: &str, ended: bool) -> AccountDto {
+        AccountDto {
+            account_id: Uuid::new_v4(),
+            user_id: user_id.to_owned(),
+            state: if ended {
+                crate::api::AccountState::Deactivated
+            } else {
+                crate::api::AccountState::Active
+            },
+            device_id: None,
+            verified: None,
+            own_identity_changed: false,
+            session_rejected_at: ended.then(|| "2026-12-26T18:00:00+00:00".to_owned()),
+            backup: Default::default(),
+            media_upload_limit: None,
+        }
+    }
+
+    fn room_of(account: &AccountDto) -> crate::api::RoomDto {
+        crate::api::RoomDto {
+            account_id: account.account_id,
+            ..test_room("!room:example.com")
+        }
+    }
+
+    const ANNOUNCEMENT: &str = "The homeserver signed out @bob:example.com.";
+
+    /// A session that ended while the TUI was closed. Startup's own reports,
+    /// "loaded N rooms" for one, come after the account list.
+    #[tokio::test]
+    async fn a_session_ended_before_startup_is_announced_after_it() {
+        let (mut app, _rx) = app();
+        let alice = account("@alice:example.com", false);
+        let bob = account("@bob:example.com", true);
+        let now = Instant::now();
+        app.handle_bootstrap_outcome(BootstrapOutcome::Accounts(Ok(vec![alice.clone(), bob])))
+            .await;
+        app.poll_ended_sessions(now);
+        assert!(!app.status.text(false).starts_with(ANNOUNCEMENT));
+        let rooms = vec![room_of(&alice)];
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(rooms.into())))
+            .await;
+        app.poll_ended_sessions(now);
+        assert_eq!(app.status.text(false), "loaded 1 rooms");
+
+        app.handle_bootstrap_outcome(BootstrapOutcome::DeviceState {
+            markers: Vec::new(),
+            drafts: Vec::new(),
+        })
+        .await;
+        assert!(app.bootstrap.is_done());
+        // There is no server here, and that error is shown first.
+        let now = Instant::now();
+        app.poll_ended_sessions(now);
+        assert!(app.status.text(false).starts_with("timeline load failed"));
+        app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+        assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+    }
+
+    /// The frame starts an account read and a room read, which end in either
+    /// order. Neither may hide the announcement, or say anything of its own.
+    #[tokio::test]
+    async fn a_live_sign_out_is_announced_whichever_read_ends_first() {
+        for rooms_first in [false, true] {
+            let (mut app, alice, mut bob) = app_in_bobs_room().await;
+
+            assert_eq!(
+                app.handle_live_frame(crate::api::LiveFrame::AccountStateChanged),
+                crate::app::LiveFrameAction::None
+            );
+            assert!(app.rooms_fetch_inflight && app.account_refresh.inflight);
+            assert!(app.invites_fetch_inflight);
+
+            bob.state = crate::api::AccountState::Deactivated;
+            bob.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+            let now = Instant::now();
+            for rooms in [rooms_first, !rooms_first] {
+                let outcome = if rooms {
+                    BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into()))
+                } else {
+                    BootstrapOutcome::AccountRefresh {
+                        generation: app.account_refresh.generation,
+                        result: Ok(vec![alice.clone(), bob.clone()]),
+                    }
+                };
+                app.handle_bootstrap_outcome(outcome).await;
+                if app.rooms_fetch_inflight {
+                    app.poll_ended_sessions(now);
+                }
+                assert_eq!(app.status.text(false), "logged out @carol:example.com");
+            }
+            // The one that the changed set of accounts asked for.
+            assert!(app.rooms_fetch_inflight);
+            app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+                .await;
+            assert!(!app.rooms_fetch_inflight);
+            assert_eq!(app.status.text(false), "logged out @carol:example.com");
+            app.poll_ended_sessions(now);
+            assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+        }
+    }
+
+    /// Answers every request, whatever its order: a timeline with one message,
+    /// or an empty list.
+    async fn timeline_stub(event: serde_json::Value) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                let mut buffer = [0_u8; 1024];
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    match socket.read(&mut buffer).await {
+                        Ok(read) if read > 0 => request.extend_from_slice(&buffer[..read]),
+                        _ => break,
+                    }
+                }
+                let line = String::from_utf8_lossy(&request);
+                let data = if line.lines().next().unwrap_or("").contains("/timeline") {
+                    serde_json::json!({ "events": [event], "next_cursor": null })
+                } else {
+                    serde_json::json!([])
+                };
+                let body = serde_json::json!({ "data": data }).to_string();
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                             content-length: {}\r\nconnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        format!("http://{address}")
+    }
+
+    /// Bob's room is selected, and Bob's session ends. Alice's is the next one.
+    async fn app_in_bobs_room() -> (App, AccountDto, AccountDto) {
+        let (mut app, _rx) = app();
+        let alice = account("@alice:example.com", false);
+        let bob = account("@bob:example.com", false);
+        let url = timeline_stub(serde_json::json!({
+            "account_id": alice.account_id,
+            "room_id": "!room:example.com",
+            "event_id": "$alices:example.com",
+            "type": "m.room.message",
+            "sender": "@alice:example.com",
+            "origin_ts": 1,
+            "arrival_order": 1,
+            "body": "hello",
+            "redacted": false,
+        }))
+        .await;
+        app.client = AxonClient::new(url, None);
+        app.bootstrap = BootstrapStage::Done;
+        app.set_accounts(vec![alice.clone(), bob.clone()]);
+        app.apply_room_refresh(vec![room_of(&bob), room_of(&alice)]);
+        assert_eq!(app.selected_room().unwrap().account_id, bob.account_id);
+        app.status = "logged out @carol:example.com".into();
+        (app, alice, bob)
+    }
+
+    async fn end_bobs_session(
+        app: &mut App,
+        alice: &AccountDto,
+        bob: &AccountDto,
+        rooms_first: bool,
+    ) {
+        app.handle_live_frame(crate::api::LiveFrame::AccountStateChanged);
+        let mut bob = bob.clone();
+        bob.state = crate::api::AccountState::Deactivated;
+        bob.session_rejected_at = Some("2026-12-26T18:00:00+00:00".to_owned());
+        for rooms in [rooms_first, !rooms_first] {
+            let outcome = if rooms {
+                BootstrapOutcome::Rooms(Ok(vec![room_of(alice)].into()))
+            } else {
+                BootstrapOutcome::AccountRefresh {
+                    generation: app.account_refresh.generation,
+                    result: Ok(vec![alice.clone(), bob.clone()]),
+                }
+            };
+            app.handle_bootstrap_outcome(outcome).await;
+        }
+        assert_eq!(app.selected_room().unwrap().account_id, alice.account_id);
+    }
+
+    /// Text typed in a room must not be sent to, or saved as the draft of, the
+    /// room that takes its place when its account is signed out elsewhere.
+    #[tokio::test]
+    async fn a_live_sign_out_does_not_carry_text_to_another_room() {
+        for rooms_first in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            let bobs = RoomKey::from(&room_of(&bob));
+            app.drafts.insert(alices.clone(), "for alice".to_owned());
+            app.insert_str("for bob");
+            app.note_draft_activity();
+            app.thread_panel = Some("$thread:example.com".to_owned());
+
+            end_bobs_session(&mut app, &alice, &bob, rooms_first).await;
+            assert_eq!(app.input.buffer, "for alice");
+            assert_eq!(app.compose_room.as_ref(), Some(&alices));
+            assert_eq!(app.thread_panel, None);
+            assert_eq!(app.messages.events[&alices].len(), 1, "it is opened");
+            assert_eq!(app.status.text(false), "logged out @carol:example.com");
+
+            app.note_draft_activity();
+            assert_eq!(app.drafts[&alices], "for alice");
+            assert_eq!(app.drafts[&bobs], "for bob", "kept for the next sign-in");
+        }
+    }
+
+    /// The room list alone settles the text, before any timeline is loaded: no
+    /// room may be left to load, as when the only account is signed out.
+    #[tokio::test]
+    async fn text_leaves_the_entry_line_with_its_room() {
+        for rooms_left in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            app.insert_str("for bob");
+            app.note_draft_activity();
+            let rooms = if rooms_left {
+                vec![room_of(&alice)]
+            } else {
+                Vec::new()
+            };
+            app.apply_room_refresh(rooms);
+            assert_eq!(app.input.buffer, "");
+            assert_eq!(app.drafts[&RoomKey::from(&room_of(&bob))], "for bob");
+        }
+    }
+
+    /// A reply, a thread and an edit each name a message of the old room.
+    #[tokio::test]
+    async fn a_live_sign_out_cancels_what_targets_a_message_of_the_old_room() {
+        let event_id = || "$bobs:example.com".to_owned();
+        for target in ["reply", "thread", "edit"] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            match target {
+                "reply" => app.pending_reply = Some(event_id()),
+                "thread" => app.pending_thread = Some(event_id()),
+                _ => {
+                    app.mode = crate::app::Mode::Editing {
+                        event_id: event_id(),
+                    }
+                }
+            }
+            app.insert_str("text");
+
+            end_bobs_session(&mut app, &alice, &bob, false).await;
+            assert_eq!(app.mode, crate::app::Mode::Compose, "{target}");
+            assert_eq!(app.pending_reply, None);
+            assert_eq!(app.pending_thread, None);
+            assert_eq!(app.input.buffer, "", "{target}");
+            assert_eq!(
+                app.status.text(false),
+                if target == "edit" {
+                    "canceled: the room is no longer listed"
+                } else {
+                    "reply canceled: the room is no longer listed"
+                }
+            );
+        }
+    }
+
+    /// A login in progress is not about a room, so it goes on. It borrowed the
+    /// entry line, so the new room's draft waits until it ends.
+    #[tokio::test]
+    async fn a_prompt_that_outlives_its_room_does_not_cost_the_next_one_its_draft() {
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        let alices = RoomKey::from(&room_of(&alice));
+        app.drafts.insert(alices.clone(), "for alice".to_owned());
+        app.insert_str("for bob");
+        app.note_draft_activity();
+        app.clear_input_buffer();
+        app.mode = crate::app::Mode::LoginUsername;
+        app.pending_reply = Some("$bobs:example.com".to_owned());
+        app.insert_str("@bob:exam");
+        end_bobs_session(&mut app, &alice, &bob, false).await;
+        assert_eq!(app.mode, crate::app::Mode::LoginUsername);
+        assert_eq!(app.input.buffer, "@bob:exam");
+        assert_eq!(app.status.text(false), "logged out @carol:example.com");
+
+        app.cancel_lifecycle_input();
+        app.note_draft_activity();
+        app.flush_pending_draft_now();
+        assert_eq!(app.input.buffer, "for alice");
+        assert_eq!(app.drafts[&alices], "for alice");
+    }
+
+    /// A prompt can also end without a key. The next key then finds the new
+    /// room's draft, not an empty line.
+    #[tokio::test]
+    async fn a_key_after_a_prompt_acts_on_the_new_rooms_draft() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        for paste in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            app.drafts.insert(alices, "for alice".to_owned());
+            app.note_draft_activity();
+            app.mode = crate::app::Mode::LoginUsername;
+            end_bobs_session(&mut app, &alice, &bob, false).await;
+            app.cancel_lifecycle_input();
+            if paste {
+                app.handle_paste("!".to_owned());
+            } else {
+                app.handle_key(KeyEvent::from(KeyCode::Char('!'))).await;
+            }
+            assert_eq!(app.input.buffer, "for alice!");
+        }
+    }
+
+    /// An incoming verification opens over the text and leaves it on the entry
+    /// line, so it is still the old room's draft.
+    #[tokio::test]
+    async fn a_verification_does_not_carry_text_to_another_room() {
+        for rooms_first in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            let bobs = RoomKey::from(&room_of(&bob));
+            app.insert_str("for bob");
+            app.note_draft_activity();
+            app.open_incoming_verification(
+                alice.account_id,
+                "flow".to_owned(),
+                "@alice:example.com".to_owned(),
+                "DEVICE".to_owned(),
+                true,
+            );
+            end_bobs_session(&mut app, &alice, &bob, rooms_first).await;
+            assert_eq!(app.mode, crate::app::Mode::Verification);
+            assert_eq!(app.drafts[&bobs], "for bob");
+
+            app.close_verification();
+            app.note_draft_activity();
+            app.flush_pending_draft_now();
+            assert_eq!(app.input.buffer, "");
+            assert_eq!(app.drafts.get(&alices), None);
+            assert_eq!(app.drafts[&bobs], "for bob");
+        }
+    }
+
+    /// A command is no draft, so nothing can bring it back. It has to be said.
+    #[tokio::test]
+    async fn a_command_that_loses_its_room_is_discarded_with_a_notice() {
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        app.insert_str("/send ~/cat.jpg a caption");
+        app.note_draft_activity();
+        end_bobs_session(&mut app, &alice, &bob, false).await;
+        assert_eq!(app.input.buffer, "");
+        assert_eq!(
+            app.status.text(false),
+            "command discarded: the room is no longer listed"
+        );
+        assert!(app.drafts.is_empty());
+    }
+
+    /// The notice is shown for a while: the announcement waits, and opening the
+    /// new room does not replace it, on `/refresh` either.
+    #[tokio::test]
+    async fn the_notice_about_a_lost_room_is_not_replaced_at_once() {
+        const NOTICE: &str = "reply canceled: the room is no longer listed";
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        app.pending_reply = Some("$bobs:example.com".to_owned());
+        end_bobs_session(&mut app, &alice, &bob, true).await;
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert!(!app.rooms_fetch_inflight);
+        let now = Instant::now();
+        app.poll_ended_sessions(now);
+        assert_eq!(app.status.text(false), NOTICE);
+        app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+        assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        app.pending_reply = Some("$bobs:example.com".to_owned());
+        app.request_rooms_refresh();
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert_eq!(app.status.text(false), NOTICE);
+        assert!(app
+            .messages
+            .events
+            .contains_key(&RoomKey::from(&room_of(&alice))));
+    }
+
+    /// A prompt keeps the status line, so the notice waits until it has ended,
+    /// and then for the prompt's result to be read, if it has one.
+    #[tokio::test]
+    async fn a_notice_about_a_lost_room_waits_for_the_prompt_to_end() {
+        for (reply, notice) in [
+            (false, "command discarded: the room is no longer listed"),
+            (true, "reply canceled: the room is no longer listed"),
+        ] {
+            for result in ["", "verification left to your other client"] {
+                let (mut app, alice, bob) = app_in_bobs_room().await;
+                if reply {
+                    app.pending_reply = Some("$bobs:example.com".to_owned());
+                } else {
+                    app.insert_str("/send ~/cat.jpg a caption");
+                }
+                app.note_draft_activity();
+                app.open_incoming_verification(
+                    alice.account_id,
+                    "flow".to_owned(),
+                    "@alice:example.com".to_owned(),
+                    "DEVICE".to_owned(),
+                    true,
+                );
+                let prompt = app.status.text(false);
+                end_bobs_session(&mut app, &alice, &bob, true).await;
+                app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(
+                    vec![room_of(&alice)].into()
+                )))
+                .await;
+                let mut now = Instant::now();
+                app.poll_ended_sessions(now);
+                assert_eq!(app.status.text(false), prompt);
+
+                app.close_verification();
+                app.status = result.into();
+                app.poll_ended_sessions(now);
+                if !result.is_empty() {
+                    assert_eq!(app.status.text(false), result);
+                    now += crate::app::ENDED_SESSION_PAUSE;
+                    app.poll_ended_sessions(now);
+                }
+                assert_eq!(app.status.text(false), notice);
+                app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE / 2);
+                assert_eq!(app.status.text(false), notice);
+                app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+                assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+            }
+        }
+    }
+
+    /// The message pane is empty then, and the status line says why.
+    #[tokio::test]
+    async fn a_failed_load_of_the_next_room_is_not_replaced_at_once() {
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        // Nothing listens on a port that was just given back.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        app.client = AxonClient::new(url, None);
+        end_bobs_session(&mut app, &alice, &bob, true).await;
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert!(!app.rooms_fetch_inflight);
+        let now = Instant::now();
+        app.poll_ended_sessions(now);
+        assert!(app.status.text(false).starts_with("timeline load failed"));
+        app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+        assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+    }
+
+    /// Nobody may be at the terminal when an account is signed out elsewhere,
+    /// so the room that comes up is read only once there is a key or a paste.
+    #[tokio::test]
+    async fn a_room_that_opens_unattended_is_not_read_until_a_key() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        for paste in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            end_bobs_session(&mut app, &alice, &bob, false).await;
+            let mut live = app.messages.events[&alices][0].clone();
+            live.event_id = "$live:example.com".to_owned();
+            live.origin_ts = 2;
+            live.arrival_order = 2;
+            app.handle_live_frame(crate::api::LiveFrame::Timeline(Box::new(live)));
+            assert_eq!(app.messages.events[&alices].len(), 2);
+            assert!(!app.read_markers.contains_key(&alices));
+            assert!(!app.receipt_targets.contains_key(&alices));
+            assert!(app.pending_marker_put.is_none());
+
+            if paste {
+                app.handle_paste("x".to_owned());
+            } else {
+                app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
+            }
+            assert_eq!(app.read_markers[&alices].event_id, "$live:example.com");
+            assert_eq!(app.receipt_targets[&alices].event_id, "$live:example.com");
+            assert!(app.pending_marker_put.is_some());
+        }
+    }
+
+    /// `/refresh` is the user's own, so the room it brings up is read at once.
+    #[tokio::test]
+    async fn a_room_that_a_refresh_opens_is_read() {
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        app.request_rooms_refresh();
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert!(app
+            .read_markers
+            .contains_key(&RoomKey::from(&room_of(&alice))));
+    }
+
+    /// An account with no rooms leaves nothing selected. The last room's text
+    /// goes with it, and a `/` typed in the pane starts a command.
+    #[tokio::test]
+    async fn a_command_can_start_from_an_account_with_no_rooms() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let (mut app, _alice, bob) = app_in_bobs_room().await;
+        app.apply_room_refresh(vec![room_of(&bob)]);
+        app.insert_str("for bob");
+        app.note_draft_activity();
+        app.mode = crate::app::Mode::AccountList;
+        app.accounts.selected = crate::app::AccountSelection::All;
+        app.handle_key(KeyEvent::from(KeyCode::Down)).await;
+        app.note_draft_activity();
+        assert!(app.selected_room().is_none(), "Alice has none");
+        assert_eq!(app.input.buffer, "");
+        assert_eq!(app.drafts[&RoomKey::from(&room_of(&bob))], "for bob");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('/'))).await;
+        app.note_draft_activity();
+        assert_eq!(app.mode, crate::app::Mode::Compose);
+        assert_eq!(app.input.buffer, "/");
+    }
+
+    /// The same when the selection has moved and its timeline is still to come.
+    #[tokio::test]
+    async fn a_command_can_start_from_a_list_before_its_room_is_loaded() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        for mode in [
+            crate::app::Mode::RoomList,
+            crate::app::Mode::AccountList,
+            crate::app::Mode::MessageList,
+        ] {
+            let (mut app, _alice, _bob) = app_in_bobs_room().await;
+            app.note_draft_activity();
+            app.mode = mode;
+            app.prepare_room_selection(1);
+            app.handle_key(KeyEvent::from(KeyCode::Char('/'))).await;
+            app.note_draft_activity();
+            assert_eq!(app.input.buffer, "/");
+        }
+    }
+
+    /// `/join`, an invite and a search jump read the room list too, and may
+    /// have no room of their own to open. The tick opens the replacement.
+    #[tokio::test]
+    async fn a_replacement_room_is_opened_whatever_read_the_room_list() {
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        let alices = RoomKey::from(&room_of(&alice));
+        app.apply_room_refresh(vec![room_of(&alice)]);
+        app.status = "joined; not in the room list yet".into();
+        assert!(!app.messages.events.contains_key(&alices));
+        app.open_replacement_room(true).await;
+        assert_eq!(app.messages.events[&alices].len(), 1);
+        assert_eq!(app.status.text(false), "joined; not in the room list yet");
+
+        // Only once, and not over a room that something else has opened.
+        app.messages.events.clear();
+        app.open_replacement_room(true).await;
+        assert!(app.messages.events.is_empty());
+    }
+
+    /// A jump in history selects a room itself, and must not be undone.
+    #[tokio::test]
+    async fn an_explicit_selection_is_not_opened_again() {
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        app.apply_room_refresh(vec![room_of(&alice)]);
+        app.prepare_room_selection(0);
+        app.last_jump_ts = Some(1);
+        app.open_replacement_room(true).await;
+        assert_eq!(app.last_jump_ts, Some(1));
+        assert!(app.messages.events.is_empty());
+    }
+
+    /// Rooms that arrive while their account still counts as signed out are
+    /// dropped, so the account read that corrects this asks for them again.
+    #[tokio::test]
+    async fn rooms_that_arrive_before_their_account_is_active_are_read_again() {
+        let (mut app, _rx) = app();
+        app.bootstrap = BootstrapStage::Done;
+        let mut bob = account("@bob:example.com", true);
+        app.set_accounts(vec![bob.clone()]);
+        app.handle_live_frame(crate::api::LiveFrame::AccountStateChanged);
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&bob)].into())))
+            .await;
+        assert!(app.rooms.rooms.is_empty());
+        assert!(!app.rooms_fetch_inflight);
+
+        bob.state = crate::api::AccountState::Active;
+        bob.session_rejected_at = None;
+        for signed_in in [true, false] {
+            app.account_refresh.inflight = true;
+            app.handle_bootstrap_outcome(BootstrapOutcome::AccountRefresh {
+                generation: app.account_refresh.generation,
+                result: Ok(vec![bob.clone()]),
+            })
+            .await;
+            assert_eq!(app.rooms_fetch_inflight, signed_in, "only on a change");
+            if signed_in {
+                app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(
+                    vec![room_of(&bob)].into()
+                )))
+                .await;
+                assert_eq!(app.rooms.rooms.len(), 1);
+            }
+        }
+    }
+
+    /// `/refresh` still reports, even if it shares its fetch with a quiet one.
+    #[tokio::test]
+    async fn a_quiet_refresh_does_not_silence_a_requested_one() {
+        let (mut app, _rx) = app();
+        app.bootstrap = BootstrapStage::Done;
+        let alice = account("@alice:example.com", false);
+        app.apply_room_refresh(vec![room_of(&alice)]);
+        for requests in [[true, false], [false, true]] {
+            app.status = "before".into();
+            app.request_quiet_rooms_refresh();
+            for quiet in requests {
+                app.request_rooms(quiet);
+            }
+            for expected in ["before", "refreshed 1 rooms"] {
+                app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(
+                    vec![room_of(&alice)].into()
+                )))
+                .await;
+                assert_eq!(app.status.text(false), expected);
+            }
+        }
     }
 
     fn test_room(room_id: &str) -> crate::api::RoomDto {

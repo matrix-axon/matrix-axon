@@ -1443,6 +1443,8 @@ impl App {
             return;
         }
         self.lifecycle_busy = false;
+        // An ended session found by the reads below waits for the result.
+        self.ended_sessions_after_command = true;
         if !matches!(self.mode, Mode::Popup(_)) {
             self.pending_command_response = None;
         }
@@ -2449,6 +2451,7 @@ mod tests {
             device_id: None,
             verified: Some(false),
             own_identity_changed: false,
+            session_rejected_at: None,
             backup: Default::default(),
             media_upload_limit: None,
         };
@@ -2663,6 +2666,7 @@ mod tests {
             device_id: None,
             verified: Some(false),
             own_identity_changed: false,
+            session_rejected_at: None,
             backup: Default::default(),
             media_upload_limit: None,
         };

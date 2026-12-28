@@ -266,6 +266,13 @@ impl App {
                 super::rooms::TitleField::DisplayName,
                 Some(payload.display_name),
             ),
+            LiveFrame::AccountStateChanged => {
+                self.request_account_refresh();
+                // The account's rooms and invites come or go with it.
+                self.request_quiet_rooms_refresh();
+                self.request_invites_refresh();
+                LiveFrameAction::None
+            }
             LiveFrame::OwnIdentityChanged {
                 account_id,
                 changed,
