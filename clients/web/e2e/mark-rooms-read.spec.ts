@@ -160,6 +160,9 @@ test('"Mark all as read" clears a thread left unread in an opened room (#1671)',
   // Opening the room does not read its thread, so neither indicator clears.
   await row.locator('a.room-link').click()
   await expect(page.locator('.composer textarea')).toBeVisible()
+  // On a phone the open room replaces the list, and the badge with it.
+  const back = page.getByRole('link', { name: 'Rooms', exact: true })
+  if (await back.isVisible()) await back.click()
   await expect(badge).toHaveText('3')
   await expect(threads).toBeVisible()
 
@@ -171,6 +174,7 @@ test('"Mark all as read" clears a thread left unread in an opened room (#1671)',
     unread_message_count: 0,
   })
   await expect(badge).toHaveCount(0)
+  await expect(row).toBeVisible()
   await expect(threads).toBeVisible()
 
   // Within the app: a reload forgets the live thread.

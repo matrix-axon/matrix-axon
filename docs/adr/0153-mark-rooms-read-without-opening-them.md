@@ -104,4 +104,5 @@ The bulk paths still clear only the threads the client already lists.
 
 A room's counts can be zero while the client still lists an unread thread in it, for example after the user posted in the room without opening the thread (#1671).
 **Mark all as read** in Settings sends such a room too.
-The button above the room list does not add it, because that button covers the rooms on screen, and the **Unread** filter shows rooms by their counts.
+The button above the room list does not, whether it covers the **Unread** filter or a name search.
+It picks rooms by their counts, as their rows do: a room whose only unread is a thread has no badge or dot there, so the button would clear something its row does not show.
