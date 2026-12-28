@@ -446,12 +446,14 @@ before starting a milestone.
 - **Mark rooms read unopened only through `markRead.markRoomsRead`** (`src/stores/mark-read.ts`, ADR 0153).
   Zeroing the counts and writing `read_markers` without the receipt looks right until the next room-list read (#105).
   It writes markers only for rooms the server marked, and puts a failed room's badge back unless the server has reported a newer count.
+  A room is unread to it by its counts _or_ by a listed unread thread, since the counts can be zero while a thread is unread (#1671).
   A receipt cannot be taken back, so callers ask first with `MarkRoomsReadDialog`, and only once `rooms.confirmed`.
   The one exception is the room list's button after the user has turned the question off (`settings.confirmMarkShownRead`); "Mark all as read" in Settings always asks.
 - **The room-list badge and the Threads badge must agree.**
   The optimistic clear on room entry waits until every thread in the room is known read.
   Opening a room does not read its threads, and clearing early left a room with no badge in the list _and_ an unread count on the Threads button — two indicators disagreeing about the same room.
   It re-fires when the last unread thread is opened.
+  The room list clears the badge sooner, as the room is opened, so it goes through `clearBadgeOnOpen`, which leaves a room with a listed unread thread alone (#1671).
   The settledness rule is the same as everywhere else here: unfetched summaries or an unhydrated marker namespace mean "not known yet", so the clear waits rather than assuming the room is clean.
   The one exception is a summary fetch that _failed_ — waiting on success froze a room's badge for good after a single transient 5xx, so an error falls back to clearing.
 - **`no-console` is on for `src/`, allowing only `info`/`warn`/`error`.**

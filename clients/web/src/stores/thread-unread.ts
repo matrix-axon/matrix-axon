@@ -28,6 +28,8 @@ export interface ThreadUnreadStore {
   entries: ReadonlySignal<readonly ThreadUnreadEntry[]>
   count: ReadonlySignal<number>
   isUnread(accountId: string, roomId: string, rootEventId: string): boolean
+  /** Whether any listed unread thread is in this room. */
+  hasUnreadInRoom(accountId: string, roomId: string): boolean
   recordLiveEvent(
     event: EventDto,
     context: {
@@ -157,6 +159,12 @@ export function createThreadUnreadStore(
 
     isUnread(accountId, roomId, rootEventId) {
       return byKey.value.has(threadUnreadKey(accountId, roomId, rootEventId))
+    },
+
+    hasUnreadInRoom(accountId, roomId) {
+      return [...byKey.value.values()].some(
+        (entry) => entry.accountId === accountId && entry.roomId === roomId,
+      )
     },
 
     // Records the reply unconditionally once past the identity checks: it has no

@@ -99,3 +99,9 @@ The client reads the room's thread list first, then sends the room, then moves i
 That order means the receipt covers every reply whose marker moves.
 The receipt waits at most five seconds for the list; without it, the room is still sent and the user is told that threads may still look unread.
 The bulk paths still clear only the threads the client already lists.
+
+## Amendment: rooms whose only unread is a thread
+
+A room's counts can be zero while the client still lists an unread thread in it, for example after the user posted in the room without opening the thread (#1671).
+**Mark all as read** in Settings sends such a room too.
+The button above the room list does not add it, because that button covers the rooms on screen, and the **Unread** filter shows rooms by their counts.

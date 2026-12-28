@@ -59,6 +59,9 @@ describe('createThreadUnreadStore', () => {
     })
     expect(store.count.value).toBe(1)
     expect(store.isUnread(ACCT, ROOM, ROOT)).toBe(true)
+    expect(store.hasUnreadInRoom(ACCT, ROOM)).toBe(true)
+    expect(store.hasUnreadInRoom(ACCT, '!elsewhere:hs')).toBe(false)
+    expect(store.hasUnreadInRoom('another-account', ROOM)).toBe(false)
     expect(store.entries.value[0]).toMatchObject({
       latestEventId: '$reply',
       latestBody: 'new reply',

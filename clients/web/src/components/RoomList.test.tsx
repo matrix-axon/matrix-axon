@@ -790,6 +790,46 @@ describe('RoomList', () => {
     await waitFor(() => expect(services.composerFocus.value).toBe(before + 1))
   })
 
+  it.each<[string, (link: Element) => void]>([
+    ['a click', (link) => fireEvent.click(link)],
+    ['a modified click', (link) => fireEvent.click(link, { ctrlKey: true })],
+    [
+      'the keyboard',
+      () =>
+        fireEvent.keyDown(document.body, { key: 'ArrowDown', ctrlKey: true }),
+    ],
+  ])(
+    'keeps the badge of a room opened by %s while it has an unread thread (#1671)',
+    async (_, open) => {
+      history.replaceState(null, '', '/')
+      const { findByText, services } = renderPage([
+        { ...OPS, notification_count: 2 },
+      ])
+      const link = (await findByText('Ops')).closest('a.room-link')!
+      const key = `${ACCOUNT}/!ops:hs`
+      services.threadUnread.recordLiveEvent(
+        {
+          account_id: ACCOUNT,
+          room_id: '!ops:hs',
+          event_id: '$reply',
+          sender: '@bob:hs',
+          origin_ts: 300,
+          relates_to: { rel_type: 'm.thread', event_id: '$root' },
+        } as unknown as Parameters<
+          typeof services.threadUnread.recordLiveEvent
+        >[0],
+        { roomTitle: 'Ops' },
+      )
+
+      open(link)
+      expect(services.rooms.unreadCount(key)).toBe(2)
+
+      services.threadUnread.markThreadRead(ACCOUNT, '!ops:hs', '$root')
+      open(link)
+      expect(services.rooms.unreadCount(key)).toBe(0)
+    },
+  )
+
   it('opens a room click with one history entry', async () => {
     history.replaceState(null, '', '/')
     const { findByText } = renderPage()

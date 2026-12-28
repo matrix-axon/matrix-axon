@@ -981,6 +981,43 @@ describe('SettingsPage', () => {
       expect(services.rooms.unreadTotal.value).toBe(0)
     })
 
+    it('includes a room whose only unread is a thread (#1671)', async () => {
+      const quiet = { account_id: ACCOUNT, room_id: '!quiet:hs' }
+      const sent = unreadRooms(() =>
+        HttpResponse.json({
+          data: [ref, quiet].map((room) => ({ ...room, event_id: '$new' })),
+        }),
+      )
+      const services = testServices()
+      services.threadUnread.recordLiveEvent(
+        {
+          ...quiet,
+          event_id: '$reply',
+          sender: '@bob:hs',
+          origin_ts: 300,
+          relates_to: { rel_type: 'm.thread', event_id: '$root' },
+        } as unknown as Parameters<
+          typeof services.threadUnread.recordLiveEvent
+        >[0],
+        { roomTitle: 'Quiet' },
+      )
+      const { findByRole, findByText } = settingsAt(
+        '/settings/general',
+        services,
+      )
+
+      fireEvent.click(await findByRole('button', { name: 'Mark all as read' }))
+      const dialog = await findByRole('dialog', {
+        name: 'Mark 2 rooms as read?',
+      })
+      fireEvent.click(
+        within(dialog).getByRole('button', { name: 'Mark as read' }),
+      )
+      expect(await findByText('Marked 2 rooms as read')).toBeTruthy()
+      expect(sent).toEqual([{ rooms: [ref, quiet] }])
+      expect(services.threadUnread.count.value).toBe(0)
+    })
+
     it('says so and keeps the badge when the room fails', async () => {
       const error = { code: 'bad_gateway', message: 'no' }
       unreadRooms(() => HttpResponse.json({ data: [{ ...ref, error }] }))

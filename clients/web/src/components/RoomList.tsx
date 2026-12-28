@@ -12,7 +12,7 @@ import {
 import { SINGLE_PANE_QUERY, layoutMode, useMediaQuery } from '../layout'
 import { awaitingFirstAccount } from '../stores/accounts'
 import { localRoomPath } from '../matrix-to'
-import { useServices } from '../services'
+import { useServices, type AppServices } from '../services'
 import type { MenuAnchor, MenuCloseReason } from './ContextMenu'
 import { ErrorBanner } from './ErrorBanner'
 import { RoomAvatar, roomAvatarColor } from './RoomAvatar'
@@ -109,6 +109,22 @@ interface RoomMenuTarget {
 const EMPTY_UNREAD_KEYS: ReadonlySet<string> = new Set()
 
 /**
+ * Clear a room's badge as it is opened, ahead of the receipt that makes it
+ * true. Not while the room has an unread thread: opening the room does not read
+ * the thread, so the server still counts it, and `RoomPage` clears the badge
+ * once the last one is read (#1671).
+ */
+function clearBadgeOnOpen(
+  rooms: AppServices['rooms'],
+  threadUnread: AppServices['threadUnread'],
+  { account_id, room_id }: RoomDto,
+): void {
+  if (!threadUnread.hasUnreadInRoom(account_id, room_id)) {
+    rooms.noteUnreadCounts(account_id, room_id, 0, 0)
+  }
+}
+
+/**
  * The room list (ADR 0046, M-W4): optional favorites section in custom
  * (ADR 0038) or recent-activity order, sort modes and category/name filters
  * (ADR 0042), server-derived unread badges (ADR 0070), membership filtering
@@ -130,6 +146,7 @@ export function RoomList() {
     activeRoom,
     composerFocus,
     markRead,
+    threadUnread,
   } = useServices()
   const location = useLocation()
   // Browser-local name filter. `null` = category
@@ -296,10 +313,10 @@ export function RoomList() {
     (room: RoomDto, path: string) => {
       const key = roomKey(room)
       perfMark('room-list:navigate-to-room', { key })
-      rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)
+      clearBadgeOnOpen(rooms, threadUnread, room)
       location.route(path)
     },
-    [location, rooms],
+    [location, rooms, threadUnread],
   )
   const visible = useMemo(() => {
     perfMark('room-list:visible-compute:start', {
@@ -840,7 +857,7 @@ export function RoomList() {
           : visible.length - 1
         : (current + delta + visible.length) % visible.length
     const room = visible[index]
-    rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)
+    clearBadgeOnOpen(rooms, threadUnread, room)
     // The row may be outside the window; keep the highlighted room on screen.
     revealRow(index)
     location.route(
@@ -1613,7 +1630,8 @@ function RoomRow({
   /** Open this row's menu at `anchor`, from the row or from its button. */
   onMenu: (anchor: MenuAnchor, fromButton?: boolean) => void
 }) {
-  const { rooms, settings, favourites, activeRoom } = useServices()
+  const { rooms, settings, favourites, activeRoom, threadUnread } =
+    useServices()
   const key = roomKey(room)
   const pinned = isFavourite(room) || settings.pinnedRooms.value.includes(key)
   // Reads this room's own count signal, so a count update elsewhere leaves
@@ -1904,7 +1922,7 @@ function RoomRow({
             }
             return
           }
-          rooms.noteUnreadCounts(room.account_id, room.room_id, 0, 0)
+          clearBadgeOnOpen(rooms, threadUnread, room)
         }}
       >
         <RoomAvatar

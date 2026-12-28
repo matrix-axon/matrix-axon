@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { ACCOUNT_ID, signIn } from './helpers'
 
 /**
@@ -122,4 +122,67 @@ test("stops asking after Don't ask again, until Settings turns it back on", asyn
   await expect(
     page.getByRole('dialog', { name: 'Mark 1 room as read?' }),
   ).toBeVisible()
+})
+
+test('"Mark all as read" clears a thread left unread in an opened room (#1671)', async ({
+  page,
+}) => {
+  await signIn(page)
+  const unread = await serveUnreadRooms(page)
+  unread.delete('!b:hs')
+  let socket: WebSocketRoute | undefined
+  await page.routeWebSocket('**/v1/ws', (connection) => {
+    socket = connection
+  })
+  const send = (type: string, payload: unknown) =>
+    socket!.send(JSON.stringify({ type, account_id: ACCOUNT_ID, payload }))
+  await page.goto('/')
+  const row = page.locator('.room-row', { hasText: 'Room A' })
+  const badge = row.locator('.unread-count')
+  await expect(badge).toHaveText('3')
+  await expect.poll(() => socket !== undefined).toBe(true)
+
+  const threads = page.getByRole('button', { name: 'Unread threads, 1' })
+  send('timeline.event', {
+    account_id: ACCOUNT_ID,
+    room_id: '!a:hs',
+    event_id: '$reply',
+    sender: '@bob:hs',
+    origin_ts: Date.now(),
+    arrival_order: 1_000,
+    type: 'm.room.message',
+    body: 'in the thread',
+    content: { msgtype: 'm.text', body: 'in the thread' },
+    relates_to: { rel_type: 'm.thread', event_id: '$root' },
+  })
+  await expect(threads).toBeVisible()
+
+  // Opening the room does not read its thread, so neither indicator clears.
+  await row.locator('a.room-link').click()
+  await expect(page.locator('.composer textarea')).toBeVisible()
+  await expect(badge).toHaveText('3')
+  await expect(threads).toBeVisible()
+
+  // Posting in the room makes the server's count zero, thread or no thread.
+  send('unread_counts.changed', {
+    room_id: '!a:hs',
+    notification_count: 0,
+    highlight_count: 0,
+    unread_message_count: 0,
+  })
+  await expect(badge).toHaveCount(0)
+  await expect(threads).toBeVisible()
+
+  // Within the app: a reload forgets the live thread.
+  await page.evaluate(() => {
+    history.pushState(null, '', '/settings/general')
+    dispatchEvent(new PopStateEvent('popstate'))
+  })
+  await page.getByRole('button', { name: 'Mark all as read' }).click()
+  await page
+    .getByRole('dialog', { name: 'Mark 1 room as read?' })
+    .getByRole('button', { name: 'Mark as read' })
+    .click()
+  await expect(page.getByText('Marked 1 room as read')).toBeVisible()
+  await expect(threads).toHaveCount(0)
 })
