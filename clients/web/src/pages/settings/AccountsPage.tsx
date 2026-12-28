@@ -231,8 +231,7 @@ export function AccountsPage() {
         onSuccess={finishReactivation}
       />
       <LinkedSignIns />
-      <ServerSettings />
-      <SessionSettings />
+      <AxonSessionSettings />
     </div>
   )
 }
@@ -1388,105 +1387,97 @@ function PasswordAccountAcquisition({
 }
 
 /**
- * Which server this client is pointed at, and how to change it (ADR 0102 § 3).
- *
- * Hidden wherever the platform has a same-origin default — i.e. every browser
- * deployment, where the server is not a choice the user made and offering to
- * "change" it would be offering to break the app. Only a packaged build, which
- * asked for the address on first run, can act on this.
- *
- * Changing it reloads rather than rebuilding in place: the base URL is baked
- * into the service graph at construction (`createServices`), and there is no
- * mechanism — nor any reason to build one — for swapping it under a live
- * socket, an open timeline and a warm cache. Navigating to `/` first is
- * deliberate: a reload at a deep room path would be a route belonging to the
- * *old* server.
+ * Change server is available on packaged builds that choose their own server
+ * (ADR 0102 § 3). Both actions clear the current Axon session.
  */
-export function ServerSettings() {
-  // From the graph, not `browserPlatform()`. Constructing one here always sees
-  // the browser's `'/'` default and hides this panel — including in the shell,
-  // which is the only build that can reach it.
+function AxonSessionSettings() {
   const { auth, platform } = useServices()
-  const [failed, setFailed] = useState(false)
-  if (platform.defaultApiBaseUrl !== null) {
-    return null
-  }
-  // Through the graph's platform, not a fresh `browserPlatform()`: with nothing
-  // stored and nothing baked in, the browser answers `'/'` and this would read
-  // "Server: /" — the browser's same-origin default, in the one build that has
-  // no same-origin server. Storage stays the window's because the graph does
-  // not expose its own, and `createServices` is constructed with that same one.
-  const current = resolveApiBaseUrl(undefined, platform)
-  return (
-    <section class="panel">
-      <h2>Axon Server</h2>
-      <p class="muted">{current ?? 'No server configured.'}</p>
-      <button
-        type="button"
-        class="danger"
-        // No navigation of its own: `disconnectFromServer` ends with
-        // `reload('/')`, and assigning `/` again here was a second document
-        // load racing the first.
-        onClick={() => {
-          setFailed(false)
-          void disconnectFromServer(
-            appLocalStorage(),
-            () => auth.clearToken(),
-            undefined,
-            undefined,
-            platform.secureStorage,
-          ).then((reloaded) => setFailed(!reloaded))
-        }}
-      >
-        Change server
-      </button>
-      {failed && (
-        <p class="error" role="alert">
-          Could not finish signing out, so the server was not changed. Try
-          again.
-        </p>
-      )}
-      <p class="muted">
-        Disconnect from this Axon server and choose another. This signs you out:
-        credentials belong to the server that issued them, so you will sign in
-        again even if you switch back.
-      </p>
-    </section>
-  )
-}
+  type Action = 'Sign out' | 'Change server'
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<Action | null>(null)
 
-/** Sign out of Axon in this browser or app. */
-export function SessionSettings() {
-  const { auth } = useServices()
-  const [signOutFailed, setSignOutFailed] = useState(false)
+  async function run(action: Action, mode: 'normal' | 'local' = 'normal') {
+    setBusy(true)
+    setFailed(null)
+    const clear = () => auth.clearToken(mode)
+    try {
+      const completed =
+        action === 'Change server'
+          ? await disconnectFromServer(
+              appLocalStorage(),
+              clear,
+              undefined,
+              undefined,
+              platform.secureStorage,
+            )
+          : (await clear()) !== false
+      if (!completed) setFailed(action)
+    } catch {
+      setFailed(action)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function actionButtons(action: Action) {
+    const offerFallback = failed === action && auth.canSignOutAnyway.value
+    return (
+      <>
+        <button
+          type="button"
+          class="danger"
+          disabled={busy}
+          onClick={() => void run(action)}
+        >
+          {action}
+        </button>
+        {failed === action && (
+          <p class="error" role="alert">
+            {offerFallback
+              ? "Axon couldn't remove this device's notification registration. The old server may still send notifications to this device."
+              : 'Could not finish signing out. Try again.'}
+          </p>
+        )}
+        {offerFallback && (
+          <button
+            type="button"
+            class="danger"
+            disabled={busy}
+            onClick={() => void run(action, 'local')}
+          >
+            {action} anyway
+          </button>
+        )}
+      </>
+    )
+  }
+
   return (
-    <section class="panel">
-      <h2>Session</h2>
-      <button
-        type="button"
-        class="danger"
-        onClick={() => {
-          setSignOutFailed(false)
-          void Promise.resolve(auth.clearToken()).then((cleared) => {
-            if (cleared === false) {
-              setSignOutFailed(true)
-            }
-          })
-        }}
-      >
-        Sign out
-      </button>
-      {signOutFailed && (
-        <p class="error" role="alert">
-          Could not finish signing out. Try again.
-        </p>
+    <>
+      {platform.defaultApiBaseUrl === null && (
+        <section class="panel">
+          <h2>Axon Server</h2>
+          <p class="muted">
+            {resolveApiBaseUrl(undefined, platform) ?? 'No server configured.'}
+          </p>
+          {actionButtons('Change server')}
+          <p class="muted">
+            Disconnect from this Axon server and choose another. This signs you
+            out: credentials belong to the server that issued them, so you will
+            sign in again even if you switch back.
+          </p>
+        </section>
       )}
-      <p class="muted">
-        Clear this browser's Axon access and refresh tokens, along with
-        everything cached for the session: the room list, message history, and
-        the names shown for direct messages. Your settings on every Settings
-        page are kept.
-      </p>
-    </section>
+      <section class="panel">
+        <h2>Session</h2>
+        {actionButtons('Sign out')}
+        <p class="muted">
+          Clear this browser's Axon access and refresh tokens, along with
+          everything cached for the session: the room list, message history, and
+          the names shown for direct messages. Your settings on every Settings
+          page are kept.
+        </p>
+      </section>
+    </>
   )
 }

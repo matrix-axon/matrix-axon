@@ -325,9 +325,8 @@ export async function disconnectFromServer(
   sessionStorage: Storage = appSessionStorage(),
   secureStorage: SecureStorage | null = null,
 ): Promise<boolean> {
-  // The push registration has to be deleted by the session that owns it
-  // before this document reloads. A hook that could not do that answers
-  // `false` and the server stays.
+  // Leave the server in place if sign-out was refused. The user can retry
+  // with local sign-out when remote push cleanup is the only blocker.
   const cleared = await Promise.resolve(clearToken())
   if (cleared === false) {
     return false

@@ -27,6 +27,14 @@ async function drain(): Promise<void> {
   }
 }
 
+function pause() {
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  return { gate, release }
+}
+
 function harness(options?: {
   provider?: PushProvider
   token?: string
@@ -40,7 +48,9 @@ function harness(options?: {
   const failures: Array<string | null> = []
   const refreshListeners: Array<() => void> = []
   let signOutHook: (token: string | null) => void | Promise<void> = () => {}
-  let access = 'access-1'
+  let abandonPushCleanup = () => {}
+  let access: ReturnType<PushRegistrationDeps['accessToken']> = 'access-1'
+  let accessReads = 0
   let signedIn = true
   let enabled = true
   let permissionGranted = true
@@ -50,6 +60,8 @@ function harness(options?: {
   let refreshCount = 0
   let putFailures = 0
   let removeError: Error | null = null
+  let putGate: Promise<void> | undefined
+  let removeGate: Promise<void> | undefined
   let finishedSignOuts = 0
 
   const remote =
@@ -85,33 +97,42 @@ function harness(options?: {
       refreshListeners.push(listener)
       return () => {}
     },
-    accessToken: () => access,
-    onBeforeSignOut: (hook) => {
+    accessToken: () => {
+      accessReads += 1
+      return access
+    },
+    onBeforeSignOut: (hook, abandon) => {
       signOutHook = hook
+      abandonPushCleanup = abandon
       return () => {}
     },
     finishSignOut: () => {
       finishedSignOuts += 1
       signedIn = false
     },
-    put: (token, body) => {
+    put: async (token, body) => {
       puts.push({ token, body })
+      await putGate
       if (putFailures > 0) {
         putFailures -= 1
-        return Promise.reject(refreshRequired())
+        throw refreshRequired()
       }
-      return Promise.resolve({ id: REG_ID })
+      return { id: REG_ID }
     },
-    remove: (token, id) => {
+    remove: async (token, id) => {
       removed.push({ token, id })
+      await removeGate
       if (removeError !== null) {
-        return Promise.reject(removeError)
+        throw removeError
       }
-      return Promise.resolve()
     },
     storage,
     scheduleRetry: (run) => {
       retries.push(run)
+      return () => {
+        const index = retries.indexOf(run)
+        if (index >= 0) retries.splice(index, 1)
+      }
     },
     onRemoteFailure: (message) => {
       failures.push(message)
@@ -129,7 +150,8 @@ function harness(options?: {
     setRefreshOutcome: (value: RefreshOutcome) => {
       refreshOutcome = value
     },
-    setAccess: (value: string) => {
+    accessReads: () => accessReads,
+    setAccess: (value: typeof access) => {
       access = value
     },
     setSignedIn: (value: boolean) => {
@@ -150,6 +172,12 @@ function harness(options?: {
     failPuts: (count: number) => {
       putFailures = count
     },
+    holdPut: (gate: Promise<void>) => {
+      putGate = gate
+    },
+    holdRemove: (gate: Promise<void>) => {
+      removeGate = gate
+    },
     failRemove: () => {
       removeError = new Error('offline')
     },
@@ -162,6 +190,7 @@ function harness(options?: {
       }
     },
     signOut: (token: string | null) => signOutHook(token),
+    abandonPushCleanup: () => abandonPushCleanup(),
     finishedSignOuts: () => finishedSignOuts,
     enabled: () => enabled,
   }
@@ -323,6 +352,27 @@ describe('createPushRegistration', () => {
     expect(push.finishedSignOuts()).toBe(0)
   })
 
+  it('reports cleanup failure for a PUT that finishes during sign-out', async () => {
+    const push = harness()
+    const put = pause()
+    push.holdPut(put.gate)
+    const registering = push.registration.reconcile()
+    await drain()
+    expect(push.puts).toHaveLength(1)
+
+    push.failRemove()
+    const signingOut = push.signOut('peeked-token')
+    put.release()
+    await registering
+    await expect(signingOut).rejects.toThrow(/still present/)
+    expect(push.removed).toEqual([{ token: 'peeked-token', id: REG_ID }])
+    expect(JSON.parse(push.storage.getItem(PUSH_REGISTRATION_KEY)!)).toEqual({
+      id: REG_ID,
+      pendingDelete: true,
+      signOut: true,
+    })
+  })
+
   it('keeps a failed sign-out delete and finishes it on the next launch', async () => {
     const push = harness()
     await push.registration.reconcile()
@@ -343,6 +393,86 @@ describe('createPushRegistration', () => {
     expect(push.finishedSignOuts()).toBe(1)
     expect(push.puts).toHaveLength(1)
   })
+
+  it('discards a pending sign-out delete before registering a new session', async () => {
+    const push = harness()
+    await push.registration.reconcile()
+    push.failRemove()
+    await expect(push.signOut('peeked-token')).rejects.toThrow(/still present/)
+    const queuedRetry = push.retries[0]!
+
+    push.abandonPushCleanup()
+    expect(push.storage.getItem(PUSH_REGISTRATION_KEY)).toBeNull()
+    expect(push.retries).toHaveLength(0)
+    push.setAccess('next-session')
+    push.succeedRemove()
+    await push.registration.reconcile()
+    // The server can return the same registration ID again. An old callback
+    // that already fired must leave the new row and session alone.
+    queuedRetry()
+    await drain()
+    expect(push.removed).toEqual([{ token: 'peeked-token', id: REG_ID }])
+    expect(push.finishedSignOuts()).toBe(0)
+    expect(push.puts.at(-1)?.token).toBe('next-session')
+    expect(JSON.parse(push.storage.getItem(PUSH_REGISTRATION_KEY)!)).toEqual({
+      id: REG_ID,
+    })
+  })
+
+  it('ignores the outcome of a retry already on the wire when cleanup is abandoned', async () => {
+    const push = harness()
+    await push.registration.reconcile()
+    push.failRemove()
+    await expect(push.signOut('peeked-token')).rejects.toThrow(/still present/)
+
+    const deletion = pause()
+    push.holdRemove(deletion.gate)
+    push.retries.shift()!()
+    await drain()
+    expect(push.removed).toHaveLength(2)
+
+    push.abandonPushCleanup()
+    push.setSignedIn(false)
+    deletion.release()
+    await push.registration.reconcile()
+    expect(push.storage.getItem(PUSH_REGISTRATION_KEY)).toBeNull()
+    expect(push.retries).toHaveLength(0)
+    expect(push.finishedSignOuts()).toBe(0)
+  })
+
+  it.each([null, 'old-session'])(
+    'ignores a bearer lookup that resolves to %s after abandoning cleanup',
+    async (lateToken) => {
+      const push = harness()
+      await push.registration.reconcile()
+      push.failRemove()
+      await expect(push.signOut('peeked-token')).rejects.toThrow(
+        /still present/,
+      )
+
+      const bearer = pause()
+      push.setAccess(bearer.gate.then(() => lateToken))
+      const readsBefore = push.accessReads()
+      const reconciling = push.registration.reconcile()
+      await drain()
+      expect(push.accessReads()).toBe(readsBefore + 1)
+
+      push.abandonPushCleanup()
+      push.setSignedIn(false)
+      bearer.release()
+      await reconciling
+      expect(push.storage.getItem(PUSH_REGISTRATION_KEY)).toBeNull()
+      expect(push.retries).toHaveLength(0)
+
+      push.setAccess('next-session')
+      push.setSignedIn(true)
+      push.succeedRemove()
+      await push.registration.reconcile()
+      expect(push.removed).toEqual([{ token: 'peeked-token', id: REG_ID }])
+      expect(push.finishedSignOuts()).toBe(0)
+      expect(push.puts.at(-1)?.token).toBe('next-session')
+    },
+  )
 
   it('still deletes when a token refresh arrives after notifications are turned off', async () => {
     const push = harness()

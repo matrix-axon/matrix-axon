@@ -2212,7 +2212,8 @@ export function createServices(
       onAccessTokenRefreshed: (listener) =>
         auth.onAccessTokenRefreshed(listener),
       accessToken: () => auth.getToken(),
-      onBeforeSignOut: (hook) => auth.onBeforeSignOut(hook),
+      onBeforeSignOut: (hook, abandonPushCleanup) =>
+        auth.onBeforeSignOut(hook, abandonPushCleanup),
       // A push retry may finish after another sign-out hook failed. Re-enter
       // those barriers; the deleted push record makes its own hook a no-op.
       finishSignOut: () => {
@@ -2230,7 +2231,8 @@ export function createServices(
         deletePushRegistration(platform.fetch, baseUrl, token, id),
       storage,
       scheduleRetry: (run) => {
-        setTimeout(run, 30_000)
+        const timer = setTimeout(run, 30_000)
+        return () => clearTimeout(timer)
       },
       onRemoteFailure: (message) => {
         remotePushError.value = message
