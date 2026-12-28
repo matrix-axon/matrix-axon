@@ -1,3 +1,4 @@
+import { randomId } from '../random-id'
 import { batch, computed, signal, type ReadonlySignal } from '@preact/signals'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import {
@@ -176,6 +177,7 @@ interface OAuthSession {
   refreshToken: string
   expiresAt: number
   provider: string
+  readerId?: string
 }
 
 interface PendingOAuth {
@@ -198,6 +200,8 @@ interface TokenSuccessBody {
 
 export interface OAuthAuthProvider extends AuthProvider {
   sessionId: ReadonlySignal<string>
+  outboxReader: ReadonlySignal<string | null>
+  ownsOutboxReader(reader: string): boolean
   signedIn: ReadonlySignal<boolean>
   /**
    * The sign-in buttons to offer. Reactive because the authoritative list
@@ -481,6 +485,22 @@ export function createOAuthAuthProvider({
   const sessionMode = signal<AuthStorageMode | null>(
     session.value === null ? null : (storedSession?.mode ?? 'persistent'),
   )
+  // Give older remembered sessions an identity that will survive renewal
+  // and a reload. It carries no credential material.
+  const existingSession = session.peek()
+  if (
+    existingSession !== null &&
+    sessionMode.peek() === 'persistent' &&
+    existingSession.readerId === undefined
+  ) {
+    const next = { ...existingSession, readerId: randomId() }
+    try {
+      persistence.write(SESSION_KEY, JSON.stringify(next), 'persistent')
+      session.value = next
+    } catch {
+      // Remembered auth can still work when the optional identity cannot fit.
+    }
+  }
   const lastSignInAt = signal<number | null>(null)
   let completedReturnTo: string | null = null
   const sessionGeneration = signal(0)
@@ -500,6 +520,10 @@ export function createOAuthAuthProvider({
     } else {
       const target =
         mode ?? (persistence.rememberMe.value ? 'persistent' : 'session')
+      next = {
+        ...next,
+        readerId: renewal ? session.peek()?.readerId : randomId(),
+      }
       persistence.write(SESSION_KEY, JSON.stringify(next), target)
       sessionMode.value = target
     }
@@ -671,6 +695,18 @@ export function createOAuthAuthProvider({
 
   const provider: OAuthAuthProvider = {
     sessionId: computed(() => String(sessionGeneration.value)),
+    outboxReader: computed(() =>
+      sessionMode.value === 'persistent'
+        ? (session.value?.readerId ?? null)
+        : null,
+    ),
+    ownsOutboxReader(reader) {
+      const stored = persistence.read(SESSION_KEY)
+      return (
+        stored?.mode === 'persistent' &&
+        parseSession(stored.value)?.readerId === reader
+      )
+    },
     getToken() {
       const current = session.value
       if (current === null) {
@@ -1119,6 +1155,8 @@ function parseSession(raw: string | null): OAuthSession | null {
         refreshToken: value.refreshToken,
         expiresAt: value.expiresAt,
         provider: value.provider,
+        readerId:
+          typeof value.readerId === 'string' ? value.readerId : undefined,
       }
     }
   } catch {

@@ -175,6 +175,9 @@ export const AXON_DEADLINES_MS: RouteDeadlines = {
     30_000 + PAST_AXON_MS,
   'PUT /v1/accounts/{account_id}/exclude_insecure_devices':
     110_000 + PAST_AXON_MS,
+  // The receipt route also accepts preview-aware text, so use the upper bound.
+  'POST /v1/accounts/{account_id}/rooms/{room_id}/send-status/{txn_id}':
+    AXON_UPSTREAM_UPLOAD_MS + AXON_PREVIEW_SLOT_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/send':
     AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/send-sticker':

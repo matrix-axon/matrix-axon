@@ -214,6 +214,7 @@ export function ThreadPanel({
     attachments: staging,
     linkPreviews: linkPreviewCache,
     capabilities,
+    outbox,
     platform,
   } = useServices()
   const location = useLocation()
@@ -221,9 +222,23 @@ export function ThreadPanel({
   const hideRedacted = settings.hideRedactedEvents.value
   const thread = useMemo(
     () =>
-      createTimelineStore(api, media, accountId, roomId, rootId, capabilities),
-    [api, media, accountId, roomId, rootId, capabilities],
+      createTimelineStore(
+        api,
+        media,
+        accountId,
+        roomId,
+        rootId,
+        capabilities,
+        outbox,
+      ),
+    [api, media, accountId, roomId, rootId, capabilities, outbox],
   )
+  useEffect(() => {
+    const stopWatchingGrant = thread.watchOutboxGrant()
+    void thread.refreshOutbox()
+    // The panel can close while its queued sends are still running.
+    return stopWatchingGrant
+  }, [thread])
   const [root, setRoot] = useState<EventDto | undefined>(rootEvent)
   const [reactionPickerEventId, setReactionPickerEventId] = useState<
     string | null

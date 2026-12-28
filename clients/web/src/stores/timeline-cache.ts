@@ -1,3 +1,4 @@
+import type { SendOutbox } from './send-outbox'
 import type { ApiClient } from '../api/client'
 import type { MediaService } from '../media/media-service'
 import type { MediaSendSupport } from './capabilities'
@@ -124,6 +125,7 @@ export function createTimelineStoreCache(
   media: MediaService,
   limit: number = TIMELINE_STORE_LIMIT,
   support?: MediaSendSupport,
+  outbox?: SendOutbox,
 ): TimelineStoreCache {
   /**
    * Insertion order is LRU order: a hit re-inserts, so the oldest live entry
@@ -201,7 +203,9 @@ export function createTimelineStoreCache(
         roomId,
         undefined,
         support,
+        outbox,
       )
+      store.watchOutboxGrant()
       stores.set(key, store)
       evict(key)
       return store

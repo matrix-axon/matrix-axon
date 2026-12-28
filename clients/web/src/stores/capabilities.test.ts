@@ -135,7 +135,11 @@ describe('server capabilities (ADR 0132 § 8)', () => {
   })
 
   it('asks when signed in, and forgets at sign-out', async () => {
-    serve(() => HttpResponse.json({ data: { edit_url_previews: true } }))
+    serve(() =>
+      HttpResponse.json({
+        data: { edit_url_previews: true, message_send_receipts: true },
+      }),
+    )
     const signedIn = signal(false)
     const capabilities = make()
     const stop = connectCapabilities(signedIn, capabilities)
@@ -144,8 +148,10 @@ describe('server capabilities (ADR 0132 § 8)', () => {
     signedIn.value = true
     await settled()
     expect(capabilities.editUrlPreviews.value).toBe(true)
+    expect(capabilities.messageSendReceipts.value).toBe(true)
     signedIn.value = false
     expect(capabilities.editUrlPreviews.value).toBeNull()
+    expect(capabilities.messageSendReceipts.value).toBeNull()
     stop()
   })
 
