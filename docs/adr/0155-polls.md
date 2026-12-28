@@ -16,7 +16,7 @@ Ends sent by Element Web do have one, so Axon already stores, indexes and shows 
 
 [MSC3381](https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/3381-polls.md) defines polls and was merged in December 2023.
 [MSC3930](https://github.com/matrix-org/matrix-spec-proposals/pull/3930) defines their push rules and was merged in August 2023.
-As of 2026-12-27, both are labelled `blocked` and `spec-pr-missing`, and the published client-server specification does not mention `m.poll`.
+As of 2026-12-27, both are labeled `blocked` and `spec-pr-missing`, and the published client-server specification does not mention `m.poll`.
 
 They wait on extensible events ([MSC1767](https://github.com/matrix-org/matrix-spec-proposals/pull/1767)), which no room version supports yet.
 MSC3381 allows the stable `m.poll.*` types only in such a room version, and tells clients to use `org.matrix.msc3381.poll.*` everywhere else.
@@ -63,6 +63,12 @@ The rules live in one place in the server and apply in this order:
 Step 3 has to come before step 4: someone who voted in time and again after the close keeps the first vote.
 Answers after the twentieth are dropped from the poll, so a vote for one is spoiled.
 
+**Edited polls.** The question, answers and `max_selections` come from the start's latest valid edit, as in Element Web, and every vote is counted against them.
+A vote for an answer the edit removed is spoiled, and a vote for an ID the edit reused counts for the new text.
+The MSC accepts that risk.
+`kind` is the exception: a poll is disclosed only if both the original start and its latest edit say so.
+An edit therefore cannot reveal the names of people who voted while the poll was undisclosed.
+
 Any cap on the number of responses applies after step 4.
 Reading a capped list of raw responses would let one person's repeated votes push out someone else's.
 
@@ -108,7 +114,7 @@ An end event has only its `m.reference` to the start, and the specification plac
   It gains the end rows whose start is a member of the thread, under the same cursor, read through a partial index on end rows.
 - The room timeline still returns those rows, as it does thread members.
   Clients use `poll.thread_root` to keep them out of the main view.
-- The end does not count towards a thread's `reply_count` or latest reply.
+- The end does not count toward a thread's `reply_count` or latest reply.
 
 **Text.** The poll's fallback text is stored as `decrypted_body_text` for start rows, at ingestion and at re-decryption.
 Search and reply quotes then work, and a web client that predates polls shows the question and answers as text.
@@ -121,11 +127,22 @@ It also updates `room_summaries` for their rooms, or a room whose latest activit
 End rows get no stored text, even when the event has a `body`.
 Any member can send an end event saying anything, such as a false winner, and whether it is valid depends on the start and the power levels, which may not be known at ingestion and can change later.
 Stored text reaches search, reply quotes, room activity and older clients without that check.
-So ingestion and re-decryption skip the body of both end types, and the migration clears the text already stored, queues those rows in `search_outbox` and recomputes `room_summaries` for their rooms.
+So the server never derives a body from either end type, when it writes or when it reads:
 
-Clients word the closing row, and any quote of it, from `poll`, and never show the event's own text.
+- `body_text` takes the event type and returns nothing for an end.
+  That covers ingestion, re-decryption and linked events read from the homeserver.
+- Edits of an end are ignored, since an edit can carry a new text.
+  `latest_edit_lateral` skips end events, which covers the timeline, search and stored linked events, and `is_valid_edit` in `linked_event.rs` does the same.
+- The migration clears the text already stored, queues those rows in `search_outbox` and recomputes `room_summaries` for their rooms.
+
+Clients word the closing row, and any quote, link card or pinned preview of it, from `poll`.
+They never fall back to the event's `content` for text, and they ignore live edits of an end.
 Ends are therefore not searchable and do not move a room up the list.
-A client that predates polls hides them, including the Element Web ones it shows today.
+
+A client that predates polls hides the closing row, including the Element Web ones it shows today.
+The raw `content` is still in the response, though, so such a client can show an end's text where it reads `content` itself.
+Two places do: the web client's pinned-message preview, and the TUI when an edit arrives live while `show_state_events` is on.
+Steps 3 and 5 fix them.
 
 ### 4. Hidden results
 
@@ -144,6 +161,7 @@ Votes in Matrix are never anonymous, so clients say so next to the voting contro
 
 An undecryptable response cannot be told apart from another event that refers to the poll.
 `undecryptable_count` is the number of undecryptable events with an `m.reference` relation to it, and clients show that the results may be incomplete.
+It leaves out events that are redacted or later than the closing time, since section 2 would drop them whatever they turn out to be.
 `relates_to` is empty on those rows, so this reads the relation from `raw_event` and needs a partial index of its own.
 Such an event stays in the timeline as an undecryptable message until its key arrives.
 
@@ -160,8 +178,12 @@ Existing clients ignore unknown frame types.
 The server sends it when:
 
 - a response or end is stored, decrypted later, or redacted;
-- the start is edited or redacted;
-- an undecryptable event with an `m.reference` to a known poll is stored, or is later decrypted into anything at all, since either changes `undecryptable_count`.
+- the start is stored, decrypted later, edited or redacted;
+- an undecryptable event with an `m.reference` to a known poll is stored, redacted, or later decrypted into anything at all, since each can change `undecryptable_count`.
+
+A live `timeline.event` frame is built without reading the store, so it never carries `poll`.
+A client that receives a new start shows its fallback text until the `poll.changed` that follows makes it read the poll.
+The same frame covers a start that arrives after its votes or its end.
 
 A client folding raw vote frames itself would have to repeat section 2, and would miss late decryption and redaction.
 
@@ -175,7 +197,11 @@ Three endpoints under `/v1/accounts/{account_id}/rooms/{room_id}`:
 | `POST /polls/{event_id}/votes` | `answer_ids`; an empty list withdraws the vote                                          |
 | `POST /polls/{event_id}/end`   | none                                                                                    |
 
-- All three take an optional `txn_id` and use the message send receipts, so a retry does not post twice.
+- All three take an optional `txn_id`, a UUID, so a retry does not post twice.
+  They use the durable send receipts that [pull request 1687](https://github.com/matrix-axon/matrix-axon/pull/1687) adds for text and stickers, which is not merged yet, so step 2 waits for it.
+  - The receipt is checked before the poll is, so retrying a vote that succeeded just before the close returns its event ID and not a `409`.
+  - A refusal, such as that `409`, releases the receipt.
+  - The receipt's fingerprint is taken from the request, not from the event, whose answer IDs are new on each attempt.
 - The server generates answer IDs.
 - A vote on a poll Axon knows is closed is a `409`. An unknown answer, or more than `max_selections`, is a `400`.
   A vote that crosses with the end event is accepted and then ignored by the rules above.
@@ -212,10 +238,10 @@ Without it, a start or end notifies only where a broader rule matches, such as a
 Each step is its own PR, and server steps land first.
 
 1. Server: read (sections 2 to 6).
-2. Server: send (section 7).
-3. Web: show polls, vote, and show the closing row, in rooms and threads.
+2. Server: send (section 7), after pull request 1687.
+3. Web: show polls, vote, and show the closing row, in rooms, threads and pinned messages.
 4. Web: create from a composer dialog or `/poll`, and end.
-5. TUI: show, vote, end, and create with `/poll`.
+5. TUI: show, vote, end, and create with `/poll`, and ignore live edits of an end.
 6. Server: push (section 8).
 
 Steps 1 to 3 are the useful minimum.
