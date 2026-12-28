@@ -113,8 +113,8 @@ pub(crate) struct ProtocolDropCounts {
 /// generation counter changes the encoded payload's trailing SGR, which is
 /// enough to make ratatui's cell diff re-emit the image.
 pub(crate) const SIXEL_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
-/// How long the result of a command stays on the status line before a held-up
-/// announcement of an ended session replaces it.
+/// How long the result of a command, or a notice, stays on the status line
+/// before a held-up announcement of an ended session replaces it.
 pub(crate) const ENDED_SESSION_PAUSE: Duration = Duration::from_secs(5);
 
 const TIMELINE_LIMIT: usize = 50;
@@ -1247,12 +1247,18 @@ pub(crate) struct App {
     ended_sessions_after_command: bool,
     /// When the command's result has been shown for long enough.
     announce_ended_sessions_at: Option<Instant>,
-    /// Until when the status line says what a room that is gone from the list
-    /// took with it.
-    unlisted_room_notice_until: Option<Instant>,
+    /// What a room that is gone from the list took with it, until the prompt
+    /// that owns the status line has ended.
+    held_room_notice: Option<&'static str>,
+    /// Until when the status line keeps a notice that a room is gone from the
+    /// list, or that a timeline could not be loaded.
+    notice_until: Option<Instant>,
     /// Selected in the place of a room that is gone from the list, and not
     /// loaded yet. See [`App::open_replacement_room`].
     unopened_room: Option<RoomKey>,
+    /// Opened with no user action, so what it shows counts as read only once
+    /// there is one. See [`App::note_user_present`].
+    unattended_room: Option<RoomKey>,
     /// Earliest instant a room may trigger another background `/members` refresh,
     /// rate-limiting the live unknown-sender path (see `spawn_members_refresh`).
     members_refresh_after: HashMap<RoomKey, std::time::Instant>,
@@ -1567,8 +1573,10 @@ impl App {
             unannounced_ended_sessions: HashSet::new(),
             ended_sessions_after_command: false,
             announce_ended_sessions_at: None,
-            unlisted_room_notice_until: None,
+            held_room_notice: None,
+            notice_until: None,
             unopened_room: None,
+            unattended_room: None,
             members_refresh_after: HashMap::new(),
             members_workers: Arc::new(Semaphore::new(MEMBERS_WORKERS)),
             pending_reply: None,
@@ -1933,10 +1941,10 @@ impl App {
 
     /// Announce ended sessions once nothing is about to write over it: startup
     /// and room reads report on the status line when they finish. A command or
-    /// a pending join owns the line, and its result stays for a moment. Called
-    /// from the main-loop tick.
+    /// a pending join owns the line, and its result stays for a moment. A held
+    /// notice about a lost room goes first. Called from the main-loop tick.
     pub(crate) fn poll_ended_sessions(&mut self, now: Instant) {
-        if self.unannounced_ended_sessions.is_empty() {
+        if self.unannounced_ended_sessions.is_empty() && self.held_room_notice.is_none() {
             self.ended_sessions_after_command = false;
             self.announce_ended_sessions_at = None;
             return;
@@ -1948,13 +1956,12 @@ impl App {
         }
         if !self.bootstrap.is_done()
             || self.rooms_fetch_inflight
-            || self
-                .unlisted_room_notice_until
-                .is_some_and(|until| now < until)
+            || self.notice_until.is_some_and(|until| now < until)
         {
             return;
         }
-        if self.ended_sessions_after_command {
+        // A prompt that left nothing on the line has no result to wait for.
+        if self.ended_sessions_after_command && !self.status.text(false).is_empty() {
             let due = *self
                 .announce_ended_sessions_at
                 .get_or_insert(now + ENDED_SESSION_PAUSE);
@@ -1962,7 +1969,20 @@ impl App {
                 return;
             }
         }
+        if let Some(notice) = self.held_room_notice.take() {
+            self.ended_sessions_after_command = false;
+            self.announce_ended_sessions_at = None;
+            self.show_notice(notice.to_owned(), now);
+            return;
+        }
         self.announce_ended_sessions();
+    }
+
+    /// Show a notice that the announcement of an ended session must not replace
+    /// before it can be read.
+    fn show_notice(&mut self, notice: String, now: Instant) {
+        self.status = Status::from(notice);
+        self.notice_until = Some(now + ENDED_SESSION_PAUSE);
     }
 
     fn command_owns_status(&self) -> bool {
@@ -2183,6 +2203,7 @@ impl App {
     /// per-field buffer), so a paste there is a no-op rather than corrupting
     /// unrelated state.
     pub(crate) fn handle_paste(&mut self, text: String) {
+        self.note_user_present();
         if text.is_empty() {
             return;
         }

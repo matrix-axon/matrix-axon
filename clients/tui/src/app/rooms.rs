@@ -228,18 +228,22 @@ impl App {
         // A command is no draft, and left where it is it would act on the
         // next room.
         let commanding = self.buffer_holds_draft() && self.buffer_holds_command();
-        let notice = if replying || prompting {
+        let notice = if prompting {
             Some("canceled: the room is no longer listed")
+        } else if replying {
+            Some("reply canceled: the room is no longer listed")
         } else if commanding {
             Some("command discarded: the room is no longer listed")
         } else {
             None
         };
-        // The status line of another prompt tells the user what to type.
-        if let Some(notice) = notice.filter(|_| !self.prompt_owns_entry_line()) {
-            self.status = Status::from(notice.to_owned());
-            self.unlisted_room_notice_until =
-                Some(std::time::Instant::now() + super::ENDED_SESSION_PAUSE);
+        if let Some(notice) = notice {
+            if self.prompt_owns_entry_line() {
+                // The status line tells the user what to answer or type.
+                self.held_room_notice = Some(notice);
+            } else {
+                self.show_notice(notice.to_owned(), std::time::Instant::now());
+            }
         }
         self.thread_panel = None;
         self.messages.selection = None;
@@ -260,10 +264,12 @@ impl App {
         let Some(key) = self.unopened_room.take() else {
             return;
         };
-        if self.selected_room().map(RoomKey::from) == Some(key) {
+        if self.selected_room().map(RoomKey::from).as_ref() == Some(&key) {
+            // A read that the user did not ask for: they may not be there.
+            self.unattended_room = quiet.then_some(key);
             let quiet = quiet
                 || self
-                    .unlisted_room_notice_until
+                    .notice_until
                     .is_some_and(|until| std::time::Instant::now() < until);
             self.open_selected_timeline(quiet).await;
         }
@@ -439,6 +445,8 @@ impl App {
     pub(super) async fn open_selected_timeline(&mut self, quiet: bool) {
         self.unopened_room = None;
         let Some(room) = self.selected_room().cloned() else {
+            // An account with no rooms: the last room's text goes with it.
+            self.sync_draft_on_room_change();
             return;
         };
         self.messages.selection = None;
@@ -464,7 +472,10 @@ impl App {
             }
             Err(err) => {
                 if !self.is_mid_command() {
-                    self.status = Status::from(format!("timeline load failed: {err}"));
+                    self.show_notice(
+                        format!("timeline load failed: {err}"),
+                        std::time::Instant::now(),
+                    );
                 }
             }
         }

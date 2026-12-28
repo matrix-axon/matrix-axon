@@ -650,7 +650,11 @@ mod tests {
         })
         .await;
         assert!(app.bootstrap.is_done());
+        // There is no server here, and that error is shown first.
+        let now = Instant::now();
         app.poll_ended_sessions(now);
+        assert!(app.status.text(false).starts_with("timeline load failed"));
+        app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
         assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
     }
 
@@ -855,7 +859,11 @@ mod tests {
             assert_eq!(app.input.buffer, "", "{target}");
             assert_eq!(
                 app.status.text(false),
-                "canceled: the room is no longer listed"
+                if target == "edit" {
+                    "canceled: the room is no longer listed"
+                } else {
+                    "reply canceled: the room is no longer listed"
+                }
             );
         }
     }
@@ -957,7 +965,7 @@ mod tests {
     /// new room does not replace it, on `/refresh` either.
     #[tokio::test]
     async fn the_notice_about_a_lost_room_is_not_replaced_at_once() {
-        const NOTICE: &str = "canceled: the room is no longer listed";
+        const NOTICE: &str = "reply canceled: the room is no longer listed";
         let (mut app, alice, bob) = app_in_bobs_room().await;
         app.pending_reply = Some("$bobs:example.com".to_owned());
         end_bobs_session(&mut app, &alice, &bob, true).await;
@@ -980,6 +988,163 @@ mod tests {
             .messages
             .events
             .contains_key(&RoomKey::from(&room_of(&alice))));
+    }
+
+    /// A prompt keeps the status line, so the notice waits until it has ended,
+    /// and then for the prompt's result to be read, if it has one.
+    #[tokio::test]
+    async fn a_notice_about_a_lost_room_waits_for_the_prompt_to_end() {
+        for (reply, notice) in [
+            (false, "command discarded: the room is no longer listed"),
+            (true, "reply canceled: the room is no longer listed"),
+        ] {
+            for result in ["", "verification left to your other client"] {
+                let (mut app, alice, bob) = app_in_bobs_room().await;
+                if reply {
+                    app.pending_reply = Some("$bobs:example.com".to_owned());
+                } else {
+                    app.insert_str("/send ~/cat.jpg a caption");
+                }
+                app.note_draft_activity();
+                app.open_incoming_verification(
+                    alice.account_id,
+                    "flow".to_owned(),
+                    "@alice:example.com".to_owned(),
+                    "DEVICE".to_owned(),
+                    true,
+                );
+                let prompt = app.status.text(false);
+                end_bobs_session(&mut app, &alice, &bob, true).await;
+                app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(
+                    vec![room_of(&alice)].into()
+                )))
+                .await;
+                let mut now = Instant::now();
+                app.poll_ended_sessions(now);
+                assert_eq!(app.status.text(false), prompt);
+
+                app.close_verification();
+                app.status = result.into();
+                app.poll_ended_sessions(now);
+                if !result.is_empty() {
+                    assert_eq!(app.status.text(false), result);
+                    now += crate::app::ENDED_SESSION_PAUSE;
+                    app.poll_ended_sessions(now);
+                }
+                assert_eq!(app.status.text(false), notice);
+                app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE / 2);
+                assert_eq!(app.status.text(false), notice);
+                app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+                assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+            }
+        }
+    }
+
+    /// The message pane is empty then, and the status line says why.
+    #[tokio::test]
+    async fn a_failed_load_of_the_next_room_is_not_replaced_at_once() {
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        // Nothing listens on a port that was just given back.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        app.client = AxonClient::new(url, None);
+        end_bobs_session(&mut app, &alice, &bob, true).await;
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert!(!app.rooms_fetch_inflight);
+        let now = Instant::now();
+        app.poll_ended_sessions(now);
+        assert!(app.status.text(false).starts_with("timeline load failed"));
+        app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+        assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+    }
+
+    /// Nobody may be at the terminal when an account is signed out elsewhere,
+    /// so the room that comes up is read only once there is a key or a paste.
+    #[tokio::test]
+    async fn a_room_that_opens_unattended_is_not_read_until_a_key() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        for paste in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            end_bobs_session(&mut app, &alice, &bob, false).await;
+            let mut live = app.messages.events[&alices][0].clone();
+            live.event_id = "$live:example.com".to_owned();
+            live.origin_ts = 2;
+            live.arrival_order = 2;
+            app.handle_live_frame(crate::api::LiveFrame::Timeline(Box::new(live)));
+            assert_eq!(app.messages.events[&alices].len(), 2);
+            assert!(!app.read_markers.contains_key(&alices));
+            assert!(!app.receipt_targets.contains_key(&alices));
+            assert!(app.pending_marker_put.is_none());
+
+            if paste {
+                app.handle_paste("x".to_owned());
+            } else {
+                app.handle_key(KeyEvent::from(KeyCode::Char('x'))).await;
+            }
+            assert_eq!(app.read_markers[&alices].event_id, "$live:example.com");
+            assert_eq!(app.receipt_targets[&alices].event_id, "$live:example.com");
+            assert!(app.pending_marker_put.is_some());
+        }
+    }
+
+    /// `/refresh` is the user's own, so the room it brings up is read at once.
+    #[tokio::test]
+    async fn a_room_that_a_refresh_opens_is_read() {
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        app.request_rooms_refresh();
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert!(app
+            .read_markers
+            .contains_key(&RoomKey::from(&room_of(&alice))));
+    }
+
+    /// An account with no rooms leaves nothing selected. The last room's text
+    /// goes with it, and a `/` typed in the pane starts a command.
+    #[tokio::test]
+    async fn a_command_can_start_from_an_account_with_no_rooms() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        let (mut app, _alice, bob) = app_in_bobs_room().await;
+        app.apply_room_refresh(vec![room_of(&bob)]);
+        app.insert_str("for bob");
+        app.note_draft_activity();
+        app.mode = crate::app::Mode::AccountList;
+        app.accounts.selected = crate::app::AccountSelection::All;
+        app.handle_key(KeyEvent::from(KeyCode::Down)).await;
+        app.note_draft_activity();
+        assert!(app.selected_room().is_none(), "Alice has none");
+        assert_eq!(app.input.buffer, "");
+        assert_eq!(app.drafts[&RoomKey::from(&room_of(&bob))], "for bob");
+
+        app.handle_key(KeyEvent::from(KeyCode::Char('/'))).await;
+        app.note_draft_activity();
+        assert_eq!(app.mode, crate::app::Mode::Compose);
+        assert_eq!(app.input.buffer, "/");
+    }
+
+    /// The same when the selection has moved and its timeline is still to come.
+    #[tokio::test]
+    async fn a_command_can_start_from_a_list_before_its_room_is_loaded() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        for mode in [
+            crate::app::Mode::RoomList,
+            crate::app::Mode::AccountList,
+            crate::app::Mode::MessageList,
+        ] {
+            let (mut app, _alice, _bob) = app_in_bobs_room().await;
+            app.note_draft_activity();
+            app.mode = mode;
+            app.prepare_room_selection(1);
+            app.handle_key(KeyEvent::from(KeyCode::Char('/'))).await;
+            app.note_draft_activity();
+            assert_eq!(app.input.buffer, "/");
+        }
     }
 
     /// `/join`, an invite and a search jump read the room list too, and may

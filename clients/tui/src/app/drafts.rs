@@ -338,8 +338,10 @@ impl App {
     /// selection can move under a prompt that borrowed the buffer, which leaves
     /// this to be done once the prompt has ended, and before a key can act on
     /// the text or [`Self::note_draft_activity`] can take it for the new room's.
+    /// Not only while composing: a `/` in a list pane starts a command, which
+    /// a later reconcile would erase.
     pub(crate) fn settle_compose_room(&mut self) {
-        if self.mode == Mode::Compose && self.compose_room.is_some() {
+        if self.compose_room.is_some() {
             self.sync_draft_on_room_change();
         }
     }
