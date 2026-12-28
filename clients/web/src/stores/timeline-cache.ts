@@ -205,6 +205,7 @@ export function createTimelineStoreCache(
         support,
         outbox,
       )
+      store.watchOutboxGrant()
       stores.set(key, store)
       evict(key)
       return store

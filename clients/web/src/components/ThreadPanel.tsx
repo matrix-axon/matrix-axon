@@ -234,7 +234,10 @@ export function ThreadPanel({
     [api, media, accountId, roomId, rootId, capabilities, outbox],
   )
   useEffect(() => {
+    const stopWatchingGrant = thread.watchOutboxGrant()
     void thread.refreshOutbox()
+    // The panel can close while its queued sends are still running.
+    return stopWatchingGrant
   }, [thread])
   const [root, setRoot] = useState<EventDto | undefined>(rootEvent)
   const [reactionPickerEventId, setReactionPickerEventId] = useState<

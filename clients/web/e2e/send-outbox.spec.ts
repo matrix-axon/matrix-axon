@@ -394,6 +394,41 @@ test('a send whose response was lost settles by receipt after reload', async ({
   expect(posts).toBe(1)
 })
 
+test('closing a thread lets its queued attachments finish', async ({
+  page,
+}, info) => {
+  await enableRecovery(page)
+  await page.goto(`${ROOM_URL}?thread=%24seed-image%3Ahs`)
+  const thread = page.getByRole('complementary', { name: 'Thread' })
+  const posts: string[] = []
+  await page.route('**/send-media', async (route) => {
+    posts.push(route.request().postDataJSON().thread_root)
+    await route.continue()
+  })
+  let releaseUpload!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    releaseUpload = resolve
+  })
+  const upload = page.waitForRequest('**/media/uploads?*')
+  await page.route('**/media/uploads?*', async (route) => {
+    await blocked
+    await route.continue()
+  })
+  await thread.getByLabel('Attach a file').setInputFiles(
+    ['first', 'second'].map((name) => ({
+      name: `${name}-${info.project.name}.txt`,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(name),
+    })),
+  )
+  await thread.getByRole('button', { name: 'Send', exact: true }).click()
+  await upload
+  await thread.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(thread).toHaveCount(0)
+  releaseUpload()
+  await expect.poll(() => posts).toEqual(['$seed-image:hs', '$seed-image:hs'])
+})
+
 test('an interrupted reply reopens in the original thread', async ({
   page,
 }) => {

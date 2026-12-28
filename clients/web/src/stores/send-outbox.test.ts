@@ -263,8 +263,8 @@ async function sendingTimeline(
   await outbox.setEnabled(true)
   return {
     outbox,
-    open: () =>
-      createTimelineStore(
+    open: () => {
+      const timeline = createTimelineStore(
         api,
         upload === undefined ? media : { ...media, upload },
         entry.accountId,
@@ -272,7 +272,10 @@ async function sendingTimeline(
         undefined,
         undefined,
         outbox,
-      ),
+      )
+      timeline.watchOutboxGrant()
+      return timeline
+    },
   }
 }
 
@@ -356,8 +359,12 @@ test('a tentative live match in history cannot retire an unconfirmed send', asyn
   timeline.dispose()
 })
 
-test.each(['before', 'after'] as const)(
-  'a live event can settle an interrupted send when recovery is turned off %s it settles',
+test.each([
+  'before the POST settles',
+  'after the POST settles and before the event arrives',
+  'after the event arrives',
+] as const)(
+  'a live event settles an interrupted send when recovery is turned off %s',
   async (when) => {
     let unreachable!: (error: Error) => void
     let requested!: () => void
@@ -380,17 +387,26 @@ test.each(['before', 'after'] as const)(
     const timeline = open()
     const sending = timeline.send('hello', { senderId: '@me:hs' })
     await posting
-    if (when === 'before') await outbox.setEnabled(false)
+    if (when === 'before the POST settles') await outbox.setEnabled(false)
     unreachable(new Error('response lost'))
     expect(await sending).toBe(false)
     expect(timeline.events.value[0].localEcho?.status).toBe('unknown')
-    if (when === 'after') {
-      expect(timeline.events.value[0].localEcho?.outboxTicket).toBeDefined()
+    const event = ownText('$sent')
+    if (when === 'after the event arrives') {
+      timeline.ingestLive(event)
+      expect(timeline.events.value).toHaveLength(2)
+    }
+    if (when !== 'before the POST settles') {
+      expect(
+        timeline.events.value.some(
+          (row) => row.localEcho?.outboxTicket !== undefined,
+        ),
+      ).toBe(true)
       await outbox.setEnabled(false)
     }
     expect(timeline.events.value[0].localEcho?.outboxTicket).toBeUndefined()
     expect(timeline.events.value[0].localEcho?.checkReceipt).toBeUndefined()
-    timeline.ingestLive(ownText('$sent'))
+    if (when !== 'after the event arrives') timeline.ingestLive(event)
     expect(timeline.events.value.map(({ event_id }) => event_id)).toEqual([
       '$sent',
     ])
@@ -415,6 +431,40 @@ test('turning off recovery removes rows restored from storage', async () => {
   expect(timeline.events.value[0].localEcho?.status).toBe('unknown')
   await outbox.setEnabled(false)
   expect(timeline.events.value).toEqual([])
+  timeline.dispose()
+})
+
+test('a media retry keeps its original transaction when recovery is enabled', async () => {
+  const transactions: string[] = []
+  const { outbox, open } = await sendingTimeline(
+    async (input) => {
+      const request = new Request(input)
+      if (request.method === 'GET')
+        return Response.json({ error: { code: 'not_found' } }, { status: 404 })
+      expect(new URL(request.url).pathname).toMatch(/\/send-media$/)
+      const { txn_id } = await request.json()
+      transactions.push(txn_id)
+      if (transactions.length === 1) throw new Error('response lost')
+      const [saved] = await outbox.read(
+        entry.accountId,
+        entry.roomId,
+        undefined,
+      )
+      expect(saved.entry.id).toBe(txn_id)
+      expect(await outbox.isAttemptRunning(txn_id)).toBe(true)
+      return Response.json({ data: { event_id: '$sent-file' } })
+    },
+    () => Promise.resolve({ ok: true, uploadId: 'staged-upload' }),
+  )
+  await outbox.setEnabled(false)
+  const timeline = open()
+  const file = new File(['abc'], 'report.txt', { type: 'text/plain' })
+  expect(await timeline.sendMedia(file)).toBe(false)
+  const [echo] = timeline.events.value
+  expect(echo.localEcho?.status).toBe('unknown')
+  await outbox.setEnabled(true)
+  expect(await timeline.retrySend(echo.event_id)).toBe(true)
+  expect(transactions).toEqual([expect.any(String), transactions[0]])
   timeline.dispose()
 })
 

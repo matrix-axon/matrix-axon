@@ -555,6 +555,8 @@ export interface TimelineStore {
    */
   retrySend(localId: string): Promise<boolean>
   retryAttachment(localId: string, file: File): Promise<boolean>
+  /** Observe grant changes for the lifetime of the view or room cache. */
+  watchOutboxGrant(): () => void
   refreshOutbox(): Promise<void>
   /** Discard an echo that `retrySend` accepts, without retrying. */
   discardSend(localId: string): void
@@ -3060,20 +3062,18 @@ export function createTimelineStore(
   function pushMediaEcho(
     file: File,
     options: MediaSendOptions,
+    { localId, txnId }: { localId: string; txnId: string },
     batch?: { index: number; total: number },
-  ): string {
+  ): void {
     const { retry, ...sendOptions } = options
     const kind =
       retry?.kind ?? uploadKind(file, support?.mediaUploadKinds.peek() ?? null)
-    const plan: MediaSendPlan = retry?.plan ?? {
-      txnId: options.outboxTicket?.id ?? randomId(),
-    }
+    const plan: MediaSendPlan = { ...retry?.plan, txnId }
     // The server sets the event body to the caption, or to the filename when
     // there is none — so an echo built with the same rule is what the confirming
     // live frame's `confirmsEcho` body match recognizes, for free.
     const filename = uploadedName(file)
     const body = options.caption ?? filename
-    const localId = `local:${randomId()}`
     const previewUrl = kind === 'image' ? URL.createObjectURL(file) : null
 
     const echo = buildLocalEcho(
@@ -3115,7 +3115,6 @@ export function createTimelineStore(
         },
       } as unknown as TimelineEvent,
     ]
-    return localId
   }
 
   /**
@@ -3192,7 +3191,6 @@ export function createTimelineStore(
       sent: { info, thumbnail: thumbnailUploadId !== undefined },
     })
     const ticket = echoOf(localId)?.outboxTicket
-    if (ticket !== undefined) patchMediaPlan(localId, { txnId: ticket.id })
     if (ticket !== undefined) patchEcho(localId, { checkReceipt: true })
     const result = await dispatchMedia(
       staged.uploadId,
@@ -3201,7 +3199,7 @@ export function createTimelineStore(
       {
         info,
         thumbnailUploadId,
-        txnId: ticket?.id ?? plan.txnId,
+        txnId: plan.txnId,
       },
     )
 
@@ -3248,25 +3246,31 @@ export function createTimelineStore(
     if (files.length === 0) {
       return true
     }
-    const jobs = files.map((file, index) => ({
-      file,
-      // Caption and `replyTo` belong to the first image only; `threadRoot`
-      // applies to all, because thread membership is a destination rather
-      // than a per-event decoration (ADR 0081). A retry is one file.
-      options: {
-        ...options,
-        caption: index === 0 ? options.caption : undefined,
-        formattedBody: index === 0 ? options.formattedBody : undefined,
-        replyTo: index === 0 ? options.replyTo : undefined,
-        retry: index === 0 ? options.retry : undefined,
-      },
-      localId: '',
-      release: undefined as (() => void) | undefined,
-    }))
+    const jobs = files.map((file, index) => {
+      const id = randomId()
+      const retry = index === 0 ? options.retry : undefined
+      return {
+        file,
+        // Caption and replyTo belong to the first image only. The thread
+        // applies to the whole batch (ADR 0081). A retry is one file.
+        options: {
+          ...options,
+          caption: index === 0 ? options.caption : undefined,
+          formattedBody: index === 0 ? options.formattedBody : undefined,
+          replyTo: index === 0 ? options.replyTo : undefined,
+          retry,
+        },
+        localId: `local:${id}`,
+        // Keep the original transaction when a retry first becomes durable.
+        txnId: options.outboxTicket?.id ?? retry?.plan.txnId ?? id,
+        release: undefined as (() => void) | undefined,
+      }
+    })
     for (const [index, job] of jobs.entries()) {
-      job.localId = pushMediaEcho(
+      pushMediaEcho(
         job.file,
         job.options,
+        job,
         files.length > 1 ? { index, total: files.length } : undefined,
       )
     }
@@ -3276,7 +3280,7 @@ export function createTimelineStore(
         (outbox?.enabled.peek() === true ||
           options.outboxTicket !== undefined) &&
         !(await coverSends(
-          jobs.map(({ localId, file, options }) => ({
+          jobs.map(({ localId, file, options, txnId }) => ({
             localId,
             entry: {
               ...outboxFields(
@@ -3284,6 +3288,7 @@ export function createTimelineStore(
                 options.caption ?? uploadedName(file),
                 options,
               ),
+              id: txnId,
               kind: 'file',
               filename: uploadedName(file),
               caption: options.caption,
@@ -3327,9 +3332,7 @@ export function createTimelineStore(
       // Save the whole batch before starting any upload. Each job carries
       // its lock only until that job settles, so its Retry can start at once.
       for (const job of jobs) {
-        const release = await outbox.acquireAttempt(
-          job.localId.slice('local:'.length),
-        )
+        const release = await outbox.acquireAttempt(job.txnId)
         if (release === null) return false
         job.release = release
       }
@@ -3429,25 +3432,56 @@ export function createTimelineStore(
     await refreshEvent(eventId)
   }
 
-  const stopWatchingGrant = outbox?.onGrantChange(() => {
-    const restored = new Set<string>()
-    for (const { event_id: localId, localEcho } of events.peek()) {
-      if (
-        localEcho?.outboxTicket === undefined ||
-        !outbox.recoveryRevoked(localEcho.outboxTicket)
-      )
-        continue
-      if (localEcho.restoredFromOutbox) {
-        restored.add(localId)
-      } else if (localEcho.status !== 'pending') {
-        // In-flight sends still need their transaction until they settle.
-        detachRevokedTicket(localId)
-        if (localEcho.status === 'unknown') resumeLiveEchoGrace(localId)
+  let stopWatchingGrant: (() => void) | undefined
+
+  function watchOutboxGrant(): () => void {
+    const durable = outbox
+    if (durable === undefined || disposed) return () => {}
+    stopWatchingGrant?.()
+    const unsubscribe = durable.onGrantChange(() => {
+      const restored = new Set<string>()
+      const uncertain = new Set<string>()
+      for (const { event_id: localId, localEcho } of events.peek()) {
+        if (
+          localEcho?.outboxTicket === undefined ||
+          !durable.recoveryRevoked(localEcho.outboxTicket)
+        )
+          continue
+        if (localEcho.restoredFromOutbox) {
+          restored.add(localId)
+        } else if (localEcho.status !== 'pending') {
+          // In-flight sends still need their transaction until they settle.
+          detachRevokedTicket(localId)
+          if (localEcho.status === 'unknown') uncertain.add(localId)
+        }
       }
+      if (restored.size > 0)
+        events.value = dropEchoes(events.peek(), (e) =>
+          restored.has(e.event_id),
+        )
+      if (uncertain.size === 0) return
+
+      // A live frame may already be in the slice from when the ticket still
+      // fenced this echo. Apply the usual in-memory matching rule to the
+      // newly detached echoes before offering a retry.
+      const list = events.peek()
+      const confirmed = list.filter((e) => e.localEcho === undefined)
+      const detached = list.filter((e) => uncertain.has(e.event_id))
+      const remaining = dropConfirmedEchoes(detached, confirmed)
+      const remainingIds = new Set(remaining.map((e) => e.event_id))
+      if (remaining.length !== detached.length)
+        events.value = list.filter(
+          (e) => !uncertain.has(e.event_id) || remainingIds.has(e.event_id),
+        )
+      for (const localId of remainingIds) resumeLiveEchoGrace(localId)
+    })
+    const stop = () => {
+      unsubscribe()
+      if (stopWatchingGrant === stop) stopWatchingGrant = undefined
     }
-    if (restored.size > 0)
-      events.value = dropEchoes(events.peek(), (e) => restored.has(e.event_id))
-  })
+    stopWatchingGrant = stop
+    return stop
+  }
 
   return {
     events: computed(() => events.value),
@@ -3636,6 +3670,7 @@ export function createTimelineStore(
         : run()
     },
 
+    watchOutboxGrant,
     refreshOutbox,
 
     discardSend(localId) {
