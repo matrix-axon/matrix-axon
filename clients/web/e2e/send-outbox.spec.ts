@@ -248,7 +248,7 @@ test('a second tab leaves a queued upload alone and can disable recovery without
     .poll(() =>
       second.evaluate(async () =>
         (await navigator.locks.query()).held?.some(({ name }) =>
-          name?.startsWith('axon.send-outbox.upload:'),
+          name?.startsWith('axon.send-outbox.attempt:'),
         ),
       ),
     )
@@ -272,6 +272,97 @@ test('a second tab leaves a queued upload alone and can disable recovery without
   await expect(
     page.getByRole('button', { name: 'Retry', exact: true }),
   ).toHaveCount(0)
+})
+
+test('retry can send the failed file while a later file is still in flight', async ({
+  page,
+}) => {
+  const transactions: string[] = []
+  let releaseLater!: () => void
+  const later = new Promise<void>((resolve) => {
+    releaseLater = resolve
+  })
+  await page.route('**/send-media', async (route) => {
+    transactions.push(route.request().postDataJSON().txn_id)
+    if (transactions.length === 1)
+      return route.fulfill({
+        status: 400,
+        json: { error: { code: 'bad_request', message: 'Definite refusal' } },
+      })
+    if (transactions.length === 2) await later
+    await route.continue()
+  })
+  await enableRecovery(page)
+  await page.getByLabel('Attach a file').setInputFiles(
+    ['first.txt', 'second.txt'].map((name) => ({
+      name,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(name),
+    })),
+  )
+  await compose(page, 'The file that needs retry')
+  try {
+    await expect.poll(() => transactions.length).toBe(2)
+    await page.getByRole('button', { name: 'Retry', exact: true }).click()
+    await expect
+      .poll(() => transactions)
+      .toEqual([expect.any(String), expect.any(String), transactions[0]])
+  } finally {
+    releaseLater()
+  }
+})
+
+test('a second view skips an active text attempt and the origin shows one live event', async ({
+  page,
+  context,
+}, info) => {
+  let sentEventId: string | undefined
+  let dispatch!: () => void
+  const beforeDispatch = new Promise<void>((resolve) => {
+    dispatch = resolve
+  })
+  let respond!: () => void
+  const beforeResponse = new Promise<void>((resolve) => {
+    respond = resolve
+  })
+  await page.route('**/send-status/*', async (route) => {
+    if (route.request().method() === 'GET') return route.continue()
+    await beforeDispatch
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    sentEventId = (await response.json()).data.event_id
+    await beforeResponse
+    await route.fulfill({ response })
+  })
+  await enableRecovery(page)
+  const body = `In-flight outbox test (${info.project.name})`
+  const posting = page.waitForRequest(
+    (request) =>
+      request.method() === 'POST' && request.url().includes('/send-status/'),
+  )
+  await compose(page, body)
+  await posting
+  try {
+    const other = await context.newPage()
+    await other.goto(ROOM_URL)
+    await expectRoomReady(other)
+    await expect(other.getByText(body, { exact: true })).toHaveCount(0)
+    await expect(
+      other.getByRole('button', { name: 'Retry', exact: true }),
+    ).toHaveCount(0)
+    dispatch()
+    await expect(other.getByText(body, { exact: true })).toBeVisible()
+    await expect.poll(() => sentEventId).toBeDefined()
+    await expect(
+      page
+        .locator(`[data-event-id="${sentEventId}"]`)
+        .getByText(body, { exact: true }),
+    ).toBeVisible()
+    await expect(page.getByText(body, { exact: true })).toHaveCount(1)
+  } finally {
+    dispatch()
+    respond()
+  }
 })
 
 test('a send whose response was lost settles by receipt after reload', async ({

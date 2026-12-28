@@ -136,9 +136,9 @@ export function createSendOutbox(
 ) {
   const enabled = signal(false)
   const changes = signal(0)
-  const uploads = new Set<string>()
+  const activeAttempts = new Set<string>()
   const locks = globalThis.navigator?.locks
-  const uploadLock = (id: string) => `axon.send-outbox.upload:${id}`
+  const attemptLock = (id: string) => `axon.send-outbox.attempt:${id}`
   let previousReader = auth.outboxReader.peek()
   let purgeRequired = false
 
@@ -252,6 +252,37 @@ export function createSendOutbox(
     })
   }
 
+  // Acquire before saving, including for a job waiting its turn in a batch.
+  // The document owns the lock, so closing it makes the entry recoverable.
+  async function acquireAttempt(id: string): Promise<(() => void) | null> {
+    if (activeAttempts.has(id)) return null
+    activeAttempts.add(id)
+    if (locks === undefined)
+      return () => {
+        activeAttempts.delete(id)
+      }
+    return new Promise((resolve, reject) => {
+      void locks
+        .request(attemptLock(id), { ifAvailable: true }, (lock) => {
+          if (lock === null) {
+            activeAttempts.delete(id)
+            resolve(null)
+            return
+          }
+          return new Promise<void>((unlock) =>
+            resolve(() => {
+              activeAttempts.delete(id)
+              unlock()
+            }),
+          )
+        })
+        .catch((error: unknown) => {
+          activeAttempts.delete(id)
+          reject(error)
+        })
+    })
+  }
+
   return {
     enabled,
     changes,
@@ -343,31 +374,23 @@ export function createSendOutbox(
         }),
       )
     },
-    // A queued upload is still ready on disk. Lock it before saving its entry
-    // and hold the lock until that attempt ends. The browser releases locks on
-    // document teardown, so a crashed upload is recoverable immediately.
-    async withUpload(
+    acquireAttempt,
+    async withAttempt(
       id: string,
       work: () => Promise<boolean>,
     ): Promise<boolean> {
-      if (uploads.has(id)) return false
-      uploads.add(id)
+      const release = await acquireAttempt(id)
+      if (release === null) return false
       try {
-        return locks === undefined
-          ? await work()
-          : await locks.request(
-              uploadLock(id),
-              { ifAvailable: true },
-              (lock) => (lock === null ? false : work()),
-            )
+        return await work()
       } finally {
-        uploads.delete(id)
+        release()
       }
     },
-    async uploading(id: string): Promise<boolean> {
-      if (uploads.has(id)) return true
+    async isAttemptRunning(id: string): Promise<boolean> {
+      if (activeAttempts.has(id)) return true
       const held = (await locks?.query())?.held
-      return held?.some(({ name }) => name === uploadLock(id)) === true
+      return held?.some(({ name }) => name === attemptLock(id)) === true
     },
     async threadRoots(accountId: string, roomId: string): Promise<string[]> {
       const id = active()?.id

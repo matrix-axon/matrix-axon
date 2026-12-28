@@ -243,3 +243,112 @@ test('a receipt check cannot restore another send discarded while it waits', asy
   ])
   timeline.dispose()
 })
+
+async function sendingTimeline(fetch: typeof globalThis.fetch) {
+  const baseUrl = 'https://axon.test'
+  const { db } = testDatabase()
+  const auth = {
+    outboxReader: signal('reader'),
+    ownsOutboxReader: (reader: string) => reader === 'reader',
+    getToken: () => 'test-token',
+    onAuthFailure: () => {},
+    LoginBootstrap: () => null,
+  }
+  const outbox = createSendOutbox(db, memoryStorage(), auth, baseUrl)
+  const api = createApiClient(auth, baseUrl, { fetch })
+  const media = createMediaService({ auth, baseUrl })
+  await outbox.setEnabled(true)
+  return {
+    outbox,
+    open: () =>
+      createTimelineStore(
+        api,
+        media,
+        entry.accountId,
+        entry.roomId,
+        undefined,
+        undefined,
+        outbox,
+      ),
+  }
+}
+
+test('a live event can settle an interrupted send after recovery is turned off', async () => {
+  let unreachable!: (error: Error) => void
+  let requested!: () => void
+  const posting = new Promise<void>((resolve) => {
+    requested = resolve
+  })
+  const pending = new Promise<Response>((_, reject) => {
+    unreachable = reject
+  })
+  const { outbox, open } = await sendingTimeline((input) => {
+    const request = new Request(input)
+    if (request.url.endsWith('/v1/capabilities'))
+      return Promise.resolve(
+        Response.json({ data: { message_send_receipts: true } }),
+      )
+    expect(request.method).toBe('POST')
+    requested()
+    return pending
+  })
+  const timeline = open()
+  const sending = timeline.send('hello', { senderId: '@me:hs' })
+  await posting
+  await outbox.setEnabled(false)
+  unreachable(new Error('response lost'))
+  expect(await sending).toBe(false)
+  expect(timeline.events.value[0].localEcho?.outboxTicket).toBeUndefined()
+  timeline.ingestLive({
+    account_id: entry.accountId,
+    room_id: entry.roomId,
+    event_id: '$sent',
+    sender: '@me:hs',
+    origin_ts: Date.now(),
+    arrival_order: 1,
+    type: 'm.room.message',
+    body: 'hello',
+    content: { msgtype: 'm.text', body: 'hello' },
+  } as unknown as EventDto)
+  expect(timeline.events.value.map(({ event_id }) => event_id)).toEqual([
+    '$sent',
+  ])
+  timeline.dispose()
+})
+
+test('a restored preview refusal stays cleared across the next restart', async () => {
+  const payloads: unknown[] = []
+  const { outbox, open } = await sendingTimeline(async (input) => {
+    const request = new Request(input)
+    if (request.method === 'GET')
+      return Response.json({ error: { code: 'not_found' } }, { status: 404 })
+    const { message } = await request.json()
+    payloads.push(message.url_previews)
+    if (payloads.length === 1)
+      return Response.json(
+        { error: { code: 'preview_too_large' } },
+        { status: 413 },
+      )
+    return Response.json({ data: { event_id: '$sent' } })
+  })
+  const previews = [{ matched_url: 'https://example.test/' }]
+  await outbox.add([
+    {
+      ...entry,
+      threadRoot: undefined,
+      phase: 'failed',
+      receipt: true,
+      previews,
+    },
+  ])
+
+  const first = open()
+  await first.refreshOutbox()
+  expect(await first.retrySend(`local:${entry.id}`)).toBe(false)
+  first.dispose()
+  const second = open()
+  await second.refreshOutbox()
+  expect(await second.retrySend(`local:${entry.id}`)).toBe(true)
+  expect(payloads).toEqual([previews, []])
+  second.dispose()
+})
