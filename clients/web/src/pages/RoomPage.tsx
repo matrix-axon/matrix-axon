@@ -740,10 +740,7 @@ export function RoomPage() {
     deviceState.hydrateSettled(accountId, READ_MARKERS_NAMESPACE) &&
     deviceState.hydrateSettled(accountId, THREAD_READ_MARKERS_NAMESPACE)
   const roomHasNoKnownUnreadThreads =
-    threadReadStateSettled &&
-    !threadUnread.entries.value.some(
-      (entry) => entry.accountId === accountId && entry.roomId === roomId,
-    )
+    threadReadStateSettled && !threadUnread.hasUnreadInRoom(accountId, roomId)
   const unreadThreadCutoff = threadUnread.entries.value
     .filter((entry) => entry.accountId === accountId && entry.roomId === roomId)
     .reduce<number | null>(

@@ -41,7 +41,11 @@ export type MarkRoomReadResult =
  * markers for the rooms that succeeded.
  */
 export interface MarkReadStore {
-  /** Whether the room has anything unread, notifying or not. */
+  /**
+   * Whether the room has anything unread, notifying or not. That includes an
+   * unread thread this client lists: a room can have one with its counts at
+   * zero, for example after the user posted in the room (#1671).
+   */
   isUnread(room: RoomDto): boolean
   /**
    * Mark the unread ones of `rooms` read. A receipt cannot be taken back, so
@@ -134,9 +138,16 @@ export function createMarkReadStore({
   /** The rooms `markRoomRead` is busy with, by `roomKey`. */
   const marking = new Map<string, Promise<MarkRoomReadResult | null>>()
 
-  function isUnread(room: RoomDto): boolean {
+  function hasUnreadCounts(room: RoomDto): boolean {
     const key = roomKey(room)
     return rooms.unreadCount(key) > 0 || rooms.unreadMessageCount(key) > 0
+  }
+
+  function isUnread(room: RoomDto): boolean {
+    return (
+      hasUnreadCounts(room) ||
+      threadUnread.hasUnreadInRoom(room.account_id, room.room_id)
+    )
   }
 
   /**
@@ -229,7 +240,8 @@ export function createMarkReadStore({
   ): Promise<MarkReadOutcome | null> {
     const { signal } = session
     const unread = requested.filter(isUnread)
-    const restore = rooms.clearUnreadCounts(unread)
+    // Only the rooms with counts, for the reason in `sendRoomRead`.
+    const restore = rooms.clearUnreadCounts(unread.filter(hasUnreadCounts))
     const outcome = { marked: 0, failed: 0, unsupported: false }
     for (let at = 0; at < unread.length; at += MARK_READ_BATCH_ROOMS) {
       // Copies: the store patches the newest room's row in place when a message
@@ -341,7 +353,7 @@ export function createMarkReadStore({
     const room = { ...requested }
     // Nothing to clear is nothing to put back. A clear of zero counts would
     // also stop a request already in flight from restoring its badge.
-    const restore = isUnread(requested)
+    const restore = hasUnreadCounts(requested)
       ? rooms.clearUnreadCounts([requested])
       : () => {}
     const sent = threadUnread.entries.peek()

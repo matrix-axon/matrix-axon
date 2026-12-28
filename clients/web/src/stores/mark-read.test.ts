@@ -303,6 +303,40 @@ describe('markRoomsRead', () => {
     expect(marker(older)).toMatchObject({ eventId: '$older', originTs: 200 })
   })
 
+  it('sends a room whose only unread is a listed thread, and spares its counts (#1671)', async () => {
+    const quiet = room('ops', {
+      notification_count: 0,
+      highlight_count: 0,
+      unread_message_count: 0,
+    })
+    const { markRead, threadUnread, rooms, batches, list, counts } =
+      await setup([quiet], read)
+    threadUnread.recordLiveEvent(
+      {
+        account_id: ACCT,
+        room_id: quiet.room_id,
+        event_id: '$reply',
+        sender: '@bob:hs',
+        origin_ts: 300,
+        relates_to: { rel_type: 'm.thread', event_id: '$root' },
+      } as unknown as Parameters<typeof threadUnread.recordLiveEvent>[0],
+      { roomTitle: 'Ops' },
+    )
+    expect(markRead.isUnread(quiet)).toBe(true)
+
+    // A list read is out when the user asks. Clearing a count that is already
+    // zero would make the count it brings back look outdated, and drop it.
+    list([room('ops')])
+    const reading = rooms.refresh()
+    const outcome = await markRead.markRoomsRead([quiet])
+    await reading
+
+    expect(outcome).toEqual({ marked: 1, failed: 0, unsupported: false })
+    expect(batches).toHaveLength(1)
+    expect(threadUnread.count.value).toBe(0)
+    expect(counts(quiet)).toEqual([2, 3])
+  })
+
   it('sends nothing for rooms read elsewhere in the meantime', async () => {
     const ops = room('ops')
     const { markRead, rooms, batches } = await setup([ops], read)
