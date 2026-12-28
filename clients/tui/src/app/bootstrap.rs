@@ -365,7 +365,6 @@ impl App {
             BootstrapOutcome::Rooms(result) => {
                 // Keep this read marked in flight while applying it so overflow
                 // recovery queues behind it without replacing its selection flag.
-                let selected = self.selected_room().map(RoomKey::from);
                 let quiet = self.rooms_fetch_quiet;
                 match result {
                     Ok(rooms) => self.apply_room_snapshot(rooms, quiet),
@@ -389,10 +388,9 @@ impl App {
                 // Reading it after the re-dispatch sees the *new* fetch's value
                 // — `true`, because this refresh just made a selection — and
                 // silently skips the timeline load (#201 review).
-                let revealed_first_selection =
-                    !self.rooms_fetch_had_selection && self.selected_room().is_some();
-                let new_selection = self.selected_room().map(RoomKey::from);
-                let moved_selection = new_selection.is_some() && new_selection != selected;
+                let revealed_first_selection = self.bootstrap.is_done()
+                    && !self.rooms_fetch_had_selection
+                    && self.selected_room().is_some();
                 if self.rooms_fetch_again {
                     self.rooms_fetch_again = false;
                     self.request_rooms(self.rooms_fetch_again_quiet);
@@ -401,12 +399,12 @@ impl App {
                     self.note_stage_elapsed("rooms");
                     self.bootstrap = BootstrapStage::DeviceState;
                     self.request_device_state();
-                } else if self.bootstrap.is_done() && (revealed_first_selection || moved_selection)
-                {
-                    // A refresh revealed the first room this session, or the
-                    // selected room is gone from the list and another took its
-                    // place: open it.
+                } else if revealed_first_selection {
+                    // A refresh revealed the first room this session: open it,
+                    // as the inline refresh path used to.
                     self.open_selected_timeline(quiet).await;
+                } else {
+                    self.open_replacement_room(quiet).await;
                 }
             }
             BootstrapOutcome::DeviceState { markers, drafts } => {
@@ -862,16 +860,157 @@ mod tests {
         }
     }
 
-    /// A login in progress is not about a room, so it goes on.
+    /// A login in progress is not about a room, so it goes on. It borrowed the
+    /// entry line, so the new room's draft waits until it ends.
     #[tokio::test]
-    async fn a_live_sign_out_leaves_a_login_prompt_alone() {
+    async fn a_prompt_that_outlives_its_room_does_not_cost_the_next_one_its_draft() {
         let (mut app, alice, bob) = app_in_bobs_room().await;
+        let alices = RoomKey::from(&room_of(&alice));
+        app.drafts.insert(alices.clone(), "for alice".to_owned());
+        app.insert_str("for bob");
+        app.note_draft_activity();
+        app.clear_input_buffer();
         app.mode = crate::app::Mode::LoginUsername;
+        app.pending_reply = Some("$bobs:example.com".to_owned());
         app.insert_str("@bob:exam");
         end_bobs_session(&mut app, &alice, &bob, false).await;
         assert_eq!(app.mode, crate::app::Mode::LoginUsername);
         assert_eq!(app.input.buffer, "@bob:exam");
         assert_eq!(app.status.text(false), "logged out @carol:example.com");
+
+        app.cancel_lifecycle_input();
+        app.note_draft_activity();
+        app.flush_pending_draft_now();
+        assert_eq!(app.input.buffer, "for alice");
+        assert_eq!(app.drafts[&alices], "for alice");
+    }
+
+    /// A prompt can also end without a key. The next key then finds the new
+    /// room's draft, not an empty line.
+    #[tokio::test]
+    async fn a_key_after_a_prompt_acts_on_the_new_rooms_draft() {
+        use crossterm::event::{KeyCode, KeyEvent};
+
+        for paste in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            app.drafts.insert(alices, "for alice".to_owned());
+            app.note_draft_activity();
+            app.mode = crate::app::Mode::LoginUsername;
+            end_bobs_session(&mut app, &alice, &bob, false).await;
+            app.cancel_lifecycle_input();
+            if paste {
+                app.handle_paste("!".to_owned());
+            } else {
+                app.handle_key(KeyEvent::from(KeyCode::Char('!'))).await;
+            }
+            assert_eq!(app.input.buffer, "for alice!");
+        }
+    }
+
+    /// An incoming verification opens over the text and leaves it on the entry
+    /// line, so it is still the old room's draft.
+    #[tokio::test]
+    async fn a_verification_does_not_carry_text_to_another_room() {
+        for rooms_first in [false, true] {
+            let (mut app, alice, bob) = app_in_bobs_room().await;
+            let alices = RoomKey::from(&room_of(&alice));
+            let bobs = RoomKey::from(&room_of(&bob));
+            app.insert_str("for bob");
+            app.note_draft_activity();
+            app.open_incoming_verification(
+                alice.account_id,
+                "flow".to_owned(),
+                "@alice:example.com".to_owned(),
+                "DEVICE".to_owned(),
+                true,
+            );
+            end_bobs_session(&mut app, &alice, &bob, rooms_first).await;
+            assert_eq!(app.mode, crate::app::Mode::Verification);
+            assert_eq!(app.drafts[&bobs], "for bob");
+
+            app.close_verification();
+            app.note_draft_activity();
+            app.flush_pending_draft_now();
+            assert_eq!(app.input.buffer, "");
+            assert_eq!(app.drafts.get(&alices), None);
+            assert_eq!(app.drafts[&bobs], "for bob");
+        }
+    }
+
+    /// A command is no draft, so nothing can bring it back. It has to be said.
+    #[tokio::test]
+    async fn a_command_that_loses_its_room_is_discarded_with_a_notice() {
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        app.insert_str("/send ~/cat.jpg a caption");
+        app.note_draft_activity();
+        end_bobs_session(&mut app, &alice, &bob, false).await;
+        assert_eq!(app.input.buffer, "");
+        assert_eq!(
+            app.status.text(false),
+            "command discarded: the room is no longer listed"
+        );
+        assert!(app.drafts.is_empty());
+    }
+
+    /// The notice is shown for a while: the announcement waits, and opening the
+    /// new room does not replace it, on `/refresh` either.
+    #[tokio::test]
+    async fn the_notice_about_a_lost_room_is_not_replaced_at_once() {
+        const NOTICE: &str = "canceled: the room is no longer listed";
+        let (mut app, alice, bob) = app_in_bobs_room().await;
+        app.pending_reply = Some("$bobs:example.com".to_owned());
+        end_bobs_session(&mut app, &alice, &bob, true).await;
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert!(!app.rooms_fetch_inflight);
+        let now = Instant::now();
+        app.poll_ended_sessions(now);
+        assert_eq!(app.status.text(false), NOTICE);
+        app.poll_ended_sessions(now + crate::app::ENDED_SESSION_PAUSE);
+        assert!(app.status.text(false).starts_with(ANNOUNCEMENT));
+
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        app.pending_reply = Some("$bobs:example.com".to_owned());
+        app.request_rooms_refresh();
+        app.handle_bootstrap_outcome(BootstrapOutcome::Rooms(Ok(vec![room_of(&alice)].into())))
+            .await;
+        assert_eq!(app.status.text(false), NOTICE);
+        assert!(app
+            .messages
+            .events
+            .contains_key(&RoomKey::from(&room_of(&alice))));
+    }
+
+    /// `/join`, an invite and a search jump read the room list too, and may
+    /// have no room of their own to open. The tick opens the replacement.
+    #[tokio::test]
+    async fn a_replacement_room_is_opened_whatever_read_the_room_list() {
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        let alices = RoomKey::from(&room_of(&alice));
+        app.apply_room_refresh(vec![room_of(&alice)]);
+        app.status = "joined; not in the room list yet".into();
+        assert!(!app.messages.events.contains_key(&alices));
+        app.open_replacement_room(true).await;
+        assert_eq!(app.messages.events[&alices].len(), 1);
+        assert_eq!(app.status.text(false), "joined; not in the room list yet");
+
+        // Only once, and not over a room that something else has opened.
+        app.messages.events.clear();
+        app.open_replacement_room(true).await;
+        assert!(app.messages.events.is_empty());
+    }
+
+    /// A jump in history selects a room itself, and must not be undone.
+    #[tokio::test]
+    async fn an_explicit_selection_is_not_opened_again() {
+        let (mut app, alice, _bob) = app_in_bobs_room().await;
+        app.apply_room_refresh(vec![room_of(&alice)]);
+        app.prepare_room_selection(0);
+        app.last_jump_ts = Some(1);
+        app.open_replacement_room(true).await;
+        assert_eq!(app.last_jump_ts, Some(1));
+        assert!(app.messages.events.is_empty());
     }
 
     /// Rooms that arrive while their account still counts as signed out are

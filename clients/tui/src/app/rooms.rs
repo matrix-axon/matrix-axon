@@ -212,7 +212,7 @@ impl App {
     /// A room list moved the selection, because the selected room is gone from
     /// it. What the user was writing belongs to that room: Enter must not send
     /// it to the next one, which can be another account's. The text is kept as
-    /// the old room's draft. The caller loads the new room's timeline.
+    /// the old room's draft. [`Self::open_replacement_room`] loads the new room.
     fn leave_unlisted_room(&mut self) {
         let replying = self.pending_reply.take().is_some() | self.pending_thread.take().is_some();
         // These prompts act on a message of the selected room.
@@ -225,9 +225,21 @@ impl App {
             self.input.react_tab = None;
             self.mode = Mode::Compose;
         }
-        if replying || prompting {
-            // The status line still tells the user how to go on with it.
-            self.status = Status::from("canceled: the room is no longer listed".to_owned());
+        // A command is no draft, and left where it is it would act on the
+        // next room.
+        let commanding = self.buffer_holds_draft() && self.buffer_holds_command();
+        let notice = if replying || prompting {
+            Some("canceled: the room is no longer listed")
+        } else if commanding {
+            Some("command discarded: the room is no longer listed")
+        } else {
+            None
+        };
+        // The status line of another prompt tells the user what to type.
+        if let Some(notice) = notice.filter(|_| !self.prompt_owns_entry_line()) {
+            self.status = Status::from(notice.to_owned());
+            self.unlisted_room_notice_until =
+                Some(std::time::Instant::now() + super::ENDED_SESSION_PAUSE);
         }
         self.thread_panel = None;
         self.messages.selection = None;
@@ -235,6 +247,26 @@ impl App {
         self.last_jump_ts = None;
         self.sync_draft_on_room_change();
         self.reset_completion_state();
+        self.unopened_room = self.selected_room().map(RoomKey::from);
+    }
+
+    /// Load the room that took the place of one that is no longer listed. Every
+    /// path that reads the room list can cause that, so the main-loop tick
+    /// calls this for the ones that do not load a room themselves.
+    pub(crate) async fn open_replacement_room(&mut self, quiet: bool) {
+        if !self.bootstrap.is_done() {
+            return;
+        }
+        let Some(key) = self.unopened_room.take() else {
+            return;
+        };
+        if self.selected_room().map(RoomKey::from) == Some(key) {
+            let quiet = quiet
+                || self
+                    .unlisted_room_notice_until
+                    .is_some_and(|until| std::time::Instant::now() < until);
+            self.open_selected_timeline(quiet).await;
+        }
     }
 
     /// A skipped snapshot cannot discharge overflow newer than the last applied
@@ -405,6 +437,7 @@ impl App {
     /// replace what the status line says. A failure is reported either way,
     /// because it leaves the message pane empty.
     pub(super) async fn open_selected_timeline(&mut self, quiet: bool) {
+        self.unopened_room = None;
         let Some(room) = self.selected_room().cloned() else {
             return;
         };

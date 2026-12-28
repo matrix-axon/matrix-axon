@@ -233,11 +233,7 @@ impl App {
                 }
                 let refresh_warning = match self.client.list_rooms(self.account_filter).await {
                     Ok(rooms) => {
-                        let selected = self.selected_room().map(RoomKey::from);
                         self.apply_room_refresh(rooms);
-                        if self.selected_room().map(RoomKey::from) != selected {
-                            self.load_selected_timeline().await;
-                        }
                         None
                     }
                     Err(err) => Some(err.to_string()),

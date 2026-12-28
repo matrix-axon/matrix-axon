@@ -1247,6 +1247,12 @@ pub(crate) struct App {
     ended_sessions_after_command: bool,
     /// When the command's result has been shown for long enough.
     announce_ended_sessions_at: Option<Instant>,
+    /// Until when the status line says what a room that is gone from the list
+    /// took with it.
+    unlisted_room_notice_until: Option<Instant>,
+    /// Selected in the place of a room that is gone from the list, and not
+    /// loaded yet. See [`App::open_replacement_room`].
+    unopened_room: Option<RoomKey>,
     /// Earliest instant a room may trigger another background `/members` refresh,
     /// rate-limiting the live unknown-sender path (see `spawn_members_refresh`).
     members_refresh_after: HashMap<RoomKey, std::time::Instant>,
@@ -1561,6 +1567,8 @@ impl App {
             unannounced_ended_sessions: HashSet::new(),
             ended_sessions_after_command: false,
             announce_ended_sessions_at: None,
+            unlisted_room_notice_until: None,
+            unopened_room: None,
             members_refresh_after: HashMap::new(),
             members_workers: Arc::new(Semaphore::new(MEMBERS_WORKERS)),
             pending_reply: None,
@@ -1938,7 +1946,12 @@ impl App {
             self.announce_ended_sessions_at = None;
             return;
         }
-        if !self.bootstrap.is_done() || self.rooms_fetch_inflight {
+        if !self.bootstrap.is_done()
+            || self.rooms_fetch_inflight
+            || self
+                .unlisted_room_notice_until
+                .is_some_and(|until| now < until)
+        {
             return;
         }
         if self.ended_sessions_after_command {
@@ -2191,6 +2204,7 @@ impl App {
             return;
         }
         self.dismiss_input_help();
+        self.settle_compose_room();
         self.insert_str(&text);
     }
 

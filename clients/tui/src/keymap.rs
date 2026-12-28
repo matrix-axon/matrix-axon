@@ -43,6 +43,7 @@ pub(crate) fn popup_filter_text_char(key: KeyEvent) -> Option<char> {
 
 impl App {
     pub(crate) async fn handle_key(&mut self, key: KeyEvent) -> bool {
+        self.settle_compose_room();
         if self.shortcuts.quit.matches(key) {
             self.should_quit = true;
         } else if self.shortcuts.focus_next.matches(key) {
