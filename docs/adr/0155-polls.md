@@ -66,8 +66,14 @@ Answers after the twentieth are dropped from the poll, so a vote for one is spoi
 **Edited polls.** The question, answers and `max_selections` come from the start's latest valid edit, as in Element Web, and every vote is counted against them.
 A vote for an answer the edit removed is spoiled, and a vote for an ID the edit reused counts for the new text.
 The MSC accepts that risk.
-`kind` is the exception: a poll is disclosed only if both the original start and its latest edit say so.
-An edit therefore cannot reveal the names of people who voted while the poll was undisclosed.
+
+An edit counts only if its `m.new_content` is a well-formed poll start, with a question and at least one answer.
+Otherwise an edit holding only text would leave the poll without answers and spoil every vote.
+`latest_edit_lateral` and `is_valid_edit` apply this test, so the row's text and its `poll` come from the same edit.
+
+`kind` is the exception to using the latest edit: once the original start or any edit that counts is undisclosed, the poll stays undisclosed.
+This includes an edit that was later redacted, if Axon still holds its content.
+Otherwise a creator could switch a poll to undisclosed, collect votes, and switch it back to reveal who cast them.
 
 Any cap on the number of responses applies after step 4.
 Reading a capped list of raw responses would let one person's repeated votes push out someone else's.
@@ -178,12 +184,17 @@ Existing clients ignore unknown frame types.
 The server sends it when:
 
 - a response or end is stored, decrypted later, or redacted;
-- the start is stored, decrypted later, edited or redacted;
-- an undecryptable event with an `m.reference` to a known poll is stored, redacted, or later decrypted into anything at all, since each can change `undecryptable_count`.
+- the start, or an edit of it, is stored, decrypted later or redacted;
+- an undecryptable event with an `m.reference` to a known poll is stored, redacted, or later decrypted into anything at all, since each can change `undecryptable_count`;
+- the room's power levels or creation event are stored, once for each poll in the room that has an end from someone other than its creator, since that end may become valid or stop being valid.
 
 A live `timeline.event` frame is built without reading the store, so it never carries `poll`.
 A client that receives a new start shows its fallback text until the `poll.changed` that follows makes it read the poll.
 The same frame covers a start that arrives after its votes or its end.
+
+A closing row can arrive live when its start is not loaded, as with an old poll.
+A client holding an end row therefore reads the poll named by the row's `m.reference` when the row arrives, and again on each `poll.changed` for that poll.
+The row stays hidden until that read shows it is the poll's `end_event_id`, and which thread it belongs to.
 
 A client folding raw vote frames itself would have to repeat section 2, and would miss late decryption and redaction.
 
@@ -198,12 +209,14 @@ Three endpoints under `/v1/accounts/{account_id}/rooms/{room_id}`:
 | `POST /polls/{event_id}/end`   | none                                                                                    |
 
 - All three take an optional `txn_id`, a UUID, so a retry does not post twice.
-  They use the durable send receipts that [pull request 1687](https://github.com/matrix-axon/matrix-axon/pull/1687) adds for text and stickers, which is not merged yet, so step 2 waits for it.
+  They use the durable send receipts that text and stickers have ([pull request 1687](https://github.com/matrix-axon/matrix-axon/pull/1687)).
   - The receipt is checked before the poll is, so retrying a vote that succeeded just before the close returns its event ID and not a `409`.
-  - A refusal, such as that `409`, releases the receipt.
+  - A refusal releases the receipt.
+    The receipts treat a `409` as an unknown outcome unless it is marked as a refusal (`reject_send`), so the closed-poll `409` is marked, and has its own error code, `poll_closed`.
   - The receipt's fingerprint is taken from the request, not from the event, whose answer IDs are new on each attempt.
 - The server generates answer IDs.
-- A vote on a poll Axon knows is closed is a `409`. An unknown answer, or more than `max_selections`, is a `400`.
+- A vote on a poll Axon knows is closed is a `409`.
+  An unknown answer, or more than `max_selections`, is a `400`.
   A vote that crosses with the end event is accepted and then ignored by the rules above.
 - Ending a poll without permission is a `403`.
 - The end event carries a text summary, as the MSC requires.
@@ -238,7 +251,7 @@ Without it, a start or end notifies only where a broader rule matches, such as a
 Each step is its own PR, and server steps land first.
 
 1. Server: read (sections 2 to 6).
-2. Server: send (section 7), after pull request 1687.
+2. Server: send (section 7).
 3. Web: show polls, vote, and show the closing row, in rooms, threads and pinned messages.
 4. Web: create from a composer dialog or `/poll`, and end.
 5. TUI: show, vote, end, and create with `/poll`, and ignore live edits of an end.
@@ -267,7 +280,7 @@ It would write to the user's account data, and to every other client's behavior,
 - The API changes are additive.
 - If a room version with extensible events arrives, only the sending side changes.
 - Closing authority is checked against the room's current power levels.
-  If a moderator closes someone else's poll and is later demoted, the poll shows as open again.
+  If a moderator closes someone else's poll and is later demoted, the poll shows as open again, and clients are told (section 6).
   Redactions avoid this by recording proof, which seems more than a poll needs.
 - An end from someone not allowed to close the poll is hidden, but it still raises the room's unread message count, because matrix-sdk counts every end.
   The homeserver may count it as a notification too.
