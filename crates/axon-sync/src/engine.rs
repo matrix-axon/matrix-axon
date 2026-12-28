@@ -933,6 +933,8 @@ pub(crate) async fn persist_timeline_event(
     .flatten();
     let observed_send =
         crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
+    let message_receipt =
+        crate::media_reconcile::message_receipt(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The live sync path: persist and emit the fresh event to `/v1/ws`. A UTD
     // gets one local decryption retry first (see [`persist_live_event`]), which
     // records its reason, so nothing comes back. This handler passes
@@ -965,6 +967,15 @@ pub(crate) async fn persist_timeline_event(
             room.room_id().as_str(),
             ev.event_id().as_str(),
             observed,
+        )
+        .await;
+    }
+    if let Some(receipt) = message_receipt {
+        crate::media_reconcile::confirm_message_receipt(
+            &ctx,
+            room.room_id().as_str(),
+            ev.event_id().as_str(),
+            receipt,
         )
         .await;
     }
@@ -1033,6 +1044,8 @@ pub(crate) async fn persist_backfilled_event(
     // gap fill (ADR 0140) brings back an event a limited sync skipped.
     let observed_send =
         crate::media_reconcile::observed_send(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
+    let message_receipt =
+        crate::media_reconcile::message_receipt(&raw_val, ev.sender().as_str(), &ctx.local_user_id);
     // The paged event already carries the SDK's failure reason.
     let ingest = Ingest {
         backfilled_at: position,
@@ -1055,6 +1068,15 @@ pub(crate) async fn persist_backfilled_event(
             room.room_id().as_str(),
             ev.event_id().as_str(),
             observed,
+        )
+        .await;
+    }
+    if let Some(receipt) = message_receipt {
+        crate::media_reconcile::confirm_message_receipt(
+            ctx,
+            room.room_id().as_str(),
+            ev.event_id().as_str(),
+            receipt,
         )
         .await;
     }

@@ -15,6 +15,283 @@ mod common;
 
 #[tokio::test]
 #[ignore = "requires Postgres"]
+async fn message_send_receipts_replay_success_and_fence_unknown_delivery() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@receipt-{}:localhost", Uuid::new_v4()),
+            "https://localhost",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/accounts/{}/rooms/!room:localhost", account.account_id);
+    let txn_id = Uuid::new_v4();
+    let status_path = format!("{path}/send-status/{txn_id}");
+    let request = json!({"kind":"text","message":{"body":"thread reply","thread_root":"$thread","reply_to":"$parent","url_previews":[]}});
+    let first = Arc::new(StubSender::ok("$delivered"));
+    let router = app(store.clone(), first.clone());
+    let missing = send(&router, "GET", &status_path, None).await;
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    assert_eq!(missing.1["error"]["code"], "message_send_not_found");
+    assert_eq!(
+        send(&router, "POST", &status_path, Some(request.clone()))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(first.calls().len(), 1);
+    assert_eq!(first.txn_ids().len(), 1);
+    assert!(first.txn_ids()[0]
+        .as_deref()
+        .unwrap()
+        .starts_with(axon_core::MESSAGE_SEND_TXN_PREFIX));
+
+    let second = Arc::new(StubSender::failing(Outcome::Upstream(
+        "response lost".into(),
+    )));
+    let restarted = app(store, second.clone());
+    let receipt = send(&restarted, "GET", &status_path, None).await;
+    assert_eq!(receipt.0, StatusCode::OK);
+    assert_eq!(receipt.1["data"]["event_id"], "$delivered");
+    let replay = send(&restarted, "POST", &status_path, Some(request)).await;
+    assert_eq!(replay.1["data"]["event_id"], "$delivered");
+    let changed = json!({"kind":"text","message":{"body":"different"}});
+    assert_eq!(
+        send(&restarted, "POST", &status_path, Some(changed))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(second.calls().is_empty());
+
+    let missing_account = format!(
+        "/v1/accounts/{}/rooms/!room:localhost/send-status/{txn_id}",
+        Uuid::new_v4()
+    );
+    let response = send(
+        &restarted,
+        "POST",
+        &missing_account,
+        Some(json!({"kind":"text","message":{"body":"unknown account"}})),
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::NOT_FOUND);
+    assert!(second.calls().is_empty());
+
+    let unknown = format!("{path}/send-status/{}", Uuid::new_v4());
+    let request =
+        json!({"kind":"sticker","message":{"body":"uncertain","url":"mxc://localhost/sticker"}});
+    for _ in 0..2 {
+        let response = send(&restarted, "POST", &unknown, Some(request.clone())).await;
+        assert_eq!(response.0, StatusCode::CONFLICT);
+        assert_eq!(response.1["error"]["code"], "send_outcome_unconfirmed");
+    }
+    assert_eq!(second.calls().len(), 1);
+    assert!(second.txn_ids()[0]
+        .as_deref()
+        .unwrap()
+        .starts_with(axon_core::MESSAGE_SEND_TXN_PREFIX));
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn message_send_receipt_releases_pre_dispatch_refusals() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@receipt-{}:localhost", Uuid::new_v4()),
+            "https://localhost",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/accounts/{}/rooms/!room:localhost", account.account_id);
+    let success = Arc::new(StubSender::ok("$delivered"));
+    let working = app(store.clone(), success.clone());
+
+    for (outcome, status, previews) in [
+        (
+            Outcome::Unavailable("account disconnected".into()),
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+        ),
+        (
+            Outcome::Invalid("invalid reply".into()),
+            StatusCode::BAD_REQUEST,
+            None,
+        ),
+        (
+            Outcome::PreDispatchUpstream("room encryption lookup failed".into()),
+            StatusCode::BAD_GATEWAY,
+            Some(json!([])),
+        ),
+    ] {
+        let txn = Uuid::new_v4();
+        let mut body = json!({"body": "text", "txn_id": txn});
+        if let Some(previews) = previews {
+            body["url_previews"] = previews;
+        }
+        let sender = Arc::new(StubSender::failing(outcome));
+        let failing = app(store.clone(), sender.clone());
+        assert_eq!(
+            send(
+                &failing,
+                "POST",
+                &format!("{path}/send"),
+                Some(body.clone())
+            )
+            .await
+            .0,
+            status
+        );
+        assert_eq!(
+            send(&working, "GET", &format!("{path}/send-status/{txn}"), None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            send(&working, "POST", &format!("{path}/send"), Some(body))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        let ids = sender.txn_ids();
+        assert_eq!(ids.len(), 1);
+        assert!(ids[0]
+            .as_deref()
+            .unwrap()
+            .starts_with(axon_core::MESSAGE_SEND_TXN_PREFIX));
+        assert_ne!(ids[0], *success.txn_ids().last().unwrap());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn message_send_receipt_releases_after_internal_preview_claim_failure() {
+    let store = store().await;
+    let account = store
+        .upsert_account(
+            &format!("@receipt-{}:localhost", Uuid::new_v4()),
+            "https://localhost",
+        )
+        .await
+        .unwrap();
+    let path = format!("/v1/accounts/{}/rooms/!room:localhost", account.account_id);
+    let txn = Uuid::new_v4();
+    let request = json!({
+        "body": "https://example.org",
+        "txn_id": txn,
+        "url_previews": [{
+            "matched_url": "https://example.org",
+            "image_upload_id": Uuid::new_v4(),
+        }],
+    });
+    let sender = Arc::new(StubSender::ok("$delivered"));
+    let failing = app_with_uploads(
+        store.clone(),
+        sender.clone(),
+        Arc::new(StubUploads::failing(UploadOutcome::Internal(
+            "could not read staged image".into(),
+        ))),
+    );
+    let response = send(
+        &failing,
+        "POST",
+        &format!("{path}/send"),
+        Some(request.clone()),
+    )
+    .await;
+    assert_eq!(response.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(sender.calls().is_empty());
+
+    let working = app(store, sender.clone());
+    let receipt = send(&working, "GET", &format!("{path}/send-status/{txn}"), None).await;
+    assert_eq!(receipt.0, StatusCode::NOT_FOUND);
+    assert_eq!(receipt.1["error"]["code"], "message_send_not_found");
+    let retry = send(&working, "POST", &format!("{path}/send"), Some(request)).await;
+    assert_eq!(retry.0, StatusCode::OK);
+    assert_eq!(retry.1["data"]["event_id"], "$delivered");
+    assert_eq!(sender.calls().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn media_send_status_requires_exact_own_event_in_the_room() {
+    let store = store().await;
+    let sender = format!("@media-{}:localhost", Uuid::new_v4());
+    let account_id = store
+        .upsert_account(&sender, "https://localhost")
+        .await
+        .unwrap()
+        .account_id;
+    let room = "!room:localhost";
+    let txn = Uuid::new_v4().to_string().to_uppercase();
+    let status_path = format!("/v1/accounts/{account_id}/rooms/{room}/send-media/status");
+    let path = format!("{status_path}/{txn}");
+    let router = app(store.clone(), Arc::new(StubSender::ok("$unused")));
+    let matrix_txn = axon_core::media::media_transaction_id(room, &txn);
+
+    for (event_room, event_sender, event_txn, expected) in [
+        (
+            "!elsewhere:localhost",
+            sender.as_str(),
+            matrix_txn.as_str(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            room,
+            "@another:localhost",
+            matrix_txn.as_str(),
+            StatusCode::CONFLICT,
+        ),
+        (
+            room,
+            sender.as_str(),
+            "another-transaction",
+            StatusCode::CONFLICT,
+        ),
+        (room, sender.as_str(), matrix_txn.as_str(), StatusCode::OK),
+    ] {
+        let event_id = format!("${}", Uuid::new_v4());
+        store
+            .upsert_event(&axon_store::NewEvent {
+                event_id: &event_id,
+                room_id: event_room,
+                account_id,
+                sender: event_sender,
+                origin_ts: 1,
+                event_type: "m.room.message",
+                content: None,
+                raw_event: json!({"unsigned": {"transaction_id": event_txn}}),
+                megolm_session_id: None,
+                redacts: None,
+                relates_to: None,
+                decrypted_body_text: None,
+            })
+            .await
+            .unwrap();
+        let reply = send(&router, "GET", &path, None).await;
+        assert_eq!(reply.0, expected);
+        if expected == StatusCode::OK {
+            assert_eq!(reply.1["data"]["event_id"], event_id);
+        }
+    }
+    for (txn, expected) in [
+        (txn.to_lowercase(), StatusCode::CONFLICT),
+        ("valid.NATIVE~id".into(), StatusCode::CONFLICT),
+        ("invalid%20id".into(), StatusCode::BAD_REQUEST),
+    ] {
+        assert_eq!(
+            send(&router, "GET", &format!("{status_path}/{txn}"), None)
+                .await
+                .0,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
 async fn saturated_preview_uploads_do_not_block_text_opt_out_or_other_accounts() {
     let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
     let sender = Arc::new(StubSender::ok("$preview").with_preview_gate(gate.clone()));
@@ -213,7 +490,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use common::{
     Call, Outcome, StubDeviceList, StubLifecycle, StubMediaProxy, StubSender, StubTokenVerifier,
-    StubTrust, StubUploads, StubVerification, TEST_TOKEN,
+    StubTrust, StubUploads, StubVerification, UploadOutcome, TEST_TOKEN,
 };
 use serde_json::{json, Value};
 use tower::ServiceExt; // for `oneshot`
@@ -530,6 +807,7 @@ async fn capabilities_report_edit_url_previews_and_media_upload_kinds() {
             "media_upload_kinds": ["image", "file", "video", "audio"],
             "send_media_thumbnails": true,
             "send_media_async": false,
+            "message_send_receipts": true,
         }})
     );
 }

@@ -1249,6 +1249,9 @@ pub struct RoomUpgradeDto {
 /// Markdown.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SendMessageRequest {
+    /// Optional client transaction UUID. Keep it across retries of the same send.
+    #[serde(default)]
+    pub txn_id: Option<Uuid>,
     /// Bundled URL previews (ADR 0125). Omitted/null preserves legacy sending;
     /// [] explicitly disables previews. At most 8; individual string ceilings
     /// use UTF-16 code units (URL 4096, title 300, description 1000, site 120).
@@ -1299,6 +1302,9 @@ pub struct StickerInfoDto {
 /// Send an existing MXC image as an `m.sticker`, without uploading it again.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SendStickerRequest {
+    /// Optional client transaction UUID. Keep it across retries of the same send.
+    #[serde(default)]
+    pub txn_id: Option<Uuid>,
     /// A nonblank plain-text description, at most 1,024 UTF-8 bytes.
     pub body: String,
     pub url: String,
@@ -1308,6 +1314,14 @@ pub struct SendStickerRequest {
     pub reply_to: Option<String>,
     #[serde(default)]
     pub thread_root: Option<String>,
+}
+
+/// A text or sticker message submitted through the receipt route.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(tag = "kind", content = "message", rename_all = "snake_case")]
+pub enum ReceiptedMessageRequest {
+    Text(SendMessageRequest),
+    Sticker(SendStickerRequest),
 }
 
 /// Request body for sending a staged media upload into a room
@@ -1596,6 +1610,9 @@ pub struct CapabilitiesDto {
     /// optional because a server that predates it answers without it.
     #[schema(required = false)]
     pub send_media_async: bool,
+    /// Durable transaction receipts for text and sticker sends.
+    #[schema(required = false)]
+    pub message_send_receipts: bool,
 }
 
 /// Request body for reacting to an event (`POST …/events/{event_id}/reactions`).

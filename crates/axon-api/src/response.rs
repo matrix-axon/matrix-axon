@@ -91,6 +91,8 @@ pub struct ApiError {
     /// Seconds for a `Retry-After` header, on a retryable error that names a
     /// wait.
     retry_after: Option<u32>,
+    /// Internal delivery evidence. The public error still describes the cause.
+    send_rejected: bool,
     /// Beside `error` in the body, as [`SendConflictResponse::user_ids`].
     user_ids: Option<Vec<String>>,
 }
@@ -104,6 +106,15 @@ impl ApiError {
     /// Secret-safe structured diagnostics; messages can contain private input.
     pub(crate) fn diagnostics(&self) -> (u16, &str) {
         (self.status.as_u16(), &self.body.error.code)
+    }
+
+    pub(crate) fn reject_send(mut self) -> Self {
+        self.send_rejected = true;
+        self
+    }
+
+    pub(crate) fn send_rejected(&self) -> bool {
+        self.send_rejected
     }
 
     // Only the statuses the current endpoints raise have named constructors
@@ -120,6 +131,7 @@ impl ApiError {
                 },
             },
             retry_after: None,
+            send_rejected: false,
             user_ids: None,
         }
     }
@@ -240,6 +252,22 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
+    pub(crate) fn message_send_not_found() -> Self {
+        Self::new(
+            StatusCode::NOT_FOUND,
+            "message_send_not_found",
+            "Message send receipt not found.",
+        )
+    }
+
+    pub(crate) fn send_outcome_unconfirmed() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "send_outcome_unconfirmed",
+            "The earlier send has no confirmed outcome yet.",
+        )
+    }
+
     /// `502 Bad Gateway` — the upstream homeserver rejected or failed the request.
     pub fn bad_gateway(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_GATEWAY, "bad_gateway", message)
@@ -358,6 +386,14 @@ impl From<crate::sender::SendError> for ApiError {
     fn from(err: crate::sender::SendError) -> Self {
         use crate::sender::SendError;
         match err {
+            SendError::Rejected(error) => ApiError::from(*error).reject_send(),
+            SendError::RateLimited(wait) => {
+                let error = ApiError::too_many_requests("the homeserver rate limited the send");
+                match wait {
+                    Some(seconds) => error.with_retry_after(seconds),
+                    None => error,
+                }
+            }
             SendError::EventTooLarge => ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "event_too_large",

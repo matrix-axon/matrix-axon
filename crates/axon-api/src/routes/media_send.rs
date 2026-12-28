@@ -80,6 +80,20 @@ impl From<&SendMediaRequest> for MediaFields {
     }
 }
 
+pub(super) fn validate_txn_id(txn_id: &str) -> Result<(), ApiError> {
+    if (1..=64).contains(&txn_id.len())
+        && txn_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b))
+    {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(
+            "txn_id must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_', '~' and '-'",
+        ))
+    }
+}
+
 impl MediaFields {
     /// Everything that can be checked before the original's kind is known,
     /// so before any claim: the shape of `info`, the `txn_id`, and that the
@@ -104,15 +118,7 @@ impl MediaFields {
             }
         }
         if let Some(txn_id) = &self.txn_id {
-            let valid = (1..=64).contains(&txn_id.len())
-                && txn_id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._~-".contains(&b));
-            if !valid {
-                return Err(ApiError::bad_request(
-                    "txn_id must be 1 to 64 characters of A-Z, a-z, 0-9, '.', '_', '~' and '-'",
-                ));
-            }
+            validate_txn_id(txn_id)?;
         }
         if self.thumbnail_upload_id == Some(self.upload_id) {
             return Err(ApiError::bad_request(

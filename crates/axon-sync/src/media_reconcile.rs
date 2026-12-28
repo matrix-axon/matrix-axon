@@ -54,11 +54,42 @@ pub(crate) fn observed_send(
     Some(ObservedSend { send_id, attempt })
 }
 
+/// Read the receipt ID of an own text or sticker send confirmed by sync.
+pub(crate) fn message_receipt(
+    raw: &serde_json::Value,
+    sender: &str,
+    own_user_id: &str,
+) -> Option<Uuid> {
+    if sender != own_user_id {
+        return None;
+    }
+    let txn = raw.get("unsigned")?.get("transaction_id")?.as_str()?;
+    Uuid::parse_str(txn.strip_prefix(axon_core::MESSAGE_SEND_TXN_PREFIX)?).ok()
+}
+
+pub(crate) async fn confirm_message_receipt(
+    ctx: &PersistContext,
+    room_id: &str,
+    event_id: &str,
+    receipt_id: Uuid,
+) {
+    let account_id = ctx.account_id;
+    if let Err(error) = ctx
+        .store
+        .confirm_message_send(account_id, room_id, receipt_id, event_id)
+        .await
+    {
+        tracing::warn!(%account_id, room_id, event_id, %receipt_id, reason = error.diagnostic_reason(), "could not reconcile message send receipt");
+    }
+}
+
 /// Record an event of the account's own sends that ingest does not store:
 /// one in a room purged after the account left it. `raw_json` is the event
 /// as the homeserver sent it.
 pub(crate) async fn reconcile_unstored(ctx: &PersistContext, room_id: &str, raw_json: &str) {
-    if !raw_json.contains(MATRIX_TRANSACTION_PREFIX) {
+    if !raw_json.contains(MATRIX_TRANSACTION_PREFIX)
+        && !raw_json.contains(axon_core::MESSAGE_SEND_TXN_PREFIX)
+    {
         return;
     }
     let Ok(raw) = serde_json::from_str::<serde_json::Value>(raw_json) else {
@@ -70,6 +101,9 @@ pub(crate) async fn reconcile_unstored(ctx: &PersistContext, room_id: &str, raw_
     };
     if let Some(observed) = observed_send(&raw, sender, &ctx.local_user_id) {
         reconcile(ctx, room_id, event_id, observed).await;
+    }
+    if let Some(receipt) = message_receipt(&raw, sender, &ctx.local_user_id) {
+        confirm_message_receipt(ctx, room_id, event_id, receipt).await;
     }
 }
 
@@ -146,6 +180,23 @@ mod tests {
             "content": { "msgtype": "m.file", "body": "f" },
             "unsigned": { "transaction_id": txn_id, "age": 5 },
         })
+    }
+
+    #[test]
+    fn message_receipt_requires_an_own_event_and_the_message_prefix() {
+        let txn = format!("{}{SEND}", axon_core::MESSAGE_SEND_TXN_PREFIX);
+        let raw = event(json!(txn));
+        assert_eq!(
+            message_receipt(&raw, ME, ME),
+            Some(Uuid::parse_str(SEND).unwrap())
+        );
+        assert_eq!(message_receipt(&raw, "@another:localhost", ME), None);
+        assert_eq!(
+            message_receipt(&event(json!(format!("axon-media-async-{SEND}-1"))), ME, ME),
+            None
+        );
+        assert_eq!(message_receipt(&event(json!(null)), ME, ME), None);
+        assert_eq!(message_receipt(&json!({}), ME, ME), None);
     }
 
     #[test]
@@ -368,6 +419,20 @@ mod sync_tests {
         let (unstored, unstored_attempt) = dispatched(&store, account_id, &user, room).await;
         let (unwritten, unwritten_attempt) = dispatched(&store, account_id, &user, room).await;
 
+        let message_key = axon_store::MessageSendKey {
+            account_id,
+            room_id: room,
+            txn_id: Uuid::new_v4(),
+        };
+        let message_receipt = Uuid::new_v4();
+        assert_eq!(
+            store
+                .reserve_message_send(&message_key, message_receipt, &[0; 32])
+                .await
+                .unwrap(),
+            axon_store::MessageSendReservation::Reserved,
+        );
+
         let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
         let message = |id: &str, sender: &str, send_id: Uuid, attempt: i32| {
             json!({
@@ -396,12 +461,18 @@ mod sync_tests {
             },
             "unsigned": { "transaction_id": matrix_transaction_id(sealed, sealed_attempt) },
         });
+        let mut receipt_event = message("$receipt", &user, plain, plain_attempt);
+        receipt_event["unsigned"]["transaction_id"] = json!(format!(
+            "{}{message_receipt}",
+            axon_core::MESSAGE_SEND_TXN_PREFIX
+        ));
         let response = json!({"pos": "1", "lists": {}, "rooms": { (room): {
             "initial": true,
             "required_state": [join],
             "timeline": [
                 join,
                 message("$plain", &user, plain, plain_attempt),
+                receipt_event,
                 encrypted,
                 message("$foreign", "@someone:localhost", foreign, foreign_attempt),
                 message("$in-flight", &user, in_flight, in_flight_attempt),
@@ -489,6 +560,13 @@ mod sync_tests {
                     .unwrap()
             }
         };
+        let receipt = store
+            .message_send_receipt(&message_key)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.event_id.as_deref(), Some("$receipt"));
+
         let sealed_row = store.get_event(account_id, "$sealed").await.unwrap();
         assert!(sealed_row.is_some(), "the UTD was stored");
         for (send_id, event_id) in [

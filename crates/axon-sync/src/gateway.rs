@@ -28,14 +28,15 @@ use axon_core::{
 use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo,
 };
-use matrix_sdk::room::futures::SendMessageLikeEventResult;
+use matrix_sdk::config::RequestConfig;
+use matrix_sdk::room::futures::{SendMessageLikeEventResult, SendRawMessageLikeEvent};
 use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::Receipts;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::client::membership::leave_room;
 use matrix_sdk::ruma::api::client::profile::{AvatarUrl, DisplayName};
 use matrix_sdk::ruma::api::client::room::{create_room, get_room_event, Visibility};
-use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
 use matrix_sdk::ruma::directory::Filter;
 use matrix_sdk::ruma::events::reaction::ReactionEventContent;
 use matrix_sdk::ruma::events::relation::{Annotation, Thread};
@@ -158,6 +159,58 @@ fn map_preview_send_err(
 ) -> impl FnOnce(matrix_sdk::Error) -> GatewayError {
     let room_id = room.room_id().to_owned();
     move |err| log_trust_refusal(account_id, &room_id, map_preview_send_error(err))
+}
+
+fn send_rejected(error: GatewayError) -> GatewayError {
+    GatewayError::SendRejected(Box::new(error))
+}
+
+/// Use one deadline for preparation and dispatch, classifying expiration by
+/// the phase it interrupted. Disable transient retries so a final Matrix
+/// refusal cannot hide an earlier transmission with an unknown outcome.
+async fn send_receipted_event(
+    room: &Room,
+    account_id: Uuid,
+    send: SendRawMessageLikeEvent<'_>,
+    clock: &MediaClock,
+) -> Result<SendMessageLikeEventResult, GatewayError> {
+    let prepared = clock
+        .run(async {
+            send.with_request_config(RequestConfig::new().disable_retry())
+                .prepare()
+                .await
+                .map_err(map_send_err(account_id, room))
+        })
+        .await
+        .map_err(send_rejected)?;
+    clock
+        .run(async {
+            prepared.await.map_err(|error| {
+                use crate::media_attempt::{classify, Ended};
+                match classify(&error, true, false) {
+                    Ended::Failed(_) => {
+                        if let Some(ErrorKind::LimitExceeded(limit)) = error.client_api_error_kind()
+                        {
+                            let delay = limit.retry_after.as_ref().and_then(|wait| match wait {
+                                RetryAfter::Delay(delay) => Some(*delay),
+                                RetryAfter::DateTime(at) => {
+                                    at.duration_since(std::time::SystemTime::now()).ok()
+                                }
+                            });
+                            return send_rejected(GatewayError::SendRateLimited(delay));
+                        }
+                        send_rejected(map_preview_send_err(account_id, room)(error))
+                    }
+                    Ended::Unknown => match map_send_err(account_id, room)(error) {
+                        GatewayError::Forbidden(_) | GatewayError::Invalid(_) => {
+                            GatewayError::Upstream("homeserver did not confirm the send".into())
+                        }
+                        other => other,
+                    },
+                }
+            })
+        })
+        .await
 }
 
 fn log_trust_refusal(account_id: Uuid, room_id: &RoomId, err: GatewayError) -> GatewayError {
@@ -1188,8 +1241,12 @@ async fn send_with_previews_in_room(
     ensure_joined(room)?;
     // A cached false state can also expose the message itself. Keep one
     // fresh lookup even for metadata-only sends, including explicit opt-out.
-    let encrypted = clock.run(fresh_room_encryption(room, account_id)).await?;
-    let has_uploads = attachment.is_some() || message.previews.iter().any(|p| p.image.is_some());
+    let encrypted = clock
+        .run(fresh_room_encryption(room, account_id))
+        .await
+        .map_err(send_rejected)?;
+    let is_media = attachment.is_some();
+    let has_uploads = is_media || message.previews.iter().any(|p| p.image.is_some());
     use futures_util::{FutureExt, StreamExt, TryStreamExt};
     // At most two uploads per send run at once. Consume the owned bytes;
     // avoid cloning up to 16 MiB while preserving input card order.
@@ -1200,7 +1257,8 @@ async fn send_with_previews_in_room(
                 .buffered(2)
                 .try_collect::<Vec<_>>(),
         )
-        .await?;
+        .await
+        .map_err(send_rejected)?;
     let media = if let Some((send, mime)) = attachment {
         let (attachment, source) = upload_original(room, send, &mime, encrypted, &clock).await?;
         validate_preview_media_source(&source)?;
@@ -1223,7 +1281,7 @@ async fn send_with_previews_in_room(
     } else {
         None
     };
-    clock
+    let content = clock
         .run(async {
             let mut content = match media {
                 Some(media) => serde_json::to_value(
@@ -1248,13 +1306,20 @@ async fn send_with_previews_in_room(
                     "room encryption changed; review and retry the send".into(),
                 ));
             }
-            let mut send = room.send_raw("m.room.message", content);
-            let txn_id = txn_id.map(|txn_id| media_transaction_id(room.room_id(), txn_id));
-            if let Some(txn_id) = &txn_id {
-                send = send.with_transaction_id(txn_id);
-            }
-            send.await.map_err(map_preview_send_err(account_id, room))
+            Ok(content)
         })
+        .await
+        .map_err(send_rejected)?;
+    let mut send = room.send_raw("m.room.message", content);
+    if let Some(txn_id) = txn_id {
+        if !is_media {
+            send = send.with_transaction_id(&OwnedTransactionId::from(txn_id));
+            return send_receipted_event(room, account_id, send, &clock).await;
+        }
+        send = send.with_transaction_id(&media_transaction_id(room.room_id(), txn_id));
+    }
+    clock
+        .run(async { send.await.map_err(map_preview_send_err(account_id, room)) })
         .await
 }
 
@@ -1343,6 +1408,14 @@ pub(crate) struct MediaClock {
 }
 
 impl MediaClock {
+    fn for_message(timeout: Duration) -> Self {
+        Self::start(MediaSendBounds {
+            upload: timeout,
+            thumbnail: Duration::ZERO,
+            event: timeout,
+        })
+    }
+
     pub(crate) fn start(bounds: MediaSendBounds) -> Self {
         Self {
             deadline: tokio::time::Instant::now() + bounds.upload,
@@ -1410,20 +1483,8 @@ impl MediaClock {
     }
 }
 
-/// The Matrix transaction id for a client's `txn_id` in `room` (ADR 0142
-/// section 4). Every Axon client of an account shares one Matrix device, so
-/// the prefix keeps these apart from the SDK's own random ids.
-///
-/// The spec scopes a transaction id to the device and the endpoint, and the
-/// endpoint names the room, which is how Axon's own retry map is keyed too.
-/// A homeserver that keyed on the device alone could answer a send to room B
-/// with room A's event, so the id also carries a stable hash of the room id:
-/// the same `txn_id` in two rooms is two transactions everywhere.
 fn media_transaction_id(room_id: &RoomId, txn_id: &str) -> OwnedTransactionId {
-    use sha2::{Digest, Sha256};
-    let room = Sha256::digest(room_id.as_bytes());
-    let room: String = room[..8].iter().map(|b| format!("{b:02x}")).collect();
-    OwnedTransactionId::from(format!("axon-media-{room}-{txn_id}"))
+    axon_core::media::media_transaction_id(room_id.as_str(), txn_id).into()
 }
 
 /// Upload a thumbnail on a best-effort basis (ADR 0142 section 6): a
@@ -2069,7 +2130,10 @@ impl SdkGateway {
         // The upload step's bound starts before the room is resolved, as the
         // adapter's single timeout did.
         let clock = MediaClock::start(bounds).uploading_with(self.originals.clone());
-        let room = clock.run(self.room(account_id, room_id)).await?;
+        let room = clock
+            .run(self.room(account_id, room_id))
+            .await
+            .map_err(send_rejected)?;
         let clock = clock.recording(self.upload_refusals(account_id, &room));
         // Boxed as a trait object: the send future is deep enough that,
         // nested once more inside the server's adapter, proving it `Send`
@@ -2090,9 +2154,26 @@ impl SdkGateway {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        tracked: Option<(&str, Duration)>,
     ) -> Result<String, GatewayError> {
-        let room = self.room(account_id, room_id).await?;
+        if let Some((txn, timeout)) = tracked {
+            let clock = MediaClock::for_message(timeout);
+            let room = clock
+                .run(self.room(account_id, room_id))
+                .await
+                .map_err(send_rejected)?;
+            message_relates_to(relation)?;
+            let content = axon_core::link_preview::text_content(body, formatted, relation);
+            let send = room
+                .send_raw("m.room.message", content)
+                .with_transaction_id(&OwnedTransactionId::from(txn));
+            let sent = send_receipted_event(&room, account_id, send, &clock).await?;
+            return Ok(self
+                .finish_outgoing_send(account_id, &room, sent, true)
+                .await);
+        }
 
+        let room = self.room(account_id, room_id).await?;
         // Plain, unrelated message: use the typed constructor. `format` is
         // validated to `org.matrix.custom.html` at the API boundary, so
         // `text_html` carries it faithfully.
@@ -2131,15 +2212,30 @@ impl SdkGateway {
         room_id: &str,
         sticker: &axon_core::image_pack::Sticker,
         relation: Relation<'_>,
+        tracked: Option<(&str, Duration)>,
     ) -> Result<String, GatewayError> {
         let content = sticker_content(sticker, relation)?;
+        if let Some((txn, timeout)) = tracked {
+            let clock = MediaClock::for_message(timeout);
+            let room = clock
+                .run(self.room(account_id, room_id))
+                .await
+                .map_err(send_rejected)?;
+            let send = room
+                .send_raw("m.sticker", content)
+                .with_transaction_id(&OwnedTransactionId::from(txn));
+            let sent = send_receipted_event(&room, account_id, send, &clock).await?;
+            return Ok(self
+                .finish_outgoing_send(account_id, &room, sent, true)
+                .await);
+        }
         let room = self.room(account_id, room_id).await?;
-        let response = room
+        let sent = room
             .send_raw("m.sticker", content)
             .await
             .map_err(map_send_err(account_id, &room))?;
         Ok(self
-            .finish_outgoing_send(account_id, &room, response, false)
+            .finish_outgoing_send(account_id, &room, sent, false)
             .await)
     }
 
@@ -4274,6 +4370,135 @@ mod tests {
             .await
             .unwrap();
         (room, server)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn tracked_send_fences_preparation_and_dispatch_timeouts() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use std::time::Duration;
+
+        use axum::{http::StatusCode, response::IntoResponse, routing, Json, Router};
+        use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
+        use uuid::Uuid;
+
+        let members = Arc::new(AtomicUsize::new(0));
+        let sends = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/join",
+                routing::post(|| async { Json(json!({"room_id":"!preview:localhost"})) }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/members",
+                routing::get({
+                    let members = members.clone();
+                    move || {
+                        members.fetch_add(1, Ordering::SeqCst);
+                        std::future::pending::<StatusCode>()
+                    }
+                }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn}",
+                routing::put({
+                    let sends = sends.clone();
+                    move |axum::extract::Path((_, _, txn)): axum::extract::Path<(String, String, String)>| {
+                        let sends = sends.clone();
+                        async move {
+                            assert_eq!(txn, "axon-test-txn");
+                            match sends.fetch_add(1, Ordering::SeqCst) {
+                                0 => (StatusCode::TOO_MANY_REQUESTS,
+                                    Json(json!({"errcode":"M_LIMIT_EXCEEDED","error":"slow down","retry_after_ms":1500})),
+                                ).into_response(),
+                                1 => std::future::pending().await,
+                                _ => Json(json!({"event_id":"$sent:localhost"})).into_response(),
+                            }
+                        }
+                    }
+                }),
+            );
+        let (room, server) = preview_test_room(router.clone()).await;
+        let store = axon_store::Store::connect(&std::env::var("DATABASE_URL").unwrap(), 5)
+            .await
+            .unwrap();
+        let manager =
+            crate::manager::ClientManager::new(store.clone(), axon_core::SyncConfig::default());
+        let account_id = Uuid::new_v4();
+        manager.inject_for_test(account_id, room.client()).await;
+        let (live, _) = tokio::sync::broadcast::channel(16);
+        let gateway = super::SdkGateway::new(manager.clone(), store, live);
+        let send = || {
+            gateway.send_message(
+                account_id,
+                room.room_id().as_str(),
+                "hello",
+                None,
+                Relation::default(),
+                Some(("axon-test-txn", Duration::from_millis(300))),
+            )
+        };
+
+        let lease = manager.lock_client_requests(account_id).await;
+        assert!(
+            matches!(send().await, Err(GatewayError::SendRejected(error))
+            if matches!(*error, GatewayError::Timeout(_)))
+        );
+        let sticker = axon_core::image_pack::Sticker {
+            body: "sticker".into(),
+            url: "mxc://localhost/sticker".into(),
+            info: json!({}),
+        };
+        assert!(matches!(gateway.send_sticker(
+            account_id, room.room_id().as_str(), &sticker, Relation::default(),
+            Some(("axon-test-txn", Duration::from_millis(300))),
+        ).await, Err(GatewayError::SendRejected(error)) if matches!(*error, GatewayError::Timeout(_))));
+        drop(lease);
+
+        room.update_room_info(|mut info| {
+            info.set_encryption_event(Some(
+                RoomEncryptionEventContent::with_recommended_defaults().into(),
+            ));
+            info.mark_encryption_state_synced();
+            info.mark_members_missing();
+            (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty())
+        })
+        .await;
+        assert!(
+            matches!(send().await, Err(GatewayError::SendRejected(error))
+            if matches!(*error, GatewayError::Timeout(_)))
+        );
+        assert_eq!(members.load(Ordering::SeqCst), 1);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
+
+        // A separate SDK client supplies a plaintext room. Encryption evidence
+        // in the first client's room cannot be cleared.
+        let (plain_room, plain_server) = preview_test_room(router).await;
+        plain_room
+            .update_room_info(|mut info| {
+                info.mark_encryption_state_synced();
+                (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty())
+            })
+            .await;
+        manager
+            .inject_for_test(account_id, plain_room.client())
+            .await;
+        let refused = send().await;
+        assert!(
+            matches!(&refused, Err(GatewayError::SendRejected(error))
+            if matches!(**error, GatewayError::SendRateLimited(Some(delay))
+                if delay == Duration::from_millis(1500))),
+            "{refused:?}",
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        assert!(matches!(send().await, Err(GatewayError::Timeout(_))));
+        assert_eq!(sends.load(Ordering::SeqCst), 2);
+        assert_eq!(send().await.unwrap(), "$sent:localhost");
+        plain_server.abort();
+        server.abort();
     }
 
     #[tokio::test]

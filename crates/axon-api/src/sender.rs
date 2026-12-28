@@ -26,6 +26,10 @@ use uuid::Uuid;
 /// into one of these so the handler layer maps a stable set of statuses.
 #[derive(Debug)]
 pub enum SendError {
+    /// Known not to have created an event, with the original wire error.
+    Rejected(Box<Self>),
+    /// An explicit homeserver rate limit, with its requested wait in seconds.
+    RateLimited(Option<u32>),
     /// Definite pre-dispatch or explicit homeserver size rejection. -> 413.
     EventTooLarge,
     /// An edit kept a link preview the message no longer has, because another
@@ -92,6 +96,7 @@ pub trait MessageSender: Send + Sync {
         _room_id: &str,
         _sticker: &axon_core::image_pack::Sticker,
         _relation: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         Err(SendError::Unavailable("sticker sends unavailable".into()))
     }
@@ -108,6 +113,7 @@ pub trait MessageSender: Send + Sync {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError>;
 
     /// Send a staged media attachment as the event its kind names (ADR 0142

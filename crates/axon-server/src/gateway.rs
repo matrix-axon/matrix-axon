@@ -193,6 +193,14 @@ async fn run_bounded<T>(
             timeout.unwrap_or_else(|| started.elapsed()),
         )),
         Ok(Err(GatewayError::Timeout(_))) => Err(timed_out(verb, started.elapsed())),
+        Ok(Err(GatewayError::SendRejected(error)))
+            if matches!(*error, GatewayError::Timeout(_)) =>
+        {
+            Err(SendError::Rejected(Box::new(timed_out(
+                verb,
+                started.elapsed(),
+            ))))
+        }
         Ok(result) => result.map_err(map_err),
     }
 }
@@ -234,6 +242,13 @@ fn timed_out(verb: &str, timeout: Duration) -> SendError {
 /// unavailable, bad input → invalid, a homeserver failure → upstream.
 fn map_err(err: GatewayError) -> SendError {
     match err {
+        GatewayError::SendRejected(error) => SendError::Rejected(Box::new(map_err(*error))),
+        GatewayError::SendRateLimited(delay) => SendError::RateLimited(delay.map(|delay| {
+            let seconds = delay
+                .as_secs()
+                .saturating_add(u64::from(delay.subsec_nanos() != 0));
+            u32::try_from(seconds).unwrap_or(u32::MAX)
+        })),
         GatewayError::EventTooLarge => SendError::EventTooLarge,
         GatewayError::PreviewsChanged => SendError::PreviewsChanged,
         GatewayError::PushRulesChanged => SendError::PushRulesChanged,
@@ -295,12 +310,20 @@ impl MessageSender for GatewayAdapter {
         body: &str,
         formatted: Option<Formatted<'_>>,
         relation: Relation<'_>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
-        self.with_mutation_timeout(
-            account_id,
+        run_bounded(
+            self.gateway.interactive_call(account_id),
+            matrix_txn.is_none().then_some(self.send_mutation_timeout),
             "send",
-            self.gateway
-                .send_message(account_id, room_id, body, formatted, relation),
+            self.gateway.send_message(
+                account_id,
+                room_id,
+                body,
+                formatted,
+                relation,
+                matrix_txn.map(|txn| (txn, self.send_mutation_timeout)),
+            ),
         )
         .await
     }
@@ -311,12 +334,19 @@ impl MessageSender for GatewayAdapter {
         room_id: &str,
         sticker: &axon_core::image_pack::Sticker,
         relation: Relation<'_>,
+        matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
-        self.with_mutation_timeout(
-            account_id,
+        run_bounded(
+            self.gateway.interactive_call(account_id),
+            matrix_txn.is_none().then_some(self.send_mutation_timeout),
             "sticker send",
-            self.gateway
-                .send_sticker(account_id, room_id, sticker, relation),
+            self.gateway.send_sticker(
+                account_id,
+                room_id,
+                sticker,
+                relation,
+                matrix_txn.map(|txn| (txn, self.send_mutation_timeout)),
+            ),
         )
         .await
     }

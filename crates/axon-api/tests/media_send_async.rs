@@ -160,6 +160,7 @@ impl MessageSender for AttemptSender {
         _: &str,
         _: Option<Formatted<'_>>,
         _: Relation<'_>,
+        _matrix_txn: Option<&str>,
     ) -> Result<String, SendError> {
         unreachable!()
     }

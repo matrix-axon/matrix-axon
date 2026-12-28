@@ -263,7 +263,9 @@ fn gateway_to_fetch(err: GatewayError) -> FetchError {
         GatewayError::Internal(msg) => FetchError::Internal(msg),
         // Only write paths construct these variants. Treat a future
         // routing mistake as internal, not a media-size rejection or a panic.
-        GatewayError::EventTooLarge
+        GatewayError::SendRejected(_)
+        | GatewayError::SendRateLimited(_)
+        | GatewayError::EventTooLarge
         | GatewayError::NoEvents(_)
         | GatewayError::PreviewsChanged
         | GatewayError::PushRulesChanged

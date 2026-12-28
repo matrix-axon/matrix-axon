@@ -37,6 +37,7 @@ pub(super) struct Request {
     thread_root: Option<String>,
     previews: Vec<LinkPreviewRequest>,
     media: Option<MediaFields>,
+    matrix_txn: Option<String>,
 }
 
 impl From<SendMessageRequest> for Request {
@@ -49,6 +50,7 @@ impl From<SendMessageRequest> for Request {
             thread_root: r.thread_root,
             previews: r.url_previews.unwrap_or_default(),
             media: None,
+            matrix_txn: None,
         }
     }
 }
@@ -63,11 +65,17 @@ impl From<&SendMediaRequest> for Request {
             thread_root: r.thread_root.clone(),
             previews: r.url_previews.clone().unwrap_or_default(),
             media: Some(MediaFields::from(r)),
+            matrix_txn: None,
         }
     }
 }
 
 impl Request {
+    pub(super) fn with_matrix_txn(mut self, txn: Option<String>) -> Self {
+        self.matrix_txn = txn;
+        self
+    }
+
     fn relation(&self) -> Relation<'_> {
         Relation {
             reply_to: self.reply_to.as_deref(),
@@ -150,7 +158,9 @@ pub(super) async fn send(
         tracing::debug!(%account_id, %room_id, preview_count = request.previews.len(), "preview-aware send started");
         let mut claims = Claims::new(uploads.clone(), account_id, &room_id);
         let result = async {
-            let previews = claim_previews(&*uploads, account_id, &request.previews, &mut claims.ids).await?;
+            let previews = claim_previews(&*uploads, account_id, &request.previews, &mut claims.ids)
+                .await
+                .map_err(ApiError::reject_send)?;
             let attachment = match &request.media {
                 Some(media) => {
                     let attachment = super::media_send::claim_attachment(
@@ -166,7 +176,7 @@ pub(super) async fn send(
                 relation: request.relation(),
                 previews,
             };
-            let txn_id = request.media.as_ref().and_then(|m| m.txn_id.as_deref());
+            let txn_id = request.media.as_ref().and_then(|m| m.txn_id.as_deref()).or(request.matrix_txn.as_deref());
             sender
                 .send_with_previews(account_id, &room_id, message, attachment, txn_id)
                 .await
