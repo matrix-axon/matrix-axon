@@ -1,7 +1,7 @@
 import { signal } from '@preact/signals'
 import { expect, test } from 'vitest'
 import { createApiClient } from '../api/client'
-import { createMediaService } from '../media/media-service'
+import { createMediaService, type MediaService } from '../media/media-service'
 import { createTimelineStore, type EventDto } from './timeline'
 import { memoryStorage } from '../test/memory-storage'
 import {
@@ -244,7 +244,10 @@ test('a receipt check cannot restore another send discarded while it waits', asy
   timeline.dispose()
 })
 
-async function sendingTimeline(fetch: typeof globalThis.fetch) {
+async function sendingTimeline(
+  fetch: typeof globalThis.fetch,
+  upload?: MediaService['upload'],
+) {
   const baseUrl = 'https://axon.test'
   const { db } = testDatabase()
   const auth = {
@@ -263,7 +266,7 @@ async function sendingTimeline(fetch: typeof globalThis.fetch) {
     open: () =>
       createTimelineStore(
         api,
-        media,
+        upload === undefined ? media : { ...media, upload },
         entry.accountId,
         entry.roomId,
         undefined,
@@ -273,46 +276,200 @@ async function sendingTimeline(fetch: typeof globalThis.fetch) {
   }
 }
 
-test('a live event can settle an interrupted send after recovery is turned off', async () => {
-  let unreachable!: (error: Error) => void
+function ownText(eventId: string, body = 'hello'): EventDto {
+  return {
+    account_id: entry.accountId,
+    room_id: entry.roomId,
+    event_id: eventId,
+    sender: '@me:hs',
+    origin_ts: Date.now(),
+    arrival_order: 1,
+    type: 'm.room.message',
+    body,
+    content: { msgtype: 'm.text', body },
+  } as unknown as EventDto
+}
+
+test('a tentative live match in history cannot retire an unconfirmed send', async () => {
+  let rejectPost!: (error: Error) => void
   let requested!: () => void
   const posting = new Promise<void>((resolve) => {
     requested = resolve
   })
   const pending = new Promise<Response>((_, reject) => {
-    unreachable = reject
+    rejectPost = reject
   })
-  const { outbox, open } = await sendingTimeline((input) => {
+  const other = ownText('$other')
+  const previous = {
+    ...ownText('$previous', 'earlier message'),
+    origin_ts: other.origin_ts - 3000,
+    arrival_order: 0,
+  }
+  const { outbox, open } = await sendingTimeline(async (input) => {
     const request = new Request(input)
-    if (request.url.endsWith('/v1/capabilities'))
-      return Promise.resolve(
-        Response.json({ data: { message_send_receipts: true } }),
+    const url = new URL(request.url)
+    if (url.pathname.endsWith('/capabilities'))
+      return Response.json({ data: { message_send_receipts: true } })
+    if (url.pathname.endsWith('/timeline'))
+      return Response.json({
+        data: {
+          events: url.searchParams.has('at_ts')
+            ? [previous]
+            : [other, previous],
+          next_cursor: null,
+        },
+      })
+    if (request.method === 'GET')
+      return Response.json(
+        { error: { code: 'send_outcome_unconfirmed' } },
+        { status: 409 },
       )
-    expect(request.method).toBe('POST')
     requested()
     return pending
   })
   const timeline = open()
+  await timeline.jumpTo(previous.origin_ts)
+  expect(timeline.atEnd.value).toBe(false)
   const sending = timeline.send('hello', { senderId: '@me:hs' })
   await posting
-  await outbox.setEnabled(false)
-  unreachable(new Error('response lost'))
+  timeline.ingestLive(other)
+  expect(timeline.events.value.at(-1)?.localEcho?.arrived?.event_id).toBe(
+    '$other',
+  )
+
+  rejectPost(new Error('response lost'))
   expect(await sending).toBe(false)
-  expect(timeline.events.value[0].localEcho?.outboxTicket).toBeUndefined()
-  timeline.ingestLive({
-    account_id: entry.accountId,
-    room_id: entry.roomId,
-    event_id: '$sent',
-    sender: '@me:hs',
-    origin_ts: Date.now(),
-    arrival_order: 1,
-    type: 'm.room.message',
-    body: 'hello',
-    content: { msgtype: 'm.text', body: 'hello' },
-  } as unknown as EventDto)
+  const local = timeline.events.value.find(
+    ({ localEcho }) => localEcho !== undefined,
+  )
+  expect(local?.localEcho?.status).toBe('unknown')
+  await timeline.loadLatest()
   expect(timeline.events.value.map(({ event_id }) => event_id)).toEqual([
-    '$sent',
+    '$previous',
+    '$other',
+    local?.event_id,
   ])
+  expect(timeline.events.value.at(-1)?.localEcho?.arrived).toBeUndefined()
+  expect(
+    await outbox.read(entry.accountId, entry.roomId, undefined),
+  ).toHaveLength(1)
+  timeline.dispose()
+})
+
+test.each(['before', 'after'] as const)(
+  'a live event can settle an interrupted send when recovery is turned off %s it settles',
+  async (when) => {
+    let unreachable!: (error: Error) => void
+    let requested!: () => void
+    const posting = new Promise<void>((resolve) => {
+      requested = resolve
+    })
+    const pending = new Promise<Response>((_, reject) => {
+      unreachable = reject
+    })
+    const { outbox, open } = await sendingTimeline((input) => {
+      const request = new Request(input)
+      if (request.url.endsWith('/v1/capabilities'))
+        return Promise.resolve(
+          Response.json({ data: { message_send_receipts: true } }),
+        )
+      expect(request.method).toBe('POST')
+      requested()
+      return pending
+    })
+    const timeline = open()
+    const sending = timeline.send('hello', { senderId: '@me:hs' })
+    await posting
+    if (when === 'before') await outbox.setEnabled(false)
+    unreachable(new Error('response lost'))
+    expect(await sending).toBe(false)
+    expect(timeline.events.value[0].localEcho?.status).toBe('unknown')
+    if (when === 'after') {
+      expect(timeline.events.value[0].localEcho?.outboxTicket).toBeDefined()
+      await outbox.setEnabled(false)
+    }
+    expect(timeline.events.value[0].localEcho?.outboxTicket).toBeUndefined()
+    expect(timeline.events.value[0].localEcho?.checkReceipt).toBeUndefined()
+    timeline.ingestLive(ownText('$sent'))
+    expect(timeline.events.value.map(({ event_id }) => event_id)).toEqual([
+      '$sent',
+    ])
+    timeline.dispose()
+  },
+)
+
+test('turning off recovery removes rows restored from storage', async () => {
+  const { outbox, open } = await sendingTimeline(() =>
+    Promise.resolve(
+      Response.json(
+        { error: { code: 'send_outcome_unconfirmed' } },
+        { status: 409 },
+      ),
+    ),
+  )
+  await outbox.add([
+    { ...entry, threadRoot: undefined, phase: 'unknown', receipt: true },
+  ])
+  const timeline = open()
+  await timeline.refreshOutbox()
+  expect(timeline.events.value[0].localEcho?.status).toBe('unknown')
+  await outbox.setEnabled(false)
+  expect(timeline.events.value).toEqual([])
+  timeline.dispose()
+})
+
+test('a matching file does not settle a saved retry whose upload fails', async () => {
+  let finishUpload!: (
+    result: Awaited<ReturnType<MediaService['upload']>>,
+  ) => void
+  let uploadStarted!: () => void
+  const uploading = new Promise<void>((resolve) => {
+    uploadStarted = resolve
+  })
+  const uploadRetry = new Promise<Awaited<ReturnType<MediaService['upload']>>>(
+    (resolve) => {
+      finishUpload = resolve
+    },
+  )
+  let uploads = 0
+  const file = new File(['abc'], 'report.txt', { type: 'text/plain' })
+  const { outbox, open } = await sendingTimeline(
+    async (input) => {
+      const request = new Request(input)
+      expect(new URL(request.url).pathname).toMatch(/\/send-media$/)
+      throw new Error('response lost')
+    },
+    () => {
+      if (++uploads === 1)
+        return Promise.resolve({ ok: true, uploadId: 'first-upload' })
+      uploadStarted()
+      return uploadRetry
+    },
+  )
+  await outbox.setEnabled(false)
+  const timeline = open()
+  expect(await timeline.sendMedia(file, { senderId: '@me:hs' })).toBe(false)
+  const first = timeline.events.value[0]
+  expect(first.localEcho?.status).toBe('unknown')
+  await outbox.setEnabled(true)
+  const retry = timeline.retrySend(first.event_id)
+  await uploading
+  timeline.ingestLive({
+    ...ownText('$other-file', file.name),
+    content: {
+      msgtype: 'm.file',
+      filename: file.name,
+      info: { size: file.size },
+    },
+  } as unknown as EventDto)
+  finishUpload({ ok: false, error: { kind: 'network' } })
+  expect(await retry).toBe(false)
+  expect(
+    timeline.events.value.map(({ localEcho }) => localEcho?.status),
+  ).toEqual([undefined, 'failed'])
+  expect(
+    await outbox.read(entry.accountId, entry.roomId, undefined),
+  ).toHaveLength(1)
   timeline.dispose()
 })
 

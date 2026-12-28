@@ -211,6 +211,7 @@ export type TimelineEvent = EventDto & {
   localEcho?: {
     status: LocalEchoStatus
     outboxTicket?: OutboxTicket
+    restoredFromOutbox?: true
     missingFile?: { filename: string; caption?: string }
     checkReceipt?: true
     outboxError?: string
@@ -917,8 +918,13 @@ export function createTimelineStore(
     live = false,
   ): number {
     const own = list.findIndex(({ localEcho }) => {
-      const known = localEcho?.eventId ?? localEcho?.arrived?.event_id
-      return known === confirmed.event_id
+      if (localEcho?.eventId !== undefined)
+        return localEcho.eventId === confirmed.event_id
+      return (
+        (localEcho?.outboxTicket === undefined ||
+          localEcho.status === 'pending') &&
+        localEcho?.arrived?.event_id === confirmed.event_id
+      )
     })
     if (
       own !== -1 ||
@@ -2331,6 +2337,7 @@ export function createTimelineStore(
     echo.localEcho = {
       ...echo.localEcho!,
       outboxTicket: ticket,
+      restoredFromOutbox: true,
       status:
         entry.phase === 'sent'
           ? 'pending'
@@ -2517,6 +2524,19 @@ export function createTimelineStore(
     if (guess !== undefined) guess.echo = patched(guess.echo)
   }
 
+  function detachRevokedTicket(localId: string): void {
+    const ticket = echoOf(localId)?.outboxTicket
+    if (ticket !== undefined && outbox?.recoveryRevoked(ticket))
+      patchEcho(localId, { outboxTicket: undefined, checkReceipt: undefined })
+  }
+
+  function resumeLiveEchoGrace(localId: string): void {
+    // Ids are never reused, so a departed echo has nothing to change.
+    setTimeout(() => {
+      if (echoOf(localId)?.status === 'unknown') failEcho(localId)
+    }, UNKNOWN_SEND_GRACE_MS)
+  }
+
   /** Mark a pending echo failed. Its body/options — and, for media, its `File`
    *  — are retained, so Retry has everything it needs. An event that replaced
    *  it was then another send's. */
@@ -2533,6 +2553,7 @@ export function createTimelineStore(
     } = {},
   ): void {
     retractGuess(localId)
+    detachRevokedTicket(localId)
     patchEcho(localId, {
       status: 'failed',
       ...(trustFailure !== undefined && { trustFailure }),
@@ -2549,6 +2570,8 @@ export function createTimelineStore(
    * with no answer to go by, one too old is not taken for the send's own.
    */
   function landedAnyway(localId: string): boolean {
+    // Body and filename matches are only display guesses for a saved send.
+    if (echoOf(localId)?.outboxTicket !== undefined) return false
     const guess = guesses.get(localId)
     const began = guess?.echo.localEcho?.began
     if (guess && began && predatesSend(guess.event, began))
@@ -2576,20 +2599,9 @@ export function createTimelineStore(
     mayHaveSent: SendStart | undefined,
     marks?: Parameters<typeof failEcho>[1],
   ): boolean {
-    const ticket = echoOf(localId)?.outboxTicket
-    const durable = ticket !== undefined && !outbox?.recoveryRevoked(ticket)
-    if (ticket !== undefined && !durable)
-      patchEcho(localId, { outboxTicket: undefined, checkReceipt: undefined })
-    if (durable) {
-      // A tentative display match cannot settle a saved attempt.
-      retractGuess(localId)
-      releaseArrival(localId)
-    } else if (
-      (result.unknown || mayHaveSent !== undefined) &&
-      landedAnyway(localId)
-    ) {
+    detachRevokedTicket(localId)
+    if ((result.unknown || mayHaveSent !== undefined) && landedAnyway(localId))
       return true
-    }
     if (!result.unknown) {
       reportFailure(result)
       failEcho(localId, marks)
@@ -2600,15 +2612,15 @@ export function createTimelineStore(
       mayHaveSent: true,
       unknownReason: result.message,
     })
-    if (durable) {
+    if (echoOf(localId)?.outboxTicket !== undefined) {
+      // Release the tentative display match after the echo leaves pending,
+      // so an arrival in history cannot match this saved send again.
+      retractGuess(localId)
+      releaseArrival(localId)
       scheduleReceiptCheck()
-      return false
+    } else {
+      resumeLiveEchoGrace(localId)
     }
-    // Not cancelled when the echo leaves the slice: ids are never reused, so
-    // it then finds nothing to change.
-    setTimeout(() => {
-      if (echoOf(localId)?.status === 'unknown') failEcho(localId)
-    }, UNKNOWN_SEND_GRACE_MS)
     return false
   }
 
@@ -3417,6 +3429,26 @@ export function createTimelineStore(
     await refreshEvent(eventId)
   }
 
+  const stopWatchingGrant = outbox?.onGrantChange(() => {
+    const restored = new Set<string>()
+    for (const { event_id: localId, localEcho } of events.peek()) {
+      if (
+        localEcho?.outboxTicket === undefined ||
+        !outbox.recoveryRevoked(localEcho.outboxTicket)
+      )
+        continue
+      if (localEcho.restoredFromOutbox) {
+        restored.add(localId)
+      } else if (localEcho.status !== 'pending') {
+        // In-flight sends still need their transaction until they settle.
+        detachRevokedTicket(localId)
+        if (localEcho.status === 'unknown') resumeLiveEchoGrace(localId)
+      }
+    }
+    if (restored.size > 0)
+      events.value = dropEchoes(events.peek(), (e) => restored.has(e.event_id))
+  })
+
   return {
     events: computed(() => events.value),
     loading: computed(() => loading.value),
@@ -3651,6 +3683,7 @@ export function createTimelineStore(
 
     dispose() {
       disposed = true
+      stopWatchingGrant?.()
       clearTimeout(receiptTimer)
       reactionAttempt++
       reactionTrustFailure.value = null

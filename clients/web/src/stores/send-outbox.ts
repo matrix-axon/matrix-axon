@@ -1,5 +1,5 @@
 import type { components } from '../api/schema'
-import { effect, signal } from '@preact/signals'
+import { computed, effect, signal } from '@preact/signals'
 import type { CompositeAuthProvider } from '../auth/composite'
 import type { PreviewInput } from '../incoming-share/contract'
 import { randomId } from '../random-id'
@@ -134,7 +134,8 @@ export function createSendOutbox(
   server: string,
   settleAuth?: () => Promise<void>,
 ) {
-  const enabled = signal(false)
+  const grantId = signal<string | undefined>(undefined)
+  const enabled = computed(() => grantId.value !== undefined)
   const changes = signal(0)
   const activeAttempts = new Set<string>()
   const locks = globalThis.navigator?.locks
@@ -184,7 +185,7 @@ export function createSendOutbox(
       storage.removeItem(GRANT_KEY)
       purgeRequired = true
     }
-    enabled.value = false
+    grantId.value = undefined
     return purgeRequired
       ? purgeInactive().then(() => {
           purgeRequired = false
@@ -197,7 +198,7 @@ export function createSendOutbox(
     if (saved !== null && !auth.ownsOutboxReader(saved.reader))
       storage.removeItem(GRANT_KEY)
     const current = active()
-    enabled.value = current !== null
+    grantId.value = current?.id
     if (current === null) void purgeInactive().catch(() => {})
   }
 
@@ -285,6 +286,7 @@ export function createSendOutbox(
 
   return {
     enabled,
+    onGrantChange: (callback: () => void) => grantId.subscribe(callback),
     changes,
     available: auth.outboxReader,
     async setEnabled(on: boolean): Promise<void> {
