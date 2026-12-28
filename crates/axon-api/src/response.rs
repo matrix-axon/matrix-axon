@@ -387,6 +387,13 @@ impl From<crate::sender::SendError> for ApiError {
         use crate::sender::SendError;
         match err {
             SendError::Rejected(error) => ApiError::from(*error).reject_send(),
+            SendError::RateLimited(wait) => {
+                let error = ApiError::too_many_requests("the homeserver rate limited the send");
+                match wait {
+                    Some(seconds) => error.with_retry_after(seconds),
+                    None => error,
+                }
+            }
             SendError::EventTooLarge => ApiError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "event_too_large",

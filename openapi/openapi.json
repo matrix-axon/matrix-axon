@@ -8162,6 +8162,16 @@
               }
             }
           },
+          "429": {
+            "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Send preparation failed upstream or Matrix refused the event. The same transaction may be retried.",
             "content": {

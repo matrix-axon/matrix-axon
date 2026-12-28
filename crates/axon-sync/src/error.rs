@@ -14,6 +14,8 @@ pub enum GatewayError {
     /// The event never left Axon or the homeserver explicitly rejected it.
     #[error(transparent)]
     SendRejected(Box<Self>),
+    #[error("homeserver rate limited the send")]
+    SendRateLimited(Option<std::time::Duration>),
     #[error("message exceeds the event size budget")]
     EventTooLarge,
     /// An edit kept a link preview the message no longer has, because another

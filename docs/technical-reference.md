@@ -405,7 +405,9 @@ Thumbnails and bundled preview images are small and still go through the SDK's b
 
 The `message_send_receipts` capability advertises `POST …/send-status/{txn_id}` for a text or sticker and `GET …/send-status/{txn_id}` for its outcome.
 Axon reserves the client transaction in `message_send_receipts` before dispatch and sends the event with Matrix transaction `axon-message-{receipt_id}`.
-An explicit refusal releases the reservation, including a disconnected account or a preview slot unavailable before dispatch.
+Axon releases the reservation after a definite refusal, including a timeout during room lookup or event preparation.
+The same client transaction can retry after a refusal.
+When Matrix explicitly rate limits the event, Axon returns `429` and forwards the homeserver's wait in `Retry-After` if supplied.
 After an ambiguous failure, the reservation stays in place and a replay cannot dispatch again.
 The send result or a later own event from sync confirms the receipt and supplies its event ID.
 Confirmed receipts remain for the account's lifetime so replay stays safe across a server restart or a Matrix device change.

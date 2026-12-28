@@ -660,6 +660,7 @@ pub(crate) fn gateway_failure(error: &GatewayError) -> MediaAttemptFailure {
         | GatewayError::NoEvents(_)
         | GatewayError::MediaNotFound(_) => F::permanent(code::INVALID),
         GatewayError::SendRejected(error) => gateway_failure(error),
+        GatewayError::SendRateLimited(_) => F::retryable(code::RATE_LIMITED),
         GatewayError::EventTooLarge => F::permanent(code::EVENT_TOO_LARGE),
         GatewayError::UploadTooLarge(_) => F::permanent(code::UPLOAD_TOO_LARGE),
         GatewayError::Timeout(_) => F::retryable(code::TIMEOUT),

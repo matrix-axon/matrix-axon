@@ -28,6 +28,8 @@ use uuid::Uuid;
 pub enum SendError {
     /// Known not to have created an event, with the original wire error.
     Rejected(Box<Self>),
+    /// An explicit homeserver rate limit, with its requested wait in seconds.
+    RateLimited(Option<u32>),
     /// Definite pre-dispatch or explicit homeserver size rejection. -> 413.
     EventTooLarge,
     /// An edit kept a link preview the message no longer has, because another

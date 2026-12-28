@@ -85,8 +85,16 @@ where
                             | "own_device_not_cross_signed"
                             | "verified_user_changed_identity"
                     );
-                if rejected && store.release_message_send(receipt_id).await? {
-                    return Err(error);
+                if rejected {
+                    match store.release_message_send(receipt_id).await {
+                        Ok(true) => return Err(error),
+                        Ok(false) => {} // Confirmation by sync wins.
+                        Err(release_error) => {
+                            tracing::warn!(%account_id, %room_id, %txn_id, %receipt_id, status, code,
+                                reason = release_error.diagnostic_reason(), "could not release rejected send receipt");
+                            return Err(error);
+                        }
+                    }
                 }
                 tracing::warn!(%account_id, %room_id, %txn_id, %receipt_id, status, code,
                     "message send outcome unconfirmed");
@@ -165,6 +173,7 @@ pub async fn get_message_send_receipt(
         (status = 404, description = "Account, room or upload not found", body = crate::response::ErrorResponse),
         (status = 409, description = "Trust refusal, different request for this transaction, or unconfirmed outcome", body = crate::response::SendConflictResponse),
         (status = 413, description = "Message or preview is too large", body = crate::response::ErrorResponse),
+        (status = 429, description = "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.", body = crate::response::ErrorResponse),
         (status = 502, description = "Send preparation failed upstream or Matrix refused the event. The same transaction may be retried.", body = crate::response::ErrorResponse),
         (status = 503, description = "Account or preview send slot unavailable before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),
         (status = 504, description = "Send preparation timed out before dispatch. The same transaction may be retried.", body = crate::response::ErrorResponse),

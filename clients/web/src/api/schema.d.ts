@@ -14498,6 +14498,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Send preparation failed upstream or Matrix refused the event. The same transaction may be retried. */
             502: {
                 headers: {
