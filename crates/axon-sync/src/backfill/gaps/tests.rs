@@ -28,6 +28,8 @@ use super::*;
 use crate::backfill::{backfill_room_page, PageOutcome};
 use crate::engine::persist_timeline_event;
 
+mod late_events;
+
 /// Small pages, so every hole takes several and the stop placement shows in
 /// the request log.
 pub(crate) const PAGE: u32 = 4;
@@ -53,6 +55,14 @@ pub(crate) struct Upstream {
     /// homeserver fetching history over federation does; a short page timeout
     /// then gives up on it.
     pub(crate) hang: bool,
+    /// Answer `/messages` as Synapse does, and give out its token shapes.
+    synapse: bool,
+    /// Where an event sits in room history, by id, when that is not where the
+    /// homeserver received it.
+    depths: HashMap<String, i64>,
+    /// Events `/messages` pages over but leaves out, as it does an ignored
+    /// user's.
+    hidden: HashSet<String>,
 }
 
 pub(crate) type Shared = Arc<Mutex<Upstream>>;
@@ -82,9 +92,11 @@ async fn messages(
     }
     let mut upstream = upstream.lock().unwrap();
     upstream.messages.push((room_id.clone(), from.clone()));
-    if from
-        .as_ref()
-        .is_some_and(|from| upstream.rejected.contains(from))
+    let to = query.get("to").cloned();
+    if [&from, &to]
+        .into_iter()
+        .flatten()
+        .any(|token| upstream.rejected.contains(token))
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -93,6 +105,16 @@ async fn messages(
             .into_response();
     }
     let events = upstream.rooms.get(&room_id).cloned().unwrap_or_default();
+    if upstream.synapse {
+        return Json(late_events::synapse_page(
+            &upstream,
+            &events,
+            from.as_deref(),
+            to.as_deref(),
+            limit,
+        ))
+        .into_response();
+    }
     let high = position(from.as_deref(), events.len());
     let low = high.saturating_sub(limit);
     let chunk: Vec<Value> = if upstream.empty_pages {
@@ -114,6 +136,9 @@ pub(crate) struct Delivery {
     from: usize,
     to: usize,
     limited: bool,
+    /// Its `prev_batch` is a place in room history, as in a new connection's
+    /// first response.
+    history: bool,
 }
 
 pub(crate) fn deliver(tag: &'static str, from: usize, to: usize) -> Delivery {
@@ -122,6 +147,7 @@ pub(crate) fn deliver(tag: &'static str, from: usize, to: usize) -> Delivery {
         from,
         to,
         limited: false,
+        history: false,
     }
 }
 
@@ -419,7 +445,14 @@ impl Harness {
                         }],
                         "timeline": timeline,
                         "limited": d.limited,
-                        "prev_batch": format!("s{}", d.from),
+                        "prev_batch": match (up.synapse, d.history) {
+                            (false, _) => format!("s{}", d.from),
+                            (true, false) => format!("s{}_0", d.from),
+                            (true, true) => {
+                                let depth = up.depth(&up.rooms[room_id], d.from);
+                                format!("t{depth}-{}_0", d.from)
+                            }
+                        },
                     }),
                 );
             }

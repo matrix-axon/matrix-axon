@@ -353,7 +353,7 @@ impl Store {
         // Re-derive activity from remaining events, including a later rejoin.
         self.rebuild_room_summaries_for(account_id, Some(room_id))
             .await?;
-        // The room's gap and verification rows (ADR 0140 decision 6) go under
+        // The room's gap, marker and verification rows (ADR 0140 decision 6) go under
         // the same preserve guard as its backfill cursor, so holes recorded
         // after a rejoin survive. A kept room's incomplete verification walk
         // restarts with fresh stop points, since the purge may have deleted
@@ -364,6 +364,9 @@ impl Store {
                 AND NOT preserve_room_after_purge($1, $2, $3) \
              ), del_gaps AS ( \
                 DELETE FROM room_timeline_gaps WHERE account_id = $1 AND room_id = $2 \
+                AND NOT preserve_room_after_purge($1, $2, $3) \
+             ), del_marker AS ( \
+                DELETE FROM room_sync_markers WHERE account_id = $1 AND room_id = $2 \
                 AND NOT preserve_room_after_purge($1, $2, $3) \
              ), del_verify AS ( \
                 DELETE FROM room_history_verify WHERE account_id = $1 AND room_id = $2 \

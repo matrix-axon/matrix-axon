@@ -17,8 +17,8 @@
 //! * Failed live event writes are journaled in the SDK store before sync
 //!   advances, then promoted to gap rows by the recorder.
 //! * [`Filler`] runs inside the backfill task, ahead of ordinary backfill, and
-//!   pages backward to history stored before a limited hole or lag (decision
-//!   2). A live-write repair pages from the live end until every target ID
+//!   pages backward to the room's marker, or without one, to history stored
+//!   before a limited hole or lag (decision 2). A live-write repair pages from the live end until every target ID
 //!   exists. The filler runs whatever `sync.backfill_enabled` says.
 //!
 //! The watcher is not a task of its own. The live ingestion handler drains it
@@ -29,16 +29,21 @@
 //! restart could resume past the response. A row the database refuses is kept
 //! and retried with the same room, token and batch.
 //!
+//! A room's marker is the live-stream `prev_batch` of a recent response. As the
+//! `to` of a walk it selects events by when the homeserver received them, so the
+//! walk also finds a late federated event that room history lists below events
+//! already stored (#1150).
+//!
 //! Time boundaries use a stored row's `events.received_at`, which
 //! `ON CONFLICT DO NOTHING` never changes; nothing here reads the application
 //! clock or orders by `origin_ts`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use axon_store::{GapCheck, GapOrigin, LagMark, Store, TimelineGap};
+use axon_store::{is_stream_token, GapCheck, GapOrigin, HoleStart, LagMark, Store, TimelineGap};
 use chrono::{DateTime, Utc};
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::ruma::api::client::message::get_message_events;
@@ -50,8 +55,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::{
-    disk_ok, failure_record, fetch_page, write_page, BackfillHealth, BackfillParams, FetchError,
-    Page, PageFailure, PageStart, Written,
+    disk_ok, failure_record, fetch_page, send_gated, write_page, BackfillHealth, BackfillParams,
+    FetchError, Page, PageFailure, PageStart, Written,
 };
 use crate::engine::PersistContext;
 use crate::homeserver_gate::HomeserverGate;
@@ -97,6 +102,16 @@ const PENDING_RETRY_MAX: Duration = Duration::from_secs(30);
 /// other history work proceed.
 const LIVE_REPAIR_PAGE_LIMIT: i32 = 100;
 const LIVE_REPAIR_PAGE_PAUSE: Duration = Duration::from_secs(60);
+
+/// How many failures in a row, ending in a timeout, make a row give up its
+/// marker. A page cut short by the marker is one Synapse may first try to fill
+/// over federation, which can take minutes in a large room. Without the marker
+/// the row closes at stored history, so the rest of the hole is not held up.
+const BOUNDED_TIMEOUTS: i32 = 2;
+
+/// How often the markers of rooms that synced are saved. A crash loses at most
+/// this much of them, and an older marker only makes a walk re-read more.
+const MARKER_SAVE_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How often the account's drain task empties the broadcast between live
 /// events, so responses that carry no timeline events do not pile up into a
@@ -147,11 +162,22 @@ pub(crate) fn joined_room_ids(client: &Client) -> Vec<String> {
 
 /// A limited response's hole whose insert the database refused, kept exactly
 /// as the response described it until a retry commits it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 struct PendingHole {
     room_id: String,
     prev_batch: Option<String>,
     batch: Vec<String>,
+    /// The room's marker from before the response.
+    start: HoleStart,
+}
+
+impl PendingHole {
+    /// Whether both describe one response. A replay finds a newer marker.
+    fn same_response(&self, other: &Self) -> bool {
+        self.room_id == other.room_id
+            && self.prev_batch == other.prev_batch
+            && self.batch == other.batch
+    }
 }
 
 /// Work the database refused, retried from memory with a growing delay.
@@ -204,6 +230,10 @@ pub(crate) struct GapWatcher {
     /// The event ids of the last few updates that carried timeline events,
     /// newest first.
     recent: VecDeque<Vec<String>>,
+    /// Markers newer than the saved ones; `None` forgets a room's. Saved only
+    /// while nothing is pending: a hole or lag without a row yet still reads
+    /// the saved marker, and must find the one from before it.
+    markers: BTreeMap<String, Option<String>>,
     pending: Pending,
     /// [`INSERT_BUDGET`], shortened by tests.
     insert_budget: Duration,
@@ -242,6 +272,7 @@ impl GapWatcher {
             signal,
             subscribed,
             recent: VecDeque::with_capacity(RECENT_UPDATES),
+            markers: BTreeMap::new(),
             pending: Pending::default(),
             insert_budget: INSERT_BUDGET,
         }
@@ -258,6 +289,11 @@ impl GapWatcher {
     /// Record the holes in one response's joined rooms.
     pub(crate) async fn observe(&mut self, updates: &RoomUpdates) {
         let mut update_ids = Vec::new();
+        // A rejoined room's hole would otherwise cover the whole absence, which
+        // is history the account was not in the room for (#1149).
+        for room_id in updates.left.keys() {
+            self.markers.insert(room_id.to_string(), None);
+        }
         for (room_id, update) in &updates.joined {
             let timeline = &update.timeline;
             let batch_ids = event_ids(&timeline.events);
@@ -270,8 +306,17 @@ impl GapWatcher {
                     room_id: room_id.to_string(),
                     prev_batch: timeline.prev_batch.clone(),
                     batch: batch_ids[..limit].to_vec(),
+                    start: self.hole_start(room_id.as_str()),
                 };
                 self.record_limited(hole).await;
+            }
+            // The token sits just before this response's oldest event. What came
+            // before it was delivered earlier, or is in the hole above.
+            if let Some(token) = &timeline.prev_batch {
+                if !batch_ids.is_empty() && is_stream_token(token) {
+                    self.markers
+                        .insert(room_id.to_string(), Some(token.clone()));
+                }
             }
             update_ids.extend(batch_ids);
         }
@@ -281,13 +326,36 @@ impl GapWatcher {
         }
     }
 
+    /// Where a hole that a response leaves in the room now starts.
+    fn hole_start(&self, room_id: &str) -> HoleStart {
+        match self.markers.get(room_id) {
+            None => HoleStart::Saved,
+            Some(Some(token)) => HoleStart::Marker(token.clone()),
+            Some(None) => HoleStart::Unknown,
+        }
+    }
+
+    /// The markers to save now, or none while a hole or lag has no row yet.
+    fn take_markers(&mut self) -> BTreeMap<String, Option<String>> {
+        if self.pending.is_empty() {
+            std::mem::take(&mut self.markers)
+        } else {
+            BTreeMap::new()
+        }
+    }
+
     /// Insert a hole's row, retrying briefly while the caller waits. A row the
     /// database still refuses is kept, unchanged, for
     /// [`retry_pending`](Self::retry_pending).
     async fn record_limited(&mut self, hole: PendingHole) {
         // The SDK can replay a response whose checkpoint was canceled or
         // failed to save. Keep one pending copy of its limited hole.
-        if self.pending.holes.contains(&hole) {
+        if self
+            .pending
+            .holes
+            .iter()
+            .any(|kept| kept.same_response(&hole))
+        {
             return;
         }
         // A hole already waiting in memory means the database is refusing
@@ -342,6 +410,7 @@ impl GapWatcher {
                 &hole.room_id,
                 hole.prev_batch.as_deref(),
                 &hole.batch,
+                &hole.start,
             )
             .await
             .map_err(|err| err.diagnostic_reason())?;
@@ -547,13 +616,37 @@ impl GapRecorder {
     }
 }
 
+impl GapRecorder {
+    /// Save the markers of the rooms that synced since the last call. The write
+    /// does not hold the lock that live ingestion drains under.
+    async fn save_markers(&self) {
+        let (account_id, store, markers) = {
+            let watcher = &mut self.state.lock().await.1;
+            let markers = watcher.take_markers();
+            (watcher.account_id, watcher.store.clone(), markers)
+        };
+        if markers.is_empty() {
+            return;
+        }
+        if let Err(err) = store.save_sync_markers(account_id, &markers).await {
+            tracing::warn!(account_id = %account_id, rooms = markers.len(), reason = err.diagnostic_reason(), "could not save where rooms' live sync has reached; retrying");
+            let kept = &mut self.state.lock().await.1.markers;
+            for (room_id, marker) in markers {
+                kept.entry(room_id).or_insert(marker);
+            }
+        }
+    }
+}
+
 /// Drain `recorder` every [`DRAIN_INTERVAL`] until `cancel` fires: between
 /// live events, responses that carry none still go through it, so they do not
-/// fill the broadcast into a lag, and refused work is retried.
+/// fill the broadcast into a lag, and refused work is retried. Rooms' markers
+/// are saved here too, every [`MARKER_SAVE_INTERVAL`].
 pub(crate) async fn watch(recorder: Arc<GapRecorder>, client: Client, cancel: CancellationToken) {
     let joined = || joined_room_ids(&client);
     let mut tick = tokio::time::interval(DRAIN_INTERVAL);
     let mut retry_journal_at = Instant::now();
+    let mut save_markers_at = Instant::now() + MARKER_SAVE_INTERVAL;
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
@@ -565,6 +658,10 @@ pub(crate) async fn watch(recorder: Arc<GapRecorder>, client: Client, cancel: Ca
                     retry_journal_at = Instant::now() + PENDING_RETRY_MAX;
                 }
                 recorder.drain(&joined).await;
+                if Instant::now() >= save_markers_at {
+                    recorder.save_markers().await;
+                    save_markers_at = Instant::now() + MARKER_SAVE_INTERVAL;
+                }
             }
         }
     }
@@ -733,9 +830,15 @@ impl Filler<'_> {
         let account_id = self.ctx.account_id;
         let store = &self.ctx.store;
         let mut request = get_message_events::v3::Request::backward(room.room_id().to_owned());
-        request.limit = self.params.page_size.into();
-        let had_token = gap.from_token.is_some();
+        // A bounded page may be asked for again one event shorter.
+        let limit = match gap.to_token {
+            Some(_) => self.params.page_size.max(2),
+            None => self.params.page_size,
+        };
+        request.limit = limit.into();
         request.from = gap.from_token.clone();
+        request.to = gap.to_token.clone();
+        let had_token = request.from.is_some() || request.to.is_some();
 
         let Page {
             events,
@@ -745,18 +848,9 @@ impl Filler<'_> {
         } = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return GapPage::Abandoned,
-            result = fetch_page(self.gate, room, request, self.params.page_timeout) => match result {
+            result = fetch_page(self.gate, room, request.clone(), self.params.page_timeout) => match result {
                 Ok(page) => page,
-                Err(FetchError::ReplayUnavailable) => return GapPage::Failed(PageFailure::StoreWrite),
-                Err(FetchError::Homeserver(err)) => {
-                    let failure = PageFailure::of(&err, had_token);
-                    tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, failure = failure.as_str(), "gap fill: /messages page failed");
-                    return GapPage::Failed(failure);
-                }
-                Err(FetchError::TimedOut) => {
-                    tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, timeout_secs = self.params.page_timeout.as_secs(), "gap fill: /messages page timed out");
-                    return GapPage::Failed(PageFailure::TimedOut);
-                }
+                Err(err) => return GapPage::Failed(self.fetch_failure(gap, err, had_token)),
             },
         };
 
@@ -772,7 +866,13 @@ impl Filler<'_> {
         };
         // Written in full even when it closes the row, so the hole's events on
         // it are kept; the already-stored ones are no-ops.
-        let start = if had_token {
+        let start = if gap.to_token.is_some() {
+            PageStart::BoundedGap {
+                gap_id: gap.id,
+                live_end: gap.from_token.is_none(),
+                saved: gap.arrival_position,
+            }
+        } else if gap.from_token.is_some() {
             PageStart::Gap(gap.id, gap.arrival_position)
         } else {
             PageStart::LiveEnd
@@ -806,6 +906,29 @@ impl Filler<'_> {
             };
         }
 
+        let end = match (&gap.to_token, end) {
+            (Some(to), Some(end)) if ends_at_bound(&end, to) => {
+                request.limit = (limit - 1).into();
+                let again = tokio::select! {
+                    biased;
+                    _ = self.cancel.cancelled() => return GapPage::Abandoned,
+                    result = send_gated(self.gate, self.client, request, self.params.page_timeout) => result,
+                };
+                match again {
+                    // Ending there a second time, on a shorter page, means the
+                    // first one was not full: nothing is listed below it.
+                    Ok((shorter, _)) => shorter.end.filter(|end| !ends_at_bound(end, to)),
+                    Err(err) => {
+                        return GapPage::Partial {
+                            failure: self.fetch_failure(gap, err, had_token),
+                            inserted,
+                        };
+                    }
+                }
+            }
+            (_, end) => end,
+        };
+
         let close_reason = if !gap.repair_event_ids.is_empty() {
             match store.live_write_gap_repaired(account_id, gap).await {
                 Ok(true) => Some("recovered the failed live events"),
@@ -824,6 +947,11 @@ impl Filler<'_> {
                     };
                 }
             }
+        } else if gap.to_token.is_some() {
+            // Stored history does not end it: an event that arrived in the hole
+            // can be listed below events stored long before.
+            end.is_none()
+                .then_some("read everything received since the hole began")
         } else if lookup.reaches_stored_history {
             Some("reached history stored before the hole")
         } else {
@@ -899,6 +1027,23 @@ impl Filler<'_> {
         }
     }
 
+    /// Log a page the homeserver did not serve and classify it.
+    fn fetch_failure(&self, gap: &TimelineGap, err: FetchError, had_token: bool) -> PageFailure {
+        let account_id = self.ctx.account_id;
+        match err {
+            FetchError::ReplayUnavailable => PageFailure::StoreWrite,
+            FetchError::Homeserver(err) => {
+                let failure = PageFailure::of(&err, had_token);
+                tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, failure = failure.as_str(), "gap fill: /messages page failed");
+                failure
+            }
+            FetchError::TimedOut => {
+                tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, timeout_secs = self.params.page_timeout.as_secs(), "gap fill: /messages page timed out");
+                PageFailure::TimedOut
+            }
+        }
+    }
+
     /// Back a failing row off, park it, or restart it from the live end
     /// (ADR 0121, ADR 0140 decision 2). A row whose token was already rejected
     /// once is parked by a second rejection, as a backfill cursor is.
@@ -911,6 +1056,12 @@ impl Filler<'_> {
         let record = failure_record(failure, prior, prior_rejections, prior);
         let failures = prior.saturating_add(1);
         let retry_in_secs = record.retry_after.as_secs();
+        let unbound = gap.to_token.is_some()
+            && failure == PageFailure::TimedOut
+            && failures >= BOUNDED_TIMEOUTS;
+        if unbound {
+            tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failures, retry_in_secs, "gap fill: pages keep timing out; the row now stops at stored history, and may miss events that reached the homeserver late");
+        }
         if record.parked && !gap.parked {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, failure = record.kind, failures, retry_in_secs, "gap fill: parking row after repeated failures");
         } else if failure == PageFailure::Rejected {
@@ -921,12 +1072,34 @@ impl Filler<'_> {
         if let Err(err) = self
             .ctx
             .store
-            .record_timeline_gap_failure(gap.id, record, recovered)
+            .record_timeline_gap_failure(gap.id, record, recovered, unbound)
             .await
         {
             tracing::warn!(account_id = %account_id, room_id = %gap.room_id, gap_id = gap.id, error = %err, "gap fill: record failure failed");
         }
     }
+}
+
+/// The stream part of a Synapse room token: `n` in `sn_…` and in `td-n_…`.
+fn stream_part(token: &str) -> Option<i64> {
+    let room_key = token.split('_').next()?;
+    match room_key.strip_prefix('t') {
+        Some(history) => history.split_once('-')?.1.parse().ok(),
+        None => room_key.strip_prefix('s')?.parse().ok(),
+    }
+}
+
+/// Whether a page's `end` has met its `to`, so that Synapse would answer the
+/// next request with nothing.
+///
+/// Synapse compares only the tokens' stream parts, although the page is in room
+/// order. A page whose last event is the first one received after `to` ends
+/// here, even with more of the hole listed below that event (#1150). One event
+/// fewer moves the end off it.
+fn ends_at_bound(end: &str, to: &str) -> bool {
+    stream_part(end)
+        .zip(stream_part(to))
+        .is_some_and(|(end, to)| end <= to)
 }
 
 #[cfg(test)]

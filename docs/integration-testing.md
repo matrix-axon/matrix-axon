@@ -91,6 +91,11 @@ A third run, with backfill off, restarts axon while a transaction holds a lock o
 It sends one more message meanwhile, stops axon, and starts it again once the lock is gone.
 The hole must still be filled, which needs its row committed before the SDK saves its sync position past the limited response.
 
+A late-arrivals run, with backfill off and ten-event pages, covers events that reach the homeserver long after they were sent.
+Once axon has stored the room and a few live messages, it stops, and the user sends the burst.
+The script then moves 20 of those messages to the bottom of the room's history in Synapse's database, where a late federated event sits.
+Every message must still be stored, although the walk meets stored history before it reaches the moved ones.
+
 Two more runs cover the one-time verification pass (ADR 0140 decision 4), which repairs holes that have no gap row:
 
 - **History lost.** axon stores 30 messages live and stops, and 25 of them are deleted from its database, as holes from before ADR 0140 have no record.
@@ -107,9 +112,12 @@ scripts/gap-fill-test.sh
 POSTGRES_PORT=55432 SYNAPSE_PORT=18008 scripts/gap-fill-test.sh
 # With the upgrade run, from a build of a commit before ADR 0140:
 AXON_OLD_BIN=/path/to/old/axon-server scripts/gap-fill-test.sh
+# One run, in its own containers beside another one:
+CASES=late-arrivals COMPOSE_PROJECT_NAME=gap-late AXON_PORT=18081 \
+  POSTGRES_PORT=55433 SYNAPSE_PORT=18009 scripts/gap-fill-test.sh
 ```
 
-It takes the same `POSTGRES_PORT`, `SYNAPSE_PORT`, `TIMEOUT` and `KEEP_UP` knobs as the re-decryption script, plus `BURST`, which must exceed 20.
+It takes the same `POSTGRES_PORT`, `SYNAPSE_PORT`, `TIMEOUT` and `KEEP_UP` knobs as the re-decryption script, plus `BURST`, which must be at least 45, and `CASES`, which picks the runs.
 Choose the `gap-fill` suite in `.github/workflows/integration.yml` to run it in CI.
 
 ## Matrix OAuth QR interoperability (ADR 0097)
