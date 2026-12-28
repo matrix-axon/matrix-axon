@@ -3,6 +3,34 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.4.1 - 2026-12-28
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* chore(client): ignore RUSTSEC-2026-0724 until Tauri plugins take zbus 6 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1689
+#### Features
+* feat(web): add Mark read to the room menu by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1677
+* feat(web): say when a homeserver has ended an account's session by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1679
+* feat(tui): say when a homeserver has ended an account's session by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1680
+* feat(server): confirm tracked message delivery across restarts by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1687
+#### Bug Fixes
+* fix(web): wait for a timed-out send's event before calling it failed by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1675
+* fix(sync): record a leave for a room the SDK does not know by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1676
+* fix(sync): sign an account out when its homeserver ends the session by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1678
+* fix(sync): recover live timeline writes through durable gap repair by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1681
+* fix(deploy): check Postgres readiness over TCP, not the Unix socket by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1686
+* fix(web): include unread threads in "Mark all as read" by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1695
+* fix(web): recover unsent messages after a restart by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1688
+#### Documentation
+* docs(adr): propose poll support (ADR 0155) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1693
+#### Dependencies
+* fix(shell): update field-offset past yanked 0.3.6 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1694
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.4.0...v0.4.1
+
 ## v0.4.0 - 2026-12-26
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
