@@ -73,6 +73,14 @@ pub fn is_stream_token(token: &str) -> bool {
         .is_some_and(|(stream, _)| !stream.is_empty() && stream.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// Rooms' markers as the two arrays a query unnests.
+fn marker_columns(markers: &BTreeMap<String, Option<String>>) -> (Vec<&str>, Vec<Option<&str>>) {
+    markers
+        .iter()
+        .map(|(room_id, token)| (room_id.as_str(), token.as_deref()))
+        .unzip()
+}
+
 /// What a limited response's hole starts from: the room's marker from before
 /// that response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,10 +310,7 @@ impl Store {
         account_id: Uuid,
         markers: &BTreeMap<String, Option<String>>,
     ) -> Result<(), StoreError> {
-        let (rooms, tokens): (Vec<&str>, Vec<Option<&str>>) = markers
-            .iter()
-            .map(|(room_id, token)| (room_id.as_str(), token.as_deref()))
-            .unzip();
+        let (rooms, tokens) = marker_columns(markers);
         sqlx_core::query::query(
             "WITH given AS ( \
                  SELECT * FROM unnest($2::text[], $3::text[]) AS g(room_id, token) \
@@ -418,6 +423,9 @@ impl Store {
     /// not do: when the first window is shorter than that, they include events
     /// of the later responses, above the holes.)
     ///
+    /// `markers` are the caller's unsaved markers from before the lag, which come
+    /// before the saved ones; `None` means the account left the room since.
+    ///
     /// Rooms are found by events with an `id` above `mark.max_event_id`, a
     /// primary-key range, and a `received_at` at or after the boundary. Every
     /// event a lost response stored satisfies both, since it was inserted after
@@ -427,26 +435,33 @@ impl Store {
         account_id: Uuid,
         mark: LagMark,
         joined_room_ids: &[String],
+        markers: &BTreeMap<String, Option<String>>,
     ) -> Result<Vec<String>, StoreError> {
+        let (marked, tokens) = marker_columns(markers);
         let rooms: Vec<(String,)> = sqlx_core::query_as::query_as(
             "INSERT INTO room_timeline_gaps \
                  (account_id, room_id, origin, stored_before, batch_checked, to_token, \
                   stop_event_ids) \
              SELECT $1, r.room_id, 'lag_probe', $2, true, \
-                    (SELECT m.token FROM room_sync_markers m \
-                     WHERE m.account_id = $1 AND m.room_id = r.room_id), \
+                    CASE WHEN u.room_id IS NOT NULL THEN u.token \
+                         ELSE (SELECT m.token FROM room_sync_markers m \
+                               WHERE m.account_id = $1 AND m.room_id = r.room_id) END, \
                     ARRAY(SELECT f.event_id FROM events f \
                           WHERE f.account_id = $1 AND f.room_id = r.room_id \
                           ORDER BY f.id LIMIT 1) \
              FROM (SELECT DISTINCT e.room_id FROM events e \
                    WHERE e.id > $4 AND e.account_id = $1 AND e.received_at >= $2 \
                      AND e.room_id = ANY($3)) r \
+             LEFT JOIN unnest($5::text[], $6::text[]) AS u(room_id, token) \
+                    ON u.room_id = r.room_id \
              RETURNING room_id",
         )
         .bind(account_id)
         .bind(mark.received_at)
         .bind(joined_room_ids)
         .bind(mark.max_event_id)
+        .bind(marked)
+        .bind(tokens)
         .fetch_all(&self.pool)
         .await?;
         Ok(rooms.into_iter().map(|(room,)| room).collect())

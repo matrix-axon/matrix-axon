@@ -260,30 +260,77 @@ async fn a_refused_marker_is_saved_later() {
     h.finish().await;
 }
 
-/// A lag probe reads back to the marker saved before the lag, even though a
-/// response after the lag has already moved it in memory.
+/// A lag probe reads back to the room's marker from before the lag, saved or
+/// not, even when the probe is refused and a later response moves the marker
+/// before the retry.
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn a_lag_probe_fetches_late_events() {
-    let (mut h, mut watcher) = Harness::with_marker("a", false).await;
-    let saved = watcher.take_markers();
-    h.store
-        .save_sync_markers(h.account_id, &saved)
-        .await
-        .unwrap();
-    h.append("a", 20);
-    h.arrive_late("a", 10..16);
-    h.sync(&[deliver("a", 25, 30).limited()]).await;
-    h.append("a", 1);
-    let next = h.sync(&[deliver("a", 30, 31)]).await;
-    watcher.lagged(1, &h.joined_rooms()).await;
-    watcher.observe(&next).await;
-    assert_eq!(h.gaps().await[0].to_token, marker(5));
+    for saved in [false, true] {
+        for refused in [false, true] {
+            let case = format!("saved={saved} refused={refused}");
+            let (mut h, mut watcher) = Harness::with_marker("a", false).await;
+            if saved {
+                let markers = watcher.unsaved_markers();
+                h.store
+                    .save_sync_markers(h.account_id, &markers)
+                    .await
+                    .unwrap();
+                watcher.markers_saved(&markers);
+            }
+            h.append("a", 20);
+            h.arrive_late("a", 10..16);
+            h.sync(&[deliver("a", 25, 30).limited()]).await;
+            h.append("a", 1);
+            let next = h.sync(&[deliver("a", 30, 31)]).await;
+            let failures = InjectedFailures::install(
+                &h.store,
+                "room_timeline_gaps",
+                &format!("NEW.room_id = '{}'", h.room("a")),
+                u32::from(refused),
+            )
+            .await;
+            watcher.lagged(1, &h.joined_rooms()).await;
+            watcher.observe(&next).await;
+            assert_eq!(watcher.markers[h.room("a")], marker(30));
+            if refused {
+                assert!(h.gaps().await.is_empty(), "{case}");
+                // A second lag meanwhile keeps the first one's marker.
+                watcher.lagged(1, &h.joined_rooms()).await;
+                tokio::time::sleep(PENDING_RETRY * 2 + Duration::from_millis(100)).await;
+                watcher.retry_pending(&h.joined_rooms()).await;
+            }
+            failures.remove().await;
+            assert_eq!(h.gaps().await[0].to_token, marker(5), "{case}");
 
-    h.fill().await;
-    assert!(h.gaps().await.is_empty());
-    assert_eq!(h.stored("a").await, range(0, 31));
-    h.assert_hole_ranks_in_place("a", 10..25, 25..31).await;
+            h.fill().await;
+            assert!(h.gaps().await.is_empty(), "{case}");
+            assert_eq!(h.stored("a").await, range(0, 31), "{case}");
+            h.assert_hole_ranks_in_place("a", 10..25, 25..31).await;
+            h.finish().await;
+        }
+    }
+}
+
+/// A stop saves what the interval has not yet. A room left just before it must
+/// not find its old marker after a restart.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn stopping_saves_the_markers() {
+    let (h, _) = Harness::with_marker("a", true).await;
+    let recorder = Arc::clone(h.recorder.as_ref().unwrap());
+    recorder.drain(&h.joined_rooms()).await;
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    watch(Arc::clone(&recorder), h.client.clone(), stopped.clone()).await;
+    assert_eq!(h.saved_marker("a").await, marker(5));
+
+    let mut left = RoomUpdates::default();
+    left.left
+        .insert(h.room("a").parse().unwrap(), LeftRoomUpdate::default());
+    recorder.state.lock().await.1.observe(&left).await;
+    watch(recorder, h.client.clone(), stopped).await;
+    assert_eq!(h.saved_marker("a").await, None);
     h.finish().await;
 }
 
@@ -357,7 +404,7 @@ async fn a_rejected_marker_restarts_the_row_without_it() {
 #[ignore = "requires Postgres"]
 async fn leaving_a_room_forgets_its_marker() {
     let (mut h, mut watcher) = Harness::with_marker("a", false).await;
-    let markers = watcher.take_markers();
+    let markers = watcher.unsaved_markers();
     h.store
         .save_sync_markers(h.account_id, &markers)
         .await
@@ -377,7 +424,14 @@ async fn leaving_a_room_forgets_its_marker() {
     assert_eq!(row.to_token, None, "the saved marker is not used");
     assert!(row.from_token.is_some());
 
-    let markers = watcher.take_markers();
+    // Nor does a lag probe use it.
+    h.append("a", 1);
+    h.sync(&[deliver("a", 30, 31)]).await;
+    watcher.lagged(1, &h.joined_rooms()).await;
+    assert_eq!(h.gaps().await[0].origin, GapOrigin::LagProbe);
+    assert_eq!(h.gaps().await[0].to_token, None);
+
+    let markers = watcher.unsaved_markers();
     h.store
         .save_sync_markers(h.account_id, &markers)
         .await

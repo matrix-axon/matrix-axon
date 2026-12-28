@@ -326,8 +326,8 @@ How each client implements the contract is decided in that client's own PR.
 
 There are three deletion sites, and each is named here so the implementation follows all three:
 
-- **Account deletion.** `room_timeline_gaps` and `room_history_verify` rows go by `ON DELETE CASCADE` when `delete_account_row` deletes the `accounts` row, the same as `room_backfill`.
-- **Room purge.** `purge_room`'s closing statement deletes the room's gap and verification rows beside `del_backfill`, under the same `NOT preserve_room_after_purge($1, $2, $3)` guard.
+- **Account deletion.** `room_timeline_gaps`, `room_sync_markers` and `room_history_verify` rows go by `ON DELETE CASCADE` when `delete_account_row` deletes the `accounts` row, the same as `room_backfill`.
+- **Room purge.** `purge_room`'s closing statement deletes the room's gap, marker and verification rows beside `del_backfill`, under the same `NOT preserve_room_after_purge($1, $2, $3)` guard.
   A purge that deleted no events still removes them, and holes recorded after a rejoin survive.
   A kept room's incomplete verification row is re-queued with fresh stop points, because the purge may have deleted the event its walk was waiting to see.
 - **Not in `delete_event_batches`' `reset_backfill` CTE.**
@@ -494,8 +494,11 @@ The watcher keeps the latest one per room, and saves it to `room_sync_markers`.
   So markers are saved every ten seconds rather than with each response, and a crash may lose the newest.
 - A marker that is too new would hide a hole.
   So none is saved while a hole or a lag is still waiting for its row.
+  A lag probe takes the marker the watcher held when it found the lag, saved or not, and a retry keeps it.
 - Leaving a room deletes its marker.
   Otherwise a rejoin would page everything said during the absence, which [#1149](https://github.com/matrix-axon/matrix-axon/issues/1149) has yet to decide.
+  Markers are saved once more at shutdown, so a restart does not bring a deleted one back.
+  A crash within ten seconds of the leave still can, and a rejoin then pages the absence.
 
 A gap row copies the marker into `to_token` when it is recorded, and so does a lag probe.
 

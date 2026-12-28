@@ -271,12 +271,14 @@ run_late_arrivals_case() {
     wait_until "initial messages stored" -eq "${#SENT_IDS[@]}" stored_count
     send_messages 3 live
     wait_until "live messages stored" -eq "${#SENT_IDS[@]}" stored_count
-    # A build without markers has no table, so this only waits.
+    # A build from before markers has no table, and fails on the messages instead.
     local deadline=$(( $(date +%s) + 25 ))
     until [ "$(psql_q "SELECT count(*) FROM room_sync_markers WHERE room_id = '${ROOM_ID}'")" = 1 ] \
         || [ "$(date +%s)" -ge "$deadline" ]; do
         sleep 1
     done
+    [ "$(psql_q "SELECT count(*) FROM room_sync_markers WHERE room_id = '${ROOM_ID}'")" != 0 ] \
+        || die "${name}: axon never saved the room's marker"
     stop_axon
 
     log "${name}: ${BURST} messages while axon is down, 20 of them listed as old"

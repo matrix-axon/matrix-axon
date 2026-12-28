@@ -180,12 +180,22 @@ impl PendingHole {
     }
 }
 
+/// A lag to probe for.
+#[derive(Debug, Clone)]
+struct PendingProbe {
+    boundary: LagMark,
+    /// The unsaved markers when the lag was found, all from before it. A retry
+    /// must not read later ones: a response after the lag may have moved them
+    /// past a hole that the lag hid.
+    markers: BTreeMap<String, Option<String>>,
+}
+
 /// Work the database refused, retried from memory with a growing delay.
 #[derive(Default)]
 struct Pending {
     holes: Vec<PendingHole>,
-    /// A lag boundary whose probes are not recorded yet.
-    probe: Option<LagMark>,
+    /// A lag whose probes are not recorded yet.
+    probe: Option<PendingProbe>,
     /// Consecutive refused retries, for the delay.
     refusals: u32,
     retry_at: Option<Instant>,
@@ -336,12 +346,19 @@ impl GapWatcher {
     }
 
     /// The markers to save now, or none while a hole or lag has no row yet.
-    fn take_markers(&mut self) -> BTreeMap<String, Option<String>> {
+    fn unsaved_markers(&self) -> BTreeMap<String, Option<String>> {
         if self.pending.is_empty() {
-            std::mem::take(&mut self.markers)
+            self.markers.clone()
         } else {
             BTreeMap::new()
         }
+    }
+
+    /// Drop the markers now saved, except any that moved meanwhile. Until then
+    /// a room's marker, or that it has none, is still read from memory.
+    fn markers_saved(&mut self, saved: &BTreeMap<String, Option<String>>) {
+        self.markers
+            .retain(|room_id, marker| saved.get(room_id) != Some(marker));
     }
 
     /// Insert a hole's row, retrying briefly while the caller waits. A row the
@@ -431,12 +448,18 @@ impl GapWatcher {
     /// stored events after the last update this watcher read.
     pub(crate) async fn lagged(&mut self, skipped: u64, joined: JoinedRooms<'_>) {
         let boundary = self.lag_boundary().await;
-        // Two pending lags merge into the earlier boundary, which covers both.
-        self.pending.probe = Some(
-            self.pending
-                .probe
-                .map_or(boundary, |pending| pending.earliest(boundary)),
-        );
+        // Two pending lags merge into the earlier boundary, which covers both,
+        // and keep the first one's markers.
+        self.pending.probe = Some(match self.pending.probe.take() {
+            Some(first) => PendingProbe {
+                boundary: first.boundary.earliest(boundary),
+                markers: first.markers,
+            },
+            None => PendingProbe {
+                boundary,
+                markers: self.markers.clone(),
+            },
+        });
         if !self.record_probes(skipped, joined).await {
             self.pending.refused();
         }
@@ -468,13 +491,14 @@ impl GapWatcher {
     /// Record the pending lag's probes. Returns `false` if the database
     /// refused them; they stay pending.
     async fn record_probes(&mut self, skipped: u64, joined: JoinedRooms<'_>) -> bool {
-        let Some(boundary) = self.pending.probe else {
+        let Some(PendingProbe { boundary, markers }) = &self.pending.probe else {
             return true;
         };
+        let boundary = *boundary;
         let joined = joined();
         match self
             .store
-            .record_lag_probes(self.account_id, boundary, &joined)
+            .record_lag_probes(self.account_id, boundary, &joined, markers)
             .await
         {
             Ok(rooms) => {
@@ -621,18 +645,17 @@ impl GapRecorder {
     /// does not hold the lock that live ingestion drains under.
     async fn save_markers(&self) {
         let (account_id, store, markers) = {
-            let watcher = &mut self.state.lock().await.1;
-            let markers = watcher.take_markers();
+            let watcher = &self.state.lock().await.1;
+            let markers = watcher.unsaved_markers();
             (watcher.account_id, watcher.store.clone(), markers)
         };
         if markers.is_empty() {
             return;
         }
-        if let Err(err) = store.save_sync_markers(account_id, &markers).await {
-            tracing::warn!(account_id = %account_id, rooms = markers.len(), reason = err.diagnostic_reason(), "could not save where rooms' live sync has reached; retrying");
-            let kept = &mut self.state.lock().await.1.markers;
-            for (room_id, marker) in markers {
-                kept.entry(room_id).or_insert(marker);
+        match store.save_sync_markers(account_id, &markers).await {
+            Ok(()) => self.state.lock().await.1.markers_saved(&markers),
+            Err(err) => {
+                tracing::warn!(account_id = %account_id, rooms = markers.len(), reason = err.diagnostic_reason(), "could not save where rooms' live sync has reached; retrying");
             }
         }
     }
@@ -641,7 +664,8 @@ impl GapRecorder {
 /// Drain `recorder` every [`DRAIN_INTERVAL`] until `cancel` fires: between
 /// live events, responses that carry none still go through it, so they do not
 /// fill the broadcast into a lag, and refused work is retried. Rooms' markers
-/// are saved here too, every [`MARKER_SAVE_INTERVAL`].
+/// are saved here too, every [`MARKER_SAVE_INTERVAL`] and once at the end, so
+/// that a room left just before a restart does not get its old marker back.
 pub(crate) async fn watch(recorder: Arc<GapRecorder>, client: Client, cancel: CancellationToken) {
     let joined = || joined_room_ids(&client);
     let mut tick = tokio::time::interval(DRAIN_INTERVAL);
@@ -650,7 +674,10 @@ pub(crate) async fn watch(recorder: Arc<GapRecorder>, client: Client, cancel: Ca
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => {
+                recorder.save_markers().await;
+                return;
+            }
             _ = tick.tick() => {
                 if Instant::now() >= retry_journal_at
                     && recorder.live_writes.flush(&client).await.is_err()

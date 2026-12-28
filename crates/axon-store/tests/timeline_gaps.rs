@@ -355,7 +355,12 @@ async fn a_rejected_token_restarts_from_the_live_end() {
     let boundary = mark.received_at;
     store_events(&store, account_id, &room_id, 1).await;
     let probes = store
-        .record_lag_probes(account_id, mark, std::slice::from_ref(&room_id))
+        .record_lag_probes(
+            account_id,
+            mark,
+            std::slice::from_ref(&room_id),
+            &BTreeMap::new(),
+        )
         .await
         .expect("probe");
     assert_eq!(probes, vec![room_id.clone()]);
@@ -392,7 +397,7 @@ async fn lag_probes_cover_joined_rooms_active_since_the_boundary() {
 
     let joined = vec![quiet.clone(), busy.clone()];
     let probes = store
-        .record_lag_probes(account_id, mark, &joined)
+        .record_lag_probes(account_id, mark, &joined, &BTreeMap::new())
         .await
         .expect("probe");
     assert_eq!(
