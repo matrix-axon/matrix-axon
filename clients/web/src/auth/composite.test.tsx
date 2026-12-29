@@ -193,6 +193,33 @@ describe('createCompositeAuthProvider', () => {
     expect(storage.getItem('axon.token')).toBeNull()
   })
 
+  it('keeps push cleanup pending if removing the local token fails', async () => {
+    const storage = memoryStorage({ 'axon.token': 'old' })
+    const removeItem = storage.removeItem.bind(storage)
+    const auth = createCompositeAuthProvider({
+      providers: [],
+      baseUrl: 'http://axon.test',
+      storage,
+      sessionStorage: memoryStorage(),
+      pendingStorage: memoryStorage(),
+    })
+    const abandonPush = vi.fn()
+    auth.onBeforeSignOut(async () => {
+      throw new Error('server unavailable')
+    }, abandonPush)
+    vi.spyOn(storage, 'removeItem').mockImplementation((key) => {
+      if (key === 'axon.token') throw new Error('storage unavailable')
+      removeItem(key)
+    })
+
+    expect(await auth.clearToken()).toBe(false)
+    expect(auth.canSignOutAnyway.value).toBe(true)
+    expect(await auth.clearToken('local')).toBe(false)
+    expect(auth.signedIn.value).toBe(true)
+    expect(storage.getItem('axon.token')).toBe('old')
+    expect(abandonPush).not.toHaveBeenCalled()
+  })
+
   it('lets the user choose a one-time pasted-token login', () => {
     const storage = memoryStorage()
     const sessionStorage = memoryStorage()

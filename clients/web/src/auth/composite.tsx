@@ -42,8 +42,8 @@ export interface CompositeAuthProvider extends AppAuthProvider {
   clearToken(mode?: 'normal' | 'local'): void | Promise<boolean>
   /**
    * Runs before the session is cleared. The argument is {@link peekToken}.
-   * Only the remote push hook may supply an abandonment callback. It runs
-   * after the local barriers succeed when the user confirms local sign-out.
+   * Only the remote push hook may supply an abandonment callback. On local
+   * sign-out it runs after credential removal, before observers see sign-out.
    */
   onBeforeSignOut(
     hook: SignOutHook['run'],
@@ -138,10 +138,12 @@ export function createCompositeAuthProvider(
           )
           if (failed.length === 0 && provider.sessionId.peek() === identity) {
             try {
-              if (local) {
-                for (const hook of hooks) hook.abandonPushCleanup?.()
-              }
-              provider.finishSignOut()
+              batch(() => {
+                provider.finishSignOut()
+                if (local) {
+                  for (const hook of hooks) hook.abandonPushCleanup?.()
+                }
+              })
               return true
             } catch {
               // A local deletion failed. Keep the server and allow a retry.
