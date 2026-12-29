@@ -547,6 +547,15 @@ interface PendingNotice {
 interface HeldNotice {
   notice: PendingNotice
   at: number
+  /** The server said this message matched a push rule. */
+  matched: boolean
+}
+
+/** A count rise that no message has claimed. */
+interface OwedRise {
+  at: number
+  /** `false` when only a message the server says matched may claim it. */
+  certain: boolean
 }
 
 interface ObservedCounts {
@@ -566,11 +575,18 @@ interface ObservedCounts {
  * own or on the focused screen — is remembered, so the slack window cannot
  * post it again.
  *
+ * A message whose frame says `notifies: false` matched no push rule, and is
+ * never posted (#1716). It is the test the server applies before it pushes, so
+ * the page and the push it stands in for agree on which messages alert.
+ *
  * While the socket stays up, a candidate is posted only after that room's
- * `notification_count` or `highlight_count` rises (ADR 0070). That count is
- * the server's push-rule answer: a mute, a notice, or a mentions-only miss
- * does not raise it, and a replay does not either. The toast still carries
- * the sender and the message text, because the count frame has neither.
+ * `notification_count` or `highlight_count` rises (ADR 0070). A message that
+ * was already read, and a replay, do not raise it. The toast still carries the
+ * sender and the message text, because the count frame has neither.
+ *
+ * An older server sends no `notifies`. Its count is then the only push-rule
+ * answer: a mute or a mentions-only miss does not raise it. That cannot say
+ * which of two messages raised it, so the older one may be posted.
  *
  * The first frame for a room is compared with the count on its room-list row,
  * not with zero. That row is the list response: a live count frame updates a
@@ -583,12 +599,18 @@ interface ObservedCounts {
  * second message does not replace the first; a rise posts the oldest. A
  * parked notice older than five seconds is dropped, so a muted room cannot
  * keep a message that a later, unrelated rise would post. A count that no
- * message claimed expires the same way.
+ * message claimed expires the same way. A frame that leaves both counts where
+ * they were reports some other message, so it does not drop one that matched.
  *
- * The count frame is not replayed across a drop. A message this session has
- * not handled, stamped after the cutoff and strictly before the reconnect,
- * is one of the messages that drop hid, and it is posted on its own. A
- * message stamped at or after the reconnect waits for a rise. `reconnectedAt`
+ * The count frame is not replayed across a drop, so the counts seen before it
+ * are forgotten, and a room's next frame is compared with its list row again.
+ * That row may not have been read again yet. A rise over it can be one that
+ * happened during the drop, and only a message known to match may claim it.
+ *
+ * A matching message this session has not handled, stamped after the cutoff
+ * and strictly before the reconnect, is one of the messages that drop hid, and
+ * it is posted on its own. A message stamped at or after the reconnect waits
+ * for a rise, and so does one from an older server. `reconnectedAt`
  * is this client's clock and `origin_ts` is the homeserver's, so a homeserver
  * running behind, but still inside the five-minute slack, makes a message
  * that arrived on the new socket look like one of those gap messages. That
@@ -647,7 +669,7 @@ export function connectMessageNotifications(
   const seen = new Set<string>()
   const baseline = new Map<string, ObservedCounts>()
   const pending = new Map<string, HeldNotice[]>()
-  const owed = new Map<string, number>()
+  const owed = new Map<string, OwedRise>()
   let disposed = false
   loadHandledIds(resume?.storage, seen)
 
@@ -727,6 +749,7 @@ export function connectMessageNotifications(
     // its first frame. Same ordering as `connectThreadReceipts`.
     liveSince = now() - LIVE_THREAD_REPLAY_SLACK_MS
     reconnectedAt = now()
+    baseline.clear()
     pending.clear()
     owed.clear()
   })
@@ -812,8 +835,11 @@ export function connectMessageNotifications(
       (held) => now() - held.at <= NOTIFICATION_PAIR_WINDOW_MS,
     )
 
-  const takeFreshPending = (key: string): PendingNotice | undefined => {
-    const queue = freshPending(key)
+  const takeFreshPending = (
+    key: string,
+    certain: boolean,
+  ): PendingNotice | undefined => {
+    const queue = freshPending(key).filter((held) => certain || held.matched)
     const next = queue.shift()
     if (queue.length === 0) {
       pending.delete(key)
@@ -823,7 +849,7 @@ export function connectMessageNotifications(
     return next?.notice
   }
 
-  const park = (key: string, notice: PendingNotice) => {
+  const park = (key: string, notice: PendingNotice, matched: boolean) => {
     const queue = freshPending(key)
     // Keep the notices already waiting. Replacing the first with this one
     // would post the wrong message, and the count frame for the one we
@@ -832,20 +858,34 @@ export function connectMessageNotifications(
       pending.set(key, queue)
       return
     }
-    queue.push({ notice, at: now() })
+    queue.push({ notice, at: now(), matched })
     pending.set(key, queue)
   }
 
-  const owesFresh = (key: string): boolean => {
-    const at = owed.get(key)
-    if (at === undefined) {
+  const owesFresh = (key: string, matched: boolean): boolean => {
+    const rise = owed.get(key)
+    if (rise === undefined) {
       return false
     }
-    if (now() - at > NOTIFICATION_PAIR_WINDOW_MS) {
+    if (now() - rise.at > NOTIFICATION_PAIR_WINDOW_MS) {
       owed.delete(key)
       return false
     }
-    return true
+    return rise.certain || matched
+  }
+
+  /** Another message left the counts alone. Only what matched still waits. */
+  const keepMatched = (key: string) => {
+    const queue = freshPending(key).filter((held) => held.matched)
+    if (queue.length === 0) {
+      pending.delete(key)
+    } else {
+      pending.set(key, queue)
+    }
+    const rise = owed.get(key)
+    if (rise !== undefined) {
+      owed.set(key, { ...rise, certain: false })
+    }
   }
 
   const onCounts = (
@@ -861,20 +901,32 @@ export function connectMessageNotifications(
       notification: change.notificationCount,
       highlight: change.highlightCount,
     }
-    const prev = baseline.get(key) ?? countsOnList(accountId, change.roomId)
+    const known = baseline.get(key)
+    const prev = known ?? countsOnList(accountId, change.roomId)
+    const certain = known !== undefined || reconnectedAt === null
     baseline.set(key, next)
     const rose =
       next.notification > prev.notification || next.highlight > prev.highlight
-    if (!enabled() || !rose || roomIsFocused(accountId, change.roomId)) {
+    const fell =
+      next.notification < prev.notification || next.highlight < prev.highlight
+    if (
+      !enabled() ||
+      (!rose && fell) ||
+      roomIsFocused(accountId, change.roomId)
+    ) {
       pending.delete(key)
       owed.delete(key)
       return
     }
-    const notice = takeFreshPending(key)
+    if (!rose) {
+      keepMatched(key)
+      return
+    }
+    const notice = takeFreshPending(key, certain)
     if (notice === undefined) {
       // The rise is real, but it does not belong to a notice that has already
       // gone stale. The next message in the window is the one it claims.
-      owed.set(key, now())
+      owed.set(key, { at: now(), certain })
       return
     }
     owed.delete(key)
@@ -912,6 +964,11 @@ export function connectMessageNotifications(
     if (ownUserId === null || event.sender === ownUserId || !enabled()) {
       return
     }
+    // Absent on an older server, which leaves the count to answer.
+    if (event.notifies === false) {
+      return
+    }
+    const matched = event.notifies === true
     const titled =
       room === undefined ? 'New message' : roomTitle(room, rooms.titles.value)
     const title =
@@ -931,14 +988,14 @@ export function connectMessageNotifications(
     // not replayed. The stamp is the homeserver clock, so skew inside the
     // slack can include a message that actually arrived on this socket.
     const missedWhileDown =
-      reconnectedAt !== null && event.origin_ts < reconnectedAt
-    if (missedWhileDown || owesFresh(key)) {
+      matched && reconnectedAt !== null && event.origin_ts < reconnectedAt
+    if (missedWhileDown || owesFresh(key, matched)) {
       owed.delete(key)
       pending.delete(key)
       post(notice)
       return
     }
-    park(key, notice)
+    park(key, notice, matched)
   }
 
   const unsubscribe = live.subscribe((frame) => {

@@ -1,5 +1,5 @@
 import { computed, signal } from '@preact/signals'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApiClient } from './api/client'
 import { createAttachmentStaging } from './media/attachment-staging'
 import { createMediaService } from './media/media-service'
@@ -850,7 +850,9 @@ describe('connectMessageNotifications', () => {
       // Missed while the socket was down: inside the slack, before the
       // reconnect, and not in the seen set. The count frame was not replayed.
       const gapTs = clock - 60_000
-      socket().emitMessage(messageFrame(gapTs, { event_id: '$gap' }))
+      socket().emitMessage(
+        messageFrame(gapTs, { event_id: '$gap', notifies: true }),
+      )
       await flushNotifications()
       expect(notify).toHaveBeenCalledTimes(2)
       expect(notify).toHaveBeenLastCalledWith(
@@ -859,7 +861,9 @@ describe('connectMessageNotifications', () => {
 
       // Stamped after the reconnect, so the socket was up and this waits
       // for a rise. The bypass does not stay on for the rest of the session.
-      socket().emitMessage(messageFrame(clock + 2000, { event_id: '$live' }))
+      socket().emitMessage(
+        messageFrame(clock + 2000, { event_id: '$live', notifies: true }),
+      )
       await flushNotifications()
       expect(notify).toHaveBeenCalledTimes(2)
       socket().emitMessage(countFrame(2))
@@ -888,7 +892,9 @@ describe('connectMessageNotifications', () => {
       socket().emitClose()
       await vi.advanceTimersByTimeAsync(INITIAL_BACKOFF_MS)
       socket().emitOpen()
-      socket().emitMessage(messageFrame(clock - 60_000, { event_id: '$gap' }))
+      socket().emitMessage(
+        messageFrame(clock - 60_000, { event_id: '$gap', notifies: true }),
+      )
       await flushNotifications()
       expect(notify).not.toHaveBeenCalled()
     } finally {
@@ -912,7 +918,9 @@ describe('connectMessageNotifications', () => {
       socket().emitClose()
       await vi.advanceTimersByTimeAsync(INITIAL_BACKOFF_MS)
       socket().emitOpen()
-      socket().emitMessage(messageFrame(clock - 60_000, { event_id: '$gap' }))
+      socket().emitMessage(
+        messageFrame(clock - 60_000, { event_id: '$gap', notifies: true }),
+      )
       await flushNotifications()
       expect(notify).not.toHaveBeenCalled()
       resolveIds(['$gap'])
@@ -1007,6 +1015,124 @@ describe('connectMessageNotifications', () => {
     await flushNotifications()
     expect(notify).toHaveBeenCalledTimes(1)
     expect(notify).toHaveBeenLastCalledWith(postedNotice(T0 + 6_000))
+  })
+
+  // An account on "mentions and keywords" (#1716).
+  describe('the push-rule answer on the frame', () => {
+    const plain = (ts: number) =>
+      messageFrame(ts, { event_id: '$plain', notifies: false })
+    const mention = (ts: number) =>
+      messageFrame(ts, { event_id: '$mention', notifies: true })
+    const postedMention = (ts: number) =>
+      postedNotice(ts, { eventId: '$mention' })
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    async function reconnect(socket: () => FakeWebSocket) {
+      socket().emitClose()
+      await vi.advanceTimersByTimeAsync(INITIAL_BACKOFF_MS)
+      socket().emitOpen()
+    }
+
+    it('never posts a message that matched no rule', async () => {
+      const { notify, socket } = messageNotificationHarness({ now: () => T0 })
+      socket().emitMessage(plain(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).not.toHaveBeenCalled()
+    })
+
+    it('posts the mention when an ordinary message came just before it', async () => {
+      const { notify, socket } = messageNotificationHarness({ now: () => T0 })
+      socket().emitMessage(plain(T0 + 1000))
+      socket().emitMessage(mention(T0 + 1001))
+      // The first frame counts the ordinary message, and moves neither count.
+      socket().emitMessage(countFrame(0))
+      socket().emitMessage(countFrame(1, 1))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledExactlyOnceWith(postedMention(T0 + 1001))
+    })
+
+    it('keeps a rise for the mention when an ordinary message is counted next', async () => {
+      const { notify, socket } = messageNotificationHarness({ now: () => T0 })
+      socket().emitMessage(countFrame(1, 1))
+      socket().emitMessage(countFrame(1, 1))
+      socket().emitMessage(plain(T0 + 1000))
+      socket().emitMessage(mention(T0 + 1001))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledExactlyOnceWith(postedMention(T0 + 1001))
+    })
+
+    it('drops a waiting mention once the room is read', async () => {
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        notificationCount: 2,
+      })
+      socket().emitMessage(mention(T0 + 1000))
+      socket().emitMessage(countFrame(0))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).not.toHaveBeenCalled()
+    })
+
+    it('posts only the mention of two messages a drop hid', async () => {
+      const { notify, socket } = messageNotificationHarness({ now: () => T0 })
+      await reconnect(socket)
+      socket().emitMessage(plain(T0 - 2000))
+      socket().emitMessage(mention(T0 - 1000))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledExactlyOnceWith(postedMention(T0 - 1000))
+    })
+
+    it('posts a mention below the count seen before a drop', async () => {
+      const { notify, socket } = messageNotificationHarness({ now: () => T0 })
+      socket().emitMessage(countFrame(3))
+      // Read on another device while the socket was down.
+      await reconnect(socket)
+      socket().emitMessage(mention(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).toHaveBeenCalledExactlyOnceWith(postedMention(T0 + 1000))
+    })
+
+    it.each([
+      ['a message a drop hid', T0 - 1000, [countFrame(0)]],
+      // A mention during the drop raised the count. An ordinary message sends
+      // the frame that shows it, before or after its own frame.
+      ['a rise from during the drop', T0 + 1000, [countFrame(1, 1)]],
+    ])(
+      'does not post %s when the server sends no answer',
+      async (_name, ts, counts) => {
+        for (const countFirst of [false, true]) {
+          let clock = T0
+          const { notify, socket } = messageNotificationHarness({
+            now: () => clock,
+          })
+          socket().emitMessage(countFrame(0))
+          await reconnect(socket)
+          const frames = [messageFrame(ts), ...counts]
+          for (const frame of countFirst ? frames.reverse() : frames) {
+            socket().emitMessage(frame)
+          }
+          await flushNotifications()
+          expect(notify).not.toHaveBeenCalled()
+
+          // The room's counts are known again, so the next rise posts.
+          clock = T0 + 9000
+          socket().emitMessage(messageFrame(T0 + 9000))
+          socket().emitMessage(countFrame(2, 2))
+          await flushNotifications()
+          expect(notify).toHaveBeenCalledExactlyOnceWith(
+            postedNotice(T0 + 9000),
+          )
+        }
+      },
+    )
   })
 
   it("drops the account's own send", async () => {
