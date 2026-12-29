@@ -114,7 +114,7 @@ The accepted cost is that a genuine new message arriving during that window
 has its count held back until `pending` drains and the next re-sweep runs.
 
 *(Amended by issues #507 and #1313.)* Nothing guarantees that `pending` drains.
-A receipt matches only an event in matrix-sdk's event cache, and history backfill bypasses that cache (issue #287), so the hold could last for good and the room showed 0 unread.
+A receipt matches only an event in matrix-sdk's event cache, and history backfill bypasses that cache (ADR 0043), so the hold could last for good and the room showed 0 unread.
 Two things now end it:
 
 - A pending receipt that provably precedes the active one does not hold the counts (#507).
@@ -132,7 +132,7 @@ Each `/messages` request goes through the homeserver load gate and is sent once,
 A room whose page fails waits as long as history backfill would make it: 15, 30, then 60 minutes after timeouts, which is never less than the gate holds the slot (ADR 0122), and a day once it is parked (ADR 0121).
 These waits are kept in memory only.
 
-A known limit remains.
+A known limit remains (#1725).
 matrix-sdk counts only the events it has in memory, and a restart or a limited sync leaves only the newest chunk of the event cache there.
 If the read position is in an older chunk, the next event makes the SDK count that newest chunk alone, and the room's count drops although nothing was read.
 The SDK did this before the worker existed, but the worker is the first part of Axon that fills older chunks, so the counts it recovers are the ones exposed.
