@@ -571,6 +571,107 @@ pub struct EventDto {
     /// Typed so generated clients can model the tally shape (each value is a
     /// [`ReactionDto`]) rather than an opaque object.
     pub reactions: Option<BTreeMap<String, ReactionDto>>,
+    /// The poll this event starts, or the poll it ends (ADR 0155). Omitted on
+    /// every other event, on the raw `/v1/ws` live stream, and when the poll's
+    /// start is redacted, missing or not decrypted.
+    ///
+    /// On a poll end, show the event only when `poll.end_event_id` is this
+    /// event: anyone can send an end, and only that one closed the poll. Never
+    /// show an end's own `content` as text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollDto>,
+}
+
+/// A poll with its votes counted (ADR 0155).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PollDto {
+    /// The poll's start event, which votes and ends refer to.
+    pub event_id: String,
+    /// The question as plain text, after the latest edit.
+    pub question: String,
+    /// The answers, in order. At most 20.
+    pub answers: Vec<PollAnswerDto>,
+    /// Whether results show while the poll is open.
+    pub kind: PollKindDto,
+    /// How many answers one person may pick, at least 1.
+    pub max_selections: u64,
+    /// The answer IDs this account's user has picked. Empty without a vote.
+    pub my_answers: Vec<String>,
+    /// How many people have a vote that counts. Sent for every poll.
+    pub voter_count: u64,
+    /// When the poll closed, in milliseconds since the Unix epoch. Omitted while
+    /// it is open. A closed poll opens again if its end is redacted, or if the
+    /// moderator who ended someone else's poll loses the power to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<i64>,
+    /// The event that closed the poll. Omitted while it is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_event_id: Option<String>,
+    /// The root of the thread the poll was started in, if any. Its closing row
+    /// belongs in that thread and not in the room's main view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<String>,
+    /// Events that refer to this poll and cannot be decrypted. They may be
+    /// votes, so above zero the results may be incomplete.
+    pub undecryptable_count: i64,
+}
+
+/// When a poll shows its results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PollKindDto {
+    /// While it is open.
+    Disclosed,
+    /// Only once it is closed. This hides the counts and not the votes, which
+    /// are ordinary events that anyone in the room can read.
+    Undisclosed,
+}
+
+/// One answer of a [`PollDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct PollAnswerDto {
+    /// The ID a vote names.
+    pub id: String,
+    /// The answer as plain text.
+    pub text: String,
+    /// Votes for this answer. Omitted while an undisclosed poll is open.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// Matrix user IDs of those who voted for it, sorted, at most 1000. Only
+    /// from `GET …/events/{event_id}/poll`, and only for a disclosed poll.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voters: Option<Vec<String>>,
+}
+
+impl From<axon_store::Poll> for PollDto {
+    fn from(poll: axon_store::Poll) -> Self {
+        PollDto {
+            event_id: poll.event_id,
+            question: poll.question,
+            answers: poll
+                .answers
+                .into_iter()
+                .map(|answer| PollAnswerDto {
+                    id: answer.id,
+                    text: answer.text,
+                    count: answer.count,
+                    voters: answer.voters,
+                })
+                .collect(),
+            kind: if poll.disclosed {
+                PollKindDto::Disclosed
+            } else {
+                PollKindDto::Undisclosed
+            },
+            max_selections: poll.max_selections,
+            my_answers: poll.my_answers,
+            voter_count: poll.voter_count,
+            closed_at: poll.closed_at,
+            end_event_id: poll.end_event_id,
+            thread_root: poll.thread_root,
+            undecryptable_count: poll.undecryptable_count,
+        }
+    }
 }
 
 impl From<axon_core::LiveEvent> for EventDto {
@@ -604,6 +705,8 @@ impl From<axon_core::LiveEvent> for EventDto {
             edit_count: 0,
             latest_edit_ts: None,
             reactions: None,
+            // Built without reading the store; a `poll.changed` frame follows.
+            poll: None,
         }
     }
 }
@@ -664,6 +767,10 @@ pub struct LinkedEventDto {
     pub sender_mismatch: bool,
     /// Where the event was read from.
     pub source: LinkedEventSourceDto,
+    /// The poll this event starts or ends, as on [`EventDto`]. Omitted for an
+    /// event read from the homeserver. A poll end without it has nothing to show.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollDto>,
 }
 
 impl LinkedEventDto {
@@ -698,6 +805,7 @@ impl LinkedEventDto {
             },
             sender_mismatch,
             source: LinkedEventSourceDto::Store,
+            poll: row.poll.map(PollDto::from),
         }
     }
 
@@ -717,6 +825,7 @@ impl LinkedEventDto {
             sender_trust: event.sender_trust,
             sender_mismatch: event.sender_mismatch,
             source: LinkedEventSourceDto::Homeserver,
+            poll: None,
         }
     }
 }
@@ -756,6 +865,7 @@ impl EventDto {
             // JSON object; deserialize it into the typed map. A malformed/absent
             // tally degrades to `None` rather than failing the whole row.
             reactions: row.reactions.and_then(|v| serde_json::from_value(v).ok()),
+            poll: row.poll.map(PollDto::from),
         }
     }
 }
@@ -3868,6 +3978,7 @@ mod tests {
             edit_count: 0,
             latest_edit_ts: None,
             reactions: None,
+            poll: None,
         }
     }
 

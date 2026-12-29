@@ -28,6 +28,7 @@ export const API_ROUTES = [
   ENCRYPTION_RECOVERY_PATH,
   '/v1/accounts/{account_id}/events/{event_id}',
   '/v1/accounts/{account_id}/events/{event_id}/edits',
+  '/v1/accounts/{account_id}/events/{event_id}/poll',
   '/v1/accounts/{account_id}/events/{event_id}/reactions',
   '/v1/accounts/{account_id}/events/{event_id}/replies',
   '/v1/accounts/{account_id}/events/{event_id}/verification',

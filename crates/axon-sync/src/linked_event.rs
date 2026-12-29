@@ -472,13 +472,13 @@ pub(crate) fn assemble(
     match replacement {
         Some(edit) => {
             let new_content = edit.json["content"]["m.new_content"].clone();
-            event.body = crate::meta::body_text(&new_content).map(str::to_owned);
+            event.body = crate::meta::body_text(&event.event_type, &new_content);
             event.content = Some(new_content);
             event.edited = true;
             event.sender_trust = edit.sender_trust.map(str::to_owned);
         }
         None => {
-            event.body = crate::meta::body_text(&content).map(str::to_owned);
+            event.body = crate::meta::body_text(&event.event_type, &content);
             event.content = Some(content);
         }
     }
@@ -489,11 +489,13 @@ pub(crate) fn assemble(
 /// sender and decrypted type as the original, neither a state event, the
 /// original not itself an edit, a replacement that names the original and
 /// carries an `m.new_content` object of the original's `msgtype`, and a
-/// replacement that is neither redacted nor undecryptable.
+/// replacement that is neither redacted nor undecryptable. An edit of a poll
+/// start must be a whole poll, and one of a poll end never counts (ADR 0155).
 fn is_valid_edit(original: &Value, replacement: &Value) -> bool {
     let original_content = &original["content"];
     let relation = &replacement["content"]["m.relates_to"];
     let new_content = &replacement["content"]["m.new_content"];
+    let event_type = original["type"].as_str().unwrap_or_default();
     replacement["type"] != ENCRYPTED
         && replacement["type"] == original["type"]
         && replacement["sender"] == original["sender"]
@@ -504,6 +506,9 @@ fn is_valid_edit(original: &Value, replacement: &Value) -> bool {
         && relation["event_id"] == original["event_id"]
         && new_content.is_object()
         && new_content.get("msgtype") == original_content.get("msgtype")
+        && !axon_core::poll::is_end(event_type)
+        && (!axon_core::poll::is_start(event_type)
+            || axon_core::poll::definition_text(new_content).is_some())
         && !is_redacted(replacement)
 }
 
@@ -564,6 +569,72 @@ mod tests {
         assert_eq!(event.content, Some(json["content"].clone()));
         assert!(!event.redacted && !event.edited);
         assert_eq!(event.sender_trust, None);
+    }
+
+    fn poll_start(answer: &str) -> Value {
+        json!({
+            "org.matrix.msc3381.poll.start": {
+                "question": {"org.matrix.msc1767.text": "Lunch?"},
+                "answers": [{"id": "a", "org.matrix.msc1767.text": answer}],
+            },
+        })
+    }
+
+    fn retyped(mut event: Value, event_type: &str, content: Value) -> Value {
+        event["type"] = json!(event_type);
+        event["content"] = content;
+        event
+    }
+
+    #[test]
+    fn a_poll_shows_its_text_and_takes_only_whole_edits() {
+        const START: &str = "org.matrix.msc3381.poll.start";
+        let json = retyped(message("$a", ""), START, poll_start("Soup"));
+        let read = |new_content: Value| {
+            let edit = retyped(
+                edit_of("$a", ""),
+                START,
+                json!({
+                    "m.new_content": new_content,
+                    "m.relates_to": {"rel_type": "m.replace", "event_id": "$a"},
+                }),
+            );
+            assemble(
+                "!room:example.org",
+                &json,
+                plain(json.clone()),
+                Some(plain(edit)),
+            )
+            .unwrap()
+        };
+        let edited = read(poll_start("Salad"));
+        assert!(edited.edited);
+        assert_eq!(edited.body.as_deref(), Some("Lunch?\n1. Salad"));
+        let broken = read(json!({"org.matrix.msc1767.text": "Anything"}));
+        assert!(!broken.edited);
+        assert_eq!(broken.body.as_deref(), Some("Lunch?\n1. Soup"));
+    }
+
+    #[test]
+    fn a_poll_end_never_shows_words_of_its_own() {
+        const END: &str = "org.matrix.msc3381.poll.end";
+        let json = retyped(message("$a", ""), END, json!({"body": "Soup won"}));
+        let edit = retyped(
+            edit_of("$a", ""),
+            END,
+            json!({
+                "m.new_content": {"body": "Salad won"},
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$a"},
+            }),
+        );
+        let event = assemble(
+            "!room:example.org",
+            &json,
+            plain(json.clone()),
+            Some(plain(edit)),
+        )
+        .unwrap();
+        assert_eq!((event.edited, event.body), (false, None));
     }
 
     #[test]

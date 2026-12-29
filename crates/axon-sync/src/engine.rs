@@ -858,6 +858,9 @@ pub(crate) struct Persisted {
     /// A backfilled UTD's stored row and the SDK's reason for it, for the
     /// caller to record with the rest of its page.
     pub(crate) utd: Option<(axon_store::PendingUtd, axon_core::UtdReason)>,
+    /// Whether this call stored an event that may change a poll's result. Live
+    /// sync announces it at once; backfill's caller does so once per page.
+    pub(crate) may_affect_poll: bool,
 }
 
 /// Parse an event's raw JSON text into a [`serde_json::Value`], logging (with
@@ -1164,6 +1167,13 @@ trait TimelineWrite: Send + Sync {
         backfilled_at: Option<i64>,
         row: &'a EventCrypto<'_>,
     ) -> impl Future<Output = Result<TimelineWriteOutcome, StoreError>> + Send + 'a;
+    /// Announce the polls a stored event affects ([`crate::polls`]).
+    fn publish_affected_polls<'a>(
+        &'a self,
+        live_tx: &'a broadcast::Sender<LiveFrame>,
+        account_id: Uuid,
+        event_id: &'a str,
+    ) -> impl Future<Output = ()> + Send + 'a;
 }
 
 impl TimelineWrite for Store {
@@ -1193,6 +1203,15 @@ impl TimelineWrite for Store {
         row: &EventCrypto<'_>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
         Store::upsert_decrypted_event(self, ev, backfilled_at, row).await
+    }
+
+    async fn publish_affected_polls(
+        &self,
+        live_tx: &broadcast::Sender<LiveFrame>,
+        account_id: Uuid,
+        event_id: &str,
+    ) {
+        crate::polls::publish_affected(self, live_tx, account_id, &[event_id.to_owned()]).await;
     }
 }
 
@@ -1313,7 +1332,7 @@ async fn persist_event_core<S: TimelineWrite>(
     let relates_to = content.as_ref().and_then(crate::meta::relates_to);
     let decrypted_body_text: Option<String> = content
         .as_ref()
-        .and_then(|c| crate::meta::body_text(c).map(str::to_owned));
+        .and_then(|c| crate::meta::body_text(&event_type, c));
     // Capture the ciphertext envelope before raw_val is moved — only UTDs carry it.
     let ciphertext = if is_utd {
         raw_val.get("content").cloned()
@@ -1373,8 +1392,8 @@ async fn persist_event_core<S: TimelineWrite>(
             match (write, &utd) {
                 (Ok(TimelineWriteOutcome::Pending(row)), UtdCheck::Known(reason, _)) => {
                     return Ok(Persisted {
-                        created: false,
                         utd: reason.clone().map(|reason| (row, reason)),
+                        ..Persisted::default()
                     });
                 }
                 (result, _) => result,
@@ -1400,6 +1419,10 @@ async fn persist_event_core<S: TimelineWrite>(
                         &event_id,
                         order,
                     );
+                    ingest
+                        .rows
+                        .publish_affected_polls(ingest.live_tx, ingest.account_id, &event_id)
+                        .await;
                 }
                 redecrypt::Attempt::WriteFailed => return Err(EventWriteFailed::ExistingUtd),
                 _ => {}
@@ -1436,6 +1459,7 @@ async fn persist_event_core<S: TimelineWrite>(
     };
     let arrival_order = upserted.arrival_order;
     let created = upserted.created;
+    let may_affect_poll = created && crate::polls::may_affect_poll(&event_type, &new_ev.raw_event);
     tracing::debug!(
         account_id = %ingest.account_id,
         event_id = %event_id,
@@ -1485,6 +1509,7 @@ async fn persist_event_core<S: TimelineWrite>(
             return Ok(Persisted {
                 created,
                 utd: Some((row, reason)),
+                may_affect_poll,
             })
         }
         _ => (None, None),
@@ -1527,7 +1552,20 @@ async fn persist_event_core<S: TimelineWrite>(
             arrival_order,
         );
     }
-    Ok(Persisted { created, utd: None })
+    // After the event's own frames: a client shows a new poll's text until this
+    // makes it read the poll. An event that just decrypted may have turned into
+    // anything, so the store decides.
+    if emit_live && (may_affect_poll || decrypted_arrival_order.is_some()) {
+        ingest
+            .rows
+            .publish_affected_polls(ingest.live_tx, ingest.account_id, &event_id)
+            .await;
+    }
+    Ok(Persisted {
+        created,
+        utd: None,
+        may_affect_poll,
+    })
 }
 
 async fn persist_event_ciphertext<S: TimelineWrite>(
@@ -1669,6 +1707,14 @@ pub(crate) async fn persist_room_state_value(
                 )
                 .await;
             }
+            // Redactions stored before the state that proves them.
+            crate::polls::publish_affected(
+                &ctx.store,
+                &ctx.live_tx,
+                ctx.account_id,
+                &changes.redacted_poll_events,
+            )
+            .await;
         }
     }
 
@@ -1712,6 +1758,15 @@ pub(crate) async fn mark_room_state_changes(
     if member_change {
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Members);
+    }
+    if state_key.is_empty() && matches!(event_type, "m.room.create" | "m.room.power_levels") {
+        crate::polls::publish_ended_by_others(
+            &ctx.store,
+            &ctx.live_tx,
+            ctx.account_id,
+            room_id.as_str(),
+        )
+        .await;
     }
     if event_type == "m.room.pinned_events" && state_key.is_empty() {
         ctx.room_details
@@ -6171,6 +6226,8 @@ mod persisted_utd_recheck_tests {
         ciphertext: Vec<String>,
         /// Event id and the `sender_trust` the crypto row carried in.
         crypto_trust: Vec<(String, Option<String>)>,
+        /// Event id, and how many live frames were already sent.
+        poll_lookups: Vec<(String, usize)>,
     }
 
     struct FakeRows {
@@ -6240,6 +6297,16 @@ mod persisted_utd_recheck_tests {
                 outcome,
                 self.stored_trust.clone(),
             ))
+        }
+
+        async fn publish_affected_polls(
+            &self,
+            live_tx: &broadcast::Sender<LiveFrame>,
+            _account_id: Uuid,
+            event_id: &str,
+        ) {
+            let mut log = self.log.lock().expect("log");
+            log.poll_lookups.push((event_id.to_owned(), live_tx.len()));
         }
     }
 
@@ -6327,6 +6394,7 @@ mod persisted_utd_recheck_tests {
             attempts: Vec::new(),
             ciphertext: Vec::new(),
             crypto_trust: Vec::new(),
+            poll_lookups: Vec::new(),
         }));
         let rows = FakeRows {
             log: Arc::clone(&log),
@@ -6379,6 +6447,7 @@ mod persisted_utd_recheck_tests {
                 attempts: log.attempts.clone(),
                 ciphertext: log.ciphertext.clone(),
                 crypto_trust: log.crypto_trust.clone(),
+                poll_lookups: log.poll_lookups.clone(),
             },
             frame,
             update,
@@ -6412,6 +6481,47 @@ mod persisted_utd_recheck_tests {
             Some(UtdReason::new(UtdReasonKind::MissingKey))
         );
         assert!(observed.update.is_none());
+    }
+
+    /// ADR 0155 section 6: a client shows a new poll's text until the lookup's
+    /// `poll.changed` makes it read the poll, so that comes after the event.
+    #[tokio::test]
+    async fn events_that_may_affect_a_poll_are_looked_up_after_their_frames() {
+        let missing = || Attempt::StillUtd(UtdReason::new(UtdReasonKind::MissingKey));
+        let mut vote = message("$vote:example.org");
+        vote["type"] = json!("org.matrix.msc3381.poll.response");
+        vote["content"] = json!({
+            "org.matrix.msc3381.poll.response": { "answers": ["a"] },
+            "m.relates_to": { "rel_type": "m.reference", "event_id": "$poll" },
+        });
+        let observed = observe(vote, missing(), plain(false)).await;
+        assert_eq!(
+            observed.log.poll_lookups,
+            [("$vote:example.org".to_owned(), 1)]
+        );
+
+        let mut sealed_vote = encrypted("$sealed:example.org");
+        sealed_vote["content"]["m.relates_to"] =
+            json!({ "rel_type": "m.reference", "event_id": "$poll" });
+        let observed = observe(sealed_vote, missing(), plain(false)).await;
+        assert_eq!(observed.log.poll_lookups.len(), 1);
+
+        // Decrypted at once: it may be a poll, though its envelope cannot say so.
+        let observed = observe(
+            encrypted("$start:example.org"),
+            Attempt::Decrypted(Some(7)),
+            plain(false),
+        )
+        .await;
+        assert_eq!(
+            observed.log.poll_lookups,
+            [("$start:example.org".to_owned(), 2)]
+        );
+
+        for ordinary in [message("$m:example.org"), encrypted("$utd:example.org")] {
+            let observed = observe(ordinary, missing(), plain(false)).await;
+            assert!(observed.log.poll_lookups.is_empty());
+        }
     }
 
     #[tokio::test]

@@ -974,6 +974,8 @@ async fn write_page(
     let mut inserted = 0;
     // The events this page created at their own row ids.
     let mut unplaced = Vec::new();
+    // The events this page stored that may change a poll's result.
+    let mut poll_events = Vec::new();
     for tev in undelivered.iter().rev().chain(older) {
         if cancel.is_cancelled() {
             abandoned = true;
@@ -994,6 +996,9 @@ async fn write_page(
                 inserted += usize::from(persisted.created);
                 if persisted.created && position.is_none() {
                     unplaced.extend(tev.event_id().map(ToString::to_string));
+                }
+                if persisted.may_affect_poll {
+                    poll_events.extend(tev.event_id().map(ToString::to_string));
                 }
                 utd_reasons.extend(persisted.utd);
             }
@@ -1025,6 +1030,9 @@ async fn write_page(
             .collect();
         crate::redecrypt::record_utd_reasons(&ctx.store, account_id, &batch).await;
     }
+    // Once per poll for the whole page, not once per vote, and also for a page
+    // that was cut short, since a retry finds these rows already stored.
+    crate::polls::publish_affected(&ctx.store, &ctx.live_tx, account_id, &poll_events).await;
     if abandoned {
         return Written::Abandoned;
     }

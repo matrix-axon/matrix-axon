@@ -1824,6 +1824,171 @@ async fn backfilled_history_ranks_below_the_live_messages_it_precedes() {
     h.finish().await;
 }
 
+/// ADR 0155 section 6: a page of votes announces its poll once, live sync
+/// announces it after the event itself, and a power-level change announces a
+/// poll that someone other than its creator ended.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_poll_is_announced_when_its_result_may_have_changed() {
+    use axon_core::{poll, LiveFrame};
+    let mut h = Harness::new(&["a"]).await;
+    let start = Harness::event_id("a", 1);
+    let refer = |event: &mut Value, event_type: &str| {
+        event["type"] = json!(event_type);
+        event["content"] = json!({
+            (event_type): { "answers": ["1"] },
+            "m.relates_to": { "rel_type": "m.reference", "event_id": start },
+        });
+    };
+    // A poll and five votes in history, then live: a message and another vote,
+    // and an end from someone who is not the poll's creator.
+    h.append("a", 10);
+    h.edit("a", 1, |event| {
+        event["type"] = json!(poll::START_TYPES[0]);
+        event["content"] = json!({
+            (poll::START_TYPES[0]): {
+                "kind": "org.matrix.msc3381.poll.disclosed",
+                "max_selections": 1,
+                "question": { "org.matrix.msc1767.text": "Q" },
+                "answers": [{ "id": "1", "org.matrix.msc1767.text": "A" }],
+            },
+            "org.matrix.msc1767.text": "Q",
+        });
+    });
+    for i in [2, 3, 4, 5, 6, 8] {
+        h.edit("a", i, |event| refer(event, poll::RESPONSE_TYPES[0]));
+    }
+    h.edit("a", 9, |event| {
+        refer(event, poll::END_TYPES[0]);
+        event["content"]["org.matrix.msc1767.text"] = json!("Ended");
+        event["sender"] = json!("@bob:localhost");
+    });
+
+    let mut frames = h.ctx.live_tx.subscribe();
+    let mut drain = || {
+        let mut seen = Vec::new();
+        while let Ok(frame) = frames.try_recv() {
+            match frame {
+                LiveFrame::Timeline(event) => seen.push(format!("event {}", event.event_id)),
+                LiveFrame::PollChanged(poll) => seen.push(format!("poll {}", poll.event_id)),
+                _ => {}
+            }
+        }
+        seen
+    };
+    let event = |i| format!("event {}", Harness::event_id("a", i));
+    let changed = format!("poll {start}");
+
+    // The start is not stored yet, so there is no poll to name.
+    h.sync(&[deliver("a", 7, 10)]).await;
+    assert_eq!(drain(), [event(7), event(8), event(9)]);
+
+    // Pages of 4: events 3 to 6, then 0 to 2 with the start.
+    assert!(matches!(h.backfill_page("a").await, PageOutcome::Paged));
+    assert!(h.stored("a").await.contains(&6));
+    while !h.stored("a").await.contains(&1) {
+        assert!(drain().is_empty(), "the start is still missing");
+        h.backfill_page("a").await;
+    }
+    assert_eq!(
+        drain(),
+        std::slice::from_ref(&changed),
+        "once for the whole page"
+    );
+
+    h.append("a", 1);
+    h.edit("a", 10, |event| refer(event, poll::RESPONSE_TYPES[0]));
+    h.sync(&[deliver("a", 10, 11)]).await;
+    assert_eq!(drain(), [event(10), changed.clone()]);
+
+    let room_id = matrix_sdk::ruma::RoomId::parse(h.room("a")).unwrap();
+    for (event_type, announced) in [("m.room.topic", false), ("m.room.power_levels", true)] {
+        let state = axon_store::RoomStateUpsert {
+            account_id: h.account_id,
+            room_id: room_id.as_str(),
+            event_type,
+            state_key: "",
+            event_id: "$state",
+            sender: &h.user,
+            origin_ts: 1,
+            content: Some(json!({})),
+        };
+        crate::engine::mark_room_state_changes(&h.ctx, &room_id, &state, false, false).await;
+        assert_eq!(drain().contains(&changed), announced, "{event_type}");
+    }
+    h.finish().await;
+}
+
+/// A moderator's redaction of a vote is stored before the power levels that
+/// prove it. Storing them changes the count, so it announces the poll, which
+/// has no end that would announce it otherwise.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn power_levels_that_prove_a_redaction_announce_the_poll() {
+    use axon_core::{poll, LiveFrame};
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 3);
+    let id = |i| Harness::event_id("a", i);
+    h.edit("a", 0, |event| {
+        event["type"] = json!(poll::START_TYPES[0]);
+        event["content"] = json!({
+            (poll::START_TYPES[0]): {
+                "kind": "org.matrix.msc3381.poll.disclosed",
+                "max_selections": 1,
+                "question": { "org.matrix.msc1767.text": "Q" },
+                "answers": [{ "id": "1", "org.matrix.msc1767.text": "A" }],
+            },
+            "org.matrix.msc1767.text": "Q",
+        });
+    });
+    h.edit("a", 1, |event| {
+        event["type"] = json!(poll::RESPONSE_TYPES[0]);
+        event["content"] = json!({
+            (poll::RESPONSE_TYPES[0]): { "answers": ["1"] },
+            "m.relates_to": { "rel_type": "m.reference", "event_id": id(0) },
+        });
+    });
+    h.edit("a", 2, |event| {
+        event["type"] = json!("m.room.redaction");
+        event["sender"] = json!("@mod:elsewhere");
+        event["redacts"] = json!(id(1));
+        event["content"] = json!({ "redacts": id(1) });
+    });
+    h.sync(&[deliver("a", 0, 3)]).await;
+    let voters = || async {
+        let poll = h.store.poll(h.account_id, &id(0)).await.unwrap().unwrap();
+        poll.voter_count
+    };
+    assert_eq!(voters().await, 1);
+
+    let mut frames = h.ctx.live_tx.subscribe();
+    let raw = json!({
+        "type": "m.room.power_levels",
+        "state_key": "",
+        "sender": h.user,
+        "event_id": "$power",
+        "origin_server_ts": 1_700_000_000_100_u64,
+        "content": { "users": { "@mod:elsewhere": 50 } },
+    });
+    crate::engine::persist_room_state_value(
+        serde_json::from_value(raw.clone()).unwrap(),
+        &raw,
+        &matrix_sdk::ruma::RoomId::parse(h.room("a")).unwrap(),
+        &h.client,
+        &h.ctx,
+    )
+    .await;
+    assert_eq!(voters().await, 0);
+    let mut announced = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        if let LiveFrame::PollChanged(poll) = frame {
+            announced.push(poll.event_id);
+        }
+    }
+    assert_eq!(announced, [id(0)]);
+    h.finish().await;
+}
+
 /// A page can reach an event before live sync delivers it. Nothing newer is
 /// stored, so it stays above what is.
 #[tokio::test]

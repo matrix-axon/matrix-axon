@@ -1574,6 +1574,77 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/events/{event_id}/poll": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Get a poll",
+        "description": "Read the poll that `event_id` starts (ADR 0155), with its votes counted: the\nsame object as `poll` on the timeline, plus who voted for each answer when\nthe poll is disclosed. An undisclosed poll never lists voters, and leaves out\nthe count per answer until it closes. Read again on a `poll.changed` frame.\nA 404 when the event is unknown, is not a poll start, is not decrypted, or is\nredacted.",
+        "operationId": "get_poll",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "path",
+            "description": "Matrix event id of the poll's start",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The poll",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PollDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such poll",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/events/{event_id}/reactions": {
       "get": {
         "tags": [
@@ -14303,6 +14374,17 @@
                 "format": "int64",
                 "description": "`origin_server_ts` in milliseconds."
               },
+              "poll": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PollDto",
+                    "description": "The poll this event starts, or the poll it ends (ADR 0155). Omitted on\nevery other event, on the raw `/v1/ws` live stream, and when the poll's\nstart is redacted, missing or not decrypted.\n\nOn a poll end, show the event only when `poll.end_event_id` is this\nevent: anyone can send an end, and only that one closed the poll. Never\nshow an end's own `content` as text."
+                  }
+                ]
+              },
               "prev_content": {
                 "type": [
                   "object",
@@ -14612,6 +14694,17 @@
                 "type": "integer",
                 "format": "int64",
                 "description": "`origin_server_ts` in milliseconds."
+              },
+              "poll": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PollDto",
+                    "description": "The poll this event starts or ends, as on [`EventDto`]. Omitted for an\nevent read from the homeserver. A poll end without it has nothing to show."
+                  }
+                ]
               },
               "redacted": {
                 "type": "boolean",
@@ -15069,6 +15162,96 @@
                   "type": "string"
                 },
                 "description": "The account's notification keywords, in alphabetical order. A message\ncontaining one notifies in every room that is not muted. `*` and `?`\nare wildcards, and case is ignored. A keyword another client disabled,\nor set not to notify, is left out."
+              }
+            }
+          }
+        }
+      },
+      "ApiResponse_PollDto": {
+        "type": "object",
+        "description": "Success envelope: a 2xx body is always `{ \"data\": <T> }`.",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "description": "A poll with its votes counted (ADR 0155).",
+            "required": [
+              "event_id",
+              "question",
+              "answers",
+              "kind",
+              "max_selections",
+              "my_answers",
+              "voter_count",
+              "undecryptable_count"
+            ],
+            "properties": {
+              "answers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PollAnswerDto"
+                },
+                "description": "The answers, in order. At most 20."
+              },
+              "closed_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "When the poll closed, in milliseconds since the Unix epoch. Omitted while\nit is open. A closed poll opens again if its end is redacted, or if the\nmoderator who ended someone else's poll loses the power to."
+              },
+              "end_event_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The event that closed the poll. Omitted while it is open."
+              },
+              "event_id": {
+                "type": "string",
+                "description": "The poll's start event, which votes and ends refer to."
+              },
+              "kind": {
+                "$ref": "#/components/schemas/PollKindDto",
+                "description": "Whether results show while the poll is open."
+              },
+              "max_selections": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many answers one person may pick, at least 1.",
+                "minimum": 0
+              },
+              "my_answers": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The answer IDs this account's user has picked. Empty without a vote."
+              },
+              "question": {
+                "type": "string",
+                "description": "The question as plain text, after the latest edit."
+              },
+              "thread_root": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The root of the thread the poll was started in, if any. Its closing row\nbelongs in that thread and not in the room's main view."
+              },
+              "undecryptable_count": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Events that refer to this poll and cannot be decrypted. They may be\nvotes, so above zero the results may be incomplete."
+              },
+              "voter_count": {
+                "type": "integer",
+                "format": "int64",
+                "description": "How many people have a vote that counts. Sent for every poll.",
+                "minimum": 0
               }
             }
           }
@@ -16427,6 +16610,17 @@
                   "type": "integer",
                   "format": "int64",
                   "description": "`origin_server_ts` in milliseconds."
+                },
+                "poll": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/components/schemas/PollDto",
+                      "description": "The poll this event starts, or the poll it ends (ADR 0155). Omitted on\nevery other event, on the raw `/v1/ws` live stream, and when the poll's\nstart is redacted, missing or not decrypted.\n\nOn a poll end, show the event only when `poll.end_event_id` is this\nevent: anyone can send an end, and only that one closed the poll. Never\nshow an end's own `content` as text."
+                    }
+                  ]
                 },
                 "prev_content": {
                   "type": [
@@ -19480,6 +19674,17 @@
             "format": "int64",
             "description": "`origin_server_ts` in milliseconds."
           },
+          "poll": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PollDto",
+                "description": "The poll this event starts, or the poll it ends (ADR 0155). Omitted on\nevery other event, on the raw `/v1/ws` live stream, and when the poll's\nstart is redacted, missing or not decrypted.\n\nOn a poll end, show the event only when `poll.end_event_id` is this\nevent: anyone can send an end, and only that one closed the poll. Never\nshow an end's own `content` as text."
+              }
+            ]
+          },
           "prev_content": {
             "type": [
               "object",
@@ -20249,6 +20454,17 @@
             "type": "integer",
             "format": "int64",
             "description": "`origin_server_ts` in milliseconds."
+          },
+          "poll": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PollDto",
+                "description": "The poll this event starts or ends, as on [`EventDto`]. Omitted for an\nevent read from the homeserver. A poll end without it has nothing to show."
+              }
+            ]
           },
           "redacted": {
             "type": "boolean",
@@ -21322,6 +21538,132 @@
             "type": "string"
           }
         }
+      },
+      "PollAnswerDto": {
+        "type": "object",
+        "description": "One answer of a [`PollDto`].",
+        "required": [
+          "id",
+          "text"
+        ],
+        "properties": {
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Votes for this answer. Omitted while an undisclosed poll is open.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string",
+            "description": "The ID a vote names."
+          },
+          "text": {
+            "type": "string",
+            "description": "The answer as plain text."
+          },
+          "voters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Matrix user IDs of those who voted for it, sorted, at most 1000. Only\nfrom `GET …/events/{event_id}/poll`, and only for a disclosed poll."
+          }
+        }
+      },
+      "PollDto": {
+        "type": "object",
+        "description": "A poll with its votes counted (ADR 0155).",
+        "required": [
+          "event_id",
+          "question",
+          "answers",
+          "kind",
+          "max_selections",
+          "my_answers",
+          "voter_count",
+          "undecryptable_count"
+        ],
+        "properties": {
+          "answers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PollAnswerDto"
+            },
+            "description": "The answers, in order. At most 20."
+          },
+          "closed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When the poll closed, in milliseconds since the Unix epoch. Omitted while\nit is open. A closed poll opens again if its end is redacted, or if the\nmoderator who ended someone else's poll loses the power to."
+          },
+          "end_event_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The event that closed the poll. Omitted while it is open."
+          },
+          "event_id": {
+            "type": "string",
+            "description": "The poll's start event, which votes and ends refer to."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PollKindDto",
+            "description": "Whether results show while the poll is open."
+          },
+          "max_selections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many answers one person may pick, at least 1.",
+            "minimum": 0
+          },
+          "my_answers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The answer IDs this account's user has picked. Empty without a vote."
+          },
+          "question": {
+            "type": "string",
+            "description": "The question as plain text, after the latest edit."
+          },
+          "thread_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The root of the thread the poll was started in, if any. Its closing row\nbelongs in that thread and not in the room's main view."
+          },
+          "undecryptable_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Events that refer to this poll and cannot be decrypted. They may be\nvotes, so above zero the results may be incomplete."
+          },
+          "voter_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many people have a vote that counts. Sent for every poll.",
+            "minimum": 0
+          }
+        }
+      },
+      "PollKindDto": {
+        "type": "string",
+        "description": "When a poll shows its results.",
+        "enum": [
+          "disclosed",
+          "undisclosed"
+        ]
       },
       "PortalHistoryDto": {
         "type": "object",
