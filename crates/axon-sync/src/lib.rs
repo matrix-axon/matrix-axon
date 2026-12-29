@@ -58,6 +58,7 @@ mod member_profiles;
 mod meta;
 mod notification_settings;
 mod own_identity;
+mod polls;
 mod push;
 mod reconcile;
 mod redecrypt;

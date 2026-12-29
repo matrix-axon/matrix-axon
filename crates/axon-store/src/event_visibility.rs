@@ -75,25 +75,35 @@ pub(crate) fn capture_room_redaction_proofs() -> String {
 pub(crate) fn redaction_with_current_authority(redaction: &str, target: &str) -> String {
     let identity = redaction_identity(redaction, target);
     let immutable = immutable_redaction_authority(redaction, target);
-    let sender_level = power_number(&format!("COALESCE(power.content#>ARRAY['users',{redaction}.sender], power.content->'users_default','0'::jsonb)"));
+    let power = may_redact_others(&format!("{redaction}.sender"), target);
+    format!("{identity} AND ({immutable} OR {power})")
+}
+
+/// Whether the user `sender` may currently redact other people's events in the
+/// room of `scope`, a relation with `account_id` and `room_id`: enough power, or
+/// a creator whose power is implicit. Both are SQL expressions fixed at compile
+/// time. Unlike [`redaction_with_current_authority`] this says nothing about
+/// being on the same homeserver, so it is also the rule for who may close
+/// someone else's poll (ADR 0155 section 2).
+pub(crate) fn may_redact_others(sender: &str, scope: &str) -> String {
+    let sender_level = power_number(&format!("COALESCE(power.content#>ARRAY['users',{sender}], power.content->'users_default','0'::jsonb)"));
     let redact_level = power_number("COALESCE(power.content->'redact','50'::jsonb)");
     format!(
-        "{identity} AND ({immutable} \
-             OR EXISTS (SELECT 1 FROM room_state power \
-                 WHERE power.account_id = {target}.account_id AND power.room_id = {target}.room_id \
+        "(EXISTS (SELECT 1 FROM room_state power \
+                 WHERE power.account_id = {scope}.account_id AND power.room_id = {scope}.room_id \
                    AND power.event_type = 'm.room.power_levels' AND power.state_key = '' \
                    AND power.redacted IS DISTINCT FROM true \
                    AND {sender_level} >= {redact_level}) \
              OR EXISTS (SELECT 1 FROM room_state creation \
-                 WHERE creation.account_id={target}.account_id AND creation.room_id={target}.room_id \
+                 WHERE creation.account_id={scope}.account_id AND creation.room_id={scope}.room_id \
                    AND creation.event_type='m.room.create' AND creation.state_key='' \
                    AND creation.redacted IS DISTINCT FROM true \
                    AND ((creation.content->>'room_version'='12' AND \
-                       (creation.sender={redaction}.sender OR (jsonb_typeof(creation.content->'additional_creators')='array' \
-                         AND creation.content->'additional_creators' ? {redaction}.sender))) \
-                     OR (COALESCE(creation.content->>'creator',creation.sender)={redaction}.sender \
+                       (creation.sender={sender} OR (jsonb_typeof(creation.content->'additional_creators')='array' \
+                         AND creation.content->'additional_creators' ? {sender}))) \
+                     OR (COALESCE(creation.content->>'creator',creation.sender)={sender} \
                        AND NOT EXISTS (SELECT 1 FROM room_state levels \
-                           WHERE levels.account_id={target}.account_id AND levels.room_id={target}.room_id \
+                           WHERE levels.account_id={scope}.account_id AND levels.room_id={scope}.room_id \
                              AND levels.event_type='m.room.power_levels' AND levels.state_key='')))))"
     )
 }

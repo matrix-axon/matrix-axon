@@ -33,6 +33,9 @@
 //! `notification_settings.changed` names an account whose push rules changed,
 //! from any client, or whose rooms' modes in the room list did, so open
 //! clients re-read its notification settings and the room list (ADR 0145).
+//! `poll.changed` names a poll, by its start event, whose votes, end, text or
+//! undecryptable count may have changed; a client showing it reads it again
+//! (ADR 0155).
 //!
 //! Delivery is **best-effort live tail**, not a replay: a client sees events
 //! that arrive after it connects, and uses the HTTP read API for history. The
@@ -102,6 +105,17 @@ struct EventDecryptedPayload {
     room_id: String,
     event_id: String,
     arrival_order: i64,
+}
+
+/// The `type` tag for a poll whose result may have changed (ADR 0155).
+const POLL_CHANGED: &str = "poll.changed";
+
+/// Names the poll to read again. It carries no counts.
+#[derive(Debug, Serialize)]
+struct PollChangedPayload {
+    room_id: String,
+    /// The poll's start event.
+    event_id: String,
 }
 
 /// The `type` tag for the periodic liveness beat. Carries no information: a
@@ -692,6 +706,14 @@ fn encode_frame(frame: LiveFrame) -> Result<String, serde_json::Error> {
             account_id: status.account_id,
             payload: crate::dto::MediaSendStatusDto::from(status),
         }),
+        LiveFrame::PollChanged(frame) => serde_json::to_string(&WsEnvelope {
+            kind: POLL_CHANGED,
+            account_id: frame.account_id,
+            payload: PollChangedPayload {
+                room_id: frame.room_id,
+                event_id: frame.event_id,
+            },
+        }),
         LiveFrame::PreferencesChanged(frame) => serde_json::to_string(&WsEnvelope {
             kind: PREFERENCES_CHANGED,
             // Instance-scoped. The envelope still carries `account_id` so
@@ -1166,6 +1188,22 @@ mod tests {
         assert_eq!(
             v["payload"],
             serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse", "pinned", "members"]})
+        );
+    }
+
+    #[test]
+    fn poll_changed_frame_wire_shape() {
+        let account_id = Uuid::new_v4();
+        let v = decode(LiveFrame::PollChanged(axon_core::PollChangedFrame {
+            account_id,
+            room_id: "!r:localhost".to_owned(),
+            event_id: "$poll".to_owned(),
+        }));
+        assert_eq!(v["type"], "poll.changed");
+        assert_eq!(v["account_id"], account_id.to_string());
+        assert_eq!(
+            v["payload"],
+            serde_json::json!({ "room_id": "!r:localhost", "event_id": "$poll" })
         );
     }
 

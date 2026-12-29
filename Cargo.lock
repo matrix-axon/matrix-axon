@@ -541,6 +541,7 @@ version = "0.4.1"
 dependencies = [
  "axon-core",
  "chrono",
+ "futures-util",
  "include_dir",
  "ruma-html",
  "ruma-identifiers-validation",

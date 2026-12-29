@@ -14,7 +14,7 @@ use sqlx_postgres::{PgRow, Postgres};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
-use crate::events::latest_edit_lateral;
+use crate::events::{is_folded_relation, latest_edit_lateral, sql_list};
 use crate::{Store, StoreError};
 
 /// How far back a preview looks, in timeline rows: the three 50-event pages
@@ -74,9 +74,9 @@ impl FromRow<'_, PgRow> for RoomPreview {
 
 /// One statement for every requested room. Per room, a lateral read takes the
 /// newest [`ROOM_PREVIEW_SCAN_LIMIT`] rows the timeline would show (the same
-/// strip `room_timeline` applies: no redaction events, edits or reactions as
-/// rows of their own), then the newest of them that is a non-state
-/// `m.room.message`, not redacted, whose body after its latest edit has a
+/// strip `room_timeline` applies: no redaction events, edits, reactions or poll
+/// votes as rows of their own), then the newest of them that is a non-state
+/// `m.room.message` or poll start, not redacted, whose body after its latest edit has a
 /// non-space character. That is `isPreviewEvent` in the web client, applied to
 /// what `TIMELINE_SELECT` returns. The redaction match and the edit lateral
 /// are the timeline's own fragments, so a preview never disagrees with the
@@ -89,6 +89,8 @@ impl FromRow<'_, PgRow> for RoomPreview {
 static ROOM_PREVIEWS_SQL: LazyLock<String> = LazyLock::new(|| {
     let root_redaction = crate::event_visibility::redaction_matches("rr", "e");
     let latest_edit = latest_edit_lateral();
+    let folded = is_folded_relation("tail");
+    let poll_starts = sql_list(&axon_core::poll::START_TYPES);
     format!(
         "SELECT req.account_id, req.room_id, p.event_id, p.sender, p.origin_ts, p.msgtype, \
                 left(preview.body, $4) AS body, char_length(preview.body) > $4 AS truncated, \
@@ -107,9 +109,7 @@ static ROOM_PREVIEWS_SQL: LazyLock<String> = LazyLock::new(|| {
                  SELECT tail.* FROM events tail \
                  WHERE tail.account_id = req.account_id AND tail.room_id = req.room_id \
                    AND tail.event_type <> 'm.room.redaction' \
-                   AND COALESCE(tail.relates_to->>'rel_type', '') <> 'm.replace' \
-                   AND NOT (COALESCE(tail.relates_to->>'rel_type', '') = 'm.annotation' \
-                            AND tail.event_type = 'm.reaction') \
+                   AND NOT {folded} \
                  ORDER BY tail.origin_ts DESC, tail.id DESC \
                  LIMIT $3 \
              ) e \
@@ -119,7 +119,7 @@ static ROOM_PREVIEWS_SQL: LazyLock<String> = LazyLock::new(|| {
                  LIMIT 1 \
              ) r ON TRUE \
              {latest_edit} \
-             WHERE e.event_type = 'm.room.message' \
+             WHERE e.event_type IN ('m.room.message', {poll_starts}) \
                AND e.raw_event->>'state_key' IS NULL \
                AND r.event_id IS NULL \
                AND COALESCE(edit.new_body, e.decrypted_body_text) ~ '[^[:space:]]' \

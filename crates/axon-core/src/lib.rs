@@ -21,6 +21,7 @@ pub mod media_attempt;
 pub mod member_search;
 pub mod message;
 pub mod notification_settings;
+pub mod poll;
 pub mod power_levels;
 pub mod preview_generation;
 pub mod push;
@@ -40,8 +41,8 @@ pub use error::{ConfigError, Error, Result};
 pub use live::{
     AccountDataFrame, AccountStateFrame, DeviceStateFrame, EphemeralFrame, EventDecryptedFrame,
     InviteAddedFrame, InviteRemovedFrame, LiveEvent, LiveFrame, NotificationSettingsFrame,
-    OwnIdentityFrame, PreferencesFrame, RoomDetailsFrame, RoomDisplayNameFrame, SenderTrustFrame,
-    SyncStateFrame, UnreadCountsFrame, VerificationFrame, VerificationFrameKind,
+    OwnIdentityFrame, PollChangedFrame, PreferencesFrame, RoomDetailsFrame, RoomDisplayNameFrame,
+    SenderTrustFrame, SyncStateFrame, UnreadCountsFrame, VerificationFrame, VerificationFrameKind,
 };
 pub use media::{ThumbnailMethod, ThumbnailSpec};
 pub use message::{

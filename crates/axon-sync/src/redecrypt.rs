@@ -676,6 +676,13 @@ async fn redecrypt_rows(
                         &row.event_id,
                         arrival_order,
                     );
+                    crate::polls::publish_affected(
+                        store,
+                        live_tx,
+                        account_id,
+                        std::slice::from_ref(&row.event_id),
+                    )
+                    .await;
                     summary.decrypted += 1;
                     summary.attempted_row_ids.push(row.id);
                 }
@@ -822,7 +829,7 @@ async fn recover_pending(
     };
 
     // Plaintext-derived hot columns, now available post-decryption.
-    let body_text = crate::meta::body_text(&content).map(str::to_owned);
+    let body_text = crate::meta::body_text(&event_type, &content);
     let relates_to = crate::meta::relates_to(&content);
 
     let Some(info) = decrypted_encryption_info(&decrypted) else {

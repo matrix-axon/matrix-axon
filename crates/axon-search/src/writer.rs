@@ -386,8 +386,8 @@ impl Indexer {
 /// Resolve a timeline row into the document to index, or `None` if the event
 /// should have **no** document of its own:
 ///
-/// * standalone relation events (`m.replace` edits, `m.reaction` annotations) —
-///   their text is folded into the target's document, never indexed alone;
+/// * standalone relation events (`m.replace` edits, `m.reaction` annotations, poll
+///   votes) — their text is folded into the target's document, never indexed alone;
 /// * redacted events (the projection masks the body to `None`) — unsearchable;
 /// * non-text events (no body) and empty bodies.
 ///
@@ -412,7 +412,8 @@ fn indexable(account_id: Uuid, row: TimelineRow) -> Option<IndexableEvent> {
 }
 
 /// Whether `row` is a standalone relation whose body must not be indexed on its
-/// own row: an `m.replace` edit, or an `m.reaction` annotation.
+/// own row: an `m.replace` edit, an `m.reaction` annotation, or a poll vote.
+/// `is_folded_relation` in `axon-store` is the same rule in SQL.
 fn is_standalone_relation(row: &TimelineRow) -> bool {
     let rel_type = row
         .relates_to
@@ -421,6 +422,7 @@ fn is_standalone_relation(row: &TimelineRow) -> bool {
         .and_then(|v| v.as_str());
     matches!(rel_type, Some("m.replace"))
         || (row.event_type == "m.reaction" && matches!(rel_type, Some("m.annotation")))
+        || axon_core::poll::is_response(&row.event_type)
 }
 
 #[cfg(test)]
@@ -456,6 +458,7 @@ mod tests {
             edit_count: 0,
             latest_edit_ts: None,
             reactions: None,
+            poll: None,
         }
     }
 

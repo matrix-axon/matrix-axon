@@ -22,7 +22,7 @@ use sqlx_core::row::Row;
 use sqlx_postgres::{PgRow, Postgres};
 use uuid::Uuid;
 
-use crate::events::TIMELINE_SELECT;
+use crate::events::{is_folded_relation, TIMELINE_SELECT};
 use crate::{Store, StoreError};
 
 /// The `search_meta` key whose value is the indexer's durable outbox cursor — the
@@ -102,8 +102,8 @@ impl Store {
     /// (`axon_search`'s `indexable`), so a from-scratch rebuild converges with
     /// incremental indexing: each row's `body` is the M8-resolved text (latest
     /// valid edit folded in), and standalone relation events are excluded —
-    /// `m.replace` edits (their text is folded into the target row) and
-    /// `m.reaction` annotations (no body of their own). The exclusion list here
+    /// `m.replace` edits (their text is folded into the target row), and
+    /// `m.reaction` annotations and poll votes (no body of their own). The exclusion list here
     /// must stay in lockstep with `is_standalone_relation` in `axon-search`. The
     /// `decrypted_body_text IS NOT NULL` filter is on the *base* row, so it keeps
     /// message events and drops non-text events; a redacted target still passes
@@ -121,6 +121,7 @@ impl Store {
         // `account_id`. Wrap it as `proj` and join back on the globally-unique
         // store `id` to recover `account_id`, keeping the M8 edit-collapse /
         // redaction-masking intact without duplicating that SQL here.
+        let folded = is_folded_relation("e");
         let sql = format!(
             "SELECT proj.id, ev.account_id, proj.event_id, proj.room_id, \
                     proj.sender, proj.origin_ts, proj.decrypted_body_text \
@@ -128,9 +129,7 @@ impl Store {
                  {} \
                  WHERE e.id > $1 \
                    AND e.decrypted_body_text IS NOT NULL \
-                   AND COALESCE(e.relates_to->>'rel_type', '') <> 'm.replace' \
-                   AND NOT (COALESCE(e.relates_to->>'rel_type', '') = 'm.annotation' \
-                            AND e.event_type = 'm.reaction') \
+                   AND NOT {folded} \
              ) proj \
              JOIN events ev ON ev.id = proj.id \
              WHERE proj.decrypted_body_text IS NOT NULL \

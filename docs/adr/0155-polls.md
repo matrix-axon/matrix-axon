@@ -1,6 +1,7 @@
 # ADR 0155 — Polls
 
-**Status:** Proposed.
+**Status:** Accepted ([PR 1693](https://github.com/matrix-axon/matrix-axon/pull/1693)).
+Tracked in [issue 1711](https://github.com/matrix-axon/matrix-axon/issues/1711).
 Builds on the relation handling of milestone 8, [ADR 0113](0113-remote-push-for-suspended-mobile-clients.md) and [ADR 0145](0145-notification-settings-for-rooms-and-threads.md).
 
 ## Context

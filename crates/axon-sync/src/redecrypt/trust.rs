@@ -473,6 +473,22 @@ mod tests {
             &ready_sender_key,
         )
         .await;
+        // The envelope of `$locked` refers to a poll, so decrypting it changes that
+        // poll, whatever it turns out to be (ADR 0155 section 6).
+        for sql in [
+            "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event, content) \
+             VALUES ($1, '$poll', $2, '@unknown:localhost', 1, 'm.poll.start', '{}', '{}')",
+            "UPDATE events SET raw_event = jsonb_set(raw_event, '{content,m.relates_to}', \
+                 '{\"rel_type\": \"m.reference\", \"event_id\": \"$poll\"}') \
+             WHERE account_id = $1 AND room_id = $2 AND event_id = '$locked'",
+        ] {
+            sqlx_core::query::query(sql)
+                .bind(account_id)
+                .bind(ready.as_str())
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
         // Fill the first batch with rows awaiting hydration. The next page
         // contains a ready room, and must be processed before that gap clears.
         for i in 0..126 {
@@ -568,9 +584,18 @@ mod tests {
             .unwrap()
             .is_empty());
         let mut decrypted = BTreeSet::new();
-        while let Ok(LiveFrame::EventDecrypted(frame)) = live_rx.try_recv() {
-            assert!(decrypted.insert(frame.event_id));
+        let mut polls = Vec::new();
+        while let Ok(frame) = live_rx.try_recv() {
+            match frame {
+                LiveFrame::EventDecrypted(frame) => assert!(decrypted.insert(frame.event_id)),
+                LiveFrame::PollChanged(frame) => {
+                    assert!(decrypted.contains("$locked"), "after the event's own frame");
+                    polls.push(frame.event_id);
+                }
+                other => panic!("unexpected frame: {other:?}"),
+            }
         }
+        assert_eq!(polls, ["$poll"]);
         assert_eq!(decrypted.len(), 129);
         assert!(decrypted.contains("$locked"));
         assert!(decrypted.contains("$cold-0"));

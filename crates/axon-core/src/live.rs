@@ -90,6 +90,19 @@ pub enum LiveFrame {
     /// An asynchronous media send's committed status changed (ADR 0143
     /// section 3). The payload is the status itself, the same as its `GET`.
     MediaSendUpdated(crate::media_attempt::MediaSendStatus),
+    /// Something a poll's results depend on changed (ADR 0155 section 6). A
+    /// signal naming the poll, never its counts: clients showing it read it
+    /// again.
+    PollChanged(PollChangedFrame),
+}
+
+/// Names a poll to read again (ADR 0155 section 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollChangedFrame {
+    pub account_id: Uuid,
+    pub room_id: String,
+    /// The poll's start event.
+    pub event_id: String,
 }
 
 /// Identifies an event whose stored content changed after re-decryption.
