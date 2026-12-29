@@ -72,7 +72,7 @@
 //! rules:
 //!
 //! - an event we sent counts as a read receipt (it's called the implicit read
-//!   receipt in the spec),
+//!   receipt in the spec), unless it only changes our display name or avatar,
 //! - an event which is referenced in the read receipt event content (either a
 //!   private or a public read receipt, of type unthreaded or main, to keep
 //!   maximal compatibility with thread-unaware clients),
@@ -116,11 +116,12 @@ use matrix_sdk_common::{
 use ruma::{
     EventId, OwnedEventId, OwnedUserId, RoomId, UserId,
     events::{
-        AnySyncTimelineEvent, MessageLikeEventType,
+        AnySyncTimelineEvent, MessageLikeEventType, StateEventType,
         receipt::{
             Receipt, ReceiptEventContent, ReceiptThread, ReceiptType, Receipts, UserReceipts,
         },
         relation::RelationType,
+        room::member::MembershipState,
     },
     serde::Raw,
 };
@@ -455,7 +456,8 @@ const ALL_RECEIPT_TYPES: [ReceiptType; 2] = [ReceiptType::ReadPrivate, ReceiptTy
 ///
 /// A receipt is selected if:
 ///
-/// - it's an implicit read receipt (i.e. an event we've sent),
+/// - it's an implicit read receipt (i.e. an event we've sent, other than a
+///   change of our own profile),
 /// - it's holding onto a new read receipt we've just received,
 /// - it was a pending receipt for which we found the event now.
 ///
@@ -516,7 +518,8 @@ where
             }
             // Try to find an implicit read receipt (i.e. an event sent by the
             // current user).
-            else if event.sender().as_deref() == Some(user_id) {
+            else if event.sender().as_deref() == Some(user_id) && !is_profile_change(event.raw())
+            {
                 trace!(implicit = %event_id, "found an implicit receipt; stopping search");
                 receipt = Some(event_id.to_owned());
             }
@@ -745,6 +748,35 @@ fn is_reaction_vote_or_redaction(event: &Raw<AnySyncTimelineEvent>) -> bool {
         }
         _ => false,
     }
+}
+
+/// Is the event a member changing their display name or avatar while joined?
+///
+/// Such a change is sent to every room at once, so one from the current user
+/// doesn't show that they've read any of them. Without the previous membership,
+/// the event may be a join, which does.
+fn is_profile_change(event: &Raw<AnySyncTimelineEvent>) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Content {
+        membership: MembershipState,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Unsigned {
+        prev_content: Content,
+    }
+
+    event.get_field::<StateEventType>("type").ok().flatten() == Some(StateEventType::RoomMember)
+        && event
+            .get_field::<Content>("content")
+            .ok()
+            .flatten()
+            .is_some_and(|content| content.membership == MembershipState::Join)
+        && event
+            .get_field::<Unsigned>("unsigned")
+            .ok()
+            .flatten()
+            .is_some_and(|unsigned| unsigned.prev_content.membership == MembershipState::Join)
 }
 
 /// Has the event been redacted?
@@ -1394,6 +1426,51 @@ mod tests {
         assert_eq!(receipt.unwrap(), "$2");
         // And there are no pending receipts.
         assert!(pending_receipts.is_empty());
+    }
+
+    #[test]
+    fn test_select_best_receipt_ignores_own_profile_change() {
+        let room_id = TestRoom::Default;
+        let own_user_id = user_id!("@me:localhost");
+        let f = EventFactory::new().room(room_id).sender(User::Alice);
+        let state_store = MemoryStore::new();
+        let event_filter = RoomReadReceiptEventFilter {
+            room_id: room_id.into(),
+            with_threading_support: false,
+            state_store: &state_store,
+        };
+
+        // The previous membership tells a profile change from a join.
+        for (previous, expected) in
+            [(Some("join"), None), (Some("invite"), Some("$2")), (None, Some("$2"))]
+        {
+            let mut member = json!({
+                "type": "m.room.member",
+                "state_key": own_user_id,
+                "event_id": "$2",
+                "sender": own_user_id,
+                "origin_server_ts": 1,
+                "content": { "membership": "join", "displayname": "New name" },
+            });
+            if let Some(previous) = previous {
+                member["unsigned"] = json!({ "prev_content": { "membership": previous } });
+            }
+            let mut linked_chunk = EventLinkedChunk::new();
+            linked_chunk.push_events(vec![
+                f.text_msg("Event 1").event_id(event_id!("$1")).into_event(),
+                TimelineEvent::from_plaintext(Raw::new(&member).unwrap().cast_unchecked()),
+            ]);
+
+            let receipt = select_best_receipt(
+                own_user_id,
+                &linked_chunk,
+                &event_filter,
+                &mut RingBuffer::new(NonZeroUsize::new(16).unwrap()),
+                None,
+                None,
+            );
+            assert_eq!(receipt.as_ref().map(|id| id.as_str()), expected, "{previous:?}");
+        }
     }
 
     #[test]

@@ -53,6 +53,7 @@ use crate::manager::ClientManager;
 use crate::matrix_oauth;
 use crate::matrix_oauth_acquire::MatrixOAuthAcquireEngine;
 use crate::matrix_oauth_grant::{MatrixOAuthGrantEngine, MatrixOAuthGrantRegistry};
+use crate::receipt_settle::HeldRooms;
 use crate::redecrypt;
 use crate::session_rejection::{self, SessionRejection};
 use crate::sync_health::SyncHealth;
@@ -2165,6 +2166,18 @@ async fn pending_receipts_stale(evidence: &impl ReceiptEvidence, receipts: &Rece
     evidence.in_chunk(active).await && evidence.all_precede(active, &receipts.pending).await
 }
 
+/// Whether `room`'s unmatched receipts no longer hold a rise in its counts:
+/// there are none, or they are all stale.
+pub(crate) async fn receipts_release(room: &Room, store: &Store, account_id: Uuid) -> bool {
+    let (_, receipts) = UnreadCountsSnapshot::from_room(room);
+    let evidence = RoomReceiptEvidence {
+        room,
+        store,
+        account_id,
+    };
+    receipts.settled() || pending_receipts_stale(&evidence, &receipts).await
+}
+
 /// [`ReceiptEvidence`] for a live room: matrix-sdk's event cache for the chunk,
 /// axon's `events` table for the ordering.
 struct RoomReceiptEvidence<'a> {
@@ -3703,7 +3716,7 @@ pub(crate) enum UnreadAfter {
 
 /// The unread counts the watcher would persist for `room` right now.
 ///
-/// This does not write. A not-joined room is [`UnreadAfter::NotJoined`].
+/// This does not write counts. A not-joined room is [`UnreadAfter::NotJoined`].
 /// [`capture_unread_counts`] is the only caller, and it publishes a count
 /// only for [`UnreadAfter::Ready`]. A held increase is not a push observation.
 ///
@@ -3711,13 +3724,15 @@ pub(crate) enum UnreadAfter {
 /// matrix-sdk counts it from the same fallback anchor as the badge counts. A
 /// rise in it alone is held by keeping the cached message count, not by
 /// holding the whole capture, so a badge count that falls in the same capture
-/// still lands.
+/// still lands. Either way the room is queued on `held`, whose worker loads the
+/// events its receipts name, so that the hold ends.
 pub(crate) async fn unread_after(
     room: &Room,
     store: &Store,
     account_id: Uuid,
     cached: Option<UnreadCountsSnapshot>,
     gone_upstream: bool,
+    held: &HeldRooms,
 ) -> UnreadAfter {
     if room.state() != RoomState::Joined {
         return UnreadAfter::NotJoined;
@@ -3757,6 +3772,7 @@ pub(crate) async fn unread_after(
                 pending = ?receipts.pending,
                 "holding unread-count increase: matrix-sdk has unmatched read receipts for this room"
             );
+            held.hold(room);
             return hold_unread_increase(cached, snapshot);
         }
         // A badge release is rare and worth seeing at the default level. A
@@ -3824,6 +3840,7 @@ async fn capture_unread_counts(
     live_tx: &broadcast::Sender<LiveFrame>,
     last: &Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>,
     gone_upstream: &Mutex<HashSet<OwnedRoomId>>,
+    held: &HeldRooms,
 ) -> Option<(u64, u64)> {
     let room_id = room.room_id();
     let cached = last
@@ -3838,7 +3855,7 @@ async fn capture_unread_counts(
     // Holdback, tombstone zeroing, and the gone-upstream pin live in
     // `unread_after`. A held increase returns here without a publish.
     let UnreadAfter::Ready { counts: snapshot } =
-        unread_after(room, store, account_id, cached, gone).await
+        unread_after(room, store, account_id, cached, gone, held).await
     else {
         return None;
     };
@@ -3875,10 +3892,12 @@ fn badge_counts_changed(
     cached.map(UnreadCountsSnapshot::pair) != Some(snapshot.pair())
 }
 
-/// Cache, gone-upstream set, and push ingress shared by the unread sweeps.
+/// Cache, gone-upstream set, held rooms, and push ingress shared by the unread
+/// sweeps.
 struct UnreadPush {
     last: Arc<Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>>,
     gone: Arc<Mutex<HashSet<OwnedRoomId>>>,
+    held: HeldRooms,
     push: crate::push::PushIngress,
 }
 
@@ -3964,9 +3983,11 @@ async fn sweep_unread_counts(
             let push = push.clone();
             let last = Arc::clone(&last);
             let gone = Arc::clone(&gone);
+            let held = &unread.held;
             async move {
                 if let Some(pair) =
-                    capture_unread_counts(&room, store, account_id, live_tx, &last, &gone).await
+                    capture_unread_counts(&room, store, account_id, live_tx, &last, &gone, held)
+                        .await
                 {
                     push.observe(crate::push::count_observation(
                         account_id,
@@ -4287,7 +4308,7 @@ async fn reconcile_upstream_rooms(
 /// update for a room self-heals the next time anything about that room
 /// changes, backstopped by a periodic full re-sweep. Runs until `cancel`
 /// fires or the update stream closes.
-async fn watch_unread_counts(
+pub(crate) async fn watch_unread_counts(
     client: Client,
     gate: Arc<HomeserverGate>,
     store: Store,
@@ -4311,10 +4332,48 @@ async fn watch_unread_counts(
                     HashSet::new()
                 }),
         )),
+        held: HeldRooms::default(),
         push,
     };
+    // Beside the watcher rather than in its loop: a page can take a minute. The
+    // worker is told to stop and waited for, never dropped, because it may be
+    // writing a page to the SDK's event cache.
+    let worker_cancel = cancel.child_token();
+    let holds = crate::receipt_settle::ReceiptHolds {
+        store: &store,
+        account_id,
+    };
+    tokio::join!(
+        async {
+            watch_unread_updates(
+                &client, &gate, &store, account_id, &live_tx, &cancel, &unread,
+            )
+            .await;
+            worker_cancel.cancel();
+        },
+        crate::receipt_settle::run(
+            &client,
+            &gate,
+            account_id,
+            &unread.held,
+            &holds,
+            &worker_cancel,
+        ),
+    );
+}
+
+/// The body of [`watch_unread_counts`], once its caches are seeded.
+async fn watch_unread_updates(
+    client: &Client,
+    gate: &Arc<HomeserverGate>,
+    store: &Store,
+    account_id: Uuid,
+    live_tx: &broadcast::Sender<LiveFrame>,
+    cancel: &CancellationToken,
+    unread: &UnreadPush,
+) {
     let mut updates = client.room_info_notable_update_receiver();
-    sweep_unread_counts(&client, &store, account_id, &live_tx, &unread, false).await;
+    sweep_unread_counts(client, store, account_id, live_tx, unread, false).await;
 
     // The first tick of `interval` fires immediately; defer it by one period
     // so the resweep timer doesn't immediately re-run what the startup sweep
@@ -4334,7 +4393,7 @@ async fn watch_unread_counts(
                 // follows rather than waiting five more minutes, and a room
                 // whose row was cleared since the last pass stops being
                 // suppressed in the same window.
-                reconcile_upstream_rooms(&client, &gate, &store, account_id, &cancel).await;
+                reconcile_upstream_rooms(client, gate, store, account_id, cancel).await;
                 // `reconcile_upstream_rooms` returns on cancellation rather than
                 // finishing its backlog, so re-check before starting the two
                 // steps that follow: a store read plus a full sweep of up to
@@ -4350,15 +4409,15 @@ async fn watch_unread_counts(
                 apply_gone_upstream_refresh(
                     &unread.gone,
                     account_id,
-                    read_gone_upstream_rooms(&store, account_id).await,
+                    read_gone_upstream_rooms(store, account_id).await,
                 );
-                sweep_unread_counts(&client, &store, account_id, &live_tx, &unread, true).await;
+                sweep_unread_counts(client, store, account_id, live_tx, unread, true).await;
             }
             update = updates.recv() => match update {
                 Ok(update) => {
                     if let Some(room) = client.get_room(&update.room_id) {
                         if let Some(pair) = capture_unread_counts(
-                            &room, &store, account_id, &live_tx, &unread.last, &unread.gone,
+                            &room, store, account_id, live_tx, &unread.last, &unread.gone, &unread.held,
                         )
                         .await
                         {

@@ -622,6 +622,14 @@ impl Room {
         let request = options.into_request(room_id);
         let http_response = self.client.send(request).await?;
 
+        self.decrypt_messages(http_response).await
+    }
+
+    /// Decrypt what a `/messages` request returned, as far as possible.
+    pub(crate) async fn decrypt_messages(
+        &self,
+        http_response: ruma::api::client::message::get_message_events::v3::Response,
+    ) -> Result<Messages> {
         let push_ctx = self.push_context().await?;
         let chunk = join_all(
             http_response.chunk.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx.as_ref())),

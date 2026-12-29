@@ -1886,7 +1886,7 @@ impl Store {
     }
 
     /// Whether every event in `candidates` is held for this account in `room_id`
-    /// and strictly precedes `anchor` in **both** arrival order (`id`) and
+    /// and strictly precedes `anchor` in **both** arrival order and
     /// `origin_ts`. False when `anchor` or any candidate is unknown, or when
     /// `candidates` is empty.
     ///
@@ -1894,7 +1894,10 @@ impl Store {
     /// older than the room's active receipt, so it cannot move the read
     /// position) from one that may be *newer* than it (issue #507). Requiring
     /// both orders to agree keeps a bridge-backfilled event — old by
-    /// `origin_ts`, new by arrival — from being judged stale.
+    /// `origin_ts`, new by arrival — from being judged stale. Arrival is
+    /// `arrival_order` where a row has one, not `id`: history that Axon pages in after a join has
+    /// higher ids than the join it precedes (#1612), and comparing those kept
+    /// the room's unread count at 0 for good (#1313).
     pub async fn events_precede(
         &self,
         account_id: Uuid,
@@ -1910,7 +1913,8 @@ impl Store {
              FROM events a \
              JOIN events p ON p.account_id = a.account_id AND p.room_id = a.room_id \
              WHERE a.account_id = $1 AND a.room_id = $2 AND a.event_id = $3 \
-               AND p.event_id = ANY($4) AND p.id < a.id AND p.origin_ts < a.origin_ts",
+               AND p.event_id = ANY($4) AND p.origin_ts < a.origin_ts \
+               AND COALESCE(p.arrival_order, p.id) < COALESCE(a.arrival_order, a.id)",
         )
         .bind(account_id)
         .bind(room_id)

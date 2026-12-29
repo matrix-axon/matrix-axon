@@ -1,9 +1,14 @@
-//! Reactions, poll votes and redactions must not count as unread (#1639).
+//! Reactions, poll votes and redactions must not count as unread (#1639), and
+//! the user's own profile changes must not count as reading a room (#1313).
 //!
 //! The "All messages" setting is a room push rule, which matches every event
 //! type in the room. Removing a reaction sends an `m.room.redaction`, which no
 //! default rule silences, so without `matrix-sdk-unread-reactions.patch` it
 //! raises the room's badge although there is nothing new to read.
+//!
+//! A new display name or avatar sends an `m.room.member` to every joined room,
+//! and matrix-sdk takes any event from the user as a read position, so without
+//! `matrix-sdk-profile-change-receipt.patch` it marks them all read.
 //!
 //! Each case is a room set to "All messages". Its timeline is a message from
 //! this account, which reads the room up to there, then the case's events,
@@ -75,6 +80,16 @@ fn cases() -> Vec<Case> {
         let mut event = event("$case", "m.room.redaction", json!({ "redacts": target }));
         event["redacts"] = json!(target);
         event
+    };
+    // An unread message, then this account's own membership event.
+    let unread_then_own_member = |previous: Option<&str>| {
+        let mut own = state("m.room.member", ME, ME, json!({ "membership": "join" }));
+        own["event_id"] = json!("$own-member");
+        if let Some(previous) = previous {
+            own["unsigned"] = json!({ "prev_content": { "membership": previous } });
+        }
+        let text = json!({ "msgtype": "m.text", "body": "hi" });
+        vec![event("$case", "m.room.message", text), own]
     };
     vec![
         Case {
@@ -163,6 +178,22 @@ fn cases() -> Vec<Case> {
             events: vec![redaction("$long-gone")],
             counts: (0, 0, 0),
         },
+        Case {
+            name: "own-profile-change",
+            events: unread_then_own_member(Some("join")),
+            counts: (1, 0, 1),
+        },
+        // Joining a room does read what came before.
+        Case {
+            name: "own-rejoin",
+            events: unread_then_own_member(Some("leave")),
+            counts: (0, 0, 0),
+        },
+        Case {
+            name: "own-join",
+            events: unread_then_own_member(None),
+            counts: (0, 0, 0),
+        },
     ]
 }
 
@@ -191,7 +222,7 @@ fn room(case: &Case) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reactions_votes_and_redactions_are_not_unread_in_an_all_messages_room() {
+async fn only_new_messages_are_unread_in_an_all_messages_room() {
     let cases = cases();
     let mut rules = Ruleset::server_default(user_id!("@me:localhost"));
     // Not every homeserver supplies the MSC3930 rule, which silences votes

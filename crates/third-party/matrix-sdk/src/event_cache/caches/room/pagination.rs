@@ -25,14 +25,14 @@ use std::{
     task::{Context, Poll},
 };
 
-use eyeball::{SharedObservable, Subscriber};
+use eyeball::{ObservableWriteGuard, SharedObservable, Subscriber};
 use futures_core::{Stream, ready};
 use matrix_sdk_base::{
     event_cache::{Event, Gap},
     linked_chunk::{ChunkContent, LinkedChunkId, Update},
 };
 use pin_project_lite::pin_project;
-use ruma::api::Direction;
+use ruma::api::{Direction, client::message::get_message_events};
 use tracing::{error, trace};
 
 pub use super::super::pagination::PaginationStatus;
@@ -44,7 +44,8 @@ use super::{
         },
         TimelineVectorDiffs,
         pagination::{
-            BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, PaginatedCache, Pagination,
+            BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, LoadedOrGap, PaginatedCache,
+            Pagination,
         },
     },
     RoomEventCacheInner, RoomEventCacheUpdate,
@@ -140,6 +141,93 @@ impl RoomPagination {
     /// sync, if we haven't done that before.
     pub async fn run_backwards_once(&self, batch_size: u16) -> Result<BackPaginationOutcome> {
         self.0.run_backwards_once(batch_size).await
+    }
+
+    /// Like [`Self::run_backwards_once`], but `send` sends the `/messages`
+    /// request, and everything runs in this future instead of in a shared
+    /// background task. So the caller decides how the request is retried and
+    /// when it is given up: if `send` fails, nothing is left running and the
+    /// cache is as it was.
+    ///
+    /// Do not drop this future once `send` has succeeded, since that can stop it
+    /// between a change to the cache in memory and the same change to its
+    /// storage.
+    ///
+    /// Observers of [`Self::status`] only learn about the outcome, not that a
+    /// pagination is running.
+    pub async fn run_backwards_once_with<F, Fut, E>(
+        &self,
+        batch_size: u16,
+        mut send: F,
+    ) -> std::result::Result<BackPaginationOutcome, E>
+    where
+        F: FnMut(get_message_events::v3::Request) -> Fut,
+        Fut: Future<Output = std::result::Result<get_message_events::v3::Response, E>>,
+        E: From<EventCacheError>,
+    {
+        let cache = &self.0.cache;
+
+        loop {
+            if matches!(
+                cache.status().get(),
+                SharedPaginationStatus::Idle { hit_timeline_start: true }
+            ) {
+                return Ok(BackPaginationOutcome {
+                    reached_start: true,
+                    events: Vec::new(),
+                    from_network: false,
+                });
+            }
+
+            let outcome = match self.0.load_until_gap().await? {
+                LoadedOrGap::Loaded(outcome) => outcome,
+                LoadedOrGap::Gap { prev_token } => {
+                    let Some(room) = cache.weak_room.get() else {
+                        // The client is shutting down.
+                        return Ok(BackPaginationOutcome {
+                            reached_start: false,
+                            events: Vec::new(),
+                            from_network: false,
+                        });
+                    };
+
+                    let mut request =
+                        get_message_events::v3::Request::backward(room.room_id().to_owned());
+                    request.from = prev_token.clone();
+                    request.limit = batch_size.into();
+
+                    let response = send(request).await?;
+                    let messages = room
+                        .decrypt_messages(response)
+                        .await
+                        .map_err(|err| EventCacheError::PaginationError(Arc::new(err)))?;
+
+                    let Some(outcome) = cache
+                        .conclude_backwards_pagination_from_network(
+                            messages.chunk,
+                            prev_token,
+                            messages.end,
+                        )
+                        .await?
+                    else {
+                        // The timeline was reset during the request.
+                        continue;
+                    };
+                    outcome
+                }
+            };
+
+            let mut status = cache.status().write();
+            if matches!(*status, SharedPaginationStatus::Idle { .. }) {
+                ObservableWriteGuard::set(
+                    &mut status,
+                    SharedPaginationStatus::Idle { hit_timeline_start: outcome.reached_start },
+                );
+            }
+            drop(status);
+
+            return Ok(outcome);
+        }
     }
 
     /// Returns a subscriber to the pagination status.
