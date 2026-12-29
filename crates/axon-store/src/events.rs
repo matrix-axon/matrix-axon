@@ -1861,6 +1861,18 @@ impl Store {
         account_id: Uuid,
         event_id: &str,
     ) -> Result<Option<TimelineRow>, StoreError> {
+        let row = self.get_event_without_poll(account_id, event_id).await?;
+        self.with_poll(account_id, row).await
+    }
+
+    /// [`get_event`](Self::get_event) without [`TimelineRow::poll`], for callers
+    /// that don't show the event. The search indexer reads a poll's start again
+    /// for every vote, and counting them all each time could hold up the index.
+    pub async fn get_event_without_poll(
+        &self,
+        account_id: Uuid,
+        event_id: &str,
+    ) -> Result<Option<TimelineRow>, StoreError> {
         let sql = format!(
             "{} WHERE e.account_id = $1 AND e.event_id = $2",
             TIMELINE_SELECT.as_str()
@@ -1870,7 +1882,7 @@ impl Store {
             .bind(event_id)
             .fetch_optional(&self.read_pool)
             .await?;
-        self.with_poll(account_id, row).await
+        Ok(row)
     }
 
     /// Whether every event in `candidates` is held for this account in `room_id`

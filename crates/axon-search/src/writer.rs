@@ -290,7 +290,11 @@ impl Indexer {
     /// so a relation/redaction that lands before its target self-heals once the target
     /// arrives and re-enqueues.
     async fn apply_event(&self, account_id: Uuid, event_id: &str) -> Result<(), SearchError> {
-        match self.store.get_event(account_id, event_id).await? {
+        match self
+            .store
+            .get_event_without_poll(account_id, event_id)
+            .await?
+        {
             Some(row) => match indexable(account_id, row) {
                 Some(ev) => self.schema.upsert(&self.writer, &ev)?,
                 None => self.schema.delete(&self.writer, account_id, event_id),

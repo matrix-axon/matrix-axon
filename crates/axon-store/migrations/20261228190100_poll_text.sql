@@ -90,7 +90,7 @@ INSERT INTO search_outbox (account_id, event_id)
 SELECT account_id, event_id FROM poll_text_changed;
 
 -- A room's activity follows its newest event with text, so it can move in either
--- direction. Same rule as `Store::rebuild_room_summaries`, but in place: the
+-- direction, or stay on an event that now has text or no longer does. Same rule as `Store::rebuild_room_summaries`, but in place: the
 -- other columns of the row are not derived from `events`.
 UPDATE room_summaries s
 SET last_activity_ts = newest.origin_ts,
@@ -114,7 +114,8 @@ CROSS JOIN LATERAL (
     ORDER BY is_content DESC LIMIT 1
 ) newest
 WHERE s.account_id = changed.account_id AND s.room_id = changed.room_id
-  AND s.last_event_row_id IS DISTINCT FROM newest.id;
+  AND (s.last_event_row_id, s.last_activity_is_content)
+      IS DISTINCT FROM (newest.id, newest.is_content);
 
 DROP FUNCTION poll_text_migration_poll(JSONB);
 DROP FUNCTION poll_text_migration_plain(JSONB);

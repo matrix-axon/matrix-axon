@@ -1919,6 +1919,76 @@ async fn a_poll_is_announced_when_its_result_may_have_changed() {
     h.finish().await;
 }
 
+/// A moderator's redaction of a vote is stored before the power levels that
+/// prove it. Storing them changes the count, so it announces the poll, which
+/// has no end that would announce it otherwise.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn power_levels_that_prove_a_redaction_announce_the_poll() {
+    use axon_core::{poll, LiveFrame};
+    let mut h = Harness::new(&["a"]).await;
+    h.append("a", 3);
+    let id = |i| Harness::event_id("a", i);
+    h.edit("a", 0, |event| {
+        event["type"] = json!(poll::START_TYPES[0]);
+        event["content"] = json!({
+            (poll::START_TYPES[0]): {
+                "kind": "org.matrix.msc3381.poll.disclosed",
+                "max_selections": 1,
+                "question": { "org.matrix.msc1767.text": "Q" },
+                "answers": [{ "id": "1", "org.matrix.msc1767.text": "A" }],
+            },
+            "org.matrix.msc1767.text": "Q",
+        });
+    });
+    h.edit("a", 1, |event| {
+        event["type"] = json!(poll::RESPONSE_TYPES[0]);
+        event["content"] = json!({
+            (poll::RESPONSE_TYPES[0]): { "answers": ["1"] },
+            "m.relates_to": { "rel_type": "m.reference", "event_id": id(0) },
+        });
+    });
+    h.edit("a", 2, |event| {
+        event["type"] = json!("m.room.redaction");
+        event["sender"] = json!("@mod:elsewhere");
+        event["redacts"] = json!(id(1));
+        event["content"] = json!({ "redacts": id(1) });
+    });
+    h.sync(&[deliver("a", 0, 3)]).await;
+    let voters = || async {
+        let poll = h.store.poll(h.account_id, &id(0)).await.unwrap().unwrap();
+        poll.voter_count
+    };
+    assert_eq!(voters().await, 1);
+
+    let mut frames = h.ctx.live_tx.subscribe();
+    let raw = json!({
+        "type": "m.room.power_levels",
+        "state_key": "",
+        "sender": h.user,
+        "event_id": "$power",
+        "origin_server_ts": 1_700_000_000_100_u64,
+        "content": { "users": { "@mod:elsewhere": 50 } },
+    });
+    crate::engine::persist_room_state_value(
+        serde_json::from_value(raw.clone()).unwrap(),
+        &raw,
+        &matrix_sdk::ruma::RoomId::parse(h.room("a")).unwrap(),
+        &h.client,
+        &h.ctx,
+    )
+    .await;
+    assert_eq!(voters().await, 0);
+    let mut announced = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        if let LiveFrame::PollChanged(poll) = frame {
+            announced.push(poll.event_id);
+        }
+    }
+    assert_eq!(announced, [id(0)]);
+    h.finish().await;
+}
+
 /// A page can reach an event before live sync delivers it. Nothing newer is
 /// stored, so it stays above what is.
 #[tokio::test]

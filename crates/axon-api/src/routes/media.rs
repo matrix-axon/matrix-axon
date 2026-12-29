@@ -888,7 +888,7 @@ async fn resolve_event_media_content(
     mxc_url: &str,
 ) -> Result<Value, ApiError> {
     let not_found = || ApiError::from(MediaError::NotFound(mxc_url.to_owned()));
-    let content = match store.get_event(account_id, event_id).await? {
+    let content = match store.get_event_without_poll(account_id, event_id).await? {
         // `get_event` reads the row as the timeline shows it, its latest valid
         // edit applied, so this is the content the card shows: an edit that
         // names new media serves it, and media it replaced is no longer this

@@ -615,6 +615,64 @@ async fn the_end_of_a_threaded_poll_is_in_its_thread() {
     room.cleanup().await;
 }
 
+/// A moderator's redaction can be stored before the power levels that prove it.
+/// The write that proves it names the event, so its poll can be announced.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_power_level_write_names_the_poll_events_it_proves_redacted() {
+    let room = Room::new("poll-proof").await;
+    let poll = room.send(CREATOR, 100, START, start(DISCLOSED, 1)).await;
+    let vote = room.vote(BOB, 110, &poll, &["a"]).await;
+    let message = insert_message(&room.store, room.account, &room.id, 111, "hi").await;
+    let moderator = "@mod:elsewhere";
+    room.redact(moderator, 120, &vote).await;
+    room.redact(moderator, 121, &message).await;
+    assert_eq!(room.poll(&poll).await.voter_count, 1);
+
+    let power = |event_id| RoomStateUpsert {
+        account_id: room.account,
+        room_id: &room.id,
+        event_type: "m.room.power_levels",
+        state_key: "",
+        event_id,
+        sender: CREATOR,
+        origin_ts: 130,
+        content: Some(json!({ "users": { moderator: 50 } })),
+    };
+    for (event_id, expected) in [("$power", vec![vote.clone()]), ("$again", vec![])] {
+        let changes = room
+            .store
+            .upsert_room_state_with_redaction_and_purge(
+                &power(event_id),
+                None,
+                axon_store::RoomStateRedaction::Unknown,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(changes.redacted_poll_events, expected, "{event_id}");
+    }
+    assert_eq!(room.poll(&poll).await.voter_count, 0);
+    assert_eq!(room.affected(&vote).await, [poll]);
+    room.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_read_for_indexing_has_the_text_and_no_tally() {
+    let room = Room::new("poll-index").await;
+    let poll = room.send(CREATOR, 100, START, start(DISCLOSED, 1)).await;
+    let read = room
+        .store
+        .get_event_without_poll(room.account, &poll)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read.decrypted_body_text.is_some());
+    assert!(read.poll.is_none());
+    room.cleanup().await;
+}
+
 /// The poll reads stay on their partial indexes, with other scans made
 /// unattractive so a tiny test table does not decide the plan.
 #[tokio::test]
@@ -737,6 +795,23 @@ async fn poll_text_migration_matches_ingestion() {
     .execute(&pool)
     .await
     .unwrap();
+    // A room whose newest event was the poll already: only the flag is wrong.
+    let quiet = "!quiet:localhost";
+    let only = room
+        .send_in(quiet, CREATOR, 600, START, start(DISCLOSED, 1))
+        .await;
+    for sql in [
+        "UPDATE events SET decrypted_body_text = NULL WHERE account_id = $1 AND room_id = $2",
+        "UPDATE room_summaries SET last_activity_is_content = false \
+         WHERE account_id = $1 AND room_id = $2",
+    ] {
+        sqlx_core::query::query(sql)
+            .bind(room.account)
+            .bind(quiet)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     let queued = room.store.search_outbox_high_water().await.unwrap();
 
     let mut tx = pool.begin().await.unwrap();
@@ -759,14 +834,18 @@ async fn poll_text_migration_matches_ingestion() {
     }
     let outbox = room.store.drain_search_outbox(queued, 1000).await.unwrap();
     assert!(outbox.iter().any(|entry| entry.event_id == end_id));
-    let (last, is_content): (String, bool) = sqlx_core::query_as::query_as(
-        "SELECT last_event_id, last_activity_is_content FROM room_summaries WHERE account_id = $1",
-    )
-    .bind(room.account)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     let newest_with_text = expected.iter().rfind(|(_, text)| text.is_some()).unwrap();
-    assert_eq!((&last, is_content), (&newest_with_text.0, true));
+    for (room_id, newest) in [(room.id.as_str(), &newest_with_text.0), (quiet, &only)] {
+        let (last, is_content): (String, bool) = sqlx_core::query_as::query_as(
+            "SELECT last_event_id, last_activity_is_content FROM room_summaries \
+             WHERE account_id = $1 AND room_id = $2",
+        )
+        .bind(room.account)
+        .bind(room_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((&last, is_content), (newest, true), "{room_id}");
+    }
     room.cleanup().await;
 }

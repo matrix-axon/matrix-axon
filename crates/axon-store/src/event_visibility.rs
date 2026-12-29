@@ -1,10 +1,12 @@
 //! Shared room and redaction predicates for timeline and media reads.
 
+use axon_core::poll;
 use sqlx_core::transaction::Transaction;
 use sqlx_postgres::Postgres;
 use std::{future::Future, time::Duration};
 use uuid::Uuid;
 
+use crate::events::sql_list;
 use crate::StoreError;
 
 pub(crate) async fn media_authorization<T>(
@@ -45,8 +47,11 @@ pub(crate) async fn lock_redaction_scope(
 
 /// Capture newly provable redactions of any event type after authority state
 /// arrives. Existing evidence is append-only: a later demotion never revokes it.
+/// Returns the redacted events that may have counted toward a poll.
 pub(crate) fn capture_room_redaction_proofs() -> String {
     let valid = redaction_with_current_authority("redaction", "target");
+    let poll_types = [poll::START_TYPES, poll::RESPONSE_TYPES, poll::END_TYPES].concat();
+    let poll_types = sql_list(&poll_types);
     format!(
         "WITH proven AS ( \
          INSERT INTO event_redaction_proofs (account_id,room_id,redaction_event_id,target_event_id) \
@@ -59,12 +64,14 @@ pub(crate) fn capture_room_redaction_proofs() -> String {
              WHERE proof.account_id=redaction.account_id AND proof.redaction_event_id=redaction.event_id) \
            AND {valid} ON CONFLICT DO NOTHING RETURNING account_id,target_event_id \
          ), affected AS ( \
-           SELECT target.account_id,target.event_id,target.relates_to FROM proven \
+           SELECT target.account_id,target.event_id,target.event_type,target.relates_to FROM proven \
            JOIN events target ON target.account_id=proven.account_id AND target.event_id=proven.target_event_id \
-         ) INSERT INTO search_outbox (account_id,event_id) \
+         ), queued AS ( \
+           INSERT INTO search_outbox (account_id,event_id) \
            SELECT account_id,event_id FROM affected UNION \
            SELECT account_id,relates_to->>'event_id' FROM affected \
-           WHERE relates_to->>'event_id' IS NOT NULL"
+           WHERE relates_to->>'event_id' IS NOT NULL \
+         ) SELECT event_id FROM affected WHERE event_type IN ('m.room.encrypted', {poll_types})"
     )
 }
 

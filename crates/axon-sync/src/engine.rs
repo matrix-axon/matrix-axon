@@ -1707,6 +1707,14 @@ pub(crate) async fn persist_room_state_value(
                 )
                 .await;
             }
+            // Redactions stored before the state that proves them.
+            crate::polls::publish_affected(
+                &ctx.store,
+                &ctx.live_tx,
+                ctx.account_id,
+                &changes.redacted_poll_events,
+            )
+            .await;
         }
     }
 
