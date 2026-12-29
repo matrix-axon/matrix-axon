@@ -1689,6 +1689,34 @@ async fn events_precede_requires_both_orders_and_known_events() {
     // Arrived after the anchor but stamped before it: a bridge backfill.
     let backfilled = insert_message(&store, account_id, &room_id, 1_500, "backfilled").await;
     let newer = insert_message(&store, account_id, &room_id, 3_000, "newer").await;
+    // Paged in from history after the anchor, so its id is higher, but placed
+    // below the anchor (#1612). A receipt that names one is stale (#1313).
+    let paged = format!("$paged-{}:localhost", Uuid::new_v4());
+    let anchor_position = store
+        .positions_before(account_id, std::slice::from_ref(&anchor))
+        .await
+        .expect("positions")[&anchor];
+    let row = store
+        .upsert_event_outcome(
+            &NewEvent {
+                event_id: &paged,
+                room_id: &room_id,
+                account_id,
+                sender: "@alice:localhost",
+                origin_ts: 1_800,
+                event_type: "m.room.message",
+                content: Some(json!({ "msgtype": "m.text", "body": "paged" })),
+                raw_event: json!({ "type": "m.room.message", "event_id": paged }),
+                megolm_session_id: None,
+                redacts: None,
+                relates_to: None,
+                decrypted_body_text: Some("paged"),
+            },
+            Some(anchor_position),
+        )
+        .await
+        .expect("paged event");
+    assert!(row.id > anchor_position + 1, "stored after the anchor");
     let unknown = format!("$missing-{}:localhost", Uuid::new_v4());
 
     let precede = |candidates: Vec<String>| {
@@ -1710,6 +1738,7 @@ async fn events_precede_requires_both_orders_and_known_events() {
     );
     assert!(!precede(vec![newer.clone()]).await, "newer on both orders");
     assert!(!precede(vec![backfilled]).await, "older by origin_ts only");
+    assert!(precede(vec![paged]).await, "older history paged in later");
     assert!(!precede(vec![early]).await, "older by arrival order only");
     assert!(
         !precede(vec![old.clone(), unknown.clone()]).await,
