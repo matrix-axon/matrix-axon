@@ -6795,6 +6795,10 @@ kbd {
   margin-block-start: 0.25rem;
 }
 
+.search-context-body {
+  white-space: pre-wrap;
+}
+
 .search-hit-meta {
   display: flex;
   flex-wrap: wrap;

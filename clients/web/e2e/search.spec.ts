@@ -442,7 +442,10 @@ test('show context can be toggled before or after a search', async ({
     hit,
     event('previous', 'Most recent older message'),
     { ...event('state', 'State event'), type: 'm.room.name', state_key: '' },
-    event('earlier', 'Second older message ' + 'longword'.repeat(30)),
+    event(
+      'earlier',
+      `Second older message ${'longword'.repeat(30)}\nEnd of the older message.`,
+    ),
     event('too-old', 'Outside the older window'),
   ]
   const newer = [
@@ -487,7 +490,7 @@ test('show context can be toggled before or after a search', async ({
   const after = search.getByRole('list', { name: 'Messages after the match' })
   const match = search.getByRole('link', { name: /needle match/ })
   await expect(before.getByRole('listitem')).toHaveText([
-    /Second older message/,
+    /Second older message.*End of the older message\./s,
     /Most recent older message/,
   ])
   await expect(after.getByRole('listitem')).toHaveText([

@@ -5,7 +5,6 @@ import {
   withoutReplyFallback,
 } from '../linked-events'
 import { observeVisible } from '../media/intersection'
-import { highlightSnippet } from '../search-tokens'
 import { semaphore } from '../semaphore'
 import { useServices } from '../services'
 import { localpart } from '../stores/room-list'
@@ -169,14 +168,15 @@ export function SearchContextMessages({
         const body =
           textWithSpoilersWithheld(event.content) ??
           withoutReplyFallback(event.body ?? '', event.content ?? {})
-        const snippet = highlightSnippet(body, [])[0]?.text
         return (
           <li key={event.event_id}>
             <strong>{localpart(event.sender)}</strong>{' '}
-            {snippet ??
-              (event.type === 'm.room.encrypted'
-                ? 'Unable to decrypt message'
-                : 'Message unavailable')}
+            <span class="search-context-body">
+              {body.trim() ||
+                (event.type === 'm.room.encrypted'
+                  ? 'Unable to decrypt message'
+                  : 'Message unavailable')}
+            </span>
             <SenderMismatchWarning
               event={event}
               onOpenDetails={(trigger) => onOpenDetails(event, trigger)}

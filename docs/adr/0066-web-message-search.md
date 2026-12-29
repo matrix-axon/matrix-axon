@@ -129,6 +129,7 @@ events fall back to their filename body; redacted events render as deleted.
 **Show context** starts off each time the popup opens and can be enabled before or after submitting a search.
 As each result comes into view, the client reads a small window on either side from the same account's room timeline, including for hits within threads.
 It shows up to two nearby messages on each side in timeline order, with the match highlighted between them.
+Nearby messages use their full plain text, with spoilers withheld.
 The reads use display ordering for bridge history, anchor the forward page by event ID, and locate the exact hit in the older date page.
 If a window is unavailable, the match and any context from the other side remain visible.
 Context follows the submitted search snapshot, so incoming messages and reconnects leave the surrounding rows in place while the user reads.

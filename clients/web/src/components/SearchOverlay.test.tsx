@@ -1,4 +1,10 @@
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  waitFor,
+  within,
+} from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import {
@@ -248,6 +254,114 @@ describe('SearchOverlay', () => {
       expect(getByRole('dialog', { name: 'Search messages' })).toBeTruthy()
     })
     expect(window.location.search).toBe('?search=')
+  })
+
+  it.each([
+    { name: 'shows the nearest messages in room order', bridgeMoved: false },
+    {
+      name: 'drops the newer page when the bridge boundary changes',
+      bridgeMoved: true,
+    },
+  ])('$name for a thread hit', async ({ bridgeMoved }) => {
+    const threadId = '$thread-root'
+    const match = {
+      ...hit('$match', 'needle match').event,
+      relates_to: { rel_type: 'm.thread', event_id: threadId },
+    }
+    const tiedAfter = hit(
+      '$tied-after',
+      'After the match at the same timestamp',
+    ).event
+    const older = [
+      tiedAfter,
+      match,
+      hit('$before-near', 'Immediately before').event,
+      hit('$before-far', 'Further before').event,
+      hit('$before-outside', 'Outside the older window').event,
+    ]
+    const newer = [
+      hit('$after-outside', 'Outside the newer window').event,
+      hit('$after-near', 'Next after the tied message').event,
+      tiedAfter,
+    ]
+    const reads: URLSearchParams[] = []
+    server.use(
+      searchHandler({
+        '': {
+          results: [{ score: 1, event: match }],
+          total: 1,
+          next_cursor: null,
+        },
+      }),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(ROOM)}/timeline`,
+        ({ request }) => {
+          const query = new URL(request.url).searchParams
+          reads.push(query)
+          const after = query.has('after_event_id')
+          return HttpResponse.json({
+            data: {
+              events: after ? newer : older,
+              portal_history: {
+                created_ts: 100,
+                bridge_ts: after && bridgeMoved ? 120 : 110,
+              },
+            },
+          })
+        },
+      ),
+    )
+    history.replaceState(null, '', '/?search=all:true+needle')
+    const { findByRole, findByText, getByRole, queryByText } = render(
+      <App services={testServices()} />,
+    )
+    const link = await findByRole('link', { name: /needle match/ })
+    expect(
+      new URL(
+        link.getAttribute('href')!,
+        window.location.origin,
+      ).searchParams.get('thread'),
+    ).toBe(threadId)
+    fireEvent.click(getByRole('checkbox', { name: 'Show context' }))
+
+    const before = await findByRole('list', {
+      name: 'Messages before the match',
+    })
+    expect(
+      within(before)
+        .getAllByRole('listitem')
+        .map((item) => item.textContent),
+    ).toEqual(['@bob Further before', '@bob Immediately before'])
+    if (bridgeMoved) {
+      await findByText('Some context is unavailable.')
+      expect(
+        queryByText(
+          /After the match at the same timestamp|Next after the tied message/,
+        ),
+      ).toBeNull()
+    } else {
+      const after = await findByRole('list', {
+        name: 'Messages after the match',
+      })
+      expect(
+        within(after)
+          .getAllByRole('listitem')
+          .map((item) => item.textContent),
+      ).toEqual([
+        '@bob After the match at the same timestamp',
+        '@bob Next after the tied message',
+      ])
+    }
+    expect(reads.map((query) => query.get('display_order'))).toEqual([
+      'true',
+      'true',
+    ])
+    expect(reads.map((query) => query.get('at_ts'))).toContain(
+      String(match.origin_ts),
+    )
+    expect(reads.map((query) => query.get('after_event_id'))).toContain(
+      match.event_id,
+    )
   })
 
   it('keeps available context when the opposite page fails', async () => {
