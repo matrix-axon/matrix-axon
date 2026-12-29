@@ -55,6 +55,11 @@ Other events that a rule matches still count, such as a change of pinned message
 The web client hides most of those by default and cannot name a hidden event in a receipt, so opening the room may not clear the badge they raise (issue #1651).
 The counts can therefore be lower than another client's.
 
+*(Amended by issue #1313.)* Nor does it take the user's own profile change as a read position.
+matrix-sdk otherwise treats every event the user sends as an implicit read receipt, and a new display name or avatar sends one to every joined room.
+On production, one such change set the unread counts of all rooms to 0.
+Counts lost that way before the fix do not come back, because the SDK has saved the profile change as the room's read position.
+
 ### Capture mechanism: a watcher task, not a request-time query
 
 A new `watch_unread_counts` task in `crates/axon-sync/src/engine.rs` (same
@@ -107,6 +112,20 @@ declines to *raise* a count while `pending` is non-empty, while still
 accepting a decrease so a room already carrying a bad count self-corrects.
 The accepted cost is that a genuine new message arriving during that window
 has its count held back until `pending` drains and the next re-sweep runs.
+
+*(Amended by issues #507 and #1313.)* Nothing guarantees that `pending` drains.
+A receipt matches only an event in matrix-sdk's event cache, and history backfill bypasses that cache (issue #287), so the hold could last for good and the room showed 0 unread.
+Two things now end it:
+
+- A pending receipt that provably precedes the active one does not hold the counts (#507).
+  The proof compares `arrival_order` (#1612), not `events.id`.
+  History paged in after a join has higher ids than the join, so by `id` a receipt on an older message looked newer than the join, and the hold never ended.
+- Otherwise `axon-sync`'s `receipt_settle` worker pages the room's event cache back until the receipts match, up to 500 events, through the homeserver load gate (ADR 0122).
+  matrix-sdk then recounts in the homeserver's own order.
+  This also covers history stored before `arrival_order` existed, whose place Axon cannot tell.
+  Receipts that the room's history does not contain are logged and not tried again until a new one arrives or Axon restarts; that room's counts can still only fall.
+
+Only rooms whose counts are held are paged, so the cost does not grow with the number of rooms.
 
 Rooms bridged by mautrix are hit disproportionately, which is what surfaced
 this: a bridge's portal creation backfills the pre-existing conversation with

@@ -60,6 +60,7 @@ mod notification_settings;
 mod own_identity;
 mod polls;
 mod push;
+mod receipt_settle;
 mod reconcile;
 mod redecrypt;
 mod room_details;
