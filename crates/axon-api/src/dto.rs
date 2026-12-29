@@ -580,6 +580,14 @@ pub struct EventDto {
     /// show an end's own `content` as text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poll: Option<PollDto>,
+    /// Whether this event matched a push rule that notifies, evaluated when it
+    /// arrived: the test a remote push for it must pass. Set only on
+    /// `/v1/ws` `timeline.event` frames, and omitted everywhere else. A client
+    /// that posts its own notifications must not post one for an event that
+    /// says `false`. `true` does not mean the event is unread: that is
+    /// `unread_counts.changed`. Absent on a frame from an older server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notifies: Option<bool>,
 }
 
 /// A poll with its votes counted (ADR 0155).
@@ -707,6 +715,7 @@ impl From<axon_core::LiveEvent> for EventDto {
             reactions: None,
             // Built without reading the store; a `poll.changed` frame follows.
             poll: None,
+            notifies: Some(e.notifies),
         }
     }
 }
@@ -866,6 +875,8 @@ impl EventDto {
             // tally degrades to `None` rather than failing the whole row.
             reactions: row.reactions.and_then(|v| serde_json::from_value(v).ok()),
             poll: row.poll.map(PollDto::from),
+            // Not stored: it answers for the rules at arrival, on live frames only.
+            notifies: None,
         }
     }
 }
@@ -4029,6 +4040,7 @@ mod tests {
             relates_to: None,
             sender_trust: None,
             utd_reason: None,
+            notifies: false,
         });
         assert_eq!(dto.redaction_event_id, None);
         assert_eq!(dto.redaction_arrival_order, None);

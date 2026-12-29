@@ -34,6 +34,7 @@ use matrix_sdk::ruma::events::{
     AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, AnySyncEphemeralRoomEvent,
     AnySyncStateEvent, AnySyncTimelineEvent,
 };
+use matrix_sdk::ruma::push::Action;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
@@ -910,6 +911,7 @@ pub(crate) async fn persist_timeline_event(
     room: Room,
     raw: RawEvent,
     enc_info: Option<EncryptionInfo>,
+    push_actions: Vec<Action>,
     Ctx(ctx): Ctx<PersistContext>,
 ) {
     // Record this response's holes before storing any of its events: the SDK
@@ -948,8 +950,15 @@ pub(crate) async fn persist_timeline_event(
         room: &room,
         ctx: &ctx,
     };
+    // The SDK hands a handler no actions both for an event that matched no rule
+    // and for one it could not evaluate. Neither raises the unread count, so
+    // `false` is right for both.
+    let ingest = Ingest {
+        notifies: crate::push::notifies(&push_actions),
+        ..ingest_from(&ctx)
+    };
     let persisted = persist_live_event(
-        &ingest_from(&ctx),
+        &ingest,
         &ev,
         raw_val,
         room.room_id().as_str(),
@@ -1228,6 +1237,8 @@ struct Ingest<'a, S: TimelineWrite> {
     bridge_store: Option<&'a Store>,
     live_tx: &'a broadcast::Sender<LiveFrame>,
     index: Option<&'a IndexHandle>,
+    /// [`LiveEvent::notifies`] for the live frame. Backfill emits no frame.
+    notifies: bool,
 }
 
 fn ingest_from(ctx: &PersistContext) -> Ingest<'_, Store> {
@@ -1239,6 +1250,7 @@ fn ingest_from(ctx: &PersistContext) -> Ingest<'_, Store> {
         bridge_store: ctx.ingestion.bridge_spike.then_some(&ctx.store),
         live_tx: &ctx.live_tx,
         index: ctx.index.as_ref(),
+        notifies: false,
     }
 }
 
@@ -1540,6 +1552,7 @@ async fn persist_event_core<S: TimelineWrite>(
             relates_to: new_ev.relates_to.clone(),
             sender_trust: stored_trust,
             utd_reason,
+            notifies: ingest.notifies,
         }));
     }
     // This recheck runs before the first live frame so it can supply a failure
@@ -6144,13 +6157,14 @@ mod purge_ingestion_tests {
                                     ctx.store.retry_room_purges().await.unwrap();
                                 }
                             }
-                            persist_timeline_event(ev, room, raw, None, Ctx(ctx)).await;
+                            persist_timeline_event(ev, room, raw, None, Vec::new(), Ctx(ctx)).await;
                         } else {
                             persist_timeline_event(
                                 ev,
                                 room.clone(),
                                 RawEvent(raw.0.clone()),
                                 None,
+                                Vec::new(),
                                 Ctx(ctx.clone()),
                             )
                             .await;
@@ -6415,6 +6429,7 @@ mod persisted_utd_recheck_tests {
         fail_crypto: bool,
         stored_trust: Option<String>,
         enc_info: Option<EncryptionInfo>,
+        notifies: bool,
     }
 
     fn plain(fail_row: bool) -> Drive {
@@ -6423,6 +6438,7 @@ mod persisted_utd_recheck_tests {
             fail_crypto: false,
             stored_trust: None,
             enc_info: None,
+            notifies: false,
         }
     }
 
@@ -6475,6 +6491,7 @@ mod persisted_utd_recheck_tests {
                 bridge_store: None,
                 live_tx: &live_tx,
                 index: None,
+                notifies: drive.notifies,
             },
             &ev,
             raw,
@@ -6634,6 +6651,22 @@ mod persisted_utd_recheck_tests {
     }
 
     #[tokio::test]
+    async fn a_live_frame_carries_whether_the_event_notifies() {
+        for notifies in [true, false] {
+            let observed = observe(
+                message("$msg:example.org"),
+                Attempt::Failed,
+                Drive {
+                    notifies,
+                    ..plain(false)
+                },
+            )
+            .await;
+            assert_eq!(observed.frame.expect("live frame").notifies, notifies);
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_persist_is_not_rechecked() {
         let observed = observe(
             encrypted("$utd:example.org"),
@@ -6658,6 +6691,7 @@ mod persisted_utd_recheck_tests {
                 fail_crypto: false,
                 stored_trust: Some("kept".to_owned()),
                 enc_info: Some(verified_olm()),
+                notifies: false,
             },
         )
         .await;
@@ -6684,6 +6718,7 @@ mod persisted_utd_recheck_tests {
                 fail_crypto: true,
                 stored_trust: Some("kept".to_owned()),
                 enc_info: Some(verified_olm()),
+                notifies: false,
             },
         )
         .await;

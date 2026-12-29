@@ -4,18 +4,30 @@
 //! one event is an eligible `m.room.message`, and which push-action class it
 //! carries. It does not read the ruleset again.
 
+use matrix_sdk::ruma::push::Action;
 use serde_json::Value;
 
 /// How the live path classified this event's push actions.
 ///
 /// `Unknown` is `None` from the SDK: the actions were not computed. It is not
-/// a ruleset that declined to notify. Match [`Self::Notify`] on `Action::Notify`
-/// only. `Action::should_notify` also accepts an in-app-only action.
+/// a ruleset that declined to notify. [`notifies`] decides [`Self::Notify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PushClass {
     Notify,
     Silent,
     Unknown,
+}
+
+/// Whether an event's push actions ask for a notification.
+///
+/// The one test for the remote push and for `LiveEvent::notifies`, so a client
+/// posting its own notification agrees with the push it replaces (#1716). It
+/// matches `Action::Notify` only: `Action::should_notify` also accepts an
+/// in-app-only action, which counts as unread but alerts nobody.
+pub(crate) fn notifies(actions: &[Action]) -> bool {
+    actions
+        .iter()
+        .any(|action| matches!(action, Action::Notify))
 }
 
 /// One eligible message carried on an observation.
@@ -113,7 +125,20 @@ pub(crate) fn at_localpart(user_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matrix_sdk::ruma::push::{HighlightTweakValue, Tweak};
     use serde_json::json;
+
+    #[test]
+    fn only_a_notify_action_notifies() {
+        assert!(!notifies(&[]));
+        assert!(!notifies(&[Action::SetTweak(Tweak::Highlight(
+            HighlightTweakValue::Yes
+        ))]));
+        assert!(notifies(&[
+            Action::SetTweak(Tweak::Highlight(HighlightTweakValue::Yes)),
+            Action::Notify,
+        ]));
+    }
 
     fn message(body: &str) -> Value {
         json!({

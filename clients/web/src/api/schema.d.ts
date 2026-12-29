@@ -3589,6 +3589,15 @@ export interface components {
                  */
                 latest_edit_ts?: number | null;
                 /**
+                 * @description Whether this event matched a push rule that notifies, evaluated when it
+                 *     arrived: the test a remote push for it must pass. Set only on
+                 *     `/v1/ws` `timeline.event` frames, and omitted everywhere else. A client
+                 *     that posts its own notifications must not post one for an event that
+                 *     says `false`. `true` does not mean the event is unread: that is
+                 *     `unread_counts.changed`. Absent on a frame from an older server.
+                 */
+                notifies?: boolean | null;
+                /**
                  * Format: int64
                  * @description `origin_server_ts` in milliseconds.
                  */
@@ -4731,6 +4740,15 @@ export interface components {
                  *     `null` when unedited or redacted.
                  */
                 latest_edit_ts?: number | null;
+                /**
+                 * @description Whether this event matched a push rule that notifies, evaluated when it
+                 *     arrived: the test a remote push for it must pass. Set only on
+                 *     `/v1/ws` `timeline.event` frames, and omitted everywhere else. A client
+                 *     that posts its own notifications must not post one for an event that
+                 *     says `false`. `true` does not mean the event is unread: that is
+                 *     `unread_counts.changed`. Absent on a frame from an older server.
+                 */
+                notifies?: boolean | null;
                 /**
                  * Format: int64
                  * @description `origin_server_ts` in milliseconds.
@@ -6139,6 +6157,15 @@ export interface components {
              *     `null` when unedited or redacted.
              */
             latest_edit_ts?: number | null;
+            /**
+             * @description Whether this event matched a push rule that notifies, evaluated when it
+             *     arrived: the test a remote push for it must pass. Set only on
+             *     `/v1/ws` `timeline.event` frames, and omitted everywhere else. A client
+             *     that posts its own notifications must not post one for an event that
+             *     says `false`. `true` does not mean the event is unread: that is
+             *     `unread_counts.changed`. Absent on a frame from an older server.
+             */
+            notifies?: boolean | null;
             /**
              * Format: int64
              * @description `origin_server_ts` in milliseconds.

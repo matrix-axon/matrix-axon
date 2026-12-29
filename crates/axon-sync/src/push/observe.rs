@@ -11,14 +11,13 @@
 //! is the equals path, so a held increase cannot look like a fall.
 
 use matrix_sdk::deserialized_responses::TimelineEvent;
-use matrix_sdk::ruma::push::Action;
 use matrix_sdk_base::sync::RoomUpdates;
 use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::message::{consider_event, PushClass, PushMessage};
+use super::message::{consider_event, notifies, PushClass, PushMessage};
 use super::router::{Observation, PushIngress};
 
 /// What one account's room-update reader needs.
@@ -71,13 +70,7 @@ fn messages_of(events: &[TimelineEvent], own_user_id: &str) -> Vec<PushMessage> 
         .filter_map(|event| {
             let class = match event.push_actions() {
                 None => PushClass::Unknown,
-                Some(actions)
-                    if actions
-                        .iter()
-                        .any(|action| matches!(action, Action::Notify)) =>
-                {
-                    PushClass::Notify
-                }
+                Some(actions) if notifies(actions) => PushClass::Notify,
                 Some(_) => PushClass::Silent,
             };
             let value: Value = serde_json::from_str(event.raw().json().get()).ok()?;

@@ -131,6 +131,7 @@ async fn ws_streams_live_events() {
             relates_to: None,
             sender_trust: None,
             utd_reason: None,
+            notifies: false,
         }))
         .expect("a connected subscriber");
     assert_eq!(receivers, 1, "exactly the connected socket subscribed");
@@ -361,6 +362,7 @@ async fn ws_negotiates_axon_subprotocol_for_browser_auth() {
             relates_to: None,
             sender_trust: None,
             utd_reason: None,
+            notifies: false,
         }))
         .expect("a connected subscriber");
     assert_eq!(receivers, 1, "exactly the connected socket subscribed");
@@ -400,6 +402,7 @@ fn sample_frame(account_id: Uuid) -> LiveFrame {
         relates_to: None,
         sender_trust: None,
         utd_reason: None,
+        notifies: false,
     })
 }
 

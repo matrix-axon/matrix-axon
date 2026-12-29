@@ -14369,6 +14369,13 @@
                 "format": "int64",
                 "description": "`origin_server_ts` of the winning (latest) edit in milliseconds (M8), or\n`null` when unedited or redacted."
               },
+              "notifies": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Whether this event matched a push rule that notifies, evaluated when it\narrived: the test a remote push for it must pass. Set only on\n`/v1/ws` `timeline.event` frames, and omitted everywhere else. A client\nthat posts its own notifications must not post one for an event that\nsays `false`. `true` does not mean the event is unread: that is\n`unread_counts.changed`. Absent on a frame from an older server."
+              },
               "origin_ts": {
                 "type": "integer",
                 "format": "int64",
@@ -16605,6 +16612,13 @@
                   ],
                   "format": "int64",
                   "description": "`origin_server_ts` of the winning (latest) edit in milliseconds (M8), or\n`null` when unedited or redacted."
+                },
+                "notifies": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Whether this event matched a push rule that notifies, evaluated when it\narrived: the test a remote push for it must pass. Set only on\n`/v1/ws` `timeline.event` frames, and omitted everywhere else. A client\nthat posts its own notifications must not post one for an event that\nsays `false`. `true` does not mean the event is unread: that is\n`unread_counts.changed`. Absent on a frame from an older server."
                 },
                 "origin_ts": {
                   "type": "integer",
@@ -19668,6 +19682,13 @@
             ],
             "format": "int64",
             "description": "`origin_server_ts` of the winning (latest) edit in milliseconds (M8), or\n`null` when unedited or redacted."
+          },
+          "notifies": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether this event matched a push rule that notifies, evaluated when it\narrived: the test a remote push for it must pass. Set only on\n`/v1/ws` `timeline.event` frames, and omitted everywhere else. A client\nthat posts its own notifications must not post one for an event that\nsays `false`. `true` does not mean the event is unread: that is\n`unread_counts.changed`. Absent on a frame from an older server."
           },
           "origin_ts": {
             "type": "integer",
