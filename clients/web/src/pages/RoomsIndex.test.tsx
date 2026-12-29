@@ -491,6 +491,9 @@ describe('RoomsIndex discovery', () => {
     })
     fireEvent.click(await findByRole('button', { name: 'Look up profile' }))
     expect(await findByText(/Profile: Bob/)).toBeTruthy()
+    expect(
+      ((await findByLabelText('Encryption')) as HTMLSelectElement).value,
+    ).toBe('encrypted')
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     await waitFor(() =>
@@ -500,6 +503,80 @@ describe('RoomsIndex discovery', () => {
     )
     expect(profileUserId).toBe('@bob:example.org')
     expect(dmBody).toEqual({ user_id: '@bob:example.org' })
+  })
+
+  it('creates a private unencrypted DM when selected, even with an encrypted DM for the same user', async () => {
+    const encryptedRoom = '!encrypted:example.org'
+    const createdRoom = '!unencrypted:example.org'
+    let roomBody: unknown
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: ACCOUNT_DTO.user_id,
+              room_id: encryptedRoom,
+              is_direct: true,
+              last_activity_ts: 100,
+              notification_count: 0,
+              highlight_count: 0,
+            },
+          ],
+        }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        () =>
+          HttpResponse.json({
+            data: [
+              { user_id: ACCOUNT_DTO.user_id, membership: 'join' },
+              { user_id: '@bob:example.org', membership: 'join' },
+            ],
+          }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: {
+                status: 'available',
+                content: { algorithm: 'm.megolm.v1.aes-sha2' },
+              },
+            },
+          }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms`,
+        async ({ request }) => {
+          roomBody = await request.json()
+          return HttpResponse.json({ data: { room_id: createdRoom } })
+        },
+      ),
+    )
+    const { findByLabelText, findByRole, findByText } = renderRoomsIndex()
+    await findByText('example.org')
+    fireEvent.input(await findByLabelText('User'), {
+      target: { value: 'Bob' },
+    })
+    fireEvent.change(await findByLabelText('Encryption'), {
+      target: { value: 'unencrypted' },
+    })
+    fireEvent.click(await findByRole('button', { name: 'Start DM' }))
+
+    await waitFor(() =>
+      expect(window.location.pathname).toBe(
+        `/${ACCOUNT}/rooms/${encodeURIComponent(createdRoom)}`,
+      ),
+    )
+    expect(roomBody).toEqual({
+      invite: ['@bob:example.org'],
+      is_direct: true,
+      public: false,
+      preset: 'private_chat',
+      encrypted: false,
+    })
   })
 
   it('starts a DM when a full Matrix username is missing @', async () => {

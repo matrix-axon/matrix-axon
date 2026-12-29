@@ -71,6 +71,7 @@ export function RoomsIndex() {
   const [createStatus, setCreateStatus] = useState<string | null>(null)
   const [creatingRoom, setCreatingRoom] = useState(false)
   const [dmUser, setDmUser] = useState('')
+  const [dmEncrypted, setDmEncrypted] = useState(true)
   const [dmStatus, setDmStatus] = useState<string | null>(null)
   const [dmProfile, setDmProfile] = useState<MatrixProfile | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
@@ -135,6 +136,7 @@ export function RoomsIndex() {
       return
     }
     setDmUser(user)
+    setDmEncrypted(true)
     setDmProfile(null)
     setDmStatus(null)
   }, [location.path, location.url])
@@ -158,6 +160,7 @@ export function RoomsIndex() {
     setCreateStatus(null)
     setCreatingRoom(false)
     setDmUser('')
+    setDmEncrypted(true)
     setDmStatus(null)
     setDmProfile(null)
     setProfileLoading(false)
@@ -270,13 +273,14 @@ export function RoomsIndex() {
       return
     }
     setCreatingDm(true)
-    const result = await rooms.createDm(accountId, userId)
+    const result = await rooms.createDm(accountId, userId, dmEncrypted)
     setCreatingDm(false)
     if (!result.ok) {
       setDmStatus(`Could not start DM with ${userId}: ${result.message}`)
       return
     }
     setDmUser('')
+    setDmEncrypted(true)
     setDmProfile(null)
     location.route(localRoomPath(accountId, result.roomId, null))
   }
@@ -549,6 +553,19 @@ export function RoomsIndex() {
                 setDmStatus(null)
               }}
             />
+          </label>
+          <label>
+            Encryption
+            <select
+              value={dmEncrypted ? 'encrypted' : 'unencrypted'}
+              disabled={creatingDm}
+              onChange={(event) =>
+                setDmEncrypted(event.currentTarget.value === 'encrypted')
+              }
+            >
+              <option value="encrypted">Encrypted</option>
+              <option value="unencrypted">Unencrypted</option>
+            </select>
           </label>
           <button
             type="button"

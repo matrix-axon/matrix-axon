@@ -294,7 +294,11 @@ export interface RoomsStore {
     request: CreateRoomRequest,
   ): Promise<RoomEntryResult>
   /** Create a DM through M19c, then refresh room state. */
-  createDm(accountId: string, userId: string): Promise<RoomEntryResult>
+  createDm(
+    accountId: string,
+    userId: string,
+    encrypted?: boolean,
+  ): Promise<RoomEntryResult>
   /** The rows currently held, including an unconfirmed cache restore. */
   peekRooms(): readonly RoomDto[]
   /**
@@ -2442,28 +2446,37 @@ export function createRoomsStore(
     )
   }
 
-  function createDm(
+  async function createDm(
     accountId: string,
     userId: string,
+    encrypted?: boolean,
   ): Promise<RoomEntryResult> {
-    return (async () => {
-      const existingRoomId = await existingDmRoomId(accountId, userId)
-      if (existingRoomId !== null) {
-        error.value = null
-        return { ok: true, roomId: existingRoomId }
-      }
-      return roomEntryMutation(() =>
-        api.POST('/v1/accounts/{account_id}/rooms/dm', {
-          params: { path: { account_id: accountId } },
-          body: { user_id: userId },
-        }),
-      )
-    })()
+    const existingRoomId = await existingDmRoomId(accountId, userId, encrypted)
+    if (existingRoomId !== null) {
+      error.value = null
+      return { ok: true, roomId: existingRoomId }
+    }
+    if (encrypted === false) {
+      return createRoom(accountId, {
+        invite: [userId],
+        is_direct: true,
+        public: false,
+        preset: 'private_chat',
+        encrypted: false,
+      })
+    }
+    return roomEntryMutation(() =>
+      api.POST('/v1/accounts/{account_id}/rooms/dm', {
+        params: { path: { account_id: accountId } },
+        body: { user_id: userId },
+      }),
+    )
   }
 
   async function existingDmRoomId(
     accountId: string,
     userId: string,
+    encrypted: boolean | undefined,
   ): Promise<string | null> {
     if (loading.value) {
       await refresh()
@@ -2477,15 +2490,50 @@ export function createRoomsStore(
         (isLikelyDm(room) || needsDerivedTitle(room)),
     )
     const matches = await Promise.all(
-      candidates.map(async (room) =>
-        isOneToOneDmRoster(room.account_user_id ?? null, userId, [
-          ...(await roomMembers(room)),
-        ])
-          ? room.room_id
-          : null,
-      ),
+      candidates.map(async (room) => {
+        const members = await roomMembers(room)
+        if (
+          !isOneToOneDmRoster(room.account_user_id ?? null, userId, [
+            ...members,
+          ])
+        ) {
+          return null
+        }
+        // Quick actions with no encryption choice can open either kind.
+        if (
+          encrypted === undefined ||
+          (await matchesDmEncryption(accountId, room.room_id, encrypted))
+        ) {
+          return room.room_id
+        }
+        return null
+      }),
     )
     return matches.find((roomId): roomId is string => roomId !== null) ?? null
+  }
+
+  async function matchesDmEncryption(
+    accountId: string,
+    roomId: string,
+    encrypted: boolean,
+  ): Promise<boolean> {
+    try {
+      const { data } = await api.GET(
+        '/v1/accounts/{account_id}/rooms/{room_id}/metadata',
+        { params: { path: { account_id: accountId, room_id: roomId } } },
+      )
+      const encryption = data?.data.encryption
+      if (encrypted) {
+        return typeof encryption?.content?.algorithm === 'string'
+      }
+      // A missing cached state event alone cannot establish that a DM is unencrypted.
+      return (
+        encryption?.status === 'unknown' &&
+        typeof encryption.absence_confirmed_at === 'number'
+      )
+    } catch {
+      return false
+    }
   }
 
   function hideRoomLocally(accountId: string, roomId: string): string {

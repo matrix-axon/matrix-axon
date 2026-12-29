@@ -1803,43 +1803,74 @@ describe('createRoomsStore', () => {
     expect(dmCalls).toBe(0)
   })
 
-  it('opens an existing one-to-one DM instead of creating a duplicate', async () => {
-    let dmCalls = 0
-    server.use(
-      http.get(`${BASE_URL}/v1/rooms`, () =>
-        HttpResponse.json({ data: [UNNAMED] }),
-      ),
-      http.get(
-        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/members`,
-        () =>
-          HttpResponse.json({
-            data: [
-              {
-                user_id: '@me:example.org',
-                membership: 'join',
-                display_name: 'Me',
-              },
-              {
-                user_id: '@bob:example.org',
-                membership: 'join',
-                display_name: 'Bob',
-              },
-            ],
-          }),
-      ),
-      http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () => {
-        dmCalls += 1
-        return HttpResponse.json({ data: { room_id: '!new-dm:hs' } })
-      }),
-    )
-    const store = makeStore()
+  it.each([
+    { encrypted: undefined, encryption: null },
+    {
+      encrypted: true,
+      encryption: {
+        status: 'available',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    },
+    {
+      encrypted: false,
+      encryption: {
+        status: 'unknown',
+        absence_confirmed_at: 123,
+      },
+    },
+  ])(
+    'opens an existing one-to-one DM for encryption preference $encrypted',
+    async ({ encrypted, encryption }) => {
+      let createCalls = 0
+      server.use(
+        http.get(`${BASE_URL}/v1/rooms`, () =>
+          HttpResponse.json({ data: [UNNAMED] }),
+        ),
+        http.get(
+          `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/members`,
+          () =>
+            HttpResponse.json({
+              data: [
+                {
+                  user_id: '@me:example.org',
+                  membership: 'join',
+                  display_name: 'Me',
+                },
+                {
+                  user_id: '@bob:example.org',
+                  membership: 'join',
+                  display_name: 'Bob',
+                },
+              ],
+            }),
+        ),
+        http.get(
+          `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(UNNAMED.room_id)}/metadata`,
+          () => HttpResponse.json({ data: { encryption } }),
+        ),
+        http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () => {
+          createCalls += 1
+          return HttpResponse.json({ data: { room_id: '!new-dm:hs' } })
+        }),
+        http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms`, () => {
+          createCalls += 1
+          return HttpResponse.json({ data: { room_id: '!new-dm:hs' } })
+        }),
+      )
+      const store = makeStore()
 
-    await store.refresh()
-    const result = await store.createDm(ACCOUNT, '@bob:example.org')
+      await store.refresh()
+      const result = await store.createDm(
+        ACCOUNT,
+        '@bob:example.org',
+        encrypted,
+      )
 
-    expect(result).toEqual({ ok: true, roomId: UNNAMED.room_id })
-    expect(dmCalls).toBe(0)
-  })
+      expect(result).toEqual({ ok: true, roomId: UNNAMED.room_id })
+      expect(createCalls).toBe(0)
+    },
+  )
 
   it('surfaces a list-fetch error', async () => {
     server.use(
