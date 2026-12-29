@@ -379,6 +379,18 @@ describe('FormattedBody plain-text linkification', () => {
             ],
           }),
       ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(dmRoom)}/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: {
+                status: 'available',
+                content: { algorithm: 'm.megolm.v1.aes-sha2' },
+              },
+            },
+          }),
+      ),
       http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () => {
         dmCalls += 1
         return HttpResponse.json({ data: { room_id: '!new-dm:hs' } })

@@ -117,13 +117,21 @@ describe('RoomsIndex discovery', () => {
     await waitFor(() => expect(document.activeElement).toBe(userInput))
   })
 
-  it('prefills direct message user from the DM route query', async () => {
-    history.replaceState(null, '', '/rooms/dm?user=%40carol%3Aexample.org')
-    const { findByLabelText } = renderRoomsIndex()
+  it('prefills the DM user and keeps the encryption choice', async () => {
+    history.replaceState(null, '', '/rooms/dm')
+    const { findByLabelText, findByText } = renderRoomsIndex()
+    await findByText('example.org')
+    const user = (await findByLabelText('User')) as HTMLInputElement
+    const encryption = (await findByLabelText(
+      'Encryption',
+    )) as HTMLSelectElement
+    fireEvent.change(encryption, { target: { value: 'unencrypted' } })
 
-    const userInput = (await findByLabelText('User')) as HTMLInputElement
+    history.pushState(null, '', '/rooms/dm?user=%40carol%3Aexample.org')
+    fireEvent(window, new PopStateEvent('popstate'))
 
-    await waitFor(() => expect(userInput.value).toBe('@carol:example.org'))
+    await waitFor(() => expect(user.value).toBe('@carol:example.org'))
+    expect(encryption.value).toBe('unencrypted')
   })
 
   it('keeps normal tab order to Join when the direct room field has a target', async () => {
@@ -574,7 +582,7 @@ describe('RoomsIndex discovery', () => {
       invite: ['@bob:example.org'],
       is_direct: true,
       public: false,
-      preset: 'private_chat',
+      preset: 'trusted_private_chat',
       encrypted: false,
     })
   })
@@ -671,7 +679,7 @@ describe('RoomsIndex discovery', () => {
 
   it('keeps DM input recoverable when creation fails', async () => {
     server.use(
-      http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () =>
+      http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms`, () =>
         HttpResponse.json(
           { error: { code: 'forbidden', message: 'blocked' } },
           { status: 403 },
@@ -683,10 +691,15 @@ describe('RoomsIndex discovery', () => {
     await findByText('example.org')
     const user = (await findByLabelText('User')) as HTMLInputElement
     fireEvent.input(user, { target: { value: '@bob:example.org' } })
+    const encryption = (await findByLabelText(
+      'Encryption',
+    )) as HTMLSelectElement
+    fireEvent.change(encryption, { target: { value: 'unencrypted' } })
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     expect(await findByText(/Could not start DM/)).toBeTruthy()
     expect(user.value).toBe('@bob:example.org')
+    expect(encryption.value).toBe('unencrypted')
   })
 
   it('searches the account homeserver directory and joins a result', async () => {

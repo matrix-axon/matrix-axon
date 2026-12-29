@@ -13,7 +13,7 @@ import { useServices } from '../services'
 import type { Account } from '../stores/accounts'
 import type { RoomDto } from '../stores/room-list'
 import type { RoomEntryResult } from '../stores/rooms'
-import { appLocalStorage } from '../app-base'
+import { appLocalStorage, appUrl } from '../app-base'
 
 type PublicRoomSummary = components['schemas']['PublicRoomSummaryDto']
 type MatrixProfile = components['schemas']['MatrixProfileDto']
@@ -72,7 +72,9 @@ export function RoomsIndex() {
   const [creatingRoom, setCreatingRoom] = useState(false)
   const [dmUser, setDmUser] = useState('')
   const [dmEncrypted, setDmEncrypted] = useState(true)
-  const [dmStatus, setDmStatus] = useState<string | null>(null)
+  const [dmStatus, setDmStatus] = useState<
+    string | { message: string; roomPath: string } | null
+  >(null)
   const [dmProfile, setDmProfile] = useState<MatrixProfile | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
   const [creatingDm, setCreatingDm] = useState(false)
@@ -136,7 +138,6 @@ export function RoomsIndex() {
       return
     }
     setDmUser(user)
-    setDmEncrypted(true)
     setDmProfile(null)
     setDmStatus(null)
   }, [location.path, location.url])
@@ -276,7 +277,14 @@ export function RoomsIndex() {
     const result = await rooms.createDm(accountId, userId, dmEncrypted)
     setCreatingDm(false)
     if (!result.ok) {
-      setDmStatus(`Could not start DM with ${userId}: ${result.message}`)
+      setDmStatus(
+        result.existingRoomId === undefined
+          ? `Could not start DM with ${userId}: ${result.message}`
+          : {
+              message: result.message,
+              roomPath: localRoomPath(accountId, result.existingRoomId, null),
+            },
+      )
       return
     }
     setDmUser('')
@@ -559,9 +567,10 @@ export function RoomsIndex() {
             <select
               value={dmEncrypted ? 'encrypted' : 'unencrypted'}
               disabled={creatingDm}
-              onChange={(event) =>
+              onChange={(event) => {
                 setDmEncrypted(event.currentTarget.value === 'encrypted')
-              }
+                setDmStatus(null)
+              }}
             >
               <option value="encrypted">Encrypted</option>
               <option value="unencrypted">Unencrypted</option>
@@ -596,7 +605,13 @@ export function RoomsIndex() {
               )}
           </p>
         )}
-        {dmStatus !== null && <p class="error">{dmStatus}</p>}
+        {typeof dmStatus === 'string' && <p class="error">{dmStatus}</p>}
+        {dmStatus !== null && typeof dmStatus !== 'string' && (
+          <p class="muted" role="status">
+            {dmStatus.message}{' '}
+            <a href={appUrl(dmStatus.roomPath)}>Open existing DM</a>
+          </p>
+        )}
       </section>
 
       <section id="create" class="panel room-discovery-panel">

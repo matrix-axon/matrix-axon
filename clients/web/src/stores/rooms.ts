@@ -108,7 +108,7 @@ export const DIRECT_UNSUPPORTED_MESSAGE =
   'This Axon server cannot mark direct messages. Update the server to change this here.'
 export type RoomEntryResult =
   | { ok: true; roomId: string }
-  | { ok: false; message: string; code: string | null }
+  | { ok: false; message: string; code: string | null; existingRoomId?: string }
 export type CreateRoomRequest = components['schemas']['CreateRoomRequestDto']
 type RoomPreviewDto = components['schemas']['RoomPreviewDto']
 
@@ -293,7 +293,7 @@ export interface RoomsStore {
     accountId: string,
     request: CreateRoomRequest,
   ): Promise<RoomEntryResult>
-  /** Create a DM through M19c, then refresh room state. */
+  /** Open a matching DM or create one, encrypted by default. */
   createDm(
     accountId: string,
     userId: string,
@@ -2449,19 +2449,29 @@ export function createRoomsStore(
   async function createDm(
     accountId: string,
     userId: string,
-    encrypted?: boolean,
+    encrypted = true,
   ): Promise<RoomEntryResult> {
-    const existingRoomId = await existingDmRoomId(accountId, userId, encrypted)
-    if (existingRoomId !== null) {
-      error.value = null
-      return { ok: true, roomId: existingRoomId }
+    const generation = sessionGeneration
+    const existing = await lookupDm(accountId, userId, encrypted, generation)
+    if (generation !== sessionGeneration) {
+      return {
+        ok: false,
+        message: 'The session changed. Try again.',
+        code: null,
+      }
+    }
+    if (existing !== null) {
+      if (existing.ok) {
+        error.value = null
+      }
+      return existing
     }
     if (encrypted === false) {
       return createRoom(accountId, {
         invite: [userId],
         is_direct: true,
         public: false,
-        preset: 'private_chat',
+        preset: 'trusted_private_chat',
         encrypted: false,
       })
     }
@@ -2473,11 +2483,12 @@ export function createRoomsStore(
     )
   }
 
-  async function existingDmRoomId(
+  async function lookupDm(
     accountId: string,
     userId: string,
-    encrypted: boolean | undefined,
-  ): Promise<string | null> {
+    encrypted: boolean,
+    generation: number,
+  ): Promise<RoomEntryResult | null> {
     if (loading.value) {
       await refresh()
     }
@@ -2493,47 +2504,59 @@ export function createRoomsStore(
       candidates.map(async (room) => {
         const members = await roomMembers(room)
         if (
-          !isOneToOneDmRoster(room.account_user_id ?? null, userId, [
-            ...members,
-          ])
+          generation !== sessionGeneration ||
+          !isOneToOneDmRoster(room.account_user_id ?? null, userId, members)
         ) {
           return null
         }
-        // Quick actions with no encryption choice can open either kind.
-        if (
-          encrypted === undefined ||
-          (await matchesDmEncryption(accountId, room.room_id, encrypted))
-        ) {
-          return room.room_id
+        return {
+          roomId: room.room_id,
+          encrypted: await readDmEncryption(accountId, room.room_id),
         }
-        return null
       }),
     )
-    return matches.find((roomId): roomId is string => roomId !== null) ?? null
+    const matching = matches.find((room) => room?.encrypted === encrypted)
+    if (matching) {
+      return { ok: true, roomId: matching.roomId }
+    }
+    const unknown = matches.find((room) => room?.encrypted === null)
+    if (unknown) {
+      return {
+        ok: false,
+        code: 'dm_encryption_unknown',
+        message:
+          'An existing DM’s encryption is unknown. Try again to check it.',
+        existingRoomId: unknown.roomId,
+      }
+    }
+    return null
   }
 
-  async function matchesDmEncryption(
+  async function readDmEncryption(
     accountId: string,
     roomId: string,
-    encrypted: boolean,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     try {
       const { data } = await api.GET(
         '/v1/accounts/{account_id}/rooms/{room_id}/metadata',
         { params: { path: { account_id: accountId, room_id: roomId } } },
       )
       const encryption = data?.data.encryption
-      if (encrypted) {
-        return typeof encryption?.content?.algorithm === 'string'
+      if (typeof encryption?.content?.algorithm === 'string') {
+        return true
       }
-      // A missing cached state event alone cannot establish that a DM is unencrypted.
-      return (
+      // A missing state tuple queues a background check and stays unknown
+      // until the homeserver confirms the absence.
+      if (
         encryption?.status === 'unknown' &&
         typeof encryption.absence_confirmed_at === 'number'
-      )
+      ) {
+        return false
+      }
     } catch {
-      return false
+      // A failed read does not establish whether it is safe to reuse the DM.
     }
+    return null
   }
 
   function hideRoomLocally(accountId: string, roomId: string): string {

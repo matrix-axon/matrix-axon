@@ -1789,6 +1789,18 @@ describe('createRoomsStore', () => {
             ],
           }),
       ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(unmarked.room_id)}/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: {
+                status: 'available',
+                content: { algorithm: 'm.megolm.v1.aes-sha2' },
+              },
+            },
+          }),
+      ),
       http.post(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () => {
         dmCalls += 1
         return HttpResponse.json({ data: { room_id: '!new-dm:hs' } })
@@ -1804,9 +1816,19 @@ describe('createRoomsStore', () => {
   })
 
   it.each([
-    { encrypted: undefined, encryption: null },
     {
-      encrypted: true,
+      encrypted: undefined,
+      encryption: { status: 'unknown', absence_confirmed_at: null },
+      reuse: false,
+    },
+    {
+      encrypted: false,
+      encryption: { status: 'unknown', absence_confirmed_at: null },
+      reuse: false,
+    },
+    {
+      encrypted: undefined,
+      reuse: true,
       encryption: {
         status: 'available',
         content: { algorithm: 'm.megolm.v1.aes-sha2' },
@@ -1814,14 +1836,15 @@ describe('createRoomsStore', () => {
     },
     {
       encrypted: false,
+      reuse: true,
       encryption: {
         status: 'unknown',
         absence_confirmed_at: 123,
       },
     },
   ])(
-    'opens an existing one-to-one DM for encryption preference $encrypted',
-    async ({ encrypted, encryption }) => {
+    'checks DM encryption for preference $encrypted ($encryption)',
+    async ({ encrypted, encryption, reuse }) => {
       let createCalls = 0
       server.use(
         http.get(`${BASE_URL}/v1/rooms`, () =>
@@ -1867,8 +1890,16 @@ describe('createRoomsStore', () => {
         encrypted,
       )
 
-      expect(result).toEqual({ ok: true, roomId: UNNAMED.room_id })
       expect(createCalls).toBe(0)
+      expect(result).toMatchObject(
+        reuse
+          ? { ok: true, roomId: UNNAMED.room_id }
+          : {
+              ok: false,
+              code: 'dm_encryption_unknown',
+              existingRoomId: UNNAMED.room_id,
+            },
+      )
     },
   )
 
