@@ -120,7 +120,9 @@ Two things now end it:
 - A pending receipt that provably precedes the active one does not hold the counts (#507).
   The proof compares `arrival_order` (#1612), not `events.id`.
   History paged in after a join has higher ids than the join, so by `id` a receipt on an older message looked newer than the join, and the hold never ended.
-- Otherwise `axon-sync`'s `receipt_settle` worker pages the room's event cache back until the receipts match or are provably stale, up to 500 events.
+- Otherwise `axon-sync`'s `receipt_settle` worker pages the room's event cache back until the receipts match or are provably stale.
+  One attempt asks the homeserver for at most 10 pages of 50 events.
+  Chunks the event cache already has on disk send no request, so they do not count as pages; at most 100 are loaded.
   matrix-sdk then recounts in the homeserver's own order.
   This also covers history stored before `arrival_order` existed, whose place Axon cannot tell.
   Receipts whose events it does not reach are logged and not tried again until a new one arrives or Axon restarts; that room's counts can still only fall.

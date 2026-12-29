@@ -36,9 +36,15 @@ use crate::homeserver_gate::HomeserverGate;
 /// Events per page.
 const PAGE_SIZE: u16 = 50;
 
-/// Pages per attempt. The events wanted are normally just behind the first sync
-/// window, and each page loaded here stays in the event cache.
+/// Pages requested per attempt. The events wanted are normally just behind the
+/// first sync window, and each page loaded here stays in the event cache.
 const MAX_PAGES: usize = 10;
+
+/// Chunks loaded from the event cache's disk per attempt. They have a bound of
+/// their own because they send no request and can hold a single event each: were
+/// they counted as pages, a room with many small ones would never be paged
+/// further back, since a restart leaves only the newest in memory.
+const MAX_STORED_CHUNKS: usize = 100;
 
 /// Bound on one `/messages` request, which is sent once.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -164,12 +170,22 @@ enum Attempt {
     Released,
     /// The whole history is loaded, and these receipts name none of it.
     NotInHistory(Vec<OwnedEventId>),
-    /// [`MAX_PAGES`] pages did not reach the events of these receipts.
+    /// [`MAX_PAGES`] or [`MAX_STORED_CHUNKS`] was not enough to reach the events
+    /// of these receipts.
     BudgetSpent(Vec<OwnedEventId>),
     /// A page failed.
     Failed(PageFailure, String),
     /// The worker was told to stop.
     Cancelled,
+}
+
+/// What an attempt has loaded so far.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Loaded {
+    /// Pages requested from the homeserver.
+    pages: usize,
+    /// Chunks read from the event cache's disk.
+    stored_chunks: usize,
 }
 
 /// Why a page was not loaded.
@@ -244,25 +260,29 @@ pub(crate) async fn run(
         let Some(room) = client.get_room(&room_id) else {
             continue;
         };
-        let mut pages = 0;
-        let attempt = settle(&room, gate, holds, cancel, &mut pages).await;
+        let mut loaded = Loaded::default();
+        let attempt = settle(&room, gate, holds, cancel, &mut loaded).await;
         let retry_in = held.record(room_id.clone(), &attempt);
+        let Loaded {
+            pages,
+            stored_chunks,
+        } = loaded;
         match &attempt {
-            Attempt::Released if pages == 0 => {}
+            Attempt::Released if pages + stored_chunks == 0 => {}
             Attempt::Released => tracing::info!(
-                %account_id, %room_id, pages,
+                %account_id, %room_id, pages, stored_chunks,
                 "loaded the events that the read receipts holding this room's unread counts name"
             ),
             Attempt::NotInHistory(pending) => tracing::info!(
-                %account_id, %room_id, pages, ?pending,
+                %account_id, %room_id, pages, stored_chunks, ?pending,
                 "read receipts name events that are not in the room's history; its unread counts stay held"
             ),
             Attempt::BudgetSpent(pending) => tracing::info!(
-                %account_id, %room_id, pages, ?pending,
+                %account_id, %room_id, pages, stored_chunks, ?pending,
                 "read receipts name events further back than this worker pages; the room's unread counts stay held"
             ),
             Attempt::Failed(failure, error) => tracing::warn!(
-                %account_id, %room_id, pages, ?failure, error,
+                %account_id, %room_id, pages, stored_chunks, ?failure, error,
                 retry_in_secs = retry_in.map(|wait| wait.as_secs()),
                 "failed to load the history that a room's read receipts name; will retry"
             ),
@@ -276,7 +296,7 @@ fn pending(room: &Room) -> Vec<OwnedEventId> {
 }
 
 /// Page `room`'s event cache back until its receipts no longer hold its counts.
-/// `pages` counts the pages loaded.
+/// `loaded` counts what that took.
 ///
 /// `cancel` ends a request in flight, and nothing else: once a page has arrived,
 /// it is written to the event cache before this returns.
@@ -285,7 +305,7 @@ async fn settle(
     gate: &Arc<HomeserverGate>,
     holds: &impl Holds,
     cancel: &CancellationToken,
-    pages: &mut usize,
+    loaded: &mut Loaded,
 ) -> Attempt {
     if holds.released(room).await {
         return Attempt::Released;
@@ -304,7 +324,7 @@ async fn settle(
         Err(err) => return PageError::Cache(err).into(),
     };
     let pagination = cache.pagination();
-    while *pages < MAX_PAGES {
+    while loaded.pages < MAX_PAGES && loaded.stored_chunks < MAX_STORED_CHUNKS {
         if cancel.is_cancelled() {
             return Attempt::Cancelled;
         }
@@ -326,7 +346,11 @@ async fn settle(
             Ok(page) => page,
             Err(err) => return err.into(),
         };
-        *pages += 1;
+        if page.from_network {
+            loaded.pages += 1;
+        } else {
+            loaded.stored_chunks += 1;
+        }
         if holds.released(room).await {
             return Attempt::Released;
         }
@@ -360,6 +384,11 @@ mod tests {
     #[derive(Clone)]
     enum History {
         Page(Value),
+        /// Page after page of one message each, `$old` being on this one,
+        /// counted from 1.
+        Long {
+            old_on: usize,
+        },
         Error(StatusCode),
         Hang,
     }
@@ -409,9 +438,21 @@ mod tests {
                     return Json(json!({ "versions": ["v1.11"] })).into_response();
                 }
                 if path.ends_with("/messages") {
-                    asked.fetch_add(1, Ordering::SeqCst);
+                    let page = asked.fetch_add(1, Ordering::SeqCst) + 1;
                     return match history {
                         History::Page(page) => Json(page).into_response(),
+                        History::Long { old_on } => {
+                            let id = if page == old_on {
+                                "$old".to_owned()
+                            } else {
+                                format!("$page-{page}")
+                            };
+                            Json(json!({
+                                "start": "here", "end": format!("behind-{page}"),
+                                "chunk": [message(&id, 5)],
+                            }))
+                            .into_response()
+                        }
                         History::Error(status) => {
                             let error = json!({ "errcode": "M_UNKNOWN", "error": "no" });
                             (status, Json(error)).into_response()
@@ -541,7 +582,8 @@ mod tests {
 
     async fn attempt(room: &Room, holds: &impl Holds) -> Attempt {
         let gate = HomeserverGate::for_test();
-        settle(room, &gate, holds, &CancellationToken::new(), &mut 0).await
+        let mut loaded = Loaded::default();
+        settle(room, &gate, holds, &CancellationToken::new(), &mut loaded).await
     }
 
     fn ids(ids: &[&str]) -> Vec<OwnedEventId> {
@@ -690,6 +732,74 @@ mod tests {
             Attempt::BudgetSpent(ids(&["$old"]))
         );
         assert_eq!(asked.load(Ordering::SeqCst), MAX_PAGES);
+        sync.stop().await;
+    }
+
+    /// Leave only the newest chunk of the room in memory, as a restart does.
+    async fn unload(room: &Room) {
+        let client = room.client();
+        let (cache, _handles) = client
+            .event_cache()
+            .unwrap()
+            .room(room.room_id())
+            .await
+            .unwrap();
+        // The cache does this when its last subscriber goes.
+        drop(cache.subscribe().await.unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            // The newest chunk is the sync window: the join and `$new`.
+            while cache.events().await.unwrap().len() > 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the older chunks are unloaded");
+    }
+
+    /// Chunks an earlier attempt stored send no request, so they must not keep
+    /// the next attempt from reaching further back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stored_chunks_do_not_use_up_the_pages() {
+        let old_on = MAX_PAGES + 5;
+        let (client, sync, asked) = held_client(History::Long { old_on }).await;
+        let room = client.get_room(room()).unwrap();
+
+        let ended = attempt(&room, &WhilePending).await;
+        assert_eq!(ended, Attempt::BudgetSpent(ids(&["$old"])));
+        assert_eq!(asked.load(Ordering::SeqCst), MAX_PAGES);
+
+        unload(&room).await;
+        assert_eq!(attempt(&room, &WhilePending).await, Attempt::Released);
+        assert_eq!(asked.load(Ordering::SeqCst), old_on);
+        sync.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stored_chunks_are_bounded_too() {
+        let (client, sync, asked) = held_client(History::Long { old_on: usize::MAX }).await;
+        let room = client.get_room(room()).unwrap();
+        while asked.load(Ordering::SeqCst) <= MAX_STORED_CHUNKS {
+            attempt(&room, &WhilePending).await;
+        }
+        let before = asked.load(Ordering::SeqCst);
+
+        unload(&room).await;
+        let mut loaded = Loaded::default();
+        let ended = settle(
+            &room,
+            &HomeserverGate::for_test(),
+            &WhilePending,
+            &CancellationToken::new(),
+            &mut loaded,
+        )
+        .await;
+        assert_eq!(ended, Attempt::BudgetSpent(ids(&["$old"])));
+        let bound = Loaded {
+            pages: 0,
+            stored_chunks: MAX_STORED_CHUNKS,
+        };
+        assert_eq!(loaded, bound);
+        assert_eq!(asked.load(Ordering::SeqCst), before);
         sync.stop().await;
     }
 
