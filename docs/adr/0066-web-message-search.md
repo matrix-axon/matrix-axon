@@ -124,6 +124,16 @@ best and an injection surface at worst; `EventBody` (which handles formatted
 content safely) is a timeline renderer, the wrong shape for a hit list. Media
 events fall back to their filename body; redacted events render as deleted.
 
+### Optional context in the results
+
+**Show context** starts off each time the popup opens and can be enabled before or after submitting a search.
+As each result comes into view, the client reads a small window on either side from the same account's room timeline, including for hits within threads.
+It shows up to two nearby messages on each side in timeline order, with the match highlighted between them.
+The reads use display ordering for bridge history, anchor the forward page by event ID, and locate the exact hit in the older date page.
+If a window is unavailable, the match and any context from the other side remain visible.
+Context follows the submitted search snapshot, so incoming messages and reconnects leave the surrounding rows in place while the user reads.
+Turning the checkbox off aborts pending reads, and turning it back on starts fresh reads for visible results.
+
 ### Entry points: `/`, `Ctrl-G`, a topbar button, and `/search`
 
 Following ADR 0078's rule — a bare chord needs a modifier twin, because the
@@ -150,9 +160,7 @@ the args carry no scope token — the same current-room default the TUI applies.
   mirror), unlike the per-room stores created inside `RoomPage`.
 - `503` renders as "search is not enabled on this server", distinct from
   errors; deployments without the index get a legible state, not a broken box.
-- Search results show only matching events, not surrounding conversation; the
-  one-click jump into the room _is_ the context view. The TUI's inline
-  context-window fetch is explicitly not ported.
+- The jump from the match remains available for reading beyond the inline context window.
 - Not in scope: search-as-you-type, server-side snippets/highlighting (a
   server-silo change), searching within results, saved searches, and any
   change to the `q` grammar the server itself parses.

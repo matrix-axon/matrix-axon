@@ -250,6 +250,92 @@ describe('SearchOverlay', () => {
     expect(window.location.search).toBe('?search=')
   })
 
+  it('keeps available context when the opposite page fails', async () => {
+    const match = hit('$match', 'needle match').event
+    const redacted = {
+      ...hit('$redacted', 'redacted body').event,
+      redacted: true,
+    }
+    const spoiler = {
+      ...hit('$spoiler', 'spoiler body').event,
+      content: {
+        format: 'org.matrix.custom.html',
+        formatted_body: '<span data-mx-spoiler>spoiler body</span>',
+      },
+    }
+    const readContext = vi.fn(({ request }: { request: Request }) => {
+      if (new URL(request.url).searchParams.has('after_event_id')) {
+        return new HttpResponse(null, { status: 503 })
+      }
+      return HttpResponse.json({ data: { events: [match, redacted, spoiler] } })
+    })
+    server.use(
+      searchHandler({
+        '': {
+          results: [{ score: 1, event: match }],
+          total: 1,
+          next_cursor: null,
+        },
+      }),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/timeline`,
+        readContext,
+      ),
+    )
+    history.replaceState(null, '', '/?search=all:true+needle')
+    const { findByRole, findByText, getByRole, queryByText } = render(
+      <App services={testServices()} />,
+    )
+    await findByRole('link', { name: /needle match/ })
+    expect(readContext).not.toHaveBeenCalled()
+
+    fireEvent.click(getByRole('checkbox', { name: 'Show context' }))
+    const before = await findByRole('list', {
+      name: 'Messages before the match',
+    })
+    expect(before.textContent).toContain('[spoiler]')
+    expect(queryByText(/spoiler body|redacted body/)).toBeNull()
+    await findByText('Some context is unavailable.')
+    expect(getByRole('link', { name: /needle match/ })).toBeTruthy()
+  })
+
+  it('aborts in-flight context reads when the toggle is switched off', async () => {
+    const match = hit('$match', 'needle match')
+    const signals: AbortSignal[] = []
+    let release!: () => void
+    const response = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      searchHandler({ '': { results: [match], total: 1, next_cursor: null } }),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/timeline`,
+        async ({ request }) => {
+          signals.push(request.signal)
+          await response
+          return HttpResponse.json({ data: { events: [] } })
+        },
+      ),
+    )
+    history.replaceState(null, '', '/?search=all:true+needle')
+    const { findByRole, getByRole, queryByText } = render(
+      <App services={testServices()} />,
+    )
+    await findByRole('link', { name: /needle match/ })
+    const toggle = getByRole('checkbox', { name: 'Show context' })
+    try {
+      fireEvent.click(toggle)
+      await waitFor(() => expect(signals).toHaveLength(2))
+      fireEvent.click(toggle)
+      await waitFor(() =>
+        expect(signals.every((signal) => signal.aborted)).toBe(true),
+      )
+      expect(queryByText('Loading context…')).toBeNull()
+    } finally {
+      release()
+    }
+  })
+
   it('runs the URL query and renders highlighted, linked hits', async () => {
     const seen: URLSearchParams[] = []
     server.use(
