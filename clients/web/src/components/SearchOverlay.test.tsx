@@ -364,8 +364,94 @@ describe('SearchOverlay', () => {
     )
   })
 
-  it('keeps available context when the opposite page fails', async () => {
-    const match = hit('$match', 'needle match').event
+  it.each([
+    { room: 'a short room', fullPage: false },
+    { room: 'a busy room', fullPage: true },
+  ])(
+    'rejects the latest page from a legacy server in $room',
+    async ({ fullPage }) => {
+      const match = hit('$match', 'needle match')
+      const before = hit('$before', 'The preceding message').event
+      const recent = Array.from({ length: fullPage ? 24 : 1 }, (_, i) => ({
+        ...hit(`$recent${i}`, `Recent message ${i}`).event,
+        origin_ts: match.event.origin_ts + 100 - i,
+      }))
+      server.use(
+        searchHandler({
+          '': { results: [match], total: 1, next_cursor: null },
+        }),
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/timeline`,
+          ({ request }) => {
+            // A legacy server honors at_ts and ignores after_event_id.
+            const query = new URL(request.url).searchParams
+            const latest = fullPage ? recent : [...recent, match.event, before]
+            return HttpResponse.json({
+              data: query.has('at_ts')
+                ? { events: [match.event, before], next_cursor: null }
+                : {
+                    events: latest,
+                    next_cursor: fullPage ? 'older-page' : null,
+                  },
+            })
+          },
+        ),
+      )
+      history.replaceState(null, '', '/?search=all:true+needle')
+      const { findByRole, findByText, getByRole, queryByRole } = render(
+        <App services={testServices()} />,
+      )
+      await findByRole('link', { name: /needle match/ })
+      fireEvent.click(getByRole('checkbox', { name: 'Show context' }))
+
+      expect(await findByText('The preceding message')).toBeTruthy()
+      expect(await findByText('Some context is unavailable.')).toBeTruthy()
+      expect(
+        queryByRole('list', { name: 'Messages after the match' }),
+      ).toBeNull()
+    },
+  )
+
+  it('describes the bounded context window when it contains only state events', async () => {
+    const match = hit('$match', 'needle match')
+    const stateEvents = Array.from({ length: 24 }, (_, i) => ({
+      ...hit(`$state${i}`, 'Room membership changed').event,
+      type: 'm.room.member',
+      state_key: '@bob:hs',
+    }))
+    server.use(
+      searchHandler({ '': { results: [match], total: 1, next_cursor: null } }),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/:accountId/rooms/:roomId/timeline`,
+        ({ request }) =>
+          HttpResponse.json({
+            data: new URL(request.url).searchParams.has('at_ts')
+              ? {
+                  events: [match.event, ...stateEvents.slice(1)],
+                  next_cursor: 'older-page',
+                }
+              : { events: stateEvents, next_cursor: null },
+          }),
+      ),
+    )
+    history.replaceState(null, '', '/?search=all:true+needle')
+    const { findByRole, findByText, getByRole } = render(
+      <App services={testServices()} />,
+    )
+    await findByRole('link', { name: /needle match/ })
+    fireEvent.click(getByRole('checkbox', { name: 'Show context' }))
+    await findByText('No messages found in this context window.')
+  })
+
+  it('withholds spoilers in the match and preserves line breaks in available context', async () => {
+    const match = {
+      ...hit('$match', 'needle match private ending').event,
+      content: {
+        format: 'org.matrix.custom.html',
+        formatted_body:
+          'needle match <span data-mx-spoiler>private ending</span>',
+      },
+    }
     const redacted = {
       ...hit('$redacted', 'redacted body').event,
       redacted: true,
@@ -374,7 +460,8 @@ describe('SearchOverlay', () => {
       ...hit('$spoiler', 'spoiler body').event,
       content: {
         format: 'org.matrix.custom.html',
-        formatted_body: '<span data-mx-spoiler>spoiler body</span>',
+        formatted_body:
+          '<p>First line<br>Second line <span data-mx-spoiler>spoiler body</span></p><p>Third line</p>',
       },
     }
     const readContext = vi.fn(({ request }: { request: Request }) => {
@@ -400,14 +487,19 @@ describe('SearchOverlay', () => {
     const { findByRole, findByText, getByRole, queryByText } = render(
       <App services={testServices()} />,
     )
-    await findByRole('link', { name: /needle match/ })
+    const link = await findByRole('link', { name: /needle match/ })
+    expect(link.textContent).toContain('needle match [spoiler]')
+    expect(link.querySelector('mark')?.textContent).toBe('needle')
+    expect(link.textContent).not.toContain('private ending')
     expect(readContext).not.toHaveBeenCalled()
 
     fireEvent.click(getByRole('checkbox', { name: 'Show context' }))
     const before = await findByRole('list', {
       name: 'Messages before the match',
     })
-    expect(before.textContent).toContain('[spoiler]')
+    expect(before.textContent).toContain(
+      'First line\nSecond line [spoiler]\nThird line',
+    )
     expect(queryByText(/spoiler body|redacted body/)).toBeNull()
     await findByText('Some context is unavailable.')
     expect(getByRole('link', { name: /needle match/ })).toBeTruthy()

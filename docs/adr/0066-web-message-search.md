@@ -118,20 +118,20 @@ tag when the scope spans accounts, and a snippet: a ±60-character window
 around the first term hit, ellipsized, with matches wrapped in `<mark>`.
 Matching is case-insensitive per term, treating quoted phrases as units.
 
-The snippet renders from the event's plain-text `body`, never
-`formatted_body`. Slicing HTML at arbitrary offsets produces broken markup at
-best and an injection surface at worst; `EventBody` (which handles formatted
-content safely) is a timeline renderer, the wrong shape for a hit list. Media
-events fall back to their filename body; redacted events render as deleted.
+The snippet renders the event's plain-text `body` or extracts plain text from sanitized HTML when it needs to withhold spoilers.
+The search terms are highlighted in the resulting text.
+Media events fall back to their filename body, and redacted events render as deleted.
 
 ### Optional context in the results
 
 **Show context** starts off each time the popup opens and can be enabled before or after submitting a search.
 As each result comes into view, the client reads a small window on either side from the same account's room timeline, including for hits within threads.
 It shows up to two nearby messages on each side in timeline order, with the match highlighted between them.
-Nearby messages use their full plain text, with spoilers withheld.
+Nearby messages use their full plain text, including line breaks, with spoilers withheld.
 The reads use display ordering for bridge history, anchor the forward page by event ID, and locate the exact hit in the older date page.
 If a window is unavailable, the match and any context from the other side remain visible.
+When an older server returns the latest page for a forward request, the client treats the newer side as unavailable.
+Each side reads a bounded page of timeline events, and the empty state describes that window.
 Context follows the submitted search snapshot, so incoming messages and reconnects leave the surrounding rows in place while the user reads.
 Turning the checkbox off aborts pending reads, and turning it back on starts fresh reads for visible results.
 

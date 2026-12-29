@@ -88,10 +88,20 @@ async function readContext(
   const sameOrder =
     older === null ||
     samePortal(older.portal_history ?? null, newer?.portal_history ?? null)
+  // Older Axon servers ignore after_event_id and return the latest page.
+  // A full latest page carries a cursor. A short one includes the anchor if
+  // it still exists. A genuine forward page has neither.
   const after =
-    newer === null || !sameOrder
-      ? null
-      : newer.events.filter(isContextMessage).slice(-MESSAGE_COUNT).reverse()
+    newer !== null &&
+    sameOrder &&
+    newer.next_cursor == null &&
+    !newer.events.some(
+      (event) =>
+        event.event_id === anchor.event_id ||
+        (newer.portal_history == null && event.origin_ts < anchor.origin_ts),
+    )
+      ? newer.events.filter(isContextMessage).slice(-MESSAGE_COUNT).reverse()
+      : null
   return { before, after }
 }
 
@@ -147,7 +157,7 @@ export function SearchContextStatus({
   else if (context.before === null || context.after === null)
     message = 'Some context is unavailable.'
   else if (context.before.length === 0 && context.after.length === 0)
-    message = 'No nearby messages.'
+    message = 'No messages found in this context window.'
   else return null
   return <p class="search-context-status">{message}</p>
 }
@@ -166,8 +176,9 @@ export function SearchContextMessages({
     <ul class="search-context-messages" aria-label={label} role="list">
       {messages.map((event) => {
         const body =
-          textWithSpoilersWithheld(event.content) ??
-          withoutReplyFallback(event.body ?? '', event.content ?? {})
+          textWithSpoilersWithheld(event.content, {
+            preserveLineBreaks: true,
+          }) ?? withoutReplyFallback(event.body ?? '', event.content ?? {})
         return (
           <li key={event.event_id}>
             <strong>{localpart(event.sender)}</strong>{' '}
