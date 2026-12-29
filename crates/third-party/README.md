@@ -129,7 +129,7 @@ Remove the patch when the SDK exposes an equivalent boundary.
 ## Reactions, poll votes and redactions in unread counts
 
 Apply `matrix-sdk-unread-reactions.patch` to the SDK after the earlier SDK patches.
-It changes only `src/event_cache/caches/read_receipts.rs`, which no other patch touches.
+It changes only `src/event_cache/caches/read_receipts.rs`, which only the next patch also touches.
 
 The stock 0.21.0 crate counts any event whose push actions notify.
 A room rule such as "All messages" matches every event type, so removing a reaction raised the unread count with nothing new to read ([issue 1639](https://github.com/matrix-axon/matrix-axon/issues/1639)).
@@ -140,6 +140,19 @@ An encrypted poll vote has no such marker, so it still counts until it is decryp
 No upstream issue was found.
 On an upgrade, run `cargo test -p axon-sync --test unread_counts`, and in the patched upstream checkout `cargo test --locked -p matrix-sdk --features testing --lib read_receipts`.
 Remove the patch once a released SDK passes both.
+
+## Own profile changes are not read receipts
+
+Apply `matrix-sdk-profile-change-receipt.patch` to the SDK after `matrix-sdk-unread-reactions.patch`, which changes the same file.
+
+The stock 0.21.0 crate takes any event sent by the user as an implicit read receipt.
+A new display name or avatar sends an `m.room.member` event to every joined room, so it marked them all as read ([issue 1313](https://github.com/matrix-axon/matrix-axon/issues/1313)).
+Synapse keeps its notification counts through such an event.
+The patch skips the user's own membership event when both its content and its `unsigned.prev_content` say `join`.
+A join still reads the room up to that point, and so does an event without `prev_content`, which may be a join.
+
+No upstream issue was found.
+On an upgrade, run the two commands of the previous section, and remove the patch once a released SDK passes both.
 
 ## Notification keywords in logs, and push rules that are gone
 
