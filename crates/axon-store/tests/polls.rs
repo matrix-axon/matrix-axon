@@ -300,6 +300,55 @@ async fn only_the_creator_or_a_moderator_can_close_a_poll() {
     room.cleanup().await;
 }
 
+/// Past the cap, the polls with the newest ends are the ones named.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_room_with_too_many_polls_ended_by_others_names_the_newest() {
+    let room = Room::new("poll-cap").await;
+    // The oldest poll has the newest end, and one poll has two.
+    let pool = raw_pool().await;
+    for (id, sender, kind, ts, relation) in [
+        ("$s' || n || '", CREATOR, START, "n", "NULL"),
+        (
+            "$e' || n || '",
+            BOB,
+            END,
+            "5000 - n",
+            "jsonb_build_object('rel_type', 'm.reference', 'event_id', '$s' || n)",
+        ),
+        (
+            "$again' || n || '",
+            BOB,
+            END,
+            "CASE n WHEN 2 THEN 9000 ELSE 1 END",
+            "jsonb_build_object('rel_type', 'm.reference', 'event_id', '$s' || n)",
+        ),
+    ] {
+        sqlx_core::query::query(&format!(
+            "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event, content, relates_to) \
+             SELECT $1, '{id}', $2, '{sender}', {ts}, '{kind}', '{{}}', '{{}}', {relation} \
+             FROM generate_series(1, 1002) n"
+        ))
+        .bind(room.account)
+        .bind(&room.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let named: Vec<String> = room
+        .store
+        .polls_ended_by_others(room.account, &room.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|poll| poll.event_id)
+        .collect();
+    assert_eq!(named.len(), 1000);
+    assert_eq!(named[..3], ["$s2", "$s1", "$s3"]);
+    assert_eq!(named[999], "$s1000", "the two oldest ends are left out");
+    room.cleanup().await;
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn votes_and_ends_from_another_room_do_not_count() {

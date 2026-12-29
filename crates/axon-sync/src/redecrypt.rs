@@ -661,6 +661,8 @@ async fn redecrypt_rows(
             }
         }
         let mut reasons: Vec<(&PendingUtd, UtdReason)> = Vec::new();
+        // Announced together: many votes on one poll are one change to it.
+        let mut decrypted: Vec<String> = Vec::new();
         for row in &rows {
             if cancel.is_some_and(CancellationToken::is_cancelled) {
                 summary.timed_out = true;
@@ -676,15 +678,14 @@ async fn redecrypt_rows(
                         &row.event_id,
                         arrival_order,
                     );
-                    crate::polls::publish_affected(
-                        store,
-                        live_tx,
-                        account_id,
-                        std::slice::from_ref(&row.event_id),
-                    )
-                    .await;
                     summary.decrypted += 1;
                     summary.attempted_row_ids.push(row.id);
+                    decrypted.push(row.event_id.clone());
+                    if decrypted.len() >= POLL_LOOKUP_BATCH {
+                        crate::polls::publish_affected(store, live_tx, account_id, &decrypted)
+                            .await;
+                        decrypted.clear();
+                    }
                 }
                 // A lost race or replacement is not a committed attempt on
                 // the current row. The trust worker can rescan from its cursor.
@@ -703,6 +704,7 @@ async fn redecrypt_rows(
             }
         }
         flush_reasons(store, account_id, &mut reasons, &mut summary).await;
+        crate::polls::publish_affected(store, live_tx, account_id, &decrypted).await;
         if summary.timed_out {
             break;
         }
@@ -714,6 +716,10 @@ async fn redecrypt_rows(
 /// batch instead of one commit per row: a sweep can classify thousands of rows
 /// in one room.
 const REASON_BATCH: usize = 500;
+
+/// Decrypted rows per lookup of the polls they affect. A sweep can decrypt
+/// thousands of rows in one room, and clients should not wait for all of them.
+const POLL_LOOKUP_BATCH: usize = 500;
 
 /// Write the reasons gathered for one room, then clear them. Rows whose write
 /// succeeded count as attempted for the startup marker; on a failed write they

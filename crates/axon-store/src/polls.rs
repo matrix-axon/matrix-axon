@@ -21,7 +21,7 @@ use crate::{Store, StoreError};
 const VOTER_LIST_CAP: usize = 1000;
 
 /// The most polls one [`Store::polls_ended_by_others`] read names.
-const ENDED_POLLS_CAP: i64 = 1000;
+const ENDED_POLLS_CAP: usize = 1000;
 
 /// A poll with its votes counted, as clients see it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +402,9 @@ impl Store {
     /// The polls in a room with an end from someone other than their creator. A
     /// change to the room's power levels can make that end valid, or stop it
     /// being valid.
+    ///
+    /// Newest end first. A room with more than [`ENDED_POLLS_CAP`] of them gets
+    /// the newest ones and a warning.
     pub async fn polls_ended_by_others(
         &self,
         account_id: Uuid,
@@ -411,19 +414,26 @@ impl Store {
             let starts = sql_list(&poll::START_TYPES);
             let ends = sql_list(&poll::END_TYPES);
             format!(
-                "SELECT DISTINCT e.room_id, e.event_id FROM events en \
+                "SELECT e.room_id, e.event_id FROM events en \
                  JOIN events e ON e.account_id = en.account_id AND e.room_id = en.room_id \
                    AND e.event_id = en.relates_to->>'event_id' AND e.event_type IN ({starts}) \
                  WHERE en.account_id = $1 AND en.room_id = $2 AND en.event_type IN ({ends}) \
                    AND en.relates_to->>'rel_type' = 'm.reference' AND en.sender <> e.sender \
-                 LIMIT {ENDED_POLLS_CAP}"
+                 GROUP BY e.room_id, e.event_id \
+                 ORDER BY max(en.origin_ts) DESC, e.event_id \
+                 LIMIT {ENDED_POLLS_CAP} + 1"
             )
         });
-        let rows = sqlx_core::query_as::query_as(&SQL)
+        let mut rows = sqlx_core::query_as::query_as(&SQL)
             .bind(account_id)
             .bind(room_id)
             .fetch_all(&self.read_pool)
             .await?;
+        // The extra row only shows that there are more.
+        if rows.len() > ENDED_POLLS_CAP {
+            rows.truncate(ENDED_POLLS_CAP);
+            tracing::warn!(%account_id, room_id, cap = ENDED_POLLS_CAP, "too many polls ended by someone else to name them all; clients may show an old state for the oldest");
+        }
         Ok(poll_refs(rows))
     }
 }

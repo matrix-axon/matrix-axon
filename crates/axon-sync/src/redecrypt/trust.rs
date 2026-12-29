@@ -502,6 +502,21 @@ mod tests {
             )
             .await;
         }
+        // All of them refer to one poll, which is announced once for the batch.
+        for sql in [
+            "INSERT INTO events (account_id, event_id, room_id, sender, origin_ts, event_type, raw_event, content) \
+             VALUES ($1, '$cold-poll', $2, '@unknown:localhost', 1, 'm.poll.start', '{}', '{}')",
+            "UPDATE events SET raw_event = jsonb_set(raw_event, '{content,m.relates_to}', \
+                 '{\"rel_type\": \"m.reference\", \"event_id\": \"$cold-poll\"}') \
+             WHERE account_id = $1 AND room_id = $2 AND content IS NULL",
+        ] {
+            sqlx_core::query::query(sql)
+                .bind(account_id)
+                .bind(cold.as_str())
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
         insert_refused(
             &store,
             account_id,
@@ -589,13 +604,24 @@ mod tests {
             match frame {
                 LiveFrame::EventDecrypted(frame) => assert!(decrypted.insert(frame.event_id)),
                 LiveFrame::PollChanged(frame) => {
-                    assert!(decrypted.contains("$locked"), "after the event's own frame");
-                    polls.push(frame.event_id);
+                    let votes = match frame.event_id.as_str() {
+                        "$poll" => usize::from(decrypted.contains("$locked")),
+                        _ => decrypted
+                            .iter()
+                            .filter(|id| id.starts_with("$cold-"))
+                            .count(),
+                    };
+                    polls.push((frame.event_id, votes));
                 }
                 other => panic!("unexpected frame: {other:?}"),
             }
         }
-        assert_eq!(polls, ["$poll"]);
+        polls.sort();
+        assert_eq!(
+            polls,
+            [("$cold-poll".to_owned(), 126), ("$poll".to_owned(), 1)],
+            "each poll once, after the frames of its decrypted events"
+        );
         assert_eq!(decrypted.len(), 129);
         assert!(decrypted.contains("$locked"));
         assert!(decrypted.contains("$cold-0"));
