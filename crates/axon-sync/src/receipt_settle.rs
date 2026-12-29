@@ -17,6 +17,7 @@
 //! page fails waits as long as history backfill would make it (ADR 0121). Pages
 //! the event cache has on disk send no request.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -67,7 +68,8 @@ pub(crate) struct HeldRooms {
 
 #[derive(Default)]
 struct State {
-    waiting: HashSet<OwnedRoomId>,
+    /// With the time each room was queued.
+    waiting: HashMap<OwnedRoomId, Instant>,
     /// Receipts an attempt could not match. Trying them again would load the
     /// same history.
     unmatched: HashMap<OwnedRoomId, HashSet<OwnedEventId>>,
@@ -89,6 +91,7 @@ impl HeldRooms {
     }
 
     fn queue(&self, room_id: OwnedRoomId, pending: &[OwnedEventId]) {
+        let now = Instant::now();
         let mut state = self.lock();
         let hopeless = state
             .unmatched
@@ -97,24 +100,35 @@ impl HeldRooms {
         let too_soon = state
             .failed
             .get(&room_id)
-            .is_some_and(|failed| Instant::now() < failed.retry_at);
-        if !hopeless && !too_soon && state.waiting.insert(room_id) {
+            .is_some_and(|failed| now < failed.retry_at);
+        if hopeless || too_soon {
+            return;
+        }
+        // A room that is already waiting keeps its place.
+        if let Entry::Vacant(place) = state.waiting.entry(room_id) {
+            place.insert(now);
             drop(state);
             self.wake.notify_one();
         }
     }
 
-    fn take(&self) -> Option<OwnedRoomId> {
+    /// The room that has waited longest, and since when.
+    fn take(&self) -> Option<(OwnedRoomId, Instant)> {
         let mut state = self.lock();
-        let room_id = state.waiting.iter().next().cloned()?;
-        state.waiting.remove(&room_id);
-        Some(room_id)
+        let (room_id, _) = state
+            .waiting
+            .iter()
+            .min_by_key(|(_, queued_at)| **queued_at)?;
+        let room_id = room_id.clone();
+        state.waiting.remove_entry(&room_id)
     }
 
+    /// The room that has waited longest, once it has waited for [`GRACE`].
     async fn next(&self) -> OwnedRoomId {
         loop {
             // `notify_one` keeps a wake that arrives between these two lines.
-            if let Some(room_id) = self.take() {
+            if let Some((room_id, queued_at)) = self.take() {
+                tokio::time::sleep_until(queued_at + GRACE).await;
                 return room_id;
             }
             self.wake.notified().await;
@@ -247,15 +261,10 @@ pub(crate) async fn run(
     cancel: &CancellationToken,
 ) {
     loop {
-        let next = async {
-            let room_id = held.next().await;
-            tokio::time::sleep(GRACE).await;
-            room_id
-        };
         let room_id = tokio::select! {
             biased;
             () = cancel.cancelled() => return,
-            room_id = next => room_id,
+            room_id = held.next() => room_id,
         };
         let Some(room) = client.get_room(&room_id) else {
             continue;
@@ -854,6 +863,33 @@ mod tests {
         sync.stop().await;
     }
 
+    /// After the startup sweep many rooms can wait at once.
+    #[tokio::test(start_paused = true)]
+    async fn rooms_are_served_oldest_first_and_wait_once() {
+        const STEP: Duration = Duration::from_millis(1);
+        let held = HeldRooms::default();
+        let old = ids(&["$old"]);
+        let rooms: Vec<OwnedRoomId> = (0..20)
+            .map(|n| OwnedRoomId::try_from(format!("!room-{n}:localhost")).unwrap())
+            .collect();
+        for room_id in &rooms {
+            held.queue(room_id.clone(), &old);
+            tokio::time::advance(STEP).await;
+        }
+        held.queue(rooms[0].clone(), &old);
+        tokio::time::advance(GRACE).await;
+
+        let start = Instant::now();
+        for room_id in &rooms {
+            assert_eq!(held.next().await, *room_id);
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO, "all have waited already");
+
+        held.queue(rooms[0].clone(), &old);
+        held.next().await;
+        assert!(start.elapsed() >= GRACE, "a room just queued has not");
+    }
+
     /// The waits are backfill's (ADR 0121, ADR 0122): after a timeout never
     /// shorter than the gate holds its slot.
     #[tokio::test(start_paused = true)]
@@ -875,7 +911,8 @@ mod tests {
             assert_eq!(held.take(), None, "too soon");
             tokio::time::advance(Duration::from_secs(1)).await;
             held.queue(room().to_owned(), &old);
-            assert_eq!(held.take().as_deref(), Some(room()));
+            let (taken, _) = held.take().expect("long enough");
+            assert_eq!(taken, room());
         }
         assert_eq!(fail(PageFailure::TimedOut), 24 * 60 * MINUTE, "parked");
 
