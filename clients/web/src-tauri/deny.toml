@@ -21,11 +21,4 @@ ignore = [
   { id = "RUSTSEC-2026-0370", reason = "zvariant, via zbus 5 <- tauri plugins (see #747)" },
   { id = "RUSTSEC-2026-0371", reason = "zbus_names, via zbus 5 <- tauri plugins (see #747)" },
   { id = "RUSTSEC-2026-0372", reason = "zvariant_derive, via zbus 5 <- tauri plugins (see #747)" },
-  # A real vulnerability, unlike the three above: a D-Bus message with an
-  # unknown header field or flag can cut the app off from the bus (DoS). The
-  # flag case needs no unusual bus, since current `dbus-daemon` passes it on.
-  # Fixed only in `zbus >= 6.9.0`, so the same plugin hold applies. Exit: delete
-  # this once the three plugins take `zbus` 6. If a 5.x release fixing both cases
-  # appears first (z-galaxy/zbus#2264), update the lockfile and delete it then.
-  { id = "RUSTSEC-2026-0724", reason = "zbus 5 <- tauri plugins; denial of service only (see #747)" },
 ]

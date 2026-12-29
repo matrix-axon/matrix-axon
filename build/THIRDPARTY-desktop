@@ -2187,10 +2187,10 @@ USED BY:
       - x11rb 0.13.2
       - x11rb-protocol 0.13.2
   - Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
-      - zbus 5.19.0
-      - zbus_macros 5.19.0
+      - zbus 5.19.2
+      - zbus_macros 5.19.2
       - zbus_names 4.3.4
-      - zvariant 5.15.0
+      - zvariant 5.15.2
       - zvariant_derive 5.15.0
   - Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
       - zcheapstr 1.1.0
@@ -2283,7 +2283,7 @@ USED BY:
       - x11 2.21.0
       - x11-dl 2.21.0
       - zmij 1.0.23
-      - zvariant_utils 4.2.0
+      - zvariant_utils 4.2.1
 ================================================================================
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
