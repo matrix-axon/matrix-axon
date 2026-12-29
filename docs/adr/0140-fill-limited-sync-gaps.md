@@ -499,6 +499,9 @@ The watcher keeps the latest one per room, and saves it to `room_sync_markers`.
   Otherwise a rejoin would page everything said during the absence, which [#1149](https://github.com/matrix-axon/matrix-axon/issues/1149) has yet to decide.
   Markers are saved once more at shutdown, so a restart does not bring a deleted one back.
   A crash within ten seconds of the leave still can, and a rejoin then pages the absence.
+  So can a leave whose response the broadcast dropped.
+  A lag does not clear the markers of rooms missing from the SDK's joined list, because that list can be incomplete while it loads (decision 4).
+  Losing a joined room's marker could lose its late events, while keeping one too long only fetches more.
 
 A gap row copies the marker into `to_token` when it is recorded, and so does a lag probe.
 
@@ -514,12 +517,14 @@ A row without one keeps decision 2's rule.
   The filler recognises such an `end` and asks for the same page one event shorter.
   If that ends in the same place, the first page was not full, and the walk is finished.
   This takes the place of the request that would have found the walk's end, so it costs nothing extra.
+  It serves at most 1,000 events a page, so a bounded walk never asks for more, whatever `sync.backfill_page_size` says.
+  Above that, both requests would return the same page.
 - A new connection's first response has a `prev_batch` that is a place in room history (`t…`), below any late events.
   A row with a marker starts from the live end instead.
 
 **Arrival order.**
 Everything missing from a bounded walk arrived in the hole.
-So it all takes one arrival position ([ADR 0089](0089-read-receipt-target-resolution.md)), just before the limited batch, or for a lag probe, before everything stored since the lag began.
+So it all takes one arrival position ([ADR 0089](0089-read-receipt-target-resolution.md)), just before the limited batch, or for a lag probe, before everything live sync stored since the lag began.
 Placing each event below the stored ones already passed, as other walks do, would rank a late event below messages that arrived before it.
 
 **Giving the marker up.**

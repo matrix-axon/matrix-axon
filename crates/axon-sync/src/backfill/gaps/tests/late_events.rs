@@ -453,3 +453,22 @@ fn a_page_ends_at_the_bound_by_stream_position_alone() {
         assert_eq!(ends_at_bound(end, to), met, "{end} {to}");
     }
 }
+
+/// Synapse serves both a bounded page and the same page one event shorter as
+/// asked, whatever size is configured, so the two can differ.
+#[test]
+fn a_bounded_page_can_always_be_asked_for_one_event_shorter() {
+    for (configured, used) in [
+        (1, 2),
+        (2, 2),
+        (100, 100),
+        (1000, 1000),
+        (1001, 1000),
+        (5000, 1000),
+    ] {
+        let size = bounded_page_size(configured);
+        assert_eq!(size, used, "{configured}");
+        let served = |limit: u32| limit.min(SYNAPSE_MAX_PAGE);
+        assert!(served(size - 1) >= 1 && served(size - 1) < served(size));
+    }
+}

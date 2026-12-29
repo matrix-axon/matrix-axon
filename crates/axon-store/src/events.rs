@@ -1115,7 +1115,9 @@ impl Store {
     /// arrived after them. `None` when nothing stored places the hole.
     ///
     /// A probe's boundary is when the last event before the lag was stored, so
-    /// that event is not part of the lag.
+    /// that event is not part of the lag. Nor is one stored since with a position
+    /// of its own: another walk put it among older history, and the hole must
+    /// not rank down there with it.
     pub async fn position_of_bounded_gap(&self, gap_id: i64) -> Result<Option<i64>, StoreError> {
         if let Some(position) = self.position_before_gap_batch(gap_id).await? {
             return Ok(Some(position));
@@ -1124,6 +1126,7 @@ impl Store {
             "SELECT min({}) FROM room_timeline_gaps g \
              JOIN events e ON e.account_id = g.account_id AND e.room_id = g.room_id \
                           AND e.received_at > g.stored_before \
+                          AND e.arrival_order IS NULL \
              WHERE g.id = $1",
             position_before_sql("e")
         );

@@ -678,6 +678,78 @@ async fn a_hole_is_bounded_by_the_rooms_marker() {
     store.delete_account_row(account_id).await.expect("cleanup");
 }
 
+/// A lag probe's hole ranks just before what live sync stored since the lag. Old
+/// history that another walk stored meanwhile does not drag it down.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_lag_probe_is_placed_by_live_events_alone() {
+    let store = migrated_store().await;
+    let account_id = test_account(&store, "gaps-probe-position").await;
+    let room_id = room();
+    let backfill = async |event_id: &str, position: i64| {
+        store
+            .upsert_event_outcome(
+                &NewEvent {
+                    event_id,
+                    room_id: &room_id,
+                    account_id,
+                    sender: "@alice:localhost",
+                    origin_ts: 0,
+                    event_type: "m.room.message",
+                    content: None,
+                    raw_event: serde_json::json!({"type": "m.room.message"}),
+                    megolm_session_id: None,
+                    redacts: None,
+                    relates_to: None,
+                    decrypted_body_text: None,
+                },
+                Some(position),
+            )
+            .await
+            .expect("backfill");
+    };
+    let before = store_events(&store, account_id, &room_id, 2).await;
+    let row_id = async |event_id: &str| {
+        store
+            .get_event(account_id, event_id)
+            .await
+            .expect("read")
+            .expect("stored")
+            .id
+    };
+    let oldest = row_id(&before[0]).await;
+    let mark = store.lag_mark_now().await.expect("now");
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    backfill("$history-1", oldest - 1).await;
+    store
+        .record_lag_probes(
+            account_id,
+            mark,
+            std::slice::from_ref(&room_id),
+            &BTreeMap::from([(room_id.clone(), Some("s5_0".to_owned()))]),
+        )
+        .await
+        .expect("probe");
+    let probe = store
+        .list_timeline_gaps(account_id)
+        .await
+        .expect("list")
+        .pop()
+        .expect("row");
+    let position = async || {
+        store
+            .position_of_bounded_gap(probe.id)
+            .await
+            .expect("position")
+    };
+    assert_eq!(position().await, None, "only history was stored since");
+
+    let live = store_events(&store, account_id, &room_id, 2).await;
+    backfill("$history-2", oldest - 1).await;
+    assert_eq!(position().await, Some(row_id(&live[0]).await - 1));
+    store.delete_account_row(account_id).await.expect("cleanup");
+}
+
 /// A purge deletes the room's marker with its history, and no other room's.
 #[tokio::test]
 #[ignore = "requires Postgres"]

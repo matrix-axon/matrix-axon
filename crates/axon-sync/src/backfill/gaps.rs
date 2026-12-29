@@ -857,9 +857,8 @@ impl Filler<'_> {
         let account_id = self.ctx.account_id;
         let store = &self.ctx.store;
         let mut request = get_message_events::v3::Request::backward(room.room_id().to_owned());
-        // A bounded page may be asked for again one event shorter.
         let limit = match gap.to_token {
-            Some(_) => self.params.page_size.max(2),
+            Some(_) => bounded_page_size(self.params.page_size),
             None => self.params.page_size,
         };
         request.limit = limit.into();
@@ -1114,6 +1113,18 @@ fn stream_part(token: &str) -> Option<i64> {
         Some(history) => history.split_once('-')?.1.parse().ok(),
         None => room_key.strip_prefix('s')?.parse().ok(),
     }
+}
+
+/// Synapse answers a `/messages` request for more events than this with this
+/// many (`MAX_LIMIT` in its `streams/config.py`).
+const SYNAPSE_MAX_PAGE: u32 = 1000;
+
+/// The page size of a bounded walk. A page that ends at the bound is asked for
+/// again one event shorter, so both sizes must be ones Synapse serves as asked:
+/// above its cap, the shorter request would return the same page, and the walk
+/// would close with late events unread.
+fn bounded_page_size(configured: u32) -> u32 {
+    configured.clamp(2, SYNAPSE_MAX_PAGE)
 }
 
 /// Whether a page's `end` has met its `to`, so that Synapse would answer the
