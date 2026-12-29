@@ -8,27 +8,30 @@
 //! missing event: Axon's history backfill bypasses the event cache. So a room
 //! whose receipt cannot be proved stale would show 0 unread for good.
 //!
-//! This worker pages such a room back until its receipts match. matrix-sdk
-//! recounts after every page, in the homeserver's order, and the room update it
-//! then sends makes the unread watcher write the counts. The worker itself
-//! writes nothing.
+//! This worker pages such a room back until its receipts no longer hold the
+//! counts. matrix-sdk recounts after every page, in the homeserver's order, and
+//! the unread watcher then writes the counts, on the room update that follows or
+//! in its next re-sweep. The worker itself writes nothing but the event cache.
 //!
-//! Every page waits for the homeserver load gate (ADR 0122), although pages the
-//! event cache already has on disk do not reach the homeserver.
+//! Its requests go through the homeserver load gate (ADR 0122), and a room whose
+//! page fails waits as long as history backfill would make it (ADR 0121). Pages
+//! the event cache has on disk send no request.
 
 use std::collections::{HashMap, HashSet};
-use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axon_store::Store;
 use matrix_sdk::event_cache::EventCacheError;
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId};
 use matrix_sdk::{Client, Room};
 use tokio::sync::Notify;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::homeserver_gate::{Caller, GateError, HomeserverGate, Outcome};
+use crate::backfill::{failure_record, send_page, PageFailure};
+use crate::homeserver_gate::HomeserverGate;
 
 /// Events per page.
 const PAGE_SIZE: u16 = 50;
@@ -37,12 +40,8 @@ const PAGE_SIZE: u16 = 50;
 /// window, and each page loaded here stays in the event cache.
 const MAX_PAGES: usize = 10;
 
-/// Bound on one page, including matrix-sdk's own retries.
+/// Bound on one `/messages` request, which is sent once.
 const PAGE_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// How long a room waits after a failed page. The unread re-sweep queues it
-/// again after that, if its counts are still held.
-const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 
 /// How long a held room waits before it is paged. A receipt can reach Axon just
 /// before the event it names, and then the hold ends without any paging, which
@@ -66,7 +65,15 @@ struct State {
     /// Receipts an attempt could not match. Trying them again would load the
     /// same history.
     unmatched: HashMap<OwnedRoomId, HashSet<OwnedEventId>>,
-    retry_at: HashMap<OwnedRoomId, Instant>,
+    failed: HashMap<OwnedRoomId, FailedRoom>,
+}
+
+/// A room whose last attempts all failed.
+#[derive(Clone, Copy)]
+struct FailedRoom {
+    failures: i32,
+    timeouts: i32,
+    retry_at: Instant,
 }
 
 impl HeldRooms {
@@ -82,9 +89,9 @@ impl HeldRooms {
             .get(&room_id)
             .is_some_and(|tried| pending.iter().all(|id| tried.contains(id)));
         let too_soon = state
-            .retry_at
+            .failed
             .get(&room_id)
-            .is_some_and(|at| Instant::now() < *at);
+            .is_some_and(|failed| Instant::now() < failed.retry_at);
         if !hopeless && !too_soon && state.waiting.insert(room_id) {
             drop(state);
             self.wake.notify_one();
@@ -108,24 +115,40 @@ impl HeldRooms {
         }
     }
 
-    fn record(&self, room_id: OwnedRoomId, attempt: &Attempt) {
+    /// Remember how `room_id`'s attempt ended. Returns how long the room now
+    /// waits, if the attempt failed.
+    fn record(&self, room_id: OwnedRoomId, attempt: &Attempt) -> Option<Duration> {
         let mut state = self.lock();
         // Queued again while it was being paged: this attempt answers that too.
         // A newer receipt is queued by the next capture or re-sweep.
         state.waiting.remove(&room_id);
-        state.retry_at.remove(&room_id);
+        let before = state.failed.remove(&room_id);
         match attempt {
-            Attempt::Matched => {
+            Attempt::Released => {
                 state.unmatched.remove(&room_id);
+                None
             }
-            Attempt::Unmatched(pending) => {
+            Attempt::NotInHistory(pending) | Attempt::BudgetSpent(pending) => {
                 state
                     .unmatched
                     .insert(room_id, pending.iter().cloned().collect());
+                None
             }
-            Attempt::Failed(_) => {
-                state.retry_at.insert(room_id, Instant::now() + RETRY_AFTER);
+            Attempt::Failed(failure, _) => {
+                let (failures, timeouts) =
+                    before.map_or((0, 0), |room| (room.failures, room.timeouts));
+                let record = failure_record(*failure, failures, 0, timeouts);
+                state.failed.insert(
+                    room_id,
+                    FailedRoom {
+                        failures: failures.saturating_add(1),
+                        timeouts: timeouts.saturating_add(i32::from(record.timed_out)),
+                        retry_at: Instant::now() + record.retry_after,
+                    },
+                );
+                Some(record.retry_after)
             }
+            Attempt::Cancelled => None,
         }
     }
 
@@ -137,47 +160,114 @@ impl HeldRooms {
 /// How one room's attempt ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Attempt {
-    /// matrix-sdk matched every receipt.
-    Matched,
-    /// The room's history, or the page budget, ran out first.
-    Unmatched(Vec<OwnedEventId>),
+    /// The receipts no longer hold the room's counts.
+    Released,
+    /// The whole history is loaded, and these receipts name none of it.
+    NotInHistory(Vec<OwnedEventId>),
+    /// [`MAX_PAGES`] pages did not reach the events of these receipts.
+    BudgetSpent(Vec<OwnedEventId>),
     /// A page failed.
-    Failed(String),
+    Failed(PageFailure, String),
+    /// The worker was told to stop.
+    Cancelled,
 }
 
-/// Settle held rooms one at a time. Never returns; drop it to stop.
+/// Why a page was not loaded.
+enum PageError {
+    Cache(EventCacheError),
+    Homeserver(matrix_sdk::Error),
+    TimedOut,
+    Cancelled,
+}
+
+impl From<EventCacheError> for PageError {
+    fn from(err: EventCacheError) -> Self {
+        Self::Cache(err)
+    }
+}
+
+impl From<PageError> for Attempt {
+    fn from(err: PageError) -> Self {
+        match err {
+            PageError::Cache(err) => Self::Failed(PageFailure::StoreWrite, err.to_string()),
+            // The worker cannot drop the event cache's token as backfill drops
+            // its own, so a rejected one is an ordinary failure.
+            PageError::Homeserver(err) => {
+                Self::Failed(PageFailure::of(&err, false), err.to_string())
+            }
+            PageError::TimedOut => Self::Failed(PageFailure::TimedOut, "timed out".to_owned()),
+            PageError::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+/// Whether a room's receipts still hold its counts. Behind a seam so the worker
+/// is testable without Postgres; [`ReceiptHolds`] is the production
+/// implementation.
+pub(crate) trait Holds {
+    async fn released(&self, room: &Room) -> bool;
+}
+
+/// [`Holds`] by the unread watcher's own rule.
+pub(crate) struct ReceiptHolds<'a> {
+    pub(crate) store: &'a Store,
+    pub(crate) account_id: Uuid,
+}
+
+impl Holds for ReceiptHolds<'_> {
+    async fn released(&self, room: &Room) -> bool {
+        crate::engine::receipts_release(room, self.store, self.account_id).await
+    }
+}
+
+/// Settle held rooms one at a time until `cancel` fires. Wait for this to return
+/// rather than dropping it: see [`settle`].
 pub(crate) async fn run(
-    client: Client,
-    gate: Arc<HomeserverGate>,
+    client: &Client,
+    gate: &Arc<HomeserverGate>,
     account_id: Uuid,
-    held: Arc<HeldRooms>,
-) -> Infallible {
+    held: &HeldRooms,
+    holds: &impl Holds,
+    cancel: &CancellationToken,
+) {
     loop {
-        let room_id = held.next().await;
-        tokio::time::sleep(GRACE).await;
+        let next = async {
+            let room_id = held.next().await;
+            tokio::time::sleep(GRACE).await;
+            room_id
+        };
+        let room_id = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            room_id = next => room_id,
+        };
         let Some(room) = client.get_room(&room_id) else {
             continue;
         };
-        if pending(&room).is_empty() {
-            continue;
-        }
         let mut pages = 0;
-        let attempt = settle(&room, &gate, &mut pages).await;
+        let attempt = settle(&room, gate, holds, cancel, &mut pages).await;
+        let retry_in = held.record(room_id.clone(), &attempt);
         match &attempt {
-            Attempt::Matched => tracing::info!(
+            Attempt::Released if pages == 0 => {}
+            Attempt::Released => tracing::info!(
                 %account_id, %room_id, pages,
-                "matched the read receipts that were holding this room's unread counts"
+                "loaded the events that the read receipts holding this room's unread counts name"
             ),
-            Attempt::Unmatched(pending) => tracing::info!(
+            Attempt::NotInHistory(pending) => tracing::info!(
                 %account_id, %room_id, pages, ?pending,
-                "read receipts name events not found in the room's history; its unread counts can only fall"
+                "read receipts name events that are not in the room's history; its unread counts stay held"
             ),
-            Attempt::Failed(error) => tracing::warn!(
-                %account_id, %room_id, pages, error,
+            Attempt::BudgetSpent(pending) => tracing::info!(
+                %account_id, %room_id, pages, ?pending,
+                "read receipts name events further back than this worker pages; the room's unread counts stay held"
+            ),
+            Attempt::Failed(failure, error) => tracing::warn!(
+                %account_id, %room_id, pages, ?failure, error,
+                retry_in_secs = retry_in.map(|wait| wait.as_secs()),
                 "failed to load the history that a room's read receipts name; will retry"
             ),
+            Attempt::Cancelled => return,
         }
-        held.record(room_id, &attempt);
     }
 }
 
@@ -185,52 +275,66 @@ fn pending(room: &Room) -> Vec<OwnedEventId> {
     room.read_receipts().pending.iter().cloned().collect()
 }
 
-/// Page `room`'s event cache back until no receipt is unmatched. `pages` counts
-/// the pages loaded.
-async fn settle(room: &Room, gate: &Arc<HomeserverGate>, pages: &mut usize) -> Attempt {
+/// Page `room`'s event cache back until its receipts no longer hold its counts.
+/// `pages` counts the pages loaded.
+///
+/// `cancel` ends a request in flight, and nothing else: once a page has arrived,
+/// it is written to the event cache before this returns.
+async fn settle(
+    room: &Room,
+    gate: &Arc<HomeserverGate>,
+    holds: &impl Holds,
+    cancel: &CancellationToken,
+    pages: &mut usize,
+) -> Attempt {
+    if holds.released(room).await {
+        return Attempt::Released;
+    }
     let client = room.client();
     // `None` only when the client was built without the event cache, which
     // Axon's builders never do.
     let Some(event_cache) = client.event_cache() else {
-        return Attempt::Failed("the event cache is disabled".to_owned());
+        return Attempt::Failed(
+            PageFailure::StoreWrite,
+            "the event cache is disabled".to_owned(),
+        );
     };
     let (cache, _drop_handles) = match event_cache.room(room.room_id()).await {
         Ok(cache) => cache,
-        Err(err) => return Attempt::Failed(err.to_string()),
+        Err(err) => return PageError::Cache(err).into(),
     };
     let pagination = cache.pagination();
-    while *pages < MAX_PAGES && !pending(room).is_empty() {
-        let page = gate
-            .call_classified(
-                Caller::Background,
-                PAGE_TIMEOUT,
-                pagination.run_backwards_once(PAGE_SIZE),
-                |result| match result {
-                    Err(_) => Outcome::TimedOut,
-                    Ok(Ok(page)) if page.from_network => Outcome::Success,
-                    Ok(Ok(_)) => Outcome::Local,
-                    Ok(Err(EventCacheError::PaginationError(err))) => err.outcome(),
-                    Ok(Err(_)) => Outcome::Local,
-                },
-            )
-            .await;
-        match page {
-            Err(_) => return Attempt::Failed("timed out".to_owned()),
-            Ok(Err(err)) => return Attempt::Failed(err.to_string()),
-            Ok(Ok(page)) => {
-                *pages += 1;
-                if page.reached_start {
-                    break;
+    while *pages < MAX_PAGES {
+        if cancel.is_cancelled() {
+            return Attempt::Cancelled;
+        }
+        let page = pagination
+            .run_backwards_once_with(PAGE_SIZE, |request| async {
+                let answer = gate.call(PAGE_TIMEOUT, send_page(&client, request, PAGE_TIMEOUT));
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => Err(PageError::Cancelled),
+                    answer = answer => match answer {
+                        Ok(Ok(response)) => Ok(response),
+                        Ok(Err(err)) => Err(PageError::Homeserver(err)),
+                        Err(_) => Err(PageError::TimedOut),
+                    },
                 }
-            }
+            })
+            .await;
+        let page = match page {
+            Ok(page) => page,
+            Err(err) => return err.into(),
+        };
+        *pages += 1;
+        if holds.released(room).await {
+            return Attempt::Released;
+        }
+        if page.reached_start {
+            return Attempt::NotInHistory(pending(room));
         }
     }
-    let pending = pending(room);
-    if pending.is_empty() {
-        Attempt::Matched
-    } else {
-        Attempt::Unmatched(pending)
-    }
+    Attempt::BudgetSpent(pending(room))
 }
 
 #[cfg(test)]
@@ -251,6 +355,23 @@ mod tests {
 
     const ME: &str = "@me:localhost";
     const BOB: &str = "@bob:localhost";
+
+    /// How the homeserver answers `/messages`.
+    #[derive(Clone)]
+    enum History {
+        Page(Value),
+        Error(StatusCode),
+        Hang,
+    }
+
+    /// The hold as it is when Axon knows nothing about the receipts' events.
+    struct WhilePending;
+
+    impl Holds for WhilePending {
+        async fn released(&self, room: &Room) -> bool {
+            pending(room).is_empty()
+        }
+    }
 
     fn room() -> &'static RoomId {
         room_id!("!held:localhost")
@@ -274,7 +395,8 @@ mod tests {
     /// the sync window starts at the join, and the receipt names `$old`, an
     /// older event outside it. Then `$new` arrives. `history` answers the
     /// `/messages` page behind the window. Also returns how many were asked for.
-    async fn held_client(history: (StatusCode, Value)) -> (Client, SyncService, Arc<AtomicUsize>) {
+    /// The SDK's own retries are on, as in production.
+    async fn held_client(history: History) -> (Client, SyncService, Arc<AtomicUsize>) {
         let pages = Arc::new(AtomicUsize::new(0));
         let asked = Arc::clone(&pages);
         let app = Router::new().fallback(move |request: Request| {
@@ -288,7 +410,14 @@ mod tests {
                 }
                 if path.ends_with("/messages") {
                     asked.fetch_add(1, Ordering::SeqCst);
-                    return (history.0, Json(history.1)).into_response();
+                    return match history {
+                        History::Page(page) => Json(page).into_response(),
+                        History::Error(status) => {
+                            let error = json!({ "errcode": "M_UNKNOWN", "error": "no" });
+                            (status, Json(error)).into_response()
+                        }
+                        History::Hang => std::future::pending().await,
+                    };
                 }
                 if !path.ends_with("/sync") {
                     let error = json!({ "errcode": "M_UNRECOGNIZED", "error": "not served" });
@@ -336,7 +465,6 @@ mod tests {
         let client = Client::builder()
             .homeserver_url(format!("http://{address}"))
             .server_versions([matrix_sdk::ruma::api::MatrixVersion::V1_11])
-            .request_config(matrix_sdk::config::RequestConfig::new().disable_retry())
             .build()
             .await
             .unwrap();
@@ -376,6 +504,46 @@ mod tests {
         .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
     }
 
+    fn spawn_worker(
+        client: &Client,
+    ) -> (
+        Arc<HeldRooms>,
+        CancellationToken,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let held = Arc::new(HeldRooms::default());
+        let cancel = CancellationToken::new();
+        let worker = tokio::spawn({
+            let (client, held, cancel) = (client.clone(), Arc::clone(&held), cancel.clone());
+            async move {
+                let gate = HomeserverGate::for_test();
+                run(
+                    &client,
+                    &gate,
+                    Uuid::new_v4(),
+                    &held,
+                    &WhilePending,
+                    &cancel,
+                )
+                .await;
+            }
+        });
+        (held, cancel, worker)
+    }
+
+    async fn stop(cancel: CancellationToken, worker: tokio::task::JoinHandle<()>) {
+        cancel.cancel();
+        tokio::time::timeout(Duration::from_secs(5), worker)
+            .await
+            .expect("the worker stops")
+            .unwrap();
+    }
+
+    async fn attempt(room: &Room, holds: &impl Holds) -> Attempt {
+        let gate = HomeserverGate::for_test();
+        settle(room, &gate, holds, &CancellationToken::new(), &mut 0).await
+    }
+
     fn ids(ids: &[&str]) -> Vec<OwnedEventId> {
         ids.iter()
             .map(|id| OwnedEventId::try_from(*id).unwrap())
@@ -389,7 +557,7 @@ mod tests {
             "start": "back", "end": "further",
             "chunk": [message("$old", 5), message("$before", 4), join(BOB, 1)],
         });
-        let (client, sync, asked) = held_client((StatusCode::OK, history)).await;
+        let (client, sync, asked) = held_client(History::Page(history)).await;
         let room = client.get_room(room()).unwrap();
         assert_eq!(
             pending(&room),
@@ -398,13 +566,7 @@ mod tests {
         );
         assert_eq!(asked.load(Ordering::SeqCst), 0);
 
-        let held = Arc::new(HeldRooms::default());
-        let worker = tokio::spawn(run(
-            client.clone(),
-            HomeserverGate::for_test(),
-            Uuid::new_v4(),
-            Arc::clone(&held),
-        ));
+        let (held, cancel, worker) = spawn_worker(&client);
         held.hold(&room);
         until("the receipt is matched", || pending(&room).is_empty()).await;
 
@@ -414,7 +576,7 @@ mod tests {
             1,
             "stops at the receipt's event"
         );
-        worker.abort();
+        stop(cancel, worker).await;
         sync.stop().await;
     }
 
@@ -433,7 +595,7 @@ mod tests {
             .unwrap()
             .account_id;
         let history = json!({ "start": "back", "end": "further", "chunk": [message("$old", 5)] });
-        let (client, sync, _) = held_client((StatusCode::OK, history)).await;
+        let (client, sync, _) = held_client(History::Page(history)).await;
 
         let cancel = tokio_util::sync::CancellationToken::new();
         let watcher = tokio::spawn(crate::engine::watch_unread_counts(
@@ -470,12 +632,12 @@ mod tests {
     async fn a_receipt_the_history_lacks_is_tried_once() {
         // No `end`: this is the start of the room.
         let history = json!({ "start": "back", "chunk": [message("$before", 4)] });
-        let (client, sync, asked) = held_client((StatusCode::OK, history)).await;
+        let (client, sync, asked) = held_client(History::Page(history)).await;
         let room = client.get_room(room()).unwrap();
         let held = HeldRooms::default();
 
-        let attempt = settle(&room, &HomeserverGate::for_test(), &mut 0).await;
-        assert_eq!(attempt, Attempt::Unmatched(ids(&["$old"])));
+        let attempt = attempt(&room, &WhilePending).await;
+        assert_eq!(attempt, Attempt::NotInHistory(ids(&["$old"])));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
 
         held.hold(&room);
@@ -488,27 +650,128 @@ mod tests {
         sync.stop().await;
     }
 
+    /// The watcher releases a count once the receipts are provably stale, which
+    /// can be long before they are matched (#507).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_failed_page_is_retried_later() {
-        let error = json!({ "errcode": "M_FORBIDDEN", "error": "no" });
-        let (client, sync, _) = held_client((StatusCode::FORBIDDEN, error)).await;
+    async fn paging_stops_once_the_hold_has_ended() {
+        /// Released once a page has been loaded.
+        struct OnePage(Arc<AtomicUsize>);
+        impl Holds for OnePage {
+            async fn released(&self, _: &Room) -> bool {
+                self.0.load(Ordering::SeqCst) > 0
+            }
+        }
+        let history =
+            json!({ "start": "back", "end": "further", "chunk": [message("$before", 4)] });
+        let (client, sync, asked) = held_client(History::Page(history)).await;
         let room = client.get_room(room()).unwrap();
 
-        let attempt = settle(&room, &HomeserverGate::for_test(), &mut 0).await;
-        assert!(matches!(attempt, Attempt::Failed(_)), "{attempt:?}");
+        let ended = attempt(&room, &OnePage(Arc::clone(&asked))).await;
+        assert_eq!(ended, Attempt::Released);
+        assert_eq!(pending(&room), ids(&["$old"]), "still unmatched");
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+
+        let ended = attempt(&room, &OnePage(Arc::clone(&asked))).await;
+        assert_eq!(ended, Attempt::Released);
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "nothing left to load");
         sync.stop().await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_room_waits_before_it_is_queued_again() {
-        let held = HeldRooms::default();
-        let pending = ids(&["$old"]);
-        held.record(room().to_owned(), &Attempt::Failed("no".to_owned()));
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn running_out_of_pages_is_not_the_end_of_the_history() {
+        // The same page again and again would be a duplicate, which ends the
+        // paging, so there is nothing on it.
+        let history = json!({ "start": "back", "end": "further", "chunk": [] });
+        let (client, sync, asked) = held_client(History::Page(history)).await;
+        let room = client.get_room(room()).unwrap();
 
-        held.queue(room().to_owned(), &pending);
-        assert_eq!(held.take(), None);
-        tokio::time::advance(RETRY_AFTER).await;
-        held.queue(room().to_owned(), &pending);
-        assert_eq!(held.take().as_deref(), Some(room()));
+        assert_eq!(
+            attempt(&room, &WhilePending).await,
+            Attempt::BudgetSpent(ids(&["$old"]))
+        );
+        assert_eq!(asked.load(Ordering::SeqCst), MAX_PAGES);
+        sync.stop().await;
+    }
+
+    /// matrix-sdk retries a 5xx for up to 15 minutes by default, and its own
+    /// pagination keeps doing so after the caller has gone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_page_is_sent_once() {
+        for (status, failure) in [
+            (StatusCode::BAD_GATEWAY, PageFailure::Retryable),
+            (StatusCode::FORBIDDEN, PageFailure::Inaccessible),
+        ] {
+            let (client, sync, asked) = held_client(History::Error(status)).await;
+            let room = client.get_room(room()).unwrap();
+
+            let ended = attempt(&room, &WhilePending).await;
+            assert!(
+                matches!(&ended, Attempt::Failed(as_, _) if *as_ == failure),
+                "{ended:?}"
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "{status}");
+            sync.stop().await;
+        }
+    }
+
+    /// Nothing of a stopped run may still talk to the homeserver.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_ends_the_request_in_flight() {
+        let (client, sync, asked) = held_client(History::Hang).await;
+        let room = client.get_room(room()).unwrap();
+        let (held, cancel, worker) = spawn_worker(&client);
+        held.hold(&room);
+        until("the page is asked for", || {
+            asked.load(Ordering::SeqCst) == 1
+        })
+        .await;
+
+        stop(cancel, worker).await;
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        // The room can be paged again: no half-done pagination is left behind.
+        let (_, cancel, worker) = {
+            let (held, cancel, worker) = spawn_worker(&client);
+            held.hold(&room);
+            (held, cancel, worker)
+        };
+        until("the page is asked for again", || {
+            asked.load(Ordering::SeqCst) == 2
+        })
+        .await;
+        stop(cancel, worker).await;
+        sync.stop().await;
+    }
+
+    /// The waits are backfill's (ADR 0121, ADR 0122): after a timeout never
+    /// shorter than the gate holds its slot.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_room_waits_longer_each_time() {
+        const MINUTE: Duration = Duration::from_secs(60);
+        let held = HeldRooms::default();
+        let old = ids(&["$old"]);
+        let fail = |failure| {
+            held.record(room().to_owned(), &Attempt::Failed(failure, String::new()))
+                .expect("a failed room waits")
+        };
+
+        for minutes in [15, 30, 60, 60] {
+            let wait = fail(PageFailure::TimedOut);
+            assert_eq!(wait, minutes * MINUTE);
+            assert!(wait >= crate::homeserver_gate::TIMEOUT_HOLD);
+            tokio::time::advance(wait - Duration::from_secs(1)).await;
+            held.queue(room().to_owned(), &old);
+            assert_eq!(held.take(), None, "too soon");
+            tokio::time::advance(Duration::from_secs(1)).await;
+            held.queue(room().to_owned(), &old);
+            assert_eq!(held.take().as_deref(), Some(room()));
+        }
+        assert_eq!(fail(PageFailure::TimedOut), 24 * 60 * MINUTE, "parked");
+
+        held.record(room().to_owned(), &Attempt::Released);
+        assert_eq!(fail(PageFailure::Retryable), MINUTE, "starts over");
+        held.record(room().to_owned(), &Attempt::Released);
+        assert_eq!(fail(PageFailure::Inaccessible), 24 * 60 * MINUTE);
     }
 }

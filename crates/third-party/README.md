@@ -154,6 +154,20 @@ A join still reads the room up to that point, and so does an event without `prev
 No upstream issue was found.
 On an upgrade, run the two commands of the previous section, and remove the patch once a released SDK passes both.
 
+## Paging the event cache back with the caller's own request
+
+Apply `matrix-sdk-caller-sent-pagination.patch` to the SDK after the earlier SDK patches.
+It changes `src/room/mod.rs`, `src/event_cache/caches/pagination.rs` and `src/event_cache/caches/room/pagination.rs`.
+
+The stock 0.21.0 crate runs an event cache pagination in a background task of its own, with the client's default retries.
+Dropping the caller's future does not stop that task, so it can go on sending requests for 15 minutes.
+That breaks two rules of Axon: the homeserver load gate ([ADR 0122](../../docs/adr/0122-homeserver-load-gate.md)) must know about every background request, and nothing of a stopped sync run may still use the session.
+The patch adds `RoomPagination::run_backwards_once_with`, which runs in the caller's future and has the caller send the `/messages` request.
+Existing SDK methods behave as before.
+
+No upstream issue was found.
+On an upgrade, run `cargo test -p axon-sync --lib receipt_settle`, and remove the patch once the SDK can page with a caller's request configuration and stop when the caller does.
+
 ## Notification keywords in logs, and push rules that are gone
 
 Apply `matrix-sdk-keyword-privacy.patch` to the SDK after `matrix-sdk-transmit-guard.patch`, which changes the same two `src/http_client` files.

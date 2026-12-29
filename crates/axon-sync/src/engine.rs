@@ -2166,6 +2166,18 @@ async fn pending_receipts_stale(evidence: &impl ReceiptEvidence, receipts: &Rece
     evidence.in_chunk(active).await && evidence.all_precede(active, &receipts.pending).await
 }
 
+/// Whether `room`'s unmatched receipts no longer hold a rise in its counts:
+/// there are none, or they are all stale.
+pub(crate) async fn receipts_release(room: &Room, store: &Store, account_id: Uuid) -> bool {
+    let (_, receipts) = UnreadCountsSnapshot::from_room(room);
+    let evidence = RoomReceiptEvidence {
+        room,
+        store,
+        account_id,
+    };
+    receipts.settled() || pending_receipts_stale(&evidence, &receipts).await
+}
+
 /// [`ReceiptEvidence`] for a live room: matrix-sdk's event cache for the chunk,
 /// axon's `events` table for the ordering.
 struct RoomReceiptEvidence<'a> {
@@ -3885,7 +3897,7 @@ fn badge_counts_changed(
 struct UnreadPush {
     last: Arc<Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>>,
     gone: Arc<Mutex<HashSet<OwnedRoomId>>>,
-    held: Arc<HeldRooms>,
+    held: HeldRooms,
     push: crate::push::PushIngress,
 }
 
@@ -3971,10 +3983,10 @@ async fn sweep_unread_counts(
             let push = push.clone();
             let last = Arc::clone(&last);
             let gone = Arc::clone(&gone);
-            let held = Arc::clone(&unread.held);
+            let held = &unread.held;
             async move {
                 if let Some(pair) =
-                    capture_unread_counts(&room, store, account_id, live_tx, &last, &gone, &held)
+                    capture_unread_counts(&room, store, account_id, live_tx, &last, &gone, held)
                         .await
                 {
                     push.observe(crate::push::count_observation(
@@ -4320,19 +4332,34 @@ pub(crate) async fn watch_unread_counts(
                     HashSet::new()
                 }),
         )),
-        held: Arc::default(),
+        held: HeldRooms::default(),
         push,
     };
-    // Beside the watcher rather than in its loop: a page can take a minute.
-    tokio::select! {
-        () = watch_unread_updates(&client, &gate, &store, account_id, &live_tx, &cancel, &unread) => {}
-        never = crate::receipt_settle::run(
-            client.clone(),
-            Arc::clone(&gate),
+    // Beside the watcher rather than in its loop: a page can take a minute. The
+    // worker is told to stop and waited for, never dropped, because it may be
+    // writing a page to the SDK's event cache.
+    let worker_cancel = cancel.child_token();
+    let holds = crate::receipt_settle::ReceiptHolds {
+        store: &store,
+        account_id,
+    };
+    tokio::join!(
+        async {
+            watch_unread_updates(
+                &client, &gate, &store, account_id, &live_tx, &cancel, &unread,
+            )
+            .await;
+            worker_cancel.cancel();
+        },
+        crate::receipt_settle::run(
+            &client,
+            &gate,
             account_id,
-            Arc::clone(&unread.held),
-        ) => match never {},
-    }
+            &unread.held,
+            &holds,
+            &worker_cancel,
+        ),
+    );
 }
 
 /// The body of [`watch_unread_counts`], once its caches are seeded.

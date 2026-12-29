@@ -212,6 +212,18 @@ where
         &self,
         batch_size: u16,
     ) -> Result<Option<BackPaginationOutcome>> {
+        match self.load_until_gap().await? {
+            LoadedOrGap::Loaded(outcome) => Ok(Some(outcome)),
+            // We have a gap, so resolve it with a network back-pagination.
+            LoadedOrGap::Gap { prev_token } => {
+                self.paginate_backwards_with_network(batch_size, prev_token).await
+            }
+        }
+    }
+
+    /// Load the previous events from the storage, up to the first gap. Sends no
+    /// request.
+    pub(in super::super) async fn load_until_gap(&self) -> Result<LoadedOrGap> {
         // A linked chunk might not be entirely loaded (if it's been
         // lazy-loaded). Try to load from disk/storage first, then from network
         // if disk/storage indicated there's no previous events chunk to load.
@@ -254,13 +266,11 @@ where
                         continue;
                     }
 
-                    // We have a gap, so resolve it with a network
-                    // back-pagination.
-                    return self.paginate_backwards_with_network(batch_size, prev_token).await;
+                    return Ok(LoadedOrGap::Gap { prev_token });
                 }
 
                 LoadMoreEventsBackwardsOutcome::StartOfTimeline => {
-                    return Ok(Some(BackPaginationOutcome {
+                    return Ok(LoadedOrGap::Loaded(BackPaginationOutcome {
                         reached_start: true,
                         events: vec![],
                         from_network: false,
@@ -276,7 +286,7 @@ where
                         continue;
                     }
 
-                    return Ok(Some(BackPaginationOutcome {
+                    return Ok(LoadedOrGap::Loaded(BackPaginationOutcome {
                         reached_start,
                         // This is a backwards pagination. `BackPaginationOutcome` expects
                         // events to be in “reverse order”.
@@ -310,6 +320,14 @@ where
 
         self.cache.conclude_backwards_pagination_from_network(events, prev_token, new_token).await
     }
+}
+
+/// What [`Pagination::load_until_gap`] found.
+pub(in super::super) enum LoadedOrGap {
+    /// Events from the storage, or the start of the timeline.
+    Loaded(BackPaginationOutcome),
+    /// A gap, to resolve with a request.
+    Gap { prev_token: Option<String> },
 }
 
 trait SharedPaginationFuture:

@@ -128,7 +128,7 @@ enum PageOutcome {
 /// Why the homeserver did not serve a backfill page — which decides what the
 /// engine does next (ADR 0121).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PageFailure {
+pub(crate) enum PageFailure {
     /// A `400` for a request that carried a resume token: the homeserver rejected
     /// the token. Clear it and page from the live end next sweep.
     Rejected,
@@ -171,7 +171,7 @@ impl PageFailure {
     /// Classify a failed `/messages` call. `had_token` is whether the request
     /// carried a `from` token: a `400` without one says nothing about a token.
     /// A timeout is decided by the gate's own rule, so the two cannot disagree.
-    fn of(err: &matrix_sdk::Error, had_token: bool) -> Self {
+    pub(crate) fn of(err: &matrix_sdk::Error, had_token: bool) -> Self {
         if err.outcome() == Outcome::TimedOut {
             return PageFailure::TimedOut;
         }
@@ -223,7 +223,7 @@ fn backoff(base: Duration, n: i32) -> Duration {
 /// parks it as well: the pages back down to the same depth succeed and reset
 /// `prior`, so a homeserver that rejects the token at that depth every time would
 /// otherwise be walked back to it again and again with no delay.
-fn failure_record(
+pub(crate) fn failure_record(
     failure: PageFailure,
     prior: i32,
     prior_rejections: i32,
@@ -835,7 +835,7 @@ async fn fetch_page(
 /// own backoff (ADR 0121) is the only retry. The SDK timeout is the configured
 /// page timeout, so a raised `backfill_page_timeout_secs` is not cut short by the
 /// SDK's 30 s default.
-async fn send_page(
+pub(crate) async fn send_page(
     client: &Client,
     request: get_message_events::v3::Request,
     timeout: Duration,

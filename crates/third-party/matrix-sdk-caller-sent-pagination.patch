@@ -1,0 +1,204 @@
+diff --git a/src/event_cache/caches/pagination.rs b/src/event_cache/caches/pagination.rs
+--- a/src/event_cache/caches/pagination.rs
++++ b/src/event_cache/caches/pagination.rs
+@@ -212,6 +212,18 @@ async fn paginate_backwards_impl(
+         &self,
+         batch_size: u16,
+     ) -> Result<Option<BackPaginationOutcome>> {
++        match self.load_until_gap().await? {
++            LoadedOrGap::Loaded(outcome) => Ok(Some(outcome)),
++            // We have a gap, so resolve it with a network back-pagination.
++            LoadedOrGap::Gap { prev_token } => {
++                self.paginate_backwards_with_network(batch_size, prev_token).await
++            }
++        }
++    }
++
++    /// Load the previous events from the storage, up to the first gap. Sends no
++    /// request.
++    pub(in super::super) async fn load_until_gap(&self) -> Result<LoadedOrGap> {
+         // A linked chunk might not be entirely loaded (if it's been
+         // lazy-loaded). Try to load from disk/storage first, then from network
+         // if disk/storage indicated there's no previous events chunk to load.
+@@ -254,13 +266,11 @@ pub(in super::super) async fn load_until_gap(&self) -> Result<LoadedOrGap> {
+                         continue;
+                     }
+ 
+-                    // We have a gap, so resolve it with a network
+-                    // back-pagination.
+-                    return self.paginate_backwards_with_network(batch_size, prev_token).await;
++                    return Ok(LoadedOrGap::Gap { prev_token });
+                 }
+ 
+                 LoadMoreEventsBackwardsOutcome::StartOfTimeline => {
+-                    return Ok(Some(BackPaginationOutcome {
++                    return Ok(LoadedOrGap::Loaded(BackPaginationOutcome {
+                         reached_start: true,
+                         events: vec![],
+                         from_network: false,
+@@ -276,7 +286,7 @@ pub(in super::super) async fn load_until_gap(&self) -> Result<LoadedOrGap> {
+                         continue;
+                     }
+ 
+-                    return Ok(Some(BackPaginationOutcome {
++                    return Ok(LoadedOrGap::Loaded(BackPaginationOutcome {
+                         reached_start,
+                         // This is a backwards pagination. `BackPaginationOutcome` expects
+                         // events to be in “reverse order”.
+@@ -312,6 +322,14 @@ async fn paginate_backwards_with_network(
+     }
+ }
+ 
++/// What [`Pagination::load_until_gap`] found.
++pub(in super::super) enum LoadedOrGap {
++    /// Events from the storage, or the start of the timeline.
++    Loaded(BackPaginationOutcome),
++    /// A gap, to resolve with a request.
++    Gap { prev_token: Option<String> },
++}
++
+ trait SharedPaginationFuture:
+     Future<Output = Result<Option<BackPaginationOutcome>>> + SendOutsideWasm
+ {
+diff --git a/src/event_cache/caches/room/pagination.rs b/src/event_cache/caches/room/pagination.rs
+--- a/src/event_cache/caches/room/pagination.rs
++++ b/src/event_cache/caches/room/pagination.rs
+@@ -25,14 +25,14 @@
+     task::{Context, Poll},
+ };
+ 
+-use eyeball::{SharedObservable, Subscriber};
++use eyeball::{ObservableWriteGuard, SharedObservable, Subscriber};
+ use futures_core::{Stream, ready};
+ use matrix_sdk_base::{
+     event_cache::{Event, Gap},
+     linked_chunk::{ChunkContent, LinkedChunkId, Update},
+ };
+ use pin_project_lite::pin_project;
+-use ruma::api::Direction;
++use ruma::api::{Direction, client::message::get_message_events};
+ use tracing::{error, trace};
+ 
+ pub use super::super::pagination::PaginationStatus;
+@@ -44,7 +44,8 @@
+         },
+         TimelineVectorDiffs,
+         pagination::{
+-            BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, PaginatedCache, Pagination,
++            BackPaginationOutcome, LoadMoreEventsBackwardsOutcome, LoadedOrGap, PaginatedCache,
++            Pagination,
+         },
+     },
+     RoomEventCacheInner, RoomEventCacheUpdate,
+@@ -142,6 +143,93 @@ pub async fn run_backwards_once(&self, batch_size: u16) -> Result<BackPagination
+         self.0.run_backwards_once(batch_size).await
+     }
+ 
++    /// Like [`Self::run_backwards_once`], but `send` sends the `/messages`
++    /// request, and everything runs in this future instead of in a shared
++    /// background task. So the caller decides how the request is retried and
++    /// when it is given up: if `send` fails, nothing is left running and the
++    /// cache is as it was.
++    ///
++    /// Do not drop this future once `send` has succeeded, since that can stop it
++    /// between a change to the cache in memory and the same change to its
++    /// storage.
++    ///
++    /// Observers of [`Self::status`] only learn about the outcome, not that a
++    /// pagination is running.
++    pub async fn run_backwards_once_with<F, Fut, E>(
++        &self,
++        batch_size: u16,
++        mut send: F,
++    ) -> std::result::Result<BackPaginationOutcome, E>
++    where
++        F: FnMut(get_message_events::v3::Request) -> Fut,
++        Fut: Future<Output = std::result::Result<get_message_events::v3::Response, E>>,
++        E: From<EventCacheError>,
++    {
++        let cache = &self.0.cache;
++
++        loop {
++            if matches!(
++                cache.status().get(),
++                SharedPaginationStatus::Idle { hit_timeline_start: true }
++            ) {
++                return Ok(BackPaginationOutcome {
++                    reached_start: true,
++                    events: Vec::new(),
++                    from_network: false,
++                });
++            }
++
++            let outcome = match self.0.load_until_gap().await? {
++                LoadedOrGap::Loaded(outcome) => outcome,
++                LoadedOrGap::Gap { prev_token } => {
++                    let Some(room) = cache.weak_room.get() else {
++                        // The client is shutting down.
++                        return Ok(BackPaginationOutcome {
++                            reached_start: false,
++                            events: Vec::new(),
++                            from_network: false,
++                        });
++                    };
++
++                    let mut request =
++                        get_message_events::v3::Request::backward(room.room_id().to_owned());
++                    request.from = prev_token.clone();
++                    request.limit = batch_size.into();
++
++                    let response = send(request).await?;
++                    let messages = room
++                        .decrypt_messages(response)
++                        .await
++                        .map_err(|err| EventCacheError::PaginationError(Arc::new(err)))?;
++
++                    let Some(outcome) = cache
++                        .conclude_backwards_pagination_from_network(
++                            messages.chunk,
++                            prev_token,
++                            messages.end,
++                        )
++                        .await?
++                    else {
++                        // The timeline was reset during the request.
++                        continue;
++                    };
++                    outcome
++                }
++            };
++
++            let mut status = cache.status().write();
++            if matches!(*status, SharedPaginationStatus::Idle { .. }) {
++                ObservableWriteGuard::set(
++                    &mut status,
++                    SharedPaginationStatus::Idle { hit_timeline_start: outcome.reached_start },
++                );
++            }
++            drop(status);
++
++            return Ok(outcome);
++        }
++    }
++
+     /// Returns a subscriber to the pagination status.
+     pub fn status(&self) -> PaginationStatusSubscriber {
+         PaginationStatusSubscriber { subscriber: self.0.cache.status().subscribe() }
+diff --git a/src/room/mod.rs b/src/room/mod.rs
+--- a/src/room/mod.rs
++++ b/src/room/mod.rs
+@@ -622,6 +622,14 @@ pub async fn messages(&self, options: MessagesOptions) -> Result<Messages> {
+         let request = options.into_request(room_id);
+         let http_response = self.client.send(request).await?;
+ 
++        self.decrypt_messages(http_response).await
++    }
++
++    /// Decrypt what a `/messages` request returned, as far as possible.
++    pub(crate) async fn decrypt_messages(
++        &self,
++        http_response: ruma::api::client::message::get_message_events::v3::Response,
++    ) -> Result<Messages> {
+         let push_ctx = self.push_context().await?;
+         let chunk = join_all(
+             http_response.chunk.into_iter().map(|ev| self.try_decrypt_event(ev, push_ctx.as_ref())),
