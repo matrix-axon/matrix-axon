@@ -3,8 +3,8 @@
  *
  * The device token is read from the OS on every PUT and is never written to
  * storage. The access token is never written either: a sign-out retry keeps
- * the peeked bearer in memory only, and a delete that did not finish keeps
- * the session so the next launch can still present it.
+ * the peeked bearer in memory only. A failed delete keeps the session
+ * available for retries until the user confirms local sign-out.
  */
 
 export const PUSH_REGISTRATION_KEY = 'axon.push.registration'
@@ -67,6 +67,7 @@ export interface PushRegistrationDeps {
   accessToken: () => string | null | Promise<string | null>
   onBeforeSignOut: (
     hook: (token: string | null) => void | Promise<void>,
+    abandonPushCleanup: () => void,
   ) => () => void
   /**
    * Request completion after a deferred sign-out delete. The app may recheck
@@ -77,7 +78,7 @@ export interface PushRegistrationDeps {
   put: (accessToken: string, body: PutPushBody) => Promise<{ id: string }>
   remove: (accessToken: string, id: string) => Promise<void>
   storage: Storage
-  scheduleRetry: (run: () => void) => void
+  scheduleRetry: (run: () => void) => () => void
   onRemoteFailure: (message: string | null) => void
 }
 
@@ -111,6 +112,8 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
 } {
   let generation = 0
   let retiring = false
+  let deleteEpoch = 0
+  const retryTimers = new Set<() => void>()
   let chain: Promise<void> = Promise.resolve()
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
@@ -133,14 +136,30 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
     void enqueue(() => register(current))
   })
 
-  const stopSignOut = deps.onBeforeSignOut((token) => {
-    // The in-flight PUT has to finish before this DELETE, and this promise
-    // has to finish before the session is dropped. A reload in between
-    // leaves the row owned by a session this device can no longer present.
-    retiring = true
-    const current = ++generation
-    return enqueue(() => signOutRegistration(current, token))
-  })
+  const stopSignOut = deps.onBeforeSignOut(
+    (token) => {
+      // The in-flight PUT has to finish before this DELETE, and this promise
+      // has to finish before the session is dropped.
+      retiring = true
+      const current = ++generation
+      return enqueue(() => signOutRegistration(current, token))
+    },
+    () => {
+      // Retire the old marker and any retries before another sign-in can use
+      // this storage slot. A bearer lookup or DELETE may still be in flight.
+      deps.storage.removeItem(PUSH_REGISTRATION_KEY)
+      generation += 1
+      cancelDeletes()
+      retiring = false
+      deps.onRemoteFailure(null)
+    },
+  )
+
+  function cancelDeletes(): void {
+    deleteEpoch += 1
+    for (const cancel of retryTimers) cancel()
+    retryTimers.clear()
+  }
 
   function wanted(): boolean {
     return (
@@ -231,7 +250,11 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
     try {
       const result = await deps.put(accessToken, body)
       if (current !== generation) {
-        if (!wanted()) {
+        if (retiring) {
+          // The queued sign-out will remove this registration. Keeping the
+          // ID lets it report failure if that DELETE cannot be confirmed.
+          writeStored(deps.storage, { id: result.id })
+        } else if (!wanted()) {
           await deps.remove(accessToken, result.id).catch(() => undefined)
         }
         return 'stop'
@@ -263,8 +286,9 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
       pendingDelete: true,
       signOut: true,
     })
-    await removeRegistration({
+    const removed = await removeRegistration({
       generation: current,
+      epoch: deleteEpoch,
       id: stored.id,
       token,
       attemptsLeft: DELETE_ATTEMPTS,
@@ -272,32 +296,34 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
       signOut: true,
       completeSignOut: false,
     })
-    const left = readStored(deps.storage)
-    if (left?.id === stored.id && left.pendingDelete === true) {
+    if (!removed) {
       throw new Error('the push registration is still present')
     }
   }
 
   async function removeRegistration(options: {
     generation: number
+    epoch: number
     id: string
     token: string | null
     attemptsLeft: number
     capturedToken: string | null
     signOut: boolean
     completeSignOut: boolean
-  }): Promise<void> {
-    const token = options.token
+  }): Promise<boolean> {
+    const { epoch, token } = options
+    if (epoch !== deleteEpoch) return false
     if (token === null || token === '') {
       failDelete(options)
-      return
+      return false
     }
     try {
       await deps.remove(token, options.id)
     } catch {
-      failDelete(options)
-      return
+      if (epoch === deleteEpoch) failDelete(options)
+      return false
     }
+    if (epoch !== deleteEpoch) return false
     const stored = readStored(deps.storage)
     const finish = options.completeSignOut && stored?.signOut === true
     if (stored?.id === options.id) {
@@ -310,6 +336,7 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
     if (options.generation === generation) {
       deps.onRemoteFailure(null)
     }
+    return true
   }
 
   function failDelete(options: {
@@ -334,8 +361,11 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
       return
     }
     const captured = options.capturedToken
-    deps.scheduleRetry(() => {
+    const epoch = deleteEpoch
+    const cancel = deps.scheduleRetry(() => {
+      retryTimers.delete(cancel)
       void enqueue(async () => {
+        if (epoch !== deleteEpoch) return
         const stored = readStored(deps.storage)
         if (stored?.id !== options.id || stored.pendingDelete !== true) {
           return
@@ -343,11 +373,12 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
         // The captured bearer is the session that owns the row. A later
         // sign-in cannot delete it, so do not drop the retry when one starts.
         const token = captured ?? (await bearer())
-        if (token === null) {
+        if (token === null || epoch !== deleteEpoch) {
           return
         }
         await removeRegistration({
           generation: options.generation,
+          epoch,
           id: options.id,
           token,
           attemptsLeft: options.attemptsLeft - 1,
@@ -357,6 +388,7 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
         })
       })
     })
+    retryTimers.add(cancel)
   }
 
   async function bearer(): Promise<string | null> {
@@ -366,23 +398,24 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
 
   function reconcile(): Promise<void> {
     const current = ++generation
+    const epoch = deleteEpoch
     return enqueue(async () => {
-      if (deps.remote === null) {
+      if (deps.remote === null || epoch !== deleteEpoch) {
+        return
+      }
+      if (!deps.signedIn()) {
+        retiring = false
         return
       }
       const pending = readStored(deps.storage)
       if (pending?.pendingDelete === true) {
-        // Signed out, the owning bearer is gone and a new session's DELETE
-        // would be a no-op. Leave the marker until that session is back.
-        if (!deps.signedIn()) {
-          return
-        }
         const token = await bearer()
         if (current !== generation) {
           return
         }
         await removeRegistration({
           generation: current,
+          epoch,
           id: pending.id,
           token,
           attemptsLeft: DELETE_ATTEMPTS,
@@ -414,6 +447,7 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
         }
         await removeRegistration({
           generation: current,
+          epoch,
           id: stored.id,
           token,
           attemptsLeft: DELETE_ATTEMPTS,
@@ -431,6 +465,7 @@ export function createPushRegistration(deps: PushRegistrationDeps): {
     reconcile,
     dispose() {
       generation += 1
+      cancelDeletes()
       stopRefresh()
       stopSignOut()
     },

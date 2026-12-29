@@ -1,6 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/preact'
-import { afterEach } from 'vitest'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { memoryStorage } from '../test/memory-storage'
 import { createCompositeAuthProvider } from './composite'
 
@@ -126,6 +125,99 @@ describe('createCompositeAuthProvider', () => {
     await expect(auth.clearToken()).resolves.toBe(false)
     expect(auth.signedIn.value).toBe(true)
     expect(storage.getItem('axon.token')).toBe('manual-token')
+  })
+
+  it('runs local revocation again when the user skips failed push cleanup', async () => {
+    const auth = createCompositeAuthProvider({
+      providers: [],
+      baseUrl: 'http://axon.test',
+      storage: memoryStorage({ 'axon.token': 'old' }),
+      sessionStorage: memoryStorage(),
+    })
+    let abandoned = false
+    auth.onBeforeSignOut(
+      async () => {
+        throw new Error('server unavailable')
+      },
+      () => {
+        abandoned = true
+      },
+    )
+    let sharesAvailable = true
+    auth.onBeforeSignOut(async () => {
+      if (!sharesAvailable) throw new Error('could not disable shared access')
+    })
+
+    expect(await auth.clearToken('local')).toBe(false)
+    expect(await auth.clearToken()).toBe(false)
+    expect(auth.canSignOutAnyway.value).toBe(true)
+    sharesAvailable = false
+    expect(await auth.clearToken('local')).toBe(false)
+    expect(auth.peekToken()).toBe('old')
+    expect(abandoned).toBe(false)
+    expect(auth.canSignOutAnyway.value).toBe(false)
+
+    sharesAvailable = true
+    expect(await auth.clearToken()).toBe(false)
+    expect(auth.canSignOutAnyway.value).toBe(true)
+    auth.tokenPaste.setToken('replacement')
+    expect(auth.canSignOutAnyway.value).toBe(false)
+    expect(await auth.clearToken('local')).toBe(false)
+    expect(auth.peekToken()).toBe('replacement')
+    expect(abandoned).toBe(false)
+  })
+
+  it('finishes local sign-out when push cleanup is the only blocker', async () => {
+    const storage = memoryStorage({ 'axon.token': 'old' })
+    const auth = createCompositeAuthProvider({
+      providers: [],
+      baseUrl: 'http://axon.test',
+      storage,
+      sessionStorage: memoryStorage(),
+    })
+    const removePush = vi.fn(async () => {
+      throw new Error('server unavailable')
+    })
+    const abandonPush = vi.fn()
+    const invalidateLocalAccess = vi.fn()
+    auth.onBeforeSignOut(removePush, abandonPush)
+    auth.onBeforeSignOut(invalidateLocalAccess)
+
+    expect(await auth.clearToken()).toBe(false)
+    expect(await auth.clearToken('local')).toBe(true)
+    expect(removePush).toHaveBeenCalledTimes(1)
+    expect(abandonPush).toHaveBeenCalledTimes(1)
+    expect(invalidateLocalAccess).toHaveBeenCalledTimes(2)
+    expect(auth.signedIn.value).toBe(false)
+    expect(auth.canSignOutAnyway.value).toBe(false)
+    expect(storage.getItem('axon.token')).toBeNull()
+  })
+
+  it('keeps push cleanup pending if removing the local token fails', async () => {
+    const storage = memoryStorage({ 'axon.token': 'old' })
+    const removeItem = storage.removeItem.bind(storage)
+    const auth = createCompositeAuthProvider({
+      providers: [],
+      baseUrl: 'http://axon.test',
+      storage,
+      sessionStorage: memoryStorage(),
+      pendingStorage: memoryStorage(),
+    })
+    const abandonPush = vi.fn()
+    auth.onBeforeSignOut(async () => {
+      throw new Error('server unavailable')
+    }, abandonPush)
+    vi.spyOn(storage, 'removeItem').mockImplementation((key) => {
+      if (key === 'axon.token') throw new Error('storage unavailable')
+      removeItem(key)
+    })
+
+    expect(await auth.clearToken()).toBe(false)
+    expect(auth.canSignOutAnyway.value).toBe(true)
+    expect(await auth.clearToken('local')).toBe(false)
+    expect(auth.signedIn.value).toBe(true)
+    expect(storage.getItem('axon.token')).toBe('old')
+    expect(abandonPush).not.toHaveBeenCalled()
   })
 
   it('lets the user choose a one-time pasted-token login', () => {

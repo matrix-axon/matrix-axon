@@ -18,7 +18,15 @@ import {
   vi,
 } from 'vitest'
 import { LocationProvider } from 'preact-iso'
-import { ServicesContext, type AppServices } from '../../services'
+import {
+  createServices,
+  ServicesContext,
+  type AppServices,
+} from '../../services'
+import { browserPlatform } from '../../platform'
+import { PUSH_REGISTRATION_KEY } from '../../push/registration'
+import * as serverUrl from '../../server-url'
+import { memoryStorage } from '../../test/memory-storage'
 import {
   resetInstallPromptForTest,
   setupInstallPromptCapture,
@@ -1150,6 +1158,106 @@ describe('SettingsPage', () => {
     expect(getByRole('button', { name: 'Change server' })).toBeTruthy()
     expect(getByText('No server configured.')).toBeTruthy()
   })
+
+  it.each([
+    ['Sign out', 'Sign out anyway'],
+    ['Change server', 'Change server anyway'],
+  ])(
+    'can finish %s when push cleanup cannot reach Axon',
+    async (action, fallback) => {
+      const storage = memoryStorage({
+        [serverUrl.SERVER_URL_KEY]: TEST_BASE_URL,
+        'axon.settings': JSON.stringify({
+          version: 1,
+          messageNotifications: true,
+        }),
+      })
+      let finishKeychainDelete!: () => void
+      const keychainDelete = new Promise<void>((resolve) => {
+        finishKeychainDelete = resolve
+      })
+      const secure = Object.assign(
+        memoryStorage({ 'axon.token': 'old-token' }),
+        {
+          settled: vi.fn(() => keychainDelete),
+        },
+      )
+      const session = memoryStorage()
+      const deleted = vi.fn()
+      server.use(
+        http.get(`${TEST_BASE_URL}/v1/*`, () => HttpResponse.error()),
+        http.put(`${TEST_BASE_URL}/v1/push/registrations`, () =>
+          HttpResponse.json({ data: { id: ACCOUNT } }),
+        ),
+        http.delete(
+          `${TEST_BASE_URL}/v1/push/registrations/${ACCOUNT}`,
+          ({ request }) => {
+            deleted(request.headers.get('Authorization'))
+            return HttpResponse.error()
+          },
+        ),
+      )
+      const services = createServices(storage, session, {
+        ...browserPlatform(),
+        defaultApiBaseUrl: null,
+        secureStorage: secure,
+        notificationPermission: async () => 'granted',
+        remotePush: {
+          provider: 'apns',
+          deviceToken: async () => ({
+            token: 'test-device',
+            environment: 'sandbox',
+          }),
+          deliveredEventIds: async () => [],
+          onWake: () => () => {},
+          postCollapsed: async () => {},
+        },
+      })
+      const localBarrier = vi.fn()
+      services.auth.onBeforeSignOut(localBarrier)
+      const reload = vi.fn()
+      const disconnect = serverUrl.disconnectFromServer
+      vi.spyOn(serverUrl, 'disconnectFromServer').mockImplementation(
+        (_storage, clear, _reload, _session, keychain) =>
+          disconnect(storage, clear, reload, session, keychain),
+      )
+
+      const { getByRole, queryByRole, findByRole, getByText } = settingsAt(
+        '/settings/accounts',
+        services,
+      )
+      await waitFor(() =>
+        expect(storage.getItem(PUSH_REGISTRATION_KEY)).toBe(
+          JSON.stringify({ id: ACCOUNT }),
+        ),
+      )
+      expect(queryByRole('button', { name: fallback })).toBeNull()
+      fireEvent.click(getByRole('button', { name: action }))
+      const confirm = await findByRole('button', { name: fallback })
+      expect(getByText(/may still send notifications/)).toBeTruthy()
+      expect(services.auth.signedIn.value).toBe(true)
+      expect(storage.getItem(serverUrl.SERVER_URL_KEY)).toBe(TEST_BASE_URL)
+      expect(reload).not.toHaveBeenCalled()
+
+      fireEvent.click(confirm)
+      await waitFor(() => expect(services.auth.signedIn.value).toBe(false))
+      expect(deleted.mock.calls).toEqual([['Bearer old-token']])
+      expect(localBarrier).toHaveBeenCalledTimes(2)
+      expect(secure.getItem('axon.token')).toBeNull()
+      expect(storage.getItem(PUSH_REGISTRATION_KEY)).toBeNull()
+      if (action === 'Change server') {
+        expect(secure.settled).toHaveBeenCalled()
+        expect(storage.getItem(serverUrl.SERVER_URL_KEY)).toBe(TEST_BASE_URL)
+        expect(reload).not.toHaveBeenCalled()
+        finishKeychainDelete()
+        await waitFor(() => expect(reload).toHaveBeenCalledWith('/'))
+        expect(storage.getItem(serverUrl.SERVER_URL_KEY)).toBeNull()
+      } else {
+        expect(storage.getItem(serverUrl.SERVER_URL_KEY)).toBe(TEST_BASE_URL)
+        expect(reload).not.toHaveBeenCalled()
+      }
+    },
+  )
 })
 
 function mockNavigatorProperty(

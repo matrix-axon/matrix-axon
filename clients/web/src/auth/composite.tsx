@@ -1,4 +1,4 @@
-import { batch, computed, type ReadonlySignal } from '@preact/signals'
+import { batch, computed, signal, type ReadonlySignal } from '@preact/signals'
 import { useId } from 'preact/hooks'
 import type {
   AppAuthProvider,
@@ -17,6 +17,11 @@ import {
   type TokenPasteProvider,
 } from './token-paste'
 
+type SignOutHook = {
+  run: (token: string | null) => void | Promise<void>
+  abandonPushCleanup?: () => void
+}
+
 export interface CompositeAuthProvider extends AppAuthProvider {
   sessionId: ReadonlySignal<string>
   outboxReader: ReadonlySignal<string | null>
@@ -31,12 +36,18 @@ export interface CompositeAuthProvider extends AppAuthProvider {
   refreshNow(): Promise<'refreshed' | 'unsupported' | 'failed'>
   /** The bearer currently held, before {@link clearToken} drops it. */
   peekToken(): string | null
+  /** The current session's last attempt was blocked only by push cleanup. */
+  canSignOutAnyway: ReadonlySignal<boolean>
+  /** Local mode requires a failed push cleanup attempt for this session. */
+  clearToken(mode?: 'normal' | 'local'): void | Promise<boolean>
   /**
    * Runs before the session is cleared. The argument is {@link peekToken}.
-   * `clearToken` waits for the hook. A rejection leaves the session in place.
+   * Only the remote push hook may supply an abandonment callback. On local
+   * sign-out it runs after credential removal, before observers see sign-out.
    */
   onBeforeSignOut(
-    hook: (token: string | null) => void | Promise<void>,
+    hook: SignOutHook['run'],
+    abandonPushCleanup?: SignOutHook['abandonPushCleanup'],
   ): () => void
   /** Runs after every sign-out barrier settles if the session was retained. */
   onSignOutAborted(hook: () => void | Promise<void>): () => void
@@ -61,8 +72,9 @@ export function createCompositeAuthProvider(
     })
   const oauth = createOAuthAuthProvider({ ...options, persistence })
   const tokenPaste = createTokenPasteProvider(persistence)
-  const signOutHooks = new Set<(token: string | null) => void | Promise<void>>()
+  const signOutHooks = new Set<SignOutHook>()
   const abortHooks = new Set<() => void | Promise<void>>()
+  const pushCleanupFailedFor = signal<string | null>(null)
   let signingOut: Promise<boolean> | null = null
 
   function active(): AuthProvider {
@@ -93,37 +105,58 @@ export function createCompositeAuthProvider(
     onAuthFailure() {
       active().onAuthFailure()
     },
-    clearToken() {
+    canSignOutAnyway: computed(
+      () =>
+        provider.signedIn.value &&
+        pushCleanupFailedFor.value === provider.sessionId.value,
+    ),
+    clearToken(mode = 'normal') {
       if (signingOut !== null) return signingOut
+      const local = mode === 'local'
+      if (local && !provider.canSignOutAnyway.peek()) {
+        return Promise.resolve(false)
+      }
+      pushCleanupFailedFor.value = null
       const token = provider.peekToken()
       const identity = provider.sessionId.peek()
-      const waits: Promise<void>[] = []
-      for (const hook of [...signOutHooks]) {
-        try {
-          const result = hook(token)
-          if (result instanceof Promise) {
-            waits.push(result)
-          }
-        } catch (error) {
-          waits.push(Promise.reject(error))
-        }
-      }
-      if (waits.length === 0) {
+      const hooks = [...signOutHooks]
+      if (hooks.length === 0 && !local) {
         provider.finishSignOut()
         return
       }
+      const running = local
+        ? hooks.filter((hook) => hook.abandonPushCleanup === undefined)
+        : hooks
       // A failed barrier must not restore authority while another barrier is
       // still revoking it. Concurrent attempts share this completion too.
-      signingOut = Promise.allSettled(waits)
+      signingOut = Promise.allSettled(
+        running.map(async (hook) => hook.run(token)),
+      )
         .then(async (results) => {
-          if (
-            results.every((result) => result.status === 'fulfilled') &&
-            provider.sessionId.peek() === identity
-          ) {
-            provider.finishSignOut()
-            return true
+          const failed = running.filter(
+            (_, index) => results[index]?.status === 'rejected',
+          )
+          if (failed.length === 0 && provider.sessionId.peek() === identity) {
+            try {
+              batch(() => {
+                provider.finishSignOut()
+                if (local) {
+                  for (const hook of hooks) hook.abandonPushCleanup?.()
+                }
+              })
+              return true
+            } catch {
+              // A local deletion failed. Keep the server and allow a retry.
+            }
           }
           await Promise.allSettled([...abortHooks].map(async (hook) => hook()))
+          if (
+            failed.length > 0 &&
+            failed.every((hook) => hook.abandonPushCleanup !== undefined) &&
+            provider.sessionId.peek() === identity
+          ) {
+            pushCleanupFailedFor.value = identity
+          }
           return false
         })
         .finally(() => {
@@ -152,7 +185,8 @@ export function createCompositeAuthProvider(
       const pasted = tokenPaste.getToken()
       return typeof pasted === 'string' ? pasted : null
     },
-    onBeforeSignOut(hook) {
+    onBeforeSignOut(run, abandonPushCleanup) {
+      const hook = { run, abandonPushCleanup }
       signOutHooks.add(hook)
       return () => {
         signOutHooks.delete(hook)

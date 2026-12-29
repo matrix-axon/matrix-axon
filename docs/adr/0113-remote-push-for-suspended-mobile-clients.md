@@ -571,6 +571,8 @@ The registrations stay.
 - The client does not keep a foreground service so the socket can survive Doze.
 - macOS, Windows, Linux, and the browser do not request a remote token.
 - On sign-out of the Axon session, and when message notifications are turned off, the client deletes the registration.
+  If the server cannot confirm the deletion, **Sign out anyway** and **Change server anyway** in Accounts settings let the user finish locally after seeing a warning that the server may still send notifications.
+  The client discards local retries for the old registration and still requires local sign-out checks before completing the action.
 - Before the first `PUT`, the client refreshes an OAuth session once.
   If that `PUT` returns `push_session_refresh_required`, the client refreshes one more time and retries the `PUT` once.
   A second `push_session_refresh_required` stops the attempt.
