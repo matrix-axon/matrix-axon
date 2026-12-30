@@ -50,6 +50,8 @@ import {
 } from '../components/PinnedMessages'
 import { RoomInfoPanel } from '../components/RoomInfoPanel'
 import { ReactionTrustRecovery } from '../components/SendTrustRecovery'
+import { NewPollArea } from '../components/NewPoll'
+import { newPollOpener } from '../components/new-poll-opener'
 import { UserInfoPanel } from '../components/UserInfoPanel'
 import type { OpenUserHandler } from '../components/UserOpenTarget'
 import { ThreadPanel } from '../components/ThreadPanel'
@@ -265,6 +267,7 @@ export function RoomPage() {
     accounts,
     rooms,
     roomDetails,
+    newPolls,
     roomNotificationMode,
     activeRoom,
     activeThread,
@@ -1886,6 +1889,31 @@ export function RoomPage() {
       timelineMediaExpanded.value = command.expanded
       return true
     }
+    if (command.kind === 'poll') {
+      if (capabilities.polls.value !== true) {
+        capabilities.refresh()
+        commandTimeline.error.value =
+          capabilities.polls.value === false
+            ? 'This Axon server does not support polls.'
+            : 'Could not check whether this Axon server supports polls. Try again in a moment.'
+        return false
+      }
+      const started = newPolls.start(
+        { accountId, roomId, threadRoot: commandTimeline.threadRoot },
+        {
+          question: command.question,
+          replyTo:
+            commandAction?.kind === 'reply'
+              ? commandAction.event.event_id
+              : undefined,
+        },
+      )
+      if (!started) {
+        commandTimeline.error.value =
+          'Your last poll is still being sent. Try again in a moment.'
+      }
+      return started
+    }
     if (command.kind === 'formatted-message') {
       const current = commandAction
       setCommandAction(null)
@@ -2897,6 +2925,14 @@ export function RoomPage() {
           )}
 
           {composerIdentityWarning}
+          <NewPollArea
+            key={`${accountId}:${roomId}`}
+            accountId={accountId}
+            roomId={roomId}
+            action={action}
+            setAction={setAction}
+            onMutation={search.clear}
+          />
           <Composer
             // Scoped to the account *and* room: this page is not remounted
             // when the route changes, so an unkeyed composer would carry room
@@ -3002,6 +3038,11 @@ export function RoomPage() {
             attachments={{ ...attachments, onRemove: removeAttachment }}
             onSubmit={submitMessage}
             linkPreviews={composerLinkPreviews}
+            onNewPoll={newPollOpener(
+              { newPolls, capabilities },
+              { accountId, roomId },
+              action,
+            )}
           />
         </div>
 
@@ -4436,6 +4477,7 @@ type ComposerCommand =
   | { kind: 'lowpriority'; value: boolean | null }
   | { kind: 'notify'; setting: RoomNotificationSetting }
   | { kind: 'pin'; target: string | null }
+  | { kind: 'poll'; question: string | undefined }
   | { kind: 'react'; reaction: string | null }
   | { kind: 'refresh' }
   | { kind: 'reply'; body: string | null }
@@ -4502,6 +4544,9 @@ function parseComposerCommand(body: string): ComposerCommand | null {
   }
   if (commandName === SLASH_COMMAND.jump) {
     return { kind: 'jump', date: args === '' ? null : args }
+  }
+  if (commandName === SLASH_COMMAND.poll) {
+    return { kind: 'poll', question: args === '' ? undefined : args }
   }
   if (commandName === SLASH_COMMAND.react) {
     return { kind: 'react', reaction: args === '' ? null : args }

@@ -1,13 +1,16 @@
 import { computed, signal, type ReadonlySignal } from '@preact/signals'
 import {
   apiErrorCode,
-  apiErrorMessage,
   inBackground,
   isTransientStatus,
-  requestFailureMessage,
   type ApiClient,
 } from '../api/client'
-import { sendTrustFailure, type SendTrustFailure } from '../api/send-trust'
+import {
+  sendProblem,
+  sendUnanswered,
+  type SendProblem,
+  type SendTrustFailure,
+} from '../api/send-trust'
 import { perfMark } from '../perf'
 import { sameAnswers, type PollDto } from '../polls'
 import { randomId } from '../random-id'
@@ -42,7 +45,16 @@ export interface PollVote {
 }
 
 /**
- * Keeps the polls on screen current, and votes (ADR 0155 sections 6 and 7).
+ * An end this client sent. `sent` lasts `SENT_VOTE_MS`, or until a read shows
+ * the poll closed. `failed` lasts until a retry, a dismissal or that read.
+ */
+export type PollEnding = { txnId: string } & (
+  { phase: 'sending' | 'sent' } | ({ phase: 'failed' } & SendProblem)
+)
+
+/**
+ * Keeps the polls on screen current, votes in them and ends them (ADR 0155
+ * sections 6 and 7).
  *
  * Poll data lives on the event rows, where the timeline reads put it. This
  * store holds none: it reads a poll again when `poll.changed` names it and
@@ -86,6 +98,12 @@ export interface PollsStore {
   ): Promise<void>
   /** Forget a failed vote. */
   dismissVote(ref: PollRef): void
+  /** The last end sent for each poll, until the poll shows as closed. */
+  endings: ReadonlySignal<ReadonlyMap<string, PollEnding>>
+  /** Close the poll for everyone. */
+  end(ref: PollRef): Promise<void>
+  /** Forget a failed end. */
+  dismissEnd(ref: PollRef): void
   /** Forget everything, as at sign-out. */
   reset(): void
 }
@@ -125,6 +143,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
   /** The newest change dropped from `changes`. */
   let forgotten = 0
   const votes = signal<ReadonlyMap<string, PollVote>>(new Map())
+  const endings = signal<ReadonlyMap<string, PollEnding>>(new Map())
   /**
    * The polls whose last vote differs from an answer the server gave at or
    * after its sending. Only then does a matching answer show that the vote
@@ -201,6 +220,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
         failures = 0
         for (const holder of holders) holder.applyPoll(ref, result.poll)
         if (result.poll !== null) seen(ref, result.poll.my_answers)
+        if (result.poll?.closed_at != null) setEnding(pollKey(ref), null)
         if (!job.again) return
       } else if (result.retry) {
         failures += 1
@@ -238,6 +258,14 @@ export function createPollsStore(api: ApiClient): PollsStore {
     if (vote === null) next.delete(key)
     else next.set(key, vote)
     votes.value = next
+  }
+
+  function setEnding(key: string, ending: PollEnding | null): void {
+    if (ending === null && !endings.peek().has(key)) return
+    const next = new Map(endings.peek())
+    if (ending === null) next.delete(key)
+    else next.set(key, ending)
+    endings.value = next
   }
 
   function seen(ref: PollRef, answers: readonly string[]): void {
@@ -317,13 +345,9 @@ export function createPollsStore(api: ApiClient): PollsStore {
             phase: 'failed',
             answers,
             txnId,
-            message:
-              apiErrorCode(error) === 'poll_closed'
-                ? 'The poll has ended, so your vote was not sent.'
-                : response.status >= 500 || response.status === 409
-                  ? `Your vote may not have been sent: ${apiErrorMessage(error)}`
-                  : `Your vote was not sent: ${apiErrorMessage(error)}`,
-            trustFailure: sendTrustFailure(response.status, error),
+            ...(apiErrorCode(error) === 'poll_closed'
+              ? { message: 'The poll has ended, so your vote was not sent.' }
+              : sendProblem('Your vote', response.status, error)),
           })
           return
         }
@@ -332,7 +356,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
           phase: 'failed',
           answers,
           txnId,
-          message: `Your vote may not have been sent: ${requestFailureMessage(cause)}`,
+          ...sendUnanswered('Your vote', cause),
         })
         return
       }
@@ -350,6 +374,67 @@ export function createPollsStore(api: ApiClient): PollsStore {
       if (votes.peek().get(key)?.phase === 'failed') setVote(key, null)
     },
 
+    endings: computed(() => endings.value),
+
+    async end(ref) {
+      const key = pollKey(ref)
+      const last = endings.peek().get(key)
+      if (last !== undefined && last.phase !== 'failed') return
+      const txnId = last?.txnId ?? randomId()
+      const started = generation
+      const settle = (ending: PollEnding) => {
+        if (generation !== started) return
+        setEnding(key, ending)
+        // Also after a failure: the poll may have closed all the same.
+        refresh(ref)
+      }
+      setEnding(key, { phase: 'sending', txnId })
+      try {
+        const { data, error, response } = await api.POST(
+          '/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/end',
+          {
+            params: {
+              path: {
+                account_id: ref.accountId,
+                room_id: ref.roomId,
+                event_id: ref.eventId,
+              },
+            },
+            body: { txn_id: txnId },
+          },
+        )
+        if (data === undefined) {
+          settle({
+            phase: 'failed',
+            txnId,
+            ...(apiErrorCode(error) === 'poll_closed'
+              ? { message: 'The poll has already ended.' }
+              : sendProblem('The end of the poll', response.status, error)),
+          })
+          return
+        }
+      } catch (cause) {
+        settle({
+          phase: 'failed',
+          txnId,
+          ...sendUnanswered('The end of the poll', cause),
+        })
+        return
+      }
+      const sent: PollEnding = { phase: 'sent', txnId }
+      settle(sent)
+      setTimeout(() => {
+        // The end may never count, as when its sender lost the power to close
+        // the poll meanwhile.
+        if (endings.peek().get(key) === sent) setEnding(key, null)
+      }, SENT_VOTE_MS)
+    },
+
+    dismissEnd(ref) {
+      const key = pollKey(ref)
+      if (endings.peek().get(key)?.phase === 'failed') setEnding(key, null)
+    },
+
     reset() {
       generation += 1
       for (const job of jobs.values()) job.wake()
@@ -359,6 +444,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
       forgotten = changeCount
       // Guarded, because this runs in an effect (`connectPolls`).
       if (votes.peek().size > 0) votes.value = new Map()
+      if (endings.peek().size > 0) endings.value = new Map()
     },
   }
 }

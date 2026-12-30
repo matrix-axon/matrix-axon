@@ -386,3 +386,90 @@ describe('voting', () => {
     expect(vote(store)).toBeUndefined()
   })
 })
+
+describe('ending a poll', () => {
+  const ending = (store: ReturnType<typeof make>['store']) =>
+    store.endings.value.get(pollKey(REF))
+  const closed = pollDto({ closed_at: 2000, end_event_id: '$end' })
+
+  function serveEnds(answer: () => Response) {
+    const transactions: string[] = []
+    server.use(
+      http.post(
+        `${BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/end`,
+        async ({ request }) => {
+          const body = (await request.json()) as { txn_id: string }
+          transactions.push(body.txn_id)
+          return answer()
+        },
+      ),
+    )
+    return transactions
+  }
+  const refuse = (status: number, code: string) =>
+    HttpResponse.json({ error: { code, message: 'no luck' } }, { status })
+
+  it('says it is ending until a read shows the poll closed', async () => {
+    let now = pollDto()
+    serveReads(() => HttpResponse.json({ data: now }))
+    const sent = serveEnds(() =>
+      HttpResponse.json({ data: { event_id: '$end' } }),
+    )
+    const { store, applied } = make()
+    const ends = [store.end(REF), store.end(REF)]
+    expect(ending(store)?.phase).toBe('sending')
+    await Promise.all(ends)
+    expect(sent).toHaveLength(1)
+    await vi.waitFor(() => expect(applied).toHaveLength(1))
+    expect(ending(store)?.phase).toBe('sent')
+    now = closed
+    store.changed(REF)
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(POLL_READ_SPACING_MS)
+      expect(ending(store)).toBeUndefined()
+    })
+  })
+
+  it('stops saying so when the poll stays open', async () => {
+    serveReads(() => HttpResponse.json({ data: pollDto() }))
+    serveEnds(() => HttpResponse.json({ data: { event_id: '$end' } }))
+    const { store } = make()
+    await store.end(REF)
+    expect(ending(store)?.phase).toBe('sent')
+    await vi.advanceTimersByTimeAsync(SENT_VOTE_MS)
+    expect(ending(store)).toBeUndefined()
+  })
+
+  it('retries under the same transaction, and can be dismissed', async () => {
+    serveReads(() => HttpResponse.json({ data: pollDto() }))
+    const sent = serveEnds(() => refuse(504, 'upstream_timeout'))
+    const { store } = make()
+    await store.end(REF)
+    expect(ending(store)).toMatchObject({
+      phase: 'failed',
+      message: 'The end of the poll may not have been sent: no luck',
+    })
+    await store.end(REF)
+    expect(sent[1]).toBe(sent[0])
+    store.dismissEnd(REF)
+    expect(ending(store)).toBeUndefined()
+  })
+
+  it('forgets a failure once the poll turns out to be closed', async () => {
+    serveReads(() => HttpResponse.json({ data: closed }))
+    serveEnds(() => refuse(409, 'poll_closed'))
+    const { store, applied } = make()
+    await store.end(REF)
+    await vi.waitFor(() => expect(applied).toEqual([closed]))
+    expect(ending(store)).toBeUndefined()
+  })
+
+  it('forgets an end in flight at sign-out', async () => {
+    serveEnds(() => refuse(500, 'internal'))
+    const { store } = make()
+    const end = store.end(REF)
+    store.reset()
+    await end
+    expect(ending(store)).toBeUndefined()
+  })
+})

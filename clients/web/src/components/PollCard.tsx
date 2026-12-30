@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'preact/hooks'
+import { useEffect, useId, useRef, useState } from 'preact/hooks'
 import { inBackground } from '../api/client'
 import { appUrl } from '../app-base'
 import { localRoomPath, localThreadEventPath } from '../matrix-to'
@@ -188,6 +188,9 @@ export function PollCard({
       <p class="poll-note" role="status">
         {sending ? 'Sending your vote…' : ''}
       </p>
+      {!closed && capabilities.polls.value === true && (
+        <EndPoll pollRef={ref} creator={event.sender} hidden={hidden} />
+      )}
       {vote?.phase === 'failed' && (
         <div class="poll-problem" role="alert">
           {vote.trustFailure !== undefined ? (
@@ -222,6 +225,121 @@ export function PollCard({
         <PollVoters pollRef={ref} poll={poll} resolveName={resolveName} />
       )}
     </section>
+  )
+}
+
+/** For a button that replaces the one pressed, whose focus goes with it. */
+const takeFocus = (button: HTMLButtonElement | null) => button?.focus()
+
+/**
+ * Ends an open poll, for those who may: whoever started it, and anyone who can
+ * redact other people's messages in the room. An end cannot be taken back
+ * here, so it is asked for twice.
+ */
+function EndPoll({
+  pollRef,
+  creator,
+  hidden,
+}: {
+  pollRef: PollRef
+  creator: string
+  /** Ending it shows results nobody has seen. */
+  hidden: boolean
+}) {
+  const { accounts, polls, redactPower, rooms } = useServices()
+  const { accountId, roomId } = pollRef
+  const [confirming, setConfirming] = useState(false)
+  const cancelled = useRef(false)
+  const ownUserId =
+    accounts.accounts.value.find((row) => row.account_id === accountId)
+      ?.user_id ??
+    rooms.rooms.value.find(
+      (room) => room.account_id === accountId && room.room_id === roomId,
+    )?.account_user_id
+  const own = ownUserId === creator
+  useEffect(() => {
+    if (!own) redactPower.ensure(accountId, roomId)
+  }, [own, redactPower, accountId, roomId])
+
+  const ending = polls.endings.value.get(pollKey(pollRef))
+  const mayEnd = own || redactPower.mayRedactOthers(accountId, roomId) === true
+  // An end already sent still says how it went.
+  if (!mayEnd && ending === undefined) return null
+  const end = () => {
+    setConfirming(false)
+    return polls.end(pollRef)
+  }
+  const busy = ending !== undefined && ending.phase !== 'failed'
+  return (
+    <>
+      <p class="poll-note" role="status">
+        {busy ? 'Ending the poll…' : ''}
+      </p>
+      {ending?.phase === 'failed' ? (
+        <div class="poll-problem" role="alert">
+          {ending.trustFailure !== undefined ? (
+            <SendTrustRecovery
+              accountId={accountId}
+              roomId={roomId}
+              failure={ending.trustFailure}
+              onRetry={end}
+            />
+          ) : (
+            <span class="error">{ending.message}</span>
+          )}{' '}
+          <button
+            type="button"
+            class="ghost"
+            onClick={() => inBackground(end())}
+          >
+            Try again
+          </button>
+          <button
+            type="button"
+            class="ghost"
+            onClick={() => polls.dismissEnd(pollRef)}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : busy ? null : confirming ? (
+        <div class="poll-controls" role="group" aria-label="End this poll?">
+          <p class="poll-note">
+            End this poll for everyone? Nobody can vote after that
+            {hidden && ', and everyone sees the results'}.
+          </p>
+          <button
+            type="button"
+            class="danger"
+            ref={takeFocus}
+            onClick={() => inBackground(end())}
+          >
+            End for everyone
+          </button>
+          <button
+            type="button"
+            class="ghost"
+            onClick={() => {
+              cancelled.current = true
+              setConfirming(false)
+            }}
+          >
+            Keep open
+          </button>
+        </div>
+      ) : (
+        <div class="poll-controls">
+          <button
+            type="button"
+            class="ghost"
+            ref={cancelled.current ? takeFocus : undefined}
+            onClick={() => setConfirming(true)}
+          >
+            End poll
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 

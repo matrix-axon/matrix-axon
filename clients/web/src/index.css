@@ -9296,3 +9296,83 @@ button.poll-answer[aria-disabled='true'] {
   margin: 0.1rem 0;
   overflow-wrap: anywhere;
 }
+
+.poll-controls .poll-note {
+  flex-basis: 100%;
+}
+
+.new-poll-dialog {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 28rem;
+}
+
+.new-poll-dialog p {
+  margin: 0;
+}
+
+.new-poll-dialog input[type='text'] {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  margin: 0;
+}
+
+.new-poll-answers {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.new-poll-answers legend {
+  margin-block-end: 0.3rem;
+  padding: 0;
+}
+
+.new-poll-answers > button {
+  justify-self: start;
+}
+
+.new-poll-answer {
+  display: flex;
+  gap: 0.4rem;
+}
+
+.new-poll-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.new-poll-note {
+  font-size: 0.85rem;
+}
+
+/* A poll being sent, or one that was not, above the composer. */
+.new-poll-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  margin: 0.4rem 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.new-poll-question {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-poll-status-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}

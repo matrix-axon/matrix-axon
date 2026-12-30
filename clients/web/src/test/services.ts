@@ -74,6 +74,8 @@ import {
   type ActiveThread,
 } from '../stores/thread-unread'
 import { createPollsStore } from '../stores/polls'
+import { createNewPollsStore } from '../stores/new-polls'
+import { createRedactPowerStore } from '../stores/redact-power'
 import { createTimelineStoreCache } from '../stores/timeline-cache'
 import {
   createUpdateChecker,
@@ -321,7 +323,9 @@ export function testServices(
   connectThreadReadMarkers(live, threadUnread, deviceState)
   connectTimelineCacheLive(live, timelines)
   connectTimelineCacheReset(auth, timelines)
-  connectPolls(auth, live, polls, timelines)
+  const newPolls = createNewPollsStore(api)
+  const redactPower = createRedactPowerStore(api, live)
+  connectPolls(auth, live, { polls, newPolls, redactPower }, timelines)
   connectRoomCachesReset(auth, { memberStores, memberDirectory, threadStores })
   connectCacheReset(auth, cache)
   connectRoomsSessionReset(auth, rooms, spaces)
@@ -350,6 +354,8 @@ export function testServices(
     updates,
     timelines,
     polls,
+    newPolls,
+    redactPower,
     memberStores,
     memberDirectory,
     threadStores,

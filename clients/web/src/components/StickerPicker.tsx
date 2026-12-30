@@ -32,11 +32,30 @@ function EmojiIcon() {
   )
 }
 
+export function PollIcon() {
+  return (
+    <svg
+      class="composer-attach-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 5h16M4 12h10M4 19h6" />
+    </svg>
+  )
+}
+
 /** One composer control: sticker menu while sending, direct insertion while editing. */
 export function ComposerEmojiButton(
   options: Pick<StickerPickerOptions, 'api' | 'accountId' | 'roomId'> & {
     onSelect?: StickerPickerOptions['onSelect']
     onInsertEmoji?: () => void
+    /** Offers polls here too, where the composer has no button for them. */
+    onNewPoll?: () => void
     buttonRef?: RefObject<HTMLButtonElement>
   },
 ) {
@@ -84,6 +103,14 @@ export function ComposerEmojiButton(
                     options.onInsertEmoji?.()
                   }
             }
+            onNewPoll={
+              options.onNewPoll === undefined
+                ? undefined
+                : () => {
+                    setOpen(false)
+                    options.onNewPoll?.()
+                  }
+            }
             onSelect={(image) => {
               setOpen(false)
               options.onSelect?.(image)
@@ -102,10 +129,12 @@ function StickerDialog({
   onClose,
   restoreTo,
   onInsertEmoji,
+  onNewPoll,
 }: StickerPickerOptions & {
   onClose: () => void
   restoreTo: () => HTMLElement | null
   onInsertEmoji?: () => void
+  onNewPoll?: () => void
 }) {
   const { containerRef } = useModalFocus<HTMLDivElement>({
     restoreTo,
@@ -135,6 +164,18 @@ function StickerDialog({
         <div class="overlay-head">
           <h2>Stickers</h2>
           <div class="sticker-picker-actions">
+            {onNewPoll && (
+              <button
+                type="button"
+                class="ghost emoji-picker-entry"
+                aria-label="Create a poll"
+                title="Create a poll"
+                onClick={onNewPoll}
+              >
+                <span>Poll</span>
+                <PollIcon />
+              </button>
+            )}
             {onInsertEmoji && (
               <button
                 type="button"

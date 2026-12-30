@@ -195,3 +195,103 @@ test('only the end that closed the poll gets a row, in our words', async ({
   await expect(page.locator('[data-event-id="$fake:hs"]')).toHaveCount(0)
   await expect(page.getByText(LIE)).toHaveCount(0)
 })
+
+test('creates a poll, and keeps it when the send fails', async ({ page }) => {
+  await openPollRoom(page)
+  const sent: Record<string, unknown>[] = []
+  let up = false
+  await page.route('**/rooms/*/polls', async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>)
+    await (up
+      ? route.fulfill({ json: { data: { event_id: '$new:hs' } } })
+      : route.fulfill({
+          status: 502,
+          json: { error: { code: 'upstream', message: 'no answer' } },
+        }))
+  })
+  const stream = page.locator('.room-stream')
+  await stream.getByRole('button', { name: 'Create a poll' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New poll' })
+  await expect(dialog.getByLabel('Question')).toBeFocused()
+  // Enter goes from field to field, and adds one after the last.
+  await page.keyboard.type('Where to?')
+  for (const answer of ['The usual', 'Somewhere new', 'S'.repeat(150)]) {
+    await page.keyboard.press('Enter')
+    await page.keyboard.type(answer)
+  }
+  await expect(dialog.getByLabel('Answer 3', { exact: true })).toBeFocused()
+  await dialog.getByLabel('Answers each person can pick').selectOption('2')
+  await dialog.getByLabel('Hide results until the poll ends').check()
+  const panel = dialog.locator('.overlay-panel')
+  expect(
+    await panel.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1)
+  expect(sent).toEqual([])
+  await dialog.getByRole('button', { name: 'Send poll' }).click()
+
+  await expect(dialog).toHaveCount(0)
+  await expect(stream.getByText(/may not have been sent/)).toBeVisible()
+  await stream.getByRole('button', { name: 'Edit poll' }).click()
+  await expect(dialog.getByLabel('Answer 2', { exact: true })).toHaveValue(
+    'Somewhere new',
+  )
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  up = true
+  await stream.getByRole('button', { name: 'Retry' }).click()
+  await expect(stream.locator('.new-poll-status')).toHaveCount(0)
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toEqual(sent[0])
+  expect(sent[0]).toMatchObject({
+    question: 'Where to?',
+    answers: ['The usual', 'Somewhere new', 'S'.repeat(150)],
+    kind: 'undisclosed',
+    max_selections: 2,
+  })
+})
+
+test('ends a poll that the account may end', async ({ page }) => {
+  await page.route('**/power_levels', (route) =>
+    route.fulfill({ json: { data: { own_level: 50, redact: 50 } } }),
+  )
+  const { card, state, changed } = await openPollRoom(page)
+  let ends = 0
+  await page.route('**/polls/*/end', async (route) => {
+    ends += 1
+    state.closed_at = 1_800_000_240_000
+    state.end_event_id = '$end:hs'
+    await route.fulfill({ json: { data: { event_id: '$end:hs' } } })
+    changed()
+  })
+  await card.getByRole('button', { name: 'End poll' }).click()
+  expect(ends).toBe(0)
+  await card.getByRole('button', { name: 'End for everyone' }).click()
+  await expect(card).toContainText('Poll ended')
+  await expect(card.getByRole('button', { name: /Pizza/ })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'End poll' })).toHaveCount(0)
+  expect(ends).toBe(1)
+})
+
+test('creates a poll on a phone from the sticker dialog', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 })
+  await openPollRoom(page)
+  const stream = page.locator('.room-stream')
+  await expect(
+    stream.getByRole('button', { name: 'Create a poll' }),
+  ).toHaveCount(0)
+  await stream.getByRole('button', { name: 'Send sticker' }).click()
+  await page
+    .getByRole('dialog', { name: 'Sticker picker' })
+    .getByRole('button', { name: 'Create a poll' })
+    .click()
+  const dialog = page.getByRole('dialog', { name: 'New poll' })
+  await expect(dialog.getByLabel('Question')).toBeFocused()
+  await expect(page.getByRole('dialog')).toHaveCount(1)
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(
+    stream.getByRole('button', { name: 'Send sticker' }),
+  ).toBeFocused()
+})

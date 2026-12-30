@@ -41,7 +41,8 @@ whose outcome is unknown, such as a server timeout, waits a minute for its event
 before it reads as failed), full
 messaging: composer with markdown-on-send, member/room autocomplete that emits
 pill links in sent and edited text, reply (ADR 0032), edit,
-redact-with-confirm, reaction toggle, and threads (badges, panel via
+redact-with-confirm, reaction toggle, polls (ADR 0155: vote, create from the
+composer or with `/poll`, end), and threads (badges, panel via
 `?thread=`, send-in-thread, and a threads drawer that lists unread threads
 across rooms, or — when you are in a room — that room's threads, toggled from
 the drawer title; hidden thread replies stay unread until their thread panel

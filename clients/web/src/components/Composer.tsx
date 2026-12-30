@@ -17,7 +17,11 @@ import { EmojiPicker } from './EmojiPicker'
 import type { JSX } from 'preact'
 import { useImagePackCompletions } from './use-image-pack-completions'
 import { ReactionContent } from './ReactionContent'
-import { ComposerEmojiButton, type StickerPickerOptions } from './StickerPicker'
+import {
+  ComposerEmojiButton,
+  PollIcon,
+  type StickerPickerOptions,
+} from './StickerPicker'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   createComposerLinkPreviews,
@@ -287,6 +291,7 @@ export function Composer({
   height,
   onHeightChange,
   linkPreviews,
+  onNewPoll,
 }: {
   placeholder: string
   ariaLabel?: string
@@ -369,6 +374,11 @@ export function Composer({
    * mode. The composer owns the draft's cards; the parent plans the send.
    */
   linkPreviews?: ComposerLinkPreviewOptions
+  /**
+   * Open the dialog that creates a poll. Omit it where the server takes no
+   * polls, or in edit mode; `/poll` is then not suggested either.
+   */
+  onNewPoll?(): void
 }) {
   const [draft, setDraft] = useState(initialValue)
   // The shared result cache, as the latest props name it: previews can be
@@ -617,8 +627,10 @@ export function Composer({
   const commandMatches =
     commandQuery === null
       ? []
-      : SLASH_COMMANDS.filter((command) =>
-          commandMatchesQuery(command, commandQuery),
+      : SLASH_COMMANDS.filter(
+          (command) =>
+            commandMatchesQuery(command, commandQuery) &&
+            (command.name !== SLASH_COMMAND.poll || onNewPoll !== undefined),
         )
   const roomMatches =
     roomQuery === null || roomCompletions === undefined
@@ -2230,11 +2242,24 @@ export function Composer({
             )}
           </>
         )}
+        {onNewPoll !== undefined && !singlePane && (
+          <button
+            type="button"
+            class="ghost composer-attach"
+            aria-label="Create a poll"
+            title="Create a poll"
+            onClick={onNewPoll}
+          >
+            <PollIcon />
+          </button>
+        )}
         {emojiScope !== undefined && (
           <ComposerEmojiButton
             {...(stickers ?? emojiScope)}
             buttonRef={emojiButton}
             onInsertEmoji={toggleEmojiPicker}
+            // A phone's row has no room for a third button beside the text.
+            onNewPoll={singlePane ? onNewPoll : undefined}
           />
         )}
         {emojiSelection !== null && (
