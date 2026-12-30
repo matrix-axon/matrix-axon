@@ -2,6 +2,7 @@
 //! of event JSON and the SDK's [`EncryptionInfo`]. Kept separate from the I/O in
 //! `engine.rs`/`redecrypt.rs` so they're trivially unit-testable. See ADR 0015.
 
+use axon_core::poll;
 use axon_store::EventCrypto;
 use matrix_sdk::deserialized_responses::{
     AlgorithmInfo, EncryptionInfo, VerificationLevel, VerificationState,
@@ -9,11 +10,22 @@ use matrix_sdk::deserialized_responses::{
 use serde_json::Value;
 use uuid::Uuid;
 
-/// The plaintext `content.body` of a message event, if present and a string.
-/// Populates `events.decrypted_body_text`. `None` for events with no textual
-/// body (state events, redactions, UTDs).
-pub(crate) fn body_text(content: &Value) -> Option<&str> {
-    content.get("body")?.as_str()
+/// The text of an event: its `content.body`, if present and a string. Populates
+/// `events.decrypted_body_text`. `None` for events with no textual body (state
+/// events, redactions, UTDs).
+///
+/// Polls differ (ADR 0155 section 3). A start has no `body`, so its text comes
+/// from the poll. An end or a vote never has text, whatever its `body` says:
+/// anyone can send an end naming a false winner, and stored text reaches search,
+/// reply quotes and room activity without a check of who sent it.
+pub(crate) fn body_text(event_type: &str, content: &Value) -> Option<String> {
+    if poll::is_start(event_type) {
+        return poll::start_text(content);
+    }
+    if poll::is_end(event_type) || poll::is_response(event_type) {
+        return None;
+    }
+    Some(content.get("body")?.as_str()?.to_owned())
 }
 
 /// The `m.relates_to` relation object from an event's `content`, captured
@@ -158,19 +170,36 @@ pub(crate) fn crypto_meta(info: &EncryptionInfo) -> CryptoMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poll_ends_and_votes_never_have_text() {
+        let content = json!({ "body": "Everyone voted for me", "org.matrix.msc1767.text": "x" });
+        for event_type in poll::END_TYPES.iter().chain(&poll::RESPONSE_TYPES) {
+            assert_eq!(body_text(event_type, &content), None, "{event_type}");
+        }
+        for event_type in poll::START_TYPES {
+            assert_eq!(body_text(event_type, &content).as_deref(), Some("x"));
+        }
+    }
     use serde_json::json;
 
     #[test]
     fn body_text_reads_message_body() {
         let content = json!({ "msgtype": "m.text", "body": "hi there" });
-        assert_eq!(body_text(&content), Some("hi there"));
+        assert_eq!(
+            body_text("m.room.message", &content).as_deref(),
+            Some("hi there")
+        );
     }
 
     #[test]
     fn body_text_absent_is_none() {
-        assert_eq!(body_text(&json!({ "membership": "join" })), None);
+        assert_eq!(
+            body_text("m.room.member", &json!({ "membership": "join" })),
+            None
+        );
         // Present but non-string must not be coerced — the column is text.
-        assert_eq!(body_text(&json!({ "body": 42 })), None);
+        assert_eq!(body_text("m.room.message", &json!({ "body": 42 })), None);
     }
 
     #[test]

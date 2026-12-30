@@ -497,7 +497,13 @@ async fn a_gap_row_opened_mid_walk_holds_it_at_once() {
     walking.refresh().await;
     assert_eq!(walking.step().await, VerifyStep::Paged);
     h.store
-        .record_limited_gap(h.account_id, h.room("a"), None, &[])
+        .record_limited_gap(
+            h.account_id,
+            h.room("a"),
+            None,
+            &[],
+            &axon_store::HoleStart::Saved,
+        )
         .await
         .unwrap();
     assert_eq!(walking.step().await, VerifyStep::Idle, "held");

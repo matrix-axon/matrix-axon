@@ -8,7 +8,7 @@ use axon_store::Store;
 use axum::extract::State;
 use uuid::Uuid;
 
-use crate::dto::{EventDto, LinkedEventDto, ReactionDto, VerificationBundleDto};
+use crate::dto::{EventDto, LinkedEventDto, PollDto, ReactionDto, VerificationBundleDto};
 use crate::extract::Path;
 use crate::linked_events::{KeptMedia, LinkedEventError, LinkedEventSource};
 use crate::response::{ApiError, ApiResponse};
@@ -186,6 +186,38 @@ pub async fn get_reactions(
         .map(|t| (t.key.clone(), ReactionDto::from(t)))
         .collect();
     Ok(ApiResponse::new(map))
+}
+
+/// Get a poll
+///
+/// Read the poll that `event_id` starts (ADR 0155), with its votes counted: the
+/// same object as `poll` on the timeline, plus who voted for each answer when
+/// the poll is disclosed. An undisclosed poll never lists voters, and leaves out
+/// the count per answer until it closes. Read again on a `poll.changed` frame.
+/// A 404 when the event is unknown, is not a poll start, is not decrypted, or is
+/// redacted.
+#[utoipa::path(
+    get,
+    path = "/v1/accounts/{account_id}/events/{event_id}/poll",
+    params(
+        ("account_id" = Uuid, Path, description = "Axon account id"),
+        ("event_id" = String, Path, description = "Matrix event id of the poll's start"),
+    ),
+    responses(
+        (status = 200, description = "The poll", body = ApiResponse<PollDto>),
+        (status = 404, description = "No such poll", body = crate::response::ErrorResponse),
+    ),
+    tag = "events",
+)]
+pub async fn get_poll(
+    State(store): State<Store>,
+    Path((account_id, event_id)): Path<(Uuid, String)>,
+) -> Result<ApiResponse<PollDto>, ApiError> {
+    let poll = store
+        .poll(account_id, &event_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("poll {event_id} not found")))?;
+    Ok(ApiResponse::new(PollDto::from(poll)))
 }
 
 /// Get an event's replies

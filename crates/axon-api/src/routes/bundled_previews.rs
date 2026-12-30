@@ -290,7 +290,7 @@ pub(super) async fn edit(
             // and the claims. Absent from the store, the sender uses the
             // original event instead.
             let current = store
-                .get_event(account_id, &event_id)
+                .get_event_without_poll(account_id, &event_id)
                 .await?
                 .filter(|row| row.room_id == room_id)
                 .and_then(|row| row.content);

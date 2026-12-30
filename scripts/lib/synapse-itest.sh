@@ -8,6 +8,7 @@
 #   POSTGRES_PORT   host port for the compose Postgres
 #   SYNAPSE_PORT    host port for Synapse
 #   TIMEOUT         seconds to wait for each condition
+#   AXON_PORT       (optional) axon's own port, 18080 by default
 #
 # The axon helpers read these globals, which the caller sets before using them:
 #
@@ -18,7 +19,8 @@
 #   AXON_EXTRA_ENV  (optional array) extra `NAME=value` settings for axon
 
 HS_URL="http://localhost:${SYNAPSE_PORT}"
-AXON_BASE_URL="http://127.0.0.1:18080"
+AXON_PORT="${AXON_PORT:-18080}"
+AXON_BASE_URL="http://127.0.0.1:${AXON_PORT}"
 AXON_PID=""
 
 # Exported so `docker compose` publishes the ports we expect.
@@ -119,7 +121,7 @@ run_axon() {
         # harness would then fail 90s later on a timeout that says nothing
         # about the real cause.
         AXON_SERVER__HOST=127.0.0.1
-        AXON_SERVER__PORT=18080
+        AXON_SERVER__PORT="$AXON_PORT"
         AXON_SYNC__DATA_DIR="${RUN_DIR}/axon-data/sync"
         AXON_SEARCH__INDEX_PATH="${RUN_DIR}/axon-data/search"
         AXON_MEDIA__CACHE_DIR="${RUN_DIR}/axon-data/media"

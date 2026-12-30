@@ -51,6 +51,9 @@ pub struct RoomStateChanges {
     /// A third-party membership change can affect the space graph.
     /// Missing creation state is treated as a possible space.
     pub space_member_changed: bool,
+    /// Stored events that this write's authority proved redacted, and that may
+    /// have counted toward a poll. Independent of `changed`.
+    pub redacted_poll_events: Vec<String>,
 }
 
 /// One candidate in a room's redaction stream. A recorded timeline proof
@@ -382,6 +385,7 @@ impl Store {
         .bind(other_membership);
         let authority = s.state_key.is_empty()
             && matches!(s.event_type, "m.room.power_levels" | "m.room.create");
+        let mut redacted_poll_events = Vec::new();
         let (_, changed, space_member_changed) = if purge || authority || own_membership {
             let mut tx = self.pool.begin().await?;
             if authority || purge {
@@ -394,10 +398,10 @@ impl Store {
             if written && authority {
                 // A second statement sees the newly written authority state.
                 let proofs = crate::event_visibility::capture_room_redaction_proofs();
-                sqlx_core::query::query(&proofs)
+                redacted_poll_events = sqlx_core::query_scalar::query_scalar(&proofs)
                     .bind(s.account_id)
                     .bind(s.room_id)
-                    .execute(&mut *tx)
+                    .fetch_all(&mut *tx)
                     .await?;
             }
             if written && purge {
@@ -450,6 +454,7 @@ impl Store {
         Ok(RoomStateChanges {
             changed,
             space_member_changed,
+            redacted_poll_events,
         })
     }
 

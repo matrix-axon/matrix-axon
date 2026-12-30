@@ -25,6 +25,11 @@
 # Without the gap filler the burst's older events are never fetched, and step 4
 # times out.
 #
+# A late-arrivals run (backfill off) moves some of the burst to the bottom of the
+# room's history in Synapse's database, where an event sent long ago and only
+# now received over federation sits (#1150). Every event must still be stored.
+# A build that stops at stored history never fetches the moved ones.
+#
 # Two more runs cover the one-time verification pass (ADR 0140 decision 4),
 # which repairs holes that have no gap row:
 #
@@ -44,6 +49,10 @@
 #   BURST           messages sent while axon is down          (default 60)
 #   TIMEOUT         seconds to wait for each condition        (default 90)
 #   KEEP_UP=1       leave containers and databases up at the end
+#   CASES           the runs to make, space-separated (default: all of them):
+#                   backfill-on backfill-off locked late-arrivals history-lost
+#                   upgrade
+#   AXON_PORT       axon's own port                          (default 18080)
 #   AXON_BIN        test this prebuilt axon-server instead of building one
 #                   (a build without the fix must fail)
 #   AXON_OLD_BIN    an axon-server built from before ADR 0140, for the upgrade
@@ -56,6 +65,7 @@ SYNAPSE_PORT=${SYNAPSE_PORT:-8008}
 BURST=${BURST:-60}
 TIMEOUT=${TIMEOUT:-90}
 KEEP_UP=${KEEP_UP:-0}
+CASES=${CASES:-backfill-on backfill-off locked late-arrivals history-lost upgrade}
 INITIAL=5
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,8 +75,9 @@ cd "$REPO_ROOT"
 . "${REPO_ROOT}/scripts/lib/synapse-itest.sh"
 
 # The SDK's own default room-subscription window is 20, so a burst at or
-# below that might not arrive limited, and would test nothing.
-[ "$BURST" -gt 20 ] || die "BURST must exceed 20 so the restarted sync is limited"
+# below that might not arrive limited, and would test nothing. The late-arrivals
+# run also needs its 20 moved messages, and some before them, inside the hole.
+[ "$BURST" -ge 45 ] || die "BURST must be at least 45: the restarted sync is limited, and 25 of the skipped messages make the late-arrivals run"
 
 itest_up
 
@@ -232,6 +243,56 @@ run_case() {
     stop_axon
 }
 
+# --- events that reach the homeserver late (#1150) ----------------------------
+
+# arrive_late <event_id>... — list events just above the room's creation in
+# room history. When Synapse received them (`stream_ordering`) stays the same.
+arrive_late() {
+    docker exec -i "$(docker compose ps -q synapse)" python - "$@" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect("/data/homeserver.db", timeout=30)
+with db:
+    for event_id in sys.argv[1:]:
+        moved = db.execute(
+            "UPDATE events SET topological_ordering = 2, depth = 2 WHERE event_id = ?",
+            (event_id,),
+        )
+        assert moved.rowcount == 1, event_id
+PY
+}
+
+run_late_arrivals_case() {
+    local name="late-arrivals"
+    verify_setup "$name"
+    # Small pages, so the walk meets stored history before the moved events.
+    AXON_EXTRA_ENV+=("AXON_SYNC__BACKFILL_PAGE_SIZE=10")
+    log "${name}: axon syncs the room and a few live messages"
+    verify_login
+    wait_until "initial messages stored" -eq "${#SENT_IDS[@]}" stored_count
+    send_messages 3 live
+    wait_until "live messages stored" -eq "${#SENT_IDS[@]}" stored_count
+    # A build from before markers has no table, and fails on the messages instead.
+    local deadline=$(( $(date +%s) + 25 ))
+    until [ "$(psql_q "SELECT count(*) FROM room_sync_markers WHERE room_id = '${ROOM_ID}'")" = 1 ] \
+        || [ "$(date +%s)" -ge "$deadline" ]; do
+        sleep 1
+    done
+    [ "$(psql_q "SELECT count(*) FROM room_sync_markers WHERE room_id = '${ROOM_ID}'")" != 0 ] \
+        || die "${name}: axon never saved the room's marker"
+    stop_axon
+
+    log "${name}: ${BURST} messages while axon is down, 20 of them listed as old"
+    local first=${#SENT_IDS[@]}
+    send_messages "$BURST" burst
+    arrive_late "${SENT_IDS[@]:first+5:20}"
+    run_axon
+    wait_for_axon_http
+    wait_until "every message stored" -eq "${#SENT_IDS[@]}" stored_count
+    open_gaps() { psql_q "SELECT count(*) FROM room_timeline_gaps"; }
+    wait_until "gap rows closed" -eq 0 open_gaps
+    stop_axon
+}
+
 # --- the verification pass (ADR 0140 decision 4) -----------------------------
 
 # verify_setup <name> — a fresh user, database and room with a few messages.
@@ -360,16 +421,26 @@ run_upgrade_case() {
     stop_axon
 }
 
-run_case true
-run_case false
-run_case false restart-while-locked
-run_history_lost_case
-if [ -n "${AXON_OLD_BIN:-}" ]; then
-    [ -x "$AXON_OLD_BIN" ] || die "old axon binary not found at $AXON_OLD_BIN"
-    info "upgrading from $("$AXON_OLD_BIN" --version)"
-    run_upgrade_case
-else
-    info "AXON_OLD_BIN unset; skipping the upgrade run"
-fi
+run_upgrade_if_given() {
+    if [ -n "${AXON_OLD_BIN:-}" ]; then
+        [ -x "$AXON_OLD_BIN" ] || die "old axon binary not found at $AXON_OLD_BIN"
+        info "upgrading from $("$AXON_OLD_BIN" --version)"
+        run_upgrade_case
+    else
+        info "AXON_OLD_BIN unset; skipping the upgrade run"
+        CASES="${CASES//upgrade/(upgrade skipped)}"
+    fi
+}
 
-log "PASS — every message of a ${BURST}-message burst was stored: backfill on, off, and across a restart while the hole's insert was blocked; lost history was restored by the verification pass"
+for case in $CASES; do
+    case "$case" in
+        backfill-on) run_case true ;;
+        backfill-off) run_case false ;;
+        locked) run_case false restart-while-locked ;;
+        late-arrivals) run_late_arrivals_case ;;
+        history-lost) run_history_lost_case ;;
+        upgrade) run_upgrade_if_given ;;
+        *) die "unknown case ${case}" ;;
+    esac
+done
+log "PASS — every message of each run was stored: ${CASES}"

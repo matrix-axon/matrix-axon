@@ -3,6 +3,7 @@
 **Status:** Accepted. Amends [ADR 0043](0043-history-backfill-engine.md) (backfill extends history only behind the oldest stored event); supersedes nothing.
 Delivery steps 1 and 2 are implemented; step 3 is pending.
 Decision 4's stop rules were amended on 2026-11-18 and 2026-11-19.
+Decisions 2 and 3's stop rule was amended on 2026-12-28 (#1150).
 Tracking issue: #1125.
 
 ## Context
@@ -149,6 +150,7 @@ The first page starts at `from_token`, or at the live end when `from_token` is N
 Progress is saved after each page by setting `from_token` to the page's `end`, so a restart resumes where it stopped.
 
 Limited holes and lag probes keep the same stop rule throughout the walk.
+(Amended 2026-12-28: this is now the rule for a row without a marker. See [the late-events amendment](#amendment--read-a-hole-in-the-order-it-was-received-2026-12-28).)
 Before a page is written, its event ids are looked up in `events`.
 The row closes, and is deleted, after the first page that contains an event whose row was stored before the row's `stored_before`.
 That page is written in full first, so the hole's events on it are kept, and the already-stored ones are no-ops.
@@ -324,8 +326,8 @@ How each client implements the contract is decided in that client's own PR.
 
 There are three deletion sites, and each is named here so the implementation follows all three:
 
-- **Account deletion.** `room_timeline_gaps` and `room_history_verify` rows go by `ON DELETE CASCADE` when `delete_account_row` deletes the `accounts` row, the same as `room_backfill`.
-- **Room purge.** `purge_room`'s closing statement deletes the room's gap and verification rows beside `del_backfill`, under the same `NOT preserve_room_after_purge($1, $2, $3)` guard.
+- **Account deletion.** `room_timeline_gaps`, `room_sync_markers` and `room_history_verify` rows go by `ON DELETE CASCADE` when `delete_account_row` deletes the `accounts` row, the same as `room_backfill`.
+- **Room purge.** `purge_room`'s closing statement deletes the room's gap, marker and verification rows beside `del_backfill`, under the same `NOT preserve_room_after_purge($1, $2, $3)` guard.
   A purge that deleted no events still removes them, and holes recorded after a rejoin survive.
   A kept room's incomplete verification row is re-queued with fresh stop points, because the purge may have deleted the event its walk was waiting to see.
 - **Not in `delete_event_batches`' `reset_backfill` CTE.**
@@ -468,3 +470,84 @@ It closes once all its target events exist, including when the failed events cam
 A repair with missing targets saves its cursor after 100 pages and pauses for a minute before continuing from that cursor with a fresh page budget.
 If it exhausts available history, it parks and the next attempt starts at the live end so it can find a target that became visible there.
 The existing limited-sync hole, when there is one, still covers the older history before the batch.
+
+## Amendment — read a hole in the order it was received (2026-12-28)
+
+Decision 2 assumed that the events a limited response left out sit just below it in room history.
+A federated event that reaches the homeserver days after it was sent breaks that ([#1150](https://github.com/matrix-axon/matrix-axon/issues/1150)).
+Sync delivers events in the order the homeserver received them, and `/messages` lists them by their place in the room.
+Such an event can arrive inside a hole and be listed far below history Axon already stored, so the walk closed before reaching it.
+On production, one hole recovered 72 events and missed 40.
+
+**The bound.**
+`/messages` takes a `to` token.
+When that is a live-stream token (`s…`), Synapse still lists events in room order, but selects them by when it received them.
+A walk with `to` set to a point before the hole therefore returns what arrived since, however old it is, and nothing else.
+Events Synapse fetches over federation to extend history have negative stream positions, so they cannot lengthen the walk.
+
+**The marker.**
+That point is the `prev_batch` of the room's previous response, which sits just before that response's oldest event.
+Everything received up to it was delivered earlier, or is in a hole with its own row.
+The watcher keeps the latest one per room, and saves it to `room_sync_markers`.
+
+- An older marker is always safe, since it only makes a walk re-read more.
+  So markers are saved every ten seconds rather than with each response, and a crash may lose the newest.
+- A marker that is too new would hide a hole.
+  So none is saved while a hole or a lag is still waiting for its row.
+  A lag probe takes the marker the watcher held when it found the lag, saved or not, and a retry keeps it.
+- Leaving a room deletes its marker.
+  Otherwise a rejoin would page everything said during the absence, which [#1149](https://github.com/matrix-axon/matrix-axon/issues/1149) has yet to decide.
+  Markers are saved once more at shutdown, so a restart does not bring a deleted one back.
+  A crash within ten seconds of the leave still can, and a rejoin then pages the absence.
+  So can a leave whose response the broadcast dropped.
+  A lag does not clear the markers of rooms missing from the SDK's joined list, because that list can be incomplete while it loads (decision 4).
+  Losing a joined room's marker could lose its late events, while keeping one too long only fetches more.
+
+A gap row copies the marker into `to_token` when it is recorded, and so does a lag probe.
+
+**The stop rule.**
+A row with a `to_token` closes when the homeserver returns no `end`.
+Meeting stored history does not close it.
+A row without one keeps decision 2's rule.
+
+**Two things Synapse does** (measured on 1.167.1):
+
+- It ends a walk early when a page's last event is the first one received after `to`, because it compares only the stream parts of the two tokens.
+  Late events listed below that one would be lost.
+  The filler recognises such an `end` and asks for the same page one event shorter.
+  If that ends in the same place, the first page was not full, and the walk is finished.
+  This takes the place of the request that would have found the walk's end, so it costs nothing extra.
+  It serves at most 1,000 events a page, so a bounded walk never asks for more, whatever `sync.backfill_page_size` says.
+  Above that, both requests would return the same page.
+- A new connection's first response has a `prev_batch` that is a place in room history (`t…`), below any late events.
+  A row with a marker starts from the live end instead.
+
+**Arrival order.**
+Everything missing from a bounded walk arrived in the hole.
+So it all takes one arrival position ([ADR 0089](0089-read-receipt-target-resolution.md)), just before the limited batch, or for a lag probe, before everything live sync stored since the lag began.
+Placing each event below the stored ones already passed, as other walks do, would rank a late event below messages that arrived before it.
+
+**Giving the marker up.**
+Synapse may fetch over federation before it answers a page that is not full, when the room's known history ends nearby.
+A bounded walk ends on such a page more often than an unbounded one.
+After two failures in a row that end in a timeout, the row drops its marker and closes at stored history, so the ordinary part of the hole is not held up.
+A rejected token drops it too, since the rejection can be about either token.
+
+**What this does not cover.**
+
+- A hole in a room without a marker keeps the old rule.
+  Every room starts without one at the upgrade, and gets one from its first ordinary update.
+  Queueing the verification pass for such holes was considered and rejected: it re-reads a whole room, for every quiet room's first hole.
+- Only Synapse's tokens are recognised.
+  Another homeserver's rooms never get a marker.
+- Events already missed are not found.
+  The management action of decision 7 re-verifies a room.
+
+**Alternatives considered.**
+
+- **A legacy `/sync` from before the hole.**
+  It returns events in the order received, but needs the same starting token, and cannot page through a hole larger than its limit.
+- **Page a few pages past stored history.**
+  A late event can be at any depth.
+- **Run the verification pass after each limited response.**
+  It re-reads the room from its live end to the first event stored.

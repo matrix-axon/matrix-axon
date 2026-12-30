@@ -128,7 +128,7 @@ enum PageOutcome {
 /// Why the homeserver did not serve a backfill page — which decides what the
 /// engine does next (ADR 0121).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PageFailure {
+pub(crate) enum PageFailure {
     /// A `400` for a request that carried a resume token: the homeserver rejected
     /// the token. Clear it and page from the live end next sweep.
     Rejected,
@@ -171,7 +171,7 @@ impl PageFailure {
     /// Classify a failed `/messages` call. `had_token` is whether the request
     /// carried a `from` token: a `400` without one says nothing about a token.
     /// A timeout is decided by the gate's own rule, so the two cannot disagree.
-    fn of(err: &matrix_sdk::Error, had_token: bool) -> Self {
+    pub(crate) fn of(err: &matrix_sdk::Error, had_token: bool) -> Self {
         if err.outcome() == Outcome::TimedOut {
             return PageFailure::TimedOut;
         }
@@ -223,7 +223,7 @@ fn backoff(base: Duration, n: i32) -> Duration {
 /// parks it as well: the pages back down to the same depth succeed and reset
 /// `prior`, so a homeserver that rejects the token at that depth every time would
 /// otherwise be walked back to it again and again with no delay.
-fn failure_record(
+pub(crate) fn failure_record(
     failure: PageFailure,
     prior: i32,
     prior_rejections: i32,
@@ -789,19 +789,7 @@ async fn fetch_page(
     // failure, so it does not matter which fires first. The gate's outer one also
     // covers time the SDK spends before the request is on the wire.
     let client = room.client();
-    // The gate polls the request only once it has a permit, so the clock starts
-    // when the request does.
-    let timed = async {
-        let started = tokio::time::Instant::now();
-        send_page(&client, request, timeout)
-            .await
-            .map(|response| (response, started.elapsed()))
-    };
-    let (response, elapsed) = match gate.call(timeout, timed).await {
-        Ok(Ok(answered)) => answered,
-        Ok(Err(err)) => return Err(FetchError::Homeserver(err)),
-        Err(_elapsed) => return Err(FetchError::TimedOut),
-    };
+    let (response, elapsed) = send_gated(gate, &client, request, timeout).await?;
 
     // Subscribe before the first decrypt attempt, so a key that the attempt
     // misses is either buffered here or matched by the re-decryption queue
@@ -829,13 +817,35 @@ async fn fetch_page(
     })
 }
 
+/// [`send_page`] under the homeserver gate, with how long the homeserver took.
+async fn send_gated(
+    gate: &Arc<HomeserverGate>,
+    client: &Client,
+    request: get_message_events::v3::Request,
+    timeout: Duration,
+) -> Result<(get_message_events::v3::Response, Duration), FetchError> {
+    // The gate polls the request only once it has a permit, so the clock starts
+    // when the request does.
+    let timed = async {
+        let started = tokio::time::Instant::now();
+        send_page(client, request, timeout)
+            .await
+            .map(|response| (response, started.elapsed()))
+    };
+    match gate.call(timeout, timed).await {
+        Ok(Ok(answered)) => Ok(answered),
+        Ok(Err(err)) => Err(FetchError::Homeserver(err)),
+        Err(_elapsed) => Err(FetchError::TimedOut),
+    }
+}
+
 /// Send one `/messages` request with the SDK's internal retry disabled. The SDK
 /// would otherwise retry a `5xx` or `429` with backoff inside the page timeout,
 /// and each retry can start more federation work on the homeserver. The engine's
 /// own backoff (ADR 0121) is the only retry. The SDK timeout is the configured
 /// page timeout, so a raised `backfill_page_timeout_secs` is not cut short by the
 /// SDK's 30 s default.
-async fn send_page(
+pub(crate) async fn send_page(
     client: &Client,
     request: get_message_events::v3::Request,
     timeout: Duration,
@@ -876,6 +886,13 @@ enum PageStart {
     /// A token from this gap row: saved by an earlier page, or the one its
     /// limited sync returned, which starts before that sync's batch.
     Gap(i64, Option<i64>),
+    /// The live end or a token of a gap row that is read back to its room's
+    /// marker (#1150), with the position an earlier page saved.
+    BoundedGap {
+        gap_id: i64,
+        live_end: bool,
+        saved: Option<i64>,
+    },
 }
 
 impl PageStart {
@@ -898,7 +915,8 @@ impl PageStart {
         room_id: &str,
     ) -> Result<Option<i64>, StoreError> {
         let known = match self {
-            Self::LiveEnd => return Ok(None),
+            Self::LiveEnd | Self::BoundedGap { live_end: true, .. } => return Ok(None),
+            Self::BoundedGap { saved, .. } => saved,
             Self::Token(saved) => saved,
             Self::Gap(_, Some(saved)) => Some(saved),
             Self::Gap(gap_id, None) => ctx.store.position_before_gap_batch(gap_id).await?,
@@ -909,6 +927,20 @@ impl PageStart {
         ctx.store
             .position_before_room(ctx.account_id, room_id)
             .await
+    }
+
+    /// The one position of every event a bounded gap page finds missing. They
+    /// all arrived in the hole, including those listed below events stored
+    /// before it, so passing a stored event does not lower it. `None` for any
+    /// other page.
+    async fn hole_position(self, ctx: &PersistContext) -> Result<Option<i64>, StoreError> {
+        match self {
+            Self::BoundedGap {
+                saved: Some(saved), ..
+            } => Ok(Some(saved)),
+            Self::BoundedGap { gap_id, .. } => ctx.store.position_of_bounded_gap(gap_id).await,
+            Self::LiveEnd | Self::Token(_) | Self::Gap(..) => Ok(None),
+        }
     }
 }
 
@@ -936,10 +968,11 @@ async fn write_page(
     let event_ids = gaps::event_ids(events);
     let placed = async {
         let stored = ctx.store.positions_before(account_id, &event_ids).await?;
+        let hole = start.hole_position(ctx).await?;
         let position = start.position(ctx, room.room_id().as_str()).await?;
-        Ok::<_, StoreError>((stored, position))
+        Ok::<_, StoreError>((stored, hole, position))
     };
-    let (stored, mut position) = match placed.await {
+    let (stored, hole, mut position) = match placed.await {
         Ok(placed) => placed,
         Err(err) => {
             tracing::warn!(%account_id, room_id = %room.room_id(), reason = err.diagnostic_reason(), "backfill: could not place the page in arrival order");
@@ -974,7 +1007,9 @@ async fn write_page(
     let mut inserted = 0;
     // The events this page created at their own row ids.
     let mut unplaced = Vec::new();
-    for tev in undelivered.iter().rev().chain(older) {
+    // The events this page stored that may change a poll's result.
+    let mut poll_events = Vec::new();
+    for (index, tev) in undelivered.iter().rev().chain(older).enumerate() {
         if cancel.is_cancelled() {
             abandoned = true;
             break;
@@ -986,6 +1021,7 @@ async fn write_page(
             .event_id()
             .and_then(|id| stored.get(id.as_str()).copied());
         position = match (position, passed) {
+            _ if hole.is_some() => hole.filter(|_| index >= undelivered.len()),
             (Some(position), Some(passed)) => Some(position.min(passed)),
             (position, passed) => position.or(passed),
         };
@@ -994,6 +1030,9 @@ async fn write_page(
                 inserted += usize::from(persisted.created);
                 if persisted.created && position.is_none() {
                     unplaced.extend(tev.event_id().map(ToString::to_string));
+                }
+                if persisted.may_affect_poll {
+                    poll_events.extend(tev.event_id().map(ToString::to_string));
                 }
                 utd_reasons.extend(persisted.utd);
             }
@@ -1025,6 +1064,9 @@ async fn write_page(
             .collect();
         crate::redecrypt::record_utd_reasons(&ctx.store, account_id, &batch).await;
     }
+    // Once per poll for the whole page, not once per vote, and also for a page
+    // that was cut short, since a retry finds these rows already stored.
+    crate::polls::publish_affected(&ctx.store, &ctx.live_tx, account_id, &poll_events).await;
     if abandoned {
         return Written::Abandoned;
     }
@@ -1057,6 +1099,7 @@ async fn write_page(
             inserted,
         };
     }
+    let mut position = hole.or(position);
     // Every event kept its own row id, so the next page goes before the lowest.
     if position.is_none() {
         position = match ctx.store.positions_before(account_id, &event_ids).await {

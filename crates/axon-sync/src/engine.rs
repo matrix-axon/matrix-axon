@@ -53,6 +53,7 @@ use crate::manager::ClientManager;
 use crate::matrix_oauth;
 use crate::matrix_oauth_acquire::MatrixOAuthAcquireEngine;
 use crate::matrix_oauth_grant::{MatrixOAuthGrantEngine, MatrixOAuthGrantRegistry};
+use crate::receipt_settle::HeldRooms;
 use crate::redecrypt;
 use crate::session_rejection::{self, SessionRejection};
 use crate::sync_health::SyncHealth;
@@ -858,6 +859,9 @@ pub(crate) struct Persisted {
     /// A backfilled UTD's stored row and the SDK's reason for it, for the
     /// caller to record with the rest of its page.
     pub(crate) utd: Option<(axon_store::PendingUtd, axon_core::UtdReason)>,
+    /// Whether this call stored an event that may change a poll's result. Live
+    /// sync announces it at once; backfill's caller does so once per page.
+    pub(crate) may_affect_poll: bool,
 }
 
 /// Parse an event's raw JSON text into a [`serde_json::Value`], logging (with
@@ -1164,6 +1168,13 @@ trait TimelineWrite: Send + Sync {
         backfilled_at: Option<i64>,
         row: &'a EventCrypto<'_>,
     ) -> impl Future<Output = Result<TimelineWriteOutcome, StoreError>> + Send + 'a;
+    /// Announce the polls a stored event affects ([`crate::polls`]).
+    fn publish_affected_polls<'a>(
+        &'a self,
+        live_tx: &'a broadcast::Sender<LiveFrame>,
+        account_id: Uuid,
+        event_id: &'a str,
+    ) -> impl Future<Output = ()> + Send + 'a;
 }
 
 impl TimelineWrite for Store {
@@ -1193,6 +1204,15 @@ impl TimelineWrite for Store {
         row: &EventCrypto<'_>,
     ) -> Result<TimelineWriteOutcome, StoreError> {
         Store::upsert_decrypted_event(self, ev, backfilled_at, row).await
+    }
+
+    async fn publish_affected_polls(
+        &self,
+        live_tx: &broadcast::Sender<LiveFrame>,
+        account_id: Uuid,
+        event_id: &str,
+    ) {
+        crate::polls::publish_affected(self, live_tx, account_id, &[event_id.to_owned()]).await;
     }
 }
 
@@ -1313,7 +1333,7 @@ async fn persist_event_core<S: TimelineWrite>(
     let relates_to = content.as_ref().and_then(crate::meta::relates_to);
     let decrypted_body_text: Option<String> = content
         .as_ref()
-        .and_then(|c| crate::meta::body_text(c).map(str::to_owned));
+        .and_then(|c| crate::meta::body_text(&event_type, c));
     // Capture the ciphertext envelope before raw_val is moved — only UTDs carry it.
     let ciphertext = if is_utd {
         raw_val.get("content").cloned()
@@ -1373,8 +1393,8 @@ async fn persist_event_core<S: TimelineWrite>(
             match (write, &utd) {
                 (Ok(TimelineWriteOutcome::Pending(row)), UtdCheck::Known(reason, _)) => {
                     return Ok(Persisted {
-                        created: false,
                         utd: reason.clone().map(|reason| (row, reason)),
+                        ..Persisted::default()
                     });
                 }
                 (result, _) => result,
@@ -1400,6 +1420,10 @@ async fn persist_event_core<S: TimelineWrite>(
                         &event_id,
                         order,
                     );
+                    ingest
+                        .rows
+                        .publish_affected_polls(ingest.live_tx, ingest.account_id, &event_id)
+                        .await;
                 }
                 redecrypt::Attempt::WriteFailed => return Err(EventWriteFailed::ExistingUtd),
                 _ => {}
@@ -1436,6 +1460,7 @@ async fn persist_event_core<S: TimelineWrite>(
     };
     let arrival_order = upserted.arrival_order;
     let created = upserted.created;
+    let may_affect_poll = created && crate::polls::may_affect_poll(&event_type, &new_ev.raw_event);
     tracing::debug!(
         account_id = %ingest.account_id,
         event_id = %event_id,
@@ -1485,6 +1510,7 @@ async fn persist_event_core<S: TimelineWrite>(
             return Ok(Persisted {
                 created,
                 utd: Some((row, reason)),
+                may_affect_poll,
             })
         }
         _ => (None, None),
@@ -1527,7 +1553,20 @@ async fn persist_event_core<S: TimelineWrite>(
             arrival_order,
         );
     }
-    Ok(Persisted { created, utd: None })
+    // After the event's own frames: a client shows a new poll's text until this
+    // makes it read the poll. An event that just decrypted may have turned into
+    // anything, so the store decides.
+    if emit_live && (may_affect_poll || decrypted_arrival_order.is_some()) {
+        ingest
+            .rows
+            .publish_affected_polls(ingest.live_tx, ingest.account_id, &event_id)
+            .await;
+    }
+    Ok(Persisted {
+        created,
+        utd: None,
+        may_affect_poll,
+    })
 }
 
 async fn persist_event_ciphertext<S: TimelineWrite>(
@@ -1669,6 +1708,14 @@ pub(crate) async fn persist_room_state_value(
                 )
                 .await;
             }
+            // Redactions stored before the state that proves them.
+            crate::polls::publish_affected(
+                &ctx.store,
+                &ctx.live_tx,
+                ctx.account_id,
+                &changes.redacted_poll_events,
+            )
+            .await;
         }
     }
 
@@ -1712,6 +1759,15 @@ pub(crate) async fn mark_room_state_changes(
     if member_change {
         ctx.room_details
             .mark(room_id.as_str(), RoomDetailSource::Members);
+    }
+    if state_key.is_empty() && matches!(event_type, "m.room.create" | "m.room.power_levels") {
+        crate::polls::publish_ended_by_others(
+            &ctx.store,
+            &ctx.live_tx,
+            ctx.account_id,
+            room_id.as_str(),
+        )
+        .await;
     }
     if event_type == "m.room.pinned_events" && state_key.is_empty() {
         ctx.room_details
@@ -2108,6 +2164,18 @@ async fn pending_receipts_stale(evidence: &impl ReceiptEvidence, receipts: &Rece
         return false;
     };
     evidence.in_chunk(active).await && evidence.all_precede(active, &receipts.pending).await
+}
+
+/// Whether `room`'s unmatched receipts no longer hold a rise in its counts:
+/// there are none, or they are all stale.
+pub(crate) async fn receipts_release(room: &Room, store: &Store, account_id: Uuid) -> bool {
+    let (_, receipts) = UnreadCountsSnapshot::from_room(room);
+    let evidence = RoomReceiptEvidence {
+        room,
+        store,
+        account_id,
+    };
+    receipts.settled() || pending_receipts_stale(&evidence, &receipts).await
 }
 
 /// [`ReceiptEvidence`] for a live room: matrix-sdk's event cache for the chunk,
@@ -3648,7 +3716,7 @@ pub(crate) enum UnreadAfter {
 
 /// The unread counts the watcher would persist for `room` right now.
 ///
-/// This does not write. A not-joined room is [`UnreadAfter::NotJoined`].
+/// This does not write counts. A not-joined room is [`UnreadAfter::NotJoined`].
 /// [`capture_unread_counts`] is the only caller, and it publishes a count
 /// only for [`UnreadAfter::Ready`]. A held increase is not a push observation.
 ///
@@ -3656,13 +3724,15 @@ pub(crate) enum UnreadAfter {
 /// matrix-sdk counts it from the same fallback anchor as the badge counts. A
 /// rise in it alone is held by keeping the cached message count, not by
 /// holding the whole capture, so a badge count that falls in the same capture
-/// still lands.
+/// still lands. Either way the room is queued on `held`, whose worker loads the
+/// events its receipts name, so that the hold ends.
 pub(crate) async fn unread_after(
     room: &Room,
     store: &Store,
     account_id: Uuid,
     cached: Option<UnreadCountsSnapshot>,
     gone_upstream: bool,
+    held: &HeldRooms,
 ) -> UnreadAfter {
     if room.state() != RoomState::Joined {
         return UnreadAfter::NotJoined;
@@ -3702,6 +3772,7 @@ pub(crate) async fn unread_after(
                 pending = ?receipts.pending,
                 "holding unread-count increase: matrix-sdk has unmatched read receipts for this room"
             );
+            held.hold(room);
             return hold_unread_increase(cached, snapshot);
         }
         // A badge release is rare and worth seeing at the default level. A
@@ -3769,6 +3840,7 @@ async fn capture_unread_counts(
     live_tx: &broadcast::Sender<LiveFrame>,
     last: &Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>,
     gone_upstream: &Mutex<HashSet<OwnedRoomId>>,
+    held: &HeldRooms,
 ) -> Option<(u64, u64)> {
     let room_id = room.room_id();
     let cached = last
@@ -3783,7 +3855,7 @@ async fn capture_unread_counts(
     // Holdback, tombstone zeroing, and the gone-upstream pin live in
     // `unread_after`. A held increase returns here without a publish.
     let UnreadAfter::Ready { counts: snapshot } =
-        unread_after(room, store, account_id, cached, gone).await
+        unread_after(room, store, account_id, cached, gone, held).await
     else {
         return None;
     };
@@ -3820,10 +3892,12 @@ fn badge_counts_changed(
     cached.map(UnreadCountsSnapshot::pair) != Some(snapshot.pair())
 }
 
-/// Cache, gone-upstream set, and push ingress shared by the unread sweeps.
+/// Cache, gone-upstream set, held rooms, and push ingress shared by the unread
+/// sweeps.
 struct UnreadPush {
     last: Arc<Mutex<HashMap<OwnedRoomId, UnreadCountsSnapshot>>>,
     gone: Arc<Mutex<HashSet<OwnedRoomId>>>,
+    held: HeldRooms,
     push: crate::push::PushIngress,
 }
 
@@ -3909,9 +3983,11 @@ async fn sweep_unread_counts(
             let push = push.clone();
             let last = Arc::clone(&last);
             let gone = Arc::clone(&gone);
+            let held = &unread.held;
             async move {
                 if let Some(pair) =
-                    capture_unread_counts(&room, store, account_id, live_tx, &last, &gone).await
+                    capture_unread_counts(&room, store, account_id, live_tx, &last, &gone, held)
+                        .await
                 {
                     push.observe(crate::push::count_observation(
                         account_id,
@@ -4232,7 +4308,7 @@ async fn reconcile_upstream_rooms(
 /// update for a room self-heals the next time anything about that room
 /// changes, backstopped by a periodic full re-sweep. Runs until `cancel`
 /// fires or the update stream closes.
-async fn watch_unread_counts(
+pub(crate) async fn watch_unread_counts(
     client: Client,
     gate: Arc<HomeserverGate>,
     store: Store,
@@ -4256,10 +4332,48 @@ async fn watch_unread_counts(
                     HashSet::new()
                 }),
         )),
+        held: HeldRooms::default(),
         push,
     };
+    // Beside the watcher rather than in its loop: a page can take a minute. The
+    // worker is told to stop and waited for, never dropped, because it may be
+    // writing a page to the SDK's event cache.
+    let worker_cancel = cancel.child_token();
+    let holds = crate::receipt_settle::ReceiptHolds {
+        store: &store,
+        account_id,
+    };
+    tokio::join!(
+        async {
+            watch_unread_updates(
+                &client, &gate, &store, account_id, &live_tx, &cancel, &unread,
+            )
+            .await;
+            worker_cancel.cancel();
+        },
+        crate::receipt_settle::run(
+            &client,
+            &gate,
+            account_id,
+            &unread.held,
+            &holds,
+            &worker_cancel,
+        ),
+    );
+}
+
+/// The body of [`watch_unread_counts`], once its caches are seeded.
+async fn watch_unread_updates(
+    client: &Client,
+    gate: &Arc<HomeserverGate>,
+    store: &Store,
+    account_id: Uuid,
+    live_tx: &broadcast::Sender<LiveFrame>,
+    cancel: &CancellationToken,
+    unread: &UnreadPush,
+) {
     let mut updates = client.room_info_notable_update_receiver();
-    sweep_unread_counts(&client, &store, account_id, &live_tx, &unread, false).await;
+    sweep_unread_counts(client, store, account_id, live_tx, unread, false).await;
 
     // The first tick of `interval` fires immediately; defer it by one period
     // so the resweep timer doesn't immediately re-run what the startup sweep
@@ -4279,7 +4393,7 @@ async fn watch_unread_counts(
                 // follows rather than waiting five more minutes, and a room
                 // whose row was cleared since the last pass stops being
                 // suppressed in the same window.
-                reconcile_upstream_rooms(&client, &gate, &store, account_id, &cancel).await;
+                reconcile_upstream_rooms(client, gate, store, account_id, cancel).await;
                 // `reconcile_upstream_rooms` returns on cancellation rather than
                 // finishing its backlog, so re-check before starting the two
                 // steps that follow: a store read plus a full sweep of up to
@@ -4295,15 +4409,15 @@ async fn watch_unread_counts(
                 apply_gone_upstream_refresh(
                     &unread.gone,
                     account_id,
-                    read_gone_upstream_rooms(&store, account_id).await,
+                    read_gone_upstream_rooms(store, account_id).await,
                 );
-                sweep_unread_counts(&client, &store, account_id, &live_tx, &unread, true).await;
+                sweep_unread_counts(client, store, account_id, live_tx, unread, true).await;
             }
             update = updates.recv() => match update {
                 Ok(update) => {
                     if let Some(room) = client.get_room(&update.room_id) {
                         if let Some(pair) = capture_unread_counts(
-                            &room, &store, account_id, &live_tx, &unread.last, &unread.gone,
+                            &room, store, account_id, live_tx, &unread.last, &unread.gone, &unread.held,
                         )
                         .await
                         {
@@ -6171,6 +6285,8 @@ mod persisted_utd_recheck_tests {
         ciphertext: Vec<String>,
         /// Event id and the `sender_trust` the crypto row carried in.
         crypto_trust: Vec<(String, Option<String>)>,
+        /// Event id, and how many live frames were already sent.
+        poll_lookups: Vec<(String, usize)>,
     }
 
     struct FakeRows {
@@ -6240,6 +6356,16 @@ mod persisted_utd_recheck_tests {
                 outcome,
                 self.stored_trust.clone(),
             ))
+        }
+
+        async fn publish_affected_polls(
+            &self,
+            live_tx: &broadcast::Sender<LiveFrame>,
+            _account_id: Uuid,
+            event_id: &str,
+        ) {
+            let mut log = self.log.lock().expect("log");
+            log.poll_lookups.push((event_id.to_owned(), live_tx.len()));
         }
     }
 
@@ -6327,6 +6453,7 @@ mod persisted_utd_recheck_tests {
             attempts: Vec::new(),
             ciphertext: Vec::new(),
             crypto_trust: Vec::new(),
+            poll_lookups: Vec::new(),
         }));
         let rows = FakeRows {
             log: Arc::clone(&log),
@@ -6379,6 +6506,7 @@ mod persisted_utd_recheck_tests {
                 attempts: log.attempts.clone(),
                 ciphertext: log.ciphertext.clone(),
                 crypto_trust: log.crypto_trust.clone(),
+                poll_lookups: log.poll_lookups.clone(),
             },
             frame,
             update,
@@ -6412,6 +6540,47 @@ mod persisted_utd_recheck_tests {
             Some(UtdReason::new(UtdReasonKind::MissingKey))
         );
         assert!(observed.update.is_none());
+    }
+
+    /// ADR 0155 section 6: a client shows a new poll's text until the lookup's
+    /// `poll.changed` makes it read the poll, so that comes after the event.
+    #[tokio::test]
+    async fn events_that_may_affect_a_poll_are_looked_up_after_their_frames() {
+        let missing = || Attempt::StillUtd(UtdReason::new(UtdReasonKind::MissingKey));
+        let mut vote = message("$vote:example.org");
+        vote["type"] = json!("org.matrix.msc3381.poll.response");
+        vote["content"] = json!({
+            "org.matrix.msc3381.poll.response": { "answers": ["a"] },
+            "m.relates_to": { "rel_type": "m.reference", "event_id": "$poll" },
+        });
+        let observed = observe(vote, missing(), plain(false)).await;
+        assert_eq!(
+            observed.log.poll_lookups,
+            [("$vote:example.org".to_owned(), 1)]
+        );
+
+        let mut sealed_vote = encrypted("$sealed:example.org");
+        sealed_vote["content"]["m.relates_to"] =
+            json!({ "rel_type": "m.reference", "event_id": "$poll" });
+        let observed = observe(sealed_vote, missing(), plain(false)).await;
+        assert_eq!(observed.log.poll_lookups.len(), 1);
+
+        // Decrypted at once: it may be a poll, though its envelope cannot say so.
+        let observed = observe(
+            encrypted("$start:example.org"),
+            Attempt::Decrypted(Some(7)),
+            plain(false),
+        )
+        .await;
+        assert_eq!(
+            observed.log.poll_lookups,
+            [("$start:example.org".to_owned(), 2)]
+        );
+
+        for ordinary in [message("$m:example.org"), encrypted("$utd:example.org")] {
+            let observed = observe(ordinary, missing(), plain(false)).await;
+            assert!(observed.log.poll_lookups.is_empty());
+        }
     }
 
     #[tokio::test]

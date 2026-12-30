@@ -609,6 +609,10 @@ fn routes(state: AppState) -> Router {
             get(routes::events::get_reactions),
         )
         .route(
+            "/v1/accounts/{account_id}/events/{event_id}/poll",
+            get(routes::events::get_poll),
+        )
+        .route(
             "/v1/accounts/{account_id}/events/{event_id}/replies",
             get(routes::events::get_replies),
         )

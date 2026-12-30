@@ -39,6 +39,7 @@ mod oauth_bind_requests;
 mod oauth_identities;
 mod oauth_native;
 mod oauth_refresh_tokens;
+mod polls;
 mod push;
 mod room_detail_acquisition;
 mod room_previews;
@@ -98,6 +99,7 @@ pub use oauth_native::{
     IdentityRedemption, IdentityRedemptionRejection, NativeChallenge, NATIVE_CHALLENGE_TTL_SECS,
 };
 pub use oauth_refresh_tokens::{RedeemRefreshTokenError, RotatedRefreshToken};
+pub use polls::{Poll, PollAnswer, PollRef};
 pub use push::{
     NewPushRegistration, PushRegistration, PushRegistrationOutcome, PushSendCheck, PushTarget,
 };
@@ -132,7 +134,8 @@ pub use state::{
     STATE_REDACTION_PAGE_SIZE,
 };
 pub use timeline_gaps::{
-    GapCheck, GapOrigin, GapPageLookup, GapTotals, HistoryGapCounts, LagMark, TimelineGap,
+    is_stream_token, GapCheck, GapOrigin, GapPageLookup, GapTotals, HistoryGapCounts, HoleStart,
+    LagMark, TimelineGap,
 };
 pub use tokens::{
     IssuedOAuthTokenPair, IssuedToken, OAuthSession, Token, TokenRevocation, VerifiedToken,

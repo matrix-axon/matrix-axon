@@ -3,7 +3,8 @@
 //! The room-update watcher records a row in `room_timeline_gaps` for every
 //! limited sliding-sync response ([`Store::record_limited_gap`]) and, when its
 //! broadcast lags, a probe for every room that stored events during the lag
-//! ([`Store::record_lag_probes`]). These walks stop at history stored before
+//! ([`Store::record_lag_probes`]). These walks read back to the room's marker
+//! ([`Store::save_sync_markers`]), or without one, to history stored before
 //! the hole. Live-write repairs ([`Store::record_live_write_gaps`])
 //! page from the live end and close when all their target event IDs exist.
 //!
@@ -61,6 +62,37 @@ impl GapOrigin {
     }
 }
 
+/// Whether `token` is a Synapse live-stream token (`s2633508_17_…`), which
+/// orders a room by when the homeserver received its events. Only such a token
+/// can be a room's marker. Synapse's history tokens (`t…`) order by place in the
+/// room, and no other homeserver's tokens are known to bound a walk this way.
+pub fn is_stream_token(token: &str) -> bool {
+    token
+        .strip_prefix('s')
+        .and_then(|rest| rest.split_once('_'))
+        .is_some_and(|(stream, _)| !stream.is_empty() && stream.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Rooms' markers as the two arrays a query unnests.
+fn marker_columns(markers: &BTreeMap<String, Option<String>>) -> (Vec<&str>, Vec<Option<&str>>) {
+    markers
+        .iter()
+        .map(|(room_id, token)| (room_id.as_str(), token.as_deref()))
+        .unzip()
+}
+
+/// What a limited response's hole starts from: the room's marker from before
+/// that response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HoleStart {
+    /// The marker saved in `room_sync_markers`, if there is one.
+    Saved,
+    /// A marker newer than the saved one, not written yet.
+    Marker(String),
+    /// None: the account left the room since its last marker.
+    Unknown,
+}
+
 /// One open gap row, as the filler reads it.
 #[derive(Debug, Clone)]
 pub struct TimelineGap {
@@ -69,6 +101,10 @@ pub struct TimelineGap {
     pub origin: GapOrigin,
     /// The next page's `from`; `None` starts at the room's live end.
     pub from_token: Option<String>,
+    /// The room's marker from before the hole, the `to` of every page. The row
+    /// closes when the homeserver has nothing left above it. `None` closes at
+    /// history stored before the hole instead.
+    pub to_token: Option<String>,
     /// Where the next page's events sit in arrival order (#1612). Meaningful only
     /// with a token.
     pub arrival_position: Option<i64>,
@@ -102,6 +138,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineGap {
             room_id: row.try_get("room_id")?,
             origin: GapOrigin::parse(&origin)?,
             from_token: row.try_get("from_token")?,
+            to_token: row.try_get("to_token")?,
             arrival_position: row.try_get("arrival_position")?,
             stored_before: row.try_get("stored_before")?,
             batch_checked: row.try_get("batch_checked")?,
@@ -195,7 +232,7 @@ type CheckRow = (Option<DateTime<Utc>>, bool, bool, Option<String>);
 
 /// The columns [`TimelineGap`] reads.
 const GAP_COLUMNS: &str =
-    "id, room_id, origin, from_token, arrival_position, stored_before, batch_checked, \
+    "id, room_id, origin, from_token, to_token, arrival_position, stored_before, batch_checked, \
      stop_event_ids, repair_event_ids, repair_pages_in_attempt, pages_fetched, events_recovered, \
      consecutive_failures, parked, \
      (retry_at IS NULL OR retry_at <= now()) AS retry_due";
@@ -224,26 +261,75 @@ impl Store {
     /// `received_at` among the batch's stored events: the events before the
     /// hole were stored by an earlier response, so they are earlier still, and
     /// the time does not depend on when this insert ran.
+    ///
+    /// `start` is the room's marker from before the response, which bounds the
+    /// walk. With one, a `prev_batch` that is not a live-stream token is dropped
+    /// for the live end: it is a place in the room's history, and events that
+    /// arrived in the hole can sit above it.
     pub async fn record_limited_gap(
         &self,
         account_id: Uuid,
         room_id: &str,
         prev_batch: Option<&str>,
         batch_event_ids: &[String],
+        start: &HoleStart,
     ) -> Result<i64, StoreError> {
+        let marker = match start {
+            HoleStart::Marker(token) => Some(token.as_str()),
+            HoleStart::Saved | HoleStart::Unknown => None,
+        };
         let (id,): (i64,) = sqlx_core::query_as::query_as(
             "INSERT INTO room_timeline_gaps \
-                 (account_id, room_id, origin, from_token, batch_event_ids) \
-             VALUES ($1, $2, 'limited', $3, $4) \
+                 (account_id, room_id, origin, from_token, to_token, batch_event_ids) \
+             SELECT $1, $2, 'limited', \
+                    CASE WHEN start.token IS NULL OR $5 THEN $3 END, start.token, $4 \
+             FROM (SELECT COALESCE($6, (SELECT m.token FROM room_sync_markers m \
+                                        WHERE $7 AND m.account_id = $1 AND m.room_id = $2)) \
+                          AS token) start \
              RETURNING id",
         )
         .bind(account_id)
         .bind(room_id)
         .bind(prev_batch)
         .bind(batch_event_ids)
+        .bind(prev_batch.is_some_and(is_stream_token))
+        .bind(marker)
+        .bind(*start == HoleStart::Saved)
         .fetch_one(&self.pool)
         .await?;
         Ok(id)
+    }
+
+    /// Save each room's marker: the live-stream token below which every event
+    /// was delivered or has a gap row, or `None` to forget the room's.
+    ///
+    /// The caller must not pass a marker while a hole or lag from before it has
+    /// no row yet, since recording those reads the saved marker.
+    pub async fn save_sync_markers(
+        &self,
+        account_id: Uuid,
+        markers: &BTreeMap<String, Option<String>>,
+    ) -> Result<(), StoreError> {
+        let (rooms, tokens) = marker_columns(markers);
+        sqlx_core::query::query(
+            "WITH given AS ( \
+                 SELECT * FROM unnest($2::text[], $3::text[]) AS g(room_id, token) \
+             ), forgotten AS ( \
+                 DELETE FROM room_sync_markers m USING given \
+                 WHERE m.account_id = $1 AND m.room_id = given.room_id \
+                   AND given.token IS NULL \
+             ) \
+             INSERT INTO room_sync_markers (account_id, room_id, token) \
+             SELECT $1, room_id, token FROM given WHERE token IS NOT NULL \
+             ON CONFLICT (account_id, room_id) DO UPDATE SET token = EXCLUDED.token \
+                 WHERE room_sync_markers.token <> EXCLUDED.token",
+        )
+        .bind(account_id)
+        .bind(rooms)
+        .bind(tokens)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Promote a journaled sync response to one repair per affected room.
@@ -326,8 +412,9 @@ impl Store {
 
     /// Record a lag probe for every room in `joined_room_ids` that stored an
     /// event after `mark`, returning the rooms probed. Each probe walks from
-    /// the live end back to an event stored before `mark.received_at`, or to
-    /// the room's lowest-id event, whichever comes first (ADR 0140 decision 3).
+    /// the live end back to the room's saved marker. Without one, it walks to an
+    /// event stored before `mark.received_at`, or to the room's lowest-id event,
+    /// whichever comes first (ADR 0140 decision 3).
     ///
     /// The lowest-id event is the first event Axon stored in the room, so it
     /// precedes every hole that a later response could leave, however short
@@ -335,6 +422,9 @@ impl Store {
     /// there instead of walking to its start. (Several lowest-id events would
     /// not do: when the first window is shorter than that, they include events
     /// of the later responses, above the holes.)
+    ///
+    /// `markers` are the caller's unsaved markers from before the lag, which come
+    /// before the saved ones; `None` means the account left the room since.
     ///
     /// Rooms are found by events with an `id` above `mark.max_event_id`, a
     /// primary-key range, and a `received_at` at or after the boundary. Every
@@ -345,23 +435,33 @@ impl Store {
         account_id: Uuid,
         mark: LagMark,
         joined_room_ids: &[String],
+        markers: &BTreeMap<String, Option<String>>,
     ) -> Result<Vec<String>, StoreError> {
+        let (marked, tokens) = marker_columns(markers);
         let rooms: Vec<(String,)> = sqlx_core::query_as::query_as(
             "INSERT INTO room_timeline_gaps \
-                 (account_id, room_id, origin, stored_before, batch_checked, stop_event_ids) \
+                 (account_id, room_id, origin, stored_before, batch_checked, to_token, \
+                  stop_event_ids) \
              SELECT $1, r.room_id, 'lag_probe', $2, true, \
+                    CASE WHEN u.room_id IS NOT NULL THEN u.token \
+                         ELSE (SELECT m.token FROM room_sync_markers m \
+                               WHERE m.account_id = $1 AND m.room_id = r.room_id) END, \
                     ARRAY(SELECT f.event_id FROM events f \
                           WHERE f.account_id = $1 AND f.room_id = r.room_id \
                           ORDER BY f.id LIMIT 1) \
              FROM (SELECT DISTINCT e.room_id FROM events e \
                    WHERE e.id > $4 AND e.account_id = $1 AND e.received_at >= $2 \
                      AND e.room_id = ANY($3)) r \
+             LEFT JOIN unnest($5::text[], $6::text[]) AS u(room_id, token) \
+                    ON u.room_id = r.room_id \
              RETURNING room_id",
         )
         .bind(account_id)
         .bind(mark.received_at)
         .bind(joined_room_ids)
         .bind(mark.max_event_id)
+        .bind(marked)
+        .bind(tokens)
         .fetch_all(&self.pool)
         .await?;
         Ok(rooms.into_iter().map(|(room,)| room).collect())
@@ -548,6 +648,9 @@ impl Store {
     /// on events stored inside the hole. A lag probe has no batch and keeps its
     /// boundary, which already means the same.
     ///
+    /// The rejected token may have been the row's `to`, so a restart gives that
+    /// up as well. `unbound` gives it up and keeps the rest of the walk.
+    ///
     /// `recovered` is how many of the failed page's events were stored all
     /// the same: the retry finds them stored and cannot count them.
     pub async fn record_timeline_gap_failure(
@@ -555,9 +658,11 @@ impl Store {
         gap_id: i64,
         failure: RoomBackfillFailure<'_>,
         recovered: i64,
+        unbound: bool,
     ) -> Result<(), StoreError> {
         sqlx_core::query::query(
             "UPDATE room_timeline_gaps g SET \
+                 to_token = CASE WHEN $5 OR $7 THEN NULL ELSE g.to_token END, \
                  consecutive_failures = g.consecutive_failures + 1, \
                  last_failure = $2, \
                  retry_at = now() + make_interval(secs => $3), \
@@ -580,6 +685,7 @@ impl Store {
         .bind(failure.parked)
         .bind(failure.clear_token)
         .bind(recovered)
+        .bind(unbound)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -604,5 +710,29 @@ impl Store {
             parked,
             awaiting_batch,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_stream_token;
+
+    #[test]
+    fn only_a_synapse_live_stream_token_can_be_a_marker() {
+        for token in ["s2633508_17_338_6732159", "s0_1"] {
+            assert!(is_stream_token(token), "{token}");
+        }
+        // A place in history, a multi-writer position, and tokens of other shapes.
+        for token in [
+            "t95756-4780412_17",
+            "m5~1.7_17",
+            "s12",
+            "s_1",
+            "sx1_2",
+            "12_3",
+            "",
+        ] {
+            assert!(!is_stream_token(token), "{token}");
+        }
     }
 }

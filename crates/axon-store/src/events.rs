@@ -8,11 +8,13 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use axon_core::poll;
 use serde_json::Value;
 use sqlx_core::row::Row;
 use sqlx_postgres::{PgConnection, PgRow, Postgres};
 use uuid::Uuid;
 
+use crate::polls::Poll;
 use crate::rooms::ROOM_SUMMARY_TOUCH_TAIL;
 use crate::{Store, StoreError};
 
@@ -358,6 +360,10 @@ pub struct TimelineRow {
     /// timeline window. `None` when the event has no reactions or for reads that
     /// don't aggregate.
     pub reactions: Option<Value>,
+    /// The poll a start or end row describes (ADR 0155 section 3). `None` for
+    /// every other row, for a poll that is redacted, missing or not decrypted,
+    /// and for reads that don't fill it.
+    pub poll: Option<Poll>,
 }
 
 /// Both verdicts come from the same snapshot as the displayed content.
@@ -428,6 +434,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for TimelineRow {
             edit_count: row.try_get("edit_count")?,
             latest_edit_ts: row.try_get("latest_edit_ts")?,
             reactions: row.try_get("reactions")?,
+            poll: None,
         })
     }
 }
@@ -466,29 +473,77 @@ fn reaction_shortcode_sql() -> &'static str {
 // for counts/senders; event_id breaks timestamp ties deterministically.
 const REACTION_SHORTCODE_AGG: &str = "(array_agg(capped.shortcode ORDER BY capped.origin_ts, capped.event_id) FILTER (WHERE capped.shortcode IS NOT NULL))[1]";
 
+/// Whether the event `ev` is a valid edit of the root `e`, except that it may
+/// itself be redacted. The aliases are compile-time SQL identifiers.
+///
+/// An edit of a poll start counts only when its replacement is a whole poll.
+/// Ingestion stores text for exactly those edits (`axon_core::poll::start_text`),
+/// so the check here is on the stored text. An edit of a poll end never counts,
+/// since it could put any words in the end's place (ADR 0155 section 3).
+pub(crate) fn is_edit_of(ev: &str, e: &str) -> String {
+    let starts = sql_list(&poll::START_TYPES);
+    let ends = sql_list(&poll::END_TYPES);
+    format!(
+        "{ev}.account_id = {e}.account_id AND {ev}.room_id = {e}.room_id \
+           AND {ev}.relates_to->>'rel_type' = 'm.replace' \
+           AND {ev}.relates_to->>'event_id' = {e}.event_id \
+           AND {ev}.sender = {e}.sender AND {ev}.event_type = {e}.event_type \
+           AND {ev}.raw_event->>'state_key' IS NULL AND {e}.raw_event->>'state_key' IS NULL \
+           AND {e}.relates_to->>'rel_type' IS DISTINCT FROM 'm.replace' \
+           AND jsonb_typeof({ev}.content->'m.new_content') = 'object' \
+           AND ({ev}.content->'m.new_content'->>'msgtype' IS NOT DISTINCT FROM {e}.content->>'msgtype') \
+           AND {ev}.event_type NOT IN ({ends}) \
+           AND ({ev}.event_type NOT IN ({starts}) OR {ev}.decrypted_body_text IS NOT NULL)"
+    )
+}
+
 /// Latest valid edit for root alias `e`, shared by timelines and media authorization.
+/// A poll's new text is the one ingestion stored, since its content has no `body`.
 pub(crate) fn latest_edit_lateral() -> String {
+    let is_edit = is_edit_of("ev", "e");
     let redacted = crate::event_visibility::event_is_redacted("ev");
+    let starts = sql_list(&poll::START_TYPES);
     format!(
         "LEFT JOIN LATERAL ( \
          SELECT ev.event_id AS edit_event_id, \
                 ev.content->'m.new_content' AS new_content, \
-                ev.content->'m.new_content'->>'body' AS new_body, \
+                CASE WHEN ev.event_type IN ({starts}) THEN ev.decrypted_body_text \
+                     ELSE ev.content->'m.new_content'->>'body' END AS new_body, \
                 ev.origin_ts AS latest_edit_ts, ev.inline_media_urls, \
                 COUNT(*) OVER () AS edit_count \
          FROM events ev \
-         WHERE ev.account_id = e.account_id AND ev.room_id = e.room_id \
-           AND ev.relates_to->>'rel_type' = 'm.replace' \
-           AND ev.relates_to->>'event_id' = e.event_id \
-           AND ev.sender = e.sender AND ev.event_type = e.event_type \
-           AND ev.raw_event->>'state_key' IS NULL AND e.raw_event->>'state_key' IS NULL \
-           AND e.relates_to->>'rel_type' IS DISTINCT FROM 'm.replace' \
-           AND jsonb_typeof(ev.content->'m.new_content') = 'object' \
-           AND (ev.content->'m.new_content'->>'msgtype' IS NOT DISTINCT FROM e.content->>'msgtype') \
+         WHERE {is_edit} \
            AND NOT {redacted} \
          ORDER BY ev.origin_ts DESC, ev.id DESC LIMIT 1 \
          ) edit ON TRUE"
     )
+}
+
+/// Whether the event `e` is folded into the event it relates to, so it has no
+/// timeline row, room preview or search document of its own: an edit, a
+/// reaction, or a poll vote. Annotations other than `m.reaction` are not
+/// aggregated (GH #112), so they keep their rows. `COALESCE(..., '')` keeps rows
+/// with no `rel_type` (ordinary messages, replies).
+///
+/// `is_standalone_relation` in `axon-search` is the live path's copy: change
+/// them together.
+pub(crate) fn is_folded_relation(e: &str) -> String {
+    let responses = sql_list(&poll::RESPONSE_TYPES);
+    format!(
+        "(COALESCE({e}.relates_to->>'rel_type', '') = 'm.replace' \
+          OR (COALESCE({e}.relates_to->>'rel_type', '') = 'm.annotation' \
+              AND {e}.event_type = 'm.reaction') \
+          OR {e}.event_type IN ({responses}))"
+    )
+}
+
+/// `types` as a SQL list of string literals. For compile-time constants only.
+pub(crate) fn sql_list(types: &[&str]) -> String {
+    types
+        .iter()
+        .map(|name| format!("'{name}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Shared SELECT projection for timeline reads, with read-time redaction masking
@@ -662,6 +717,41 @@ fn room_threads_sql() -> String {
          ) th \
          ORDER BY th.latest_reply_ts DESC, th.root_event_id \
          LIMIT {RELATION_READ_CAP}"
+    )
+}
+
+/// The [`Store::thread_timeline`] query. Each kind of row is paged through its
+/// own index before the page is projected: members through
+/// `events_relation_target_idx`, poll ends through `events_poll_end_idx`.
+fn thread_timeline_sql(before: Option<TimelineCursor>) -> String {
+    let cursor = |alias: &str| match before {
+        Some(_) => format!("AND ({alias}.origin_ts, {alias}.id) < ($5, $6)"),
+        None => String::new(),
+    };
+    let (member_cursor, end_cursor) = (cursor("member"), cursor("poll_end"));
+    let starts = sql_list(&poll::START_TYPES);
+    let ends = sql_list(&poll::END_TYPES);
+    format!(
+        "{} WHERE e.id IN ( \
+             (SELECT member.id FROM events member \
+              WHERE member.account_id = $1 AND member.room_id = $2 \
+                AND member.relates_to->>'rel_type' = 'm.thread' \
+                AND member.relates_to->>'event_id' = $3 {member_cursor} \
+              ORDER BY member.origin_ts DESC, member.id DESC LIMIT $4) \
+             UNION ALL \
+             (SELECT poll_end.id FROM events poll_end \
+              JOIN events poll_start ON poll_start.account_id = poll_end.account_id \
+                AND poll_start.event_id = poll_end.relates_to->>'event_id' \
+                AND poll_start.room_id = poll_end.room_id \
+                AND poll_start.event_type IN ({starts}) \
+                AND poll_start.relates_to->>'rel_type' = 'm.thread' \
+                AND poll_start.relates_to->>'event_id' = $3 \
+              WHERE poll_end.account_id = $1 AND poll_end.room_id = $2 \
+                AND poll_end.event_type IN ({ends}) \
+                AND poll_end.relates_to->>'rel_type' = 'm.reference' {end_cursor} \
+              ORDER BY poll_end.origin_ts DESC, poll_end.id DESC LIMIT $4)) \
+         ORDER BY e.origin_ts DESC, e.id DESC LIMIT $4",
+        TIMELINE_SELECT.as_str()
     )
 }
 
@@ -1009,6 +1099,34 @@ impl Store {
             "SELECT min({}) FROM room_timeline_gaps g \
              JOIN events e ON e.account_id = g.account_id \
                           AND e.event_id = ANY(g.batch_event_ids) \
+             WHERE g.id = $1",
+            position_before_sql("e")
+        );
+        Ok(sqlx_core::query_scalar::query_scalar(&sql)
+            .bind(gap_id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
+    /// The arrival position of every event missing from a hole that is read back
+    /// to the room's marker (#1150): before the limited batch, or for a lag
+    /// probe, before everything stored since the lag began. Such a walk also
+    /// passes events stored before the hole, and what it finds below them still
+    /// arrived after them. `None` when nothing stored places the hole.
+    ///
+    /// A probe's boundary is when the last event before the lag was stored, so
+    /// that event is not part of the lag. Nor is one stored since with a position
+    /// of its own: another walk put it among older history, and the hole must
+    /// not rank down there with it.
+    pub async fn position_of_bounded_gap(&self, gap_id: i64) -> Result<Option<i64>, StoreError> {
+        if let Some(position) = self.position_before_gap_batch(gap_id).await? {
+            return Ok(Some(position));
+        }
+        let sql = format!(
+            "SELECT min({}) FROM room_timeline_gaps g \
+             JOIN events e ON e.account_id = g.account_id AND e.room_id = g.room_id \
+                          AND e.received_at > g.stored_before \
+                          AND e.arrival_order IS NULL \
              WHERE g.id = $1",
             position_before_sql("e")
         );
@@ -1501,17 +1619,19 @@ impl Store {
         before: Option<TimelineCursor>,
         limit: i64,
     ) -> Result<Vec<TimelineRow>, StoreError> {
-        self.room_timeline_range(
-            account_id,
-            room_id,
-            TimelineRange {
-                before,
-                after: None,
-            },
-            false,
-            limit,
-        )
-        .await
+        let rows = self
+            .room_timeline_range(
+                account_id,
+                room_id,
+                TimelineRange {
+                    before,
+                    after: None,
+                },
+                false,
+                limit,
+            )
+            .await?;
+        self.with_polls(account_id, rows).await
     }
 
     /// Find the first announcement of each bridge-info spelling after creation.
@@ -1705,7 +1825,7 @@ impl Store {
         if forward {
             rows.reverse();
         }
-        Ok(rows)
+        self.with_polls(account_id, rows).await
     }
 
     async fn room_timeline_range(
@@ -1719,29 +1839,23 @@ impl Store {
         // The redaction match (in TIMELINE_SELECT) is a LATERAL subselect with
         // LIMIT 1 so a target event redacted more than once still yields a single
         // row (a plain JOIN would duplicate it and corrupt the page size). The
-        // strip drops standalone relation events now folded into their target:
-        // every `m.replace` (edited body shown in place), but `m.annotation` only
-        // when it is an `m.reaction` (the type we aggregate into the per-event
-        // tally). Non-`m.reaction` annotations are neither aggregated (GH #112)
-        // nor collapsed, so they must stay visible as raw rows. `COALESCE(...,'')`
-        // keeps NULL-`rel_type` rows (ordinary messages, replies) visible. A bare
+        // strip drops standalone relation events now folded into their target
+        // (see `is_folded_relation`). A bare
         // `m.room.redaction` is dropped unconditionally — it has no body of its
         // own, only a `redacts` pointer, and its effect already surfaces on the
         // target row via the lateral `r` match, so an un-collapsed redaction is
         // pure blank-row noise (seen from bridges/bots that redact-and-repost
         // instead of sending `m.replace` edits).
+        let folded = is_folded_relation("e");
         let mut sql =
             sqlx_core::query_builder::QueryBuilder::<Postgres>::new(TIMELINE_SELECT.as_str());
         sql.push(" WHERE e.account_id = ")
             .push_bind(account_id)
             .push(" AND e.room_id = ")
             .push_bind(room_id)
-            .push(
-                " AND e.event_type <> 'm.room.redaction' \
-             AND COALESCE(e.relates_to->>'rel_type', '') <> 'm.replace' \
-             AND NOT (COALESCE(e.relates_to->>'rel_type', '') = 'm.annotation' \
-                      AND e.event_type = 'm.reaction')",
-            );
+            .push(format!(
+                " AND e.event_type <> 'm.room.redaction' AND NOT {folded}"
+            ));
         if let Some(cursor) = range.after {
             sql.push(" AND (e.origin_ts, e.id) > (")
                 .push_bind(cursor.origin_ts)
@@ -1775,6 +1889,18 @@ impl Store {
         account_id: Uuid,
         event_id: &str,
     ) -> Result<Option<TimelineRow>, StoreError> {
+        let row = self.get_event_without_poll(account_id, event_id).await?;
+        self.with_poll(account_id, row).await
+    }
+
+    /// [`get_event`](Self::get_event) without [`TimelineRow::poll`], for callers
+    /// that don't show the event. The search indexer reads a poll's start again
+    /// for every vote, and counting them all each time could hold up the index.
+    pub async fn get_event_without_poll(
+        &self,
+        account_id: Uuid,
+        event_id: &str,
+    ) -> Result<Option<TimelineRow>, StoreError> {
         let sql = format!(
             "{} WHERE e.account_id = $1 AND e.event_id = $2",
             TIMELINE_SELECT.as_str()
@@ -1788,7 +1914,7 @@ impl Store {
     }
 
     /// Whether every event in `candidates` is held for this account in `room_id`
-    /// and strictly precedes `anchor` in **both** arrival order (`id`) and
+    /// and strictly precedes `anchor` in **both** arrival order and
     /// `origin_ts`. False when `anchor` or any candidate is unknown, or when
     /// `candidates` is empty.
     ///
@@ -1796,7 +1922,10 @@ impl Store {
     /// older than the room's active receipt, so it cannot move the read
     /// position) from one that may be *newer* than it (issue #507). Requiring
     /// both orders to agree keeps a bridge-backfilled event — old by
-    /// `origin_ts`, new by arrival — from being judged stale.
+    /// `origin_ts`, new by arrival — from being judged stale. Arrival is
+    /// `arrival_order` where a row has one, not `id`: history that Axon pages in after a join has
+    /// higher ids than the join it precedes (#1612), and comparing those kept
+    /// the room's unread count at 0 for good (#1313).
     pub async fn events_precede(
         &self,
         account_id: Uuid,
@@ -1812,7 +1941,8 @@ impl Store {
              FROM events a \
              JOIN events p ON p.account_id = a.account_id AND p.room_id = a.room_id \
              WHERE a.account_id = $1 AND a.room_id = $2 AND a.event_id = $3 \
-               AND p.event_id = ANY($4) AND p.id < a.id AND p.origin_ts < a.origin_ts",
+               AND p.event_id = ANY($4) AND p.origin_ts < a.origin_ts \
+               AND COALESCE(p.arrival_order, p.id) < COALESCE(a.arrival_order, a.id)",
         )
         .bind(account_id)
         .bind(room_id)
@@ -1856,7 +1986,7 @@ impl Store {
             .bind(event_id)
             .fetch_optional(&self.read_pool)
             .await?;
-        Ok(row)
+        self.with_poll(account_id, row).await
     }
 
     /// Read the room's currently pinned events (`m.room.pinned_events`),
@@ -1917,10 +2047,11 @@ impl Store {
         // `pinned`'s own order; an id absent from `by_id` is simply dropped.
         let mut by_id: HashMap<String, TimelineRow> =
             rows.into_iter().map(|r| (r.event_id.clone(), r)).collect();
-        Ok(pinned_ids
+        let pinned = pinned_ids
             .into_iter()
             .filter_map(|id| by_id.remove(&id))
-            .collect())
+            .collect();
+        self.with_polls(account_id, pinned).await
     }
 
     /// Read the at-decrypt sender-trust snapshot for `(account_id, event_id)` —
@@ -1976,11 +2107,17 @@ impl Store {
             );
             format!("{select} WHERE e.account_id = $1 AND e.event_id = $2")
         });
-        Ok(sqlx_core::query_as::query_as(SQL.as_str())
+        let row: Option<LinkedEventRow> = sqlx_core::query_as::query_as(SQL.as_str())
             .bind(account_id)
             .bind(event_id)
             .fetch_optional(&self.read_pool)
-            .await?)
+            .await?;
+        let Some(mut row) = row else {
+            return Ok(None);
+        };
+        self.attach_polls(account_id, std::slice::from_mut(&mut row.timeline))
+            .await?;
+        Ok(Some(row))
     }
 
     /// The forensic edit history of an event (M8): every `m.replace` targeting
@@ -2114,7 +2251,7 @@ impl Store {
             .bind(event_id)
             .fetch_all(&self.read_pool)
             .await?;
-        Ok(rows)
+        self.with_polls(account_id, rows).await
     }
 
     /// The threads in a room (M8): one summary per distinct `m.thread` root, most
@@ -2147,6 +2284,11 @@ impl Store {
     /// and redaction masking as [`room_timeline`](Self::room_timeline). Reactions
     /// and edits to thread members are aggregated onto their rows like any other
     /// timeline read. The thread root is not included.
+    ///
+    /// The end of a poll started in the thread is returned too. It relates to
+    /// the poll and not to the thread, and the specification places such an
+    /// event where the event it relates to is (ADR 0155 section 3). It is not a
+    /// member, so [`room_threads`](Self::room_threads) does not count it.
     pub async fn thread_timeline(
         &self,
         account_id: Uuid,
@@ -2155,27 +2297,17 @@ impl Store {
         before: Option<TimelineCursor>,
         limit: i64,
     ) -> Result<Vec<TimelineRow>, StoreError> {
-        let mut sql = format!(
-            "{} WHERE e.account_id = $1 AND e.room_id = $2 \
-               AND e.relates_to->>'rel_type' = 'm.thread' \
-               AND e.relates_to->>'event_id' = $3",
-            TIMELINE_SELECT.as_str()
-        );
-        if before.is_some() {
-            sql.push_str(" AND (e.origin_ts, e.id) < ($4, $5)");
-        }
-        sql.push_str(" ORDER BY e.origin_ts DESC, e.id DESC LIMIT ");
-        sql.push_str(if before.is_some() { "$6" } else { "$4" });
-
+        let sql = thread_timeline_sql(before);
         let mut q = sqlx_core::query_as::query_as::<Postgres, TimelineRow>(&sql)
             .bind(account_id)
             .bind(room_id)
-            .bind(root_id);
+            .bind(root_id)
+            .bind(limit);
         if let Some(cursor) = before {
             q = q.bind(cursor.origin_ts).bind(cursor.id);
         }
-        let rows = q.bind(limit).fetch_all(&self.read_pool).await?;
-        Ok(rows)
+        let rows = q.fetch_all(&self.read_pool).await?;
+        self.with_polls(account_id, rows).await
     }
 
     /// Find the first event for `account_id` whose media URL matches `mxc_url`.

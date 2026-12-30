@@ -14,7 +14,8 @@ mod common;
 use std::time::Duration;
 
 use axon_store::{
-    GapCheck, HistoryVerifyRow, RoomBackfillFailure, Store, VerifyStop, WalkProgress, WalkStart,
+    GapCheck, HistoryVerifyRow, HoleStart, RoomBackfillFailure, Store, VerifyStop, WalkProgress,
+    WalkStart,
 };
 use common::{insert_message, migrated_store, raw_pool, test_account};
 use uuid::Uuid;
@@ -307,7 +308,7 @@ async fn a_room_with_an_open_gap_row_is_held() {
     assert!(!row(&store, account_id, &room_id).await.expect("row").held);
 
     let gap = store
-        .record_limited_gap(account_id, &room_id, Some("t"), &[])
+        .record_limited_gap(account_id, &room_id, Some("t"), &[], &HoleStart::Saved)
         .await
         .expect("record");
     assert!(row(&store, account_id, &room_id).await.expect("row").held);
@@ -366,7 +367,13 @@ async fn an_expired_gap_row_requeues_the_rooms_verification() {
         .expect("complete");
 
     let id = store
-        .record_limited_gap(account_id, &room_id, Some("t-1"), &["$never".to_owned()])
+        .record_limited_gap(
+            account_id,
+            &room_id,
+            Some("t-1"),
+            &["$never".to_owned()],
+            &HoleStart::Saved,
+        )
         .await
         .expect("record");
     tokio::time::sleep(Duration::from_millis(20)).await;

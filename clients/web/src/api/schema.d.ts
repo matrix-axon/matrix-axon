@@ -431,6 +431,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/events/{event_id}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a poll
+         * @description Read the poll that `event_id` starts (ADR 0155), with its votes counted: the
+         *     same object as `poll` on the timeline, plus who voted for each answer when
+         *     the poll is disclosed. An undisclosed poll never lists voters, and leaves out
+         *     the count per answer until it closes. Read again on a `poll.changed` frame.
+         *     A 404 when the event is unknown, is not a poll start, is not decrypted, or is
+         *     redacted.
+         */
+        get: operations["get_poll"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/events/{event_id}/reactions": {
         parameters: {
             query?: never;
@@ -3568,6 +3593,7 @@ export interface components {
                  * @description `origin_server_ts` in milliseconds.
                  */
                 origin_ts: number;
+                poll?: null | components["schemas"]["PollDto"];
                 /**
                  * @description The `unsigned.prev_content` of a state event — the state content this
                  *     event replaced, e.g. the previous `m.room.member` membership/displayname
@@ -3733,6 +3759,7 @@ export interface components {
                  * @description `origin_server_ts` in milliseconds.
                  */
                 origin_ts: number;
+                poll?: null | components["schemas"]["PollDto"];
                 /**
                  * @description `true` when the event has been redacted; `content` and `body` are then
                  *     `null`.
@@ -3964,6 +3991,52 @@ export interface components {
                  *     or set not to notify, is left out.
                  */
                 keywords: string[];
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_PollDto: {
+            /** @description A poll with its votes counted (ADR 0155). */
+            data: {
+                /** @description The answers, in order. At most 20. */
+                answers: components["schemas"]["PollAnswerDto"][];
+                /**
+                 * Format: int64
+                 * @description When the poll closed, in milliseconds since the Unix epoch. Omitted while
+                 *     it is open. A closed poll opens again if its end is redacted, or if the
+                 *     moderator who ended someone else's poll loses the power to.
+                 */
+                closed_at?: number | null;
+                /** @description The event that closed the poll. Omitted while it is open. */
+                end_event_id?: string | null;
+                /** @description The poll's start event, which votes and ends refer to. */
+                event_id: string;
+                /** @description Whether results show while the poll is open. */
+                kind: components["schemas"]["PollKindDto"];
+                /**
+                 * Format: int64
+                 * @description How many answers one person may pick, at least 1.
+                 */
+                max_selections: number;
+                /** @description The answer IDs this account's user has picked. Empty without a vote. */
+                my_answers: string[];
+                /** @description The question as plain text, after the latest edit. */
+                question: string;
+                /**
+                 * @description The root of the thread the poll was started in, if any. Its closing row
+                 *     belongs in that thread and not in the room's main view.
+                 */
+                thread_root?: string | null;
+                /**
+                 * Format: int64
+                 * @description Events that refer to this poll and cannot be decrypted. They may be
+                 *     votes, so above zero the results may be incomplete.
+                 */
+                undecryptable_count: number;
+                /**
+                 * Format: int64
+                 * @description How many people have a vote that counts. Sent for every poll.
+                 */
+                voter_count: number;
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
@@ -4663,6 +4736,7 @@ export interface components {
                  * @description `origin_server_ts` in milliseconds.
                  */
                 origin_ts: number;
+                poll?: null | components["schemas"]["PollDto"];
                 /**
                  * @description The `unsigned.prev_content` of a state event — the state content this
                  *     event replaced, e.g. the previous `m.room.member` membership/displayname
@@ -6070,6 +6144,7 @@ export interface components {
              * @description `origin_server_ts` in milliseconds.
              */
             origin_ts: number;
+            poll?: null | components["schemas"]["PollDto"];
             /**
              * @description The `unsigned.prev_content` of a state event — the state content this
              *     event replaced, e.g. the previous `m.room.member` membership/displayname
@@ -6534,6 +6609,7 @@ export interface components {
              * @description `origin_server_ts` in milliseconds.
              */
             origin_ts: number;
+            poll?: null | components["schemas"]["PollDto"];
             /**
              * @description `true` when the event has been redacted; `content` and `body` are then
              *     `null`.
@@ -7102,6 +7178,71 @@ export interface components {
             power_level?: null | components["schemas"]["UserPowerLevelDto"];
             user_id: string;
         };
+        /** @description One answer of a [`PollDto`]. */
+        PollAnswerDto: {
+            /**
+             * Format: int64
+             * @description Votes for this answer. Omitted while an undisclosed poll is open.
+             */
+            count?: number | null;
+            /** @description The ID a vote names. */
+            id: string;
+            /** @description The answer as plain text. */
+            text: string;
+            /**
+             * @description Matrix user IDs of those who voted for it, sorted, at most 1000. Only
+             *     from `GET …/events/{event_id}/poll`, and only for a disclosed poll.
+             */
+            voters?: string[] | null;
+        };
+        /** @description A poll with its votes counted (ADR 0155). */
+        PollDto: {
+            /** @description The answers, in order. At most 20. */
+            answers: components["schemas"]["PollAnswerDto"][];
+            /**
+             * Format: int64
+             * @description When the poll closed, in milliseconds since the Unix epoch. Omitted while
+             *     it is open. A closed poll opens again if its end is redacted, or if the
+             *     moderator who ended someone else's poll loses the power to.
+             */
+            closed_at?: number | null;
+            /** @description The event that closed the poll. Omitted while it is open. */
+            end_event_id?: string | null;
+            /** @description The poll's start event, which votes and ends refer to. */
+            event_id: string;
+            /** @description Whether results show while the poll is open. */
+            kind: components["schemas"]["PollKindDto"];
+            /**
+             * Format: int64
+             * @description How many answers one person may pick, at least 1.
+             */
+            max_selections: number;
+            /** @description The answer IDs this account's user has picked. Empty without a vote. */
+            my_answers: string[];
+            /** @description The question as plain text, after the latest edit. */
+            question: string;
+            /**
+             * @description The root of the thread the poll was started in, if any. Its closing row
+             *     belongs in that thread and not in the room's main view.
+             */
+            thread_root?: string | null;
+            /**
+             * Format: int64
+             * @description Events that refer to this poll and cannot be decrypted. They may be
+             *     votes, so above zero the results may be incomplete.
+             */
+            undecryptable_count: number;
+            /**
+             * Format: int64
+             * @description How many people have a vote that counts. Sent for every poll.
+             */
+            voter_count: number;
+        };
+        /**
+         * @description When a poll shows its results.
+         * @enum {string}
+         */
+        PollKindDto: "disclosed" | "undisclosed";
         /**
          * @description In ascending display order, events stamped before `created_ts` follow
          *     events stamped from `created_ts` through `bridge_ts` (both inclusive).
@@ -9842,6 +9983,51 @@ export interface operations {
                 headers: {
                     /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
                     "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    get_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix event id of the poll's start */
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The poll */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_PollDto"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such poll */
+            404: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {

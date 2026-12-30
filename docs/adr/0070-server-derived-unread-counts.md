@@ -55,6 +55,11 @@ Other events that a rule matches still count, such as a change of pinned message
 The web client hides most of those by default and cannot name a hidden event in a receipt, so opening the room may not clear the badge they raise (issue #1651).
 The counts can therefore be lower than another client's.
 
+*(Amended by issue #1313.)* Nor does it take the user's own profile change as a read position.
+matrix-sdk otherwise treats every event the user sends as an implicit read receipt, and a new display name or avatar sends one to every joined room.
+On production, one such change put a new read position in about 5,900 rooms.
+Counts lost that way before the fix do not come back, because the SDK has saved the profile change as the room's read position.
+
 ### Capture mechanism: a watcher task, not a request-time query
 
 A new `watch_unread_counts` task in `crates/axon-sync/src/engine.rs` (same
@@ -107,6 +112,30 @@ declines to *raise* a count while `pending` is non-empty, while still
 accepting a decrease so a room already carrying a bad count self-corrects.
 The accepted cost is that a genuine new message arriving during that window
 has its count held back until `pending` drains and the next re-sweep runs.
+
+*(Amended by issues #507 and #1313.)* Nothing guarantees that `pending` drains.
+A receipt matches only an event in matrix-sdk's event cache, and history backfill bypasses that cache (ADR 0043), so the hold could last for good and the room showed 0 unread.
+Two things now end it:
+
+- A pending receipt that provably precedes the active one does not hold the counts (#507).
+  The proof compares `arrival_order` (#1612), not `events.id`.
+  History paged in after a join has higher ids than the join, so by `id` a receipt on an older message looked newer than the join, and the hold never ended.
+- Otherwise `axon-sync`'s `receipt_settle` worker pages the room's event cache back until the receipts match or are provably stale.
+  One attempt asks the homeserver for at most 10 pages of 50 events.
+  Chunks the event cache already has on disk send no request, so they do not count as pages; at most 100 are loaded.
+  matrix-sdk then recounts in the homeserver's own order.
+  This also covers history stored before `arrival_order` existed, whose place Axon cannot tell.
+  Receipts whose events it does not reach are logged and not tried again until a new one arrives or Axon restarts; that room's counts can still only fall.
+
+Only rooms whose counts are held are paged, so the cost does not grow with the number of rooms.
+Each `/messages` request goes through the homeserver load gate and is sent once, without the SDK's own retries.
+A room whose page fails waits as long as history backfill would make it: 15, 30, then 60 minutes after timeouts, which is never less than the gate holds the slot (ADR 0122), and a day once it is parked (ADR 0121).
+These waits are kept in memory only.
+
+A known limit remains (#1725).
+matrix-sdk counts only the events it has in memory, and a restart or a limited sync leaves only the newest chunk of the event cache there.
+If the read position is in an older chunk, the next event makes the SDK count that newest chunk alone, and the room's count drops although nothing was read.
+The SDK did this before the worker existed, but the worker is the first part of Axon that fills older chunks, so the counts it recovers are the ones exposed.
 
 Rooms bridged by mautrix are hit disproportionately, which is what surfaced
 this: a bridge's portal creation backfills the pre-existing conversation with
