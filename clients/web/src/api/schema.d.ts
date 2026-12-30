@@ -354,7 +354,7 @@ export interface paths {
          *     the backup version this device has the key for, then compares again. It
          *     never replaces a better local key and never changes the backup. Running it
          *     again is safe. It can take up to seven minutes and continues if the caller
-         *     disconnects.
+         *     disconnects. Logging out or deleting the account ends it early.
          */
         post: operations["import_backup"];
         delete?: never;
@@ -3516,7 +3516,7 @@ export interface components {
                 coverage: components["schemas"]["BackupCoverageDto"];
                 /**
                  * Format: int64
-                 * @description Keys Axon tried to import and still does not hold in full.
+                 * @description Importable keys that Axon still does not hold in full.
                  */
                 failed: number;
                 /**
@@ -5362,7 +5362,7 @@ export interface components {
             coverage: components["schemas"]["BackupCoverageDto"];
             /**
              * Format: int64
-             * @description Keys Axon tried to import and still does not hold in full.
+             * @description Importable keys that Axon still does not hold in full.
              */
             failed: number;
             /**
@@ -5414,7 +5414,11 @@ export interface components {
              * @description Keys Axon holds for at least the same messages.
              */
             covered: number;
-            /** @description Whether an import can bring in the missing and narrower keys. */
+            /**
+             * @description Whether an import can bring in any of the missing and narrower keys.
+             *     Axon needs this version's key, and cannot merge a narrower key whose
+             *     backed-up copy records a different sender.
+             */
             importable: boolean;
             /**
              * Format: int64
@@ -10129,7 +10133,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Another check or import is running, or the account is busy */
+            /** @description Another check or import is running, the account is busy, or the import was interrupted */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -10373,7 +10377,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Account, identity, backup, or flow state conflicts with this action. Code `backup_changed` means the backups no longer match the given revision; read the coverage again */
+            /** @description Account, identity, backup, or flow state conflicts with this action. Code `backup_changed` means the backups no longer match the given revision; read the coverage again and start over with `prepare_reset` */
             409: {
                 headers: {
                     /** @description Seconds until a waiting recovery step expires, when applicable */
@@ -10402,7 +10406,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Homeserver failure or timeout. Code `backup_check_failed` means the given revision could not be checked and nothing was reset */
+            /** @description Homeserver failure or timeout. Code `backup_check_failed` means the given revision could not be checked and nothing was reset; the waiting step is gone, so start over with `prepare_reset` */
             502: {
                 headers: {
                     [name: string]: unknown;

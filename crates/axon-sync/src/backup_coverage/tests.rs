@@ -98,7 +98,9 @@ pub(crate) struct Backups {
     pub(crate) broken: Vec<u64>,
     /// Runs once, when a version is next read by its number.
     on_probe: Option<Change>,
-    downloads: usize,
+    pub(crate) downloads: usize,
+    /// Never answer a download of a version's keys.
+    pub(crate) stalled: bool,
 }
 
 pub(crate) type Shared = Arc<Mutex<Backups>>;
@@ -136,8 +138,15 @@ pub(crate) fn app(backups: Shared) -> Router {
         }
     };
     let keys = |State(backups): State<Shared>, Query(query): Query<HashMap<String, u64>>| async move {
+        let stalled = {
+            let mut backups = backups.lock().unwrap();
+            backups.downloads += 1;
+            backups.stalled
+        };
+        if stalled {
+            std::future::pending::<()>().await;
+        }
         let mut backups = backups.lock().unwrap();
-        backups.downloads += 1;
         let churn = backups.churn > 0;
         backups.churn = backups.churn.saturating_sub(1);
         let Some(stored) = backups.versions.get_mut(&query["version"]) else {
@@ -316,15 +325,20 @@ async fn a_backup_held_in_full_is_covered() {
     assert!(inspection.import.is_none());
 }
 
+/// The same session, as a client that recorded another sender key holds it.
+async fn from_other_sender(session: &InboundGroupSession) -> InboundGroupSession {
+    let mut exported = session.export().await;
+    exported.sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new());
+    InboundGroupSession::try_from(&exported).unwrap()
+}
+
 /// Whether a key decrypts a message depends on the ratchet, not on which
 /// sender key a client recorded beside it.
 #[tokio::test]
 async fn a_different_recorded_sender_key_does_not_hide_coverage() {
     let key = BackupDecryptionKey::new();
     let ours = session();
-    let mut exported = ours.export().await;
-    exported.sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new());
-    let theirs = InboundGroupSession::try_from(&exported).unwrap();
+    let theirs = from_other_sender(&ours).await;
     let version = StoredVersion::new(&key).with(&key, &theirs).await;
     let fixture = Fixture::new([(1, version)]).await;
     fixture.use_key(&key, "1").await;
@@ -392,6 +406,47 @@ async fn missing_and_narrower_keys_are_found_imported_and_verified() {
         .unwrap()
         .unwrap();
     assert_eq!(kept.first_known_index(), 0);
+}
+
+/// The SDK discards a backed-up copy whose recorded sender differs, so offering
+/// to import it would never help. It is still a key the reset would lose.
+#[tokio::test]
+async fn a_narrower_key_the_sdk_would_discard_is_at_risk_but_not_importable() {
+    let key = BackupDecryptionKey::new();
+    let (absent, late) = (session(), session());
+    let discarded = StoredVersion::new(&key)
+        .with(&key, &from_other_sender(&late).await)
+        .await;
+    let fixture = Fixture::new([(1, discarded.clone())]).await;
+    fixture.use_key(&key, "1").await;
+    fixture.hold(vec![from_index(&late, 7).await]).await;
+
+    let inspection = fixture.inspect().await;
+    assert_eq!(counts(&inspection.coverage.versions[0]), [0, 0, 1, 0]);
+    assert_eq!(
+        inspection.coverage.outcome(),
+        BackupCoverageOutcome::KeysAtRisk
+    );
+    assert!(!inspection.coverage.can_import());
+    assert!(inspection.import.is_none());
+
+    // With a key that can be imported beside it, only that one is offered.
+    let both = discarded.with(&key, &absent).await;
+    fixture.backups.lock().unwrap().versions.insert(1, both);
+    let mut inspection = fixture.inspect().await;
+    assert_eq!(counts(&inspection.coverage.versions[0]), [0, 1, 1, 0]);
+    assert_eq!(inspection.coverage.versions[0].importable, 1);
+    fixture
+        .client
+        .encryption()
+        .backups()
+        .download_room_keys_for_room(&room())
+        .await
+        .unwrap();
+    let store = Arc::clone(&fixture.store);
+    inspection.verify_import(store).await.unwrap();
+    assert_eq!(counts(&inspection.coverage.versions[0]), [1, 0, 1, 0]);
+    assert!(!inspection.coverage.can_import());
 }
 
 #[tokio::test]
@@ -639,6 +694,12 @@ async fn a_failed_read_is_not_reported_as_a_change() {
     fixture.backups.lock().unwrap().broken = vec![1];
     let partial = current_revision(&fixture.client).await.unwrap();
     check_revision(&fixture.client, &partial).await.unwrap();
+    // Once it answers, the longer list is no evidence of a change either.
+    fixture.backups.lock().unwrap().broken = vec![];
+    assert!(matches!(
+        check_revision(&fixture.client, &partial).await,
+        Err(Error::BackupCheckFailed)
+    ));
 }
 
 #[tokio::test]

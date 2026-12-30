@@ -17,7 +17,8 @@ pub enum BackupComparison {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupUnreadable {
     UnsupportedAlgorithm,
-    /// The version is larger than Axon reads.
+    /// The version is larger than what is left of the data Axon reads for one
+    /// report, which the versions before it share.
     TooLarge,
     /// The version kept changing while it was read.
     Changed,
@@ -50,8 +51,8 @@ pub struct BackupVersionCoverage {
     /// Entries that could not be read or matched with Axon's copy, and entries
     /// the homeserver counted without returning.
     pub unverified: u64,
-    /// Axon can import the missing and narrower keys from this version.
-    pub importable: bool,
+    /// How many of the missing and narrower keys an import can bring in.
+    pub importable: u64,
     /// Rooms with missing or narrower keys, most affected first.
     pub rooms: Vec<BackupRoomCoverage>,
 }
@@ -102,9 +103,7 @@ impl BackupCoverage {
     }
 
     pub fn can_import(&self) -> bool {
-        self.versions
-            .iter()
-            .any(|version| version.importable && version.at_risk() > 0)
+        self.versions.iter().any(|version| version.importable > 0)
     }
 
     pub fn outcome(&self) -> BackupCoverageOutcome {
@@ -126,9 +125,9 @@ impl BackupCoverage {
 /// The result of importing the keys a report found at risk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupImport {
-    /// Keys that were missing or narrower and are now covered.
+    /// Importable keys that are now covered.
     pub imported: u64,
-    /// Keys Axon tried to import that are still missing or narrower.
+    /// Importable keys that are still missing or narrower.
     pub failed: u64,
     /// The same backup contents compared again after the import.
     pub coverage: BackupCoverage,
@@ -147,7 +146,7 @@ mod tests {
             missing: 0,
             narrower: 0,
             unverified: 0,
-            importable: true,
+            importable: 0,
             rooms: Vec::new(),
         }
     }
@@ -191,6 +190,7 @@ mod tests {
     fn at_risk_wins_over_uncertainty_but_metadata_alone_is_uncertain() {
         let mut missing = version(BackupComparison::Decrypted);
         missing.missing = 1;
+        missing.importable = 1;
         let mixed = report(vec![missing, version(BackupComparison::Metadata)]);
         assert_eq!(mixed.outcome(), BackupCoverageOutcome::KeysAtRisk);
         assert!(!mixed.complete());
@@ -198,7 +198,6 @@ mod tests {
 
         let mut claimed = version(BackupComparison::Metadata);
         claimed.narrower = 1;
-        claimed.importable = false;
         let claimed = report(vec![claimed]);
         assert_eq!(claimed.outcome(), BackupCoverageOutcome::Uncertain);
         assert!(!claimed.can_import());

@@ -95,6 +95,9 @@ Axon checks it at each step, last before the SDK call that can delete the backup
 It reads the current version last, because that is the only one clients upload keys to.
 A busy account uploads keys often, so a client should expect this and read the coverage again.
 If the backups cannot be read at that point, the answer is `502 backup_check_failed`, which also means nothing was reset.
+The same answer is given for a report that itself missed a version because of a failed read, since the difference is then no evidence of a change.
+Either answer ends the waiting step, and the client starts over with `prepare_reset`.
+An approval in the browser usually outlasts that, because the homeserver keeps it for some minutes.
 
 A key uploaded after the last check is still lost.
 Matrix has no conditional deletion, and the SDK replaces the signing identity before it deletes the backups.
@@ -107,13 +110,17 @@ The revision is optional, because an account whose backup cannot be read must st
 Import uses the SDK's per-room backup download, which keeps the better copy of each session and retries the room's undecrypted events.
 It works only for the version stored next to this device's backup key.
 Axon then compares the same downloaded contents again, so `imported` and `failed` describe what the crypto store holds and not what the SDK reported.
+The SDK discards a backed-up copy whose recorded sender or signing keys differ from the local ones.
+Such a key is reported as `narrower`, but not as importable.
 Import holds the account lifecycle lock, so a reset cannot delete the backup during it.
+Logout, deletion, a client restart and shutdown end the import instead of waiting for it.
+Each room's keys are stored at once, so what was imported by then stays.
 It needs an ordinary bearer, like recovery by key and manual re-decryption, because it changes no credential and nothing on the homeserver.
 
 **Limits.**
 One check or import runs at a time in the process.
 A check downloads at most 128 MiB of key data, counting downloads it has to discard, and takes at most two minutes after connecting.
-A version past either limit is reported as not compared.
+A version past either limit is reported as not compared, so `too_large` can describe a small version that follows large ones.
 The homeserver returns a version's keys in one unpaged response, so there is no cheaper complete read.
 
 The report describes the backups it inspected.

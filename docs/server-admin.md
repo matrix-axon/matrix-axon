@@ -242,16 +242,22 @@ Read `outcome` first:
 - `uncertain`: Axon could not compare everything.
   Do not read this as safe.
   `versions` gives the reason for each backup version: `metadata` means Axon does not have that backup's key, and `versions_complete: false` means there may be versions Axon could not find.
+  `too_large` means the version did not fit in what was left of the 128 MiB that Axon reads for one report, so it can also describe a small version after a large one.
 
 If `can_import` is `true`, `POST /v1/accounts/{account_id}/backup/import` brings in the missing and narrower keys.
 The response reports how many were `imported`, how many `failed`, and the coverage afterwards.
 You can run it again if some failed.
+Logging out or deleting the account ends an import early, and Axon answers `503`.
+Axon cannot import a `narrower` key if its backed-up copy records a different sender than Axon's copy does.
+Such a key stays at risk, but does not count toward `can_import` or `failed`.
 
 To make sure you reset what you reviewed, pass the report's `revision` as `{"action":"prepare_reset","backup_revision":"<revision>"}`.
 If the backups change before the reset, Axon answers `409` with the code `backup_changed`, and you need to check again.
 Axon uploads new keys as messages arrive, so this can happen on a busy account.
-A `502` with the code `backup_check_failed` means Axon could not read the backups to compare them, and reset nothing.
-Try again, or leave out `backup_revision` to reset without the comparison.
+A `502` with the code `backup_check_failed` means Axon could not compare the backups with the report, and reset nothing.
+This also happens if Axon failed to read a backup version for the report, and can read it now.
+After either answer, the waiting step is gone, so repeating `confirm_reset` or `authenticate` gives `404`.
+Check the backups again and start over with `prepare_reset`, or leave out `backup_revision` to reset without the comparison.
 
 The report covers only the homeserver's backups.
 Your other devices and exported key files may hold more copies.

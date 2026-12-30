@@ -62,6 +62,8 @@ const VERSION_READS: usize = 5;
 const READ_ATTEMPTS: usize = 2;
 /// Rooms named in a report, per version.
 const MAX_REPORTED_ROOMS: usize = 100;
+/// Marks the revision of a report that could not read every version.
+const PARTIAL: &str = "partial-";
 
 /// One backup version's metadata. All of it goes into the revision.
 #[derive(Debug, Clone, PartialEq)]
@@ -119,19 +121,21 @@ impl Versions {
             .map(|info| (&info.version, info.count, &info.etag, &info.algorithm))
             .collect();
         let canonical = serde_json::json!([self.complete, versions]).to_string();
-        format!("{:x}", sha2::Sha256::digest(canonical))
+        let partial = if self.failed { PARTIAL } else { "" };
+        format!("{partial}{:x}", sha2::Sha256::digest(canonical))
     }
 }
 
 /// Check that the backups are still those of the report that gave `expected`.
-/// A failed read is no evidence of a change.
+/// A failed read is no evidence of a change, whether it fails now or failed for
+/// the report.
 pub(crate) async fn check_revision(client: &Client, expected: &str) -> Result<(), Error> {
     let versions = read_versions(client)
         .await
         .map_err(|_| Error::BackupCheckFailed)?;
     if versions.revision() == expected {
         Ok(())
-    } else if versions.failed {
+    } else if versions.failed || expected.starts_with(PARTIAL) {
         Err(Error::BackupCheckFailed)
     } else {
         Err(Error::BackupChanged)
@@ -241,7 +245,7 @@ pub(crate) struct ImportTarget {
     index: usize,
     body: Arc<Vec<u8>>,
     key: BackupDecryptionKey,
-    /// Every room with missing or narrower keys.
+    /// Every room with keys the import can bring in.
     pub(crate) rooms: Vec<OwnedRoomId>,
 }
 
@@ -259,7 +263,7 @@ impl Inspection {
             .await
             .map_err(|_| Error::Internal)?
             .map_err(|_| Error::Internal)?;
-        tally.fill(&mut self.coverage.versions[target.index]);
+        tally.fill(&mut self.coverage.versions[target.index], true);
         Ok(())
     }
 }
@@ -296,7 +300,7 @@ async fn inspect_within<S: CryptoStore + 'static>(
             public_key.as_deref() == Some(key.megolm_v1_public_key().to_base64().as_str())
         });
         // The SDK's import reads the version stored next to the key.
-        let importable = key.is_some() && keys.backup_version.as_ref() == Some(&info.version);
+        let can_import = key.is_some() && keys.backup_version.as_ref() == Some(&info.version);
         let read = async {
             if info.count > 0 && public_key.is_none() {
                 return Err(Failure::Unreadable(BackupUnreadable::UnsupportedAlgorithm));
@@ -321,22 +325,22 @@ async fn inspect_within<S: CryptoStore + 'static>(
             missing: 0,
             narrower: 0,
             unverified: 0,
-            importable: false,
+            importable: 0,
             rooms: Vec::new(),
         };
         match read {
             Ok((body, tally)) => {
-                version.importable = importable;
-                tally.fill(&mut version);
-                if let Some(key) = key.filter(|_| importable && version.at_risk() > 0) {
+                tally.fill(&mut version, can_import);
+                if let Some(key) = key.filter(|_| version.importable > 0) {
                     import = Some(ImportTarget {
                         index,
                         body,
                         key: key.clone(),
                         rooms: tally
                             .rooms
-                            .keys()
-                            .filter_map(|room| RoomId::parse(room).ok())
+                            .iter()
+                            .filter(|(_, room)| room.importable() > 0)
+                            .filter_map(|(room_id, _)| RoomId::parse(room_id).ok())
                             .collect(),
                     });
                 }
@@ -442,24 +446,47 @@ async fn download(
 struct Tally {
     covered: u64,
     unverified: u64,
-    /// `(missing, narrower)` for each room that has either.
-    rooms: BTreeMap<String, (u64, u64)>,
+    /// Rooms with missing or narrower keys.
+    rooms: BTreeMap<String, RoomTally>,
+}
+
+#[derive(Debug, Default)]
+struct RoomTally {
+    missing: u64,
+    narrower: u64,
+    /// How many of `narrower` the SDK would discard on import.
+    unmergeable: u64,
+}
+
+impl RoomTally {
+    fn importable(&self) -> u64 {
+        self.missing + self.narrower - self.unmergeable
+    }
 }
 
 impl Tally {
-    fn fill(&self, version: &mut BackupVersionCoverage) {
+    fn room(&mut self, room_id: &str) -> &mut RoomTally {
+        self.rooms.entry(room_id.to_owned()).or_default()
+    }
+
+    fn fill(&self, version: &mut BackupVersionCoverage, can_import: bool) {
         version.covered = self.covered;
-        version.missing = self.rooms.values().map(|(missing, _)| missing).sum();
-        version.narrower = self.rooms.values().map(|(_, narrower)| narrower).sum();
+        version.missing = self.rooms.values().map(|room| room.missing).sum();
+        version.narrower = self.rooms.values().map(|room| room.narrower).sum();
+        version.importable = if can_import {
+            self.rooms.values().map(RoomTally::importable).sum()
+        } else {
+            0
+        };
         let read = version.covered + version.missing + version.narrower + self.unverified;
         version.unverified = self.unverified + version.total.saturating_sub(read);
         version.rooms = self
             .rooms
             .iter()
-            .map(|(room_id, (missing, narrower))| BackupRoomCoverage {
+            .map(|(room_id, room)| BackupRoomCoverage {
                 room_id: room_id.clone(),
-                missing: *missing,
-                narrower: *narrower,
+                missing: room.missing,
+                narrower: room.narrower,
             })
             .collect();
         version
@@ -474,6 +501,8 @@ enum Coverage {
     Covered,
     Missing,
     Narrower,
+    /// Narrower, and the SDK would discard the backed-up copy on import.
+    Unmergeable,
     Unverified,
 }
 
@@ -531,8 +560,13 @@ async fn compare<S: CryptoStore + 'static>(
                 match coverage {
                     Coverage::Covered => tally.covered += 1,
                     Coverage::Unverified => tally.unverified += 1,
-                    Coverage::Missing => tally.rooms.entry(room_id.clone()).or_default().0 += 1,
-                    Coverage::Narrower => tally.rooms.entry(room_id.clone()).or_default().1 += 1,
+                    Coverage::Missing => tally.room(room_id).missing += 1,
+                    Coverage::Narrower => tally.room(room_id).narrower += 1,
+                    Coverage::Unmergeable => {
+                        let room = tally.room(room_id);
+                        room.narrower += 1;
+                        room.unmergeable += 1;
+                    }
                 }
             }
         }
@@ -580,6 +614,8 @@ async fn compare_decrypted(
         Coverage::Unverified
     } else if local.first_known_index() <= backup.first_known_index() {
         Coverage::Covered
+    } else if backup.compare_ratchet(local).await == megolm::SessionOrdering::Unconnected {
+        Coverage::Unmergeable
     } else {
         Coverage::Narrower
     }

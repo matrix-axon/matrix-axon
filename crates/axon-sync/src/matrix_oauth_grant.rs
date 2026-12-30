@@ -281,6 +281,10 @@ impl Flow {
 struct RegistryInner {
     flows: HashMap<Uuid, Arc<Flow>>,
     account_owners: HashMap<Uuid, Uuid>,
+    /// The key-backup import that holds an identity lock, or the last one that
+    /// did. The lifecycle runs one at a time, so there is only one to keep, and
+    /// cancelling a finished one does nothing.
+    backup_import: Option<(Uuid, CancellationToken)>,
 }
 
 /// Shared ownership/cancellation registry. Lifecycle teardown and supervised
@@ -298,6 +302,7 @@ impl MatrixOAuthGrantRegistry {
             inner: Arc::new(Mutex::new(RegistryInner {
                 flows: HashMap::new(),
                 account_owners: HashMap::new(),
+                backup_import: None,
             })),
             capacity: Arc::new(Semaphore::new(MAX_CONCURRENT_FLOWS)),
         }
@@ -376,12 +381,24 @@ impl MatrixOAuthGrantRegistry {
         }
     }
 
+    /// Let whatever waits for the account's identity lock end this key-backup
+    /// import, which holds the lock for minutes. Call it before taking the lock.
+    pub(crate) fn set_backup_import(&self, account_id: Uuid, cancel: CancellationToken) {
+        self.inner
+            .lock()
+            .expect("Matrix OAuth grant registry poisoned")
+            .backup_import = Some((account_id, cancel));
+    }
+
     pub(crate) fn cancel_account(&self, account_id: Uuid) {
         let flow = {
             let mut inner = self
                 .inner
                 .lock()
                 .expect("Matrix OAuth grant registry poisoned");
+            if let Some((_, import)) = inner.backup_import.take_if(|(id, _)| *id == account_id) {
+                import.cancel();
+            }
             let Some(flow_id) = inner.account_owners.remove(&account_id) else {
                 return;
             };
@@ -399,8 +416,8 @@ impl MatrixOAuthGrantRegistry {
         }
     }
 
-    /// Cancel identity-lock-owning secret flows before a lifecycle operation
-    /// waits for that lock.
+    /// Cancel identity-lock-owning secret flows, and a key-backup import, before
+    /// a lifecycle operation waits for that lock.
     ///
     /// Logout, deletion, and supervised-client replacement all use this one
     /// barrier. Future secret-bearing flows that hold the identity lock must be

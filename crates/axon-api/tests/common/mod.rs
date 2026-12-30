@@ -2036,7 +2036,7 @@ fn stub_backup_coverage() -> BackupCoverage {
         missing: 1,
         narrower: 0,
         unverified: 0,
-        importable: true,
+        importable: 1,
         rooms: vec![BackupRoomCoverage {
             room_id: "!room:localhost".into(),
             missing: 1,
@@ -2054,7 +2054,7 @@ fn stub_backup_coverage() -> BackupCoverage {
                 covered: 0,
                 missing: 0,
                 unverified: 5,
-                importable: false,
+                importable: 0,
                 rooms: vec![],
                 ..version
             },

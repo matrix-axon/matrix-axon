@@ -50,6 +50,8 @@ pub enum BackupComparisonDto {
 #[serde(rename_all = "snake_case")]
 pub enum BackupUnreadableDto {
     UnsupportedAlgorithm,
+    /// The version does not fit in what is left of the 128 MiB that Axon reads
+    /// for one report. It can be small, if other versions used the rest.
     TooLarge,
     /// The version kept changing while Axon read it.
     Changed,
@@ -83,7 +85,9 @@ pub struct BackupVersionCoverageDto {
     pub narrower: u64,
     /// Keys Axon could not read or match.
     pub unverified: u64,
-    /// Whether an import can bring in the missing and narrower keys.
+    /// Whether an import can bring in any of the missing and narrower keys.
+    /// Axon needs this version's key, and cannot merge a narrower key whose
+    /// backed-up copy records a different sender.
     pub importable: bool,
     /// Up to 100 rooms with missing or narrower keys, most affected first.
     pub rooms: Vec<BackupRoomCoverageDto>,
@@ -111,7 +115,7 @@ pub struct BackupCoverageDto {
 pub struct BackupImportDto {
     /// Keys Axon lacked and now holds in full.
     pub imported: u64,
-    /// Keys Axon tried to import and still does not hold in full.
+    /// Importable keys that Axon still does not hold in full.
     pub failed: u64,
     /// The inspected backups, compared again after the import.
     pub coverage: BackupCoverageDto,
@@ -145,7 +149,7 @@ impl From<BackupVersionCoverage> for BackupVersionCoverageDto {
             missing: version.missing,
             narrower: version.narrower,
             unverified: version.unverified,
-            importable: version.importable,
+            importable: version.importable > 0,
             rooms: version
                 .rooms
                 .into_iter()
@@ -234,7 +238,7 @@ pub async fn coverage(
 /// the backup version this device has the key for, then compares again. It
 /// never replaces a better local key and never changes the backup. Running it
 /// again is safe. It can take up to seven minutes and continues if the caller
-/// disconnects.
+/// disconnects. Logging out or deleting the account ends it early.
 #[utoipa::path(
     post,
     operation_id = "import_backup",
@@ -246,7 +250,7 @@ pub async fn coverage(
         (status = 409, description = "Account is not active", body = ErrorResponse),
         (status = 500, description = "Internal storage or service failure", body = ErrorResponse),
         (status = 502, description = "The homeserver did not answer for the current backup version", body = ErrorResponse),
-        (status = 503, description = "Another check or import is running, or the account is busy", body = ErrorResponse),
+        (status = 503, description = "Another check or import is running, the account is busy, or the import was interrupted", body = ErrorResponse),
     ),
     tag = "accounts",
 )]
