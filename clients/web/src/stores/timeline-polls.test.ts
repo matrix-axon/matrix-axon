@@ -33,6 +33,8 @@ async function make(
     poll: options.poll ?? null,
     page,
     reads: 0,
+    /** How many poll reads to fail first. */
+    failReads: 0,
     /** Resolved before a page is answered. */
     pageGate: Promise.resolve(),
   }
@@ -48,6 +50,10 @@ async function make(
     ),
     http.get(`${BASE_URL}/v1/accounts/:a/events/:e/poll`, () => {
       state.reads += 1
+      if (state.failReads > 0) {
+        state.failReads -= 1
+        return new HttpResponse(null, { status: 503 })
+      }
       return state.poll === null
         ? HttpResponse.json({ error: { code: 'not_found' } }, { status: 404 })
         : HttpResponse.json({ data: state.poll })
@@ -118,6 +124,27 @@ describe('polls in a room timeline', () => {
     await vi.waitFor(() => expect(row('$end')?.poll?.end_event_id).toBe('$end'))
     expect(row('$end')?.pollPending).toBeUndefined()
     expect(row('$poll')?.poll?.closed_at).toBe(2000)
+  })
+
+  it('confirms a live end even after several failed reads', async () => {
+    const { store, state, row } = await make([pollStart({ poll: pollDto() })], {
+      poll: closedPollDto(),
+    })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      state.failReads = 3
+      store.ingestLive(pollEnd())
+      expect(row('$end')?.pollPending).toBe(true)
+      for (let i = 0; i < 200 && row('$end')?.pollPending; i += 1) {
+        await new Promise((resolve) => setImmediate(resolve))
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      expect(row('$end')?.poll?.end_event_id).toBe('$end')
+      expect(row('$end')?.pollPending).toBeUndefined()
+      expect(state.reads).toBe(4)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('never makes a row of a vote, and removes one that decrypts to it', async () => {

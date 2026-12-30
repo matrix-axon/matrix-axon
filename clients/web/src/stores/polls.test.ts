@@ -15,6 +15,7 @@ import type { PollDto } from '../polls'
 import { POLL_ACCOUNT, POLL_ROOM, pollDto } from '../test/polls'
 import {
   createPollsStore,
+  POLL_READ_RETRY_MAX_MS,
   POLL_READ_RETRY_MS,
   POLL_READ_SPACING_MS,
   pollKey,
@@ -125,16 +126,73 @@ describe('reading polls again', () => {
     await vi.waitFor(() => expect(applied).toEqual([null]))
   })
 
-  it('retries a failure once and keeps what is shown', async () => {
-    const asked = serveReads(() => new HttpResponse(null, { status: 503 }))
+  /** Let a request settle, then pass `ms` of the store's own timers. */
+  const pass = async (ms: number) => {
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0))
+    await vi.advanceTimersByTimeAsync(ms)
+  }
+  const down = () => new HttpResponse(null, { status: 503 })
+
+  it('retries a failed read, less and less often, until one succeeds', async () => {
+    const step = 250
+    let clock = 0
+    const at: number[] = []
+    serveReads(() => {
+      at.push(clock)
+      return at.length < 8 ? down() : HttpResponse.json({ data: pollDto() })
+    })
+    const { store, applied } = make()
+    store.changed(REF)
+    while (applied.length === 0 && clock < 400_000) {
+      // Real time for the request, then the store's own.
+      for (let i = 0; i < 5; i += 1)
+        await new Promise((resolve) => setImmediate(resolve))
+      await vi.advanceTimersByTimeAsync(step)
+      clock += step
+    }
+    expect(applied).toHaveLength(1)
+    const waits = at.slice(1).map((time, i) => (time - at[i]) / 1000)
+    expect(waits.map(Math.round)).toEqual([5, 10, 20, 40, 60, 60, 60])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not wait out the retry when the poll changes again', async () => {
+    const asked = serveReads(down)
+    const { store } = make()
+    store.changed(REF)
+    await pass(POLL_READ_RETRY_MS)
+    await vi.waitFor(() => expect(asked()).toBe(2))
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+    store.changed(REF)
+    await pass(POLL_READ_SPACING_MS)
+    await vi.waitFor(() => expect(asked()).toBe(3))
+  })
+
+  it('stops retrying once nothing shows the poll, or at sign-out', async () => {
+    const asked = serveReads(down)
+    const left = make()
+    left.store.changed(REF)
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+    left.detach()
+    await vi.advanceTimersByTimeAsync(POLL_READ_RETRY_MAX_MS)
+    expect(vi.getTimerCount()).toBe(0)
+    const signedOut = make()
+    signedOut.store.changed(REF)
+    await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1))
+    signedOut.store.reset()
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(POLL_READ_RETRY_MAX_MS)
+    expect(asked()).toBe(2)
+  })
+
+  it('does not repeat a read the server refused', async () => {
+    const asked = serveReads(() => new HttpResponse(null, { status: 403 }))
     const { store, applied } = make()
     store.changed(REF)
     await vi.waitFor(() => expect(asked()).toBe(1))
-    await vi.waitFor(() => expect(vi.getTimerCount()).toBeGreaterThan(0))
-    await vi.advanceTimersByTimeAsync(POLL_READ_RETRY_MS)
-    await vi.waitFor(() => expect(asked()).toBe(2))
-    await vi.advanceTimersByTimeAsync(POLL_READ_RETRY_MS * 3)
-    expect(asked()).toBe(2)
+    await new Promise((resolve) => setImmediate(resolve))
+    await vi.advanceTimersByTimeAsync(POLL_READ_RETRY_MAX_MS)
+    expect(asked()).toBe(1)
     expect(applied).toEqual([])
   })
 

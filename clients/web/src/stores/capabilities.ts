@@ -38,7 +38,10 @@ export interface ServerCapabilities extends MediaSendSupport {
    * no.
    */
   editUrlPreviews: ReadonlySignal<boolean | null>
-  /** Whether polls can be voted in (ADR 0155). `null` (not known) means no. */
+  /**
+   * Whether polls can be voted in (ADR 0155). `null` (not known) offers no
+   * voting, as `false` does, but only `false` is reported as unsupported.
+   */
   polls: ReadonlySignal<boolean | null>
   /** Ask, unless the answer is known or already being asked. */
   refresh(): void

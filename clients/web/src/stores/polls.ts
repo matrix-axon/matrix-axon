@@ -3,6 +3,7 @@ import {
   apiErrorCode,
   apiErrorMessage,
   inBackground,
+  isTransientStatus,
   requestFailureMessage,
   type ApiClient,
 } from '../api/client'
@@ -81,8 +82,10 @@ export function pollKey({ accountId, roomId, eventId }: PollRef): string {
 
 /** The least time between two reads of one poll, while votes pour in. */
 export const POLL_READ_SPACING_MS = 500
-/** How long to wait before the one retry of a read that failed. */
+/** The wait after a read that failed. It doubles with each failure in a row. */
 export const POLL_READ_RETRY_MS = 5_000
+/** The longest of those waits. */
+export const POLL_READ_RETRY_MAX_MS = 60_000
 /** How long a sent vote is shown before what the server says wins. */
 export const SENT_VOTE_MS = 15_000
 /** Reads in flight at once, across all polls. */
@@ -90,11 +93,18 @@ const POLL_READS = 2
 /** Changed polls remembered for `changedSince`. */
 const REMEMBERED_CHANGES = 200
 
+/** The reading of one poll. */
+interface PollJob {
+  /** It changed again since the last read began. */
+  again: boolean
+  /** End the wait after a failed read. */
+  wake: () => void
+}
+
 export function createPollsStore(api: ApiClient): PollsStore {
   const holders = new Set<PollHolder>()
   const reads = semaphore(POLL_READS)
-  /** Polls being read, and whether each changed again meanwhile. */
-  const jobs = new Map<string, { again: boolean }>()
+  const jobs = new Map<string, PollJob>()
   /** When each poll last changed, least recent first. */
   const changes = new Map<string, number>()
   let changeCount = 0
@@ -107,8 +117,11 @@ export function createPollsStore(api: ApiClient): PollsStore {
   const isHeld = (ref: PollRef) =>
     [...holders].some((holder) => holder.holdsPoll(ref))
 
-  async function read(ref: PollRef): Promise<PollDto | null | undefined> {
-    const poll = await reads.run(async () => {
+  /** `retry`: the failure says nothing about the poll, so ask again. */
+  async function readOnce(
+    ref: PollRef,
+  ): Promise<{ poll: PollDto | null } | { poll: undefined; retry: boolean }> {
+    const result = await reads.run(async () => {
       try {
         const { data, response } = await api.GET(
           '/v1/accounts/{account_id}/events/{event_id}/poll',
@@ -118,18 +131,19 @@ export function createPollsStore(api: ApiClient): PollsStore {
             },
           },
         )
-        if (data !== undefined) return data.data
-        return response.status === 404 ? null : undefined
+        if (data !== undefined) return { poll: data.data }
+        if (response.status === 404) return { poll: null }
+        return { poll: undefined, retry: isTransientStatus(response.status) }
       } catch {
-        return undefined
+        return { poll: undefined, retry: true }
       }
     })
     perfMark('poll:read', {
       roomId: ref.roomId,
       pollId: ref.eventId,
-      ok: poll !== undefined,
+      ok: result.poll !== undefined,
     })
-    return poll
+    return result
   }
 
   function refresh(ref: PollRef): void {
@@ -137,9 +151,10 @@ export function createPollsStore(api: ApiClient): PollsStore {
     const running = jobs.get(key)
     if (running !== undefined) {
       running.again = true
+      running.wake()
       return
     }
-    const job = { again: false }
+    const job: PollJob = { again: false, wake: () => {} }
     jobs.set(key, job)
     inBackground(
       keepReading(ref, job).finally(() => {
@@ -151,28 +166,47 @@ export function createPollsStore(api: ApiClient): PollsStore {
   /**
    * Read until the poll has not changed since the read began. The first read
    * goes out at once; a burst of votes after it shares the next one.
+   *
+   * A read that fails is tried again for as long as something shows the poll:
+   * a live end stays hidden, and its room unread, until one succeeds.
    */
-  async function keepReading(
-    ref: PollRef,
-    job: { again: boolean },
-  ): Promise<void> {
+  async function keepReading(ref: PollRef, job: PollJob): Promise<void> {
     const started = generation
-    for (let failed = false; ;) {
+    for (let failures = 0; ;) {
       job.again = false
-      const poll = await read(ref)
+      const result = await readOnce(ref)
       if (generation !== started) return
-      if (poll === undefined) {
-        // One retry, unless a change has asked for another read anyway.
-        if (failed && !job.again) return
-        failed = true
-      } else {
-        failed = false
-        for (const holder of holders) holder.applyPoll(ref, poll)
+      if (result.poll !== undefined) {
+        failures = 0
+        for (const holder of holders) holder.applyPoll(ref, result.poll)
         if (!job.again) return
+      } else if (result.retry) {
+        failures += 1
+      } else if (!job.again) {
+        return
       }
-      await new Promise((resolve) =>
-        setTimeout(resolve, failed ? POLL_READ_RETRY_MS : POLL_READ_SPACING_MS),
-      )
+      if (failures > 0 && !job.again) {
+        // A change meanwhile ends the wait: the server may well be back.
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(
+            resolve,
+            Math.min(
+              POLL_READ_RETRY_MS * 2 ** (failures - 1),
+              POLL_READ_RETRY_MAX_MS,
+            ),
+          )
+          job.wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        job.wake = () => {}
+      }
+      if (job.again) {
+        await new Promise((resolve) =>
+          setTimeout(resolve, POLL_READ_SPACING_MS),
+        )
+      }
       if (generation !== started || !isHeld(ref)) return
     }
   }
@@ -209,7 +243,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
     mark: () => changeCount,
     changedSince: (ref, mark) =>
       (changes.get(pollKey(ref)) ?? forgotten) > mark,
-    read,
+    read: async (ref) => (await readOnce(ref)).poll,
 
     votes: computed(() => votes.value),
 
@@ -285,6 +319,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
 
     reset() {
       generation += 1
+      for (const job of jobs.values()) job.wake()
       jobs.clear()
       changes.clear()
       forgotten = changeCount
