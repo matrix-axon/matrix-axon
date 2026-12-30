@@ -13,7 +13,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use axon_store::{GapCheck, GapOrigin, NewEvent, RoomBackfillFailure, Store, TimelineGap};
+use axon_store::{
+    GapCheck, GapOrigin, HoleStart, NewEvent, RoomBackfillFailure, Store, TimelineGap,
+};
 use common::{insert_message, migrated_store, raw_pool, test_account};
 use uuid::Uuid;
 
@@ -126,7 +128,13 @@ async fn a_batch_with_nothing_stored_before_it_is_a_first_window() {
     store_events(&store, account_id, &room_id, 3).await;
 
     let id = store
-        .record_limited_gap(account_id, &room_id, Some("t-prev"), &batch)
+        .record_limited_gap(
+            account_id,
+            &room_id,
+            Some("t-prev"),
+            &batch,
+            &HoleStart::Saved,
+        )
         .await
         .expect("record");
     assert_eq!(
@@ -150,7 +158,7 @@ async fn a_batch_after_stored_history_is_a_hole_with_a_resolved_boundary() {
     let batch = store_events(&store, account_id, &room_id, 3).await;
 
     let id = store
-        .record_limited_gap(account_id, &room_id, None, &batch)
+        .record_limited_gap(account_id, &room_id, None, &batch, &HoleStart::Saved)
         .await
         .expect("record");
     let before = gap(&store, account_id, id).await.expect("row");
@@ -190,7 +198,13 @@ async fn a_limited_row_with_prev_batch_resolves_its_boundary_from_the_batch() {
         .map(|_| format!("$batch-{}:localhost", Uuid::new_v4()))
         .collect();
     let id = store
-        .record_limited_gap(account_id, &room_id, Some("t-prev"), &batch_ids)
+        .record_limited_gap(
+            account_id,
+            &room_id,
+            Some("t-prev"),
+            &batch_ids,
+            &HoleStart::Saved,
+        )
         .await
         .expect("record");
     let row = gap(&store, account_id, id).await.expect("row");
@@ -247,7 +261,13 @@ async fn a_row_awaits_its_batch_then_expires() {
     let account_id = test_account(&store, "gaps-await").await;
     let room_id = room();
     let id = store
-        .record_limited_gap(account_id, &room_id, Some("t-1"), &["$never".to_owned()])
+        .record_limited_gap(
+            account_id,
+            &room_id,
+            Some("t-1"),
+            &["$never".to_owned()],
+            &HoleStart::Saved,
+        )
         .await
         .expect("record");
     assert_eq!(
@@ -283,7 +303,13 @@ async fn a_rejected_token_restarts_from_the_live_end() {
     store_events(&store, account_id, &room_id, 2).await;
     let batch = store_events(&store, account_id, &room_id, 2).await;
     let id = store
-        .record_limited_gap(account_id, &room_id, Some("t-old"), &batch)
+        .record_limited_gap(
+            account_id,
+            &room_id,
+            Some("t-old"),
+            &batch,
+            &HoleStart::Saved,
+        )
         .await
         .expect("record");
     assert_eq!(
@@ -304,7 +330,7 @@ async fn a_rejected_token_restarts_from_the_live_end() {
         timed_out: false,
     };
     store
-        .record_timeline_gap_failure(id, rejected, 2)
+        .record_timeline_gap_failure(id, rejected, 2, false)
         .await
         .expect("failure");
     let row = gap(&store, account_id, id).await.expect("row");
@@ -329,7 +355,12 @@ async fn a_rejected_token_restarts_from_the_live_end() {
     let boundary = mark.received_at;
     store_events(&store, account_id, &room_id, 1).await;
     let probes = store
-        .record_lag_probes(account_id, mark, std::slice::from_ref(&room_id))
+        .record_lag_probes(
+            account_id,
+            mark,
+            std::slice::from_ref(&room_id),
+            &BTreeMap::new(),
+        )
         .await
         .expect("probe");
     assert_eq!(probes, vec![room_id.clone()]);
@@ -341,7 +372,7 @@ async fn a_rejected_token_restarts_from_the_live_end() {
         .find(|gap| gap.origin == GapOrigin::LagProbe)
         .expect("probe row");
     store
-        .record_timeline_gap_failure(probe.id, rejected, 0)
+        .record_timeline_gap_failure(probe.id, rejected, 0, false)
         .await
         .expect("failure");
     let probe = gap(&store, account_id, probe.id).await.expect("row");
@@ -366,7 +397,7 @@ async fn lag_probes_cover_joined_rooms_active_since_the_boundary() {
 
     let joined = vec![quiet.clone(), busy.clone()];
     let probes = store
-        .record_lag_probes(account_id, mark, &joined)
+        .record_lag_probes(account_id, mark, &joined, &BTreeMap::new())
         .await
         .expect("probe");
     assert_eq!(
@@ -411,11 +442,11 @@ async fn purge_and_account_deletion_remove_gap_rows() {
     let (purged, kept) = (room(), room());
     store_events(&store, account_id, &purged, 1).await;
     store
-        .record_limited_gap(account_id, &purged, Some("t"), &[])
+        .record_limited_gap(account_id, &purged, Some("t"), &[], &HoleStart::Saved)
         .await
         .expect("record");
     store
-        .record_limited_gap(account_id, &kept, Some("t"), &[])
+        .record_limited_gap(account_id, &kept, Some("t"), &[], &HoleStart::Saved)
         .await
         .expect("record");
     store.purge_room(account_id, &purged).await.expect("purge");
@@ -438,7 +469,7 @@ async fn purge_and_account_deletion_remove_gap_rows() {
         .expect("queue");
     store_events(&store, account_id, &rejoined, 1).await;
     let after_rejoin = store
-        .record_limited_gap(account_id, &rejoined, Some("t"), &[])
+        .record_limited_gap(account_id, &rejoined, Some("t"), &[], &HoleStart::Saved)
         .await
         .expect("record");
     store
@@ -518,7 +549,7 @@ async fn a_token_rejection_never_moves_the_boundary_later() {
     store_events(&store, account_id, &room_id, 2).await;
     let batch = store_events(&store, account_id, &room_id, 3).await;
     let id = store
-        .record_limited_gap(account_id, &room_id, None, &batch)
+        .record_limited_gap(account_id, &room_id, None, &batch, &HoleStart::Saved)
         .await
         .expect("record");
     assert_eq!(
@@ -547,6 +578,7 @@ async fn a_token_rejection_never_moves_the_boundary_later() {
                 timed_out: false,
             },
             0,
+            false,
         )
         .await
         .expect("failure");
@@ -599,5 +631,145 @@ async fn received_at_is_taken_after_the_room_lock() {
         received_at >= released,
         "stamped {received_at}, before the lock was released at {released}"
     );
+    store.delete_account_row(account_id).await.expect("cleanup");
+}
+
+async fn save_marker(store: &Store, account_id: Uuid, room_id: &str, token: Option<&str>) {
+    let markers = BTreeMap::from([(room_id.to_owned(), token.map(str::to_owned))]);
+    store
+        .save_sync_markers(account_id, &markers)
+        .await
+        .expect("save marker");
+}
+
+/// A hole starts at the marker it is given, else at the saved one. With either,
+/// it is paged from its `prev_batch` only if that is a live-stream token.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_hole_is_bounded_by_the_rooms_marker() {
+    let store = migrated_store().await;
+    let account_id = test_account(&store, "gaps-marker").await;
+    let room_id = room();
+    save_marker(&store, account_id, &room_id, Some("s4_0")).await;
+    save_marker(&store, account_id, &room_id, Some("s5_0")).await;
+    let newer = HoleStart::Marker("s7_0".to_owned());
+    for (prev_batch, start, from, to) in [
+        ("s9_0", &HoleStart::Saved, Some("s9_0"), Some("s5_0")),
+        ("s9_0", &newer, Some("s9_0"), Some("s7_0")),
+        ("t3-9_0", &HoleStart::Saved, None, Some("s5_0")),
+        ("t3-9_0", &HoleStart::Unknown, Some("t3-9_0"), None),
+    ] {
+        let id = store
+            .record_limited_gap(account_id, &room_id, Some(prev_batch), &[], start)
+            .await
+            .expect("record");
+        let row = gap(&store, account_id, id).await.expect("row");
+        let tokens = (row.from_token.as_deref(), row.to_token.as_deref());
+        assert_eq!(tokens, (from, to), "{prev_batch} {start:?}");
+    }
+
+    save_marker(&store, account_id, &room_id, None).await;
+    let id = store
+        .record_limited_gap(account_id, &room_id, Some("s9_0"), &[], &HoleStart::Saved)
+        .await
+        .expect("record");
+    let row = gap(&store, account_id, id).await.expect("row");
+    assert_eq!(row.to_token, None, "forgotten");
+    store.delete_account_row(account_id).await.expect("cleanup");
+}
+
+/// A lag probe's hole ranks just before what live sync stored since the lag. Old
+/// history that another walk stored meanwhile does not drag it down.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_lag_probe_is_placed_by_live_events_alone() {
+    let store = migrated_store().await;
+    let account_id = test_account(&store, "gaps-probe-position").await;
+    let room_id = room();
+    let backfill = async |event_id: &str, position: i64| {
+        store
+            .upsert_event_outcome(
+                &NewEvent {
+                    event_id,
+                    room_id: &room_id,
+                    account_id,
+                    sender: "@alice:localhost",
+                    origin_ts: 0,
+                    event_type: "m.room.message",
+                    content: None,
+                    raw_event: serde_json::json!({"type": "m.room.message"}),
+                    megolm_session_id: None,
+                    redacts: None,
+                    relates_to: None,
+                    decrypted_body_text: None,
+                },
+                Some(position),
+            )
+            .await
+            .expect("backfill");
+    };
+    let before = store_events(&store, account_id, &room_id, 2).await;
+    let row_id = async |event_id: &str| {
+        store
+            .get_event(account_id, event_id)
+            .await
+            .expect("read")
+            .expect("stored")
+            .id
+    };
+    let oldest = row_id(&before[0]).await;
+    let mark = store.lag_mark_now().await.expect("now");
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    backfill("$history-1", oldest - 1).await;
+    store
+        .record_lag_probes(
+            account_id,
+            mark,
+            std::slice::from_ref(&room_id),
+            &BTreeMap::from([(room_id.clone(), Some("s5_0".to_owned()))]),
+        )
+        .await
+        .expect("probe");
+    let probe = store
+        .list_timeline_gaps(account_id)
+        .await
+        .expect("list")
+        .pop()
+        .expect("row");
+    let position = async || {
+        store
+            .position_of_bounded_gap(probe.id)
+            .await
+            .expect("position")
+    };
+    assert_eq!(position().await, None, "only history was stored since");
+
+    let live = store_events(&store, account_id, &room_id, 2).await;
+    backfill("$history-2", oldest - 1).await;
+    assert_eq!(position().await, Some(row_id(&live[0]).await - 1));
+    store.delete_account_row(account_id).await.expect("cleanup");
+}
+
+/// A purge deletes the room's marker with its history, and no other room's.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_purge_deletes_the_rooms_marker() {
+    let store = migrated_store().await;
+    let pool = raw_pool().await;
+    let account_id = test_account(&store, "gaps-marker-purge").await;
+    let (purged, kept) = (room(), room());
+    store_events(&store, account_id, &purged, 1).await;
+    for room_id in [&purged, &kept] {
+        save_marker(&store, account_id, room_id, Some("s5_0")).await;
+    }
+    store.purge_room(account_id, &purged).await.expect("purge");
+    let left: Vec<(String,)> = sqlx_core::query_as::query_as(
+        "SELECT room_id FROM room_sync_markers WHERE account_id = $1",
+    )
+    .bind(account_id)
+    .fetch_all(&pool)
+    .await
+    .expect("markers");
+    assert_eq!(left, vec![(kept,)]);
     store.delete_account_row(account_id).await.expect("cleanup");
 }

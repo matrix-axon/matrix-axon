@@ -134,7 +134,8 @@ pub use state::{
     STATE_REDACTION_PAGE_SIZE,
 };
 pub use timeline_gaps::{
-    GapCheck, GapOrigin, GapPageLookup, GapTotals, HistoryGapCounts, LagMark, TimelineGap,
+    is_stream_token, GapCheck, GapOrigin, GapPageLookup, GapTotals, HistoryGapCounts, HoleStart,
+    LagMark, TimelineGap,
 };
 pub use tokens::{
     IssuedOAuthTokenPair, IssuedToken, OAuthSession, Token, TokenRevocation, VerifiedToken,

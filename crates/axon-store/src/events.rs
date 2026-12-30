@@ -1108,6 +1108,34 @@ impl Store {
             .await?)
     }
 
+    /// The arrival position of every event missing from a hole that is read back
+    /// to the room's marker (#1150): before the limited batch, or for a lag
+    /// probe, before everything stored since the lag began. Such a walk also
+    /// passes events stored before the hole, and what it finds below them still
+    /// arrived after them. `None` when nothing stored places the hole.
+    ///
+    /// A probe's boundary is when the last event before the lag was stored, so
+    /// that event is not part of the lag. Nor is one stored since with a position
+    /// of its own: another walk put it among older history, and the hole must
+    /// not rank down there with it.
+    pub async fn position_of_bounded_gap(&self, gap_id: i64) -> Result<Option<i64>, StoreError> {
+        if let Some(position) = self.position_before_gap_batch(gap_id).await? {
+            return Ok(Some(position));
+        }
+        let sql = format!(
+            "SELECT min({}) FROM room_timeline_gaps g \
+             JOIN events e ON e.account_id = g.account_id AND e.room_id = g.room_id \
+                          AND e.received_at > g.stored_before \
+                          AND e.arrival_order IS NULL \
+             WHERE g.id = $1",
+            position_before_sql("e")
+        );
+        Ok(sqlx_core::query_scalar::query_scalar(&sql)
+            .bind(gap_id)
+            .fetch_one(&self.pool)
+            .await?)
+    }
+
     /// Persist the original ciphertext envelope for a UTD. Idempotent: the
     /// ciphertext never changes, so a re-insert for the same `(account_id,
     /// event_id)` is a no-op.

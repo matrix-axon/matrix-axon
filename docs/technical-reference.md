@@ -192,7 +192,11 @@ A busy room while sync is slow, a restart after an outage, or a bulk import can 
   An insert the database refuses is retried for up to 30 seconds while sync waits on it, then from memory with the same room, token and batch; until it commits, a restart loses that hole, which is logged at `ERROR`.
   A room's first response is also `limited`, but nothing was stored before it, so that row is dropped unpaged (a `DEBUG` line): history before a room's first window is backfill's job.
 - The backfill task pages each row backward, ahead of ordinary backfill pages and through the same load gate, disk guard and throttle.
-  A limited-sync hole closes on the first page that holds an event Axon stored before the hole was detected, and logs at `INFO` with its `pages_fetched` and `events_recovered`.
+  Each page is bounded by the room's marker, the live-stream `prev_batch` of an earlier response, which Synapse compares with the order in which it received events.
+  So the walk also finds a federated event that arrived in the hole but was sent long before, which room history lists below events already stored.
+  The hole closes when Synapse has nothing left above the marker, and logs at `INFO` with its `pages_fetched` and `events_recovered`.
+  Without a marker it closes on the first page that holds an event Axon stored before the hole was detected, and can miss such late events.
+  That is so for a room's first hole after the upgrade if no ordinary update came before it, after a rejoin, after the homeserver rejects a token, after two failures in a row that end in a timeout (a `WARN` line), and on a homeserver other than Synapse.
   A row that recovered nothing logs "limited sync had nothing missing" instead: a room coming back into the sliding-sync window can be reported `limited` with no hole.
   Failures back off and park as backfill rooms do (ADR 0121); a rejected token restarts the row from the room's live end.
   A page with an event the store could not write keeps its token and backs off the same way, for gap rows and ordinary backfill alike, so the event is fetched again rather than skipped.
@@ -209,7 +213,10 @@ A busy room while sync is slow, a restart after an outage, or a bulk import can 
   If it exhausts available history with events still missing, it parks with `failure=missing_live_events` and retries from the live end.
 - The task runs even when `sync.backfill_enabled = false`; it skips ordinary backfill and still fills these holes.
   `sync.backfill_target_depth` does not apply to them.
-- If the broadcast lags, the watcher cannot tell which lost responses were limited, so it probes every joined room that stored events during the lag (a `WARN` line with the boundary and the number of rooms).
+- Markers are kept in `room_sync_markers`, saved every ten seconds, and only while every hole seen so far has its row.
+  A crash can lose the newest ones, which only makes the next walk re-read more.
+  A room's marker goes when the account leaves the room.
+- If the broadcast lags, the watcher cannot tell which lost responses were limited, so it probes every joined room that stored events during the lag, back to its marker if it has one (a `WARN` line with the boundary and the number of rooms).
 - `GET /v1/status` reports `history_gaps`: `open` rows, of which `parked` and `awaiting_batch` (waiting for the limited batch to be stored), and `events_recovered` since the server started.
 - Rows go with their account, and with their room when purge-on-leave removes it.
 
