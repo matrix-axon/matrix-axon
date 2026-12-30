@@ -1807,7 +1807,22 @@ describe('App', () => {
       installAccountsPageHandlers()
       const calls: { body: unknown; bearer: string | null }[] = []
       const recovery = `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/encryption/recovery`
+      let checks = 0
       server.use(
+        http.get(
+          `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/backup/coverage`,
+          () =>
+            HttpResponse.json({
+              data: {
+                revision: `check-${++checks}`,
+                outcome: 'no_backup',
+                complete: true,
+                versions_complete: true,
+                can_import: false,
+                versions: [],
+              },
+            }),
+        ),
         http.get(`${TEST_BASE_URL}/v1/oauth/providers`, () =>
           HttpResponse.json({ providers: ['google'] }),
         ),
@@ -1874,6 +1889,9 @@ describe('App', () => {
       expect(calls).toHaveLength(0)
       fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
       fireEvent.click(
+        await screen.findByRole('button', { name: 'Continue to reset' }),
+      )
+      fireEvent.click(
         await screen.findByRole('button', { name: 'Sign in to Axon again' }),
       )
       await waitFor(() => expect(navigate).toHaveBeenCalledOnce())
@@ -1887,12 +1905,23 @@ describe('App', () => {
         render(<App services={testServices(options)} />)
       }
 
+      // The report did not survive the sign-in, so the backups are checked
+      // again, and the reset waits for the user to continue from there.
+      fireEvent.click(
+        await screen.findByRole('button', { name: 'Continue to reset' }),
+      )
       expect(
         await screen.findByText(/deletes its room-key backups/),
       ).toBeTruthy()
       expect(calls).toEqual([
-        { body: { action: 'prepare_reset' }, bearer: 'Bearer old-access' },
-        { body: { action: 'prepare_reset' }, bearer: 'Bearer fresh-access' },
+        {
+          body: { action: 'prepare_reset', backup_revision: 'check-1' },
+          bearer: 'Bearer old-access',
+        },
+        {
+          body: { action: 'prepare_reset', backup_revision: 'check-2' },
+          bearer: 'Bearer fresh-access',
+        },
       ])
       fireEvent.click(
         within(screen.getByRole('dialog')).getByRole('button', {

@@ -9,6 +9,7 @@ import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 import type {
+  BackupCoverage,
   EncryptionRecoveryRequest,
   EncryptionRecoveryResponse,
 } from '../../../api/encryption-recovery'
@@ -31,6 +32,8 @@ const flow = { flow_id: flowId }
 const key = 'EsT1 t3bE JPZs Bz9H xApv jfQh PY9X gmGM bhbN Kz2L 2t9n aeKB'
 const accountsUrl = `${TEST_BASE_URL}/v1/accounts`
 const recoveryUrl = `${accountsUrl}/${target.accountId}/encryption/recovery`
+const coverageUrl = `${accountsUrl}/${target.accountId}/backup/coverage`
+const importUrl = `${accountsUrl}/${target.accountId}/backup/import`
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => {
@@ -51,6 +54,8 @@ function openDialog(
   const requests: EncryptionRecoveryRequest[] = []
   services.encryptionRecovery.value = { ...target, mode }
   server.use(
+    // Axon servers before the backup check; its tests override this.
+    http.get(coverageUrl, () => refusal(404, 'not_found', 'route not found')),
     http.get(accountsUrl, () => HttpResponse.json({ data: [] })),
     http.post(recoveryUrl, async ({ request }) => {
       const body = (await request.json()) as EncryptionRecoveryRequest
@@ -491,4 +496,202 @@ it('lets the user leave key display only after a separate warning if paste is un
     screen.getByRole('button', { name: 'Leave without confirming' }),
   )
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+const atRisk: BackupCoverage = {
+  revision: 'first',
+  outcome: 'keys_at_risk',
+  complete: true,
+  versions_complete: true,
+  can_import: true,
+  versions: [
+    {
+      version: '2',
+      total: 5,
+      comparison: 'decrypted',
+      covered: 2,
+      missing: 2,
+      narrower: 1,
+      unverified: 0,
+      importable: true,
+      rooms: [{ room_id: '!lost:example.org', missing: 2, narrower: 1 }],
+    },
+  ],
+}
+const covered: BackupCoverage = {
+  ...atRisk,
+  revision: 'second',
+  outcome: 'covered',
+  can_import: false,
+  versions: [
+    {
+      ...atRisk.versions[0]!,
+      covered: 5,
+      missing: 0,
+      narrower: 0,
+      importable: false,
+      rooms: [],
+    },
+  ],
+}
+
+/** Answers each backup check with the next report, repeating the last. */
+function reports(...queue: BackupCoverage[]) {
+  const reads = vi.fn(() =>
+    HttpResponse.json({ data: queue.length > 1 ? queue.shift()! : queue[0]! }),
+  )
+  server.use(http.get(coverageUrl, reads))
+  return reads
+}
+
+it('reports keys at risk, imports them separately, and ties the reset to the report', async () => {
+  const { requests } = openDialog(
+    () => result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  reports(atRisk)
+  const imports = vi.fn(() =>
+    HttpResponse.json({ data: { imported: 2, failed: 1, coverage: covered } }),
+  )
+  server.use(http.post(importUrl, imports))
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  expect(
+    await screen.findByText(/hold room keys that Axon does not fully have/),
+  ).toBeTruthy()
+  expect(
+    screen.getByText(
+      /Backup 2: Axon has 2 of 5 keys, 2 missing, 1 that Axon can only use/,
+    ),
+  ).toBeTruthy()
+  expect(screen.getByText('!lost:example.org')).toBeTruthy()
+  expect(screen.getByText(/devices and exported key files/)).toBeTruthy()
+  expect(imports).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Import keys to Axon' }))
+  expect(
+    await screen.findByText('Imported 2 keys. Axon could not import 1.'),
+  ).toBeTruthy()
+  expect(screen.getByText(/Axon has every room key/)).toBeTruthy()
+  expect(imports).toHaveBeenCalledOnce()
+  // Neither the check nor the import starts the reset.
+  expect(requests).toEqual([])
+
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to reset' }))
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(screen.getByText(/Axon has every room key/)).toBeTruthy()
+  expect(requests).toEqual([
+    { action: 'prepare_reset', backup_revision: 'second' },
+  ])
+})
+
+it('never presents an unreadable backup as safe', async () => {
+  openDialog(() => result({ status: 'cancelled' }), 'reset')
+  reports({
+    revision: 'first',
+    outcome: 'uncertain',
+    complete: false,
+    versions_complete: false,
+    can_import: false,
+    versions: [
+      {
+        ...covered.versions[0]!,
+        comparison: 'metadata',
+      },
+      {
+        ...covered.versions[0]!,
+        version: '1',
+        comparison: 'none',
+        unreadable_reason: 'too_large',
+        covered: 0,
+        unverified: 5,
+      },
+    ],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  expect(await screen.findByText(/could not fully check/)).toBeTruthy()
+  expect(screen.getByText(/these counts are unconfirmed/)).toBeTruthy()
+  expect(
+    screen.getByText(/Backup 1: not checked, because it is too large/),
+  ).toBeTruthy()
+  expect(screen.getByText(/other backup versions/)).toBeTruthy()
+  expect(screen.queryByText(/has every room key/)).toBeNull()
+  expect(
+    screen.queryByRole('button', { name: 'Import keys to Axon' }),
+  ).toBeNull()
+})
+
+it('checks again when the backups change before the reset', async () => {
+  const { requests } = openDialog(
+    (request) =>
+      request.action === 'prepare_reset'
+        ? result({ status: 'confirm_reset', ...flow })
+        : refusal(409, 'backup_changed', 'the room-key backups changed'),
+    'reset',
+  )
+  const reads = reports(covered, { ...atRisk, revision: 'third' })
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Continue to reset' }),
+  )
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Reset encryption recovery' }),
+  )
+  expect(
+    await screen.findByText(/hold room keys that Axon does not fully have/),
+  ).toBeTruthy()
+  expect(screen.getByRole('alert').textContent).toMatch(
+    /stopped before resetting anything/,
+  )
+  expect(reads).toHaveBeenCalledTimes(2)
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to reset' }))
+  await waitFor(() =>
+    expect(requests).toEqual([
+      { action: 'prepare_reset', backup_revision: 'second' },
+      { action: 'confirm_reset', ...flow },
+      { action: 'prepare_reset', backup_revision: 'third' },
+    ]),
+  )
+})
+
+it('says when the check fails, and resets without one only if asked', async () => {
+  const { requests } = openDialog(
+    () => result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  server.use(
+    http.get(coverageUrl, () => refusal(502, 'bad_gateway', 'unavailable')),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    'cannot tell whether a reset would lose room keys',
+  )
+  expect(requests).toEqual([])
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Continue without a check' }),
+  )
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(requests).toEqual([{ action: 'prepare_reset' }])
+})
+
+it('drops a running check when the dialog closes', async () => {
+  const { requests } = openDialog(
+    () => result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  let aborted = false
+  server.use(
+    http.get(coverageUrl, async ({ request }) => {
+      await new Promise<void>((resolve) =>
+        request.signal.addEventListener('abort', () => resolve()),
+      )
+      aborted = true
+      return HttpResponse.error()
+    }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  expect(await screen.findByText(/Comparing the room-key backups/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(aborted).toBe(true))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(requests).toEqual([])
 })

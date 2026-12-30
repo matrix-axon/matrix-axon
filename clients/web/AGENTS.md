@@ -578,6 +578,7 @@ api.GET(...)`, a background `.then`) must attach a rejection handler: wrap
   `Lightbox.tsx` shows both together. (WCR-14.)
   Encryption recovery, `SasModal`, and `DevicePicker` are ShellChrome overlays.
   Accounts requests the picker with `verification.openPicker` and requests recovery with the account-scoped `encryptionRecovery` signal.
+  A reset shows the backup check first and passes its `revision` to `prepare_reset`; never word an `uncertain` report as safe.
   User Information starts a cross-user flow (`verification.startUser`) and opens it in the shell's modal.
   An incoming request (`needsAccept`) asks **Accept** or **Decline**.
   Closing the modal is no answer: the request stays in the inbox and open for the user's other devices, so never cancel it there.

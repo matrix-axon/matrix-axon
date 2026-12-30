@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'preact/hooks'
@@ -23,7 +24,9 @@ import { NativeSignInCancelled } from '../../../platform'
 import { useServices, type EncryptionRecoveryTarget } from '../../../services'
 import { encryptionRecoverySettingsPath } from '../../../settings-paths'
 import { useShortcuts } from '../../../shortcuts'
+import { BackupCoverageReport, coverageSummary } from './BackupCoverageReport'
 import { safeVerificationUri } from './MatrixOAuthQrAcquisition'
+import { useBackupCoverage } from './use-backup-coverage'
 
 type Step = Exclude<EncryptionRecoveryResponse, { status: 'cancelled' }>
 const STEP_LIFETIME_MS = 300_000
@@ -278,6 +281,12 @@ export function EncryptionRecoveryDialog({
   const retryAfter = secondsRemaining(retryAt, now)
   const pendingFor = secondsRemaining(stepExpiresAt, now)
   const { accountId, userId, homeserverUrl } = target
+  const {
+    check,
+    run: checkBackups,
+    importKeys,
+    clear: clearCheck,
+  } = useBackupCoverage(api, accountId)
 
   useEffect(() => {
     mounted.current = true
@@ -308,13 +317,25 @@ export function EncryptionRecoveryDialog({
   }, [busy, step, axonSignIn])
   useEffect(() => {
     heading.current?.focus()
-  }, [step, axonSignIn, mode])
+  }, [step, axonSignIn, mode, check.status])
 
   const close = useCallback(() => {
     encryptionRecovery.value = null
   }, [encryptionRecovery])
 
-  const initialAction = mode === 'setup' ? 'setup' : 'prepare_reset'
+  const revision =
+    check.status === 'ready' ? check.coverage.revision : undefined
+  const initialRequest = useMemo<EncryptionRecoveryRequest>(
+    () =>
+      mode === 'setup'
+        ? { action: 'setup' }
+        : {
+            action: 'prepare_reset',
+            // Ties the reset to the backups in the report.
+            ...(revision !== undefined && { backup_revision: revision }),
+          },
+    [mode, revision],
+  )
 
   const send = useCallback(
     async (body: EncryptionRecoveryRequest, renewed = false) => {
@@ -327,6 +348,7 @@ export function EncryptionRecoveryDialog({
       const ambiguous = () => {
         setStepExpiresAt(null)
         setStep(null)
+        clearCheck()
         setProblem(
           body.action === 'prepare_reset' || body.action === 'cancel'
             ? 'Axon could not confirm the recovery step. A pending step expires after five minutes.'
@@ -393,6 +415,15 @@ export function EncryptionRecoveryDialog({
           ambiguous()
           return
         }
+        if (apiErrorCode(error) === 'backup_changed') {
+          setStepExpiresAt(null)
+          setStep(null)
+          setProblem(
+            'The room-key backups changed after Axon checked them, so Axon stopped before resetting anything. Review the new check to continue.',
+          )
+          void checkBackups()
+          return
+        }
         setProblem(refusedMessage(response.status, error, body.action, mode))
         // Setup can be refused even when the account's last snapshot shows
         // recovery off. Let the user ask the server to prepare a reset.
@@ -407,6 +438,7 @@ export function EncryptionRecoveryDialog({
         }
         setStepExpiresAt(null)
         setStep(null)
+        clearCheck()
         if (
           response.status === 404 ||
           (mode === 'reset' &&
@@ -422,7 +454,17 @@ export function EncryptionRecoveryDialog({
         if (mounted.current) setBusy(false)
       }
     },
-    [accountId, accounts, api, close, mode],
+    [accountId, accounts, api, checkBackups, clearCheck, close, mode],
+  )
+
+  const review = useCallback(
+    async (renewed = false) => {
+      setProblem(null)
+      // An older server has no backup check, and resets as it did before.
+      if (!(await checkBackups()) && mounted.current)
+        void send({ action: 'prepare_reset' }, renewed)
+    },
+    [checkBackups, send],
   )
 
   const cancel = () => {
@@ -433,8 +475,9 @@ export function EncryptionRecoveryDialog({
   useEffect(() => {
     if (!target.resumeAfterSignIn || resumed.current) return
     resumed.current = true
-    void send({ action: initialAction }, true)
-  }, [initialAction, send, target.resumeAfterSignIn])
+    if (mode === 'reset') void review(true)
+    else void send(initialRequest, true)
+  }, [initialRequest, mode, review, send, target.resumeAfterSignIn])
   useShortcuts(
     {
       Escape: (event) => {
@@ -483,8 +526,7 @@ export function EncryptionRecoveryDialog({
       submitting.current = false
       if (mounted.current) setBusy(false)
     }
-    if (retryInitial && mounted.current)
-      void send({ action: initialAction }, true)
+    if (retryInitial && mounted.current) void send(initialRequest, true)
   }
 
   const oauthUrl =
@@ -558,6 +600,72 @@ export function EncryptionRecoveryDialog({
                 Sign in to Axon again
               </button>
             </>
+          ) : step === null && check.status === 'checking' ? (
+            <p role="status">
+              Comparing the room-key backups on your homeserver with the keys
+              Axon has. This can take a few minutes and changes nothing.
+            </p>
+          ) : step === null && check.status === 'importing' ? (
+            <p role="status">
+              Importing room keys from the backup. This can take several
+              minutes, and continues if you close this window.
+            </p>
+          ) : step === null && check.status === 'failed' ? (
+            <>
+              <p role="alert">{check.message}</p>
+              <div class="card-actions">
+                <button type="button" onClick={() => void review()}>
+                  Check again
+                </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  aria-disabled={wait}
+                  onClick={() => {
+                    if (!wait) void send(initialRequest)
+                  }}
+                >
+                  Continue without a check
+                </button>
+              </div>
+            </>
+          ) : step === null && check.status === 'ready' ? (
+            <>
+              {check.result !== null && (
+                <p role="status">
+                  Imported {check.result.imported}{' '}
+                  {check.result.imported === 1 ? 'key' : 'keys'}.
+                  {check.result.failed > 0 &&
+                    ` Axon could not import ${check.result.failed}.`}
+                </p>
+              )}
+              <BackupCoverageReport coverage={check.coverage} />
+              <div class="card-actions">
+                {check.coverage.can_import && (
+                  <button
+                    type="button"
+                    aria-disabled={wait}
+                    onClick={() => {
+                      if (wait) return
+                      setProblem(null)
+                      void importKeys()
+                    }}
+                  >
+                    Import keys to Axon
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class={check.coverage.can_import ? 'ghost' : undefined}
+                  aria-disabled={wait}
+                  onClick={() => {
+                    if (!wait) void send(initialRequest)
+                  }}
+                >
+                  Continue to reset
+                </button>
+              </div>
+            </>
           ) : step === null ? (
             <>
               {mode === 'setup' ? (
@@ -587,7 +695,9 @@ export function EncryptionRecoveryDialog({
                 type="button"
                 aria-disabled={wait}
                 onClick={() => {
-                  if (!wait) void send({ action: initialAction })
+                  if (wait) return
+                  if (mode === 'reset') void review()
+                  else void send(initialRequest)
                 }}
               >
                 {mode === 'setup' ? 'Set up' : 'Review reset'}
@@ -615,6 +725,11 @@ export function EncryptionRecoveryDialog({
                 keys only exist in those backups. Other devices may need to
                 verify again.
               </p>
+              {check.status === 'ready' && (
+                <p>
+                  <strong>{coverageSummary(check.coverage)}</strong>
+                </p>
+              )}
               <button
                 class="danger"
                 type="button"
