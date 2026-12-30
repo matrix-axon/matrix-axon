@@ -300,6 +300,38 @@ async fn only_the_creator_or_a_moderator_can_close_a_poll() {
     room.cleanup().await;
 }
 
+/// An account may end a poll exactly when its end would close it, and reads the
+/// counts to do so even while the poll hides them.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_account_may_end_the_polls_its_end_would_close() {
+    let room = Room::new("poll-may-end").await;
+    let own = room.send(&room.me, 100, START, start(UNDISCLOSED, 1)).await;
+    let other = room.send(CREATOR, 100, START, start(UNDISCLOSED, 1)).await;
+    room.vote(BOB, 110, &own, &["b"]).await;
+    let to_end = |id: &str| {
+        let (store, account, id) = (room.store.clone(), room.account, id.to_owned());
+        async move { store.poll_to_end(account, &id).await.unwrap() }
+    };
+    let read = to_end(&own).await.expect("poll");
+    assert!(read.may_end, "the creator");
+    assert_eq!(counts(&read.poll), [Some(0), Some(1)]);
+    assert!(read.poll.answers.iter().all(|a| a.voters.is_none()));
+    assert_eq!(counts(&room.poll(&own).await), [None, None]);
+
+    for (ts, power, may_end) in [(200, 49, false), (300, 50, true)] {
+        assert!(!to_end(&other).await.expect("poll").may_end);
+        room.power(ts, json!({ &room.me: power })).await;
+        assert_eq!(to_end(&other).await.expect("poll").may_end, may_end);
+    }
+    room.end(&room.me, 400, &other).await;
+    assert_eq!(room.poll(&other).await.closed_at, Some(400));
+
+    room.redact(&room.me, 500, &own).await;
+    assert!(to_end(&own).await.is_none());
+    room.cleanup().await;
+}
+
 /// Past the cap, the polls with the newest ends are the ones named.
 #[tokio::test]
 #[ignore = "requires Postgres"]

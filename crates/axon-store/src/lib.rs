@@ -99,7 +99,7 @@ pub use oauth_native::{
     IdentityRedemption, IdentityRedemptionRejection, NativeChallenge, NATIVE_CHALLENGE_TTL_SECS,
 };
 pub use oauth_refresh_tokens::{RedeemRefreshTokenError, RotatedRefreshToken};
-pub use polls::{Poll, PollAnswer, PollRef};
+pub use polls::{Poll, PollAnswer, PollRef, PollToEnd};
 pub use push::{
     NewPushRegistration, PushRegistration, PushRegistrationOutcome, PushSendCheck, PushTarget,
 };

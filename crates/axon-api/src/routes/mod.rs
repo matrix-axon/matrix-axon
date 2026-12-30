@@ -56,6 +56,7 @@ pub mod messages;
 pub mod notification_settings;
 pub mod oauth;
 pub mod oauth_native;
+pub mod polls;
 pub mod power_levels;
 pub mod preferences;
 pub mod preview_generation;

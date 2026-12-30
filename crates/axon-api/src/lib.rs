@@ -636,6 +636,18 @@ fn routes(state: AppState) -> Router {
             post(routes::messages::send_sticker),
         )
         .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/polls",
+            post(routes::polls::create_poll),
+        )
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/votes",
+            post(routes::polls::vote_in_poll),
+        )
+        .route(
+            "/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/end",
+            post(routes::polls::end_poll),
+        )
+        .route(
             "/v1/accounts/{account_id}/rooms/{room_id}/send-status/{txn_id}",
             get(routes::message_send_receipts::get_message_send_receipt)
                 .post(routes::message_send_receipts::post_receipted_message),

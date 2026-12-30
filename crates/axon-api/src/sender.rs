@@ -101,6 +101,19 @@ pub trait MessageSender: Send + Sync {
         Err(SendError::Unavailable("sticker sends unavailable".into()))
     }
 
+    /// Send a poll, a vote or the end of a poll (ADR 0155 section 7); returns
+    /// the new event id. The handler has checked the vote or end against the
+    /// poll. Backends must explicitly opt in.
+    async fn send_poll_event(
+        &self,
+        _account_id: Uuid,
+        _room_id: &str,
+        _event: axon_core::poll::Outgoing<'_>,
+        _matrix_txn: Option<&str>,
+    ) -> Result<String, SendError> {
+        Err(SendError::Unavailable("poll sends unavailable".into()))
+    }
+
     /// Send a message to a room; returns the new event id. `body` is the
     /// plain-text content; `formatted`, when present, carries the rich-text
     /// rendering (validated at the handler so both its fields are set).

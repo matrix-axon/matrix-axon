@@ -67,6 +67,26 @@ pub struct PollAnswer {
     pub voters: Option<Vec<String>>,
 }
 
+/// A poll as closing it needs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollToEnd {
+    /// The poll, with every count, since closing it reveals them.
+    pub poll: Poll,
+    /// Whether an end from this account's user would count.
+    pub may_end: bool,
+}
+
+/// How much of a poll a read gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// What a timeline row carries.
+    Row,
+    /// Also who voted for each answer, if the poll is disclosed.
+    Voters,
+    /// Every count, even an open undisclosed poll's.
+    Closing,
+}
+
 /// Names a poll whose result may have changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollRef {
@@ -171,13 +191,14 @@ fn undecryptable_reference(u: &str) -> String {
 struct Counting {
     poll: Poll,
     tally: Tally,
+    reading: Reading,
     /// Per answer, when the caller asked who voted and the poll shows it.
     voters: Option<Vec<Vec<String>>>,
 }
 
 impl Counting {
     /// `None` when neither the start nor an edit of it is a well-formed poll.
-    fn from_row(row: &PgRow, with_voters: bool) -> Result<Option<Self>, sqlx_core::Error> {
+    fn from_row(row: &PgRow, reading: Reading) -> Result<Option<Self>, sqlx_core::Error> {
         let event_id: String = row.try_get("event_id")?;
         let content: Value = row.try_get("content")?;
         let Some(definition) = Definition::parse(&content) else {
@@ -190,7 +211,9 @@ impl Counting {
         let tally = Tally::new(&definition);
         Ok(Some(Self {
             tally,
-            voters: (with_voters && disclosed).then(|| vec![Vec::new(); definition.answers.len()]),
+            reading,
+            voters: (reading == Reading::Voters && disclosed)
+                .then(|| vec![Vec::new(); definition.answers.len()]),
             poll: Poll {
                 event_id,
                 room_id: row.try_get("room_id")?,
@@ -239,7 +262,7 @@ impl Counting {
         poll.voter_count = self.tally.voter_count();
         // An undisclosed poll's counts are left out until it closes, so no
         // client can show them early by mistake (ADR 0155 section 4).
-        if poll.disclosed || poll.closed_at.is_some() {
+        if poll.disclosed || poll.closed_at.is_some() || self.reading == Reading::Closing {
             for (answer, count) in poll.answers.iter_mut().zip(self.tally.counts()) {
                 answer.count = Some(*count);
             }
@@ -259,16 +282,49 @@ impl Store {
     /// unknown, not a poll start, not decrypted, or redacted.
     pub async fn poll(&self, account_id: Uuid, event_id: &str) -> Result<Option<Poll>, StoreError> {
         let mut polls = self
-            .read_polls(account_id, &[event_id.to_owned()], true)
+            .read_polls(account_id, &[event_id.to_owned()], Reading::Voters)
             .await?;
         Ok(polls.remove(event_id))
+    }
+
+    /// The poll started by `event_id` for this account to close, and whether it
+    /// may: the rule that decides which ends count (ADR 0155 section 2). `None`
+    /// as for [`Store::poll`].
+    pub async fn poll_to_end(
+        &self,
+        account_id: Uuid,
+        event_id: &str,
+    ) -> Result<Option<PollToEnd>, StoreError> {
+        static SQL: LazyLock<String> = LazyLock::new(|| {
+            let may_close = may_redact_others("ac.user_id", "e");
+            format!(
+                "SELECT e.sender = ac.user_id OR {may_close} FROM events e \
+                 JOIN accounts ac ON ac.account_id = e.account_id \
+                 WHERE e.account_id = $1 AND e.event_id = $2"
+            )
+        });
+        let mut polls = self
+            .read_polls(account_id, &[event_id.to_owned()], Reading::Closing)
+            .await?;
+        let Some(poll) = polls.remove(event_id) else {
+            return Ok(None);
+        };
+        let may_end: Option<bool> = sqlx_core::query_scalar::query_scalar(&SQL)
+            .bind(account_id)
+            .bind(event_id)
+            .fetch_optional(&self.read_pool)
+            .await?;
+        Ok(Some(PollToEnd {
+            poll,
+            may_end: may_end.unwrap_or(false),
+        }))
     }
 
     async fn read_polls(
         &self,
         account_id: Uuid,
         starts: &[String],
-        with_voters: bool,
+        reading: Reading,
     ) -> Result<HashMap<String, Poll>, StoreError> {
         let mut polls = HashMap::new();
         let mut current: Option<Counting> = None;
@@ -280,7 +336,7 @@ impl Store {
         while let Some(row) = rows.try_next().await? {
             match row.try_get::<Option<String>, _>("voter")? {
                 None => {
-                    let next = Counting::from_row(&row, with_voters)?;
+                    let next = Counting::from_row(&row, reading)?;
                     if let Some(done) = std::mem::replace(&mut current, next) {
                         polls.insert(done.poll.event_id.clone(), done.finish());
                     }
@@ -319,7 +375,7 @@ impl Store {
         if starts.is_empty() {
             return Ok(());
         }
-        let polls = self.read_polls(account_id, &starts, false).await?;
+        let polls = self.read_polls(account_id, &starts, Reading::Row).await?;
         for row in rows {
             row.poll = described_poll(row)
                 .and_then(|start| polls.get(start))

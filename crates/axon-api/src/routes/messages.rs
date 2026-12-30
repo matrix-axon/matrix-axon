@@ -28,7 +28,7 @@ use super::message_send_receipts;
 /// The only `format` Matrix defines for `formatted_body`.
 const HTML_FORMAT: &str = "org.matrix.custom.html";
 
-async fn include_room_key_withheld(
+pub(super) async fn include_room_key_withheld(
     mut response: ApiResponse<SendResultDto>,
     store: &axon_store::Store,
     account_id: Uuid,

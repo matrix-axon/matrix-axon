@@ -1,5 +1,5 @@
 //! Matrix polls (MSC3381, ADR 0155): the event types, a reader for both wire
-//! forms, and the vote tally.
+//! forms, the content Axon sends, and the vote tally.
 //!
 //! The unstable `org.matrix.msc3381.poll.*` form is what clients send today; the
 //! stable `m.poll.*` form is only allowed in room versions that do not exist
@@ -13,7 +13,10 @@
 
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use crate::link_preview::relation_content;
+use crate::Relation;
 
 /// Poll start types, unstable first.
 pub const START_TYPES: [&str; 2] = ["org.matrix.msc3381.poll.start", "m.poll.start"];
@@ -34,6 +37,15 @@ pub const DISCLOSED_KINDS: [&str; 3] = [
 /// The start event's key holding the poll itself, unstable first. The store's
 /// edit query looks them up in the same order.
 pub const START_BLOCKS: [&str; 2] = ["org.matrix.msc3381.poll.start", "m.poll"];
+
+/// The unstable `kind` of a poll that hides its results until it closes.
+const UNDISCLOSED_KIND: &str = "org.matrix.msc3381.poll.undisclosed";
+
+/// The unstable key for an event's plain text (MSC1767).
+const TEXT: &str = "org.matrix.msc1767.text";
+
+/// The longest list of top answers an end's text names, in bytes.
+const MAX_CLOSING_ANSWERS_BYTES: usize = 1_024;
 
 /// The MSC's limit. Later answers are dropped, so a vote for one is spoiled.
 pub const MAX_ANSWERS: usize = 20;
@@ -180,7 +192,7 @@ fn own_text(content: &Value) -> Option<String> {
 
 /// The plain text of an extensible-events object, in either form.
 fn text(value: &Value) -> Option<&str> {
-    if let Some(text) = value.get("org.matrix.msc1767.text").and_then(Value::as_str) {
+    if let Some(text) = value.get(TEXT).and_then(Value::as_str) {
         return Some(text);
     }
     value.get("m.text")?.as_array()?.iter().find_map(|part| {
@@ -193,6 +205,118 @@ fn text(value: &Value) -> Option<&str> {
 
 fn is_blank(text: &str) -> bool {
     text.trim().is_empty()
+}
+
+/// A poll event for Axon to send, always in the unstable form: the MSC allows the
+/// stable one only in room versions that do not exist yet.
+#[derive(Debug, Clone, Copy)]
+pub enum Outgoing<'a> {
+    /// A new poll.
+    Start {
+        /// The poll, with the answer IDs that votes will name.
+        poll: &'a Definition,
+        /// The message it replies to and the thread it is in.
+        relation: Relation<'a>,
+    },
+    /// The account's vote, which replaces any earlier one.
+    Vote {
+        /// The poll's start event.
+        poll: &'a str,
+        /// The answers picked. Empty withdraws the vote.
+        answers: &'a [String],
+    },
+    /// Closes a poll.
+    End {
+        /// The poll's start event.
+        poll: &'a str,
+        /// What a client that cannot show polls displays. See [`closing_text`].
+        text: &'a str,
+    },
+}
+
+impl Outgoing<'_> {
+    /// The Matrix event type.
+    pub fn event_type(&self) -> &'static str {
+        match self {
+            Self::Start { .. } => START_TYPES[0],
+            Self::Vote { .. } => RESPONSE_TYPES[0],
+            Self::End { .. } => END_TYPES[0],
+        }
+    }
+
+    /// The event's content.
+    pub fn content(&self) -> Value {
+        let refers_to = |start: &str| json!({ "rel_type": "m.reference", "event_id": start });
+        match *self {
+            Self::Start { poll, relation } => {
+                let answers: Vec<Value> = poll
+                    .answers
+                    .iter()
+                    .map(|answer| json!({ "id": answer.id, TEXT: answer.text }))
+                    .collect();
+                let mut content = json!({
+                    TEXT: poll.fallback_text(),
+                    START_BLOCKS[0]: {
+                        "kind": if poll.disclosed { DISCLOSED_KINDS[0] } else { UNDISCLOSED_KIND },
+                        "max_selections": poll.max_selections,
+                        "question": { TEXT: poll.question },
+                        "answers": answers,
+                    },
+                });
+                if let Some(relation) = relation_content(relation) {
+                    content["m.relates_to"] = relation;
+                }
+                content
+            }
+            Self::Vote { poll, answers } => json!({
+                RESPONSE_TYPES[0]: { "answers": answers },
+                "m.relates_to": refers_to(poll),
+            }),
+            Self::End { poll, text } => json!({
+                TEXT: text,
+                END_TYPES[0]: {},
+                "m.relates_to": refers_to(poll),
+            }),
+        }
+    }
+}
+
+/// The text of the end event Axon sends, worded as Element Web does, from each
+/// answer's text and votes. Only other clients show it: Axon never reads an
+/// end's text. `complete` is false when some votes could not be decrypted, and
+/// the text then names no winner.
+pub fn closing_text<'a>(
+    results: impl IntoIterator<Item = (&'a str, u64)>,
+    complete: bool,
+) -> String {
+    const ENDED: &str = "The poll has ended.";
+    if !complete {
+        return ENDED.to_owned();
+    }
+    let mut most = 0;
+    let mut top: Vec<&str> = Vec::new();
+    for (text, votes) in results {
+        if votes > most {
+            most = votes;
+            top.clear();
+        }
+        if votes == most {
+            top.push(text);
+        }
+    }
+    if most == 0 {
+        return format!("{ENDED} No votes were cast.");
+    }
+    let label = if top.len() == 1 {
+        "Top answer"
+    } else {
+        "Top answers"
+    };
+    let answers = top.join(", ");
+    if answers.len() > MAX_CLOSING_ANSWERS_BYTES {
+        return ENDED.to_owned();
+    }
+    format!("{ENDED} {label}: {answers}")
 }
 
 /// Counts votes for one poll. Feed it one response per sender: the latest one
@@ -404,5 +528,95 @@ mod tests {
         assert!(tally.add(&json!({ "m.selections": ["a", 1] })).is_empty());
         assert_eq!(tally.counts(), [2, 1]);
         assert_eq!(tally.voter_count(), 2);
+    }
+
+    #[test]
+    fn a_sent_poll_reads_back_the_same() {
+        for disclosed in [true, false] {
+            let poll = Definition {
+                question: "Lunch?".to_owned(),
+                answers: ["Soup", "Salad"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, text)| Answer {
+                        id: n.to_string(),
+                        text: text.to_owned(),
+                    })
+                    .collect(),
+                disclosed,
+                max_selections: 2,
+            };
+            let start = |relation| {
+                Outgoing::Start {
+                    poll: &poll,
+                    relation,
+                }
+                .content()
+            };
+            let content = start(Relation::default());
+            assert_eq!(Definition::parse(&content), Some(poll.clone()));
+            assert_eq!(
+                start_text(&content).as_deref(),
+                Some("Lunch?\n1. Soup\n2. Salad")
+            );
+            assert!(content.get("m.relates_to").is_none());
+            assert_eq!(
+                start(Relation {
+                    reply_to: Some("$reply"),
+                    thread_root: Some("$root"),
+                })["m.relates_to"],
+                json!({
+                    "rel_type": "m.thread",
+                    "event_id": "$root",
+                    "m.in_reply_to": { "event_id": "$reply" },
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn a_sent_vote_and_end_refer_to_the_poll() {
+        let picked = ["a".to_owned(), "b".to_owned()];
+        for answers in [&picked[..], &[]] {
+            let vote = Outgoing::Vote {
+                poll: "$poll",
+                answers,
+            };
+            assert!(is_response(vote.event_type()));
+            assert_eq!(selections(&vote.content()).as_deref(), Some(answers));
+        }
+        let end = Outgoing::End {
+            poll: "$poll",
+            text: "over",
+        };
+        assert_eq!(
+            (end.event_type(), end.content()),
+            (
+                "org.matrix.msc3381.poll.end",
+                json!({
+                    "org.matrix.msc1767.text": "over",
+                    "org.matrix.msc3381.poll.end": {},
+                    "m.relates_to": { "rel_type": "m.reference", "event_id": "$poll" },
+                })
+            )
+        );
+    }
+
+    #[test]
+    fn closing_text_names_the_top_answers() {
+        for (votes, expected) in [
+            ([0, 0, 0], "The poll has ended. No votes were cast."),
+            ([1, 2, 0], "The poll has ended. Top answer: Salad"),
+            ([2, 1, 2], "The poll has ended. Top answers: Soup, Pie"),
+        ] {
+            let results = ["Soup", "Salad", "Pie"].into_iter().zip(votes);
+            assert_eq!(closing_text(results, true), expected);
+        }
+        assert_eq!(closing_text([("Soup", 1)], false), "The poll has ended.");
+        let long = "x".repeat(MAX_CLOSING_ANSWERS_BYTES + 1);
+        assert_eq!(
+            closing_text([(long.as_str(), 1)], true),
+            "The poll has ended."
+        );
     }
 }

@@ -315,11 +315,15 @@ fn read_app(store: Store) -> axum::Router {
 }
 
 fn read_state(store: Store) -> AppState {
+    sender_state(store, Arc::new(StubSender::ok("$unused:localhost")))
+}
+
+fn sender_state(store: Store, sender: Arc<StubSender>) -> AppState {
     let (live, _rx) = tokio::sync::broadcast::channel(16);
     AppState::new(
         store,
         live,
-        Arc::new(StubSender::ok("$unused:localhost")),
+        sender,
         Arc::new(StubLifecycle::ok(Uuid::nil())),
         Arc::new(StubVerification::ok("$unused-flow")),
         Arc::new(StubTrust::ok()),
