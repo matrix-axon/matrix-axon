@@ -12,7 +12,8 @@
 # Acquisition jobs are often `cancelled`, not `failure`. GitHub's
 # rerun-failed-jobs call re-runs cancelled jobs as well as failed ones, and
 # one call re-runs every such job. A second per-job re-run is refused once
-# the new attempt is active.
+# the new attempt is active. A job cancelled or timed out without the
+# acquisition annotation blocks the retry, so a manual cancel stays cancelled.
 set -euo pipefail
 
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
@@ -43,6 +44,15 @@ while IFS=$'\t' read -r job_id name conclusion; do
     retry_ids+=("$job_id")
     continue
   fi
+  # rerun-failed-jobs also restarts a job cancelled by hand or reported
+  # cancelled after its timeout. Those are not acquisition failures.
+  case "$conclusion" in
+    cancelled | timed_out)
+      echo "cancelled without an acquisition annotation, not retrying: $name ($job_id)"
+      blocking=1
+      continue
+      ;;
+  esac
   case "$name" in
     "Publish GitHub Release" | "Publish Homebrew formula" | "Open winget-pkgs pull requests" | "Attach desktop artifacts to the release")
       continue
@@ -57,7 +67,7 @@ $job_rows
 EOF
 
 if [ "$blocking" -ne 0 ]; then
-  echo "not retrying run $run_id: a job failed after it acquired a runner"
+  echo "not retrying run $run_id: a job failed or was cancelled after it acquired a runner"
   exit 0
 fi
 

@@ -23,7 +23,8 @@ The icon-badge target is baked from `TAURI_ENV_PLATFORM` during that frontend bu
 A `dist` from a plain `pnpm build` leaves it empty, and the shell then refuses to boot rather than claiming a desktop badge.
 `pnpm tauri build`, `pnpm tauri android build`, and `pnpm tauri ios build` run `beforeBuildCommand` and set the variable for the target they are building.
 CI does not cache `clients/web/dist`.
-The jobs that compile the crate run a plain `pnpm build` so the crate has a frontend to embed, and the jobs that ship a bundle build again through the CLI.
+The checks jobs compile the crate after a plain `pnpm build` so the crate has a frontend to embed.
+A push to `main` warms the desktop cache with `pnpm tauri build --no-bundle`, the same compile a tag runs, and the jobs that ship a bundle build again through the CLI.
 
 ## macOS: build for both architectures
 

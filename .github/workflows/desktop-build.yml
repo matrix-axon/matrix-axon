@@ -25,9 +25,10 @@ name: Desktop build
 
 on:
   push:
-    # main compiles the shell and saves the Cargo caches a tag can restore.
-    # It does not bundle, sign, or notarize. A tag cannot restore another
-    # tag's cache, and a tag run restores without saving.
+    # A push to main compiles the shell and saves the Cargo caches a tag can
+    # restore. It does not bundle, sign, or notarize. A manual run on main
+    # still builds the installers. A tag cannot restore another tag's cache,
+    # and a tag run restores without saving.
     branches:
       - main
     tags:
@@ -157,7 +158,7 @@ jobs:
             clients/web/src-tauri/target
           key: desktop-checks-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-checks-cargo-${{ runner.os }}-${{ runner.arch }}-
-          save: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
+          save: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
@@ -271,6 +272,9 @@ jobs:
     if: >-
       ${{ github.event_name != 'pull_request'
       && github.event.inputs.linux != 'false' }}
+    env:
+      # A push to main only warms the cache. A dispatch on main still bundles.
+      CACHE_WARM: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -319,23 +323,21 @@ jobs:
           # the glibc floor this job's pin exists to guarantee.
           key: desktop-linux-jammy-cargo-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-linux-jammy-cargo-
-          save: ${{ github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
         working-directory: clients/web
 
       # A main push only needs the release compile that fills the cache a tag
-      # restores. Bundling, signing, and the installer upload stay on tags and
-      # manual runs.
+      # restores. `tauri build` is what a tag runs, including the
+      # custom-protocol feature and the frontend env the CLI sets. Bundling,
+      # signing, and the installer upload stay on tags and manual runs.
       - name: Compile the shell for the main cache
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        working-directory: clients/web
-        run: |
-          set -euo pipefail
-          pnpm build
-          cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+        if: env.CACHE_WARM == 'true'
+        uses: ./.github/actions/tauri-build
+        with:
+          args: --no-bundle --no-sign
 
       # `pnpm tauri build` runs `pnpm build` itself via `beforeBuildCommand`,
       # which is why pnpm has to be on PATH rather than merely available: the
@@ -347,7 +349,7 @@ jobs:
       # Empty credentials are unset inside the action, which is what keeps
       # "signing by presence" true — see `.github/actions/tauri-build`.
       - name: Build bundles
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: ./.github/actions/tauri-build
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -358,11 +360,11 @@ jobs:
       # shell itself is checked; the AppImage's bundled libraries come from
       # this same image.
       - name: Assert the shell runs on glibc 2.35
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         run: scripts/assert-glibc-floor.sh 2.35 clients/web/src-tauri/target/release/axon
 
       - name: Collect artifacts
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         run: |
           mkdir -p dist-desktop
           for deb in clients/web/src-tauri/target/release/bundle/deb/*.deb; do
@@ -372,7 +374,7 @@ jobs:
           ls -l dist-desktop
 
       - name: Upload
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: axon-desktop-linux
@@ -394,6 +396,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      # A push to main only warms the cache. A dispatch on main still bundles.
+      CACHE_WARM: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -420,23 +425,20 @@ jobs:
             clients/web/src-tauri/target
           key: desktop-windows-cargo-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-windows-cargo-
-          save: ${{ github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
         working-directory: clients/web
 
       - name: Compile the shell for the main cache
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        working-directory: clients/web
-        run: |
-          set -euo pipefail
-          pnpm build
-          cargo build --release --locked --manifest-path src-tauri/Cargo.toml
+        if: env.CACHE_WARM == 'true'
+        uses: ./.github/actions/tauri-build
+        with:
+          args: --no-bundle --no-sign
 
       - name: Set up Windows signing
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: ./.github/actions/windows-signing
         with:
           enabled: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -456,7 +458,7 @@ jobs:
       # run (SIGN_SIGNTOOL set) is the "configured" test; otherwise the overlay
       # is not written and Tauri builds unsigned.
       - name: Write the signing overlay
-        if: github.ref != 'refs/heads/main' && env.SIGN_SIGNTOOL != ''
+        if: env.CACHE_WARM != 'true' && env.SIGN_SIGNTOOL != ''
         shell: pwsh
         run: |
           $overlay = scripts/sign-windows.ps1 overlay
@@ -464,7 +466,7 @@ jobs:
             Add-Content -Path $env:GITHUB_ENV -Encoding utf8
 
       - name: Build bundles
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: ./.github/actions/tauri-build
         with:
           args: ${{ env.TAURI_SIGNING_OVERLAY }}
@@ -483,7 +485,7 @@ jobs:
       # the bundle type beforehand), so the file left behind is unsigned even
       # though what ships is signed. v0.1.10 failed here for that reason.
       - name: Verify the installer and shell signatures
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         shell: pwsh
         run: |
           $installers = @(Get-ChildItem clients/web/src-tauri/target/release/bundle/nsis/*.exe)
@@ -503,7 +505,7 @@ jobs:
           scripts/sign-windows.ps1 verify $shell $installer
 
       - name: Collect artifacts
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         shell: bash
         run: |
           mkdir -p dist-desktop
@@ -511,7 +513,7 @@ jobs:
           ls -l dist-desktop
 
       - name: Upload
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: axon-desktop-windows
@@ -526,6 +528,9 @@ jobs:
     if: >-
       ${{ github.event_name != 'pull_request'
       && github.event.inputs.macos != 'false' }}
+    env:
+      # A push to main only warms the cache. A dispatch on main still bundles.
+      CACHE_WARM: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -579,29 +584,25 @@ jobs:
             clients/web/src-tauri/target
           key: desktop-macos-cargo-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-macos-cargo-
-          save: ${{ github.ref == 'refs/heads/main' }}
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
         working-directory: clients/web
 
-      # `universal-apple-darwin` is a Tauri target, not a rustc triple. The
-      # cache a tag restores is the two slices that bundle compiles.
+      # The tag builds `--target universal-apple-darwin`, which compiles both
+      # slices through the Tauri CLI. Warm that same compile, without a bundle.
       - name: Compile the shell for the main cache
-        if: github.ref == 'refs/heads/main'
-        shell: bash
-        working-directory: clients/web
-        run: |
-          set -euo pipefail
-          pnpm build
-          cargo build --release --locked --manifest-path src-tauri/Cargo.toml --target aarch64-apple-darwin
-          cargo build --release --locked --manifest-path src-tauri/Cargo.toml --target x86_64-apple-darwin
+        if: env.CACHE_WARM == 'true'
+        uses: ./.github/actions/tauri-build
+        with:
+          args: --no-bundle --no-sign --target universal-apple-darwin
 
       # Signing and notarization switch on with the secrets and not before. Left
       # unset, Tauri produces an unsigned bundle rather than failing, which is
       # what makes this lane useful today.
       - name: Build the universal bundle
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: ./.github/actions/tauri-build
         with:
           args: --target universal-apple-darwin
@@ -621,7 +622,7 @@ jobs:
       # quietly single-architecture. This asserts it is not, which costs seconds
       # rather than the second full build a per-slice lane would.
       - name: Assert the binary really is universal
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         run: |
           set -euo pipefail
           app=$(find clients/web/src-tauri/target/universal-apple-darwin/release/bundle/macos \
@@ -648,14 +649,14 @@ jobs:
           esac
 
       - name: Collect artifacts
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         run: |
           mkdir -p dist-desktop
           cp clients/web/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg dist-desktop/
           ls -l dist-desktop
 
       - name: Upload
-        if: github.ref != 'refs/heads/main'
+        if: env.CACHE_WARM != 'true'
         uses: actions/upload-artifact@v7
         with:
           name: axon-desktop-macos

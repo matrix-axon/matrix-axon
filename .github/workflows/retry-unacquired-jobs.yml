@@ -4,8 +4,8 @@
 # would also retry a compile failure. This workflow re-runs only the jobs
 # whose annotation is that acquisition message, for the workflows that request
 # a hosted Mac runner. After that check, one rerun-failed-jobs call re-runs
-# every cancelled acquisition job. GitHub treats those cancelled jobs as
-# failed for that call.
+# the acquisition jobs. A job cancelled or timed out for any other reason
+# blocks the retry, so a manual cancel is not started again.
 #
 # workflow_run uses the workflow file from the default branch, so the retry
 # starts only after this file is on main.

@@ -156,6 +156,55 @@ if [ "$rc" -eq 0 ]; then
   fail "a refused re-run succeeded"
 fi
 
+# A job cancelled for another reason stays cancelled, even beside an
+# acquisition failure. rerun-failed-jobs would otherwise start it again.
+cat >"$work/fx/jobs.json" <<'EOF'
+{"jobs":[
+  {"id":11,"name":"Build for MacOS (Intel and Silicon)","conclusion":"cancelled"},
+  {"id":15,"name":"Build for Linux","conclusion":"cancelled"}
+]}
+EOF
+printf '%s\n' "$acq" >"$work/fx/ann-11.json"
+echo '[]' >"$work/fx/ann-15.json"
+ATTEMPT=1 run
+if [ "$rc" -ne 0 ]; then
+  fail "manual cancel path exited $rc: $(tr '\n' ' ' <"$work/log")"
+fi
+if [ -s "$work/posts" ]; then
+  fail "a job cancelled by hand was retried: $(tr '\n' ' ' <"$work/posts")"
+fi
+if ! grep -q 'cancelled without an acquisition annotation' "$work/log"; then
+  fail "manual cancel was not reported: $(tr '\n' ' ' <"$work/log")"
+fi
+
+# A timeout reported as timed_out is not an acquisition failure.
+cat >"$work/fx/jobs.json" <<'EOF'
+{"jobs":[
+  {"id":11,"name":"Build for MacOS (Intel and Silicon)","conclusion":"cancelled"},
+  {"id":16,"name":"Build for Windows","conclusion":"timed_out"}
+]}
+EOF
+printf '%s\n' "$acq" >"$work/fx/ann-11.json"
+echo '[]' >"$work/fx/ann-16.json"
+ATTEMPT=1 run
+if [ "$rc" -ne 0 ] || [ -s "$work/posts" ]; then
+  fail "timed-out job was retried: rc=$rc $(tr '\n' ' ' <"$work/log")"
+fi
+
+# A cancelled publish job means the run was stopped. Do not start it again.
+cat >"$work/fx/jobs.json" <<'EOF'
+{"jobs":[
+  {"id":11,"name":"Build for MacOS (Intel and Silicon)","conclusion":"cancelled"},
+  {"id":12,"name":"Publish Homebrew formula","conclusion":"cancelled"}
+]}
+EOF
+printf '%s\n' "$acq" >"$work/fx/ann-11.json"
+echo '[]' >"$work/fx/ann-12.json"
+ATTEMPT=1 run
+if [ "$rc" -ne 0 ] || [ -s "$work/posts" ]; then
+  fail "cancelled publish job was retried: rc=$rc $(tr '\n' ' ' <"$work/log")"
+fi
+
 if [ "$failures" -ne 0 ]; then
   echo "$failures failure(s)" >&2
   exit 1
