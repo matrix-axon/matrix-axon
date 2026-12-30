@@ -2,6 +2,7 @@ import { expect, test, type Page, type Request } from '@playwright/test'
 import {
   appUrl,
   expectRoomReady,
+  expectSendsSettled,
   reloadFromInsidePage,
   ROOM_URL,
   storageKey,
@@ -90,7 +91,8 @@ test('an offline send remains retryable with a cached legacy capability', async 
 
   await enableRecovery(page)
   unreachable = true
-  const body = `Offline with a legacy capability (${info.project.name})`
+  // The mock server keeps timeline history between attempts.
+  const body = `Offline with a legacy capability (${info.project.name}, run ${info.repeatEachIndex}, attempt ${info.retry})`
   await compose(page, body)
   const retry = page.getByRole('button', { name: 'Retry', exact: true })
   await expect(retry).toBeVisible()
@@ -102,11 +104,15 @@ test('an offline send remains retryable with a cached legacy capability', async 
   await reloadFromInsidePage(page)
   await expect(retry).toBeVisible()
   await retry.click()
+  // The pending echo already shows the text while the receipt POST is queued.
+  await expect.poll(() => receiptPosts).toBe(1)
+  await expectSendsSettled(page)
   await expect(
     page.getByRole('button', { name: 'Discard', exact: true }),
   ).toHaveCount(0)
   await expect(page.getByText(body, { exact: true })).toHaveCount(1)
   expect(receiptPosts).toBe(1)
+  expect(legacyPosts).toBe(0)
 })
 
 test('an unknown receipt capability permits a send to a legacy server', async ({
