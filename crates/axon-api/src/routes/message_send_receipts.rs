@@ -1,4 +1,4 @@
-//! Durable admission for text and sticker sends with client transaction IDs.
+//! Durable admission for text, sticker and poll sends with client transaction IDs.
 
 use std::{future::Future, sync::Arc};
 
@@ -135,7 +135,7 @@ fn confirmed(event_id: Option<String>) -> SendResponse {
 
 /// Get a message send receipt
 ///
-/// Returns the confirmed event ID for a text or sticker transaction.
+/// Returns the confirmed event ID for a text, sticker or poll transaction.
 /// A missing receipt can be submitted with the original transaction ID.
 /// An unconfirmed receipt stays reserved while sync looks for the event.
 #[utoipa::path(

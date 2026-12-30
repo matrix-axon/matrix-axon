@@ -351,6 +351,27 @@ impl MessageSender for GatewayAdapter {
         .await
     }
 
+    async fn send_poll_event(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event: axon_core::poll::Outgoing<'_>,
+        matrix_txn: Option<&str>,
+    ) -> Result<String, SendError> {
+        run_bounded(
+            self.gateway.interactive_call(account_id),
+            matrix_txn.is_none().then_some(self.send_mutation_timeout),
+            "poll send",
+            self.gateway.send_poll_event(
+                account_id,
+                room_id,
+                event,
+                matrix_txn.map(|txn| (txn, self.send_mutation_timeout)),
+            ),
+        )
+        .await
+    }
+
     async fn send_media(
         &self,
         account_id: Uuid,

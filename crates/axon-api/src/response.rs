@@ -252,6 +252,12 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
+    /// `409 Conflict` — a vote in, or an end of, a poll that has closed (ADR 0155
+    /// section 7). Nothing was sent, so a tracked send gives up its receipt.
+    pub(crate) fn poll_closed() -> Self {
+        Self::new(StatusCode::CONFLICT, "poll_closed", "The poll has closed.").reject_send()
+    }
+
     pub(crate) fn message_send_not_found() -> Self {
         Self::new(
             StatusCode::NOT_FOUND,

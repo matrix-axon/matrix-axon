@@ -56,6 +56,11 @@ Votes have no timeline row of their own.
 A `poll.changed` frame on the live WebSocket names a poll whose result may have changed; it carries no counts, and a client showing that poll reads it again.
 A poll end never has text from its sender, because anyone in the room can send one with any wording.
 
+`POST …/rooms/{room_id}/polls` starts a poll, `POST …/polls/{event_id}/votes` votes in one (an empty `answer_ids` withdraws the vote), and `POST …/polls/{event_id}/end` closes one.
+`GET /v1/capabilities` advertises all three as `polls`.
+They take the same `txn_id` as a text send, with the receipts described under [Delivery confirmation](#delivery-confirmation-for-text-stickers-and-synchronous-media).
+Axon checks a vote or an end against the poll as it has it: `409` `poll_closed` once the poll has ended, `400` for an unknown answer or too many, `403` for an end by someone who neither started the poll nor can redact other people's messages, and `404` for a poll that is redacted, not decrypted or in another room.
+
 The authenticated media download and thumbnail endpoints also resolve custom reaction images whose keys are `mxc://` URLs (MSC4027), without requiring an image pack definition.
 Known left or banned rooms cannot authorize reaction image downloads.
 Reaction media references must be structurally valid MXC URIs of at most 2,048 bytes; malformed and oversized keys do not authorize a fetch.
@@ -417,6 +422,7 @@ Thumbnails and bundled preview images are small and still go through the SDK's b
 ### Delivery confirmation for text, stickers, and synchronous media
 
 The `message_send_receipts` capability advertises `POST …/send-status/{txn_id}` for a text or sticker and `GET …/send-status/{txn_id}` for its outcome.
+Polls, votes and poll ends take their `txn_id` in their own routes, and `GET …/send-status/{txn_id}` reports them too.
 Axon reserves the client transaction in `message_send_receipts` before dispatch and sends the event with Matrix transaction `axon-message-{receipt_id}`.
 Axon releases the reservation after a definite refusal, including a timeout during room lookup or event preparation.
 The same client transaction can retry after a refusal.

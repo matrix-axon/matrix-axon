@@ -216,7 +216,7 @@ Three endpoints under `/v1/accounts/{account_id}/rooms/{room_id}`:
     The receipts treat a `409` as an unknown outcome unless it is marked as a refusal (`reject_send`), so the closed-poll `409` is marked, and has its own error code, `poll_closed`.
   - The receipt's fingerprint is taken from the request, not from the event, whose answer IDs are new on each attempt.
 - The server generates answer IDs.
-- A vote on a poll Axon knows is closed is a `409`.
+- A vote on a poll Axon knows is closed is a `409`, and so is a second end.
   An unknown answer, or more than `max_selections`, is a `400`.
   A vote that crosses with the end event is accepted and then ignored by the rules above.
 - Ending a poll without permission is a `403`.

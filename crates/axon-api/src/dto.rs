@@ -630,7 +630,7 @@ pub struct PollDto {
 }
 
 /// When a poll shows its results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PollKindDto {
     /// While it is open.
@@ -1442,6 +1442,51 @@ pub struct SendStickerRequest {
     pub thread_root: Option<String>,
 }
 
+/// Request body for starting a poll (`POST …/rooms/{room_id}/polls`; ADR 0155).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreatePollRequest {
+    /// Optional client transaction UUID. Keep it across retries of the same send.
+    #[serde(default)]
+    pub txn_id: Option<Uuid>,
+    /// The question, as plain text. Not blank.
+    pub question: String,
+    /// The answers, in order, as plain text. None may be blank. The server gives
+    /// each one its ID, which votes name.
+    #[schema(min_items = 2, max_items = 20)]
+    pub answers: Vec<String>,
+    /// When the poll shows its results. A poll cannot be made disclosed later.
+    pub kind: PollKindDto,
+    /// How many answers one person may pick, from 1 to the number of answers.
+    #[schema(minimum = 1, maximum = 20)]
+    pub max_selections: u64,
+    /// Send as a reply to this event id (`m.in_reply_to`). Optional.
+    #[serde(default)]
+    pub reply_to: Option<String>,
+    /// Send into this thread, identified by its root event id. Optional.
+    #[serde(default)]
+    pub thread_root: Option<String>,
+}
+
+/// Request body for voting in a poll (`POST …/polls/{event_id}/votes`).
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VoteInPollRequest {
+    /// Optional client transaction UUID. Keep it across retries of the same send.
+    #[serde(default)]
+    pub txn_id: Option<Uuid>,
+    /// The IDs of the answers picked, at most the poll's `max_selections`. They
+    /// replace the account's earlier vote. An empty list withdraws it. Repeats
+    /// count once.
+    pub answer_ids: Vec<String>,
+}
+
+/// Optional request body for ending a poll (`POST …/polls/{event_id}/end`).
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct EndPollRequest {
+    /// Optional client transaction UUID. Keep it across retries of the same send.
+    #[serde(default)]
+    pub txn_id: Option<Uuid>,
+}
+
 /// A text or sticker message submitted through the receipt route.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(tag = "kind", content = "message", rename_all = "snake_case")]
@@ -1739,6 +1784,11 @@ pub struct CapabilitiesDto {
     /// Durable transaction receipts for text and sticker sends.
     #[schema(required = false)]
     pub message_send_receipts: bool,
+    /// `POST …/rooms/{room_id}/polls` and its `votes` and `end` routes are
+    /// available, with durable transaction receipts (ADR 0155 section 7). A
+    /// client offers to create, vote in or end a poll only when this is true.
+    #[schema(required = false)]
+    pub polls: bool,
 }
 
 /// Request body for reacting to an event (`POST …/events/{event_id}/reactions`).

@@ -103,6 +103,61 @@ mod tests {
         assert!(!may_affect_poll("m.room.message", &related("m.reference")));
     }
 
+    /// ruma's own types, which Element X uses, read what Axon sends.
+    #[test]
+    fn ruma_reads_the_events_axon_sends() {
+        use axon_core::Relation;
+        use matrix_sdk::ruma::events::poll::start::PollKind;
+        use matrix_sdk::ruma::events::poll::unstable_end::UnstablePollEndEventContent;
+        use matrix_sdk::ruma::events::poll::unstable_response::UnstablePollResponseEventContent;
+        use matrix_sdk::ruma::events::poll::unstable_start::UnstablePollStartEventContent;
+
+        let poll = poll::Definition {
+            question: "Lunch?".to_owned(),
+            answers: vec![poll::Answer {
+                id: "a".to_owned(),
+                text: "Soup".to_owned(),
+            }],
+            disclosed: true,
+            max_selections: 1,
+        };
+        let start = poll::Outgoing::Start {
+            poll: &poll,
+            relation: Relation {
+                reply_to: None,
+                thread_root: Some("$root"),
+            },
+        };
+        let UnstablePollStartEventContent::New(read) =
+            serde_json::from_value(start.content()).expect("start")
+        else {
+            panic!("a new poll");
+        };
+        assert_eq!(read.text.as_deref(), Some("Lunch?\n1. Soup"));
+        assert_eq!(read.poll_start.question.text, "Lunch?");
+        assert_eq!(read.poll_start.answers[0].text, "Soup");
+        assert_eq!(read.poll_start.kind, PollKind::Disclosed);
+        assert!(read.relates_to.is_some());
+
+        let answers = ["a".to_owned()];
+        let vote = poll::Outgoing::Vote {
+            poll: "$poll",
+            answers: &answers,
+        };
+        let read: UnstablePollResponseEventContent =
+            serde_json::from_value(vote.content()).expect("vote");
+        assert_eq!(read.poll_response.answers, answers);
+        assert_eq!(read.relates_to.event_id, "$poll");
+
+        let end = poll::Outgoing::End {
+            poll: "$poll",
+            text: "over",
+        };
+        let read: UnstablePollEndEventContent = serde_json::from_value(end.content()).expect("end");
+        assert_eq!(read.text, "over");
+        assert_eq!(read.relates_to.event_id, "$poll");
+    }
+
     /// Random votes on random polls count the same here as in ruma. The senders'
     /// timestamps are distinct, because on a tie ruma keeps the first response it
     /// is given and ADR 0155 the last one stored.

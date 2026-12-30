@@ -2215,6 +2215,37 @@ impl SdkGateway {
         tracked: Option<(&str, Duration)>,
     ) -> Result<String, GatewayError> {
         let content = sticker_content(sticker, relation)?;
+        self.send_raw_event(account_id, room_id, "m.sticker", content, tracked)
+            .await
+    }
+
+    /// Send a poll, a vote or the end of a poll (ADR 0155 section 7).
+    pub async fn send_poll_event(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event: axon_core::poll::Outgoing<'_>,
+        tracked: Option<(&str, Duration)>,
+    ) -> Result<String, GatewayError> {
+        if let axon_core::poll::Outgoing::Start { relation, .. } = event {
+            message_relates_to(relation)?;
+        }
+        let content = event.content();
+        axon_core::link_preview::check_content(&content).map_err(preview_validation_error)?;
+        self.send_raw_event(account_id, room_id, event.event_type(), content, tracked)
+            .await
+    }
+
+    /// Send one event through the SDK's encryption-aware path. `tracked` is the
+    /// Matrix transaction ID of a send with a receipt, and its deadline.
+    async fn send_raw_event(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event_type: &str,
+        content: Value,
+        tracked: Option<(&str, Duration)>,
+    ) -> Result<String, GatewayError> {
         if let Some((txn, timeout)) = tracked {
             let clock = MediaClock::for_message(timeout);
             let room = clock
@@ -2222,7 +2253,7 @@ impl SdkGateway {
                 .await
                 .map_err(send_rejected)?;
             let send = room
-                .send_raw("m.sticker", content)
+                .send_raw(event_type, content)
                 .with_transaction_id(&OwnedTransactionId::from(txn));
             let sent = send_receipted_event(&room, account_id, send, &clock).await?;
             return Ok(self
@@ -2231,7 +2262,7 @@ impl SdkGateway {
         }
         let room = self.room(account_id, room_id).await?;
         let sent = room
-            .send_raw("m.sticker", content)
+            .send_raw(event_type, content)
             .await
             .map_err(map_send_err(account_id, &room))?;
         Ok(self
@@ -4498,6 +4529,103 @@ mod tests {
         assert_eq!(sends.load(Ordering::SeqCst), 2);
         assert_eq!(send().await.unwrap(), "$sent:localhost");
         plain_server.abort();
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_poll_event_is_sent_as_its_own_type_and_checked_first() {
+        use axon_core::poll::{Answer, Definition, Outgoing};
+        use axum::{extract::Path, routing, Json, Router};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+        use uuid::Uuid;
+
+        let sends = Arc::new(Mutex::new(Vec::new()));
+        let seen = sends.clone();
+        let router = Router::new()
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/join",
+                routing::post(|| async { Json(json!({"room_id":"!preview:localhost"})) }),
+            )
+            .route(
+                "/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn}",
+                routing::put(
+                    move |Path((_, kind, txn)): Path<(String, String, String)>,
+                          Json(content): Json<serde_json::Value>| async move {
+                        seen.lock().unwrap().push((kind, txn, content));
+                        Json(json!({"event_id":"$sent:localhost"}))
+                    },
+                ),
+            );
+        let (room, server) = preview_test_room(router).await;
+        room.update_room_info(|mut info| {
+            info.mark_encryption_state_synced();
+            (info, matrix_sdk_base::RoomInfoNotableUpdateReasons::empty())
+        })
+        .await;
+        let store = axon_store::Store::connect(&std::env::var("DATABASE_URL").unwrap(), 5)
+            .await
+            .unwrap();
+        let manager =
+            crate::manager::ClientManager::new(store.clone(), axon_core::SyncConfig::default());
+        let account_id = Uuid::new_v4();
+        manager.inject_for_test(account_id, room.client()).await;
+        let (live, _) = tokio::sync::broadcast::channel(16);
+        let gateway = super::SdkGateway::new(manager, store, live);
+        let send = |event, tracked| {
+            gateway.send_poll_event(account_id, room.room_id().as_str(), event, tracked)
+        };
+
+        let end = Outgoing::End {
+            poll: "$poll",
+            text: "over",
+        };
+        let tracked = Some(("axon-test-txn", Duration::from_secs(5)));
+        assert_eq!(send(end, tracked).await.unwrap(), "$sent:localhost");
+        assert_eq!(send(end, None).await.unwrap(), "$sent:localhost");
+        {
+            let sent = sends.lock().unwrap();
+            assert_eq!(sent.len(), 2);
+            assert_eq!(sent[0].1, "axon-test-txn");
+            for (kind, _, content) in sent.iter() {
+                assert_eq!(kind, "org.matrix.msc3381.poll.end");
+                assert_eq!(content, &end.content());
+            }
+        }
+
+        let poll = |question: String| Definition {
+            question,
+            answers: vec![Answer {
+                id: "a".into(),
+                text: "Soup".into(),
+            }],
+            disclosed: true,
+            max_selections: 1,
+        };
+        // The text is in the event twice, so half the budget is too much.
+        let long = poll("x".repeat(21_000));
+        let too_large = Outgoing::Start {
+            poll: &long,
+            relation: Relation::default(),
+        };
+        assert!(matches!(
+            send(too_large, tracked).await,
+            Err(GatewayError::EventTooLarge)
+        ));
+        let short = poll("Lunch?".into());
+        let bad_reply = Outgoing::Start {
+            poll: &short,
+            relation: Relation {
+                reply_to: Some("nope"),
+                thread_root: None,
+            },
+        };
+        assert!(matches!(
+            send(bad_reply, tracked).await,
+            Err(GatewayError::Invalid(_))
+        ));
+        assert_eq!(sends.lock().unwrap().len(), 2);
         server.abort();
     }
 

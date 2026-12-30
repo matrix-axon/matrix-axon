@@ -7025,6 +7025,533 @@
         }
       }
     },
+    "/v1/accounts/{account_id}/rooms/{room_id}/polls": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Create a poll",
+        "description": "Start a poll in a room, or in a thread with `thread_root`. The server gives\neach answer its ID. Votes are not anonymous, whatever the poll's `kind`.",
+        "operationId": "create_poll",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Poll sent, or the event ID of a confirmed replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_SendResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A blank question or answer, fewer than 2 or more than 20 answers, a `max_selections` out of range, or a malformed event ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account may not send this in the room",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Account or room not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "event_too_large: the question and answers do not fit in one event. Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying, when supplied"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Send deadline exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/end": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "End a poll",
+        "description": "Close a poll for everyone. Allowed for whoever started it and for anyone with\nthe power to redact other people's messages in the room. The event carries a\nshort text naming the top answers, for clients that cannot show polls.",
+        "operationId": "end_poll",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "path",
+            "description": "Matrix event id of the poll's start",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EndPollRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Poll ended, or the event ID of a confirmed replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_SendResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account did not start the poll and cannot redact other people's messages, or may not send this in the room",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such poll in this room, or it is redacted or not decrypted; or the account or room is not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "poll_closed: the poll has already ended and nothing was sent. cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying, when supplied"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Send deadline exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/votes": {
+      "post": {
+        "tags": [
+          "messages"
+        ],
+        "summary": "Vote in a poll",
+        "description": "Send the account's vote, which replaces its earlier one. An empty\n`answer_ids` withdraws the vote. A vote that crosses with the poll's end is\naccepted here and then does not count.",
+        "operationId": "vote_in_poll",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Axon account id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "room_id",
+            "in": "path",
+            "description": "Matrix room id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "event_id",
+            "in": "path",
+            "description": "Matrix event id of the poll's start",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VoteInPollRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Vote sent, or the event ID of a confirmed replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_SendResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An answer the poll does not have, or more than its `max_selections`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, malformed, or revoked bearer token",
+            "headers": {
+              "WWW-Authenticate": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error=\"invalid_token\"` for an unknown or revoked token."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The account may not send this in the room",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such poll in this room, or it is redacted or not decrypted; or the account or room is not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "poll_closed: the poll has ended and nothing was sent. cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SendConflictResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "event_too_large: the vote does not fit in one event. Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Homeserver rate limit refused the send. Retry-After gives the wait when supplied.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying, when supplied"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream homeserver error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Account not reachable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Send deadline exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/accounts/{account_id}/rooms/{room_id}/power_levels": {
       "get": {
         "tags": [
@@ -8042,7 +8569,7 @@
           "messages"
         ],
         "summary": "Get a message send receipt",
-        "description": "Returns the confirmed event ID for a text or sticker transaction.\nA missing receipt can be submitted with the original transaction ID.\nAn unconfirmed receipt stays reserved while sync looks for the event.",
+        "description": "Returns the confirmed event ID for a text, sticker or poll transaction.\nA missing receipt can be submitted with the original transaction ID.\nAn unconfirmed receipt stays reserved while sync looks for the event.",
         "operationId": "get_message_send_receipt",
         "parameters": [
           {
@@ -14053,6 +14580,10 @@
                 "type": "boolean",
                 "description": "Durable transaction receipts for text and sticker sends."
               },
+              "polls": {
+                "type": "boolean",
+                "description": "`POST …/rooms/{room_id}/polls` and its `votes` and `end` routes are\navailable, with durable transaction receipts (ADR 0155 section 7). A\nclient offers to create, vote in or end a poll only when this is true."
+              },
               "send_media_async": {
                 "type": "boolean",
                 "description": "`POST …/send-media/async` and its status route are available (ADR\n0143 section 1). A server without this field has neither, so a client\nsends media with `POST …/send-media` then. The schema marks it\noptional because a server that predates it answers without it."
@@ -18573,6 +19104,10 @@
             "type": "boolean",
             "description": "Durable transaction receipts for text and sticker sends."
           },
+          "polls": {
+            "type": "boolean",
+            "description": "`POST …/rooms/{room_id}/polls` and its `votes` and `end` routes are\navailable, with durable transaction receipts (ADR 0155 section 7). A\nclient offers to create, vote in or end a poll only when this is true."
+          },
           "send_media_async": {
             "type": "boolean",
             "description": "`POST …/send-media/async` and its status route are available (ADR\n0143 section 1). A server without this field has neither, so a client\nsends media with `POST …/send-media` then. The schema marks it\noptional because a server that predates it answers without it."
@@ -18678,6 +19213,64 @@
           }
         },
         "additionalProperties": false
+      },
+      "CreatePollRequest": {
+        "type": "object",
+        "description": "Request body for starting a poll (`POST …/rooms/{room_id}/polls`; ADR 0155).",
+        "required": [
+          "question",
+          "answers",
+          "kind",
+          "max_selections"
+        ],
+        "properties": {
+          "answers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The answers, in order, as plain text. None may be blank. The server gives\neach one its ID, which votes name.",
+            "maxItems": 20,
+            "minItems": 2
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PollKindDto",
+            "description": "When the poll shows its results. A poll cannot be made disclosed later."
+          },
+          "max_selections": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many answers one person may pick, from 1 to the number of answers.",
+            "maximum": 20,
+            "minimum": 1
+          },
+          "question": {
+            "type": "string",
+            "description": "The question, as plain text. Not blank."
+          },
+          "reply_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send as a reply to this event id (`m.in_reply_to`). Optional."
+          },
+          "thread_root": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Send into this thread, identified by its root event id. Optional."
+          },
+          "txn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional client transaction UUID. Keep it across retries of the same send."
+          }
+        }
       },
       "CreateRoomRequestDto": {
         "type": "object",
@@ -19590,6 +20183,20 @@
             }
           }
         ]
+      },
+      "EndPollRequest": {
+        "type": "object",
+        "description": "Optional request body for ending a poll (`POST …/polls/{event_id}/end`).",
+        "properties": {
+          "txn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional client transaction UUID. Keep it across retries of the same send."
+          }
+        }
       },
       "ErrorBody": {
         "type": "object",
@@ -24544,6 +25151,30 @@
           "insecure_source",
           "mismatched_sender"
         ]
+      },
+      "VoteInPollRequest": {
+        "type": "object",
+        "description": "Request body for voting in a poll (`POST …/polls/{event_id}/votes`).",
+        "required": [
+          "answer_ids"
+        ],
+        "properties": {
+          "answer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of the answers picked, at most the poll's `max_selections`. They\nreplace the account's earlier vote. An empty list withdraws it. Repeats\ncount once."
+          },
+          "txn_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Optional client transaction UUID. Keep it across retries of the same send."
+          }
+        }
       }
     },
     "securitySchemes": {

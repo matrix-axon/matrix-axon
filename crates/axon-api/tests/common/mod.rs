@@ -229,6 +229,12 @@ pub enum Call {
         reply_to: Option<String>,
         thread_root: Option<String>,
     },
+    Poll {
+        account_id: Uuid,
+        room_id: String,
+        event_type: &'static str,
+        content: serde_json::Value,
+    },
     Send {
         account_id: Uuid,
         room_id: String,
@@ -2615,6 +2621,25 @@ impl MessageSender for StubSender {
             sticker: sticker.clone(),
             reply_to: relation.reply_to.map(str::to_owned),
             thread_root: relation.thread_root.map(str::to_owned),
+        });
+        self.outcome.to_result()
+    }
+
+    async fn send_poll_event(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        event: axon_core::poll::Outgoing<'_>,
+        matrix_txn: Option<&str>,
+    ) -> Result<String, SendError> {
+        if let Some(txn) = matrix_txn {
+            self.txn_ids.lock().unwrap().push(Some(txn.to_owned()));
+        }
+        self.calls.lock().unwrap().push(Call::Poll {
+            account_id,
+            room_id: room_id.into(),
+            event_type: event.event_type(),
+            content: event.content(),
         });
         self.outcome.to_result()
     }

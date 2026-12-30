@@ -1509,6 +1509,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/rooms/{room_id}/polls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a poll
+         * @description Start a poll in a room, or in a thread with `thread_root`. The server gives
+         *     each answer its ID. Votes are not anonymous, whatever the poll's `kind`.
+         */
+        post: operations["create_poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a poll
+         * @description Close a poll for everyone. Allowed for whoever started it and for anyone with
+         *     the power to redact other people's messages in the room. The event carries a
+         *     short text naming the top answers, for clients that cannot show polls.
+         */
+        post: operations["end_poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/votes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Vote in a poll
+         * @description Send the account's vote, which replaces its earlier one. An empty
+         *     `answer_ids` withdraws the vote. A vote that crosses with the poll's end is
+         *     accepted here and then does not count.
+         */
+        post: operations["vote_in_poll"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/rooms/{room_id}/power_levels": {
         parameters: {
             query?: never;
@@ -1718,7 +1783,7 @@ export interface paths {
         };
         /**
          * Get a message send receipt
-         * @description Returns the confirmed event ID for a text or sticker transaction.
+         * @description Returns the confirmed event ID for a text, sticker or poll transaction.
          *     A missing receipt can be submitted with the original transaction ID.
          *     An unconfirmed receipt stays reserved while sync looks for the event.
          */
@@ -3420,6 +3485,12 @@ export interface components {
                 media_upload_kinds?: components["schemas"]["MediaUploadKindDto"][];
                 /** @description Durable transaction receipts for text and sticker sends. */
                 message_send_receipts?: boolean;
+                /**
+                 * @description `POST …/rooms/{room_id}/polls` and its `votes` and `end` routes are
+                 *     available, with durable transaction receipts (ADR 0155 section 7). A
+                 *     client offers to create, vote in or end a poll only when this is true.
+                 */
+                polls?: boolean;
                 /**
                  * @description `POST …/send-media/async` and its status route are available (ADR
                  *     0143 section 1). A server without this field has neither, so a client
@@ -5613,6 +5684,12 @@ export interface components {
             /** @description Durable transaction receipts for text and sticker sends. */
             message_send_receipts?: boolean;
             /**
+             * @description `POST …/rooms/{room_id}/polls` and its `votes` and `end` routes are
+             *     available, with durable transaction receipts (ADR 0155 section 7). A
+             *     client offers to create, vote in or end a poll only when this is true.
+             */
+            polls?: boolean;
+            /**
              * @description `POST …/send-media/async` and its status route are available (ADR
              *     0143 section 1). A server without this field has neither, so a client
              *     sends media with `POST …/send-media` then. The schema marks it
@@ -5665,6 +5742,32 @@ export interface components {
             /** @description Canonical Matrix user ID the completed OAuth session must belong to. */
             expected_user_id: string;
             presentation: components["schemas"]["MatrixOAuthQrPresentation"];
+        };
+        /** @description Request body for starting a poll (`POST …/rooms/{room_id}/polls`; ADR 0155). */
+        CreatePollRequest: {
+            /**
+             * @description The answers, in order, as plain text. None may be blank. The server gives
+             *     each one its ID, which votes name.
+             */
+            answers: string[];
+            /** @description When the poll shows its results. A poll cannot be made disclosed later. */
+            kind: components["schemas"]["PollKindDto"];
+            /**
+             * Format: int64
+             * @description How many answers one person may pick, from 1 to the number of answers.
+             */
+            max_selections: number;
+            /** @description The question, as plain text. Not blank. */
+            question: string;
+            /** @description Send as a reply to this event id (`m.in_reply_to`). Optional. */
+            reply_to?: string | null;
+            /** @description Send into this thread, identified by its root event id. Optional. */
+            thread_root?: string | null;
+            /**
+             * Format: uuid
+             * @description Optional client transaction UUID. Keep it across retries of the same send.
+             */
+            txn_id?: string | null;
         };
         /**
          * @description Request body for creating a room (`POST …/rooms`; ADR 0068 M19c) — the
@@ -6091,6 +6194,14 @@ export interface components {
         } | {
             /** @enum {string} */
             status: "cancelled";
+        };
+        /** @description Optional request body for ending a poll (`POST …/polls/{event_id}/end`). */
+        EndPollRequest: {
+            /**
+             * Format: uuid
+             * @description Optional client transaction UUID. Keep it across retries of the same send.
+             */
+            txn_id?: string | null;
         };
         /**
          * @description The error body shape: a machine-readable `code` and a human-readable
@@ -8890,6 +9001,20 @@ export interface components {
          * @enum {string}
          */
         VerificationLevelDto: "unverified_identity" | "verification_violation" | "unsigned_device" | "missing_device" | "insecure_source" | "mismatched_sender";
+        /** @description Request body for voting in a poll (`POST …/polls/{event_id}/votes`). */
+        VoteInPollRequest: {
+            /**
+             * @description The IDs of the answers picked, at most the poll's `max_selections`. They
+             *     replace the account's earlier vote. An empty list withdraws it. Repeats
+             *     count once.
+             */
+            answer_ids: string[];
+            /**
+             * Format: uuid
+             * @description Optional client transaction UUID. Keep it across retries of the same send.
+             */
+            txn_id?: string | null;
+        };
     };
     responses: never;
     parameters: never;
@@ -13883,6 +14008,370 @@ export interface operations {
                 headers: {
                     /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
                     "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    create_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePollRequest"];
+            };
+        };
+        responses: {
+            /** @description Poll sent, or the event ID of a confirmed replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_SendResultDto"];
+                };
+            };
+            /** @description A blank question or answer, fewer than 2 or more than 20 answers, a `max_selections` out of range, or a malformed event ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account may not send this in the room */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account or room not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendConflictResponse"];
+                };
+            };
+            /** @description event_too_large: the question and answers do not fit in one event. Nothing was sent. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before retrying, when supplied */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upstream homeserver error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account not reachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Send deadline exceeded */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    end_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+                /** @description Matrix event id of the poll's start */
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": null | components["schemas"]["EndPollRequest"];
+            };
+        };
+        responses: {
+            /** @description Poll ended, or the event ID of a confirmed replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_SendResultDto"];
+                };
+            };
+            /** @description Malformed request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account did not start the poll and cannot redact other people's messages, or may not send this in the room */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such poll in this room, or it is redacted or not decrypted; or the account or room is not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description poll_closed: the poll has already ended and nothing was sent. cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendConflictResponse"];
+                };
+            };
+            /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before retrying, when supplied */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upstream homeserver error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account not reachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Send deadline exceeded */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    vote_in_poll: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+                /** @description Matrix room id */
+                room_id: string;
+                /** @description Matrix event id of the poll's start */
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoteInPollRequest"];
+            };
+        };
+        responses: {
+            /** @description Vote sent, or the event ID of a confirmed replay */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_SendResultDto"];
+                };
+            };
+            /** @description An answer the poll does not have, or more than its `max_selections` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The account may not send this in the room */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such poll in this room, or it is redacted or not decrypted; or the account or room is not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description poll_closed: the poll has ended and nothing was sent. cross_signing_not_set_up, own_device_not_cross_signed or verified_user_changed_identity (with user_ids): the account excludes insecure devices and a trust requirement refused the send (ADR 0136). Nothing was sent. A transaction can also conflict with existing content or return send_outcome_unconfirmed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SendConflictResponse"];
+                };
+            };
+            /** @description event_too_large: the vote does not fit in one event. Nothing was sent. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Homeserver rate limit refused the send. Retry-After gives the wait when supplied. */
+            429: {
+                headers: {
+                    /** @description Seconds to wait before retrying, when supplied */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Upstream homeserver error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account not reachable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Send deadline exceeded */
+            504: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
