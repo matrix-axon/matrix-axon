@@ -1,6 +1,5 @@
 import { useLocation } from 'preact-iso'
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { textWithSpoilersWithheld } from '../linked-events'
 import {
   currentRoomFromPath,
   hasNarrowingFilter,
@@ -25,6 +24,7 @@ import { goBack, appUrl } from '../app-base'
 import {
   SearchContextMessages,
   SearchContextStatus,
+  searchMessageText,
   useSearchResultContext,
 } from './SearchResultContext'
 import {
@@ -527,12 +527,7 @@ function SearchHit({
   )
   const segments = event.redacted
     ? [{ text: 'message deleted', hit: false }]
-    : highlightSnippet(
-        textWithSpoilersWithheld(event.content, { preserveLineBreaks: true }) ??
-          event.body ??
-          '',
-        terms,
-      )
+    : highlightSnippet(searchMessageText(event), terms)
   const rootId = threadRootId(event)
   const href = appUrl(
     rootId === null

@@ -119,6 +119,7 @@ around the first term hit, ellipsized, with matches wrapped in `<mark>`.
 Matching is case-insensitive per term, treating quoted phrases as units.
 
 The snippet renders the event's plain-text `body` or extracts plain text from sanitized HTML when it needs to withhold spoilers.
+The preview omits quoted reply fallbacks and separates adjacent table cells in spoiler-safe text.
 The search terms are highlighted in the resulting text.
 Media events fall back to their filename body, and redacted events render as deleted.
 
@@ -128,6 +129,7 @@ Media events fall back to their filename body, and redacted events render as del
 As each result comes into view, the client reads a small window on either side from the same account's room timeline, including for hits within threads.
 It shows up to two nearby messages on each side in timeline order, with the match highlighted between them.
 Nearby messages use their full plain text, including line breaks, with spoilers withheld.
+Poll starts appear in context using the poll text Axon includes in the event body.
 The reads use display ordering for bridge history, anchor the forward page by event ID, and locate the exact hit in the older date page.
 If a window is unavailable, the match and any context from the other side remain visible.
 When an older server returns the latest page for a forward request, the client treats the newer side as unavailable.

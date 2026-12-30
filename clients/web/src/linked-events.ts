@@ -161,6 +161,11 @@ export function textWithSpoilersWithheld(
   for (const reply of root.querySelectorAll('mx-reply')) reply.remove()
   for (const spoiler of root.querySelectorAll('[data-mx-spoiler], .spoiler'))
     spoiler.replaceWith('[spoiler]')
+  // Adjacent table cells need a separator when the markup is reduced to text.
+  for (const cell of root.querySelectorAll(
+    'td + td, td + th, th + td, th + th',
+  ))
+    cell.prepend(' ')
   if (preserveLineBreaks) return multilineText(root)
   for (const breakLine of root.querySelectorAll('br'))
     breakLine.replaceWith(' ')

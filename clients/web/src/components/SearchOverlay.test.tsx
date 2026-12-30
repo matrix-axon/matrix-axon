@@ -275,13 +275,23 @@ describe('SearchOverlay', () => {
     const older = [
       tiedAfter,
       match,
-      hit('$before-near', 'Immediately before').event,
+      {
+        ...hit('$before-near', 'When should we deploy?').event,
+        type: 'm.poll.start',
+      },
       hit('$before-far', 'Further before').event,
       hit('$before-outside', 'Outside the older window').event,
     ]
     const newer = [
       hit('$after-outside', 'Outside the newer window').event,
-      hit('$after-near', 'Next after the tied message').event,
+      {
+        ...hit('$after-near', 'Who is on call?').event,
+        type: 'org.matrix.msc3381.poll.start',
+      },
+      {
+        ...hit('$poll-response', '').event,
+        type: 'org.matrix.msc3381.poll.response',
+      },
       tiedAfter,
     ]
     const reads: URLSearchParams[] = []
@@ -331,13 +341,11 @@ describe('SearchOverlay', () => {
       within(before)
         .getAllByRole('listitem')
         .map((item) => item.textContent),
-    ).toEqual(['@bob Further before', '@bob Immediately before'])
+    ).toEqual(['@bob Further before', '@bob When should we deploy?'])
     if (bridgeMoved) {
       await findByText('Some context is unavailable.')
       expect(
-        queryByText(
-          /After the match at the same timestamp|Next after the tied message/,
-        ),
+        queryByText(/After the match at the same timestamp|Who is on call\?/),
       ).toBeNull()
     } else {
       const after = await findByRole('list', {
@@ -349,7 +357,7 @@ describe('SearchOverlay', () => {
           .map((item) => item.textContent),
       ).toEqual([
         '@bob After the match at the same timestamp',
-        '@bob Next after the tied message',
+        '@bob Who is on call?',
       ])
     }
     expect(reads.map((query) => query.get('display_order'))).toEqual([
@@ -449,7 +457,7 @@ describe('SearchOverlay', () => {
       content: {
         format: 'org.matrix.custom.html',
         formatted_body:
-          'needle match <span data-mx-spoiler>private ending</span>',
+          '<table><tr><th>needle</th><td>match <span data-mx-spoiler>private ending</span></td></tr></table>',
       },
     }
     const redacted = {
@@ -461,7 +469,7 @@ describe('SearchOverlay', () => {
       content: {
         format: 'org.matrix.custom.html',
         formatted_body:
-          '<p>First line<br>Second line <span data-mx-spoiler>spoiler body</span></p><p>Third line</p>',
+          '<p>First line<br>Second line <span data-mx-spoiler>spoiler body</span></p><table><tr><td>Alice</td><td>42</td></tr><tr><td>Bob</td><td>17</td></tr></table>',
       },
     }
     const readContext = vi.fn(({ request }: { request: Request }) => {
@@ -498,11 +506,37 @@ describe('SearchOverlay', () => {
       name: 'Messages before the match',
     })
     expect(before.textContent).toContain(
-      'First line\nSecond line [spoiler]\nThird line',
+      'First line\nSecond line [spoiler]\nAlice 42\nBob 17',
     )
     expect(queryByText(/spoiler body|redacted body/)).toBeNull()
     await findByText('Some context is unavailable.')
     expect(getByRole('link', { name: /needle match/ })).toBeTruthy()
+  })
+
+  it('omits the quoted fallback from a matching reply', async () => {
+    const match = {
+      ...hit(
+        '$reply',
+        '> <@alice:hs> quoted needle\n> More quoted text\n\nMy reply',
+      ).event,
+      content: {
+        'm.relates_to': { 'm.in_reply_to': { event_id: '$original' } },
+      },
+    }
+    server.use(
+      searchHandler({
+        '': {
+          results: [{ score: 1, event: match }],
+          total: 1,
+          next_cursor: null,
+        },
+      }),
+    )
+    history.replaceState(null, '', '/?search=all:true+needle')
+    const { findByRole } = render(<App services={testServices()} />)
+    const link = await findByRole('link', { name: /My reply/ })
+    expect(link.querySelector('.search-hit-body')?.textContent).toBe('My reply')
+    expect(link.querySelector('mark')).toBeNull()
   })
 
   it('aborts in-flight context reads when the toggle is switched off', async () => {

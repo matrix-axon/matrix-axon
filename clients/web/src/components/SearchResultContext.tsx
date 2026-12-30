@@ -33,7 +33,16 @@ function isContextMessage(event: EventDto): boolean {
     !event.redacted &&
     (event.type === 'm.room.message' ||
       event.type === 'm.sticker' ||
-      event.type === 'm.room.encrypted')
+      event.type === 'm.room.encrypted' ||
+      event.type === 'm.poll.start' ||
+      event.type === 'org.matrix.msc3381.poll.start')
+  )
+}
+
+export function searchMessageText(event: EventDto): string {
+  return (
+    textWithSpoilersWithheld(event.content, { preserveLineBreaks: true }) ??
+    withoutReplyFallback(event.body ?? '', event.content ?? {})
   )
 }
 
@@ -175,10 +184,7 @@ export function SearchContextMessages({
   return (
     <ul class="search-context-messages" aria-label={label} role="list">
       {messages.map((event) => {
-        const body =
-          textWithSpoilersWithheld(event.content, {
-            preserveLineBreaks: true,
-          }) ?? withoutReplyFallback(event.body ?? '', event.content ?? {})
+        const body = searchMessageText(event)
         return (
           <li key={event.event_id}>
             <strong>{localpart(event.sender)}</strong>{' '}
