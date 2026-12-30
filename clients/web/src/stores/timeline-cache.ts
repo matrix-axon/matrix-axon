@@ -2,6 +2,7 @@ import type { SendOutbox } from './send-outbox'
 import type { ApiClient } from '../api/client'
 import type { MediaService } from '../media/media-service'
 import type { MediaSendSupport } from './capabilities'
+import type { PollHolder, PollsStore } from './polls'
 import {
   createTimelineStore,
   type EventDto,
@@ -46,7 +47,7 @@ export const TIMELINE_STORE_LIMIT = 30
  * Live ingest only means the newest messages are usually painted before that
  * merge lands, not that the merge can be skipped.
  */
-export interface TimelineStoreCache {
+export interface TimelineStoreCache extends PollHolder {
   /**
    * The warm store for a room, or a fresh one. Marks it most recently used;
    * the caller still owns the gap-fill (see the note above).
@@ -126,6 +127,7 @@ export function createTimelineStoreCache(
   limit: number = TIMELINE_STORE_LIMIT,
   support?: MediaSendSupport,
   outbox?: SendOutbox,
+  polls?: PollsStore,
 ): TimelineStoreCache {
   /**
    * Insertion order is LRU order: a hit re-inserts, so the oldest live entry
@@ -204,6 +206,7 @@ export function createTimelineStoreCache(
         undefined,
         support,
         outbox,
+        polls,
       )
       store.watchOutboxGrant()
       stores.set(key, store)
@@ -240,6 +243,20 @@ export function createTimelineStoreCache(
         // Shown as it arrives, so not a row the next open was spared.
         store.takeLiveAppended()
       }
+    },
+
+    holdsPoll(ref) {
+      return (
+        stores
+          .get(`${ref.accountId}\0${ref.roomId}`)
+          ?.holdsPoll(ref.eventId) === true
+      )
+    },
+
+    applyPoll(ref, poll) {
+      stores
+        .get(`${ref.accountId}\0${ref.roomId}`)
+        ?.applyPoll(ref.eventId, poll)
     },
 
     forgetAccount(accountId) {

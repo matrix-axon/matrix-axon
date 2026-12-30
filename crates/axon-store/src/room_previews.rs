@@ -78,11 +78,9 @@ impl FromRow<'_, PgRow> for RoomPreview {
 /// votes as rows of their own), then the newest of them that is a non-state
 /// `m.room.message` or poll start, not redacted, whose body after its latest
 /// edit has a non-space character. `isPreviewEvent` in the web client applies
-/// the same rule to live events, except that it does not accept poll starts
-/// yet: an open web client previews a new poll only after it refreshes its room
-/// list. The redaction match and the edit lateral are the timeline's own
-/// fragments, so a preview never disagrees with the row the user sees on
-/// opening the room.
+/// the same rule to live events. The redaction match and the edit lateral are
+/// the timeline's own fragments, so a preview never disagrees with the row the
+/// user sees on opening the room.
 ///
 /// `$1`/`$2` are parallel `uuid[]`/`text[]` arrays of the requested rooms,
 /// `$3` the scan limit and `$4` the body cap. Rows come back in request order;

@@ -5,6 +5,7 @@ import {
   withoutReplyFallback,
 } from '../linked-events'
 import { localRoomPath } from '../matrix-to'
+import { pollText } from '../polls'
 import type { MembersStore } from '../stores/members'
 import type { EventDto } from '../stores/timeline'
 import { SenderMismatchWarning } from './SenderMismatchWarning'
@@ -115,6 +116,8 @@ function pinnedMessagePreview(event: EventDto): string {
   if (event.type === 'm.room.encrypted' && event.content == null) {
     return 'Message could not be decrypted'
   }
+  const poll = pollText(event)
+  if (poll !== null) return poll
   const content = event.content as Record<string, unknown> | null | undefined
   const body =
     event.body ?? (typeof content?.body === 'string' ? content.body : '')

@@ -16,6 +16,13 @@ export interface ReceiptCandidate {
   /** The thread this event belongs to, or `null` for the main timeline. */
   threadRoot: string | null
   /**
+   * A thread member that no thread summary counts, such as a poll's closing row
+   * (ADR 0155). Nothing shows its thread as unread for it, so holding the
+   * receipt below it would leave a badge the reader cannot explain. It is read
+   * once nothing else in the room is unread.
+   */
+  uncounted?: boolean
+  /**
    * The redaction the server folded onto this event, and where it arrived
    * (#1273). Both or neither: a row cached before the server reported the
    * arrival order contributes no redaction position.
@@ -181,7 +188,8 @@ export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
   }
   const isRead = (event: ReceiptCandidate): boolean =>
     event.threadRoot !== null &&
-    (readThrough.get(event.threadRoot) ?? -1) >= event.arrival_order
+    (event.uncounted === true ||
+      (readThrough.get(event.threadRoot) ?? -1) >= event.arrival_order)
 
   const above: readonly ReceiptCandidate[] = input.loaded.filter(
     (event) =>

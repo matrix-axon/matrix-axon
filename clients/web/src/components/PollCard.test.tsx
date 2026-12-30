@@ -1,0 +1,212 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/preact'
+import { HttpResponse, http } from 'msw'
+import { setupServer } from 'msw/node'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { PollDto } from '../polls'
+import { ServicesContext } from '../services'
+import type { MembersStore } from '../stores/members'
+import type { TimelineEvent } from '../stores/timeline'
+import {
+  closedPollDto,
+  END_LIE,
+  pollDto,
+  pollEnd,
+  pollStart,
+} from '../test/polls'
+import { TEST_BASE_URL, testServices } from '../test/services'
+import { EventBody } from './EventBody'
+import { PinnedMessageList } from './PinnedMessages'
+
+const server = setupServer()
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
+afterEach(() => {
+  cleanup()
+  server.resetHandlers()
+})
+afterAll(() => server.close())
+
+async function show(event: TimelineEvent, canVote = true) {
+  const votes: string[][] = []
+  server.use(
+    http.get(`${TEST_BASE_URL}/v1/capabilities`, () =>
+      HttpResponse.json({ data: { polls: canVote } }),
+    ),
+    http.post(
+      `${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/votes`,
+      async ({ request }) => {
+        const body = (await request.json()) as { answer_ids: string[] }
+        votes.push(body.answer_ids)
+        return HttpResponse.json({ data: { event_id: '$vote' } })
+      },
+    ),
+    http.get(`${TEST_BASE_URL}/v1/accounts/:a/events/:e/poll`, () =>
+      HttpResponse.json({
+        data: pollDto({
+          answers: [
+            { id: 'red', text: 'Red', count: 3, voters: ['@bob:hs', '@cy:hs'] },
+            { id: 'blue', text: 'Blue', count: 0, voters: [] },
+          ],
+        }),
+      }),
+    ),
+  )
+  const services = testServices({ token: 't' })
+  services.capabilities.refresh()
+  await waitFor(() => expect(services.capabilities.polls.value).toBe(canVote))
+  const view = (shown: TimelineEvent) => (
+    <ServicesContext.Provider value={services}>
+      <EventBody
+        event={shown}
+        resolveName={(id) => (id === '@bob:hs' ? 'Bob' : id)}
+      />
+    </ServicesContext.Provider>
+  )
+  const { rerender } = render(view(event))
+  return { votes, update: (next: TimelineEvent) => rerender(view(next)) }
+}
+
+const card = (poll: Partial<PollDto> = {}) => pollStart({ poll: pollDto(poll) })
+const answer = (name: RegExp) => screen.getByRole('button', { name })
+const pressed = (name: RegExp) => answer(name).getAttribute('aria-pressed')
+
+describe('PollCard', () => {
+  it('votes on the press when one answer is allowed, and shows it at once', async () => {
+    const { votes } = await show(card())
+    expect(screen.getByText('Which color?')).toBeTruthy()
+    expect(answer(/Red/).textContent).toContain('1 vote')
+    fireEvent.click(answer(/Blue/))
+    await waitFor(() => expect(pressed(/Blue/)).toBe('true'))
+    // The count is the server's to change.
+    expect(answer(/Blue/).textContent).toContain('0 votes')
+    await waitFor(() => expect(votes).toEqual([['blue']]))
+  })
+
+  it('changes a vote and withdraws it', async () => {
+    const { votes } = await show(card({ my_answers: ['red'] }))
+    expect(pressed(/Red/)).toBe('true')
+    fireEvent.click(answer(/Red/))
+    fireEvent.click(answer(/Remove vote/))
+    await waitFor(() => expect(votes).toEqual([[]]))
+    await waitFor(() => expect(pressed(/Red/)).toBe('false'))
+  })
+
+  it('collects several answers, up to the limit, before it votes', async () => {
+    const { votes } = await show(card({ max_selections: 2 }))
+    expect(screen.getByText('Choose up to 2 answers.')).toBeTruthy()
+    fireEvent.click(answer(/Red/))
+    fireEvent.click(answer(/Green/))
+    fireEvent.click(answer(/Blue/))
+    expect(pressed(/Blue/)).toBe('false')
+    expect(votes).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Vote' }))
+    await waitFor(() => expect(votes).toEqual([['red', 'green']]))
+  })
+
+  it('hides an undisclosed poll’s counts and says votes are not anonymous', async () => {
+    const answers = [
+      { id: 'red', text: 'Red' },
+      { id: 'blue', text: 'Blue' },
+    ]
+    await show(card({ kind: 'undisclosed', answers }))
+    expect(screen.getByText(/not anonymous/)).toBeTruthy()
+    expect(answer(/Red/).textContent).not.toMatch(/vote/)
+    expect(screen.queryByText('Show who voted')).toBeNull()
+  })
+
+  it('shows a closed poll without voting controls', async () => {
+    await show(pollStart({ poll: closedPollDto({ my_answers: ['red'] }) }))
+    expect(screen.queryByRole('button', { name: /Red/ })).toBeNull()
+    expect(screen.queryByText('Remove vote')).toBeNull()
+    expect(screen.getByText('Your vote')).toBeTruthy()
+    expect(screen.getByText('Most votes')).toBeTruthy()
+    expect(screen.getByText(/Poll ended/)).toBeTruthy()
+  })
+
+  it('offers no voting on a server that cannot send votes', async () => {
+    await show(card(), false)
+    expect(screen.getByText('Red')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Red/ })).toBeNull()
+  })
+
+  it('says that results may be incomplete', async () => {
+    await show(card({ undecryptable_count: 2 }))
+    expect(screen.getByText(/Results may be incomplete/)).toBeTruthy()
+  })
+
+  it('goes back to the server’s vote when one fails, and offers a retry', async () => {
+    await show(card({ my_answers: ['red'] }))
+    server.use(
+      http.post(`${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/votes`, () =>
+        HttpResponse.json(
+          { error: { code: 'x', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    fireEvent.click(answer(/Blue/))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('homeserver said no')
+    expect(within(alert).getByText('Retry vote')).toBeTruthy()
+    expect(pressed(/Red/)).toBe('true')
+    fireEvent.click(within(alert).getByText('Dismiss'))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('lists who voted on request, and says when the list is cut short', async () => {
+    await show(card({ voter_count: 3 }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show who voted' }))
+    expect(await screen.findByText('Bob, @cy:hs, and 1 more')).toBeTruthy()
+  })
+
+  it('shows a start’s text until its poll is read', async () => {
+    const { update } = await show(pollStart())
+    expect(screen.getByText(/1\. Red/)).toBeTruthy()
+    update(card())
+    expect(answer(/Red/)).toBeTruthy()
+  })
+})
+
+it('shows a deleted poll as deleted', async () => {
+  await show(pollStart({ redacted: true, body: null, content: null }))
+  expect(screen.getByText('message deleted')).toBeTruthy()
+})
+
+describe('the closing row', () => {
+  it('is worded from the poll', async () => {
+    await show(pollEnd({ poll: closedPollDto() }))
+    const text = document.body.textContent
+    expect(text).toContain('Poll ended: Which color?')
+    expect(text).toContain('Most votes: Red (1 vote)')
+    expect(text).not.toContain(END_LIE)
+  })
+
+  it('names no winner when some votes could not be read', async () => {
+    await show(pollEnd({ poll: closedPollDto({ undecryptable_count: 1 }) }))
+    expect(screen.queryByText(/Most votes/)).toBeNull()
+    expect(screen.getByText(/Results may be incomplete/)).toBeTruthy()
+  })
+
+  it('shows none of an unconfirmed end’s own text', async () => {
+    await show(pollEnd({ body: END_LIE }))
+    expect(document.body.textContent).toContain('poll end (not confirmed)')
+    expect(document.body.textContent).not.toContain(END_LIE)
+  })
+
+  it('shows none of a pinned end’s own text', () => {
+    render(
+      <PinnedMessageList
+        events={[pollEnd()]}
+        members={{ displayName: (id: string) => id } as unknown as MembersStore}
+      />,
+    )
+    expect(document.body.textContent).toContain('Poll end (not confirmed)')
+    expect(document.body.textContent).not.toContain(END_LIE)
+  })
+})

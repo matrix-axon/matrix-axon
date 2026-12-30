@@ -32,6 +32,7 @@ import {
 } from './room-list'
 import type { RoomListCache, RoomListServerView } from './room-list-cache'
 import { mergeRoomListDelta } from './room-list-delta'
+import { isPollStart } from '../polls'
 import type { EventDto } from './timeline'
 import type { MemberDirectory } from './member-directory'
 import { appLocalStorage } from '../app-base'
@@ -3181,11 +3182,12 @@ function emptyToNull(value: string | null | undefined): string | null {
  * previewed as blank: `body` is null there, and `body?.trim() !== ''` would
  * wave it through as the newest message and leave the room with no preview
  * at all. Membership/state/redaction/reaction events fail the `type`
- * check and so never count as either a preview or activity.
+ * check and so never count as either a preview or activity. A new poll counts,
+ * as in the server's list (`ROOM_PREVIEWS_SQL`); its votes and end do not.
  */
 function isPreviewEvent(event: EventDto): boolean {
   return (
-    event.type === 'm.room.message' &&
+    (event.type === 'm.room.message' || isPollStart(event)) &&
     event.state_key == null &&
     !event.redacted &&
     typeof event.body === 'string' &&

@@ -2,6 +2,7 @@ import { eventMedia, isImageMedia } from '../media/event-media'
 import type { EventMedia } from '../media/event-media'
 import { hasEmojiCandidate } from '../emoji'
 import { stateEventNotice } from '../state-event-notice'
+import { isPollEnd, isPollEvent, isPollStart, pollText } from '../polls'
 import type { TimelineEvent } from '../stores/timeline'
 import { useServices } from '../services'
 import type { components } from '../api/schema'
@@ -10,6 +11,7 @@ import { FormattedBody } from './FormattedBody'
 import { MediaAttachment } from './MediaAttachment'
 import { MediaImage } from './MediaImage'
 import { LinkPreviews } from './LinkPreviews'
+import { PollCard, PollEnd } from './PollCard'
 import { MatrixLinkCards } from './MatrixLinkCards'
 import { appUrl } from '../app-base'
 import { SETTINGS_ACCOUNTS_PATH } from '../settings-paths'
@@ -189,6 +191,7 @@ export function EventBody({
   senderDisplay,
   resolveName,
   showLinkPreviews = true,
+  pollAsText = false,
 }: {
   event: TimelineEvent
   /** Resolved sender name for the `m.emote` prefix; falls back to the raw
@@ -199,6 +202,8 @@ export function EventBody({
   resolveName?: (userId: string) => string
   /** Compact thread-root headers show only the existing message body. */
   showLinkPreviews?: boolean
+  /** One line for a poll, where there is no room to vote in it. */
+  pollAsText?: boolean
 }) {
   const { timelineMediaExpanded } = useServices()
   const expanded = timelineMediaExpanded.value
@@ -227,6 +232,23 @@ export function EventBody({
         {event.state_key !== '' && ` (${event.state_key})`}
         {event.body !== null && event.body !== undefined && `: ${event.body}`}
       </span>
+    )
+  }
+  // Before anything reads `content`: a poll is shown only from the server's
+  // `poll`, and an end's own text is never shown (ADR 0155).
+  if (isPollEvent(event)) {
+    if (pollAsText) return <>{pollText(event)}</>
+    if (isPollEnd(event)) return <PollEnd event={event} />
+    if (isPollStart(event) && event.poll != null) {
+      return (
+        <PollCard event={event} poll={event.poll} resolveName={resolveName} />
+      )
+    }
+    // A start that has just arrived, until its poll is read.
+    return hasVisibleText(event.body) ? (
+      <p class="poll-fallback">{event.body}</p>
+    ) : (
+      <span class="muted placeholder">{unsupportedEventLabel(event)}</span>
     )
   }
   if (event.content === null || event.content === undefined) {

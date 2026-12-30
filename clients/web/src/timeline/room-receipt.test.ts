@@ -83,6 +83,19 @@ describe('computeRoomReceipt', () => {
     expect(result.target?.event_id).toBe('$a1')
   })
 
+  it('does not stop below a member that no thread summary counts', () => {
+    const { target, blocker } = computeRoomReceipt(
+      caughtUp({
+        loaded: [
+          ev('$main', 100),
+          { ...ev('$poll-end', 120, ROOT_B), uncounted: true },
+        ],
+      }),
+    )
+    expect(target?.event_id).toBe('$poll-end')
+    expect(blocker).toBeNull()
+  })
+
   it('claims nothing above the main timeline while a store is still loading', () => {
     const { target, blocker } = computeRoomReceipt(
       caughtUp({ storesLoaded: false }),

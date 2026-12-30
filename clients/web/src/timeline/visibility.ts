@@ -1,3 +1,14 @@
+import { closedPoll, isPollEnd } from '../polls'
+import type { TimelineEvent } from '../stores/timeline'
+
+/**
+ * Whether this is the end of a poll that did not close it (ADR 0155). Anyone
+ * can send one, so it is never shown, whatever the display settings.
+ */
+export function hiddenPollEnd(event: TimelineEvent): boolean {
+  return isPollEnd(event) && closedPoll(event) === null
+}
+
 /**
  * Whether the hide-redacted-events setting hides this event.
  *

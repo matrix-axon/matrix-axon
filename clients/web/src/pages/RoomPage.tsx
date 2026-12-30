@@ -89,7 +89,8 @@ import {
   observeNewestSeen as watchNewestSeen,
   type NewestSeen,
 } from '../timeline/newest-seen'
-import { hiddenByRedaction } from '../timeline/visibility'
+import { hiddenByRedaction, hiddenPollEnd } from '../timeline/visibility'
+import { isPollEnd } from '../polls'
 import { computeRoomReceipt } from '../timeline/room-receipt'
 import {
   roomListBackPresentation,
@@ -452,9 +453,15 @@ export function RoomPage() {
     [liveRootsKey],
   )
   const timelineEventVisibility = useCallback(
-    (event: TimelineEvent): 'shown' | 'redacted' | 'hidden' => {
+    (event: TimelineEvent): 'shown' | 'redacted' | 'uncounted' | 'hidden' => {
       if (threadRootId(event) !== null) {
         return 'hidden'
+      }
+      if (hiddenPollEnd(event)) {
+        // The homeserver counts every poll end as unread, so one that is never
+        // shown still has to be acknowledged. One not yet looked up may turn
+        // out to be shown, or to be in a thread.
+        return event.pollPending ? 'hidden' : 'uncounted'
       }
       if (!settings.developerMode.value && isUnsupportedBodylessEvent(event)) {
         return 'hidden'
@@ -1368,6 +1375,7 @@ export function RoomPage() {
     const candidate = (event: TimelineEvent) => ({
       ...event,
       threadRoot: threadRootId(event),
+      uncounted: isPollEnd(event),
     })
     return computeRoomReceipt({
       // Each candidate carries the redaction folded onto it, if any, which
