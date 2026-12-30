@@ -3595,6 +3595,11 @@ export interface components {
                  *     that posts its own notifications must not post one for an event that
                  *     says `false`. `true` does not mean the event is unread: that is
                  *     `unread_counts.changed`. Absent on a frame from an older server.
+                 *
+                 *     Ignore it on an `m.room.encrypted` frame, where it answers for the
+                 *     encrypted event and not for the message inside. That message can still
+                 *     match a rule, and raise the unread count, once it is decrypted.
+                 *     `timeline.event_decrypted` does not send a new answer.
                  */
                 notifies?: boolean | null;
                 /**
@@ -4747,6 +4752,11 @@ export interface components {
                  *     that posts its own notifications must not post one for an event that
                  *     says `false`. `true` does not mean the event is unread: that is
                  *     `unread_counts.changed`. Absent on a frame from an older server.
+                 *
+                 *     Ignore it on an `m.room.encrypted` frame, where it answers for the
+                 *     encrypted event and not for the message inside. That message can still
+                 *     match a rule, and raise the unread count, once it is decrypted.
+                 *     `timeline.event_decrypted` does not send a new answer.
                  */
                 notifies?: boolean | null;
                 /**
@@ -6164,6 +6174,11 @@ export interface components {
              *     that posts its own notifications must not post one for an event that
              *     says `false`. `true` does not mean the event is unread: that is
              *     `unread_counts.changed`. Absent on a frame from an older server.
+             *
+             *     Ignore it on an `m.room.encrypted` frame, where it answers for the
+             *     encrypted event and not for the message inside. That message can still
+             *     match a rule, and raise the unread count, once it is decrypted.
+             *     `timeline.event_decrypted` does not send a new answer.
              */
             notifies?: boolean | null;
             /**

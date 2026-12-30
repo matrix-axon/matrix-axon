@@ -716,5 +716,10 @@ It still waits for the count to rise, which is what says the message is unread.
 `false` also covers an event the SDK could not evaluate, because its event handlers receive no actions in both cases.
 Such an event raises no count either.
 
+The value does not apply to an `m.room.encrypted` frame.
+There it answers for the encrypted event, because the server could not read the message when it arrived.
+The SDK evaluates the message again if it is decrypted later, so the count can still rise, but `timeline.event_decrypted` does not carry a new answer.
+A client must not use the `false` on such a frame to silence that message.
+
 A frame without the field comes from an older server.
 The client then has only the count, so it posts nothing that the count did not clearly raise, and can miss a notification just after a reconnect.
