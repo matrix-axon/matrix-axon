@@ -28,6 +28,7 @@ import {
   inviteAdded,
   inviteRemoved,
   notificationSettingsChanged,
+  pollChange,
   roomDisplayNameChange,
   timelineEvent,
   unreadCountsChange,
@@ -160,6 +161,7 @@ import {
   createTimelineStoreCache,
   type TimelineStoreCache,
 } from './stores/timeline-cache'
+import { createPollsStore, type PollsStore } from './stores/polls'
 import {
   createMemberDirectory,
   type MemberDirectory,
@@ -257,6 +259,8 @@ export interface AppServices {
    * `RoomPage` acquires from here instead of building a store per mount.
    */
   timelines: TimelineStoreCache
+  /** Re-reads the polls on screen as they change, and votes (ADR 0155). */
+  polls: PollsStore
   outbox?: SendOutbox
   /**
    * Warm per-room member stores across room switches, so a return visit paints
@@ -1515,6 +1519,33 @@ export function connectTimelineCacheLive(
 }
 
 /**
+ * Tell the polls store which polls changed, keep the warm timelines' rows
+ * current with what it reads, and forget its votes when the session ends.
+ */
+export function connectPolls(
+  auth: CompositeAuthProvider,
+  live: LiveConnection,
+  polls: PollsStore,
+  timelines: TimelineStoreCache,
+): () => void {
+  const detach = polls.attach(timelines)
+  const unsubscribe = live.subscribe((frame) => {
+    const change = pollChange(frame)
+    if (change !== null) {
+      polls.changed({ accountId: frame.accountId, ...change })
+    }
+  })
+  const dispose = effect(() => {
+    if (!auth.signedIn.value) polls.reset()
+  })
+  return () => {
+    detach()
+    unsubscribe()
+    dispose()
+  }
+}
+
+/**
  * Drop every warm timeline store when the session ends (ADR 0085 phase 1).
  *
  * The service graph outlives a sign-out — nothing reloads the document, the
@@ -2053,12 +2084,14 @@ export function createServices(
     baseUrl,
     async () => platform.secureStorage?.settled(),
   )
+  const polls = createPollsStore(api)
   const timelines = createTimelineStoreCache(
     api,
     media,
     undefined,
     capabilities,
     outbox,
+    polls,
   )
   const memberDirectory = createMemberDirectory()
   const memberStores = createMembersStoreCache(api, memberDirectory)
@@ -2352,6 +2385,7 @@ export function createServices(
   connectRoomListCacheFlush(rooms)
   connectTimelineCacheLive(live, timelines)
   connectTimelineCacheReset(auth, timelines)
+  connectPolls(auth, live, polls, timelines)
   connectRoomCachesReset(auth, { memberStores, memberDirectory, threadStores })
   connectCacheReset(auth, cache)
   connectRoomsSessionReset(auth, rooms, spaces)
@@ -2376,6 +2410,7 @@ export function createServices(
     streamTickets,
     updates,
     timelines,
+    polls,
     outbox,
     memberStores,
     memberDirectory,

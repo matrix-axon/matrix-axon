@@ -38,6 +38,11 @@ export interface ServerCapabilities extends MediaSendSupport {
    * no.
    */
   editUrlPreviews: ReadonlySignal<boolean | null>
+  /**
+   * Whether polls can be voted in (ADR 0155). `null` (not known) offers no
+   * voting, as `false` does, but only `false` is reported as unsupported.
+   */
+  polls: ReadonlySignal<boolean | null>
   /** Ask, unless the answer is known or already being asked. */
   refresh(): void
   /**
@@ -57,6 +62,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
   const mediaUploadKinds = signal<readonly MediaUploadKind[] | null>(null)
   const sendMediaThumbnails = signal<boolean | null>(null)
   const messageSendReceipts = signal<boolean | null>(null)
+  const polls = signal<boolean | null>(null)
   /** Bumped by `reset`, so an answer from before it is dropped. */
   let generation = 0
   let asking = false
@@ -65,12 +71,14 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     kinds: readonly MediaUploadKind[],
     thumbnails: boolean,
     receipts: boolean,
+    sendsPolls: boolean,
   ) {
     batch(() => {
       editUrlPreviews.value = edit
       mediaUploadKinds.value = kinds
       sendMediaThumbnails.value = thumbnails
       messageSendReceipts.value = receipts
+      polls.value = sendsPolls
     })
   }
   function ask() {
@@ -88,9 +96,10 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
               data.data.media_upload_kinds ?? LEGACY_UPLOAD_KINDS,
               data.data.send_media_thumbnails === true,
               data.data.message_send_receipts === true,
+              data.data.polls === true,
             )
           else if (response.status === 404)
-            answer(false, LEGACY_UPLOAD_KINDS, false, false)
+            answer(false, LEGACY_UPLOAD_KINDS, false, false, false)
           // Any other failure is not an answer: what is known stands, and
           // an edit opened with nothing known asks again.
         },
@@ -105,6 +114,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
     mediaUploadKinds,
     sendMediaThumbnails,
     messageSendReceipts,
+    polls,
     refresh() {
       // All flags are set together, so one stands for the answer.
       if (editUrlPreviews.peek() === null) ask()
@@ -120,6 +130,7 @@ export function createServerCapabilities(api: ApiClient): ServerCapabilities {
           sendMediaThumbnails.value = null
         if (messageSendReceipts.peek() !== null)
           messageSendReceipts.value = null
+        if (polls.peek() !== null) polls.value = null
       })
     },
   }

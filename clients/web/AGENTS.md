@@ -443,6 +443,10 @@ before starting a milestone.
   an unfiltered one lets an unrendered event become the receipt target _and_ the
   position of the "new messages" line. Caught in review on #165 — the first
   version filtered only local echoes and the thread cutoff.
+- **Show polls only from the server's `poll` object** (`src/polls.ts`, `src/stores/polls.ts`, ADR 0155).
+  Never read a poll event's own `content` or, for an end, its `body`: anyone can send an end that says anything.
+  `closedPoll` decides whether an end is shown, and `pollText` words every one-line surface.
+  Live frames never carry `poll`, so a new view that keeps a poll event outside a timeline store must `polls.attach` itself as a holder.
 - **Mark rooms read unopened only through `markRead.markRoomsRead`** (`src/stores/mark-read.ts`, ADR 0153).
   Zeroing the counts and writing `read_markers` without the receipt looks right until the next room-list read (#105).
   It writes markers only for rooms the server marked, and puts a failed room's badge back unless the server has reported a newer count.

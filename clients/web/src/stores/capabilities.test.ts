@@ -55,6 +55,19 @@ describe('server capabilities (ADR 0132 § 8)', () => {
     expect(asked()).toBe(1)
   })
 
+  it('reads polls, and takes its absence as no', async () => {
+    serve(() => HttpResponse.json({ data: { polls: true } }))
+    const current = make()
+    current.refresh()
+    await settled()
+    expect(current.polls.value).toBe(true)
+    serve(() => HttpResponse.json({ data: {} }))
+    const older = make()
+    older.refresh()
+    await settled()
+    expect(older.polls.value).toBe(false)
+  })
+
   it('keeps an older server’s 404 as no for the session', async () => {
     const asked = serve(() =>
       HttpResponse.json({ error: { code: 'not_found' } }, { status: 404 }),

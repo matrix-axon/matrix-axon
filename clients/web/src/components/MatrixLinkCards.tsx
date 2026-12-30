@@ -16,6 +16,7 @@ import {
 import { MAX_PREVIEW_IMAGE_BYTES } from '../link-previews'
 import { parseMedia, type ParsedMedia } from '../media/parse-media'
 import { useMediaBlob } from '../media/use-media-blob'
+import { pollText } from '../polls'
 import { scrollParentOf } from '../scroll-parent'
 import { useServices } from '../services'
 import { roomTitle } from '../stores/room-list'
@@ -313,6 +314,8 @@ export function cardText(
   if (event.redacted) return 'Message deleted'
   if (event.content === null || event.content === undefined)
     return 'Message could not be decrypted'
+  const poll = pollText(event)
+  if (poll !== null) return poll
   // A spoiler stays hidden here as it does in the event's own room.
   const withheld = textWithSpoilersWithheld(event.content)
   if (media !== null) {

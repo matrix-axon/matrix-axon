@@ -182,6 +182,8 @@ export const AXON_DEADLINES_MS: RouteDeadlines = {
     AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'POST /v1/accounts/{account_id}/rooms/{room_id}/send-sticker':
     AXON_SEND_MUTATION_MS + PAST_AXON_MS,
+  'POST /v1/accounts/{account_id}/rooms/{room_id}/polls/{event_id}/votes':
+    AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'PUT /v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}':
     AXON_SEND_MUTATION_MS + PAST_AXON_MS,
   'DELETE /v1/accounts/{account_id}/rooms/{room_id}/events/{event_id}':

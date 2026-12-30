@@ -1,10 +1,12 @@
 import { computed, signal } from '@preact/signals'
 import { useCallback, useEffect, useMemo, useRef } from 'preact/hooks'
 import {
+  pollChange,
   roomDetailsChange,
   timelineEvent,
   timelineEventDecrypted,
 } from '../api/frames'
+import { isPollEnd, pollIdOf } from '../polls'
 import { useServices } from '../services'
 import { redactsEventId, type EventDto } from './timeline'
 
@@ -58,6 +60,13 @@ export function usePinnedMessages(
     let reading = false
     let invalidated = false
     const changedDuringRead = new Set<string>()
+    /**
+     * What changes this pin: its own event and, for the end of a poll, that
+     * poll's result, which says whether the end counts. A pinned start shows
+     * only its question, so votes must not read the pins again.
+     */
+    const shownBy = (pin: EventDto): (string | null)[] =>
+      isPollEnd(pin) ? [pin.event_id, `poll ${pollIdOf(pin)}`] : [pin.event_id]
     let anyPinMayHaveChanged = false
     let editedPinMayHaveChanged = false
 
@@ -85,7 +94,9 @@ export function usePinnedMessages(
           invalidated ||= events.some(
             (pin) =>
               anyPinMayHaveChanged ||
-              changedDuringRead.has(pin.event_id) ||
+              shownBy(pin).some(
+                (id) => id !== null && changedDuringRead.has(id),
+              ) ||
               (editedPinMayHaveChanged && pin.edited),
           )
         }
@@ -106,7 +117,7 @@ export function usePinnedMessages(
       if (
         events?.some(
           (pin) =>
-            eventId === pin.event_id ||
+            shownBy(pin).includes(eventId) ||
             (redaction && (eventId === null || pin.edited)),
         )
       ) {
@@ -132,6 +143,11 @@ export function usePinnedMessages(
       // The server emits this for both timeline state and supplementary sync.
       if (change?.roomId === roomId && change.sources.has('pinned')) {
         void refresh()
+        return
+      }
+      const poll = pollChange(frame)
+      if (poll !== null) {
+        if (poll.roomId === roomId) pinChanged(`poll ${poll.eventId}`)
         return
       }
       const decrypted = timelineEventDecrypted(frame)

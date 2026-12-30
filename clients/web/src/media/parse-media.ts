@@ -1,3 +1,4 @@
+import { isPollEvent } from '../polls'
 import type { EventDto } from '../stores/timeline'
 
 /**
@@ -47,7 +48,9 @@ function num(value: unknown): number | undefined {
  */
 export function parseMedia(event: EventDto): ParsedMedia | null {
   const content = event.content as Record<string, unknown> | null | undefined
-  if (content === null || content === undefined) {
+  // A poll event can carry any `msgtype`, and a filename is text the sender
+  // chose, which a poll's end must never show (ADR 0155).
+  if (content === null || content === undefined || isPollEvent(event)) {
     return null
   }
 

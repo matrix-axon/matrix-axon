@@ -875,6 +875,31 @@ describe('createRoomsStore', () => {
     },
   )
 
+  it('previews a poll that starts live, and not its end', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [NAMED] }),
+      ),
+      http.post(`${BASE_URL}/v1/rooms/previews`, () =>
+        HttpResponse.json({ data: [] }),
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    store.noteTimelineEvent({
+      ...liveMessage('$poll', '@adam:example.org', 600),
+      type: 'org.matrix.msc3381.poll.start',
+      body: 'Which color?',
+    })
+    expect(store.preview(roomKey(NAMED))?.body).toBe('Which color?')
+    store.noteTimelineEvent({
+      ...liveMessage('$end', '@adam:example.org', 700),
+      type: 'org.matrix.msc3381.poll.end',
+      body: 'a lie',
+    })
+    expect(store.preview(roomKey(NAMED))?.body).toBe('Which color?')
+  })
+
   it('a live event tying last_activity_ts still updates the preview', async () => {
     server.use(
       http.get(`${BASE_URL}/v1/rooms`, () =>

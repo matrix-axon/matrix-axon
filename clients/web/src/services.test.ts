@@ -1360,6 +1360,8 @@ describe('connectTimelineCacheReset', () => {
         forgetAccount: () => {
           throw new Error('unused')
         },
+        holdsPoll: () => false,
+        applyPoll: () => {},
         clear: () => {
           clears += 1
         },
@@ -1455,6 +1457,8 @@ describe('connectTimelineCacheLive', () => {
         forgetAccount: () => {
           throw new Error('unused')
         },
+        holdsPoll: () => false,
+        applyPoll: () => {},
         clear: () => {},
         hasUnsentWork: false,
         size: 0,

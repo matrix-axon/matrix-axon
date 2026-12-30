@@ -15,7 +15,8 @@ export type EventDto = components['schemas']['EventDto']
  * `unread_counts.changed`, `room_display_name.changed`, `invite.added`,
  * `invite.removed`, `account_data.changed`, `preferences.changed`,
  * `room_details.changed`, `account.own_identity_changed`,
- * `account.state_changed`, `notification_settings.changed`, `heartbeat`.
+ * `account.state_changed`, `notification_settings.changed`, `poll.changed`,
+ * `heartbeat`.
  */
 export interface LiveFrame {
   /** Namespaced tag, e.g. `timeline.event`. */
@@ -77,6 +78,9 @@ export const ACCOUNT_DATA_CHANGED = 'account_data.changed'
  * names only the account, and clients re-read the modes they show.
  */
 export const NOTIFICATION_SETTINGS_CHANGED = 'notification_settings.changed'
+
+/** The `type` tag for a poll whose result may have changed (ADR 0155). */
+export const POLL_CHANGED = 'poll.changed'
 
 /**
  * The `type` tag for the server's liveness beat (`ws.rs` `HEARTBEAT`).
@@ -458,6 +462,30 @@ export function roomDetailsChange(frame: LiveFrame): RoomDetailsChange | null {
  */
 export function notificationSettingsChanged(frame: LiveFrame): boolean {
   return frame.type === NOTIFICATION_SETTINGS_CHANGED
+}
+
+/**
+ * The poll a `poll.changed` frame names, by its start event, or `null` for any
+ * other tag or a malformed payload. It carries no counts: a client that shows
+ * the poll reads it again.
+ */
+export function pollChange(
+  frame: LiveFrame,
+): { roomId: string; eventId: string } | null {
+  if (
+    frame.type !== POLL_CHANGED ||
+    typeof frame.payload !== 'object' ||
+    frame.payload === null
+  ) {
+    return null
+  }
+  const { room_id: roomId, event_id: eventId } = frame.payload as Record<
+    string,
+    unknown
+  >
+  return typeof roomId === 'string' && typeof eventId === 'string'
+    ? { roomId, eventId }
+    : null
 }
 
 function isCount(value: unknown): value is number {

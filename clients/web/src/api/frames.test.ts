@@ -16,6 +16,8 @@ import {
   PREFERENCES_CHANGED,
   roomDetailsChange,
   ROOM_DETAILS_CHANGED,
+  POLL_CHANGED,
+  pollChange,
   roomDisplayNameChange,
   ROOM_DISPLAY_NAME_CHANGED,
   timelineEvent,
@@ -111,6 +113,16 @@ describe('timelineEventDecrypted', () => {
     expect(
       timelineEventDecrypted({ ...frame, payload: { room_id: '!r:hs' } }),
     ).toBeNull()
+  })
+})
+
+describe('pollChange', () => {
+  it('extracts the room and the poll, and refuses anything else', () => {
+    const payload = { room_id: '!r:hs', event_id: '$poll' }
+    const frame = decodeFrame(envelope(POLL_CHANGED, 'acct-1', payload))!
+    expect(pollChange(frame)).toEqual({ roomId: '!r:hs', eventId: '$poll' })
+    expect(pollChange({ ...frame, type: TIMELINE_EVENT })).toBeNull()
+    expect(pollChange({ ...frame, payload: { room_id: '!r:hs' } })).toBeNull()
   })
 })
 

@@ -68,6 +68,7 @@ export {
 } from './event-action-eligibility'
 import { appUrl } from '../app-base'
 import { useBackDismiss } from '../back-dismiss'
+import { pollText } from '../polls'
 
 /** The quick-react palette (a full picker is available behind `+`). */
 export const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '😢']
@@ -96,6 +97,7 @@ export function isUnsupportedBodylessEvent(event: TimelineEvent): boolean {
     event.content !== null &&
     event.content !== undefined &&
     !hasVisibleBody(event) &&
+    event.poll == null &&
     parseMedia(event) === null
   )
 }
@@ -1372,6 +1374,8 @@ function ReplyContextBody({
 }) {
   const { timelineMediaExpanded } = useServices()
   if (event.redacted) return <>message deleted</>
+  const poll = pollText(event)
+  if (poll !== null) return <>{clip(poll, 200)}</>
   // The quote's jump link covers its body. Collapsed media stays a text
   // excerpt here so preview/download buttons cannot sit beneath that link.
   const collapsedMedia =

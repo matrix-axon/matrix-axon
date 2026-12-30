@@ -18,6 +18,7 @@ import { useServices } from '../services'
 import type { MembersStore } from '../stores/members'
 import type { RoomDto } from '../stores/room-list'
 import type { ThreadUnreadStore } from '../stores/thread-unread'
+import type { PollRef } from '../stores/polls'
 import { threadRootId } from '../stores/threads'
 import { localThreadEventPath } from '../matrix-to'
 import { createTimelineStore, type EventDto } from '../stores/timeline'
@@ -27,7 +28,12 @@ import {
   maxByArrivalOrderBelow,
   viewMayClaimReadState,
 } from '../timeline/arrival-order'
-import { hiddenByRedaction, NO_THREAD_ROOTS } from '../timeline/visibility'
+import {
+  hiddenByRedaction,
+  hiddenPollEnd,
+  NO_THREAD_ROOTS,
+} from '../timeline/visibility'
+import { isPollStart } from '../polls'
 import {
   anchorCaughtUp,
   observeNewestSeen,
@@ -123,6 +129,7 @@ function ThreadRoot({
               senderDisplay={senderDisplay}
               resolveName={members.displayName}
               showLinkPreviews={!compact}
+              pollAsText={compact}
             />
           </span>
         </>
@@ -216,6 +223,7 @@ export function ThreadPanel({
     capabilities,
     outbox,
     platform,
+    polls,
   } = useServices()
   const location = useLocation()
   const { notificationRecovery } = useShellActions()
@@ -230,8 +238,9 @@ export function ThreadPanel({
         rootId,
         capabilities,
         outbox,
+        polls,
       ),
-    [api, media, accountId, roomId, rootId, capabilities, outbox],
+    [api, media, accountId, roomId, rootId, capabilities, outbox, polls],
   )
   useEffect(() => {
     const stopWatchingGrant = thread.watchOutboxGrant()
@@ -246,23 +255,27 @@ export function ThreadPanel({
   const [actionsOpenEventId, setActionsOpenEventId] = useState<string | null>(
     null,
   )
+  const rootIsPoll = root !== undefined && isPollStart(root)
   /** After a local refresh, ignore the parent's possibly-stale root copy. */
   const rootRefreshed = useRef(false)
   const refetchRoot = useCallback(() => {
-    const id = rootId
+    const poll: PollRef = { accountId, roomId, eventId: rootId }
+    const pollMark = polls.mark()
     inBackground(
       api
         .GET('/v1/accounts/{account_id}/events/{event_id}', {
-          params: { path: { account_id: accountId, event_id: id } },
+          params: { path: { account_id: accountId, event_id: rootId } },
         })
         .then(({ data }) => {
           if (data !== undefined) {
             rootRefreshed.current = true
             setRoot(data.data)
+            if (isPollStart(data.data) && polls.changedSince(poll, pollMark))
+              polls.refresh(poll)
           }
         }),
     )
-  }, [api, accountId, rootId])
+  }, [api, polls, accountId, roomId, rootId])
   /** Scopes the viewer's focus-restore lookup to this panel's own rows. */
   const threadListRef = useRef<HTMLOListElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -448,19 +461,21 @@ export function ThreadPanel({
    * As there, `caughtUp` is the only release for an anchored panel.
    */
   const isVisibleEvent = (event: TimelineEvent): boolean =>
+    !hiddenPollEnd(event) &&
     !hiddenByRedaction(event, hideRedacted, NO_THREAD_ROOTS)
   /**
-   * A linked reply that is loaded but filtered out by "hide deleted messages"
-   * has no row to reveal, so the jump would silently show nothing. The room
+   * A linked reply that is loaded but filtered out by "hide deleted messages",
+   * or a poll end that closed nothing, has no row to reveal, so the jump would silently show nothing. The room
    * page leaves thread replies to this panel.
    */
   const hiddenTarget =
-    targetEventId !== null &&
-    targetEventId !== rootId &&
-    targetEventId !== dismissedHiddenTarget &&
-    thread.events.value.some(
-      (event) => event.event_id === targetEventId && !isVisibleEvent(event),
-    )
+    targetEventId === null ||
+    targetEventId === rootId ||
+    targetEventId === dismissedHiddenTarget
+      ? undefined
+      : thread.events.value.find(
+          (event) => event.event_id === targetEventId && !isVisibleEvent(event),
+        )
   const visibleEvents = thread.events.value.filter(isVisibleEvent)
 
   /**
@@ -633,7 +648,12 @@ export function ThreadPanel({
       thread.ingestLive(event)
       if (event.event_id === rootId) {
         rootRefreshed.current = true
-        setRoot(event)
+        // A live frame never carries the poll; `poll.changed` follows it.
+        setRoot((current) =>
+          current?.type === event.type && !event.redacted
+            ? { ...event, poll: event.poll ?? current.poll }
+            : event,
+        )
         return
       }
       const relates = event.relates_to as {
@@ -660,9 +680,34 @@ export function ThreadPanel({
     () =>
       live.onRecovery((recovery) => {
         void thread.loadLatest(recovery)
+        if (rootIsPoll) polls.refresh({ accountId, roomId, eventId: rootId })
       }),
-    [live, thread],
+    [live, thread, polls, rootIsPoll, accountId, roomId, rootId],
   )
+
+  // The root is not in the thread's own slice, so its poll is kept here.
+  useEffect(() => {
+    const here = (ref: PollRef) =>
+      ref.accountId === accountId && ref.roomId === roomId
+    return polls.attach({
+      holdsPoll: (ref) =>
+        here(ref) && (ref.eventId === rootId || thread.holdsPoll(ref.eventId)),
+      applyPoll: (ref, poll) => {
+        if (!here(ref)) return
+        thread.applyPoll(ref.eventId, poll)
+        if (ref.eventId === rootId)
+          setRoot((current) =>
+            current === undefined || current.redacted
+              ? current
+              : { ...current, poll },
+          )
+      },
+    })
+  }, [polls, thread, accountId, roomId, rootId])
+  // The copy this panel opened with can be an old one.
+  useEffect(() => {
+    if (rootIsPoll) polls.refresh({ accountId, roomId, eventId: rootId })
+  }, [polls, rootIsPoll, accountId, roomId, rootId])
 
   useEffect(() => {
     if (rootEvent === undefined || rootRefreshed.current) {
@@ -811,14 +856,16 @@ export function ThreadPanel({
       />
       <LinkedEventNotice
         message={
-          hiddenTarget
-            ? LINKED_EVENT_MESSAGES.deleted
+          hiddenTarget !== undefined
+            ? LINKED_EVENT_MESSAGES[
+                hiddenPollEnd(hiddenTarget) ? 'filtered' : 'deleted'
+              ]
             : rootMissing && root === undefined
               ? LINKED_THREAD_ROOT_MISSING
               : null
         }
         onDismiss={() => {
-          if (hiddenTarget) {
+          if (hiddenTarget !== undefined) {
             setDismissedHiddenTarget(targetEventId)
           } else {
             setRootMissing(false)

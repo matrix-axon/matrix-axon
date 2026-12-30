@@ -52,6 +52,7 @@ import {
   type FormattedMessageParts,
 } from '../mentions'
 import type { Platform } from '../platform'
+import { pollText } from '../polls'
 import type { MembersStore } from '../stores/members'
 import type { RoomDto } from '../stores/room-list'
 import type { EventDto, TimelineStore } from '../stores/timeline'
@@ -303,7 +304,7 @@ export function useMessageComposer(options: MessageComposerOptions): {
       ? undefined
       : {
           label: action.kind === 'reply' ? 'Replying to' : 'Editing',
-          excerpt: `${action.event.sender}: ${(action.event.body ?? '').slice(0, 80)}`,
+          excerpt: `${action.event.sender}: ${(pollText(action.event) ?? action.event.body ?? '').slice(0, 80)}`,
           ...(editNote !== undefined && { note: editNote }),
           onCancel: () => setAction(null),
         }

@@ -78,6 +78,19 @@ function view(event = message(), services = testServices({ token: 't' })) {
 }
 
 describe('Matrix-link cards (ADR 0138)', () => {
+  it('words a linked poll end from its poll, not from the event', async () => {
+    const end = { type: 'org.matrix.msc3381.poll.end', body: 'a lie' }
+    const relates_to = { rel_type: 'm.reference', event_id: '$poll' }
+    serve(() =>
+      HttpResponse.json({
+        data: linked({ ...end, relates_to, content: { body: 'a lie' } }),
+      }),
+    )
+    view()
+    expect(await screen.findByText('Poll end (not confirmed)')).toBeTruthy()
+    expect(document.body.textContent).not.toContain('a lie')
+  })
+
   it('shows the linked message, read with the recipient account', async () => {
     const seen = serve(() => HttpResponse.json({ data: linked() }))
     view()

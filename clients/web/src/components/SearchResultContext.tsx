@@ -5,6 +5,7 @@ import {
   withoutReplyFallback,
 } from '../linked-events'
 import { observeVisible } from '../media/intersection'
+import { isPollStart } from '../polls'
 import { semaphore } from '../semaphore'
 import { useServices } from '../services'
 import { localpart } from '../stores/room-list'
@@ -34,8 +35,7 @@ function isContextMessage(event: EventDto): boolean {
     (event.type === 'm.room.message' ||
       event.type === 'm.sticker' ||
       event.type === 'm.room.encrypted' ||
-      event.type === 'm.poll.start' ||
-      event.type === 'org.matrix.msc3381.poll.start')
+      isPollStart(event))
   )
 }
 

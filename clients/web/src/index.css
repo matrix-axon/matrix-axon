@@ -9128,3 +9128,146 @@ button.custom-emoji-refresh {
   max-height: min(80vh, 100%);
   overflow-wrap: anywhere;
 }
+
+/* ---- polls (ADR 0155) ---- */
+
+.poll {
+  max-width: 32rem;
+  margin: 0.25rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.poll-question {
+  margin: 0 0 0.4rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.poll-answers {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0.4rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.poll-answer {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.4rem 0.6rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  text-align: start;
+}
+
+button.poll-answer {
+  cursor: pointer;
+}
+
+/* A result that cannot be pressed: no box, so that it does not look like the
+   button it is while the poll takes votes. */
+div.poll-answer,
+div.poll-answer.picked {
+  padding-inline: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: none;
+}
+
+button.poll-answer[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.7;
+}
+
+.poll-answer.picked {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.poll-answer-mark {
+  flex: none;
+  width: 1em;
+  color: var(--accent);
+}
+
+.poll-answer-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.poll-answer.top .poll-answer-text {
+  font-weight: 600;
+}
+
+.poll-answer-badge {
+  margin-inline-start: 0.4rem;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.poll-answer-count {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.poll-answer-bar {
+  position: absolute;
+  inset-inline-start: 0;
+  bottom: 0;
+  height: 3px;
+  background: var(--accent);
+}
+
+.poll-fallback {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.poll-note {
+  margin: 0.25rem 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.poll-note:empty {
+  margin: 0;
+}
+
+.poll-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+}
+
+.poll-voters dl {
+  margin: 0.4rem 0 0;
+}
+
+.poll-voters dt {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.poll-voters dd {
+  margin: 0 0 0.4rem;
+  overflow-wrap: anywhere;
+}
+
+.poll-end p {
+  margin: 0.1rem 0;
+  overflow-wrap: anywhere;
+}

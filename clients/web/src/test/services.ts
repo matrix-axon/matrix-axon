@@ -31,6 +31,7 @@ import {
   forgetAccountCaches,
   connectTimelineCacheLive,
   connectTimelineCacheReset,
+  connectPolls,
   connectUnreadCounts,
   connectUpdateChecks,
   type AppServices,
@@ -72,6 +73,7 @@ import {
   createThreadUnreadStore,
   type ActiveThread,
 } from '../stores/thread-unread'
+import { createPollsStore } from '../stores/polls'
 import { createTimelineStoreCache } from '../stores/timeline-cache'
 import {
   createUpdateChecker,
@@ -158,11 +160,14 @@ export function testServices(
   // Not asked at sign-in here, so a test makes no request it did not
   // handle; one that needs an answer calls `refresh` against its handler.
   const capabilities = createServerCapabilities(api)
+  const polls = createPollsStore(api)
   const timelines = createTimelineStoreCache(
     api,
     media,
     undefined,
     capabilities,
+    undefined,
+    polls,
   )
   const memberDirectory = createMemberDirectory()
   const memberStores = createMembersStoreCache(api, memberDirectory)
@@ -316,6 +321,7 @@ export function testServices(
   connectThreadReadMarkers(live, threadUnread, deviceState)
   connectTimelineCacheLive(live, timelines)
   connectTimelineCacheReset(auth, timelines)
+  connectPolls(auth, live, polls, timelines)
   connectRoomCachesReset(auth, { memberStores, memberDirectory, threadStores })
   connectCacheReset(auth, cache)
   connectRoomsSessionReset(auth, rooms, spaces)
@@ -343,6 +349,7 @@ export function testServices(
     }),
     updates,
     timelines,
+    polls,
     memberStores,
     memberDirectory,
     threadStores,

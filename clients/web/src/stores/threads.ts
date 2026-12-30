@@ -8,12 +8,18 @@ import { apiErrorMessage, inBackground, type ApiClient } from '../api/client'
 import { perfMark } from '../perf'
 import type { components } from '../api/schema'
 import { createRoomStoreCache, type RoomStoreCache } from './room-store-cache'
+import { isPollEnd } from '../polls'
 import type { EventDto } from './timeline'
 
 export type ThreadSummaryDto = components['schemas']['ThreadSummaryDto']
 
-/** The `m.thread` root id when this event is a thread member, else null. */
+/**
+ * The `m.thread` root id when this event is a thread member, else null. The end
+ * of a poll belongs to the thread its poll was started in, which only its
+ * `poll` says (ADR 0155): the event itself refers to the poll and no thread.
+ */
 export function threadRootId(event: EventDto): string | null {
+  if (isPollEnd(event)) return event.poll?.thread_root ?? null
   const relates = event.relates_to as {
     rel_type?: unknown
     event_id?: unknown

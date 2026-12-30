@@ -42,6 +42,8 @@ import {
   type OutgoingLinkPreview,
 } from '../link-preview-send'
 import { wireEditPreviews, type EditLinkPreview } from '../edit-link-previews'
+import { isPollEnd, isPollResponse, pollIdOf, type PollDto } from '../polls'
+import type { PollRef, PollsStore } from './polls'
 
 export type SendProgress = (
   state: 'dispatching' | 'sent' | 'failed' | 'unknown',
@@ -208,6 +210,12 @@ type SendOptions = {
  * `stores/accounts.ts`. Server-confirmed events never carry this field.
  */
 export type TimelineEvent = EventDto & {
+  /**
+   * An end of a poll that arrived live, before a read said whether it closed
+   * the poll and which thread it is in (ADR 0155). Not shown until then, nor
+   * counted as read.
+   */
+  pollPending?: true
   localEcho?: {
     status: LocalEchoStatus
     outboxTicket?: OutboxTicket
@@ -284,6 +292,7 @@ interface EventGuess {
 /** This event's thread root, or `null` — mirrors `threadRootId` locally to
  *  keep the timeline module below the threads module in the import graph. */
 function liveThreadRoot(event: EventDto): string | null {
+  if (isPollEnd(event)) return event.poll?.thread_root ?? null
   const relates = event.relates_to as {
     rel_type?: unknown
     event_id?: unknown
@@ -377,6 +386,9 @@ const PAGE_LIMIT = 50
  * the cheaper and more honest recovery than replaying a run with a hole in it.
  */
 const LIVE_LOG_LIMIT = PAGE_LIMIT
+
+/** How many live poll ends a thread keeps while it asks where they belong. */
+const HELD_POLL_ENDS = 50
 
 /**
  * How many events a scroll-back keeps loaded before it starts dropping the
@@ -607,6 +619,11 @@ export interface TimelineStore {
    */
   ingestLive(event: EventDto): void
 
+  /** Whether a row, a quote or a held end here shows this poll (ADR 0155). */
+  holdsPoll(pollId: string): boolean
+  /** Put a fresh read of a poll on its rows. `null`: the poll is gone. */
+  applyPoll(pollId: string, poll: PollDto | null): void
+
   /**
    * Rows `ingestLive` appended since the last call, then reset to zero. The
    * room-open readout drains it on entry, and the warm-store cache drains it
@@ -735,6 +752,8 @@ export function createTimelineStore(
    */
   support?: MediaSendSupport,
   outbox?: SendOutbox,
+  /** Reads polls again as they change; without it, rows keep what they had. */
+  polls?: PollsStore,
 ): TimelineStore {
   const events = signal<TimelineEvent[]>([])
   const loading = signal(true)
@@ -856,6 +875,12 @@ export function createTimelineStore(
    */
   const guesses = new Map<string, EventGuess>()
   const collapsedRelationTargets = new Map<string, string>()
+  /**
+   * In a thread store, live ends of polls that may be in another thread or in
+   * none: the event names only its poll. `applyPoll` places those that closed
+   * a poll of this thread.
+   */
+  const heldPollEnds = new Map<string, EventDto>()
 
   /**
    * Re-apply every live event that arrived after a load issued at `issuedAt`,
@@ -1100,6 +1125,7 @@ export function createTimelineStore(
     recovery?: Recovery,
   ): Promise<TimelinePage | null> {
     const issued = recoveryGeneration
+    const pollMark = polls?.mark() ?? 0
     const kind =
       query.at_ts !== undefined
         ? 'jump'
@@ -1160,6 +1186,7 @@ export function createTimelineStore(
       }
       error.value = null
       noteArrivals(data.data.events)
+      noteFetchedPolls(data.data.events, pollMark)
       return settled({
         // Server order is newest-first; display order is oldest-first.
         events: data.data.events.map((event) => withKeyReport(event)).reverse(),
@@ -1171,6 +1198,105 @@ export function createTimelineStore(
         error.value = cause instanceof Error ? cause.message : String(cause)
       return settled(null)
     }
+  }
+
+  const pollRef = (eventId: string): PollRef => ({ accountId, roomId, eventId })
+
+  function pollIds(list: readonly EventDto[]): Set<string> {
+    return new Set(list.map(pollIdOf).filter((id) => id !== null))
+  }
+
+  /**
+   * `fetched` was asked for at `mark`. A poll that changed since then may have
+   * been counted before the change, and its rows would replace newer ones, so
+   * it is read again. Any other can settle a vote that failed.
+   */
+  function noteFetchedPolls(fetched: readonly EventDto[], mark: number) {
+    if (polls === undefined) return
+    for (const event of fetched) {
+      const id = pollIdOf(event)
+      if (id === null) continue
+      if (polls.changedSince(pollRef(id), mark)) polls.refresh(pollRef(id))
+      else if (event.poll != null)
+        polls.seen(pollRef(id), event.poll.my_answers)
+    }
+  }
+
+  /**
+   * Read every poll held here again, except those `page` brought. Changes to
+   * them may have been missed while this client was not connected, and nothing
+   * replays those.
+   */
+  function rereadHeldPolls(page: readonly EventDto[] = []) {
+    if (polls === undefined) return
+    const fresh = pollIds(page)
+    const held = pollIds([
+      ...events.peek(),
+      ...heldPollEnds.values(),
+      ...replyTargets.peek().values(),
+    ])
+    for (const id of held) {
+      if (!fresh.has(id)) polls.refresh(pollRef(id))
+    }
+  }
+
+  function holdsPoll(pollId: string): boolean {
+    const shows = (event: EventDto) => pollIdOf(event) === pollId
+    return (
+      events.peek().some(shows) ||
+      [...heldPollEnds.values()].some(shows) ||
+      [...replyTargets.peek().values()].some(shows)
+    )
+  }
+
+  function applyPoll(pollId: string, poll: PollDto | null): void {
+    const shows = (event: EventDto) =>
+      pollIdOf(event) === pollId && !event.redacted
+    if (events.peek().some(shows)) {
+      events.value = events
+        .peek()
+        .map((event) =>
+          shows(event) ? { ...event, poll, pollPending: undefined } : event,
+        )
+    }
+    const targets = [...replyTargets.peek()]
+    if (targets.some(([, target]) => shows(target))) {
+      replyTargets.value = new Map(
+        targets.map(([id, target]) => [
+          id,
+          shows(target) ? { ...target, poll } : target,
+        ]),
+      )
+    }
+    for (const [id, end] of heldPollEnds) {
+      if (pollIdOf(end) !== pollId) continue
+      // One that closed nothing stays held: its sender may be given the power
+      // to close the poll, or an earlier end may be deleted.
+      if (poll !== null && poll.thread_root !== threadRoot)
+        heldPollEnds.delete(id)
+      else if (poll?.end_event_id === id) {
+        heldPollEnds.delete(id)
+        applyLive({ ...end, poll })
+        // Placed now, so a page already in flight must not push it down.
+        if (events.peek().some((event) => event.event_id === id))
+          liveArrivals.set(id, liveSeq)
+      }
+    }
+  }
+
+  /**
+   * A live event as a row. The frame never carries `poll`, so the row it
+   * replaces lends its own until the read this asks for.
+   */
+  function liveRow(event: EventDto, previous?: TimelineEvent): TimelineEvent {
+    const id = pollIdOf(event)
+    if (id === null || event.redacted || event.poll != null) return event
+    polls?.refresh(pollRef(id))
+    if (previous?.type === event.type && previous.pollPending === undefined)
+      return { ...event, poll: previous.poll }
+    return isPollEnd(event) && polls !== undefined
+      ? { ...event, pollPending: true }
+      : event
   }
 
   function noteArrivals(seen: readonly EventDto[]): void {
@@ -1417,6 +1543,7 @@ export function createTimelineStore(
       if (generation === sliceGeneration && parkedGeneration < generation) {
         loading.value = false
       }
+      rereadHeldPolls()
       return 'failed'
     }
     if (generation !== sliceGeneration) {
@@ -1459,6 +1586,7 @@ export function createTimelineStore(
       // the cursor chain below it is still sound. Replacing it here would
       // teleport a reader to the newest page on every reconnect, which is the
       // very thing WCR-05 set out to stop; `loadNewer` is what walks forward.
+      rereadHeldPolls()
       return 'declined'
     }
     if (!overlaps) {
@@ -1480,6 +1608,7 @@ export function createTimelineStore(
       reachedStart.value = page.next === null
       // The slice *is* the head now, wherever it was parked before.
       reachedEnd.value = true
+      rereadHeldPolls(page.events)
       resolveReplyTargets(page.events)
       replayLiveSince(liveIssuedAt)
       return painted()
@@ -1510,6 +1639,7 @@ export function createTimelineStore(
       (e) => e.localEcho !== undefined || arrivedSince(e),
     )
     events.value = placePortalEvents([...history, ...page.events, ...tail])
+    rereadHeldPolls(page.events)
     pruneLiveArrivals()
     // The merged slice provably ends at the head just fetched.
     reachedEnd.value = true
@@ -1764,6 +1894,7 @@ export function createTimelineStore(
     // that fails (miss *or* network drop) leaves the stale row for the next
     // live frame or page read to heal — it must never reject the mutation's
     // own promise (WCR-02).
+    const pollMark = polls?.mark() ?? 0
     let data
     try {
       ;({ data } = await api.GET(
@@ -1785,6 +1916,7 @@ export function createTimelineStore(
     const fresh = withKeyReport(data.data, loaded[index]?.room_key_withheld)
     if (index !== -1)
       events.value = loaded.map((event, i) => (i === index ? fresh : event))
+    noteFetchedPolls([fresh], pollMark)
     return fresh
   }
 
@@ -1852,6 +1984,29 @@ export function createTimelineStore(
       }
       return
     }
+    if (isPollResponse(event)) {
+      // Counted by the server, never a row. One that could not be decrypted
+      // until now had one.
+      if (events.value.some((e) => e.event_id === event.event_id)) {
+        events.value = events.value.filter((e) => e.event_id !== event.event_id)
+      }
+      return
+    }
+    if (
+      threadRoot !== undefined &&
+      polls !== undefined &&
+      isPollEnd(event) &&
+      event.poll == null &&
+      !events.value.some((e) => e.event_id === event.event_id)
+    ) {
+      const id = pollIdOf(event)
+      if (id === null) return
+      heldPollEnds.set(event.event_id, event)
+      if (heldPollEnds.size > HELD_POLL_ENDS)
+        heldPollEnds.delete(heldPollEnds.keys().next().value!)
+      polls.refresh(pollRef(id))
+      return
+    }
     // A thread timeline only takes its own thread's replies; the main timeline
     // takes everything for the room (it hides thread members at the view, as it
     // already does for the paged read).
@@ -1862,7 +2017,10 @@ export function createTimelineStore(
     const idx = list.findIndex((e) => e.event_id === event.event_id)
     if (idx !== -1) {
       // Known id: replace in place (live edit/redact, or own send reconciled).
-      const fresh = withKeyReport(event, list[idx].room_key_withheld)
+      const fresh = liveRow(
+        withKeyReport(event, list[idx].room_key_withheld),
+        list[idx],
+      )
       events.value = list.map((e, i) => (i === idx ? fresh : e))
       return
     }
@@ -1874,7 +2032,7 @@ export function createTimelineStore(
       settleParkedEcho(event)
       return
     }
-    event = withKeyReport(event)
+    event = liveRow(withKeyReport(event))
     // New event: drop the local echo it confirms (own-send live race,
     // where the broadcast beats this client's own reconcile), then append.
     // Only the *first* match: one frame confirms one send, and two quick
@@ -3507,7 +3665,10 @@ export function createTimelineStore(
         return pendingJump.then((outcome) => {
           if (generation !== sliceGeneration || recovery.signal.aborted)
             return 'superseded'
-          return outcome === 'failed' ? loadLatest(recovery) : 'declined'
+          if (outcome === 'failed') return loadLatest(recovery)
+          // The jump's page may be from before the reconnect.
+          rereadHeldPolls()
+          return 'declined'
         })
       }
       // When the load began, so the readout can tell a settle from an
@@ -3561,6 +3722,8 @@ export function createTimelineStore(
     loadNewer,
 
     ingestLive,
+    holdsPoll,
+    applyPoll,
     takeLiveAppended() {
       const appended = liveAppended
       liveAppended = 0
