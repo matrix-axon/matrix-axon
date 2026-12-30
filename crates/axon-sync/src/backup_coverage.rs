@@ -7,6 +7,7 @@
 //! session with Axon's copy. It writes nothing.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use axon_core::backup_coverage::{
     BackupComparison, BackupCoverage, BackupRoomCoverage, BackupUnreadable, BackupVersionCoverage,
 };
 use axon_core::encryption_recovery::EncryptionRecoveryError as Error;
+use futures_util::{stream, StreamExt};
 use matrix_sdk::{
     config::RequestConfig,
     ruma::{
@@ -49,11 +51,13 @@ const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 /// Bound on downloading one version's keys.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(90);
-/// The most key data one report reads, over all versions. An entry is roughly
+/// The most key data one report downloads, over all versions and attempts. An entry is roughly
 /// 1 KiB, so this is on the order of 100,000 keys.
 const MAX_BACKUP_BYTES: usize = 128 * 1024 * 1024;
 /// How far below the current version to look for older ones.
 const MAX_OLDER_VERSIONS: u64 = 50;
+/// How many of them to read at once.
+const VERSION_READS: usize = 5;
 /// How often to read a version that changes while it is being read.
 const READ_ATTEMPTS: usize = 2;
 /// Rooms named in a report, per version.
@@ -94,9 +98,20 @@ impl VersionInfo {
 struct Versions {
     list: Vec<VersionInfo>,
     complete: bool,
+    /// Whether `complete` is false because a read failed, so that another
+    /// attempt can give a different list for the same backups.
+    failed: bool,
 }
 
 impl Versions {
+    fn none() -> Self {
+        Self {
+            list: Vec::new(),
+            complete: true,
+            failed: false,
+        }
+    }
+
     fn revision(&self) -> String {
         let versions: Vec<_> = self
             .list
@@ -108,9 +123,19 @@ impl Versions {
     }
 }
 
-/// The current state of the backups, to compare with an earlier report's.
-pub(crate) async fn current_revision(client: &Client) -> Result<String, Error> {
-    Ok(read_versions(client).await?.revision())
+/// Check that the backups are still those of the report that gave `expected`.
+/// A failed read is no evidence of a change.
+pub(crate) async fn check_revision(client: &Client, expected: &str) -> Result<(), Error> {
+    let versions = read_versions(client)
+        .await
+        .map_err(|_| Error::BackupCheckFailed)?;
+    if versions.revision() == expected {
+        Ok(())
+    } else if versions.failed {
+        Err(Error::BackupCheckFailed)
+    } else {
+        Err(Error::BackupChanged)
+    }
 }
 
 fn request_config() -> RequestConfig {
@@ -139,6 +164,17 @@ async fn read_version(client: &Client, version: String) -> Result<Option<Version
         .map(|info| VersionInfo::new(info.version, info.count.into(), info.etag, &info.algorithm)))
 }
 
+async fn read_latest(client: &Client) -> Result<Option<VersionInfo>, Error> {
+    let request = client
+        .send(get_latest_backup_info::v3::Request::new())
+        .with_request_config(request_config());
+    let response = timeout(VERSION_TIMEOUT, request)
+        .await
+        .map_err(|_| Error::Upstream)?;
+    Ok(found(response)?
+        .map(|info| VersionInfo::new(info.version, info.count.into(), info.etag, &info.algorithm)))
+}
+
 /// Find the current version and the older ones a reset would reach after it.
 ///
 /// No endpoint lists them. Synapse numbers an account's versions from 1 and
@@ -146,19 +182,9 @@ async fn read_version(client: &Client, version: String) -> Result<Option<Version
 /// Where the versions are not such numbers, or there are too many to try, the
 /// list is marked incomplete.
 async fn read_versions(client: &Client) -> Result<Versions, Error> {
-    let request = client
-        .send(get_latest_backup_info::v3::Request::new())
-        .with_request_config(request_config());
-    let response = timeout(VERSION_TIMEOUT, request)
-        .await
-        .map_err(|_| Error::Upstream)?;
-    let Some(info) = found(response)? else {
-        return Ok(Versions {
-            list: Vec::new(),
-            complete: true,
-        });
+    let Some(current) = read_latest(client).await? else {
+        return Ok(Versions::none());
     };
-    let current = VersionInfo::new(info.version, info.count.into(), info.etag, &info.algorithm);
     let number = current
         .version
         .parse::<u64>()
@@ -167,21 +193,39 @@ async fn read_versions(client: &Client) -> Result<Versions, Error> {
     let mut versions = Versions {
         list: vec![current],
         complete: number.is_some_and(|number| number - 1 <= MAX_OLDER_VERSIONS),
+        failed: false,
     };
-    let Some(number) = number else {
+    let Some(number) = number.filter(|number| *number > 1) else {
         return Ok(versions);
     };
-    for older in (1..number).rev().take(MAX_OLDER_VERSIONS as usize) {
-        match read_version(client, older.to_string()).await {
+    let mut older = stream::iter((1..number).rev().take(MAX_OLDER_VERSIONS as usize))
+        .map(|older| read_version(client, older.to_string()))
+        .buffered(VERSION_READS);
+    while let Some(read) = older.next().await {
+        match read {
             Ok(Some(info)) => versions.list.push(info),
             Ok(None) => {}
             // One failure is enough to make the list incomplete. Do not keep
             // asking a homeserver that is not answering.
             Err(_) => {
                 versions.complete = false;
+                versions.failed = true;
                 break;
             }
         }
+    }
+    drop(older);
+    // Clients upload keys only to the current version, and one may have done
+    // so, or started a new version, during the reads above. Read it last.
+    let Some(latest) = read_latest(client).await? else {
+        return Ok(Versions::none());
+    };
+    if latest.version == versions.list[0].version {
+        versions.list[0] = latest;
+    } else {
+        versions.list.retain(|info| info.version != latest.version);
+        versions.list.insert(0, latest);
+        versions.complete = false;
     }
     Ok(versions)
 }
@@ -226,6 +270,15 @@ pub(crate) async fn inspect<S: CryptoStore + 'static>(
     homeserver: &Homeserver,
     store: Arc<S>,
 ) -> Result<Inspection, Error> {
+    inspect_within(client, homeserver, store, MAX_BACKUP_BYTES).await
+}
+
+async fn inspect_within<S: CryptoStore + 'static>(
+    client: &Client,
+    homeserver: &Homeserver,
+    store: Arc<S>,
+    max_bytes: usize,
+) -> Result<Inspection, Error> {
     let deadline = Instant::now() + INSPECT_TIMEOUT;
     let mut versions = timeout_at(deadline, read_versions(client))
         .await
@@ -234,7 +287,7 @@ pub(crate) async fn inspect<S: CryptoStore + 'static>(
         tracing::error!(?error, "could not load the local backup key");
         Error::Internal
     })?;
-    let mut bytes_left = MAX_BACKUP_BYTES;
+    let budget = Budget::new(max_bytes);
     let mut coverage = Vec::with_capacity(versions.list.len());
     let mut import = None;
     for (index, info) in versions.list.iter_mut().enumerate() {
@@ -248,7 +301,7 @@ pub(crate) async fn inspect<S: CryptoStore + 'static>(
             if info.count > 0 && public_key.is_none() {
                 return Err(Failure::Unreadable(BackupUnreadable::UnsupportedAlgorithm));
             }
-            let body = Arc::new(download(client, homeserver, info, bytes_left).await?);
+            let body = Arc::new(download(client, homeserver, info, &budget).await?);
             let tally = compare(Arc::clone(&body), key.cloned(), Arc::clone(&store)).await?;
             Ok((body, tally))
         };
@@ -273,7 +326,6 @@ pub(crate) async fn inspect<S: CryptoStore + 'static>(
         };
         match read {
             Ok((body, tally)) => {
-                bytes_left = bytes_left.saturating_sub(body.len());
                 version.importable = importable;
                 tally.fill(&mut version);
                 if let Some(key) = key.filter(|_| importable && version.at_risk() > 0) {
@@ -314,28 +366,52 @@ enum Failure {
     Internal,
 }
 
+/// What one inspection may still download. Bytes count as they arrive, so a
+/// body that is then discarded is paid for too.
+struct Budget {
+    max_bytes: usize,
+    received: AtomicUsize,
+}
+
+impl Budget {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            received: AtomicUsize::new(0),
+        }
+    }
+
+    fn left(&self) -> usize {
+        self.max_bytes
+            .saturating_sub(self.received.load(Ordering::Relaxed))
+    }
+}
+
 /// Download one version's keys between two reads of its metadata that agree,
 /// so the body belongs to the etag in the revision.
 async fn download(
     client: &Client,
     homeserver: &Homeserver,
     info: &mut VersionInfo,
-    body_limit: usize,
+    budget: &Budget,
 ) -> Result<Vec<u8>, Failure> {
     if info.count == 0 {
         return Ok(br#"{"rooms":{}}"#.to_vec());
     }
     let mut reason = BackupUnreadable::Changed;
-    for _ in 0..READ_ATTEMPTS {
+    for attempt in 0..READ_ATTEMPTS {
         let version = info.version.clone();
         let reply = homeserver
-            .get_interactive(Get {
-                version: "v3",
-                segments: &["room_keys", "keys"],
-                query: &[("version", &version)],
-                body_limit: Some(body_limit),
-                timeout: DOWNLOAD_TIMEOUT,
-            })
+            .get_interactive(
+                Get {
+                    version: "v3",
+                    segments: &["room_keys", "keys"],
+                    query: &[("version", &version)],
+                    body_limit: Some(budget.left()),
+                    timeout: DOWNLOAD_TIMEOUT,
+                },
+                &budget.received,
+            )
             .await;
         // Also after a failure: this SDK request renews an expired token,
         // which the raw download cannot do.
@@ -348,7 +424,11 @@ async fn download(
         match reply {
             Reply::Ok(body) if unchanged => return Ok(body),
             Reply::Ok(_) => reason = BackupUnreadable::Changed,
-            Reply::TooLarge => return Err(Failure::Unreadable(BackupUnreadable::TooLarge)),
+            Reply::TooLarge if attempt == 0 => {
+                return Err(Failure::Unreadable(BackupUnreadable::TooLarge));
+            }
+            // It fitted before the first attempt used up the budget.
+            Reply::TooLarge => return Err(Failure::Unreadable(reason)),
             Reply::Failed(NoAnswer::Timeout) => {
                 return Err(Failure::Unreadable(BackupUnreadable::TimedOut));
             }

@@ -268,7 +268,9 @@ impl AccountLifecycle {
                 })
                 .await?;
                 // Last, so as little as possible can change before the SDK
-                // deletes the backups.
+                // deletes the backups. There is no later check: once the SDK
+                // has authorization it replaces the identity first, and
+                // stopping between the two would leave half a reset.
                 require_backup_revision(client, &flow).await?;
                 if let Command::Authenticate { password, .. } = continuation {
                     let auth = auth_data(client, &flow.step, password)?;
@@ -423,14 +425,11 @@ async fn require_backup_revision(client: &Client, flow: &RecoveryFlow) -> Result
     let Some(expected) = &flow.backup_revision else {
         return Ok(());
     };
-    bounded("check_backup_revision", PREFLIGHT_TIMEOUT, async {
-        if backup_coverage::current_revision(client).await? == *expected {
-            Ok(())
-        } else {
-            Err(Error::BackupChanged)
-        }
-    })
-    .await
+    let check = backup_coverage::check_revision(client, expected);
+    let result = timeout(PREFLIGHT_TIMEOUT, check)
+        .await
+        .unwrap_or(Err(Error::BackupCheckFailed));
+    log_stage("check_backup_revision", result)
 }
 
 fn auth_data(client: &Client, step: &Step, password: Option<String>) -> Result<AuthData, Error> {

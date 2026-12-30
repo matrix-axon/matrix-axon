@@ -249,6 +249,17 @@ impl ApiError {
         )
     }
 
+    /// `502 Bad Gateway` — the check behind [`Self::backup_changed`] could not
+    /// be made (ADR 0152). The distinct code tells a client that nothing was
+    /// reset, which a plain `502` from a recovery step does not.
+    pub(crate) fn backup_check_failed() -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "backup_check_failed",
+            "Could not check whether the room-key backups changed. Nothing was reset.",
+        )
+    }
+
     pub(crate) fn roles_unavailable() -> Self {
         Self::new(
             StatusCode::CONFLICT,

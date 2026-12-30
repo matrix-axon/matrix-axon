@@ -7138,6 +7138,11 @@ async fn backup_coverage_reports_and_ties_a_reset_to_its_revision() {
     for (revision, expected, code) in [
         ("fixture-revision", StatusCode::OK, Value::Null),
         ("older", StatusCode::CONFLICT, json!("backup_changed")),
+        (
+            "unreadable",
+            StatusCode::BAD_GATEWAY,
+            json!("backup_check_failed"),
+        ),
     ] {
         let body = json!({"action": "prepare_reset", "backup_revision": revision});
         let reset = request("POST", "encryption/recovery", body);

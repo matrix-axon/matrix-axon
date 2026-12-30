@@ -45,6 +45,8 @@ pub enum EncryptionRecoveryError {
     BackupUnavailable,
     /// The backups no longer match the coverage report the reset was tied to.
     BackupChanged,
+    /// Whether they still match could not be read. Nothing was reset.
+    BackupCheckFailed,
     UnsupportedAuthentication,
     AuthenticationFailed,
     Upstream,

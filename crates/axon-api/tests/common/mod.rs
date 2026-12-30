@@ -2156,6 +2156,9 @@ impl AccountLifecycle for StubLifecycle {
                     flow_id: Uuid::nil(),
                 })
             }
+            EncryptionRecoveryCommand::PrepareReset {
+                backup_revision: Some(revision),
+            } if revision == "unreadable" => Err(EncryptionRecoveryError::BackupCheckFailed),
             EncryptionRecoveryCommand::PrepareReset { .. } => {
                 Err(EncryptionRecoveryError::BackupChanged)
             }

@@ -20,6 +20,7 @@
 //! with the account's sync, so a 401 is a failure to back off from.
 use std::{
     collections::{HashMap, VecDeque},
+    sync::atomic::AtomicUsize,
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -37,7 +38,7 @@ use tokio_util::sync::CancellationToken;
 use url::Url;
 use uuid::Uuid;
 
-use crate::bounded_body::{read_bounded_body, BoundedBodyError};
+use crate::bounded_body::{read_bounded_body, read_metered_body, BoundedBodyError};
 use crate::homeserver_gate::{HomeserverGate, Outcome};
 use crate::room_details::RoomDetailsChanges;
 
@@ -549,15 +550,16 @@ impl Homeserver {
 
     /// Send a request that a user is waiting on. Like every interactive call
     /// it never waits for the gate, and its failures still count as load
-    /// (ADR 0122).
-    pub(crate) async fn get_interactive(&self, request: Get<'_>) -> Reply {
+    /// (ADR 0122). Every body byte received is added to `received`, whatever
+    /// the reply.
+    pub(crate) async fn get_interactive(&self, request: Get<'_>, received: &AtomicUsize) -> Reply {
         let epoch = self.gate.epoch();
-        let (reply, outcome) = self.attempt(request).await;
+        let (reply, outcome) = self.attempt(request, received).await;
         self.gate.report_interactive(epoch, outcome);
         reply
     }
 
-    async fn attempt(&self, request: Get<'_>) -> (Reply, Outcome) {
+    async fn attempt(&self, request: Get<'_>, received: &AtomicUsize) -> (Reply, Outcome) {
         let Some(token) = self.client.access_token() else {
             return (Reply::Failed(NoAnswer::Unauthorized), Outcome::Local);
         };
@@ -566,7 +568,7 @@ impl Homeserver {
         };
         match tokio::time::timeout(
             request.timeout,
-            send(&self.http, url, &token, request.body_limit),
+            send(&self.http, url, &token, request.body_limit, received),
         )
         .await
         {
@@ -612,7 +614,7 @@ impl Upstream for Homeserver {
         // closed gate is never a failure: the job still reads as queued.
         let permit = self.gate.acquire(request.timeout).await;
         admitted();
-        let (reply, outcome) = self.attempt(request).await;
+        let (reply, outcome) = self.attempt(request, &AtomicUsize::new(0)).await;
         permit.finish(outcome);
         reply
     }
@@ -648,7 +650,13 @@ fn gate_outcome(reply: &Reply) -> Outcome {
     }
 }
 
-async fn send(http: &reqwest::Client, url: Url, token: &str, body_limit: Option<usize>) -> Reply {
+async fn send(
+    http: &reqwest::Client,
+    url: Url,
+    token: &str,
+    body_limit: Option<usize>,
+    received: &AtomicUsize,
+) -> Reply {
     let response = match http.get(url).bearer_auth(token).send().await {
         Ok(response) => response,
         Err(error) if error.is_timeout() => return Reply::Failed(NoAnswer::Timeout),
@@ -659,7 +667,7 @@ async fn send(http: &reqwest::Client, url: Url, token: &str, body_limit: Option<
         let Some(body_limit) = body_limit else {
             return Reply::Ok(Vec::new());
         };
-        return match read_bounded_body(response, body_limit).await {
+        return match read_metered_body(response, body_limit, received).await {
             Ok(body) => Reply::Ok(body),
             Err(BoundedBodyError::TooLarge) => Reply::TooLarge,
             Err(BoundedBodyError::Transport(error)) if error.is_timeout() => {

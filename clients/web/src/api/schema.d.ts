@@ -10402,7 +10402,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Homeserver failure or timeout */
+            /** @description Homeserver failure or timeout. Code `backup_check_failed` means the given revision could not be checked and nothing was reset */
             502: {
                 headers: {
                     [name: string]: unknown;

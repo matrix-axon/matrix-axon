@@ -298,6 +298,15 @@ mod tests {
         };
         let refused = |result| matches!(result, Err(Error::BackupChanged));
 
+        // A homeserver that does not answer is not a change.
+        let break_version = |broken| backups.lock().unwrap().broken = broken;
+        break_version(vec![1]);
+        assert!(matches!(
+            prepare(&stale.revision).await,
+            Err(Error::BackupCheckFailed)
+        ));
+        break_version(vec![]);
+
         bump();
         assert!(refused(prepare(&stale.revision).await));
 

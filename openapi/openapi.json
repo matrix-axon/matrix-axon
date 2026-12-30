@@ -1624,7 +1624,7 @@
             }
           },
           "502": {
-            "description": "Homeserver failure or timeout",
+            "description": "Homeserver failure or timeout. Code `backup_check_failed` means the given revision could not be checked and nothing was reset",
             "content": {
               "application/json": {
                 "schema": {

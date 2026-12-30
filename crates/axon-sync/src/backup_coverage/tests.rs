@@ -87,17 +87,26 @@ impl StoredVersion {
     }
 }
 
+type Change = Box<dyn FnOnce(&mut BTreeMap<u64, StoredVersion>) + Send>;
+
 #[derive(Default)]
 pub(crate) struct Backups {
     pub(crate) versions: BTreeMap<u64, StoredVersion>,
     /// Bump the version's etag on this many further key downloads.
     churn: usize,
     /// Answer metadata reads of these versions with a 500.
-    broken: Vec<u64>,
+    pub(crate) broken: Vec<u64>,
+    /// Runs once, when a version is next read by its number.
+    on_probe: Option<Change>,
     downloads: usize,
 }
 
 pub(crate) type Shared = Arc<Mutex<Backups>>;
+
+fn unavailable() -> Response {
+    let body = json!({"errcode": "M_UNKNOWN", "error": "fixture"});
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response()
+}
 
 fn not_found() -> Response {
     let body = json!({"errcode": "M_NOT_FOUND", "error": "fixture"});
@@ -108,15 +117,18 @@ pub(crate) fn app(backups: Shared) -> Router {
     let latest = |State(backups): State<Shared>| async move {
         let backups = backups.lock().unwrap();
         match backups.versions.last_key_value() {
+            Some((version, _)) if backups.broken.contains(version) => unavailable(),
             Some((version, stored)) => stored.info(*version),
             None => not_found(),
         }
     };
     let by_version = |State(backups): State<Shared>, Path(version): Path<u64>| async move {
-        let backups = backups.lock().unwrap();
+        let mut backups = backups.lock().unwrap();
+        if let Some(change) = backups.on_probe.take() {
+            change(&mut backups.versions);
+        }
         if backups.broken.contains(&version) {
-            let body = json!({"errcode": "M_UNKNOWN", "error": "fixture"});
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(body)).into_response();
+            return unavailable();
         }
         match backups.versions.get(&version) {
             Some(stored) => stored.info(version),
@@ -237,6 +249,10 @@ impl Fixture {
             .await
             .unwrap_or_else(|error| panic!("{error:?}"))
     }
+}
+
+async fn current_revision(client: &Client) -> Result<String, Error> {
+    Ok(read_versions(client).await?.revision())
 }
 
 /// A megolm session known from its first message.
@@ -569,9 +585,108 @@ async fn a_body_over_the_limit_is_refused() {
         .await
         .unwrap()
         .unwrap();
-    let result = download(&fixture.client, &fixture.homeserver, &mut info, 64).await;
+    let result = download(
+        &fixture.client,
+        &fixture.homeserver,
+        &mut info,
+        &Budget::new(64),
+    )
+    .await;
     assert!(matches!(
         result,
         Err(Failure::Unreadable(BackupUnreadable::TooLarge))
     ));
+}
+
+/// Another client can upload a key, or start a new version, while the older
+/// versions are being read.
+#[tokio::test]
+async fn a_change_during_the_search_for_older_versions_is_noticed() {
+    let key = BackupDecryptionKey::new();
+    let new_version = StoredVersion::new(&key);
+    let changes: [Change; 2] = [
+        Box::new(|versions| versions.get_mut(&2).unwrap().etag += 1),
+        Box::new(|versions| {
+            versions.insert(3, new_version);
+        }),
+    ];
+    for change in changes {
+        let fixture = Fixture::new([(2, StoredVersion::new(&key))]).await;
+        let reviewed = current_revision(&fixture.client).await.unwrap();
+        check_revision(&fixture.client, &reviewed).await.unwrap();
+        fixture.backups.lock().unwrap().on_probe = Some(change);
+        assert!(matches!(
+            check_revision(&fixture.client, &reviewed).await,
+            Err(Error::BackupChanged)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn a_failed_read_is_not_reported_as_a_change() {
+    let key = BackupDecryptionKey::new();
+    let empty = || StoredVersion::new(&key);
+    let fixture = Fixture::new([(1, empty()), (2, empty())]).await;
+    let whole = current_revision(&fixture.client).await.unwrap();
+    for broken in [1, 2] {
+        fixture.backups.lock().unwrap().broken = vec![broken];
+        assert!(matches!(
+            check_revision(&fixture.client, &whole).await,
+            Err(Error::BackupCheckFailed)
+        ));
+    }
+    // A version that never answers must not block a reset for good.
+    fixture.backups.lock().unwrap().broken = vec![1];
+    let partial = current_revision(&fixture.client).await.unwrap();
+    check_revision(&fixture.client, &partial).await.unwrap();
+}
+
+#[tokio::test]
+async fn discarded_downloads_count_toward_the_byte_budget() {
+    let key = BackupDecryptionKey::new();
+    let held = session();
+    let version = StoredVersion::new(&key).with(&key, &held).await;
+    let size = json!({"rooms": {(ROOM): {"sessions": version.sessions}}})
+        .to_string()
+        .len();
+    let fixture = Fixture::new([(1, version.clone()), (2, version)]).await;
+    fixture.use_key(&key, "2").await;
+    fixture.hold(vec![held]).await;
+    let comparisons = |max_bytes| {
+        let store = Arc::clone(&fixture.store);
+        let fixture = &fixture;
+        async move {
+            let inspection =
+                inspect_within(&fixture.client, &fixture.homeserver, store, max_bytes).await;
+            let versions = inspection
+                .unwrap_or_else(|error| panic!("{error:?}"))
+                .coverage
+                .versions;
+            versions
+                .iter()
+                .map(|version| version.comparison)
+                .collect::<Vec<_>>()
+        }
+    };
+    let two = size * 2 + size / 2;
+    assert_eq!(comparisons(two).await, [BackupComparison::Decrypted; 2]);
+
+    // The first body is discarded, and its retry uses the rest.
+    fixture.backups.lock().unwrap().churn = 1;
+    assert_eq!(
+        comparisons(two).await,
+        [
+            BackupComparison::Decrypted,
+            BackupComparison::None(BackupUnreadable::TooLarge),
+        ]
+    );
+    // No room for the retry either.
+    fixture.backups.lock().unwrap().churn = 1;
+    assert_eq!(
+        comparisons(size + size / 2).await,
+        [
+            BackupComparison::None(BackupUnreadable::Changed),
+            BackupComparison::None(BackupUnreadable::TooLarge),
+        ]
+    );
 }

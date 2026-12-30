@@ -250,6 +250,8 @@ You can run it again if some failed.
 To make sure you reset what you reviewed, pass the report's `revision` as `{"action":"prepare_reset","backup_revision":"<revision>"}`.
 If the backups change before the reset, Axon answers `409` with the code `backup_changed`, and you need to check again.
 Axon uploads new keys as messages arrive, so this can happen on a busy account.
+A `502` with the code `backup_check_failed` means Axon could not read the backups to compare them, and reset nothing.
+Try again, or leave out `backup_revision` to reset without the comparison.
 
 The report covers only the homeserver's backups.
 Your other devices and exported key files may hold more copies.

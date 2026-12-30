@@ -101,7 +101,7 @@ impl From<Outcome> for EncryptionRecoveryResponse {
             headers(("Retry-After" = u32, description = "Seconds until a waiting recovery step expires, when applicable"))),
         (status = 413, description = "Request body exceeds 10 KiB", body = crate::response::ErrorResponse),
         (status = 500, description = "Internal storage or service failure", body = crate::response::ErrorResponse),
-        (status = 502, description = "Homeserver failure or timeout", body = crate::response::ErrorResponse),
+        (status = 502, description = "Homeserver failure or timeout. Code `backup_check_failed` means the given revision could not be checked and nothing was reset", body = crate::response::ErrorResponse),
         (status = 503, description = "Account is busy", body = crate::response::ErrorResponse),
     ),
     tag = "accounts",
@@ -176,6 +176,7 @@ pub(super) fn api_error(error: Error) -> ApiError {
             ApiError::conflict("this device cannot use the existing key backup")
         }
         Error::BackupChanged => ApiError::backup_changed(),
+        Error::BackupCheckFailed => ApiError::backup_check_failed(),
         Error::UnsupportedAuthentication => {
             ApiError::conflict("homeserver requires an unsupported authentication flow")
         }

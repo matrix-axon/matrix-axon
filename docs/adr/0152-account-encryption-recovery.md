@@ -75,7 +75,7 @@ Both are separate from the reset, which keeps its own confirmation.
 **Which versions.**
 The SDK deletes the current version repeatedly until none is left, so a reset also deletes older versions that were never removed.
 The client-server API cannot list versions.
-Synapse numbers an account's versions from 1, so Axon tries the numbers below the current one, up to 50.
+Synapse numbers an account's versions from 1, so Axon tries the numbers below the current one, up to 50, five at a time.
 For other numbering, a failed read, or a longer history, the report sets `versions_complete` to `false` and its outcome cannot be `covered`.
 
 **What counts as covered.**
@@ -92,8 +92,15 @@ Each download sits between two reads of the version's metadata, and is repeated 
 The `revision` is a hash of every inspected version's number, count, etag, algorithm and `auth_data`.
 `prepare_reset` accepts it as `backup_revision`.
 Axon checks it at each step, last before the SDK call that can delete the backups, and answers `409 backup_changed` if it no longer matches.
+It reads the current version last, because that is the only one clients upload keys to.
 A busy account uploads keys often, so a client should expect this and read the coverage again.
-Two gaps remain: the SDK's approval polling, which can take two minutes, and the deletion itself have no check.
+If the backups cannot be read at that point, the answer is `502 backup_check_failed`, which also means nothing was reset.
+
+A key uploaded after the last check is still lost.
+Matrix has no conditional deletion, and the SDK replaces the signing identity before it deletes the backups.
+Checking again between those two steps would stop a reset halfway, with a new identity and the old backups.
+With browser approval, the SDK can wait two minutes for the user, so a client should send `authenticate` only after they approve.
+
 The revision is optional, because an account whose backup cannot be read must still be able to reset.
 
 **Import.**
@@ -105,7 +112,7 @@ It needs an ordinary bearer, like recovery by key and manual re-decryption, beca
 
 **Limits.**
 One check or import runs at a time in the process.
-A check reads at most 128 MiB of key data and takes at most two minutes after connecting.
+A check downloads at most 128 MiB of key data, counting downloads it has to discard, and takes at most two minutes after connecting.
 A version past either limit is reported as not compared.
 The homeserver returns a version's keys in one unpaged response, so there is no cheaper complete read.
 
