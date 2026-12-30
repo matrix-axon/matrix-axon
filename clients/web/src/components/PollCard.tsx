@@ -61,6 +61,8 @@ export function PollCard({
 
   const closed = poll.closed_at != null
   const votable = !closed && capabilities.polls.value === true
+  // Only once the server has said so: not while it has yet to answer.
+  const unsupported = !closed && capabilities.polls.value === false
   const hidden = !closed && poll.kind === 'undisclosed'
   const most = Math.min(poll.max_selections, poll.answers.length)
   const several = most > 1
@@ -174,6 +176,11 @@ export function PollCard({
           : `${counted(poll.voter_count, 'person', 'people')} voted`}
       </p>
       <IncompleteNote poll={poll} />
+      {unsupported && (
+        <p class="poll-note">
+          You can’t vote here yet: this Axon server doesn’t support it.
+        </p>
+      )}
       <p class="poll-note" role="status">
         {sending ? 'Sending your vote…' : ''}
       </p>

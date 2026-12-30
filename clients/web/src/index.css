@@ -9174,6 +9174,16 @@ button.poll-answer {
   cursor: pointer;
 }
 
+/* A result that cannot be pressed: no box, so that it does not look like the
+   button it is while the poll takes votes. */
+div.poll-answer,
+div.poll-answer.picked {
+  padding-inline: 0;
+  border-color: transparent;
+  border-radius: 0;
+  background: none;
+}
+
 button.poll-answer[aria-disabled='true'] {
   cursor: default;
   opacity: 0.7;

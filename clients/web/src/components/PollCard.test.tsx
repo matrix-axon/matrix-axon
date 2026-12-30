@@ -133,6 +133,15 @@ describe('PollCard', () => {
     await show(card(), false)
     expect(screen.getByText('Red')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /Red/ })).toBeNull()
+    expect(screen.getByText(/can’t vote here yet/)).toBeTruthy()
+  })
+
+  it.each([
+    ['the server supports voting', card(), true],
+    ['the poll has ended', pollStart({ poll: closedPollDto() }), false],
+  ])('does not say that voting is missing when %s', async (_, event, votes) => {
+    await show(event, votes)
+    expect(screen.queryByText(/can’t vote here yet/)).toBeNull()
   })
 
   it('says that results may be incomplete', async () => {
