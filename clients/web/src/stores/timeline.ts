@@ -1186,7 +1186,7 @@ export function createTimelineStore(
       }
       error.value = null
       noteArrivals(data.data.events)
-      rereadChangedPolls(data.data.events, pollMark)
+      noteFetchedPolls(data.data.events, pollMark)
       return settled({
         // Server order is newest-first; display order is oldest-first.
         events: data.data.events.map((event) => withKeyReport(event)).reverse(),
@@ -1208,12 +1208,35 @@ export function createTimelineStore(
 
   /**
    * `fetched` was asked for at `mark`. A poll that changed since then may have
-   * been counted before the change, and its rows would replace newer ones.
+   * been counted before the change, and its rows would replace newer ones, so
+   * it is read again. Any other can settle a vote that failed.
    */
-  function rereadChangedPolls(fetched: readonly EventDto[], mark: number) {
+  function noteFetchedPolls(fetched: readonly EventDto[], mark: number) {
     if (polls === undefined) return
-    for (const id of pollIds(fetched)) {
+    for (const event of fetched) {
+      const id = pollIdOf(event)
+      if (id === null) continue
       if (polls.changedSince(pollRef(id), mark)) polls.refresh(pollRef(id))
+      else if (event.poll != null)
+        polls.seen(pollRef(id), event.poll.my_answers)
+    }
+  }
+
+  /**
+   * Read every poll held here again, except those `page` brought. Changes to
+   * them may have been missed while this client was not connected, and nothing
+   * replays those.
+   */
+  function rereadHeldPolls(page: readonly EventDto[] = []) {
+    if (polls === undefined) return
+    const fresh = pollIds(page)
+    const held = pollIds([
+      ...events.peek(),
+      ...heldPollEnds.values(),
+      ...replyTargets.peek().values(),
+    ])
+    for (const id of held) {
+      if (!fresh.has(id)) polls.refresh(pollRef(id))
     }
   }
 
@@ -1520,6 +1543,7 @@ export function createTimelineStore(
       if (generation === sliceGeneration && parkedGeneration < generation) {
         loading.value = false
       }
+      rereadHeldPolls()
       return 'failed'
     }
     if (generation !== sliceGeneration) {
@@ -1562,6 +1586,7 @@ export function createTimelineStore(
       // the cursor chain below it is still sound. Replacing it here would
       // teleport a reader to the newest page on every reconnect, which is the
       // very thing WCR-05 set out to stop; `loadNewer` is what walks forward.
+      rereadHeldPolls()
       return 'declined'
     }
     if (!overlaps) {
@@ -1583,6 +1608,7 @@ export function createTimelineStore(
       reachedStart.value = page.next === null
       // The slice *is* the head now, wherever it was parked before.
       reachedEnd.value = true
+      rereadHeldPolls(page.events)
       resolveReplyTargets(page.events)
       replayLiveSince(liveIssuedAt)
       return painted()
@@ -1613,14 +1639,7 @@ export function createTimelineStore(
       (e) => e.localEcho !== undefined || arrivedSince(e),
     )
     events.value = placePortalEvents([...history, ...page.events, ...tail])
-    if (polls !== undefined) {
-      // The page brought its own polls up to date. Changes to older ones may
-      // have been missed too, while this client was not connected.
-      const fresh = pollIds(page.events)
-      for (const id of pollIds(history)) {
-        if (!fresh.has(id)) polls.refresh(pollRef(id))
-      }
-    }
+    rereadHeldPolls(page.events)
     pruneLiveArrivals()
     // The merged slice provably ends at the head just fetched.
     reachedEnd.value = true
@@ -1897,7 +1916,7 @@ export function createTimelineStore(
     const fresh = withKeyReport(data.data, loaded[index]?.room_key_withheld)
     if (index !== -1)
       events.value = loaded.map((event, i) => (i === index ? fresh : event))
-    rereadChangedPolls([fresh], pollMark)
+    noteFetchedPolls([fresh], pollMark)
     return fresh
   }
 
@@ -3646,7 +3665,10 @@ export function createTimelineStore(
         return pendingJump.then((outcome) => {
           if (generation !== sliceGeneration || recovery.signal.aborted)
             return 'superseded'
-          return outcome === 'failed' ? loadLatest(recovery) : 'declined'
+          if (outcome === 'failed') return loadLatest(recovery)
+          // The jump's page may be from before the reconnect.
+          rereadHeldPolls()
+          return 'declined'
         })
       }
       // When the load began, so the readout can tell a settle from an

@@ -18,6 +18,9 @@ function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
+/** How often an open poll asks whether the server takes votes, until it says. */
+export const VOTING_SUPPORT_RETRY_MS = 30_000
+
 const votesLabel = (count: number) => counted(count, 'vote', 'votes')
 
 function IncompleteNote({ poll }: { poll: PollDto }) {
@@ -63,18 +66,19 @@ export function PollCard({
   const votable = !closed && capabilities.polls.value === true
   // Only once the server has said so: not while it has yet to answer.
   const unsupported = !closed && capabilities.polls.value === false
+  const unknown = !closed && capabilities.polls.value === null
+  useEffect(() => {
+    if (!unknown) return
+    // The question asked at sign-in may still fail, so once is not enough.
+    capabilities.refresh()
+    const timer = setInterval(capabilities.refresh, VOTING_SUPPORT_RETRY_MS)
+    return () => clearInterval(timer)
+  }, [capabilities, unknown])
   const hidden = !closed && poll.kind === 'undisclosed'
   const most = Math.min(poll.max_selections, poll.answers.length)
   const several = most > 1
 
-  const lastVote = polls.votes.value.get(pollKey(ref))
-  // A read that shows the vote settles it, whatever its own request said.
-  const vote =
-    lastVote?.phase !== 'sending' &&
-    lastVote !== undefined &&
-    sameAnswers(lastVote.answers, poll.my_answers)
-      ? undefined
-      : lastVote
+  const vote = polls.votes.value.get(pollKey(ref))
   const sending = vote?.phase === 'sending'
   const mine =
     !closed && vote !== undefined && vote.phase !== 'failed'
@@ -89,7 +93,7 @@ export function PollCard({
 
   const send = (answers: readonly string[]) => {
     setDraft(null)
-    inBackground(polls.vote(ref, answers))
+    inBackground(polls.vote(ref, answers, poll.my_answers))
   }
   const press = (id: string) => {
     if (sending) return
@@ -191,7 +195,7 @@ export function PollCard({
               accountId={ref.accountId}
               roomId={ref.roomId}
               failure={vote.trustFailure}
-              onRetry={() => polls.vote(ref, vote.answers)}
+              onRetry={() => polls.vote(ref, vote.answers, poll.my_answers)}
             />
           ) : (
             <span class="error">{vote.message}</span>

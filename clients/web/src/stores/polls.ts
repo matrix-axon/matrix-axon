@@ -9,7 +9,7 @@ import {
 } from '../api/client'
 import { sendTrustFailure, type SendTrustFailure } from '../api/send-trust'
 import { perfMark } from '../perf'
-import type { PollDto } from '../polls'
+import { sameAnswers, type PollDto } from '../polls'
 import { randomId } from '../random-id'
 import { semaphore } from '../semaphore'
 
@@ -28,8 +28,9 @@ export interface PollHolder {
 }
 
 /**
- * A vote this client sent. `sent` lasts until a read of the poll shows it,
- * which takes one trip through the homeserver's sync.
+ * A vote this client sent. `sent` lasts `SENT_VOTE_MS`, time for the vote to
+ * come back through the homeserver's sync. `failed` lasts until the user
+ * retries or dismisses it, or the server shows that the vote arrived after all.
  */
 export interface PollVote {
   phase: 'sending' | 'sent' | 'failed'
@@ -49,7 +50,8 @@ export interface PollVote {
  * thread is read once.
  *
  * Freshness: `poll.changed` while connected. After a reconnect the views load
- * their newest page again, and ask here for the polls outside it.
+ * their newest page again, and ask here for every other poll they hold,
+ * whether or not that page came or could be used.
  */
 export interface PollsStore {
   attach(holder: PollHolder): () => void
@@ -66,10 +68,22 @@ export interface PollsStore {
   changedSince(ref: PollRef, mark: number): boolean
   /** One read, with voters. `null`: no such poll. `undefined`: it failed. */
   read(ref: PollRef): Promise<PollDto | null | undefined>
-  /** Votes not yet seen in a read, by `pollKey`. */
+  /**
+   * A timeline page showed these as the account's answers, as a read here
+   * does: it can settle a vote that failed.
+   */
+  seen(ref: PollRef, answers: readonly string[]): void
+  /** The last vote in each poll, while it says more than the poll does. */
   votes: ReadonlySignal<ReadonlyMap<string, PollVote>>
-  /** Replace the account's vote; no answers withdraws it. */
-  vote(ref: PollRef, answers: readonly string[]): Promise<void>
+  /**
+   * Replace the account's vote; no answers withdraws it. `current` is what the
+   * server last showed as the account's answers.
+   */
+  vote(
+    ref: PollRef,
+    answers: readonly string[],
+    current: readonly string[],
+  ): Promise<void>
   /** Forget a failed vote. */
   dismissVote(ref: PollRef): void
   /** Forget everything, as at sign-out. */
@@ -111,6 +125,13 @@ export function createPollsStore(api: ApiClient): PollsStore {
   /** The newest change dropped from `changes`. */
   let forgotten = 0
   const votes = signal<ReadonlyMap<string, PollVote>>(new Map())
+  /**
+   * The polls whose last vote differs from an answer the server gave at or
+   * after its sending. Only then does a matching answer show that the vote
+   * arrived. Otherwise it may be older than the vote: when a first vote has not
+   * synced and its removal fails, the server still shows no vote.
+   */
+  const outdated = new Set<string>()
   /** Bumped by `reset`, so that nothing from before it is applied. */
   let generation = 0
 
@@ -179,6 +200,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
       if (result.poll !== undefined) {
         failures = 0
         for (const holder of holders) holder.applyPoll(ref, result.poll)
+        if (result.poll !== null) seen(ref, result.poll.my_answers)
         if (!job.again) return
       } else if (result.retry) {
         failures += 1
@@ -218,6 +240,14 @@ export function createPollsStore(api: ApiClient): PollsStore {
     votes.value = next
   }
 
+  function seen(ref: PollRef, answers: readonly string[]): void {
+    const key = pollKey(ref)
+    const last = votes.peek().get(key)
+    if (last === undefined) return
+    if (!sameAnswers(last.answers, answers)) outdated.add(key)
+    else if (last.phase === 'failed' && outdated.has(key)) setVote(key, null)
+  }
+
   return {
     attach(holder) {
       holders.add(holder)
@@ -245,9 +275,10 @@ export function createPollsStore(api: ApiClient): PollsStore {
       (changes.get(pollKey(ref)) ?? forgotten) > mark,
     read: async (ref) => (await readOnce(ref)).poll,
 
+    seen,
     votes: computed(() => votes.value),
 
-    async vote(ref, answers) {
+    async vote(ref, answers, current) {
       const key = pollKey(ref)
       const last = votes.peek().get(key)
       // One at a time: the homeserver orders votes as they reach it, so two in
@@ -264,6 +295,8 @@ export function createPollsStore(api: ApiClient): PollsStore {
         setVote(key, vote)
         refresh(ref)
       }
+      if (sameAnswers(answers, current)) outdated.delete(key)
+      else outdated.add(key)
       setVote(key, { phase: 'sending', answers, txnId })
       try {
         const { data, error, response } = await api.POST(
@@ -322,6 +355,7 @@ export function createPollsStore(api: ApiClient): PollsStore {
       for (const job of jobs.values()) job.wake()
       jobs.clear()
       changes.clear()
+      outdated.clear()
       forgotten = changeCount
       // Guarded, because this runs in an effect (`connectPolls`).
       if (votes.peek().size > 0) votes.value = new Map()

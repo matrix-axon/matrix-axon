@@ -247,9 +247,9 @@ describe('voting', () => {
     serveReads(() => HttpResponse.json({ data: pollDto() }))
     const bodies = serveVotes(sent)
     const { store, applied } = make()
-    const first = store.vote(REF, ['red'])
+    const first = store.vote(REF, ['red'], [])
     expect(vote(store)).toMatchObject({ phase: 'sending', answers: ['red'] })
-    await store.vote(REF, ['blue'])
+    await store.vote(REF, ['blue'], [])
     await first
     expect(bodies.map((body) => body.answer_ids)).toEqual([['red']])
     expect(vote(store)?.phase).toBe('sent')
@@ -267,11 +267,11 @@ describe('voting', () => {
       ),
     )
     const { store } = make()
-    await store.vote(REF, ['red'])
+    await store.vote(REF, ['red'], [])
     expect(vote(store)?.phase).toBe('failed')
     expect(vote(store)?.message).toContain('may not have been sent')
-    await store.vote(REF, ['red'])
-    await store.vote(REF, ['blue'])
+    await store.vote(REF, ['red'], [])
+    await store.vote(REF, ['blue'], [])
     expect(bodies[1].txn_id).toBe(bodies[0].txn_id)
     expect(bodies[2].txn_id).not.toBe(bodies[0].txn_id)
     store.dismissVote(REF)
@@ -287,7 +287,7 @@ describe('voting', () => {
       ),
     )
     const { store } = make()
-    await store.vote(REF, ['red'])
+    await store.vote(REF, ['red'], [])
     expect(vote(store)?.message).toBe(
       'The poll has ended, so your vote was not sent.',
     )
@@ -303,15 +303,84 @@ describe('voting', () => {
       ),
     )
     const { store } = make()
-    await store.vote(REF, [])
+    await store.vote(REF, [], [])
     expect(vote(store)?.trustFailure).toBeDefined()
+  })
+
+  describe('one that failed', () => {
+    const refused = () =>
+      HttpResponse.json(
+        { error: { code: 'internal', message: 'no' } },
+        { status: 502 },
+      )
+    /** A store whose server refuses votes and shows `mine.now` in each read. */
+    async function failed(
+      answers: string[],
+      current: string[],
+      firstRead = current,
+    ) {
+      const mine = { now: firstRead }
+      serveReads(() =>
+        HttpResponse.json({ data: pollDto({ my_answers: mine.now }) }),
+      )
+      serveVotes(refused)
+      const { store, applied } = make()
+      await store.vote(REF, answers, current)
+      await vi.waitFor(() => expect(applied).toHaveLength(1))
+      const read = async (shown: string[]) => {
+        mine.now = shown
+        const before = applied.length
+        store.changed(REF)
+        await vi.waitFor(async () => {
+          await vi.advanceTimersByTimeAsync(POLL_READ_SPACING_MS)
+          expect(applied.length).toBeGreaterThan(before)
+        })
+      }
+      return { store, read }
+    }
+
+    it('is kept while the server shows what it showed before', async () => {
+      // A vote for red has not synced, so the server shows none. Its removal
+      // fails, and "none" does not mean that it worked.
+      const { store, read } = await failed([], [])
+      expect(vote(store)?.phase).toBe('failed')
+      await read([])
+      expect(vote(store)?.phase).toBe('failed')
+      await read(['red'])
+      expect(vote(store)?.phase).toBe('failed')
+      await read([])
+      expect(vote(store)).toBeUndefined()
+    })
+
+    it('is forgotten for good once a read shows that it arrived', async () => {
+      const { store, read } = await failed(['red'], [])
+      expect(vote(store)?.phase).toBe('failed')
+      await read(['red'])
+      expect(vote(store)).toBeUndefined()
+      // From another device, much later.
+      await read(['blue'])
+      expect(vote(store)).toBeUndefined()
+    })
+
+    it('is forgotten when the first read already shows it', async () => {
+      const { store } = await failed(['red'], [], ['red'])
+      await vi.waitFor(() => expect(vote(store)).toBeUndefined())
+    })
+
+    it('is forgotten when a timeline page shows that it arrived', async () => {
+      const { store } = await failed(['red'], [])
+      store.seen(REF, [])
+      expect(vote(store)?.phase).toBe('failed')
+      store.seen(REF, ['red'])
+      expect(vote(store)).toBeUndefined()
+    })
   })
 
   it('forgets votes at sign-out, a vote in flight included', async () => {
     serveReads(() => HttpResponse.json({ data: pollDto() }))
     serveVotes(sent)
     const { store } = make()
-    const sending = store.vote(REF, ['red'])
+    const sending = store.vote(REF, ['red'], [])
     store.reset()
     await sending
     expect(vote(store)).toBeUndefined()

@@ -8,7 +8,15 @@ import {
 } from '@testing-library/preact'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import type { PollDto } from '../polls'
 import { ServicesContext } from '../services'
 import type { MembersStore } from '../stores/members'
@@ -23,11 +31,13 @@ import {
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { EventBody } from './EventBody'
 import { PinnedMessageList } from './PinnedMessages'
+import { VOTING_SUPPORT_RETRY_MS } from './PollCard'
 
 const server = setupServer()
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
 afterEach(() => {
   cleanup()
+  vi.useRealTimers()
   server.resetHandlers()
 })
 afterAll(() => server.close())
@@ -166,6 +176,57 @@ describe('PollCard', () => {
     expect(pressed(/Red/)).toBe('true')
     fireEvent.click(within(alert).getByText('Dismiss'))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('says that a removal failed even if the vote has not synced yet', async () => {
+    await show(card())
+    fireEvent.click(answer(/Red/))
+    await waitFor(() => expect(pressed(/Red/)).toBe('true'))
+    await waitFor(() => expect(screen.queryByText(/Sending/)).toBeNull())
+    server.use(
+      http.post(`${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/votes`, () =>
+        HttpResponse.json(
+          { error: { code: 'x', message: 'homeserver said no' } },
+          { status: 502 },
+        ),
+      ),
+    )
+    // The server still shows no vote, which is also what was asked for.
+    fireEvent.click(answer(/Remove vote/))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'homeserver said no',
+    )
+  })
+
+  it('asks again whether the server takes votes until it answers', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let asked = 0
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/capabilities`, () => {
+        asked += 1
+        return asked < 3
+          ? new HttpResponse(null, { status: 502 })
+          : HttpResponse.json({ data: { polls: true } })
+      }),
+    )
+    /** Real time for a request. Testing Library's own waits need intervals. */
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 30))
+    render(
+      <ServicesContext.Provider value={testServices({ token: 't' })}>
+        <EventBody event={card()} />
+      </ServicesContext.Provider>,
+    )
+    const red = () => screen.queryByRole('button', { name: /Red/ })
+    await settle()
+    expect(red()).toBeNull()
+    for (let i = 0; i < 20 && red() === null; i += 1) {
+      vi.advanceTimersByTime(VOTING_SUPPORT_RETRY_MS)
+      await settle()
+    }
+    expect(red()).toBeTruthy()
+    vi.advanceTimersByTime(VOTING_SUPPORT_RETRY_MS * 3)
+    await settle()
+    expect(asked).toBe(3)
   })
 
   it('lists who voted on request, and says when the list is cut short', async () => {

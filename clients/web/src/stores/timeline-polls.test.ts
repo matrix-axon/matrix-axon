@@ -37,10 +37,12 @@ async function make(
     failReads: 0,
     /** Resolved before a page is answered. */
     pageGate: Promise.resolve(),
+    failPages: false,
   }
   server.use(
     http.get(`${BASE_URL}/v1/accounts/:a/rooms/:r/timeline`, async () => {
       await state.pageGate
+      if (state.failPages) return new HttpResponse(null, { status: 503 })
       return HttpResponse.json({
         data: { events: state.page, next_cursor: null },
       })
@@ -197,6 +199,120 @@ describe('polls in a room timeline', () => {
     await vi.waitFor(() =>
       expect(made.row('$poll')?.poll?.end_event_id).toBe('$end'),
     )
+  })
+
+  const message = (overrides: Record<string, unknown> = {}) =>
+    pollStart({
+      event_id: '$later',
+      type: 'm.room.message',
+      origin_ts: 3000,
+      arrival_order: 3000,
+      ...overrides,
+    })
+
+  it('reads its polls again when the newest page fails to load', async () => {
+    const { store, state, row } = await make([pollStart({ poll: pollDto() })], {
+      poll: closedPollDto(),
+    })
+    state.failPages = true
+    expect(await store.loadLatest()).toBe('failed')
+    await vi.waitFor(() =>
+      expect(row('$poll')?.poll?.end_event_id).toBe('$end'),
+    )
+  })
+
+  it('reads its polls again when the reader is far back in history', async () => {
+    const { store, state, row } = await make([message()], {
+      poll: closedPollDto(),
+    })
+    state.page = [pollStart({ poll: pollDto() })]
+    await store.jumpTo(1000)
+    expect(row('$poll')?.poll?.closed_at).toBeNull()
+    state.page = [message()]
+    expect(await store.loadLatest()).toBe('declined')
+    await vi.waitFor(() =>
+      expect(row('$poll')?.poll?.end_event_id).toBe('$end'),
+    )
+    expect(state.reads).toBe(1)
+  })
+
+  it('reads a quoted poll again when it catches up', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/accounts/:a/events/:e`, () =>
+        HttpResponse.json({ data: pollStart({ poll: pollDto() }) }),
+      ),
+    )
+    const reply = message({
+      relates_to: { 'm.in_reply_to': { event_id: '$poll' } },
+    })
+    const { store } = await make([reply], { poll: closedPollDto() })
+    const quoted = () => store.replyTargets.value.get('$poll')
+    await vi.waitFor(() => expect(quoted()?.poll?.closed_at).toBeNull())
+    await store.loadLatest()
+    await vi.waitFor(() => expect(quoted()?.poll?.end_event_id).toBe('$end'))
+  })
+
+  it('reads a quoted poll again when the newest page replaces the rest', async () => {
+    server.use(
+      http.get(`${BASE_URL}/v1/accounts/:a/events/:e`, () =>
+        HttpResponse.json({ data: pollStart({ poll: pollDto() }) }),
+      ),
+    )
+    const relates_to = { 'm.in_reply_to': { event_id: '$poll' } }
+    const { store, state } = await make([message({ relates_to })], {
+      poll: closedPollDto(),
+    })
+    const quoted = () => store.replyTargets.value.get('$poll')
+    await vi.waitFor(() => expect(quoted()?.poll?.closed_at).toBeNull())
+    state.page = [message({ event_id: '$next', origin_ts: 4000, relates_to })]
+    await store.loadLatest()
+    expect(store.events.value.map((e) => e.event_id)).toEqual(['$next'])
+    await vi.waitFor(() => expect(quoted()?.poll?.end_event_id).toBe('$end'))
+  })
+
+  it('reads its polls again when a jump was under way at the reconnect', async () => {
+    const { store, state, row } = await make([message()], {
+      poll: closedPollDto(),
+    })
+    state.page = [pollStart({ poll: pollDto() })]
+    const jump = store.jumpTo(1000)
+    const recovered = store.loadLatest({
+      reason: 'reconnect',
+      signal: new AbortController().signal,
+    })
+    await jump
+    expect(await recovered).toBe('declined')
+    await vi.waitFor(() =>
+      expect(row('$poll')?.poll?.end_event_id).toBe('$end'),
+    )
+  })
+
+  it('settles a failed vote from a page that shows it', async () => {
+    server.use(
+      http.post(
+        `${BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/votes`,
+        () => new HttpResponse(null, { status: 502 }),
+      ),
+    )
+    const { store, polls, state } = await make(
+      [pollStart({ poll: pollDto() })],
+      { poll: pollDto() },
+    )
+    await polls.vote(REF, ['red'], [])
+    await vi.waitFor(() => expect(state.reads).toBe(1))
+    await settled()
+    expect(polls.votes.value.size).toBe(1)
+    state.page = [pollStart({ poll: pollDto({ my_answers: ['red'] }) })]
+    await store.loadLatest()
+    expect(polls.votes.value.size).toBe(0)
+    expect(state.reads).toBe(1)
+  })
+
+  it('does not read a poll that the newest page brought', async () => {
+    const { store, state } = await make([pollStart({ poll: pollDto() })])
+    await store.loadLatest()
+    await settled()
+    expect(state.reads).toBe(0)
   })
 })
 
