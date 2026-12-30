@@ -26,7 +26,7 @@ For every gate step (pre-commit, the runner, and the pinned format check):
 - `if` is absent, except for the Rust change filter in `lint-and-clippy.yml`
   and the platform-specific shell steps in `desktop-build.yml`.
 - The job's own `if` is absent, except `cross-build.yml`'s `lint-fmt-test`,
-  which honors the workflow's `checks` input.
+  which honors the workflow's `checks` input and stays off pushes to main.
 
 A `working-directory` on the job or the workflow would hide
 `scripts/ci/run-hook-entry.py`. A step in such a job sets `working-directory`
@@ -96,7 +96,7 @@ _REGEX_SPECIAL = set(r"\.^$*+?{}[]()|")
 RUNNER_ARGV = "python3 scripts/ci/run-hook-entry.py"
 WORKSPACE = "${{ github.workspace }}"
 RUST_STEP_IF = "steps.rust-changed.outputs.changed == 'true'"
-CROSS_JOB_IF = "${{ github.event.inputs.checks != 'false' }}"
+CROSS_JOB_IF = "${{ github.event.inputs.checks != 'false' && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}"
 # lint-and-test `needs` the runner picker (ADR 0141). Without an `if`, a failed
 # picker job would skip lint-and-test, and a skipped required check passes. This
 # one runs it in every case except a cancelled run.
@@ -275,6 +275,9 @@ EXEMPT: dict[Step, str] = {
     ),
     Step(LINT, LINT_JOB, "test web-e2e main-status"): (
         "unit test of the main-red issue reporter in web-e2e.yml, not a hook entry"
+    ),
+    Step(LINT, LINT_JOB, "test release runner scripts"): (
+        "unit tests of the acquisition retry and the xcode-27 store-build guard, not hook entries"
     ),
     Step(DESKTOP, DESKTOP_JOB, "Install Linux webview dependencies"): (
         "apt packages the shell links against"

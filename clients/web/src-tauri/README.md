@@ -567,17 +567,23 @@ gh workflow run apple-store-build.yml -f platform=ios -f upload=false
 gh run watch
 ```
 
-| Input          | Default | Meaning                                                                                                      |
-| -------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
-| `platform`     | `both`  | `ios`, `macos` or `both`                                                                                     |
-| `upload`       | `false` | Send the build to TestFlight. Left off, it builds and signs and keeps the package as an artifact for one day |
-| `build_number` | `auto`  | A number, or `auto` for one more than App Store Connect has **on that platform**                             |
+| Input          | Default    | Meaning                                                                                                                                                                 |
+| -------------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `platform`     | `both`     | `ios`, `macos` or `both`                                                                                                                                                |
+| `upload`       | `false`    | Send the build to TestFlight. Left off, it builds and signs and keeps the package as an artifact for one day                                                            |
+| `build_number` | `auto`     | A number, or `auto` for one more than App Store Connect has **on that platform**                                                                                        |
+| `runner`       | `macos-26` | Runner image, which fixes the Xcode. Keep `macos-26` for a build to ship; `xcode-27` is refused while a release tag's cross-build or desktop-build is queued or running |
 
 Two things about running it. GitHub only offers a `workflow_dispatch` workflow
 that exists on the default branch, so the first run has to wait for the merge;
 after that you can pick any branch to run it from. And it runs one at a time: a
 build uploaded minutes ago may not be listed by App Store Connect yet, so two runs
 choosing `auto` together could be given the same number.
+
+Leave `runner` at `macos-26` during a release. The shipping Mac jobs request
+`xcode-27`, and a store build on that label while a `v*`, `beta-*`, or `alpha-*`
+tag is building is refused. Dispatch `xcode-27` after those runs finish, or use
+`macos-26`.
 
 A store build has no unsigned form, so unlike `desktop-build.yml` this does not
 sign "by presence". Its first step names the secrets that are missing and stops.

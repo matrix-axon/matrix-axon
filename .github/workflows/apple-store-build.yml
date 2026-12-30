@@ -26,6 +26,11 @@
 # Runs one at a time. A build uploaded minutes ago may not be listed by App Store
 # Connect yet, so two runs choosing `auto` build numbers at once could be given
 # the same one.
+#
+# Keep `runner` at macos-26 for a build that ships. xcode-27 is the label the
+# release Mac jobs use, and a store build on that label while a tag is building
+# competes for the same scarce pool. The guard job refuses xcode-27 until that
+# tag's cross-build and desktop-build runs have finished.
 
 name: Apple store build
 
@@ -68,9 +73,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Skipped on the default macos-26 runner. The store jobs below treat that
+  # skip as permission to run, and treat a failed guard as a stop.
+  guard-xcode27:
+    name: Keep xcode-27 free for a release tag
+    if: ${{ inputs.runner == 'xcode-27' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Refuse xcode-27 while a release tag is building
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: scripts/ci/refuse-xcode27-during-release.sh
+
   ios:
     name: Build for iOS (App Store)
-    if: ${{ inputs.platform == 'ios' || inputs.platform == 'both' }}
+    needs: guard-xcode27
+    if: >-
+      ${{ !cancelled()
+      && (inputs.platform == 'ios' || inputs.platform == 'both')
+      && (inputs.runner != 'xcode-27' || needs.guard-xcode27.result == 'success') }}
     # Xcode 26 by default, and Xcode 27 through the `runner` input. Both build the same
     # app: it declares the minimum iOS that bundle.iOS.minimumSystemVersion says (26.0)
     # whichever SDK builds it, which scripts/package-ios.sh checks of every .ipa, and the
@@ -308,7 +337,11 @@ jobs:
 
   macos:
     name: Build for the Mac App Store
-    if: ${{ inputs.platform == 'macos' || inputs.platform == 'both' }}
+    needs: guard-xcode27
+    if: >-
+      ${{ !cancelled()
+      && (inputs.platform == 'macos' || inputs.platform == 'both')
+      && (inputs.runner != 'xcode-27' || needs.guard-xcode27.result == 'success') }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 90
     env:

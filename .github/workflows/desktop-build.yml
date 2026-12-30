@@ -25,6 +25,10 @@ name: Desktop build
 
 on:
   push:
+    # main saves the Cargo caches a tag can restore. A tag cannot restore
+    # another tag's cache, and a tag run restores without saving.
+    branches:
+      - main
     tags:
       - 'v*'
       - 'beta-*'
@@ -141,7 +145,7 @@ jobs:
           cache-dependency-path: clients/web/pnpm-lock.yaml
 
       - name: Cache the shell's cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -149,6 +153,7 @@ jobs:
             clients/web/src-tauri/target
           key: desktop-checks-cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-checks-cargo-${{ runner.os }}-${{ runner.arch }}-
+          save: ${{ github.ref == 'refs/heads/main' || github.event_name == 'pull_request' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
@@ -298,7 +303,7 @@ jobs:
           cache-dependency-path: clients/web/pnpm-lock.yaml
 
       - name: Cache cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -310,6 +315,7 @@ jobs:
           # the glibc floor this job's pin exists to guarantee.
           key: desktop-linux-jammy-cargo-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-linux-jammy-cargo-
+          save: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
@@ -386,7 +392,7 @@ jobs:
           cache-dependency-path: clients/web/pnpm-lock.yaml
 
       - name: Cache cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -394,6 +400,7 @@ jobs:
             clients/web/src-tauri/target
           key: desktop-windows-cargo-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-windows-cargo-
+          save: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
@@ -530,7 +537,7 @@ jobs:
           cache-dependency-path: clients/web/pnpm-lock.yaml
 
       - name: Cache cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -538,6 +545,7 @@ jobs:
             clients/web/src-tauri/target
           key: desktop-macos-cargo-${{ hashFiles('clients/web/src-tauri/Cargo.lock') }}
           restore-keys: desktop-macos-cargo-
+          save: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install web dependencies
         run: pnpm install --frozen-lockfile
