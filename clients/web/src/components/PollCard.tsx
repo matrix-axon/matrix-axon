@@ -228,8 +228,8 @@ export function PollCard({
   )
 }
 
-/** For a button that replaces the one pressed, whose focus goes with it. */
-const takeFocus = (button: HTMLButtonElement | null) => button?.focus()
+/** For what replaces a pressed button, whose focus goes with it. */
+const takeFocus = (element: HTMLElement | null) => element?.focus()
 
 /**
  * Ends an open poll, for those who may: whoever started it, and anyone who can
@@ -303,7 +303,15 @@ function EndPoll({
           </button>
         </div>
       ) : busy ? null : confirming ? (
-        <div class="poll-controls" role="group" aria-label="End this poll?">
+        // The question takes the focus, not an answer to it: the Enter that
+        // asked can still be down, and would press the button it repeats on.
+        <div
+          class="poll-controls"
+          role="group"
+          aria-label="End this poll?"
+          tabIndex={-1}
+          ref={takeFocus}
+        >
           <p class="poll-note">
             End this poll for everyone? Nobody can vote after that
             {hidden && ', and everyone sees the results'}.
@@ -311,7 +319,6 @@ function EndPoll({
           <button
             type="button"
             class="danger"
-            ref={takeFocus}
             onClick={() => inBackground(end())}
           >
             End for everyone

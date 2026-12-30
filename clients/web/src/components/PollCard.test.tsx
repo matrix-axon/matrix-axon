@@ -291,8 +291,10 @@ describe('ending a poll', () => {
   it('asks its creator first, then ends it', async () => {
     const { ends, levelReads } = await show(card(), true, { me: '@alice:hs' })
     fireEvent.click(endButton()!)
-    const confirm = answer(/End for everyone/)
-    expect(document.activeElement).toBe(confirm)
+    // Not on a button: an Enter still held down would press it.
+    expect(document.activeElement).toBe(
+      screen.getByRole('group', { name: 'End this poll?' }),
+    )
     expect(ends).toEqual([])
     fireEvent.click(answer(/Keep open/))
     expect(document.activeElement).toBe(endButton())

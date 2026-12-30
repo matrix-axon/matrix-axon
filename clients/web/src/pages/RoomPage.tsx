@@ -1890,6 +1890,12 @@ export function RoomPage() {
       return true
     }
     if (command.kind === 'poll') {
+      // The edit's text would go with the command (see `newPollOpener`).
+      if (commandAction?.kind === 'edit') {
+        commandTimeline.error.value =
+          'Finish or cancel your edit before you create a poll.'
+        return false
+      }
       if (capabilities.polls.value !== true) {
         capabilities.refresh()
         commandTimeline.error.value =

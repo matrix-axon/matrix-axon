@@ -269,7 +269,13 @@ test('ends a poll that the account may end', async ({ page }) => {
     await route.fulfill({ json: { data: { event_id: '$end:hs' } } })
     changed()
   })
-  await card.getByRole('button', { name: 'End poll' }).click()
+  // Enter held down asks, and does not answer too.
+  await card.getByRole('button', { name: 'End poll' }).focus()
+  for (let press = 0; press < 5; press += 1) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(
+    card.getByRole('button', { name: 'End for everyone' }),
+  ).toBeVisible()
   expect(ends).toBe(0)
   await card.getByRole('button', { name: 'End for everyone' }).click()
   await expect(card).toContainText('Poll ended')

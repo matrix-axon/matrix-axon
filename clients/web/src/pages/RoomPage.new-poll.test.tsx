@@ -35,6 +35,16 @@ const message = pollStart({
   content: { msgtype: 'm.text', body: 'Hungry?' },
 })
 
+const mine = pollStart({
+  ...message,
+  event_id: '$mine',
+  sender: '@me:hs',
+  arrival_order: message.arrival_order + 1,
+  origin_ts: message.origin_ts + 1,
+  body: 'Always',
+  content: { msgtype: 'm.text', body: 'Always' },
+})
+
 async function openRoom({ polls = true, thread = false } = {}) {
   const v1 = `${TEST_BASE_URL}/v1`
   const room = `${v1}/accounts/:accountId/rooms/:roomId`
@@ -73,7 +83,9 @@ async function openRoom({ polls = true, thread = false } = {}) {
       }),
     ),
     http.get(`${room}/timeline`, () =>
-      HttpResponse.json({ data: { events: [message], next_cursor: null } }),
+      HttpResponse.json({
+        data: { events: [mine, message], next_cursor: null },
+      }),
     ),
     http.get(`${room}/threads`, () => HttpResponse.json({ data: [] })),
     http.get(`${room}/threads/:rootId/timeline`, () =>
@@ -123,7 +135,14 @@ async function openRoom({ polls = true, thread = false } = {}) {
     fireEvent.input(composer, { target: { value: text } })
     fireEvent.submit(composer.closest('form')!)
   }
-  return { sent, answer, pane, composer, command, services }
+  /** A button in the row of the message with this text. */
+  const inRow = (text: string, name: string) =>
+    fireEvent.click(
+      within(
+        within(pane).getByText(text).closest<HTMLElement>('.event-row')!,
+      ).getByRole('button', { name }),
+    )
+  return { sent, answer, pane, composer, command, inRow, services }
 }
 
 const dialog = () => screen.findByRole('dialog', { name: 'New poll' })
@@ -207,8 +226,8 @@ it('creates a poll in the open thread', async () => {
 })
 
 it('sends the poll as the reply in progress, and ends the reply', async () => {
-  const { sent, command, pane } = await openRoom()
-  fireEvent.click(within(pane).getByRole('button', { name: 'Reply' }))
+  const { sent, command, pane, inRow } = await openRoom()
+  inRow('Hungry?', 'Reply')
   await within(pane).findByText('Replying to')
   command('/poll Lunch?')
   await dialog()
@@ -219,6 +238,43 @@ it('sends the poll as the reply in progress, and ends the reply', async () => {
   await waitFor(() => expect(sent).toHaveLength(1))
   expect(sent[0]).toMatchObject({ reply_to: '$hello' })
   expect(within(pane).queryByText('Replying to')).toBeNull()
+})
+
+it('leaves a reply to another message alone', async () => {
+  const { sent, answer, command, pane, inRow } = await openRoom()
+  answer.status = 502
+  inRow('Hungry?', 'Reply')
+  await within(pane).findByText('Replying to')
+  command('/poll Lunch?')
+  await dialog()
+  type('Answer 1', 'Pizza')
+  type('Answer 2', 'Sushi')
+  press('Send poll')
+  await screen.findByText(/may not have been sent/)
+
+  inRow('Always', 'Reply')
+  await within(pane).findByText('Replying to')
+  press('Edit poll')
+  await dialog()
+  answer.status = 200
+  press('Send poll')
+  await waitFor(() => expect(sent).toHaveLength(2))
+  expect(sent[1]).toMatchObject({ reply_to: '$hello' })
+  expect(within(pane).getByText('Replying to')).toBeTruthy()
+})
+
+it('refuses /poll while a message is being edited', async () => {
+  const { pane, inRow, services } = await openRoom()
+  // Which says that the message is ours.
+  await services.rooms.refresh()
+  await waitFor(() => inRow('Always', 'Edit'))
+  const editing =
+    await within(pane).findByDisplayValue<HTMLTextAreaElement>('Always')
+  fireEvent.input(editing, { target: { value: '/poll Lunch?' } })
+  fireEvent.submit(editing.closest('form')!)
+  expect(await screen.findByText(/Finish or cancel your edit/)).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  expect(editing.value).toBe('/poll Lunch?')
 })
 
 it('offers no polls on a server without them', async () => {

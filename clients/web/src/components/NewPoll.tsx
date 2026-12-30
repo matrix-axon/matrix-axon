@@ -69,8 +69,13 @@ export function NewPollArea({
           onClose={() => newPolls.close(scope)}
           onDiscard={() => newPolls.discard(scope)}
           onSend={() => {
-            // As for a message, the reply banner goes with the send.
-            if (action?.kind === 'reply') setAction(null)
+            // As for a message, the reply banner goes with the send. A poll that
+            // failed earlier can be a reply to something else.
+            if (
+              action?.kind === 'reply' &&
+              action.event.event_id === poll.replyTo
+            )
+              setAction(null)
             inBackground(send())
           }}
           restoreTo={() => area.current}
