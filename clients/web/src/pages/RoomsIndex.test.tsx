@@ -119,19 +119,17 @@ describe('RoomsIndex discovery', () => {
 
   it('prefills the DM user and keeps the encryption choice', async () => {
     history.replaceState(null, '', '/rooms/dm')
-    const { findByLabelText, findByText } = renderRoomsIndex()
+    const { findByLabelText, findByRole, findByText } = renderRoomsIndex()
     await findByText('example.org')
     const user = (await findByLabelText('User')) as HTMLInputElement
-    const encryption = (await findByLabelText(
-      'Encryption',
-    )) as HTMLSelectElement
-    fireEvent.change(encryption, { target: { value: 'unencrypted' } })
+    const encryption = await findDmEncryption(findByRole)
+    fireEvent.click(encryption)
 
     history.pushState(null, '', '/rooms/dm?user=%40carol%3Aexample.org')
     fireEvent(window, new PopStateEvent('popstate'))
 
     await waitFor(() => expect(user.value).toBe('@carol:example.org'))
-    expect(encryption.value).toBe('unencrypted')
+    expect(encryption.checked).toBe(false)
   })
 
   it('keeps normal tab order to Join when the direct room field has a target', async () => {
@@ -399,7 +397,12 @@ describe('RoomsIndex discovery', () => {
     fireEvent.change(await findByLabelText('Visibility'), {
       target: { value: 'public' },
     })
-    fireEvent.click(await findByLabelText('Encrypt from creation'))
+    const createForm = await findByRole('form', { name: 'Create Room' })
+    fireEvent.click(
+      within(createForm).getByRole('checkbox', {
+        name: 'Encrypt from creation',
+      }),
+    )
     fireEvent.click(await findByRole('button', { name: 'Create room' }))
 
     await waitFor(() =>
@@ -499,9 +502,7 @@ describe('RoomsIndex discovery', () => {
     })
     fireEvent.click(await findByRole('button', { name: 'Look up profile' }))
     expect(await findByText(/Profile: Bob/)).toBeTruthy()
-    expect(
-      ((await findByLabelText('Encryption')) as HTMLSelectElement).value,
-    ).toBe('encrypted')
+    expect((await findDmEncryption(findByRole)).checked).toBe(true)
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     await waitFor(() =>
@@ -568,9 +569,7 @@ describe('RoomsIndex discovery', () => {
     fireEvent.input(await findByLabelText('User'), {
       target: { value: 'Bob' },
     })
-    fireEvent.change(await findByLabelText('Encryption'), {
-      target: { value: 'unencrypted' },
-    })
+    fireEvent.click(await findDmEncryption(findByRole))
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     await waitFor(() =>
@@ -691,15 +690,13 @@ describe('RoomsIndex discovery', () => {
     await findByText('example.org')
     const user = (await findByLabelText('User')) as HTMLInputElement
     fireEvent.input(user, { target: { value: '@bob:example.org' } })
-    const encryption = (await findByLabelText(
-      'Encryption',
-    )) as HTMLSelectElement
-    fireEvent.change(encryption, { target: { value: 'unencrypted' } })
+    const encryption = await findDmEncryption(findByRole)
+    fireEvent.click(encryption)
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     expect(await findByText(/Could not start DM/)).toBeTruthy()
     expect(user.value).toBe('@bob:example.org')
-    expect(encryption.value).toBe('unencrypted')
+    expect(encryption.checked).toBe(false)
   })
 
   it('searches the account homeserver directory and joins a result', async () => {
@@ -1213,4 +1210,13 @@ function renderRoomsIndex({
       </LocationProvider>
     </ServicesContext.Provider>,
   )
+}
+
+async function findDmEncryption(
+  findByRole: ReturnType<typeof renderRoomsIndex>['findByRole'],
+): Promise<HTMLInputElement> {
+  const form = await findByRole('form', { name: 'Start Direct Message' })
+  return within(form).getByRole('checkbox', {
+    name: 'Encrypt from creation',
+  }) as HTMLInputElement
 }

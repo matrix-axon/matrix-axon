@@ -7347,7 +7347,8 @@ input[type='checkbox'] {
   min-width: 0;
 }
 
-.room-create-form .checkbox-label {
+.room-create-form .checkbox-label,
+.room-dm-form .checkbox-label {
   flex-direction: row;
   align-items: center;
   gap: 0.5rem;

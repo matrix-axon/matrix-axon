@@ -12,10 +12,18 @@ test('starts a private unencrypted DM from the form', async ({ page }) => {
   )
   await page.goto('/rooms/dm')
 
-  const encryption = page.getByRole('combobox', { name: 'Encryption' })
-  await expect(encryption).toHaveValue('encrypted')
+  const form = page.getByRole('form', { name: 'Start Direct Message' })
+  const encryption = form.getByRole('checkbox', {
+    name: 'Encrypt from creation',
+  })
+  await expect(encryption).toBeChecked()
+  await expect(
+    page.getByRole('form', { name: 'Create Room' }).getByRole('checkbox', {
+      name: 'Encrypt from creation',
+    }),
+  ).toBeChecked()
   await page.getByRole('textbox', { name: 'User', exact: true }).fill(TARGET)
-  await encryption.selectOption({ label: 'Unencrypted' })
+  await encryption.uncheck()
 
   const submit = page.getByRole('button', { name: 'Start DM' })
   await expect(submit).toBeEnabled()
@@ -108,8 +116,11 @@ test('keeps the existing DM while encryption is unknown and reuses it once confi
   await page.goto('/rooms/dm')
 
   await page.getByRole('textbox', { name: 'User', exact: true }).fill(TARGET)
-  const encryption = page.getByRole('combobox', { name: 'Encryption' })
-  await encryption.selectOption({ label: 'Unencrypted' })
+  const form = page.getByRole('form', { name: 'Start Direct Message' })
+  const encryption = form.getByRole('checkbox', {
+    name: 'Encrypt from creation',
+  })
+  await encryption.uncheck()
   const submit = page.getByRole('button', { name: 'Start DM' })
   await submit.click()
 
@@ -120,7 +131,7 @@ test('keeps the existing DM while encryption is unknown and reuses it once confi
     page.getByRole('link', { name: 'Open existing DM' }),
   ).toHaveAttribute('href', ROOM_URL)
   await expect(page).toHaveURL('/rooms/dm')
-  await expect(encryption).toHaveValue('unencrypted')
+  await expect(encryption).not.toBeChecked()
   expect(creationRequests).toEqual([])
 
   absenceConfirmedAt = Date.now()

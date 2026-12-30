@@ -536,9 +536,10 @@ export function RoomsIndex() {
       </section>
 
       <section id="dm" class="panel room-discovery-panel">
-        <h2>Start Direct Message</h2>
+        <h2 id="start-dm-heading">Start Direct Message</h2>
         <form
           class="room-dm-form"
+          aria-labelledby="start-dm-heading"
           onSubmit={(event) => {
             event.preventDefault()
             void createDm()
@@ -562,20 +563,14 @@ export function RoomsIndex() {
               }}
             />
           </label>
-          <label>
-            Encryption
-            <select
-              value={dmEncrypted ? 'encrypted' : 'unencrypted'}
-              disabled={creatingDm}
-              onChange={(event) => {
-                setDmEncrypted(event.currentTarget.value === 'encrypted')
-                setDmStatus(null)
-              }}
-            >
-              <option value="encrypted">Encrypted</option>
-              <option value="unencrypted">Unencrypted</option>
-            </select>
-          </label>
+          <EncryptFromCreation
+            checked={dmEncrypted}
+            disabled={creatingDm}
+            onChange={(checked) => {
+              setDmEncrypted(checked)
+              setDmStatus(null)
+            }}
+          />
           <button
             type="button"
             class="ghost"
@@ -615,9 +610,10 @@ export function RoomsIndex() {
       </section>
 
       <section id="create" class="panel room-discovery-panel">
-        <h2>Create Room</h2>
+        <h2 id="create-room-heading">Create Room</h2>
         <form
           class="room-create-form"
+          aria-labelledby="create-room-heading"
           onSubmit={(event) => {
             event.preventDefault()
             void createRoom()
@@ -667,16 +663,10 @@ export function RoomsIndex() {
               <option value="public">Public</option>
             </select>
           </label>
-          <label class="checkbox-label">
-            <input
-              type="checkbox"
-              checked={roomEncrypted}
-              onChange={(event) =>
-                setRoomEncrypted(event.currentTarget.checked)
-              }
-            />
-            Encrypt from creation
-          </label>
+          <EncryptFromCreation
+            checked={roomEncrypted}
+            onChange={setRoomEncrypted}
+          />
           <button type="submit" disabled={creatingRoom || accountId === null}>
             {creatingRoom ? 'Creating...' : 'Create room'}
           </button>
@@ -796,6 +786,28 @@ export function RoomsIndex() {
         )}
       </section>
     </div>
+  )
+}
+
+function EncryptFromCreation({
+  checked,
+  disabled,
+  onChange,
+}: {
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <label class="checkbox-label">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.checked)}
+      />
+      Encrypt from creation
+    </label>
   )
 }
 

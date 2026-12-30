@@ -115,7 +115,9 @@ Room Information also lists the previews.
 Select **Jump to message** on a preview to open the original message in context.
 Both views update when Axon syncs pin changes or decrypts a pinned message.
 
-In the **Rooms** menu, choose **DM**, enter a Matrix user ID, and select **Encrypted** (the default) or **Unencrypted**.
+In the **Rooms** menu, choose **DM** and enter a Matrix user ID.
+**Encrypt from creation** is checked by default.
+Clear it to start an unencrypted DM.
 Axon opens an existing DM with matching encryption or requests a new private DM with that setting.
 If an existing DM's encryption is unknown and there is no confirmed match, you can open the existing DM or select **Start DM** again to retry the check.
 
