@@ -12,7 +12,7 @@ repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
 
 is_release_tag() {
   case "$1" in
-    v* | beta-* | alpha-*) return 0 ;;
+    v[0-9]* | beta-* | alpha-*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -27,7 +27,7 @@ for workflow in cross-build.yml desktop-build.yml; do
         busy="${busy}${workflow} ${branch} ${status} ${url}"$'\n'
       fi
     done <<EOF
-$(printf '%s' "$runs" | jq -r '.workflow_runs[] | [.head_branch, .html_url] | @tsv')
+$(printf '%s' "$runs" | jq -r '.workflow_runs[] | select((.event // "") != "pull_request") | [.head_branch, .html_url] | @tsv')
 EOF
   done
 done

@@ -9,8 +9,10 @@
 # Attempt 3 is the last automatic retry: v0.4.2's Intel job acquired a runner
 # on that attempt after two acquisition cancels.
 #
-# Acquisition jobs are often `cancelled`, not `failure`, so this re-runs those
-# jobs by id. Re-running a job also re-runs the jobs that need it.
+# Acquisition jobs are often `cancelled`, not `failure`. GitHub's
+# rerun-failed-jobs call re-runs cancelled jobs as well as failed ones, and
+# one call re-runs every such job. A second per-job re-run is refused once
+# the new attempt is active.
 set -euo pipefail
 
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
@@ -69,15 +71,5 @@ if [ "$attempt" -ge "$max_attempts" ]; then
   exit 1
 fi
 
-reran=0
-for job_id in "${retry_ids[@]}"; do
-  echo "re-running job $job_id and its dependents"
-  if gh api --method POST "repos/${repo}/actions/jobs/${job_id}/rerun"; then
-    reran=$((reran + 1))
-  elif [ "$reran" -gt 0 ]; then
-    echo "job $job_id was not re-run separately; a previous re-run is already in flight"
-  else
-    echo "error: could not re-run job $job_id" >&2
-    exit 1
-  fi
-done
+echo "re-running failed and cancelled jobs in run $run_id"
+gh api --method POST "repos/${repo}/actions/runs/${run_id}/rerun-failed-jobs"

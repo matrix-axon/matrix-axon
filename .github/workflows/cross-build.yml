@@ -30,10 +30,11 @@ name: Cross-platform build
 # already one-arch-per-file, and avoids a fat binary silently masking a
 # broken Intel cross-compile.
 #
-# A push to main runs the same platform builds and saves their Cargo caches.
-# A tag can restore a cache from main; it cannot restore a cache saved by an
-# earlier tag. Tag and dispatch runs restore and do not save, so a release
-# does not write another ~1 GB target/ tree into the 10 GB cache cap.
+# A push to main runs the same platform builds and saves their Cargo caches
+# after those builds finish. A tag can restore a cache from main; it cannot
+# restore a cache saved by an earlier tag. Tag and dispatch runs restore and
+# do not save, so a release does not write another ~1 GB target/ tree into
+# the 10 GB cache cap.
 # lint-fmt-test stays off main pushes: lint-and-clippy.yml already runs that
 # gate on main.
 
@@ -87,11 +88,13 @@ on:
 permissions:
   contents: read
 
-# A newer main push replaces an in-flight cache warm. Tag runs keep their own
-# group and are not cancelled by a later main push.
+# Push and dispatch keep separate groups, so a merge to main does not cancel a
+# manual publish dispatched on main. A main cache warm is not cancelled by the
+# next merge either: a cancelled job saves nothing, and a cold macOS build can
+# take long enough that frequent merges would keep the first warm from finishing.
 concurrency:
-  group: cross-build-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+  group: cross-build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

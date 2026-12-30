@@ -353,7 +353,7 @@ They apply across crates and clients.
   Any commit that touches code stays subject to the full gate below.
 - More complete formatting and clippy checks can run before committing/pushing
   **The repo is public, so GitHub-hosted runners (`ubuntu-latest`, `windows-latest`, `macos-latest`) get free, unlimited standard-runner minutes.**
-  `lint-and-clippy.yml` triggers automatically on pull requests and pushes to `main`, while `publish-images.yml` triggers on release tags; `cross-build.yml` and `desktop-build.yml` build on release tags and also on pushes to `main`, which save the Cargo caches a tag restores;
+  `lint-and-clippy.yml` triggers automatically on pull requests and pushes to `main`, while `publish-images.yml` triggers on release tags; `cross-build.yml` builds on release tags and also on pushes to `main`, which save the Cargo caches a tag restores; `desktop-build.yml` builds bundles on release tags and, on pushes to `main`, compiles the shell without bundling or signing so those caches are saved;
   workflows stay `workflow_dispatch`-only only where that's the right call for other reasons (e.g. expensive/manual smoke or integration runs), not because of a minutes budget.
   The pre-push hook remains the earliest safety net, while the required `lint-and-test` job repeats the full Rust suite on the pull-request commit.
   The job always runs and reports, because a required check that never reports blocks the merge, so never put a `paths:` filter on its workflow.

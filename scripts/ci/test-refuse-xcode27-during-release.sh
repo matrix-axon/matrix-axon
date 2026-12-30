@@ -69,10 +69,28 @@ if [ "$rc" -ne 0 ]; then
 fi
 
 # A queued desktop tag also refuses.
-fixture desktop-build.yml queued '{"workflow_runs":[{"head_branch":"beta-3","html_url":"https://example.test/run/3"}]}'
+fixture desktop-build.yml queued '{"workflow_runs":[{"head_branch":"beta-3","event":"push","html_url":"https://example.test/run/3"}]}'
 run
 if [ "$rc" -eq 0 ]; then
   fail "queued beta tag was allowed"
+fi
+
+# A branch whose name starts with v is not a release tag.
+rm -rf "$work/fx"
+mkdir -p "$work/fx"
+fixture desktop-build.yml in_progress '{"workflow_runs":[{"head_branch":"vendor-update","event":"workflow_dispatch","html_url":"https://example.test/run/4"}]}'
+run
+if [ "$rc" -ne 0 ]; then
+  fail "vendor-update run refused xcode-27: $(tr '\n' ' ' <"$work/log")"
+fi
+
+# A pull request whose branch looks like a version tag is still not a release.
+rm -rf "$work/fx"
+mkdir -p "$work/fx"
+fixture cross-build.yml queued '{"workflow_runs":[{"head_branch":"v0.4.3-fix","event":"pull_request","html_url":"https://example.test/run/5"}]}'
+run
+if [ "$rc" -ne 0 ]; then
+  fail "version-like pull request refused xcode-27: $(tr '\n' ' ' <"$work/log")"
 fi
 
 if [ "$failures" -ne 0 ]; then

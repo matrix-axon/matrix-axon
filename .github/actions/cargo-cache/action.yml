@@ -23,19 +23,21 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore Cargo cache
-      id: restore
-      uses: actions/cache/restore@v6
+    # actions/cache saves in its post step, after the rest of the job. A
+    # composite save step would run here, before the compile, and write an
+    # empty or stale tree.
+    - name: Restore and save Cargo cache
+      if: ${{ inputs.save == 'true' }}
+      uses: actions/cache@v6
       with:
         path: ${{ inputs.path }}
         key: ${{ inputs.key }}
         restore-keys: ${{ inputs.restore-keys }}
 
-    # A save race with another main run must not fail a finished build.
-    - name: Save Cargo cache
-      if: ${{ inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true' }}
-      continue-on-error: true
-      uses: actions/cache/save@v6
+    - name: Restore Cargo cache
+      if: ${{ inputs.save != 'true' }}
+      uses: actions/cache/restore@v6
       with:
         path: ${{ inputs.path }}
         key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
