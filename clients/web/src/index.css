@@ -6662,16 +6662,27 @@ kbd {
   max-width: 44rem;
   align-self: flex-start;
   margin-top: 3rem;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
 }
 
 .search-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+}
+
+.search-actions {
+  /* Keep the query first in the dialog's focus order. */
+  grid-row: 1;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 0.5rem;
 }
 
 .search-input {
-  flex: 1;
-  min-width: 0;
+  max-width: none;
 }
 
 .search-chips {
@@ -6683,16 +6694,27 @@ kbd {
 }
 
 .search-scope,
-.search-sort {
+.search-sort,
+.search-context-toggle {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  max-width: 100%;
   font-size: 0.85rem;
   color: var(--muted);
 }
 
+.search-scope select,
+.search-sort select {
+  min-width: 0;
+}
+
 .search-sort {
   margin-left: auto;
+}
+
+.search-context-toggle {
+  cursor: pointer;
 }
 
 .search-chip {
@@ -6745,10 +6767,43 @@ kbd {
   background: var(--bg-raised);
 }
 
+.search-result.with-context {
+  border-block-end: 1px solid var(--border);
+  padding-block: 0.3rem;
+}
+
+.search-result.with-context .search-hit {
+  background: var(--bg-raised);
+  border-inline-start: 2px solid var(--accent);
+}
+
+.search-result.with-context .search-hit:hover,
+.search-result.with-context .search-hit:focus-visible {
+  color: var(--accent);
+}
+
+.search-context-messages,
+.search-context-status {
+  list-style: none;
+  margin: 0;
+  padding: 0.25rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.search-context-messages li + li {
+  margin-block-start: 0.25rem;
+}
+
+.search-context-body {
+  white-space: pre-wrap;
+}
+
 .search-hit-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.6rem;
+  gap: 0.2rem 0.6rem;
   font-size: 0.8rem;
   color: var(--muted);
 }
@@ -6760,13 +6815,11 @@ kbd {
 
 .search-hit-time {
   margin-left: auto;
-  white-space: nowrap;
 }
 
 .search-hit-body {
   display: block;
   margin-top: 0.15rem;
-  overflow-wrap: anywhere;
 }
 
 .search-hit-body.redacted {

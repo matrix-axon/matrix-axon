@@ -66,7 +66,7 @@ function comparePortalDates(portal: PortalHistory, a: number, b: number) {
   return portalSegment(portal, a) - portalSegment(portal, b) || a - b
 }
 
-function samePortal(a: PortalHistory | null, b: PortalHistory | null) {
+export function samePortal(a: PortalHistory | null, b: PortalHistory | null) {
   return a?.created_ts === b?.created_ts && a?.bridge_ts === b?.bridge_ts
 }
 

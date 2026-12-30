@@ -132,6 +132,7 @@ shows it.
   for the viewer and post into it after the viewer's last read.
 - **Web search result date sorting.** The `search` scenes exercise relevance ordering only.
   Server-wide newest/oldest ordering and restarting pagination when changing sort remain **not covered** by the recordings.
+- **Web search result context.** The `search` scenes leave **Show context** off.
 - **Search result sort / group / edit toggles.** These remain uncovered.
   TUI search defaults to server-wide newest-first ordering, and changing its sort restarts pagination while retaining room grouping.
   The interactive search form also offers relevance sorting and initial room grouping; these choices remain uncovered.
@@ -339,6 +340,8 @@ scene now depends on:
 - **The overlay's result count is the server's total; `a.search-hit` is not.**
   The list auto-pages on scroll, so counting rendered hits measures where the
   list happens to be scrolled to.
+- The web `search` scenes exercise the search dialog on desktop and phone.
+  Its full-width query field sits below **Search** and **Close**, and result metadata wraps as needed within the vertically scrolling panel.
 - **A redaction leaves a permanent tombstone row.** "Script the undo" keeps the
   _content_ out of the next run but cannot remove the row, so two mutating
   scenes must not share a room — whichever runs second opens on the other's

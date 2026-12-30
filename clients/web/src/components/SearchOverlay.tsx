@@ -22,6 +22,12 @@ import { localRoomPath, localThreadEventPath } from '../matrix-to'
 import { useModalFocus } from './use-modal-focus'
 import { goBack, appUrl } from '../app-base'
 import {
+  SearchContextMessages,
+  SearchContextStatus,
+  searchMessageText,
+  useSearchResultContext,
+} from './SearchResultContext'
+import {
   EncryptionDetails,
   SenderMismatchWarning,
 } from './SenderMismatchWarning'
@@ -29,9 +35,9 @@ import {
 /**
  * The message-search overlay (ADR 0066, M-W10). Its open state and query live
  * in the URL — `ShellChrome` mounts it while `?search=` is present, and every
- * submit re-routes with the new token string — so a search is shareable, the
- * Back button closes it, and this component holds only editing state: the
- * text box between submits.
+ * submit re-routes with the new token string — so a search is shareable and
+ * the Back button closes it. Draft text and the context toggle are local to
+ * the popup.
  *
  * Chips and tokens are two views of the same `SearchQuery`: the URL param is
  * parsed into chips, and a chip edit or input submit is serialized back into
@@ -41,6 +47,7 @@ import {
 export function SearchOverlay() {
   const location = useLocation()
   const { search, rooms, accounts } = useServices()
+  const [contextSession, setContextSession] = useState<symbol | null>(null)
   const [encryptionDetails, setEncryptionDetails] = useState<{
     event: SearchResult['event']
     trigger: HTMLButtonElement
@@ -237,10 +244,12 @@ export function SearchOverlay() {
             value={input}
             onInput={(event) => setInput(event.currentTarget.value)}
           />
-          <button type="submit">Search</button>
-          <button type="button" class="ghost" onClick={close}>
-            Close
-          </button>
+          <div class="search-actions">
+            <button type="submit">Search</button>
+            <button type="button" class="ghost" onClick={close}>
+              Close
+            </button>
+          </div>
         </form>
 
         <div class="search-chips">
@@ -289,6 +298,16 @@ export function SearchOverlay() {
               }}
             />
           )}
+          <label class="search-context-toggle">
+            <input
+              type="checkbox"
+              checked={contextSession !== null}
+              onChange={(event) =>
+                setContextSession(event.currentTarget.checked ? Symbol() : null)
+              }
+            />
+            Show context
+          </label>
           {searched && total !== null && (
             <label class="search-sort">
               sort
@@ -339,19 +358,24 @@ export function SearchOverlay() {
             <ol class="search-results">
               {results.map((result) => (
                 <SearchHit
-                  key={result.event.event_id}
+                  key={JSON.stringify([
+                    result.event.account_id,
+                    result.event.room_id,
+                    result.event.event_id,
+                  ])}
                   result={result}
                   terms={terms}
                   ctx={ctx}
                   titles={rooms.titles.value}
+                  contextSession={contextSession}
                   accountLabel={
                     showAccount
                       ? (labels.get(result.event.account_id) ??
                         result.event.account_id)
                       : null
                   }
-                  onOpenDetails={(trigger) =>
-                    setEncryptionDetails({ event: result.event, trigger })
+                  onOpenDetails={(event, trigger) =>
+                    setEncryptionDetails({ event, trigger })
                   }
                 />
               ))}
@@ -478,6 +502,7 @@ function SearchHit({
   terms,
   ctx,
   titles,
+  contextSession,
   accountLabel,
   onOpenDetails,
 }: {
@@ -485,11 +510,16 @@ function SearchHit({
   terms: string[]
   ctx: SearchTokenContext
   titles: ReadonlyMap<string, string>
+  contextSession: symbol | null
   accountLabel: string | null
-  onOpenDetails: (trigger: HTMLButtonElement) => void
+  onOpenDetails: (
+    event: SearchResult['event'],
+    trigger: HTMLButtonElement,
+  ) => void
 }) {
   const { search } = useServices()
   const { event } = result
+  const { ref, context } = useSearchResultContext(event, contextSession)
   const room = ctx.rooms.find(
     (candidate) =>
       candidate.account_id === event.account_id &&
@@ -497,7 +527,7 @@ function SearchHit({
   )
   const segments = event.redacted
     ? [{ text: 'message deleted', hit: false }]
-    : highlightSnippet(event.body ?? '', terms)
+    : highlightSnippet(searchMessageText(event), terms)
   const rootId = threadRootId(event)
   const href = appUrl(
     rootId === null
@@ -510,7 +540,15 @@ function SearchHit({
         ),
   )
   return (
-    <li class="search-result">
+    <li
+      ref={ref}
+      class={`search-result${contextSession === null ? '' : ' with-context'}`}
+    >
+      <SearchContextMessages
+        messages={context?.before}
+        label="Messages before the match"
+        onOpenDetails={onOpenDetails}
+      />
       <a
         class="search-hit"
         href={href}
@@ -554,7 +592,16 @@ function SearchHit({
           )}
         </span>
       </a>
-      <SenderMismatchWarning event={event} onOpenDetails={onOpenDetails} />
+      <SenderMismatchWarning
+        event={event}
+        onOpenDetails={(trigger) => onOpenDetails(event, trigger)}
+      />
+      <SearchContextMessages
+        messages={context?.after}
+        label="Messages after the match"
+        onOpenDetails={onOpenDetails}
+      />
+      {contextSession !== null && <SearchContextStatus context={context} />}
     </li>
   )
 }

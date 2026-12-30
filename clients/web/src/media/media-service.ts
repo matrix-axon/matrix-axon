@@ -3,6 +3,7 @@ import { apiErrorCode, apiErrorMessage } from '../api/client'
 import type { AuthProvider } from '../auth/provider'
 import { browserPlatform, type Platform } from '../platform'
 import type { UploadProgress } from '../platform/upload-watchdog'
+import { semaphore } from '../semaphore'
 import type { MediaUploadKind } from '../stores/capabilities'
 import { mxcToPath } from './parse-media'
 import { SNIFF_HEAD_BYTES, sniffImageFormat } from './sniff'
@@ -391,26 +392,6 @@ interface CacheEntry {
   refs: number
   /** Sniffed once, at fetch; every later acquire of this url reuses it. */
   format?: SniffedFormat
-}
-
-/** A FIFO semaphore: at most `max` holders run, the rest wait in order. */
-function semaphore(max: number) {
-  let active = 0
-  const waiters: (() => void)[] = []
-  return {
-    async run<T>(task: () => Promise<T>): Promise<T> {
-      if (active >= max) {
-        await new Promise<void>((resolve) => waiters.push(resolve))
-      }
-      active += 1
-      try {
-        return await task()
-      } finally {
-        active -= 1
-        waiters.shift()?.()
-      }
-    },
-  }
 }
 
 export function createMediaService(deps: {

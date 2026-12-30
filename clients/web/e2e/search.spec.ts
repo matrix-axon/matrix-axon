@@ -350,3 +350,172 @@ test('date sorting requests the globally newest match on a fresh first page', as
   if (!oldest) throw new Error('oldest search request was not sent')
   expect(oldest.has('cursor')).toBe(false)
 })
+
+test('search results and controls fit at phone and tablet widths', async ({
+  page,
+}) => {
+  const viewport = page.viewportSize()!
+  const results = Array.from({ length: 24 }, (_, index) => ({
+    score: 1,
+    event: {
+      account_id: ACCOUNT_ID,
+      room_id: ROOM_ID,
+      event_id: `$layout-${index}`,
+      sender: '@ReleaseEngineeringCoordinator:hs',
+      origin_ts: 1_700_000_000_000,
+      type: 'm.room.message',
+      body: `needle ${'longunbrokenword'.repeat(10)}`,
+      redacted: false,
+    },
+  }))
+  await page.route('**/v1/search?**', (route) =>
+    route.fulfill({
+      json: { data: { results, total: results.length, next_cursor: null } },
+    }),
+  )
+  await openRoom(page)
+  await page.getByRole('button', { name: 'Search messages' }).click()
+  const search = dialog(page)
+  const query = search.getByRole('searchbox', { name: 'Search query' })
+  const submit = search.getByRole('button', { name: 'Search' })
+  const close = search.getByRole('button', { name: 'Close' })
+  await expect(query).toBeFocused()
+  await query.fill('needle')
+  await submit.click()
+  await expect(search.getByRole('listitem')).toHaveCount(results.length)
+
+  const panel = search.locator('.search-panel')
+  const firstHit = search.locator('.search-hit').first()
+  for (const width of new Set([820, Math.min(viewport.width, 390), 320])) {
+    await page.setViewportSize({ ...viewport, width })
+    const scroll = await panel.evaluate((element) => {
+      element.scrollTo(10_000, 10_000)
+      const { clientWidth, scrollWidth, scrollLeft, scrollTop } = element
+      element.scrollTo(0, 0)
+      return { clientWidth, scrollWidth, scrollLeft, scrollTop }
+    })
+    expect
+      .soft(scroll.scrollWidth, `content width at ${width}px`)
+      .toBe(scroll.clientWidth)
+    expect.soft(scroll.scrollLeft, `horizontal scroll at ${width}px`).toBe(0)
+    expect(scroll.scrollTop).toBeGreaterThan(0)
+
+    const room = (await firstHit.locator('.search-hit-room').boundingBox())!
+    const time = (await firstHit.locator('time').boundingBox())!
+    if (width === 820) {
+      expect.soft(Math.abs(time.y - room.y)).toBeLessThan(2)
+    } else {
+      expect.soft(time.y).toBeGreaterThanOrEqual(room.y + room.height - 1)
+    }
+
+    const field = (await query.boundingBox())!
+    const searchButton = (await submit.boundingBox())!
+    const closeButton = (await close.boundingBox())!
+    expect.soft(searchButton.y + searchButton.height).toBeLessThan(field.y)
+    expect.soft(closeButton.y + closeButton.height).toBeLessThan(field.y)
+    expect
+      .soft(closeButton.x + closeButton.width)
+      .toBeCloseTo(field.x + field.width, 0)
+  }
+
+  await close.click()
+  await expect(search).toHaveCount(0)
+})
+
+test('show context can be toggled before or after a search', async ({
+  page,
+}) => {
+  await openRoom(page)
+  const event = (id: string, body: string) => ({
+    account_id: ACCOUNT_ID,
+    room_id: ROOM_ID,
+    event_id: `$${id}`,
+    sender: '@alice:hs',
+    origin_ts: 1_700_000_000_000,
+    type: 'm.room.message',
+    body,
+    redacted: false,
+  })
+  const hit = event('context-hit', 'needle match')
+  const older = [
+    event('same-time-next', 'First newer message'),
+    hit,
+    event('previous', 'Most recent older message'),
+    { ...event('state', 'State event'), type: 'm.room.name', state_key: '' },
+    event(
+      'earlier',
+      `Second older message ${'longword'.repeat(30)}\nEnd of the older message.`,
+    ),
+    event('too-old', 'Outside the older window'),
+  ]
+  const newer = [
+    event('too-new', 'Outside the newer window'),
+    event('later', 'Second newer message'),
+    older[0],
+  ]
+  let searches = 0
+  let contextReads = 0
+  await page.route('**/v1/search?**', (route) => {
+    searches += 1
+    return route.fulfill({
+      json: { data: { results: [{ score: 1, event: hit }], total: 1 } },
+    })
+  })
+  await page.route('**/rooms/*/timeline?**', (route) => {
+    const query = new URL(route.request().url()).searchParams
+    const after = query.get('after_event_id')
+    const at = query.get('at_ts')
+    if (at === null && after === null) return route.fallback()
+    contextReads += 1
+    expect(query.get('display_order')).toBe('true')
+    expect(after ?? at).toBe(
+      after === null ? String(hit.origin_ts) : hit.event_id,
+    )
+    return route.fulfill({
+      json: { data: { events: after === null ? older : newer } },
+    })
+  })
+
+  await page.getByRole('button', { name: 'Search messages' }).click()
+  const search = dialog(page)
+  const toggle = search.getByRole('checkbox', { name: 'Show context' })
+  await expect(toggle).not.toBeChecked()
+  await toggle.check()
+  expect(contextReads).toBe(0)
+  const field = search.getByRole('searchbox')
+  await field.fill('needle')
+  await field.press('Enter')
+
+  const before = search.getByRole('list', { name: 'Messages before the match' })
+  const after = search.getByRole('list', { name: 'Messages after the match' })
+  const match = search.getByRole('link', { name: /needle match/ })
+  await expect(before.getByRole('listitem')).toHaveText([
+    /Second older message.*End of the older message\./s,
+    /Most recent older message/,
+  ])
+  await expect(after.getByRole('listitem')).toHaveText([
+    /First newer message/,
+    /Second newer message/,
+  ])
+  const beforeBox = (await before.boundingBox())!
+  const matchBox = (await match.boundingBox())!
+  const afterBox = (await after.boundingBox())!
+  expect(beforeBox.y + beforeBox.height).toBeLessThanOrEqual(matchBox.y)
+  expect(afterBox.y).toBeGreaterThanOrEqual(matchBox.y + matchBox.height)
+  const panel = search.locator('.search-panel')
+  expect(await panel.evaluate((element) => element.scrollWidth)).toBe(
+    await panel.evaluate((element) => element.clientWidth),
+  )
+
+  await toggle.uncheck()
+  await expect(before).toHaveCount(0)
+  await expect(after).toHaveCount(0)
+  await expect(match).toBeVisible()
+  await expect(search).toContainText('1 result')
+
+  await toggle.check()
+  await expect(before).toBeVisible()
+  await expect(after).toBeVisible()
+  expect(contextReads).toBe(4)
+  expect(searches).toBe(1)
+})

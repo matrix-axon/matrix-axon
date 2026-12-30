@@ -139,12 +139,15 @@ export function createLinkedEventCache(api: ApiClient): LinkedEventCache {
 }
 
 /**
- * A linked event's text with its spoilers withheld, for its card: the
+ * A message preview with its spoilers withheld: the
  * formatted body as plain text, each spoiler replaced by `[spoiler]` and the
  * reply fallback left out. `null` when the formatted body has no spoiler, so
  * the plain body (or a media caption) serves as it is.
  */
-export function textWithSpoilersWithheld(content: unknown): string | null {
+export function textWithSpoilersWithheld(
+  content: unknown,
+  { preserveLineBreaks = false } = {},
+): string | null {
   const fields = (content ?? {}) as Record<string, unknown>
   if (
     fields.format !== 'org.matrix.custom.html' ||
@@ -158,9 +161,57 @@ export function textWithSpoilersWithheld(content: unknown): string | null {
   for (const reply of root.querySelectorAll('mx-reply')) reply.remove()
   for (const spoiler of root.querySelectorAll('[data-mx-spoiler], .spoiler'))
     spoiler.replaceWith('[spoiler]')
+  // Adjacent table cells need a separator when the markup is reduced to text.
+  for (const cell of root.querySelectorAll(
+    'td + td, td + th, th + td, th + th',
+  ))
+    cell.prepend(' ')
+  if (preserveLineBreaks) return multilineText(root)
   for (const breakLine of root.querySelectorAll('br'))
     breakLine.replaceWith(' ')
   return (root.textContent ?? '').replace(/\s+/g, ' ').trim()
+}
+
+const TEXT_BLOCKS =
+  'p, div, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, li, pre, hr, table, caption, tr, summary, details'
+
+function multilineText(root: DocumentFragment): string {
+  let text = ''
+  let blockBreak = false
+
+  function append(value: string) {
+    if (blockBreak) {
+      text = text.replace(/ +$/, '')
+      if (text !== '' && !text.endsWith('\n')) text += '\n'
+      blockBreak = false
+    }
+    text += value
+  }
+
+  function visit(node: Node, inPre: boolean) {
+    if (node instanceof Text) {
+      const value = inPre ? node.data : node.data.replace(/[ \t\r\n\f]+/g, ' ')
+      if (!blockBreak || value !== ' ')
+        append(
+          !inPre && (blockBreak || /[ \n]$/.test(text))
+            ? value.replace(/^ /, '')
+            : value,
+        )
+      return
+    }
+    if (node instanceof HTMLBRElement) {
+      append('\n')
+      return
+    }
+    const block = node instanceof Element && node.matches(TEXT_BLOCKS)
+    if (block) blockBreak = true
+    for (const child of node.childNodes)
+      visit(child, inPre || node.nodeName === 'PRE')
+    if (block) blockBreak = true
+  }
+
+  visit(root, false)
+  return text.trim()
 }
 
 /** A message, as far as choosing its Matrix-link cards needs it. */
