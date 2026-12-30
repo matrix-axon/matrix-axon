@@ -49,6 +49,8 @@ pub enum EncryptionRecoveryError {
     BackupCheckFailed,
     UnsupportedAuthentication,
     AuthenticationFailed,
+    /// No browser approval arrived for this account. Nothing was changed.
+    ApprovalNotReceived,
     Upstream,
     Internal,
 }

@@ -275,19 +275,27 @@ impl AccountLifecycle {
                 if let Command::Authenticate { password, .. } = continuation {
                     let auth = auth_data(client, &flow.step, password)?;
                     let replacing = matches!(flow.step, Step::Reset(_));
-                    bounded("authorize_signing", SDK_AUTH_TIMEOUT, async {
+                    let authorized = bounded("authorize_signing", SDK_AUTH_TIMEOUT, async {
                         match flow.step {
-                            Step::Setup(handle) => {
-                                if !handle.auth(auth).await.map_err(sdk_error)? {
-                                    return Err(Error::AuthenticationFailed);
-                                }
-                                Ok(())
+                            Step::Setup(handle) => match handle.auth(auth).await {
+                                Ok(true) => Ok(()),
+                                Ok(false) => Err(Error::AuthenticationFailed),
+                                Err(error) => Err(authorization_error(error)),
+                            },
+                            Step::Reset(handle) => {
+                                handle.reset(auth).await.map_err(|error| match error {
+                                    RecoveryError::Sdk(error) => authorization_error(error),
+                                    error => recovery_error(error),
+                                })
                             }
-                            Step::Reset(handle) => handle.reset(auth).await.map_err(recovery_error),
                             Step::ConfirmReset => Err(Error::WrongStep),
                         }
                     })
-                    .await?;
+                    .await;
+                    if matches!(authorized, Err(Error::ApprovalNotReceived)) {
+                        require_unchanged_identity(client, flow.master_key.as_deref()).await?;
+                    }
+                    authorized?;
                     let replaced_key = flow.master_key.as_deref().filter(|_| replacing);
                     return self
                         .finish_encryption_recovery(account_id, client, replaced_key)
@@ -468,6 +476,16 @@ async fn master_key(client: &Client) -> Result<Option<String>, Error> {
         return Err(Error::UnavailableIdentity);
     }
     Ok(key.keys.into_values().next())
+}
+
+/// The SDK's deadline can cut off an upload that the homeserver then accepts,
+/// so only an unchanged identity shows that a missing approval changed nothing.
+async fn require_unchanged_identity(client: &Client, before: Option<&str>) -> Result<(), Error> {
+    let current = bounded("confirm_unchanged", PREFLIGHT_TIMEOUT, master_key(client)).await?;
+    if current.as_deref() != before {
+        return log_stage("confirm_unchanged", Err(Error::Upstream));
+    }
+    Ok(())
 }
 
 async fn require_no_secret_storage(client: &Client) -> Result<(), Error> {
@@ -712,6 +730,15 @@ fn recovery_error(error: RecoveryError) -> Error {
     }
 }
 
+/// The SDK retries a refused upload while it waits for a browser approval, and
+/// reports a timeout only when that wait ends without one.
+fn authorization_error(error: matrix_sdk::Error) -> Error {
+    match error {
+        matrix_sdk::Error::Timeout => Error::ApprovalNotReceived,
+        error => sdk_error(error),
+    }
+}
+
 fn sdk_error(error: matrix_sdk::Error) -> Error {
     match error {
         matrix_sdk::Error::CryptoStoreError(_) | matrix_sdk::Error::StateStore(_) => {
@@ -870,6 +897,61 @@ mod tests {
             Err(Error::FlowNotFound)
         ));
         assert!(pending.is_none());
+    }
+
+    #[test]
+    fn only_an_approval_timeout_reports_a_missing_approval() {
+        assert!(matches!(
+            authorization_error(matrix_sdk::Error::Timeout),
+            Error::ApprovalNotReceived
+        ));
+        assert!(matches!(
+            authorization_error(matrix_sdk::Error::AuthenticationRequired),
+            Error::Upstream
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_missing_approval_changed_nothing_only_if_the_identity_is_the_same() {
+        let answer = Arc::new(Mutex::new((StatusCode::OK, json!({ "master_keys": {} }))));
+        let served = answer.clone();
+        let (client, server) = fixture(Router::new().route(
+            "/_matrix/client/v3/keys/query",
+            post(move || {
+                let (status, body) = served.lock().unwrap().clone();
+                async move { (status, Json(body)) }
+            }),
+        ))
+        .await;
+        require_unchanged_identity(&client, None).await.unwrap();
+
+        *answer.lock().unwrap() = (
+            StatusCode::OK,
+            json!({ "master_keys": { "@alice:localhost": {
+                "user_id": "@alice:localhost",
+                "usage": ["master"],
+                "keys": { "ed25519:current": "current" }
+            }}}),
+        );
+        require_unchanged_identity(&client, Some("current"))
+            .await
+            .unwrap();
+        for before in [Some("previous"), None] {
+            assert!(matches!(
+                require_unchanged_identity(&client, before).await,
+                Err(Error::Upstream)
+            ));
+        }
+
+        *answer.lock().unwrap() = (
+            StatusCode::FORBIDDEN,
+            json!({"errcode": "M_FORBIDDEN", "error": "fixture"}),
+        );
+        assert!(matches!(
+            require_unchanged_identity(&client, Some("current")).await,
+            Err(Error::Upstream)
+        ));
+        server.abort();
     }
 
     #[tokio::test]

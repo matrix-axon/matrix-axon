@@ -10359,7 +10359,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Recent sign-in required or Matrix authentication failed */
+            /** @description Recent sign-in required or Matrix authentication failed. Code `approval_not_received` means no browser approval arrived for this account and nothing was changed */
             403: {
                 headers: {
                     [name: string]: unknown;

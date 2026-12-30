@@ -125,3 +125,18 @@ The homeserver returns a version's keys in one unpaged response, so there is no 
 
 The report describes the backups it inspected.
 Other devices and key exports may hold more copies, and Axon does not estimate which messages a lost key would affect.
+
+## Amendment, 2026-12-30: approval given to the wrong account
+
+With delegated authentication, the approval is an action on the authorization server's account page.
+It applies to whichever account that browser is signed in as.
+Matrix Authentication Service (MAS) does not show that account on its reset page, and the approval URL from Synapse does not say which account the reset is for.
+A user with several accounts can therefore approve the wrong one, and the homeserver goes on refusing the upload for the right one.
+
+Axon cannot see which account the browser is signed in as.
+MAS accepts a login hint on that URL, but ignores it when the browser already has a session, which is the case that matters.
+The only evidence is the homeserver's answer: once the user says they approved, a refused upload means that this account has no approval.
+
+- Clients name the account before the user opens the approval page.
+- If `authenticate` does not settle promptly after an approval, clients say that the approval may have gone to another account. They keep the link available, because Axon polls for two minutes and a correct approval still completes the step.
+- When that wait ends, Axon reads the account's master key again. If it has not changed, the answer is `403 approval_not_received`, which means nothing was changed. If it has changed or cannot be read, the outcome stays ambiguous, because the SDK's deadline can cut off an upload that the homeserver accepted.
