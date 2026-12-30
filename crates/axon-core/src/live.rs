@@ -527,4 +527,9 @@ pub struct LiveEvent {
     /// decrypted: the frame still describes the event as it arrived (ADR 0014),
     /// and a timeline read returns the content.
     pub utd_reason: Option<crate::UtdReason>,
+    /// Whether the event's own push actions ask for a notification, by the
+    /// same test the push router applies (ADR 0113). `false` also covers an
+    /// event the SDK could not evaluate, which raises no unread count either.
+    /// For a UTD it answers for the encrypted event, not the message inside.
+    pub notifies: bool,
 }

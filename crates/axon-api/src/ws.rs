@@ -953,6 +953,7 @@ mod tests {
             relates_to: None,
             sender_trust: Some("verified".to_owned()),
             utd_reason: None,
+            notifies: true,
         }));
         assert_eq!(v["type"], "timeline.event");
         assert_eq!(v["account_id"], account_id.to_string());
@@ -962,6 +963,7 @@ mod tests {
         // choosing a read-receipt target must not have to treat a live event as a
         // special case with no position (ADR 0089).
         assert_eq!(v["payload"]["arrival_order"], 7);
+        assert_eq!(v["payload"]["notifies"], true);
     }
 
     #[test]
@@ -981,7 +983,10 @@ mod tests {
             relates_to: None,
             sender_trust: None,
             utd_reason: Some(axon_core::UtdReason::withheld("m.unverified")),
+            notifies: false,
         }));
+        // Present when false: a client reads its absence as an older server.
+        assert_eq!(v["payload"]["notifies"], false);
         assert_eq!(
             v["payload"]["utd_reason"],
             serde_json::json!({

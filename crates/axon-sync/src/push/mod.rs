@@ -13,5 +13,6 @@ mod router;
 #[cfg(test)]
 mod test_fixtures;
 
+pub(crate) use message::notifies;
 pub(crate) use observe::{count_observation, watch_room_updates, RoomWatch};
 pub(crate) use router::{spawn, PushIngress};

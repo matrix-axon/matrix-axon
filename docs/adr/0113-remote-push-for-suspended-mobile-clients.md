@@ -701,3 +701,25 @@ It does drop a notifying message whose count rise is still held.
 **Cascade `push_registrations.token_id` when `tokens` loses a row.**
 That access token is the last writer, not the owner.
 Removing that one row would delete a registration the session still owns.
+
+## Amendment — a live frame says whether its event notifies (2026-12-29, #1716)
+
+The local notifier replaces the push while the app is in the foreground, but it had only half of the router's test.
+The router sends a message when the room's count rises and the event's own push actions notify.
+The page saw the count alone, and guessed from timing which message had raised it, so it could post a message that matched no rule.
+
+`timeline.event` frames now carry `notifies`, the router's own test applied to that event.
+It is evaluated when the event arrives and is not stored, so the timeline reads omit it.
+A client must not post a notification for an event that says `false`.
+It still waits for the count to rise, which is what says the message is unread.
+
+`false` also covers an event the SDK could not evaluate, because its event handlers receive no actions in both cases.
+Such an event raises no count either.
+
+The value does not apply to an `m.room.encrypted` frame.
+There it answers for the encrypted event, because the server could not read the message when it arrived.
+The SDK evaluates the message again if it is decrypted later, so the count can still rise, but `timeline.event_decrypted` does not carry a new answer.
+A client must not use the `false` on such a frame to silence that message.
+
+A frame without the field comes from an older server.
+The client then has only the count, so it posts nothing that the count did not clearly raise, and can miss a notification just after a reconnect.

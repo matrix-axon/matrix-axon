@@ -1561,6 +1561,7 @@ async fn live_write_gap_skips_a_failed_recheck_of_an_existing_utd() {
             },
             verification_state: VerificationState::Verified,
         }),
+        Vec::new(),
         Ctx(ctx),
     )
     .await;
@@ -2229,5 +2230,57 @@ async fn a_live_message_stored_while_a_page_is_written_stays_the_newest() {
             .await
             .unwrap();
     }
+    h.finish().await;
+}
+
+/// Not a gap test: it uses this harness to take push rules and events through
+/// the SDK to the live bus (#1716). For an account on "mentions and keywords",
+/// the live frame of an ordinary message says it does not notify, and that of a
+/// mention says it does.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn a_live_frame_answers_from_the_accounts_push_rules() {
+    use matrix_sdk::ruma::push::{PredefinedUnderrideRuleId, RuleKind, Ruleset};
+
+    let mut h = Harness::new(&["room"]).await;
+    let user = h.user.clone();
+    h.append("room", 2);
+    h.edit("room", 0, |event| event["sender"] = json!("@bob:localhost"));
+    h.edit("room", 1, |event| {
+        event["sender"] = json!("@bob:localhost");
+        event["content"]["m.mentions"] = json!({"user_ids": [user]});
+    });
+
+    let mut rules = Ruleset::server_default(&matrix_sdk::ruma::UserId::parse(&h.user).unwrap());
+    for rule in [
+        PredefinedUnderrideRuleId::Message,
+        PredefinedUnderrideRuleId::RoomOneToOne,
+    ] {
+        rules.set_enabled(RuleKind::Underride, rule, false).unwrap();
+    }
+    // The rules come first, as on an account that has been syncing.
+    h.queue(&[]);
+    h.upstream.lock().unwrap().sync.back_mut().unwrap()["extensions"] = json!({
+        "account_data": {"global": [{"type": "m.push_rules", "content": {"global": rules}}]}
+    });
+    h.sync.sync_once().await.unwrap();
+
+    let mut frames = h.ctx.live_tx.subscribe();
+    h.queue(&[deliver("room", 0, 2)]);
+    h.sync.sync_once().await.unwrap();
+
+    let mut seen = Vec::new();
+    while let Ok(frame) = frames.try_recv() {
+        if let axon_core::LiveFrame::Timeline(event) = frame {
+            seen.push((event.event_id, event.notifies));
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (Harness::event_id("room", 0), false),
+            (Harness::event_id("room", 1), true),
+        ]
+    );
     h.finish().await;
 }
