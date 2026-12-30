@@ -956,6 +956,8 @@ not set` — it archives for `iphoneos` while you asked for a simulator. The
   `createDm` checks the roster of an unnamed room that is not marked direct, so an existing DM missing from `m.direct` can still be reused.
   Shortcuts prefer a confirmed encrypted DM, fall back to an existing DM, and create an encrypted DM if there is none.
   The Start Direct Message form supplies an explicit encryption choice, and automatic reuse requires a confirmed match from room metadata.
+  The rooms store keeps a DM start pending for its account and recipient across navigation.
+  The form drops stale completion results independently of the pending request.
   If no room matches and a candidate’s encryption is unknown, the form offers to open the existing DM, retry the check, or explicitly allow creation.
   Favourites and low priority are the Matrix tags `m.favourite` and `m.lowpriority`, both written by `stores/favourites.ts`.
   The room menu (`components/RoomMenu.tsx`), Room Information and the slash commands all go through it.

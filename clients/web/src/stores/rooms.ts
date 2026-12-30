@@ -301,6 +301,8 @@ export interface RoomsStore {
     encrypted?: boolean,
     options?: { allowUnknownEncryption: boolean },
   ): Promise<RoomEntryResult>
+  /** Whether this account already has a DM start in progress with this user. */
+  isStartingDm(accountId: string, userId: string): boolean
   /** The rows currently held, including an unconfirmed cache restore. */
   peekRooms(): readonly RoomDto[]
   /**
@@ -483,6 +485,9 @@ export function createRoomsStore(
   const loading = signal(true)
   const stale = signal(false)
   const confirmed = signal(false)
+  const pendingDmStarts = signal<
+    readonly { accountId: string; userId: string }[]
+  >([])
   const error = signal<string | null>(null)
   const titles = signal<ReadonlyMap<string, string>>(loadTitleCache(storage))
   /**
@@ -1899,6 +1904,9 @@ export function createRoomsStore(
     // the very first refresh leaves the store empty but still has a response
     // in flight, and that response must not be applied to the next reader.
     sessionGeneration += 1
+    if (pendingDmStarts.peek().length > 0) {
+      pendingDmStarts.value = []
+    }
     if (confirmed.peek()) {
       confirmed.value = false
     }
@@ -2448,43 +2456,67 @@ export function createRoomsStore(
     )
   }
 
+  function isStartingDm(accountId: string, userId: string): boolean {
+    return pendingDmStarts.value.some(
+      (request) => request.accountId === accountId && request.userId === userId,
+    )
+  }
+
   async function createDm(
     accountId: string,
     userId: string,
     encrypted?: boolean,
     options?: { allowUnknownEncryption: boolean },
   ): Promise<RoomEntryResult> {
-    const generation = sessionGeneration
-    const existing = await lookupDm(accountId, userId, encrypted, generation)
-    if (generation !== sessionGeneration) {
+    if (isStartingDm(accountId, userId)) {
       return {
         ok: false,
-        message: 'The session changed. Try again.',
+        message: 'A DM with this user is already starting.',
         code: null,
       }
     }
-    if (existing?.ok) {
-      error.value = null
-      return existing
+
+    const generation = sessionGeneration
+    const request = { accountId, userId }
+    pendingDmStarts.value = [...pendingDmStarts.peek(), request]
+    try {
+      const existing = await lookupDm(accountId, userId, encrypted, generation)
+      if (generation !== sessionGeneration) {
+        return {
+          ok: false,
+          message: 'The session changed. Try again.',
+          code: null,
+        }
+      }
+      if (existing?.ok) {
+        error.value = null
+        return existing
+      }
+      if (existing && !options?.allowUnknownEncryption) {
+        return existing
+      }
+      if (encrypted === false) {
+        return await createRoom(accountId, {
+          invite: [userId],
+          is_direct: true,
+          public: false,
+          preset: 'trusted_private_chat',
+          encrypted: false,
+        })
+      }
+      return await roomEntryMutation(() =>
+        api.POST('/v1/accounts/{account_id}/rooms/dm', {
+          params: { path: { account_id: accountId } },
+          body: { user_id: userId },
+        }),
+      )
+    } finally {
+      if (generation === sessionGeneration) {
+        pendingDmStarts.value = pendingDmStarts
+          .peek()
+          .filter((pending) => pending !== request)
+      }
     }
-    if (existing && !options?.allowUnknownEncryption) {
-      return existing
-    }
-    if (encrypted === false) {
-      return createRoom(accountId, {
-        invite: [userId],
-        is_direct: true,
-        public: false,
-        preset: 'trusted_private_chat',
-        encrypted: false,
-      })
-    }
-    return roomEntryMutation(() =>
-      api.POST('/v1/accounts/{account_id}/rooms/dm', {
-        params: { path: { account_id: accountId } },
-        body: { user_id: userId },
-      }),
-    )
   }
 
   async function lookupDm(
@@ -3037,6 +3069,7 @@ export function createRoomsStore(
     knockRoom,
     createRoom,
     createDm,
+    isStartingDm,
     preview: (key) => previewSlot(key).value,
     unreadCount: (key) => unreadSlot(key).value.notificationCount,
     unreadMessageCount: (key) => unreadSlot(key).value.messageCount,

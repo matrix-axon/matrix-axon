@@ -1911,6 +1911,54 @@ describe('createRoomsStore', () => {
     },
   )
 
+  it('creates an encrypted DM when the user explicitly proceeds past unknown encryption', async () => {
+    const peer = '@bob:example.org'
+    const created = '!new-dm:hs'
+    const encryptedRequests: unknown[] = []
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED] }),
+      ),
+      http.get(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`, () =>
+        HttpResponse.json({ data: DM_MEMBERS }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: { status: 'unknown', absence_confirmed_at: null },
+            },
+          }),
+      ),
+      http.post(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`,
+        async ({ request }) => {
+          encryptedRequests.push(await request.json())
+          return HttpResponse.json({ data: { room_id: created } })
+        },
+      ),
+    )
+    const store = makeStore()
+    await store.refresh()
+    expect(await store.createDm(ACCOUNT, peer, true)).toMatchObject({
+      ok: false,
+      code: 'dm_encryption_unknown',
+    })
+    expect(encryptedRequests).toEqual([])
+
+    const start = store.createDm(ACCOUNT, peer, true, {
+      allowUnknownEncryption: true,
+    })
+    expect(store.isStartingDm(ACCOUNT, peer)).toBe(true)
+    expect(await store.createDm(ACCOUNT, peer, true)).toMatchObject({
+      ok: false,
+    })
+    expect(await start).toEqual({ ok: true, roomId: created })
+    expect(store.isStartingDm(ACCOUNT, peer)).toBe(false)
+    expect(encryptedRequests).toEqual([{ user_id: peer }])
+  })
+
   it('prefers a confirmed encrypted DM when a shortcut has multiple existing chats', async () => {
     const encryptedDm = { ...UNNAMED, room_id: '!encrypted:hs' }
     server.use(

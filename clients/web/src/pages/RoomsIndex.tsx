@@ -83,8 +83,12 @@ export function RoomsIndex() {
   >(null)
   const [dmProfile, setDmProfile] = useState<MatrixProfile | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
-  const [creatingDm, setCreatingDm] = useState(false)
-  const dmRequest = useRef<symbol | null>(null)
+  const dmUserId = normalizeUserId(dmUser, homeServerName)
+  const creatingDm =
+    accountId !== null &&
+    dmUserId !== null &&
+    rooms.isStartingDm(accountId, dmUserId)
+  const dmViewGeneration = useRef(0)
   const [searchTerm, setSearchTerm] = useState('')
   const [directoryServer, setDirectoryServer] = useState('')
   const [directoryRecents, setDirectoryRecents] = useState<string[]>(() =>
@@ -137,10 +141,9 @@ export function RoomsIndex() {
     }
   }, [location.path, location.url])
   useLayoutEffect(() => {
-    setCreatingDm(false)
     setDmStatus(null)
     return () => {
-      dmRequest.current = null
+      dmViewGeneration.current += 1
     }
   }, [accountId, location.url])
   useEffect(() => {
@@ -271,15 +274,11 @@ export function RoomsIndex() {
   }
 
   const createDm = async (allowUnknownEncryption = false) => {
-    if (dmRequest.current !== null) {
-      return
-    }
-    setDmStatus(null)
     if (accountId === null) {
       setDmStatus('Add an active account before starting DMs.')
       return
     }
-    const userId = normalizeUserId(dmUser, homeServerName)
+    const userId = dmUserId
     if (userId === null) {
       setDmStatus('Enter a Matrix user ID like @alice:example.org.')
       return
@@ -288,14 +287,16 @@ export function RoomsIndex() {
       setDmStatus('Select another user to start a direct message.')
       return
     }
-    const request = Symbol()
-    dmRequest.current = request
-    setCreatingDm(true)
+    if (rooms.isStartingDm(accountId, userId)) {
+      return
+    }
+    setDmStatus(null)
+    const generation = dmViewGeneration.current
     try {
       const result = await rooms.createDm(accountId, userId, dmEncrypted, {
         allowUnknownEncryption,
       })
-      if (dmRequest.current !== request) {
+      if (dmViewGeneration.current !== generation) {
         return
       }
       if (!result.ok) {
@@ -314,14 +315,9 @@ export function RoomsIndex() {
       setDmProfile(null)
       location.route(localRoomPath(accountId, result.roomId, null))
     } catch (cause) {
-      if (dmRequest.current === request) {
+      if (dmViewGeneration.current === generation) {
         const message = cause instanceof Error ? cause.message : String(cause)
         setDmStatus(`Could not start DM with ${userId}: ${message}`)
-      }
-    } finally {
-      if (dmRequest.current === request) {
-        dmRequest.current = null
-        setCreatingDm(false)
       }
     }
   }

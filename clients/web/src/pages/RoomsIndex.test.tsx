@@ -1,5 +1,4 @@
 import {
-  act,
   cleanup,
   fireEvent,
   render,
@@ -9,19 +8,10 @@ import {
 import { LocationProvider } from 'preact-iso'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  describe,
-  expect,
-  it,
-  vi,
-} from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ServicesContext } from '../services'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { memoryStorage } from '../test/memory-storage'
-import type { RoomEntryResult } from '../stores/rooms'
 import { RoomsIndex } from './RoomsIndex'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
@@ -710,33 +700,44 @@ describe('RoomsIndex discovery', () => {
   })
 
   it('ignores a pending DM result after switching accounts', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const userId = '@bob:example.org'
+    let requests = 0
     server.use(
       http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
         HttpResponse.json({ data: [ACCOUNT_DTO, OTHER_ACCOUNT_DTO] }),
       ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`,
+        async () => {
+          requests += 1
+          await pending
+          return HttpResponse.json({
+            data: { room_id: '!old-account:example.org' },
+          })
+        },
+      ),
     )
-    let resolve!: (result: RoomEntryResult) => void
-    const promise = new Promise<RoomEntryResult>((complete) => {
-      resolve = complete
-    })
     const { services, findByLabelText, findByRole } = renderRoomsIndex()
-    const createDm = vi
-      .spyOn(services.rooms, 'createDm')
-      .mockReturnValueOnce(promise)
     const account = await findByLabelText('Account')
     fireEvent.input(await findByLabelText('User'), {
-      target: { value: '@bob:example.org' },
+      target: { value: userId },
     })
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
-    await findByRole('button', { name: 'Starting...' })
-    expect(createDm).toHaveBeenCalledOnce()
 
-    fireEvent.change(account, {
-      target: { value: OTHER_ACCOUNT },
-    })
-    await findByRole('button', { name: 'Start DM' })
-    await act(async () =>
-      resolve({ ok: true, roomId: '!old-account:example.org' }),
+    try {
+      await waitFor(() => expect(requests).toBe(1))
+      await findByRole('button', { name: 'Starting...' })
+      fireEvent.change(account, { target: { value: OTHER_ACCOUNT } })
+      await findByRole('button', { name: 'Start DM' })
+    } finally {
+      release()
+    }
+    await waitFor(() =>
+      expect(services.rooms.isStartingDm(ACCOUNT, userId)).toBe(false),
     )
     expect(window.location.pathname).toBe('/')
   })

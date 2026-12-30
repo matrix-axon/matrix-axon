@@ -4,6 +4,60 @@ import { ACCOUNT_ID, ROOM_ID, ROOM_URL, signIn } from './helpers'
 const TARGET = '@dm-peer:hs'
 const CREATE_ROOM = `/v1/accounts/${ACCOUNT_ID}/rooms`
 
+test('keeps a pending DM locked when leaving and returning to the form', async ({
+  page,
+}) => {
+  await signIn(page)
+  let releaseCreation!: () => void
+  const pending = new Promise<void>((resolve) => {
+    releaseCreation = resolve
+  })
+  const requests: unknown[] = []
+  await page.route(
+    (url) => url.pathname === `${CREATE_ROOM}/dm`,
+    async (route) => {
+      requests.push(route.request().postDataJSON())
+      await pending
+      await route.fulfill({ json: { data: { room_id: ROOM_ID } } })
+    },
+  )
+  const dmPath = `/rooms/dm?user=${encodeURIComponent(TARGET)}`
+  await page.goto(dmPath)
+  const form = page.getByRole('form', { name: 'Start Direct Message' })
+
+  try {
+    await form.getByRole('button', { name: 'Start DM' }).click()
+    await expect.poll(() => requests).toEqual([{ user_id: TARGET }])
+    for (const path of ['/rooms/create', '/settings']) {
+      await page.evaluate((path) => {
+        history.pushState(null, '', path)
+        dispatchEvent(new PopStateEvent('popstate'))
+      }, path)
+      await expect(page).toHaveURL(path)
+      if (path === '/rooms/create') {
+        await expect(
+          page.getByRole('textbox', { name: 'Name', exact: true }),
+        ).toBeFocused()
+      } else {
+        await expect(form).toHaveCount(0)
+      }
+      await page.evaluate(() => history.back())
+      await expect(page).toHaveURL(dmPath)
+      await expect(
+        form.getByRole('button', { name: 'Starting...' }),
+      ).toBeDisabled()
+      // A programmatic submit reaches the handler even with a disabled button.
+      await form.dispatchEvent('submit')
+    }
+  } finally {
+    releaseCreation()
+  }
+
+  await expect(form.getByRole('button', { name: 'Start DM' })).toBeEnabled()
+  await expect(page).toHaveURL(dmPath)
+  expect(requests).toEqual([{ user_id: TARGET }])
+})
+
 test('starts a private unencrypted DM from the form', async ({ page }) => {
   await signIn(page)
   await page.route(

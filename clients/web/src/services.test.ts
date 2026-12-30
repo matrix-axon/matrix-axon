@@ -193,6 +193,7 @@ function roomsStub() {
     knockRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     createRoom: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
     createDm: () => Promise.resolve({ ok: true as const, roomId: ROOM }),
+    isStartingDm: () => false,
     preview: () => undefined,
     unreadCount: () => 0,
     unreadMessageCount: () => 0,
