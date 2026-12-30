@@ -1553,9 +1553,12 @@ export function RoomPage() {
       live.onRecovery((recovery) => {
         // The missed frames may include thread replies, which show here only
         // through their thread's summary. The page goes first: it says who
-        // sent them, so a reply of the user's own is not flagged as new.
+        // sent them, so a reply of the user's own is not flagged as new. Once
+        // the room is left, `threads.stop()` has run and this must not undo it.
         inBackground(
-          timeline.loadLatest(recovery).finally(() => threads.refresh()),
+          timeline.loadLatest(recovery).finally(() => {
+            if (!recovery.signal.aborted) return threads.refresh()
+          }),
         )
         if (
           recovery.reason === 'reconnect' ||

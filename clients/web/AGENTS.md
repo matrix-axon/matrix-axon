@@ -471,6 +471,8 @@ before starting a milestone.
   Display order is not arrival order (ADR 0089), so a backfilled reply is display-early and arrival-late, and deriving one from the other understates it: the receipt path then treats a reply the panel rendered as still unread, makes it a blocker, and the room badge never clears.
   Write both from one filtered set of shown replies, and never re-derive either by looking the other's event up in a slice — that also fails outright once the event pages out.
   A marker written before the field existed parses `arrivalThrough` as `null`, which reads as "no arrival evidence", not zero.
+  The room page writes this marker too, without the panel being open, when a thread's newest reply is loaded and is the user's own: sending a reply reads the thread up to it, as on the homeserver.
+  Both positions then come from that reply, so the room's receipt may also cover the replies that arrived before it.
 - **"Loaded" and "settled" are different questions to ask a fetch.**
   `deviceState.hydrated()` means the data arrived; `hydrateSettled()` means the request finished, successfully or not.
   A read receipt waits for the first — a claim made on missing evidence is sent to the homeserver and cannot be withdrawn.

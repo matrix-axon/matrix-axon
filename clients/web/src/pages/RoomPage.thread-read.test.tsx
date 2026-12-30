@@ -1084,17 +1084,41 @@ describe('a reply of my own from another client', () => {
   const isUnread = (services: ReturnType<typeof testServices>) =>
     services.threadUnread.isUnread(ACCOUNT, ROOM, ROOT)
 
+  const readThroughMyReply = (services: ReturnType<typeof testServices>) =>
+    waitFor(() =>
+      expect(
+        services.deviceState.threadReadMarker(ACCOUNT, ROOM, ROOT)?.eventId,
+      ).toBe('$my-reply'),
+    )
+
+  /** An open room, with a way to tell it that the connection came back. */
+  function renderRecoverable() {
+    const options: Parameters<typeof renderRoom>[0] = { threads: [] }
+    const recovery = new AbortController()
+    let recover = () => {}
+    options.beforeMount = (services) => {
+      const onRecovery = services.live.onRecovery
+      services.live.onRecovery = (listener) => {
+        recover = () =>
+          listener({
+            reason: 'reconnect',
+            hiddenMs: 0,
+            signal: recovery.signal,
+          } as Parameters<typeof listener>[0])
+        return onRecovery(listener)
+      }
+    }
+    const room = renderRoom(options)
+    return { ...room, options, recovery, recover: () => recover() }
+  }
+
   it('is not flagged as new when the room is opened', async () => {
     const { services, findByText } = renderRoom({
       threads: [MY_THREAD],
       newerEvents: [MY_REPLY],
     })
     await findByText('body of $main')
-    await waitFor(() =>
-      expect(
-        services.deviceState.threadReadMarker(ACCOUNT, ROOM, ROOT)?.eventId,
-      ).toBe('$my-reply'),
-    )
+    await readThroughMyReply(services)
     expect(isUnread(services)).toBe(false)
   })
 
@@ -1116,27 +1140,38 @@ describe('a reply of my own from another client', () => {
   })
 
   it('shows in its thread after a missed frame, without leaving the room', async () => {
-    const options: Parameters<typeof renderRoom>[0] = { threads: [] }
-    let recover: (() => void) | null = null
-    options.beforeMount = (services) => {
-      const onRecovery = services.live.onRecovery
-      services.live.onRecovery = (listener) => {
-        recover = () =>
-          listener({
-            reason: 'reconnect',
-            hiddenMs: 0,
-            signal: new AbortController().signal,
-          } as Parameters<typeof listener>[0])
-        return onRecovery(listener)
-      }
-    }
-    const { services, findByText, queryByText } = renderRoom(options)
+    const { services, findByText, queryByText, options, recover } =
+      renderRecoverable()
     await findByText('body of $main')
     expect(queryByText(/3 replies/)).toBeNull()
     options.threads = [MY_THREAD]
     options.newerEvents = [MY_REPLY]
-    recover!()
+    recover()
     await findByText(/3 replies/)
+    await readThroughMyReply(services)
     expect(isUnread(services)).toBe(false)
+  })
+
+  it('asks for no threads when the room is left during a recovery', async () => {
+    const asked: string[] = []
+    const note = ({ request }: { request: Request }) => {
+      asked.push(new URL(request.url).pathname.split('/').at(-1)!)
+    }
+    const { findByText, options, recovery, recover, unmount } =
+      renderRecoverable()
+    await findByText('body of $main')
+    options.threads = [MY_THREAD]
+    server.events.on('request:start', note)
+    try {
+      recover()
+      recovery.abort()
+      unmount()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    } finally {
+      server.events.removeListener('request:start', note)
+    }
+    // The recovery ran: it asks for the members at once.
+    expect(asked).toContain('members')
+    expect(asked).not.toContain('threads')
   })
 })
