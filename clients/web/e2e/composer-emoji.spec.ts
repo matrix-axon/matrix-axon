@@ -447,50 +447,15 @@ test('a selected image survives draft reload and pack removal without another lo
   expect(fixture.sent[0].body).toBe(':smile:')
   expect(fixture.sent[0].formatted_body).toContain(ROOM_MXC)
   expect(fixture.packReads()).toBe(reads)
-  // The existing sticker surface exposes insertion on touch without a new
-  // permanent composer button, and Escape preserves the draft and caret.
+  // The composer's menu exposes insertion on touch, and Escape preserves the
+  // draft and caret.
   await input.fill('keep this draft')
   await page
     .locator('.room-stream .composer')
-    .getByRole('button', { name: 'Send sticker', exact: true })
+    .getByRole('button', { name: /^Emoji.*sticker/ })
     .click()
-  const emojiEntry = page.getByRole('button', { name: 'Emoji', exact: true })
-  await expect(emojiEntry).toBeVisible()
-  const mobile = page.viewportSize()!.width < 768
-  if (mobile) {
-    await expect(emojiEntry.locator('svg')).toBeVisible()
-    await expect(emojiEntry.locator('span')).toBeHidden()
-  } else {
-    await expect(emojiEntry.locator('span')).toHaveText('Emoji')
-    await expect(emojiEntry.locator('span')).toBeVisible()
-    await expect(emojiEntry.locator('svg')).toBeHidden()
-  }
-  expect(
-    await emojiEntry.evaluate((button) => {
-      const box = button.getBoundingClientRect()
-      return button.contains(
-        document.elementFromPoint(
-          box.x + box.width / 2,
-          box.y + box.height / 2,
-        ),
-      )
-    }),
-  ).toBe(true)
-  const header = page
-    .getByRole('dialog', { name: 'Sticker picker' })
-    .locator('.overlay-head')
-  const titleBox = (await header
-    .getByRole('heading', { name: 'Stickers' })
-    .boundingBox())!
-  const emojiBox = (await emojiEntry.boundingBox())!
-  const closeBox = (await header
-    .getByRole('button', { name: 'Close', exact: true })
-    .boundingBox())!
-  expect(emojiBox.x - (titleBox.x + titleBox.width)).toBeGreaterThan(8)
-  expect(closeBox.x - (emojiBox.x + emojiBox.width)).toBeGreaterThanOrEqual(4)
-  expect(closeBox.x - (emojiBox.x + emojiBox.width)).toBeLessThanOrEqual(12)
-  expect(Math.abs(emojiBox.y - closeBox.y)).toBeLessThanOrEqual(1)
-  expect(Math.abs(emojiBox.height - closeBox.height)).toBeLessThanOrEqual(1)
+  const emojiEntry = page.getByRole('menuitem', { name: 'Emoji' })
+  await expect(emojiEntry).toBeInViewport({ ratio: 1 })
   await page.screenshot({ path: info.outputPath('emoji-entry.png') })
   await emojiEntry.click()
   dialog = page.getByRole('dialog', { name: 'Emoji picker' })

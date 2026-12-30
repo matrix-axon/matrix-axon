@@ -129,28 +129,7 @@ export function ContextMenu({
       onClose('tab')
       return
     }
-    if (menu.current === null) return
-    const items = menuItems(menu.current)
-    const current = items.findIndex((item) => item === document.activeElement)
-    let next: number
-    switch (event.key) {
-      case 'ArrowDown':
-        next = current + 1
-        break
-      case 'ArrowUp':
-        next = current < 0 ? items.length - 1 : current - 1
-        break
-      case 'Home':
-        next = 0
-        break
-      case 'End':
-        next = items.length - 1
-        break
-      default:
-        return
-    }
-    event.preventDefault()
-    items[(next + items.length) % items.length]?.focus()
+    if (menu.current !== null) moveMenuFocus(event, menu.current)
   }
 
   return (
@@ -194,6 +173,31 @@ export function ContextMenu({
   )
 }
 
-function menuItems(menu: HTMLElement): HTMLButtonElement[] {
+/** The arrow, Home and End keys of a menu. */
+export function moveMenuFocus(event: KeyboardEvent, menu: HTMLElement): void {
+  const items = menuItems(menu)
+  const current = items.findIndex((item) => item === document.activeElement)
+  let next: number
+  switch (event.key) {
+    case 'ArrowDown':
+      next = current + 1
+      break
+    case 'ArrowUp':
+      next = current < 0 ? items.length - 1 : current - 1
+      break
+    case 'Home':
+      next = 0
+      break
+    case 'End':
+      next = items.length - 1
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  items[(next + items.length) % items.length]?.focus()
+}
+
+export function menuItems(menu: HTMLElement): HTMLButtonElement[] {
   return [...menu.querySelectorAll<HTMLButtonElement>('[role^=menuitem]')]
 }

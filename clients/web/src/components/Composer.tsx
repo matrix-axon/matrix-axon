@@ -17,11 +17,8 @@ import { EmojiPicker } from './EmojiPicker'
 import type { JSX } from 'preact'
 import { useImagePackCompletions } from './use-image-pack-completions'
 import { ReactionContent } from './ReactionContent'
-import {
-  ComposerEmojiButton,
-  PollIcon,
-  type StickerPickerOptions,
-} from './StickerPicker'
+import { ComposerTools } from './ComposerTools'
+import type { StickerPickerOptions } from './StickerPicker'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import {
   createComposerLinkPreviews,
@@ -109,6 +106,8 @@ const MOBILE_COMPOSER_MAX_LINES = 4
 const WIDE_COMPOSER_MAX_LINES = 10
 /** Share of the window height the wide composer may auto-grow to. */
 const WIDE_COMPOSER_MAX_VIEWPORT = 0.4
+/** From here two rows of buttons fit beside the field without raising it. */
+const SEPARATE_TOOLS_LINES = 3
 /** How long after a long press ends a click on the paperclip is still treated
  *  as that press's own release. */
 const ATTACH_CLICK_GRACE_MS = 400
@@ -866,6 +865,10 @@ export function Composer({
     if (draft === '') setSizedDraft(false)
   }, [draft])
 
+  const [tall, setTall] = useState(false)
+  // Without the paperclip under them the separate buttons would be wider than
+  // the one they replace, and re-wrap the draft whose height chose them.
+  const separateTools = tall && !singlePane && onAttach !== undefined
   // The effect below owns the textarea's inline `height` and `overflow-y`.
   useLayoutEffect(() => {
     const el = textarea.current
@@ -873,7 +876,7 @@ export function Composer({
       return
     }
     let measuredWidth = 0
-    const resize = () => {
+    const fit = () => {
       measuredWidth = el.offsetWidth
       // Asked live: a window resize can cross the breakpoint before the render
       // that drops the saved height.
@@ -941,6 +944,17 @@ export function Composer({
       } else {
         el.style.removeProperty('overflow-y')
       }
+    }
+    const resize = () => {
+      fit()
+      const style = getComputedStyle(el)
+      const needed =
+        SEPARATE_TOOLS_LINES *
+          cssPixelValue(style.lineHeight, COMPOSER_MIN_HEIGHT) +
+        cssPixelValue(style.paddingTop, 0) +
+        cssPixelValue(style.paddingBottom, 0)
+      // `clientHeight` is rounded, and so is the text height it was set from.
+      setTall(el.clientHeight + 1 >= needed)
     }
     resize()
     window.addEventListener('resize', resize)
@@ -2094,223 +2108,221 @@ export function Composer({
             }}
           />
         </div>
-        {onAttach !== undefined && (
-          <>
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              class="composer-file-input"
-              aria-label="Attach a file"
-              onChange={(event) => pickFiles(event.currentTarget, onAttach)}
-            />
-            {/* A mouse affordance that proxies clicks to the input above —
+        <div
+          class="composer-actions"
+          data-separate={separateTools || undefined}
+        >
+          {onAttach !== undefined && (
+            <>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                class="composer-file-input"
+                aria-label="Attach a file"
+                onChange={(event) => pickFiles(event.currentTarget, onAttach)}
+              />
+              {/* A mouse affordance that proxies clicks to the input above —
                 which is the real, labelled control, and the one a keyboard or
                 screen reader reaches. Hidden from the a11y tree so "Attach a
                 file" names exactly one thing. */}
-            <span class="composer-attach-wrap">
-              <button
-                type="button"
-                class="ghost composer-attach"
-                title={
-                  cameraButtons
-                    ? 'Attach a file (hold for photo or video)'
-                    : 'Attach a file'
-                }
-                aria-hidden="true"
-                tabIndex={-1}
-                onTouchStart={
-                  cameraButtons
-                    ? () => {
-                        clearAttachHold()
-                        suppressAttachClick.current = false
-                        attachHoldTimer.current = window.setTimeout(() => {
-                          suppressAttachClick.current = true
-                          setAttachMenuOpen(true)
-                        }, MESSAGE_TOUCH_HOLD_MS)
-                      }
-                    : undefined
-                }
-                onTouchMove={cameraButtons ? clearAttachHold : undefined}
-                onTouchEnd={
-                  cameraButtons
-                    ? () => {
-                        clearAttachHold()
-                        // The click that ends a long press follows the release
-                        // at once. If this WebView sent none, drop the flag
-                        // rather than swallow the next real click (a mouse or
-                        // keyboard on the same device).
-                        if (suppressAttachClick.current) {
-                          window.setTimeout(() => {
-                            suppressAttachClick.current = false
-                          }, ATTACH_CLICK_GRACE_MS)
-                        }
-                      }
-                    : undefined
-                }
-                onTouchCancel={cameraButtons ? clearAttachHold : undefined}
-                // Android raises its own context menu on a long press; this
-                // one is ours.
-                onContextMenu={
-                  cameraButtons ? (event) => event.preventDefault() : undefined
-                }
-                onClick={(event) => {
-                  if (suppressAttachClick.current) {
-                    // The release that ends a long press, not a tap.
-                    event.preventDefault()
-                    suppressAttachClick.current = false
-                    return
+              <span class="composer-attach-wrap">
+                <button
+                  type="button"
+                  class="ghost composer-attach"
+                  title={
+                    cameraButtons
+                      ? 'Attach a file (hold for photo or video)'
+                      : 'Attach a file'
                   }
-                  fileInput.current?.click()
-                }}
-              >
-                <PaperclipIcon />
-              </button>
-              {/* The packaged Android app only (`needsCameraCaptureButtons`):
+                  aria-hidden="true"
+                  tabIndex={-1}
+                  onTouchStart={
+                    cameraButtons
+                      ? () => {
+                          clearAttachHold()
+                          suppressAttachClick.current = false
+                          attachHoldTimer.current = window.setTimeout(() => {
+                            suppressAttachClick.current = true
+                            setAttachMenuOpen(true)
+                          }, MESSAGE_TOUCH_HOLD_MS)
+                        }
+                      : undefined
+                  }
+                  onTouchMove={cameraButtons ? clearAttachHold : undefined}
+                  onTouchEnd={
+                    cameraButtons
+                      ? () => {
+                          clearAttachHold()
+                          // The click that ends a long press follows the release
+                          // at once. If this WebView sent none, drop the flag
+                          // rather than swallow the next real click (a mouse or
+                          // keyboard on the same device).
+                          if (suppressAttachClick.current) {
+                            window.setTimeout(() => {
+                              suppressAttachClick.current = false
+                            }, ATTACH_CLICK_GRACE_MS)
+                          }
+                        }
+                      : undefined
+                  }
+                  onTouchCancel={cameraButtons ? clearAttachHold : undefined}
+                  // Android raises its own context menu on a long press; this
+                  // one is ours.
+                  onContextMenu={
+                    cameraButtons
+                      ? (event) => event.preventDefault()
+                      : undefined
+                  }
+                  onClick={(event) => {
+                    if (suppressAttachClick.current) {
+                      // The release that ends a long press, not a tap.
+                      event.preventDefault()
+                      suppressAttachClick.current = false
+                      return
+                    }
+                    fileInput.current?.click()
+                  }}
+                >
+                  <PaperclipIcon />
+                </button>
+                {/* The packaged Android app only (`needsCameraCaptureButtons`):
                   its chooser has no camera entry, and `capture` goes straight
                   to the camera, so photo and video are one input each, behind
                   this menu rather than two more buttons in a row that is already
                   tight on a phone. Each item proxies to a labelled input, the
                   same shape as the attach control. */}
-              {cameraButtons && attachMenuOpen && (
-                <div
-                  ref={attachMenu}
-                  class="composer-attach-menu"
-                  role="menu"
-                  aria-label="Attach"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    aria-label="Attach a file"
-                    title="Attach a file"
-                    onClick={() => {
-                      setAttachMenuOpen(false)
-                      fileInput.current?.click()
-                    }}
+                {cameraButtons && attachMenuOpen && (
+                  <div
+                    ref={attachMenu}
+                    class="composer-attach-menu"
+                    role="menu"
+                    aria-label="Attach"
                   >
-                    <PaperclipIcon />
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="Attach a file"
+                      title="Attach a file"
+                      onClick={() => {
+                        setAttachMenuOpen(false)
+                        fileInput.current?.click()
+                      }}
+                    >
+                      <PaperclipIcon />
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="Take a photo"
+                      title="Take a photo"
+                      onClick={() => {
+                        setAttachMenuOpen(false)
+                        photoInput.current?.click()
+                      }}
+                    >
+                      <CameraIcon />
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label="Record a video"
+                      title="Record a video"
+                      onClick={() => {
+                        setAttachMenuOpen(false)
+                        videoInput.current?.click()
+                      }}
+                    >
+                      <VideoIcon />
+                    </button>
+                  </div>
+                )}
+              </span>
+              {cameraButtons && (
+                <>
+                  <input
+                    ref={photoInput}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    class="composer-file-input"
                     aria-label="Take a photo"
-                    title="Take a photo"
-                    onClick={() => {
-                      setAttachMenuOpen(false)
-                      photoInput.current?.click()
-                    }}
-                  >
-                    <CameraIcon />
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
+                    onChange={(event) =>
+                      pickFiles(event.currentTarget, onAttach)
+                    }
+                  />
+                  <input
+                    ref={videoInput}
+                    type="file"
+                    accept="video/*"
+                    capture="environment"
+                    class="composer-file-input"
                     aria-label="Record a video"
-                    title="Record a video"
-                    onClick={() => {
-                      setAttachMenuOpen(false)
-                      videoInput.current?.click()
-                    }}
-                  >
-                    <VideoIcon />
-                  </button>
-                </div>
+                    onChange={(event) =>
+                      pickFiles(event.currentTarget, onAttach)
+                    }
+                  />
+                </>
               )}
-            </span>
-            {cameraButtons && (
-              <>
-                <input
-                  ref={photoInput}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  class="composer-file-input"
-                  aria-label="Take a photo"
-                  onChange={(event) => pickFiles(event.currentTarget, onAttach)}
-                />
-                <input
-                  ref={videoInput}
-                  type="file"
-                  accept="video/*"
-                  capture="environment"
-                  class="composer-file-input"
-                  aria-label="Record a video"
-                  onChange={(event) => pickFiles(event.currentTarget, onAttach)}
-                />
-              </>
-            )}
-          </>
-        )}
-        {onNewPoll !== undefined && !singlePane && (
-          <button
-            type="button"
-            class="ghost composer-attach"
-            aria-label="Create a poll"
-            title="Create a poll"
-            onClick={onNewPoll}
-          >
-            <PollIcon />
-          </button>
-        )}
-        {emojiScope !== undefined && (
-          <ComposerEmojiButton
-            {...(stickers ?? emojiScope)}
-            buttonRef={emojiButton}
-            onInsertEmoji={toggleEmojiPicker}
-            // A phone's row has no room for a third button beside the text.
-            onNewPoll={singlePane ? onNewPoll : undefined}
+            </>
+          )}
+          <ComposerTools
+            separate={separateTools}
+            onInsertEmoji={
+              emojiScope === undefined ? undefined : toggleEmojiPicker
+            }
+            emojiButton={emojiButton}
+            stickers={stickers}
+            onNewPoll={onNewPoll}
           />
-        )}
-        {emojiSelection !== null && (
-          <EmojiPicker
-            anchor={emojiSelection.anchor}
-            accountId={
-              commandsEnabled && isSlashCommandDraft(draft)
-                ? undefined
-                : emojiScope?.accountId
-            }
-            roomId={
-              commandsEnabled && isSlashCommandDraft(draft)
-                ? undefined
-                : emojiScope?.roomId
-            }
-            action="insert"
-            relatedControls={() =>
-              stickers === undefined ? emojiButton.current : null
-            }
-            restoreTo={() => textarea.current}
-            onClose={() => setEmojiSelection(null)}
-            onSelect={insertEmoji}
-          />
-        )}
-        <button
-          type="submit"
-          class="composer-send"
-          aria-label="Send"
-          title="Send"
-          disabled={
-            checkingSticker ||
-            pastingImage ||
-            (draft.trim() === '' && (attachments?.items.length ?? 0) === 0)
-          }
-        >
-          <svg
-            class="composer-send-icon"
-            viewBox="0 0 24 24"
-            aria-hidden="true"
-          >
-            <path
-              d="M5 12h14M13 6l6 6-6 6"
-              fill="none"
-              stroke="currentColor"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              stroke-width="2"
+          {emojiSelection !== null && (
+            <EmojiPicker
+              anchor={emojiSelection.anchor}
+              accountId={
+                commandsEnabled && isSlashCommandDraft(draft)
+                  ? undefined
+                  : emojiScope?.accountId
+              }
+              roomId={
+                commandsEnabled && isSlashCommandDraft(draft)
+                  ? undefined
+                  : emojiScope?.roomId
+              }
+              action="insert"
+              relatedControls={() => emojiButton.current}
+              restoreTo={() => textarea.current}
+              onClose={() => setEmojiSelection(null)}
+              onSelect={insertEmoji}
             />
-          </svg>
-          <span class="composer-send-label">Send</span>
-        </button>
+          )}
+          <button
+            type="submit"
+            class="composer-send"
+            aria-label="Send"
+            title="Send"
+            disabled={
+              checkingSticker ||
+              pastingImage ||
+              (draft.trim() === '' && (attachments?.items.length ?? 0) === 0)
+            }
+          >
+            <svg
+              class="composer-send-icon"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+            >
+              <path
+                d="M5 12h14M13 6l6 6-6 6"
+                fill="none"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="2"
+              />
+            </svg>
+            <span class="composer-send-label">Send</span>
+          </button>
+        </div>
       </form>
       {checkingSticker && <p role="status">Checking sticker packs…</p>}
       {pastingImage && <p role="status">Reading clipboard image…</p>}

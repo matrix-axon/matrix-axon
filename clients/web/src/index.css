@@ -4877,6 +4877,63 @@ span.composer-attachment-thumb {
   padding: 0.4rem 0.5rem;
 }
 
+.composer-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.5rem;
+  align-items: end;
+}
+
+/* A tall composer: emoji, stickers and polls each have a button, above the
+   paperclip and Send. The row is as wide as with the one menu button, so the
+   draft does not re-wrap when they change places. */
+.composer-actions[data-separate] {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  justify-items: start;
+}
+
+.composer-actions[data-separate] > .composer-attach-wrap {
+  grid-area: 2 / 1;
+}
+
+.composer-actions[data-separate] > .composer-send {
+  grid-area: 2 / 3;
+}
+
+/* Its buttons are items of the row or grid around it. */
+.composer-tools {
+  display: contents;
+}
+
+.composer-tools-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.4rem);
+  z-index: 40;
+  display: grid;
+  padding: 0.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--bg);
+  box-shadow: 0 0.25rem 1rem rgb(0 0 0 / 25%);
+}
+
+.composer-tools-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.9rem 0.4rem 0.6rem;
+  border: 0;
+  white-space: nowrap;
+}
+
+.composer-tools-menu button:hover,
+.composer-tools-menu button:focus-visible {
+  background: var(--bg-raised);
+}
+
 /* The attach button's wrapper, so the long-press menu can sit above it. */
 .composer-attach-wrap {
   position: relative;
@@ -4937,6 +4994,10 @@ span.composer-attachment-thumb {
 }
 
 @media (max-width: 47.99rem) {
+  .composer-actions {
+    gap: 0.35rem;
+  }
+
   .composer-attach,
   .composer-send {
     min-width: 2.25rem;
@@ -9001,38 +9062,6 @@ button.custom-emoji-refresh {
   max-height: 100%;
   box-sizing: border-box;
   overflow: hidden;
-}
-
-.composer-sticker {
-  flex-shrink: 0;
-}
-
-.sticker-picker-actions {
-  display: flex;
-  align-items: stretch;
-  gap: 0.5rem;
-}
-
-.emoji-picker-entry > .composer-attach-icon {
-  display: none;
-}
-
-@media (max-width: 47.99rem) {
-  .emoji-picker-entry {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-  }
-
-  .emoji-picker-entry > span {
-    display: none;
-  }
-
-  .emoji-picker-entry > .composer-attach-icon {
-    display: block;
-  }
 }
 
 /* Mixed sticker/Unicode suggestions must fit even a narrow thread pane. */

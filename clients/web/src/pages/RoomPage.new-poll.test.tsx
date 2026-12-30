@@ -135,7 +135,8 @@ const press = (name: string) =>
 
 it('creates a poll from the button, once it has a question and answers', async () => {
   const { sent } = await openRoom()
-  press('Create a poll')
+  press('Emoji, sticker or poll')
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Poll' }))
   await dialog()
   expect(document.activeElement).toBe(field('Question'))
   press('Send poll')
@@ -222,7 +223,9 @@ it('sends the poll as the reply in progress, and ends the reply', async () => {
 
 it('offers no polls on a server without them', async () => {
   const { command, composer, pane } = await openRoom({ polls: false })
-  expect(screen.queryByRole('button', { name: 'Create a poll' })).toBeNull()
+  press('Emoji or sticker')
+  expect(screen.getByRole('menuitem', { name: 'Emoji' })).toBeTruthy()
+  expect(screen.queryByRole('menuitem', { name: 'Poll' })).toBeNull()
   fireEvent.input(composer, { target: { value: '/po' } })
   expect(within(pane).queryByText('/poll [question]')).toBeNull()
   command('/poll Lunch?')
