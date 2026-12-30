@@ -5005,6 +5005,13 @@ span.composer-attachment-thumb {
     padding: 0.35rem;
   }
 
+  /* Wider here than its icon, which is a block and would sit at the left. */
+  .composer-attach {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .composer-send-label {
     position: absolute;
     width: 1px;

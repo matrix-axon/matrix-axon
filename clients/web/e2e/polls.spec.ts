@@ -289,6 +289,17 @@ test('offers polls in the composer menu on a phone', async ({ page }) => {
   await openPollRoom(page)
   const stream = page.locator('.room-stream')
   const menu = stream.getByRole('button', { name: MENU })
+  const offCenter = await stream
+    .locator('.composer-attach')
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const box = button.getBoundingClientRect()
+        const icon = button.querySelector('svg')!.getBoundingClientRect()
+        return Math.abs(icon.x + icon.width / 2 - (box.x + box.width / 2))
+      }),
+    )
+  expect(offCenter).toHaveLength(2)
+  expect(Math.max(...offCenter)).toBeLessThan(0.5)
   await menu.click()
   const item = stream.getByRole('menuitem', { name: 'Poll' })
   await expect(item).toBeInViewport({ ratio: 1 })
