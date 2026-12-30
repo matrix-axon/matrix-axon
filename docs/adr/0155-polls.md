@@ -207,7 +207,7 @@ Three endpoints under `/v1/accounts/{account_id}/rooms/{room_id}`:
 | ------------------------------ | --------------------------------------------------------------------------------------- |
 | `POST /polls`                  | question, 2–20 answers, `kind`, `max_selections`, optional `thread_root` and `reply_to` |
 | `POST /polls/{event_id}/votes` | `answer_ids`; an empty list withdraws the vote                                          |
-| `POST /polls/{event_id}/end`   | none                                                                                    |
+| `POST /polls/{event_id}/end`   | optional `txn_id`                                                                       |
 
 - All three take an optional `txn_id`, a UUID, so a retry does not post twice.
   They use the durable send receipts that text and stickers have ([pull request 1687](https://github.com/matrix-axon/matrix-axon/pull/1687)).

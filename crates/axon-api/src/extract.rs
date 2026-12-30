@@ -7,6 +7,7 @@
 //! into [`ApiError::bad_request`], so *every* `/v1/` error — handler-raised or
 //! extractor-raised — has the same JSON shape.
 
+use axum::body::{Body, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, FromRequestParts, OptionalFromRequest, Request};
 use axum::http::request::Parts;
@@ -110,8 +111,9 @@ where
     }
 }
 
-/// `Option<Json<T>>`: `None` when the request has no `Content-Type`, as a client
-/// that sends no body leaves it out. A body that is there still has to parse.
+/// `Option<Json<T>>`: `None` when the body is empty, whatever its `Content-Type`.
+/// Any other body has to be JSON and say so, as for [`Json`]. axum's own rule
+/// goes by the header alone, so it would ignore a body sent without one.
 impl<T, S> OptionalFromRequest<S> for Json<T>
 where
     T: DeserializeOwned,
@@ -120,10 +122,18 @@ where
     type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &S) -> Result<Option<Self>, Self::Rejection> {
-        match <axum::Json<T> as OptionalFromRequest<S>>::from_request(req, state).await {
-            Ok(value) => Ok(value.map(|axum::Json(value)| Json(value))),
-            Err(rejection) => Err(json_rejection(&rejection)),
+        let (parts, body) = req.into_parts();
+        // The clone keeps the extension that holds the route's body limit.
+        let bytes = Bytes::from_request(Request::from_parts(parts.clone(), body), state)
+            .await
+            .map_err(|rejection| json_rejection(&rejection.into()))?;
+        if bytes.is_empty() {
+            return Ok(None);
         }
+        let req = Request::from_parts(parts, Body::from(bytes));
+        <Self as FromRequest<S>>::from_request(req, state)
+            .await
+            .map(Some)
     }
 }
 
@@ -164,6 +174,47 @@ mod tests {
     }
 
     async fn accept_json(Json(_): Json<Value>) {}
+
+    async fn echo_optional(body: Option<Json<Value>>) -> String {
+        body.map_or("none".into(), |Json(value)| value.to_string())
+    }
+
+    #[tokio::test]
+    async fn an_optional_body_is_absent_only_when_empty() {
+        let app = Router::new()
+            .route("/", post(echo_optional))
+            .layer(DefaultBodyLimit::max(8));
+        let json = Some("application/json");
+        for (content_type, body, status, reply) in [
+            (None, "", StatusCode::OK, "none"),
+            (json, "", StatusCode::OK, "none"),
+            (json, r#"{"a":1}"#, StatusCode::OK, r#"{"a":1}"#),
+            (json, "{", StatusCode::BAD_REQUEST, "bad_request"),
+            (None, r#"{"a":1}"#, StatusCode::BAD_REQUEST, "bad_request"),
+            (
+                None,
+                r#"{"long":"body"}"#,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+            ),
+        ] {
+            let mut request = Request::post("/");
+            if let Some(content_type) = content_type {
+                request = request.header("content-type", content_type);
+            }
+            let request = request.body(Body::from(body)).unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), status, "{content_type:?} {body:?}");
+            let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+            let got = String::from_utf8(bytes.to_vec()).unwrap();
+            if status == StatusCode::OK {
+                assert_eq!(got, reply, "{content_type:?} {body:?}");
+            } else {
+                let got: Value = serde_json::from_str(&got).unwrap();
+                assert_eq!(got["error"]["code"], reply, "{content_type:?} {body:?}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn json_body_limit_uses_the_api_error_envelope() {

@@ -218,6 +218,22 @@ impl Sending {
         .await
     }
 
+    async fn make_me_moderator(&self) {
+        self.store
+            .upsert_room_state(&RoomStateUpsert {
+                account_id: self.account_id,
+                room_id: &self.room,
+                event_type: "m.room.power_levels",
+                state_key: "",
+                event_id: "$power",
+                sender: "@alice:localhost",
+                origin_ts: 1,
+                content: Some(json!({"users": {&self.me: 50}})),
+            })
+            .await
+            .unwrap();
+    }
+
     /// The type and content of each event sent so far.
     fn sent(&self) -> Vec<(&'static str, Value)> {
         self.sender
@@ -406,19 +422,7 @@ async fn ending_a_poll_needs_permission_and_an_open_poll() {
     assert!(room.sent().is_empty());
 
     // A moderator may, and the refused transaction can be used again.
-    room.store
-        .upsert_room_state(&RoomStateUpsert {
-            account_id: room.account_id,
-            room_id: &room.room,
-            event_type: "m.room.power_levels",
-            state_key: "",
-            event_id: "$power",
-            sender: "@alice:localhost",
-            origin_ts: 1,
-            content: Some(json!({"users": {&room.me: 50}})),
-        })
-        .await
-        .unwrap();
+    room.make_me_moderator().await;
     let expected = (
         "org.matrix.msc3381.poll.end",
         json!({
@@ -444,4 +448,43 @@ async fn ending_a_poll_needs_permission_and_an_open_poll() {
     let (status, _) = room.post(&end, body).await;
     assert_eq!(status, StatusCode::OK, "a replay is answered first");
     assert_eq!(room.sent().len(), 2);
+}
+
+/// The counts are partial then, so the text must not name a winner from them.
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn an_end_names_no_winner_when_a_vote_is_undecryptable() {
+    let room = Sending::new().await;
+    room.make_me_moderator().await;
+    let start = insert_poll(&room.store, room.account_id, &room.room, "x").await;
+    room.store
+        .upsert_event(&NewEvent {
+            event_id: &format!("$utd-{}:localhost", Uuid::new_v4()),
+            room_id: &room.room,
+            account_id: room.account_id,
+            sender: "@carol:localhost",
+            origin_ts: 3_000,
+            event_type: "m.room.encrypted",
+            content: None,
+            raw_event: json!({
+                "type": "m.room.encrypted",
+                "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "m.relates_to": {"rel_type": "m.reference", "event_id": start},
+                },
+            }),
+            megolm_session_id: None,
+            redacts: None,
+            relates_to: None,
+            decrypted_body_text: None,
+        })
+        .await
+        .unwrap();
+    let (status, reply) = room.post(&format!("/{start}/end"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let sent = room.sent();
+    let [(_, content)] = sent.as_slice() else {
+        panic!("one poll end: {sent:?}");
+    };
+    assert_eq!(content["org.matrix.msc1767.text"], "The poll has ended.");
 }
