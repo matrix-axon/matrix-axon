@@ -33,6 +33,7 @@ use matrix_sdk::ruma::OwnedUserId;
 use matrix_sdk::Client;
 use tokio::sync::broadcast;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -58,6 +59,7 @@ use crate::session_rejection::{SessionRejection, SessionRejections};
 use crate::sync_health::SyncHealth;
 use crate::verification::{cancel_account_flows, FlowRegistry, VerificationRooms};
 
+mod backup_coverage;
 pub(crate) mod encryption_recovery;
 mod media_sends;
 
@@ -422,6 +424,9 @@ pub struct AccountLifecycle {
     /// the account's sends (ADR 0143 section 2). `None` until wired in with
     /// [`with_media_sends`](Self::with_media_sends).
     media_sends: Option<Arc<dyn MediaSendsAtLogout>>,
+    /// Admits one key-backup inspection at a time, over all accounts: each can
+    /// hold a whole backup in memory.
+    backup_reads: Arc<Semaphore>,
 }
 
 /// Whether the homeserver still accepts the session that
@@ -489,6 +494,7 @@ impl AccountLifecycle {
             matrix_oauth_grants,
             push,
             media_sends: None,
+            backup_reads: Arc::new(Semaphore::new(1)),
         }
     }
 

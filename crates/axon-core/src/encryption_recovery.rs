@@ -5,7 +5,11 @@ use uuid::Uuid;
 /// One action in the setup or reset flow. Secret-bearing values have no Debug representation.
 pub enum EncryptionRecoveryCommand {
     Setup,
-    PrepareReset,
+    PrepareReset {
+        /// The backup coverage report the user acted on. The reset is refused
+        /// if the backups no longer match it.
+        backup_revision: Option<String>,
+    },
     ConfirmReset(Uuid),
     Authenticate {
         flow_id: Uuid,
@@ -30,13 +34,19 @@ pub enum EncryptionRecoveryError {
     AccountInactive,
     AccountBusy,
     FlowNotFound,
-    FlowInProgress { retry_after: u32 },
+    FlowInProgress {
+        retry_after: u32,
+    },
     WrongStep,
     SecretStorageExists,
     UnavailableIdentity,
     IdentityChanged,
     ResetIncomplete,
     BackupUnavailable,
+    /// The backups no longer match the coverage report the reset was tied to.
+    BackupChanged,
+    /// Whether they still match could not be read. Nothing was reset.
+    BackupCheckFailed,
     UnsupportedAuthentication,
     AuthenticationFailed,
     Upstream,

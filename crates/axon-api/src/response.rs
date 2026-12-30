@@ -238,6 +238,28 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "bind_unavailable", message)
     }
 
+    /// `409 Conflict` — a reset was tied to a backup coverage report, and the
+    /// backups have changed since (ADR 0152). The distinct code tells a client
+    /// to read the coverage again and ask the user again.
+    pub(crate) fn backup_changed() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "backup_changed",
+            "The room-key backups changed since they were checked. Check them again.",
+        )
+    }
+
+    /// `502 Bad Gateway` — the check behind [`Self::backup_changed`] could not
+    /// be made (ADR 0152). The distinct code tells a client that nothing was
+    /// reset, which a plain `502` from a recovery step does not.
+    pub(crate) fn backup_check_failed() -> Self {
+        Self::new(
+            StatusCode::BAD_GATEWAY,
+            "backup_check_failed",
+            "Could not check whether the room-key backups changed. Nothing was reset.",
+        )
+    }
+
     pub(crate) fn roles_unavailable() -> Self {
         Self::new(
             StatusCode::CONFLICT,

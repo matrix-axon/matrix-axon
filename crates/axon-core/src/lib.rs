@@ -6,6 +6,7 @@
 //! errors convert into.
 
 pub mod account_actions;
+pub mod backup_coverage;
 pub mod base_path;
 pub mod config;
 pub mod edit_preview;

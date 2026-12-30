@@ -171,9 +171,17 @@ async fn seed(config: &Config) -> Result<Outcome> {
         None
     };
 
+    // A verified device has published its signing identity. Before recovery is
+    // enabled, so Secret Storage holds the private keys too. Synapse asks for
+    // no authorization the first time, so this is fully headless.
+    client
+        .encryption()
+        .bootstrap_cross_signing(None)
+        .await
+        .context("publish cross-signing keys")?;
+
     // Enable Secure Backup: creates the server-side key backup, uploads all
-    // locally cached room keys, and mints the recovery key. No cross-signing
-    // bootstrap and no UIA happen here, so this is fully headless.
+    // locally cached room keys, and mints the recovery key.
     let recovery_key = client
         .encryption()
         .recovery()

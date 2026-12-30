@@ -45,6 +45,8 @@ What it does, with no manual steps:
 6. Reads the attachment's decrypted `content.file` metadata from the event,
    requests its MXC URL through `GET /v1/media/{account_id}/{server}/{media_id}`,
    and compares the response byte-for-byte with the original PNG.
+7. Checks room-key backup coverage (ADR 0152): `uncertain` before recovery, `keys_at_risk` after the script deletes Axon's local keys, and `covered` after an import.
+   It then adds a second backup version, and asserts that a reset tied to the old report is refused and that one tied to a new report deletes both versions.
 
 This script is the **consume / join** path: the seeder created `m.key_backup`, and Axon imports it.
 Axon can also **originate** megolm backup (ADR 0098) once it is a verified device holding sessions.
