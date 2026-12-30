@@ -603,9 +603,10 @@ interface ObservedCounts {
  * they were reports some other message, so it does not drop one that matched.
  *
  * The count frame is not replayed across a drop, so the counts seen before it
- * are forgotten, and a room's next frame is compared with its list row again.
- * That row may not have been read again yet. A rise over it can be one that
- * happened during the drop, and only a message known to match may claim it.
+ * are forgotten. The room's next frame has nothing to be compared with: its
+ * list row may be from before the drop, or may already count the message. Any
+ * count above zero in that frame may be news, but only a message known to
+ * match may claim it. Zero does not drop one that matched.
  *
  * A matching message this session has not handled, stamped after the cutoff
  * and strictly before the reconnect, is one of the messages that drop hid, and
@@ -902,8 +903,10 @@ export function connectMessageNotifications(
       highlight: change.highlightCount,
     }
     const known = baseline.get(key)
-    const prev = known ?? countsOnList(accountId, change.roomId)
     const certain = known !== undefined || reconnectedAt === null
+    const prev = certain
+      ? (known ?? countsOnList(accountId, change.roomId))
+      : { notification: 0, highlight: 0 }
     baseline.set(key, next)
     const rose =
       next.notification > prev.notification || next.highlight > prev.highlight

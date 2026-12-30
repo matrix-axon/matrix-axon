@@ -1100,6 +1100,49 @@ describe('connectMessageNotifications', () => {
       expect(notify).toHaveBeenCalledExactlyOnceWith(postedMention(T0 + 1000))
     })
 
+    // The list is read again after a reconnect, before or after these frames.
+    it.each([
+      ['is too high because the room was read during the drop', 3, []],
+      ['already counts the mention', 1, []],
+      ['is too high and an ordinary message is counted first', 3, [0]],
+    ])(
+      'posts a mention after a reconnect when the list row %s',
+      async (_name, notificationCount, earlier) => {
+        for (const countFirst of [false, true]) {
+          const { notify, socket } = messageNotificationHarness({
+            now: () => T0,
+            notificationCount,
+          })
+          socket().emitMessage(countFrame(0))
+          await reconnect(socket)
+          const event = mention(T0 + 1000)
+          const counts = [...earlier, 1].map((count) => countFrame(count))
+          for (const frame of countFirst
+            ? [...counts, event]
+            : [event, ...counts]) {
+            socket().emitMessage(frame)
+          }
+          await flushNotifications()
+          expect(notify).toHaveBeenCalledExactlyOnceWith(
+            postedMention(T0 + 1000),
+          )
+        }
+      },
+    )
+
+    it('posts no ordinary message for a count above zero after a reconnect', async () => {
+      const { notify, socket } = messageNotificationHarness({
+        now: () => T0,
+        notificationCount: 1,
+      })
+      await reconnect(socket)
+      socket().emitMessage(countFrame(1))
+      socket().emitMessage(plain(T0 + 1000))
+      socket().emitMessage(countFrame(1))
+      await flushNotifications()
+      expect(notify).not.toHaveBeenCalled()
+    })
+
     it.each([
       ['a message a drop hid', T0 - 1000, [countFrame(0)]],
       // A mention during the drop raised the count. An ordinary message sends
