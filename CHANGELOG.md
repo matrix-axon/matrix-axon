@@ -3,6 +3,27 @@
 Notable changes to each release, newest first.
 The same notes are on the [GitHub Releases](https://github.com/matrix-axon/matrix-axon/releases) page.
 
+## v0.4.2 - 2026-12-30
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+### What's Changed
+#### Security
+* chore(client): update zbus to 5.19.2 and drop the RUSTSEC-2026-0724 ignore by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1714
+* update minimatch pin to resolve CVE-2026-162207 by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1730
+#### Features
+* feat(server): read and count Matrix polls (ADR 0155 step 1) by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1713
+* feat(server): say on live frames whether an event notifies by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1717
+#### Bug Fixes
+* fix(web): allow sign-out and server changes when Axon is offline by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1703
+* fix(sync): stop holding and clearing unread counts of rooms with unread messages by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1712
+* fix(sync): fetch late federated events that arrive inside a limited-sync hole by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1704
+* fix(web): contain search results and show message context by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1715
+* fix(web): post only notifications that match a push rule by @ajkessel in https://github.com/matrix-axon/matrix-axon/pull/1718
+
+
+**Full Changelog**: https://github.com/matrix-axon/matrix-axon/compare/v0.4.1...v0.4.2
+
 ## v0.4.1 - 2026-12-28
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
