@@ -954,9 +954,9 @@ not set` — it archives for `iphoneos` while you asked for a simulator. The
   Never trust a cached peer avatar for longer: Axon serves an avatar's media only while the room's current state names it, so a superseded one 404s and the row falls back to the letter.
   A roster without exactly one other member is no answer and is not cached.
   `createDm` checks the roster of an unnamed room that is not marked direct, so an existing DM missing from `m.direct` can still be reused.
-  The Start Direct Message form supplies the encryption choice, and shortcuts default to encrypted.
-  Reuse requires a confirmed match from room metadata.
-  If no room matches and a candidate's encryption is unknown, the form offers to open the existing DM and lets the user retry the check.
+  Shortcuts prefer a confirmed encrypted DM, fall back to an existing DM, and create an encrypted DM if there is none.
+  The Start Direct Message form supplies an explicit encryption choice, and automatic reuse requires a confirmed match from room metadata.
+  If no room matches and a candidate’s encryption is unknown, the form offers to open the existing DM, retry the check, or explicitly allow creation.
   Favourites and low priority are the Matrix tags `m.favourite` and `m.lowpriority`, both written by `stores/favourites.ts`.
   The room menu (`components/RoomMenu.tsx`), Room Information and the slash commands all go through it.
   Keep them in that one store: a second writer would race its optimistic tag list. A room tagged both ways counts as a favourite (`roomPlacement` in `stores/room-list.ts`).

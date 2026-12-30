@@ -302,8 +302,8 @@ it('opens an existing DM and closes, and stays put when creation fails', async (
         HttpResponse.json({
           data: {
             encryption: {
-              status: 'available',
-              content: { algorithm: 'm.megolm.v1.aes-sha2' },
+              status: 'unknown',
+              absence_confirmed_at: null,
             },
           },
         }),

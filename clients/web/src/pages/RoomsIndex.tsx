@@ -1,5 +1,11 @@
 import { useLocation } from 'preact-iso'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { apiErrorCode, apiErrorMessage } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -78,6 +84,7 @@ export function RoomsIndex() {
   const [dmProfile, setDmProfile] = useState<MatrixProfile | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
   const [creatingDm, setCreatingDm] = useState(false)
+  const dmRequest = useRef<symbol | null>(null)
   const [searchTerm, setSearchTerm] = useState('')
   const [directoryServer, setDirectoryServer] = useState('')
   const [directoryRecents, setDirectoryRecents] = useState<string[]>(() =>
@@ -129,6 +136,13 @@ export function RoomsIndex() {
         break
     }
   }, [location.path, location.url])
+  useLayoutEffect(() => {
+    setCreatingDm(false)
+    setDmStatus(null)
+    return () => {
+      dmRequest.current = null
+    }
+  }, [accountId, location.url])
   useEffect(() => {
     if (location.path !== '/rooms/dm') {
       return
@@ -162,10 +176,8 @@ export function RoomsIndex() {
     setCreatingRoom(false)
     setDmUser('')
     setDmEncrypted(true)
-    setDmStatus(null)
     setDmProfile(null)
     setProfileLoading(false)
-    setCreatingDm(false)
     setDirectoryError(null)
     setDirectorySearched(false)
     setJoiningRoomId(null)
@@ -258,7 +270,10 @@ export function RoomsIndex() {
     }
   }
 
-  const createDm = async () => {
+  const createDm = async (allowUnknownEncryption = false) => {
+    if (dmRequest.current !== null) {
+      return
+    }
     setDmStatus(null)
     if (accountId === null) {
       setDmStatus('Add an active account before starting DMs.')
@@ -273,24 +288,42 @@ export function RoomsIndex() {
       setDmStatus('Select another user to start a direct message.')
       return
     }
+    const request = Symbol()
+    dmRequest.current = request
     setCreatingDm(true)
-    const result = await rooms.createDm(accountId, userId, dmEncrypted)
-    setCreatingDm(false)
-    if (!result.ok) {
-      setDmStatus(
-        result.existingRoomId === undefined
-          ? `Could not start DM with ${userId}: ${result.message}`
-          : {
-              message: result.message,
-              roomPath: localRoomPath(accountId, result.existingRoomId, null),
-            },
-      )
-      return
+    try {
+      const result = await rooms.createDm(accountId, userId, dmEncrypted, {
+        allowUnknownEncryption,
+      })
+      if (dmRequest.current !== request) {
+        return
+      }
+      if (!result.ok) {
+        setDmStatus(
+          result.existingRoomId === undefined
+            ? `Could not start DM with ${userId}: ${result.message}`
+            : {
+                message: result.message,
+                roomPath: localRoomPath(accountId, result.existingRoomId, null),
+              },
+        )
+        return
+      }
+      setDmUser('')
+      setDmEncrypted(true)
+      setDmProfile(null)
+      location.route(localRoomPath(accountId, result.roomId, null))
+    } catch (cause) {
+      if (dmRequest.current === request) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setDmStatus(`Could not start DM with ${userId}: ${message}`)
+      }
+    } finally {
+      if (dmRequest.current === request) {
+        dmRequest.current = null
+        setCreatingDm(false)
+      }
     }
-    setDmUser('')
-    setDmEncrypted(true)
-    setDmProfile(null)
-    location.route(localRoomPath(accountId, result.roomId, null))
   }
 
   const createRoom = async () => {
@@ -551,6 +584,7 @@ export function RoomsIndex() {
               ref={dmUserInput}
               type="text"
               value={dmUser}
+              disabled={creatingDm}
               placeholder="@alice:example.org"
               autocapitalize="none"
               autocorrect="off"
@@ -602,10 +636,21 @@ export function RoomsIndex() {
         )}
         {typeof dmStatus === 'string' && <p class="error">{dmStatus}</p>}
         {dmStatus !== null && typeof dmStatus !== 'string' && (
-          <p class="muted" role="status">
-            {dmStatus.message}{' '}
-            <a href={appUrl(dmStatus.roomPath)}>Open existing DM</a>
-          </p>
+          <div>
+            <p class="muted" role="status">
+              {dmStatus.message}
+            </p>
+            <div class="inline-form">
+              <a href={appUrl(dmStatus.roomPath)}>Open existing DM</a>
+              <button
+                type="button"
+                class="ghost"
+                onClick={() => void createDm(true)}
+              >
+                Create a new DM anyway
+              </button>
+            </div>
+          </div>
         )}
       </section>
 

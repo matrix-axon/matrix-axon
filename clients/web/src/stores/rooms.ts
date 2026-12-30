@@ -109,6 +109,7 @@ export const DIRECT_UNSUPPORTED_MESSAGE =
 export type RoomEntryResult =
   | { ok: true; roomId: string }
   | { ok: false; message: string; code: string | null; existingRoomId?: string }
+type DmEncryption = 'encrypted' | 'unencrypted' | 'checking' | 'unknown'
 export type CreateRoomRequest = components['schemas']['CreateRoomRequestDto']
 type RoomPreviewDto = components['schemas']['RoomPreviewDto']
 
@@ -293,11 +294,12 @@ export interface RoomsStore {
     accountId: string,
     request: CreateRoomRequest,
   ): Promise<RoomEntryResult>
-  /** Open a matching DM or create one, encrypted by default. */
+  /** Reuse a DM or create one, encrypted by default. An explicit choice limits reuse. */
   createDm(
     accountId: string,
     userId: string,
     encrypted?: boolean,
+    options?: { allowUnknownEncryption: boolean },
   ): Promise<RoomEntryResult>
   /** The rows currently held, including an unconfirmed cache restore. */
   peekRooms(): readonly RoomDto[]
@@ -2449,7 +2451,8 @@ export function createRoomsStore(
   async function createDm(
     accountId: string,
     userId: string,
-    encrypted = true,
+    encrypted?: boolean,
+    options?: { allowUnknownEncryption: boolean },
   ): Promise<RoomEntryResult> {
     const generation = sessionGeneration
     const existing = await lookupDm(accountId, userId, encrypted, generation)
@@ -2460,10 +2463,11 @@ export function createRoomsStore(
         code: null,
       }
     }
-    if (existing !== null) {
-      if (existing.ok) {
-        error.value = null
-      }
+    if (existing?.ok) {
+      error.value = null
+      return existing
+    }
+    if (existing && !options?.allowUnknownEncryption) {
       return existing
     }
     if (encrypted === false) {
@@ -2486,7 +2490,7 @@ export function createRoomsStore(
   async function lookupDm(
     accountId: string,
     userId: string,
-    encrypted: boolean,
+    encrypted: boolean | undefined,
     generation: number,
   ): Promise<RoomEntryResult | null> {
     if (loading.value) {
@@ -2511,21 +2515,31 @@ export function createRoomsStore(
         }
         return {
           roomId: room.room_id,
-          encrypted: await readDmEncryption(accountId, room.room_id),
+          encryption: await readDmEncryption(accountId, room.room_id),
         }
       }),
     )
-    const matching = matches.find((room) => room?.encrypted === encrypted)
-    if (matching) {
-      return { ok: true, roomId: matching.roomId }
+    const preferred = encrypted === false ? 'unencrypted' : 'encrypted'
+    const matching = matches.find((room) => room?.encryption === preferred)
+    // Shortcuts offer no encryption choice and can open any existing DM.
+    const existing =
+      matching ??
+      (encrypted === undefined ? matches.find((room) => room !== null) : null)
+    if (existing) {
+      return { ok: true, roomId: existing.roomId }
     }
-    const unknown = matches.find((room) => room?.encrypted === null)
+    const unknown = matches.find(
+      (room) =>
+        room?.encryption === 'unknown' || room?.encryption === 'checking',
+    )
     if (unknown) {
       return {
         ok: false,
         code: 'dm_encryption_unknown',
         message:
-          'An existing DM’s encryption is unknown. Try again to check it.',
+          unknown.encryption === 'checking'
+            ? 'Axon is still checking the existing DM’s encryption.'
+            : 'Axon couldn’t confirm the existing DM’s encryption.',
         existingRoomId: unknown.roomId,
       }
     }
@@ -2535,7 +2549,7 @@ export function createRoomsStore(
   async function readDmEncryption(
     accountId: string,
     roomId: string,
-  ): Promise<boolean | null> {
+  ): Promise<DmEncryption> {
     try {
       const { data } = await api.GET(
         '/v1/accounts/{account_id}/rooms/{room_id}/metadata',
@@ -2543,7 +2557,7 @@ export function createRoomsStore(
       )
       const encryption = data?.data.encryption
       if (typeof encryption?.content?.algorithm === 'string') {
-        return true
+        return 'encrypted'
       }
       // A missing state tuple queues a background check and stays unknown
       // until the homeserver confirms the absence.
@@ -2551,12 +2565,18 @@ export function createRoomsStore(
         encryption?.status === 'unknown' &&
         typeof encryption.absence_confirmed_at === 'number'
       ) {
-        return false
+        return 'unencrypted'
+      }
+      if (encryption?.status === 'unknown') {
+        const state = encryption.absence_check?.state
+        if (state === 'queued' || state === 'running') {
+          return 'checking'
+        }
       }
     } catch {
       // A failed read does not establish whether it is safe to reuse the DM.
     }
-    return null
+    return 'unknown'
   }
 
   function hideRoomLocally(accountId: string, roomId: string): string {

@@ -1819,7 +1819,7 @@ describe('createRoomsStore', () => {
     {
       encrypted: undefined,
       encryption: { status: 'unknown', absence_confirmed_at: null },
-      reuse: false,
+      reuse: true,
     },
     {
       encrypted: false,
@@ -1832,6 +1832,14 @@ describe('createRoomsStore', () => {
       encryption: {
         status: 'available',
         content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    },
+    {
+      encrypted: undefined,
+      reuse: true,
+      encryption: {
+        status: 'unknown',
+        absence_confirmed_at: 123,
       },
     },
     {
@@ -1902,6 +1910,40 @@ describe('createRoomsStore', () => {
       )
     },
   )
+
+  it('prefers a confirmed encrypted DM when a shortcut has multiple existing chats', async () => {
+    const encryptedDm = { ...UNNAMED, room_id: '!encrypted:hs' }
+    server.use(
+      http.get(`${BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({ data: [UNNAMED, encryptedDm] }),
+      ),
+      http.get(`${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`, () =>
+        HttpResponse.json({ data: DM_MEMBERS }),
+      ),
+      http.get(
+        `${BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/metadata`,
+        ({ params }) =>
+          HttpResponse.json({
+            data: {
+              encryption:
+                params.roomId === encryptedDm.room_id
+                  ? {
+                      status: 'available',
+                      content: { algorithm: 'm.megolm.v1.aes-sha2' },
+                    }
+                  : { status: 'unknown', absence_confirmed_at: 123 },
+            },
+          }),
+      ),
+    )
+
+    const store = makeStore()
+    await store.refresh()
+    expect(await store.createDm(ACCOUNT, '@bob:example.org')).toEqual({
+      ok: true,
+      roomId: encryptedDm.room_id,
+    })
+  })
 
   it('surfaces a list-fetch error', async () => {
     server.use(

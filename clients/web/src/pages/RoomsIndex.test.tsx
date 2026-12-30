@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -8,10 +9,19 @@ import {
 import { LocationProvider } from 'preact-iso'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import { ServicesContext } from '../services'
 import { TEST_BASE_URL, testServices } from '../test/services'
 import { memoryStorage } from '../test/memory-storage'
+import type { RoomEntryResult } from '../stores/rooms'
 import { RoomsIndex } from './RoomsIndex'
 
 const ACCOUNT = '6b53f7f0-0000-4000-8000-000000000001'
@@ -699,6 +709,38 @@ describe('RoomsIndex discovery', () => {
     expect(encryption.checked).toBe(false)
   })
 
+  it('ignores a pending DM result after switching accounts', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+        HttpResponse.json({ data: [ACCOUNT_DTO, OTHER_ACCOUNT_DTO] }),
+      ),
+    )
+    let resolve!: (result: RoomEntryResult) => void
+    const promise = new Promise<RoomEntryResult>((complete) => {
+      resolve = complete
+    })
+    const { services, findByLabelText, findByRole } = renderRoomsIndex()
+    const createDm = vi
+      .spyOn(services.rooms, 'createDm')
+      .mockReturnValueOnce(promise)
+    const account = await findByLabelText('Account')
+    fireEvent.input(await findByLabelText('User'), {
+      target: { value: '@bob:example.org' },
+    })
+    fireEvent.click(await findByRole('button', { name: 'Start DM' }))
+    await findByRole('button', { name: 'Starting...' })
+    expect(createDm).toHaveBeenCalledOnce()
+
+    fireEvent.change(account, {
+      target: { value: OTHER_ACCOUNT },
+    })
+    await findByRole('button', { name: 'Start DM' })
+    await act(async () =>
+      resolve({ ok: true, roomId: '!old-account:example.org' }),
+    )
+    expect(window.location.pathname).toBe('/')
+  })
+
   it('searches the account homeserver directory and joins a result', async () => {
     let directoryUrl: string | null = null
     let joinBody: unknown = null
@@ -1203,13 +1245,14 @@ function renderRoomsIndex({
     value: localStorageMock,
   })
   const services = testServices()
-  return render(
+  const view = render(
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomsIndex />
       </LocationProvider>
     </ServicesContext.Provider>,
   )
+  return { services, ...view }
 }
 
 async function findDmEncryption(
