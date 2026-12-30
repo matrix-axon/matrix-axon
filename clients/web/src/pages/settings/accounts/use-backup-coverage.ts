@@ -18,6 +18,8 @@ export type BackupCheck =
       coverage: BackupCoverage
       /** Set when this report followed an import. */
       result: Pick<BackupImport, 'imported' | 'failed'> | null
+      /** Why the import from this report gave no result. The report stands. */
+      importProblem: string | null
     }
   | { status: 'failed'; message: string }
 
@@ -62,7 +64,12 @@ export function useBackupCoverage(api: ApiClient, accountId: string) {
         signal,
       })
       if (data !== undefined) {
-        next = { status: 'ready', coverage: data.data, result: null }
+        next = {
+          status: 'ready',
+          coverage: data.data,
+          result: null,
+          importProblem: null,
+        }
       } else if (
         response.status === 405 ||
         isMissingRoute(response.status, error)
@@ -82,31 +89,39 @@ export function useBackupCoverage(api: ApiClient, accountId: string) {
     return true
   }, [accountId, api, begin])
 
-  const importKeys = useCallback(async () => {
-    const signal = begin('importing')
-    let next: BackupCheck
-    try {
-      const { data, error, response } = await api.POST(BACKUP_IMPORT_PATH, {
-        params: { path: { account_id: accountId } },
-        cache: 'no-store',
-        signal,
+  /** Import what `coverage` found at risk. A failure keeps that report. */
+  const importKeys = useCallback(
+    async (coverage: BackupCoverage) => {
+      const signal = begin('importing')
+      const failed = (importProblem: string): BackupCheck => ({
+        status: 'ready',
+        coverage,
+        result: null,
+        importProblem,
       })
-      next =
-        data !== undefined
-          ? {
-              status: 'ready',
-              coverage: data.data.coverage,
-              result: data.data,
-            }
-          : {
-              status: 'failed',
-              message: failure(response.status, error, true),
-            }
-    } catch {
-      next = { status: 'failed', message: failure(0, undefined, true) }
-    }
-    if (!signal.aborted) setCheck(next)
-  }, [accountId, api, begin])
+      let next: BackupCheck
+      try {
+        const { data, error, response } = await api.POST(BACKUP_IMPORT_PATH, {
+          params: { path: { account_id: accountId } },
+          cache: 'no-store',
+          signal,
+        })
+        next =
+          data !== undefined
+            ? {
+                status: 'ready',
+                coverage: data.data.coverage,
+                result: data.data,
+                importProblem: null,
+              }
+            : failed(failure(response.status, error, true))
+      } catch {
+        next = failed(failure(0, undefined, true))
+      }
+      if (!signal.aborted) setCheck(next)
+    },
+    [accountId, api, begin],
+  )
 
   const clear = useCallback(() => {
     request.current?.abort()

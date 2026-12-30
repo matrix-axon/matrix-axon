@@ -50,10 +50,11 @@ const refusal = (status: number, code: string, message: string) =>
 function openDialog(
   handle: (request: EncryptionRecoveryRequest) => Response | Promise<Response>,
   mode: EncryptionRecoveryTarget['mode'] = 'setup',
+  intent: Partial<EncryptionRecoveryTarget> = {},
 ) {
   const services = testServices()
   const requests: EncryptionRecoveryRequest[] = []
-  services.encryptionRecovery.value = { ...target, mode }
+  services.encryptionRecovery.value = { ...target, mode, ...intent }
   server.use(
     // Axon servers before the backup check; its tests override this.
     http.get(coverageUrl, () => refusal(404, 'not_found', 'route not found')),
@@ -612,7 +613,9 @@ it('never presents an unreadable backup as safe', async () => {
   expect(await screen.findByText(/could not fully check/)).toBeTruthy()
   expect(screen.getByText(/these counts are unconfirmed/)).toBeTruthy()
   expect(
-    screen.getByText(/Backup 1: not checked, because it is too large/),
+    screen.getByText(
+      /Backup 1: not checked, because there is too much backup data/,
+    ),
   ).toBeTruthy()
   expect(screen.getByText(/other backup versions/)).toBeTruthy()
   expect(screen.queryByText(/has every room key/)).toBeNull()
@@ -652,6 +655,86 @@ it('checks again when the backups change before the reset', async () => {
       { action: 'prepare_reset', backup_revision: 'third' },
     ]),
   )
+})
+
+it('does not promise a new check that then fails', async () => {
+  openDialog(() => refusal(409, 'backup_changed', 'changed'), 'reset')
+  server.use(
+    http.get(coverageUrl, () => HttpResponse.json({ data: covered }), {
+      once: true,
+    }),
+    http.get(coverageUrl, () => refusal(503, 'unavailable', 'busy')),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Continue to reset' }),
+  )
+  expect(await screen.findByText(/Axon is busy with this account/)).toBeTruthy()
+  const alerts = screen.getAllByRole('alert').map((node) => node.textContent)
+  expect(alerts).toHaveLength(2)
+  expect(alerts[0]).toMatch(/stopped before resetting anything\.$/)
+})
+
+it('keeps the report and its revision when an import fails', async () => {
+  const { requests } = openDialog(
+    () => result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  const reads = reports(atRisk)
+  server.use(http.post(importUrl, () => refusal(503, 'unavailable', 'busy')))
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Import keys to Axon' }),
+  )
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /Axon is busy with this account/,
+  )
+  expect(screen.getByText(/keys that Axon does not fully have/)).toBeTruthy()
+  expect(
+    screen.queryByRole('button', { name: 'Continue without a check' }),
+  ).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+  await waitFor(() => expect(reads).toHaveBeenCalledTimes(2))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Import keys to Axon' }),
+  )
+  await screen.findByRole('alert')
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to reset' }))
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(screen.getByText(/keys that Axon does not fully have/)).toBeTruthy()
+  expect(requests).toEqual([
+    { action: 'prepare_reset', backup_revision: 'first' },
+  ])
+})
+
+it('remembers a sign-in while the report is read, but not once it is old', async () => {
+  openDialog(
+    () => refusal(403, 'recent_sign_in_required', 'recent sign-in is required'),
+    'reset',
+    { resumeAfterSignIn: true },
+  )
+  reports(covered)
+  const proceed = await screen.findByRole('button', {
+    name: 'Continue to reset',
+  })
+  fireEvent.click(proceed)
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /Sign out and sign back in/,
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Sign in to Axon again' }),
+  ).toBeNull()
+
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000)
+  try {
+    fireEvent.click(proceed)
+    expect(
+      await screen.findByRole('button', { name: 'Sign in to Axon again' }),
+    ).toBeTruthy()
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 it('says when the check fails, and resets without one only if asked', async () => {

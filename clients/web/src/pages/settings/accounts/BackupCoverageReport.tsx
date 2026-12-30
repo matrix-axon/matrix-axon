@@ -12,7 +12,7 @@ const UNREADABLE: Record<
   string
 > = {
   unsupported_algorithm: 'it uses a format Axon does not support',
-  too_large: 'it is too large for Axon to check',
+  too_large: 'there is too much backup data to check at once',
   changed: 'it kept changing during the check',
   timed_out: 'the check ran out of time',
   read_failed: 'the homeserver did not return it',

@@ -30,6 +30,9 @@ import { useBackupCoverage } from './use-backup-coverage'
 
 type Step = Exclude<EncryptionRecoveryResponse, { status: 'cancelled' }>
 const STEP_LIFETIME_MS = 300_000
+// The server counts an Axon sign-in as recent for ten minutes. This is less,
+// because the dialog learns of the sign-in only after the server recorded it.
+const RECENT_SIGN_IN_MS = 540_000
 const SECRET_STORAGE_EXISTS = 'Secret Storage is already configured'
 const IDENTITY_UNAVAILABLE =
   'the required cross-signing identity is unavailable'
@@ -268,6 +271,9 @@ export function EncryptionRecoveryDialog({
   })
   const submitting = useRef(false)
   const resumed = useRef(false)
+  // When a sign-in made for this dialog finished. Reading the report can come
+  // between that and the request it was for.
+  const signedInAt = useRef<number | null>(null)
   const mounted = useRef(true)
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step | null>(null)
@@ -341,7 +347,7 @@ export function EncryptionRecoveryDialog({
   )
 
   const send = useCallback(
-    async (body: EncryptionRecoveryRequest, renewed = false) => {
+    async (body: EncryptionRecoveryRequest) => {
       if (submitting.current) return
       submitting.current = true
       setBusy(true)
@@ -388,7 +394,12 @@ export function EncryptionRecoveryDialog({
           return
         }
         if (apiErrorCode(error) === 'recent_sign_in_required') {
-          if (renewed) {
+          // Another sign-in would not help if one this recent did not. An older
+          // one has simply expired.
+          if (
+            signedInAt.current !== null &&
+            Date.now() - signedInAt.current < RECENT_SIGN_IN_MS
+          ) {
             setProblem(
               'Axon still needs a recent sign-in. Sign out and sign back in, then start again.',
             )
@@ -432,7 +443,7 @@ export function EncryptionRecoveryDialog({
           setStepExpiresAt(null)
           setStep(null)
           setProblem(
-            'The room-key backups changed after Axon checked them, so Axon stopped before resetting anything. Review the new check to continue.',
+            'The room-key backups changed after Axon checked them, so Axon stopped before resetting anything.',
           )
           void checkBackups()
           return
@@ -479,17 +490,14 @@ export function EncryptionRecoveryDialog({
     ],
   )
 
-  const review = useCallback(
-    async (renewed = false) => {
-      // A step being sent must not have its report replaced under it.
-      if (submitting.current) return
-      setProblem(null)
-      // An older server has no backup check, and resets as it did before.
-      if (!(await checkBackups()) && mounted.current)
-        void send({ action: 'prepare_reset' }, renewed)
-    },
-    [checkBackups, send],
-  )
+  const review = useCallback(async () => {
+    // A step being sent must not have its report replaced under it.
+    if (submitting.current) return
+    setProblem(null)
+    // An older server has no backup check, and resets as it did before.
+    if (!(await checkBackups()) && mounted.current)
+      void send({ action: 'prepare_reset' })
+  }, [checkBackups, send])
 
   const cancel = () => {
     if (submitting.current || step?.status === 'complete') return
@@ -499,8 +507,9 @@ export function EncryptionRecoveryDialog({
   useEffect(() => {
     if (!target.resumeAfterSignIn || resumed.current) return
     resumed.current = true
-    if (mode === 'reset') void review(true)
-    else void send(initialRequest, true)
+    signedInAt.current = Date.now()
+    if (mode === 'reset') void review()
+    else void send(initialRequest)
   }, [initialRequest, mode, review, send, target.resumeAfterSignIn])
   useShortcuts(
     {
@@ -537,6 +546,7 @@ export function EncryptionRecoveryDialog({
       if (!mounted.current) return
       if (outcome === 'signed-in') {
         retryInitial = true
+        signedInAt.current = Date.now()
         setStepExpiresAt(null)
         setStep(null)
         setAxonSignIn(false)
@@ -550,7 +560,7 @@ export function EncryptionRecoveryDialog({
       submitting.current = false
       if (mounted.current) setBusy(false)
     }
-    if (retryInitial && mounted.current) void send(initialRequest, true)
+    if (retryInitial && mounted.current) void send(initialRequest)
   }
 
   const oauthUrl =
@@ -667,6 +677,9 @@ export function EncryptionRecoveryDialog({
                     ` Axon could not import ${check.result.failed}.`}
                 </p>
               )}
+              {check.importProblem !== null && (
+                <p role="alert">{check.importProblem}</p>
+              )}
               <BackupCoverageReport
                 accountId={accountId}
                 coverage={check.coverage}
@@ -679,10 +692,20 @@ export function EncryptionRecoveryDialog({
                     onClick={() => {
                       if (wait) return
                       setProblem(null)
-                      void importKeys()
+                      void importKeys(check.coverage)
                     }}
                   >
                     Import keys to Axon
+                  </button>
+                )}
+                {check.importProblem !== null && (
+                  <button
+                    type="button"
+                    class="ghost"
+                    aria-disabled={busy}
+                    onClick={() => void review()}
+                  >
+                    Check again
                   </button>
                 )}
                 <button
