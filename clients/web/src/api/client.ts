@@ -12,6 +12,10 @@ import {
   transportVersion,
 } from '../platform/transport-report'
 import {
+  BACKUP_COVERAGE_PATH,
+  BACKUP_COVERAGE_TIMEOUT_MS,
+  BACKUP_IMPORT_PATH,
+  BACKUP_IMPORT_TIMEOUT_MS,
   ENCRYPTION_RECOVERY_PATH,
   ENCRYPTION_RECOVERY_TIMEOUT_MS,
 } from './encryption-recovery'
@@ -169,6 +173,8 @@ const AXON_LINKED_EVENT_MS = 5_000 + 15_000
  */
 export const AXON_DEADLINES_MS: RouteDeadlines = {
   [`POST ${ENCRYPTION_RECOVERY_PATH}`]: ENCRYPTION_RECOVERY_TIMEOUT_MS,
+  [`GET ${BACKUP_COVERAGE_PATH}`]: BACKUP_COVERAGE_TIMEOUT_MS,
+  [`POST ${BACKUP_IMPORT_PATH}`]: BACKUP_IMPORT_TIMEOUT_MS,
   // The policy write can drain requests (30 s), recompute impact (30 s),
   // stop the sync task (35 s), then retire the old SDK client (15 s).
   'GET /v1/accounts/{account_id}/exclude_insecure_devices/impact':

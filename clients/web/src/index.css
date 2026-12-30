@@ -6169,10 +6169,18 @@ span.composer-attachment-thumb {
   overflow-wrap: anywhere;
 }
 
+.encryption-recovery-dialog .overlay-head button {
+  flex: none;
+}
+
 .encryption-recovery-dialog input {
   display: block;
   max-inline-size: 100%;
   margin-block: 0.25rem 0.75rem;
+}
+
+.backup-coverage-list {
+  padding-inline-start: 1.25rem;
 }
 
 .encryption-recovery-key {

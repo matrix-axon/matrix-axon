@@ -722,7 +722,9 @@ describe("deadlines that wait past axon's own (issues 872 and 879)", () => {
    */
   it("gives each loosely bounded route axon's default plus a margin", () => {
     expect(AXON_DEADLINES_MS).toEqual({
-      'POST /v1/accounts/{account_id}/encryption/recovery': 450_000,
+      'POST /v1/accounts/{account_id}/encryption/recovery': 480_000,
+      'GET /v1/accounts/{account_id}/backup/coverage': 140_000,
+      'POST /v1/accounts/{account_id}/backup/import': 380_000,
       'GET /v1/accounts/{account_id}/exclude_insecure_devices/impact': 35_000,
       'PUT /v1/accounts/{account_id}/exclude_insecure_devices': 115_000,
       'POST /v1/accounts/{account_id}/rooms/{room_id}/send': 35_000,
@@ -769,7 +771,7 @@ describe("deadlines that wait past axon's own (issues 872 and 879)", () => {
       params: { path: { account_id: 'account' } },
       body: { action: 'cancel', flow_id: 'flow' },
     })
-    expect(fetch).toHaveBeenCalledWith(expect.any(Request), undefined, 450_000)
+    expect(fetch).toHaveBeenCalledWith(expect.any(Request), undefined, 480_000)
   })
 
   it('lets a listed route outlive the floor', async () => {

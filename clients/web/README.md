@@ -343,6 +343,14 @@ When recovery is off, it offers setup.
 If the homeserver already has an identity or backup that prevents setup, Axon can offer reset review from the setup dialog.
 Reset replaces your Matrix signing identity and recovery key and deletes the homeserver's previous room-key backups.
 Encrypted history may become inaccessible if its keys exist only in those backups, and other devices may need to verify again.
+Before asking you to confirm, Axon compares those backups with the keys it already has.
+The check changes nothing and can take a few minutes.
+If the backups hold keys that Axon does not have, choose **Import keys to Axon** to copy them first.
+If Axon cannot read a backup, it says so and does not call the reset safe.
+The check covers only the backups on your homeserver, not keys on your other devices or in exported key files.
+If the backups change before you finish, Axon stops the reset and checks them again.
+If an import fails, the dialog keeps showing what the check found.
+If Axon cannot check them, you can try again or choose **Continue without a check**.
 Your homeserver may ask for your Matrix password or approval on its sign-in page.
 Axon may ask you to renew your Axon sign-in.
 If that happens while a recovery step is waiting, the step must expire before you can restart it.

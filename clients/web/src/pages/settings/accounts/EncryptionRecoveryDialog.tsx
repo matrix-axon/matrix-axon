@@ -3,6 +3,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from 'preact/hooks'
@@ -23,10 +24,15 @@ import { NativeSignInCancelled } from '../../../platform'
 import { useServices, type EncryptionRecoveryTarget } from '../../../services'
 import { encryptionRecoverySettingsPath } from '../../../settings-paths'
 import { useShortcuts } from '../../../shortcuts'
+import { BackupCoverageReport, coverageSummary } from './BackupCoverageReport'
 import { safeVerificationUri } from './MatrixOAuthQrAcquisition'
+import { useBackupCoverage } from './use-backup-coverage'
 
 type Step = Exclude<EncryptionRecoveryResponse, { status: 'cancelled' }>
 const STEP_LIFETIME_MS = 300_000
+// The server counts an Axon sign-in as recent for ten minutes. This is less,
+// because the dialog learns of the sign-in only after the server recorded it.
+const RECENT_SIGN_IN_MS = 540_000
 const SECRET_STORAGE_EXISTS = 'Secret Storage is already configured'
 const IDENTITY_UNAVAILABLE =
   'the required cross-signing identity is unavailable'
@@ -265,10 +271,15 @@ export function EncryptionRecoveryDialog({
   })
   const submitting = useRef(false)
   const resumed = useRef(false)
+  // When a sign-in made for this dialog finished. Reading the report can come
+  // between that and the request it was for.
+  const signedInAt = useRef<number | null>(null)
   const mounted = useRef(true)
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  // The report revision the waiting reset is tied to, if any.
+  const [flowRevision, setFlowRevision] = useState<string | null>(null)
   const [mode, setMode] = useState(target.mode)
   const [canReviewReset, setCanReviewReset] = useState(false)
   const [axonSignIn, setAxonSignIn] = useState(false)
@@ -278,6 +289,13 @@ export function EncryptionRecoveryDialog({
   const retryAfter = secondsRemaining(retryAt, now)
   const pendingFor = secondsRemaining(stepExpiresAt, now)
   const { accountId, userId, homeserverUrl } = target
+  const {
+    check,
+    run: checkBackups,
+    importKeys,
+    clear: clearCheck,
+    fail: failCheck,
+  } = useBackupCoverage(api, accountId)
 
   useEffect(() => {
     mounted.current = true
@@ -308,16 +326,28 @@ export function EncryptionRecoveryDialog({
   }, [busy, step, axonSignIn])
   useEffect(() => {
     heading.current?.focus()
-  }, [step, axonSignIn, mode])
+  }, [step, axonSignIn, mode, check.status])
 
   const close = useCallback(() => {
     encryptionRecovery.value = null
   }, [encryptionRecovery])
 
-  const initialAction = mode === 'setup' ? 'setup' : 'prepare_reset'
+  const revision =
+    check.status === 'ready' ? check.coverage.revision : undefined
+  const initialRequest = useMemo<EncryptionRecoveryRequest>(
+    () =>
+      mode === 'setup'
+        ? { action: 'setup' }
+        : {
+            action: 'prepare_reset',
+            // Ties the reset to the backups in the report.
+            ...(revision !== undefined && { backup_revision: revision }),
+          },
+    [mode, revision],
+  )
 
   const send = useCallback(
-    async (body: EncryptionRecoveryRequest, renewed = false) => {
+    async (body: EncryptionRecoveryRequest) => {
       if (submitting.current) return
       submitting.current = true
       setBusy(true)
@@ -327,6 +357,7 @@ export function EncryptionRecoveryDialog({
       const ambiguous = () => {
         setStepExpiresAt(null)
         setStep(null)
+        clearCheck()
         setProblem(
           body.action === 'prepare_reset' || body.action === 'cancel'
             ? 'Axon could not confirm the recovery step. A pending step expires after five minutes.'
@@ -349,6 +380,8 @@ export function EncryptionRecoveryDialog({
             close()
           } else {
             const receivedAt = Date.now()
+            if (body.action === 'prepare_reset')
+              setFlowRevision(body.backup_revision ?? null)
             setStep(data.data)
             setNow(receivedAt)
             setStepExpiresAt(
@@ -361,7 +394,12 @@ export function EncryptionRecoveryDialog({
           return
         }
         if (apiErrorCode(error) === 'recent_sign_in_required') {
-          if (renewed) {
+          // Another sign-in would not help if one this recent did not. An older
+          // one has simply expired.
+          if (
+            signedInAt.current !== null &&
+            Date.now() - signedInAt.current < RECENT_SIGN_IN_MS
+          ) {
             setProblem(
               'Axon still needs a recent sign-in. Sign out and sign back in, then start again.',
             )
@@ -389,8 +427,25 @@ export function EncryptionRecoveryDialog({
           )
           return
         }
+        if (apiErrorCode(error) === 'backup_check_failed') {
+          setStepExpiresAt(null)
+          setStep(null)
+          failCheck(
+            'Axon could not check whether the room-key backups changed, so it stopped before resetting anything.',
+          )
+          return
+        }
         if (response.status >= 500) {
           ambiguous()
+          return
+        }
+        if (apiErrorCode(error) === 'backup_changed') {
+          setStepExpiresAt(null)
+          setStep(null)
+          setProblem(
+            'The room-key backups changed after Axon checked them, so Axon stopped before resetting anything.',
+          )
+          void checkBackups()
           return
         }
         setProblem(refusedMessage(response.status, error, body.action, mode))
@@ -407,6 +462,7 @@ export function EncryptionRecoveryDialog({
         }
         setStepExpiresAt(null)
         setStep(null)
+        clearCheck()
         if (
           response.status === 404 ||
           (mode === 'reset' &&
@@ -422,8 +478,26 @@ export function EncryptionRecoveryDialog({
         if (mounted.current) setBusy(false)
       }
     },
-    [accountId, accounts, api, close, mode],
+    [
+      accountId,
+      accounts,
+      api,
+      checkBackups,
+      clearCheck,
+      close,
+      failCheck,
+      mode,
+    ],
   )
+
+  const review = useCallback(async () => {
+    // A step being sent must not have its report replaced under it.
+    if (submitting.current) return
+    setProblem(null)
+    // An older server has no backup check, and resets as it did before.
+    if (!(await checkBackups()) && mounted.current)
+      void send({ action: 'prepare_reset' })
+  }, [checkBackups, send])
 
   const cancel = () => {
     if (submitting.current || step?.status === 'complete') return
@@ -433,8 +507,10 @@ export function EncryptionRecoveryDialog({
   useEffect(() => {
     if (!target.resumeAfterSignIn || resumed.current) return
     resumed.current = true
-    void send({ action: initialAction }, true)
-  }, [initialAction, send, target.resumeAfterSignIn])
+    signedInAt.current = Date.now()
+    if (mode === 'reset') void review()
+    else void send(initialRequest)
+  }, [initialRequest, mode, review, send, target.resumeAfterSignIn])
   useShortcuts(
     {
       Escape: (event) => {
@@ -470,6 +546,7 @@ export function EncryptionRecoveryDialog({
       if (!mounted.current) return
       if (outcome === 'signed-in') {
         retryInitial = true
+        signedInAt.current = Date.now()
         setStepExpiresAt(null)
         setStep(null)
         setAxonSignIn(false)
@@ -483,8 +560,7 @@ export function EncryptionRecoveryDialog({
       submitting.current = false
       if (mounted.current) setBusy(false)
     }
-    if (retryInitial && mounted.current)
-      void send({ action: initialAction }, true)
+    if (retryInitial && mounted.current) void send(initialRequest)
   }
 
   const oauthUrl =
@@ -558,6 +634,92 @@ export function EncryptionRecoveryDialog({
                 Sign in to Axon again
               </button>
             </>
+          ) : step === null && check.status === 'checking' ? (
+            <p role="status">
+              Comparing the room-key backups on your homeserver with the keys
+              Axon has. This can take a few minutes and changes nothing.
+            </p>
+          ) : step === null && check.status === 'importing' ? (
+            <p role="status">
+              Importing room keys from the backup. This can take several
+              minutes, and continues if you close this window.
+            </p>
+          ) : step === null && check.status === 'failed' ? (
+            <>
+              <p role="alert">{check.message}</p>
+              <div class="card-actions">
+                <button
+                  type="button"
+                  aria-disabled={busy}
+                  onClick={() => void review()}
+                >
+                  Check again
+                </button>
+                <button
+                  type="button"
+                  class="ghost"
+                  aria-disabled={wait}
+                  onClick={() => {
+                    if (!wait) void send(initialRequest)
+                  }}
+                >
+                  Continue without a check
+                </button>
+              </div>
+            </>
+          ) : step === null && check.status === 'ready' ? (
+            <>
+              {check.result !== null && (
+                <p role="status">
+                  Imported {check.result.imported}{' '}
+                  {check.result.imported === 1 ? 'key' : 'keys'}.
+                  {check.result.failed > 0 &&
+                    ` Axon could not import ${check.result.failed}.`}
+                </p>
+              )}
+              {check.importProblem !== null && (
+                <p role="alert">{check.importProblem}</p>
+              )}
+              <BackupCoverageReport
+                accountId={accountId}
+                coverage={check.coverage}
+              />
+              <div class="card-actions">
+                {check.coverage.can_import && (
+                  <button
+                    type="button"
+                    aria-disabled={wait}
+                    onClick={() => {
+                      if (wait) return
+                      setProblem(null)
+                      void importKeys(check.coverage)
+                    }}
+                  >
+                    Import keys to Axon
+                  </button>
+                )}
+                {check.importProblem !== null && (
+                  <button
+                    type="button"
+                    class="ghost"
+                    aria-disabled={busy}
+                    onClick={() => void review()}
+                  >
+                    Check again
+                  </button>
+                )}
+                <button
+                  type="button"
+                  class={check.coverage.can_import ? 'ghost' : undefined}
+                  aria-disabled={wait}
+                  onClick={() => {
+                    if (!wait) void send(initialRequest)
+                  }}
+                >
+                  Continue to reset
+                </button>
+              </div>
+            </>
           ) : step === null ? (
             <>
               {mode === 'setup' ? (
@@ -587,7 +749,9 @@ export function EncryptionRecoveryDialog({
                 type="button"
                 aria-disabled={wait}
                 onClick={() => {
-                  if (!wait) void send({ action: initialAction })
+                  if (wait) return
+                  if (mode === 'reset') void review()
+                  else void send(initialRequest)
                 }}
               >
                 {mode === 'setup' ? 'Set up' : 'Review reset'}
@@ -615,6 +779,11 @@ export function EncryptionRecoveryDialog({
                 keys only exist in those backups. Other devices may need to
                 verify again.
               </p>
+              {check.status === 'ready' && revision === flowRevision && (
+                <p>
+                  <strong>{coverageSummary(check.coverage)}</strong>
+                </p>
+              )}
               <button
                 class="danger"
                 type="button"
