@@ -198,6 +198,9 @@ function renderRoom(
     threadHasRedacted?: boolean
     /** Fail device-state hydration, as a repeating HTTP error does. */
     deviceStateFail?: boolean
+    /** Newest first, above the room's own. Read on each request, so a test can
+     *  change it, and `threads`, while the room is open. */
+    newerEvents?: EventDto[]
     /** Reach the services before mount, to spy on a store. */
     beforeMount?: (services: ReturnType<typeof testServices>) => void
   } = {},
@@ -260,7 +263,10 @@ function renderRoom(
       options.timelinePending === true
         ? new Promise<Response>(() => {})
         : HttpResponse.json({
-            data: { events: roomEvents, next_cursor: null },
+            data: {
+              events: [...(options.newerEvents ?? []), ...roomEvents],
+              next_cursor: null,
+            },
           }),
     ),
     http.get(threadTimelinePath(ROOT), () =>
@@ -1059,5 +1065,113 @@ describe('a thread notification tap claims the thread once its newest reply is s
     // One arrival, one forward read: the sentinel pages only while it is on
     // screen, so it never walks a long thread unattended.
     expect(threadReads - before).toBe(1)
+  })
+})
+
+/** A reply I sent from another client while this one was not looking. */
+const MY_REPLY = {
+  ...event('$my-reply', T0 + MINUTE, 2620, ROOT),
+  sender: '@me:hs',
+}
+const MY_THREAD: ThreadSummary = {
+  ...MAIN_THREAD,
+  reply_count: 3,
+  latest_reply_event_id: MY_REPLY.event_id,
+  latest_reply_ts: MY_REPLY.origin_ts,
+}
+
+describe('a reply of my own from another client', () => {
+  const isUnread = (services: ReturnType<typeof testServices>) =>
+    services.threadUnread.isUnread(ACCOUNT, ROOM, ROOT)
+
+  const readThroughMyReply = (services: ReturnType<typeof testServices>) =>
+    waitFor(() =>
+      expect(
+        services.deviceState.threadReadMarker(ACCOUNT, ROOM, ROOT)?.eventId,
+      ).toBe('$my-reply'),
+    )
+
+  /** An open room, with a way to tell it that the connection came back. */
+  function renderRecoverable() {
+    const options: Parameters<typeof renderRoom>[0] = { threads: [] }
+    const recovery = new AbortController()
+    let recover = () => {}
+    options.beforeMount = (services) => {
+      const onRecovery = services.live.onRecovery
+      services.live.onRecovery = (listener) => {
+        recover = () =>
+          listener({
+            reason: 'reconnect',
+            hiddenMs: 0,
+            signal: recovery.signal,
+          } as Parameters<typeof listener>[0])
+        return onRecovery(listener)
+      }
+    }
+    const room = renderRoom(options)
+    return { ...room, options, recovery, recover: () => recover() }
+  }
+
+  it('is not flagged as new when the room is opened', async () => {
+    const { services, findByText } = renderRoom({
+      threads: [MY_THREAD],
+      newerEvents: [MY_REPLY],
+    })
+    await findByText('body of $main')
+    await readThroughMyReply(services)
+    expect(isUnread(services)).toBe(false)
+  })
+
+  it('does not hide a reply that someone sent after it', async () => {
+    const later = event('$later', T0 + 2 * MINUTE, 2621, ROOT)
+    const { services, findByText } = renderRoom({
+      threads: [
+        {
+          ...MY_THREAD,
+          reply_count: 4,
+          latest_reply_event_id: later.event_id,
+          latest_reply_ts: later.origin_ts,
+        },
+      ],
+      newerEvents: [later, MY_REPLY],
+    })
+    await findByText('body of $main')
+    await waitFor(() => expect(isUnread(services)).toBe(true))
+  })
+
+  it('shows in its thread after a missed frame, without leaving the room', async () => {
+    const { services, findByText, queryByText, options, recover } =
+      renderRecoverable()
+    await findByText('body of $main')
+    expect(queryByText(/3 replies/)).toBeNull()
+    options.threads = [MY_THREAD]
+    options.newerEvents = [MY_REPLY]
+    recover()
+    await findByText(/3 replies/)
+    await readThroughMyReply(services)
+    expect(isUnread(services)).toBe(false)
+  })
+
+  it('asks for no threads when the room is left during a recovery', async () => {
+    const asked: string[] = []
+    const note = ({ request }: { request: Request }) => {
+      asked.push(new URL(request.url).pathname.split('/').at(-1)!)
+    }
+    const { findByText, options, recovery, recover, unmount } =
+      renderRecoverable()
+    await findByText('body of $main')
+    options.threads = [MY_THREAD]
+    server.events.on('request:start', note)
+    try {
+      recover()
+      recovery.abort()
+      unmount()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    } finally {
+      server.events.removeListener('request:start', note)
+    }
+    // The recovery ran: it asks for the members at once.
+    expect(asked).toContain('members')
+    expect(asked).not.toContain('threads')
   })
 })

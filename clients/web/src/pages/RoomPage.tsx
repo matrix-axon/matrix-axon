@@ -1551,7 +1551,15 @@ export function RoomPage() {
   useLayoutEffect(
     () =>
       live.onRecovery((recovery) => {
-        void timeline.loadLatest(recovery)
+        // The missed frames may include thread replies, which show here only
+        // through their thread's summary. The page goes first: it says who
+        // sent them, so a reply of the user's own is not flagged as new. Once
+        // the room is left, `threads.stop()` has run and this must not undo it.
+        inBackground(
+          timeline.loadLatest(recovery).finally(() => {
+            if (!recovery.signal.aborted) return threads.refresh()
+          }),
+        )
         if (
           recovery.reason === 'reconnect' ||
           recovery.hiddenMs >= MEMBER_REFRESH_AFTER_HIDDEN_MS
@@ -1559,7 +1567,7 @@ export function RoomPage() {
           inBackground(members.refresh())
         }
       }),
-    [live, timeline, members],
+    [live, timeline, threads, members],
   )
 
   useEffect(() => {
@@ -1744,6 +1752,29 @@ export function RoomPage() {
       return
     }
     for (const { summary, threadMarker, rootPreview } of threadSummaryStates) {
+      // Replying in a thread reads it, from any client, as the homeserver also
+      // counts it. The summary does not say who sent the newest reply, so this
+      // asks the loaded events. The marker outlasts them, and moving it runs
+      // this effect again.
+      const newest = timeline.events.value.find(
+        (event) => event.event_id === summary.latest_reply_event_id,
+      )
+      if (
+        newest !== undefined &&
+        newest.sender === ownUserId &&
+        (threadMarker?.originTs ?? -1) < newest.origin_ts
+      ) {
+        deviceState.advanceThreadReadMarker(
+          accountId,
+          roomId,
+          summary.root_event_id,
+          newest.event_id,
+          newest.origin_ts,
+          newest.arrival_order,
+        )
+        threadUnread.markThreadRead(accountId, roomId, summary.root_event_id)
+        continue
+      }
       threadUnread.reconcileSummary(summary, {
         accountId,
         roomId,
@@ -1762,6 +1793,8 @@ export function RoomPage() {
     roomMarkerForThreads,
     deviceState,
     markersHydrated,
+    timeline.events.value,
+    ownUserId,
   ])
 
   /**
