@@ -503,7 +503,7 @@ pub(crate) struct BackupSource<'a> {
 /// Dropping the download at the timeout is safe: matrix-sdk writes the imported
 /// keys in one transaction, so at worst this room's rows stay UTD until the
 /// next sweep, as on any failed download.
-async fn download_backup_keys(
+pub(crate) async fn download_backup_keys(
     client: &Client,
     backup: BackupSource<'_>,
     room_id: &RoomId,

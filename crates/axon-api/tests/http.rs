@@ -7073,3 +7073,85 @@ async fn encryption_recovery_route_enforces_step_up_and_keeps_secrets_out_of_err
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["error"]["code"], "recent_sign_in_required");
 }
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn backup_coverage_reports_and_ties_a_reset_to_its_revision() {
+    use axum::http::header;
+
+    let store = store().await;
+    let account_id = Uuid::new_v4();
+    let request = |method: &str, path: &str, body: Value| {
+        Request::builder()
+            .method(method)
+            .uri(format!("/v1/accounts/{account_id}/{path}"))
+            .header(header::AUTHORIZATION, bearer())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    };
+    let answer = |app: axum::Router, request: Request<Body>| async move {
+        let response = app.oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 8192)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+    };
+    let app = lifecycle_app(store.clone(), Arc::new(StubLifecycle::ok(account_id)));
+
+    let read = request("GET", "backup/coverage", Value::Null);
+    let (status, body) = answer(app.clone(), read).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["data"],
+        json!({
+            "revision": "fixture-revision",
+            "outcome": "keys_at_risk",
+            "complete": false,
+            "versions_complete": true,
+            "can_import": true,
+            "versions": [
+                {
+                    "version": "2", "total": 5, "comparison": "decrypted",
+                    "covered": 4, "missing": 1, "narrower": 0, "unverified": 0,
+                    "importable": true,
+                    "rooms": [{"room_id": "!room:localhost", "missing": 1, "narrower": 0}]
+                },
+                {
+                    "version": "1", "total": 5, "comparison": "none",
+                    "unreadable_reason": "too_large",
+                    "covered": 0, "missing": 0, "narrower": 0, "unverified": 5,
+                    "importable": false, "rooms": []
+                }
+            ]
+        })
+    );
+
+    let import = request("POST", "backup/import", Value::Null);
+    let (status, body) = answer(app.clone(), import).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["imported"], 2);
+    assert_eq!(body["data"]["failed"], 1);
+    assert_eq!(body["data"]["coverage"]["revision"], "fixture-revision");
+
+    for (revision, expected, code) in [
+        ("fixture-revision", StatusCode::OK, Value::Null),
+        ("older", StatusCode::CONFLICT, json!("backup_changed")),
+    ] {
+        let body = json!({"action": "prepare_reset", "backup_revision": revision});
+        let reset = request("POST", "encryption/recovery", body);
+        let (status, body) = answer(app.clone(), reset).await;
+        assert_eq!(status, expected);
+        assert_eq!(body["error"]["code"], code);
+    }
+
+    let failing = StubLifecycle::recover_failing(RecoverOutcome::Internal);
+    let app = lifecycle_app(store, Arc::new(failing));
+    let read = request("GET", "backup/coverage", Value::Null);
+    let (status, _) = answer(app.clone(), read).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let import = request("POST", "backup/import", Value::Null);
+    let (status, _) = answer(app, import).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

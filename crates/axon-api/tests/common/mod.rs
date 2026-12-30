@@ -25,6 +25,10 @@ use axon_api::{
     StagedUploadService, SyncStateProvider, TokenVerifier, TrustBundle, TrustError, TrustSnapshot,
     UploadStream, VerificationService, VerifyError,
 };
+use axon_core::backup_coverage::{
+    BackupComparison, BackupCoverage, BackupImport, BackupRoomCoverage, BackupUnreadable,
+    BackupVersionCoverage,
+};
 use axon_core::encryption_recovery::{
     EncryptionRecoveryCommand, EncryptionRecoveryError, EncryptionRecoveryResult,
 };
@@ -2023,6 +2027,41 @@ impl VerificationService for StubVerification {
     }
 }
 
+fn stub_backup_coverage() -> BackupCoverage {
+    let version = BackupVersionCoverage {
+        version: "2".into(),
+        total: 5,
+        comparison: BackupComparison::Decrypted,
+        covered: 4,
+        missing: 1,
+        narrower: 0,
+        unverified: 0,
+        importable: true,
+        rooms: vec![BackupRoomCoverage {
+            room_id: "!room:localhost".into(),
+            missing: 1,
+            narrower: 0,
+        }],
+    };
+    BackupCoverage {
+        revision: "fixture-revision".into(),
+        versions_complete: true,
+        versions: vec![
+            version.clone(),
+            BackupVersionCoverage {
+                version: "1".into(),
+                comparison: BackupComparison::None(BackupUnreadable::TooLarge),
+                covered: 0,
+                missing: 0,
+                unverified: 5,
+                importable: false,
+                rooms: vec![],
+                ..version
+            },
+        ],
+    }
+}
+
 #[async_trait]
 impl AccountLifecycle for StubLifecycle {
     async fn insecure_devices_impact(
@@ -2107,10 +2146,44 @@ impl AccountLifecycle for StubLifecycle {
             EncryptionRecoveryCommand::Setup => Ok(EncryptionRecoveryResult::Complete {
                 recovery_key: "fixture-key".into(),
             }),
-            EncryptionRecoveryCommand::PrepareReset => {
-                Err(EncryptionRecoveryError::FlowInProgress { retry_after: 12 })
+            EncryptionRecoveryCommand::PrepareReset {
+                backup_revision: None,
+            } => Err(EncryptionRecoveryError::FlowInProgress { retry_after: 12 }),
+            EncryptionRecoveryCommand::PrepareReset {
+                backup_revision: Some(revision),
+            } if revision == stub_backup_coverage().revision => {
+                Ok(EncryptionRecoveryResult::ConfirmReset {
+                    flow_id: Uuid::nil(),
+                })
+            }
+            EncryptionRecoveryCommand::PrepareReset { .. } => {
+                Err(EncryptionRecoveryError::BackupChanged)
             }
             _ => Err(EncryptionRecoveryError::Internal),
+        }
+    }
+
+    async fn backup_coverage(
+        &self,
+        _account_id: Uuid,
+    ) -> Result<BackupCoverage, EncryptionRecoveryError> {
+        match self.recover_outcome {
+            RecoverOutcome::Ok => Ok(stub_backup_coverage()),
+            _ => Err(EncryptionRecoveryError::Upstream),
+        }
+    }
+
+    async fn import_backup(
+        &self,
+        _account_id: Uuid,
+    ) -> Result<BackupImport, EncryptionRecoveryError> {
+        match self.recover_outcome {
+            RecoverOutcome::Ok => Ok(BackupImport {
+                imported: 2,
+                failed: 1,
+                coverage: stub_backup_coverage(),
+            }),
+            _ => Err(EncryptionRecoveryError::AccountBusy),
         }
     }
 

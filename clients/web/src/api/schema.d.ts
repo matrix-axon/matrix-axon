@@ -287,6 +287,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/accounts/{account_id}/backup/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check room-key backup coverage
+         * @description Compares every room-key backup version that a recovery reset would delete
+         *     with the keys Axon holds, by session and first decryptable message. Changes
+         *     nothing. It downloads the backups and can take up to three minutes.
+         *
+         *     The report covers only the backups inspected, at the returned `revision`.
+         *     Other devices or key exports may hold further copies.
+         */
+        get: operations["backup_coverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/accounts/{account_id}/backup/enable": {
         parameters: {
             query?: never;
@@ -308,6 +333,30 @@ export interface paths {
          *     intent) is a `409`.
          */
         post: operations["enable_backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/accounts/{account_id}/backup/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import keys from the room-key backup
+         * @description Brings in the keys Axon lacks or holds only from a later message on, from
+         *     the backup version this device has the key for, then compares again. It
+         *     never replaces a better local key and never changes the backup. Running it
+         *     again is safe. It can take up to seven minutes and continues if the caller
+         *     disconnects.
+         */
+        post: operations["import_backup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3438,6 +3487,46 @@ export interface components {
             };
         };
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_BackupCoverageDto: {
+            /** @description What the room-key backups hold that Axon does not */
+            data: {
+                /** @description Whether importing first would bring in keys that are at risk. */
+                can_import: boolean;
+                /**
+                 * @description Whether every key in every version was decrypted and compared.
+                 *     `keys_at_risk` can come with `false`: more keys may be at risk.
+                 */
+                complete: boolean;
+                outcome: components["schemas"]["BackupCoverageOutcomeDto"];
+                /**
+                 * @description Identifies the versions and contents inspected. Pass it to
+                 *     `prepare_reset` to have the reset refused if they change.
+                 */
+                revision: string;
+                versions: components["schemas"]["BackupVersionCoverageDto"][];
+                /** @description Whether `versions` is known to list every version a reset would delete. */
+                versions_complete: boolean;
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
+        ApiResponse_BackupImportDto: {
+            /** @description The result of an import from the room-key backup */
+            data: {
+                /** @description The inspected backups, compared again after the import. */
+                coverage: components["schemas"]["BackupCoverageDto"];
+                /**
+                 * Format: int64
+                 * @description Keys Axon tried to import and still does not hold in full.
+                 */
+                failed: number;
+                /**
+                 * Format: int64
+                 * @description Keys Axon lacked and now holds in full.
+                 */
+                imported: number;
+            };
+        };
+        /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
         ApiResponse_BindDto: {
             /** @description An identity bind (`GET /v1/management/oauth/binds/{bind_id}`). */
             data: {
@@ -5238,6 +5327,58 @@ export interface components {
          * @enum {string}
          */
         BackupActionDto: "joined" | "enabled" | "export_pending" | "failed" | "already_uploading";
+        /**
+         * @description How a backup version was compared with Axon's keys
+         * @enum {string}
+         */
+        BackupComparisonDto: "decrypted" | "metadata" | "none";
+        /** @description What the room-key backups hold that Axon does not */
+        BackupCoverageDto: {
+            /** @description Whether importing first would bring in keys that are at risk. */
+            can_import: boolean;
+            /**
+             * @description Whether every key in every version was decrypted and compared.
+             *     `keys_at_risk` can come with `false`: more keys may be at risk.
+             */
+            complete: boolean;
+            outcome: components["schemas"]["BackupCoverageOutcomeDto"];
+            /**
+             * @description Identifies the versions and contents inspected. Pass it to
+             *     `prepare_reset` to have the reset refused if they change.
+             */
+            revision: string;
+            versions: components["schemas"]["BackupVersionCoverageDto"][];
+            /** @description Whether `versions` is known to list every version a reset would delete. */
+            versions_complete: boolean;
+        };
+        /**
+         * @description The report's overall answer
+         * @enum {string}
+         */
+        BackupCoverageOutcomeDto: "no_backup" | "covered" | "keys_at_risk" | "uncertain";
+        /** @description The result of an import from the room-key backup */
+        BackupImportDto: {
+            /** @description The inspected backups, compared again after the import. */
+            coverage: components["schemas"]["BackupCoverageDto"];
+            /**
+             * Format: int64
+             * @description Keys Axon tried to import and still does not hold in full.
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Keys Axon lacked and now holds in full.
+             */
+            imported: number;
+        };
+        /** @description Keys in one room that Axon does not have in full */
+        BackupRoomCoverageDto: {
+            /** Format: int64 */
+            missing: number;
+            /** Format: int64 */
+            narrower: number;
+            room_id: string;
+        };
         /** @description Live megolm-backup observation. Orthogonal to `verified` (ADR 0098). */
         BackupSnapshotDto: {
             backup_state: components["schemas"]["BackupStateDto"];
@@ -5260,6 +5401,46 @@ export interface components {
          * @enum {string}
          */
         BackupStateDto: "unknown" | "creating" | "enabling" | "resuming" | "enabled" | "downloading" | "disabling";
+        /**
+         * @description Why a backup version was not compared
+         * @enum {string}
+         */
+        BackupUnreadableDto: "unsupported_algorithm" | "too_large" | "changed" | "timed_out" | "read_failed";
+        /** @description One backup version a reset would delete */
+        BackupVersionCoverageDto: {
+            comparison: components["schemas"]["BackupComparisonDto"];
+            /**
+             * Format: int64
+             * @description Keys Axon holds for at least the same messages.
+             */
+            covered: number;
+            /** @description Whether an import can bring in the missing and narrower keys. */
+            importable: boolean;
+            /**
+             * Format: int64
+             * @description Keys Axon does not hold.
+             */
+            missing: number;
+            /**
+             * Format: int64
+             * @description Keys Axon holds only from a later message on.
+             */
+            narrower: number;
+            /** @description Up to 100 rooms with missing or narrower keys, most affected first. */
+            rooms: components["schemas"]["BackupRoomCoverageDto"][];
+            /**
+             * Format: int64
+             * @description The homeserver's count of the keys in this version.
+             */
+            total: number;
+            unreadable_reason?: null | components["schemas"]["BackupUnreadableDto"];
+            /**
+             * Format: int64
+             * @description Keys Axon could not read or match.
+             */
+            unverified: number;
+            version: string;
+        };
         /** @description An identity bind (`GET /v1/management/oauth/binds/{bind_id}`). */
         BindDto: {
             /**
@@ -6152,6 +6333,12 @@ export interface components {
         } | {
             /** @enum {string} */
             action: "prepare_reset";
+            /**
+             * @description The `revision` of the backup coverage report the user reviewed.
+             *     With it, every later step is refused with `backup_changed` if the
+             *     backups no longer match that report. Omit to reset without one.
+             */
+            backup_revision?: string | null;
         } | {
             /** @enum {string} */
             action: "confirm_reset";
@@ -9730,6 +9917,85 @@ export interface operations {
             };
         };
     };
+    backup_coverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Coverage of the backups inspected */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_BackupCoverageDto"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account is not active */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal storage or service failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The homeserver did not answer for the current backup version */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Another check or import is running, or the account is busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     enable_backup: {
         parameters: {
             query?: never;
@@ -9786,6 +10052,85 @@ export interface operations {
             };
             /** @description Not active, unverified, or an existing HS backup this device is not connected to */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    import_backup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Axon account id */
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was imported, and the coverage afterwards. Check `failed`: a partial import is still a 200 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiResponse_BackupImportDto"];
+                };
+            };
+            /** @description Missing, malformed, or revoked bearer token */
+            401: {
+                headers: {
+                    /** @description RFC 6750 bearer challenge: `Bearer` for a missing or malformed credential, `Bearer error="invalid_token"` for an unknown or revoked token. */
+                    "WWW-Authenticate"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description No such account */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Account is not active */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal storage or service failure */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The homeserver did not answer for the current backup version */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Another check or import is running, or the account is busy */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -10028,7 +10373,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Account, identity, backup, or flow state conflicts with this action */
+            /** @description Account, identity, backup, or flow state conflicts with this action. Code `backup_changed` means the backups no longer match the given revision; read the coverage again */
             409: {
                 headers: {
                     /** @description Seconds until a waiting recovery step expires, when applicable */

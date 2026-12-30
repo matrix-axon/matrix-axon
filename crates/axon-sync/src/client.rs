@@ -304,6 +304,12 @@ impl<T> AccountClient<T> {
         self.crypto_store.as_deref()
     }
 
+    /// The same store for work on another thread. Drop it promptly: it keeps
+    /// the SQLite store open after the client is retired.
+    pub(crate) fn shared_crypto_store(&self) -> Option<Arc<SqliteCryptoStore>> {
+        self.crypto_store.clone()
+    }
+
     #[cfg(test)]
     pub(crate) fn crypto_store_for_test(&self) -> &Arc<SqliteCryptoStore> {
         self.crypto_store

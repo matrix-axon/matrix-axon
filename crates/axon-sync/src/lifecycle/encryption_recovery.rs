@@ -31,12 +31,14 @@ use matrix_sdk::{
     Client,
 };
 use matrix_sdk_base::crypto::{secret_storage::SecretStorageKey, store::CryptoStore};
+use tokio::sync::OwnedMutexGuard;
 use tokio::time::{sleep, timeout, Instant};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::Instrument;
 use uuid::Uuid;
 
 use super::{derive_verified, AccountLifecycle, LifecycleError};
+use crate::backup_coverage;
 use crate::manager::ClientRequest;
 use crate::matrix_oauth_device_grant::{is_loopback, validate_verification_uri};
 use crate::own_identity;
@@ -56,6 +58,9 @@ pub(crate) struct RecoveryFlow {
     expires: Instant,
     cancel_expiry: Option<DropGuard>,
     master_key: Option<String>,
+    /// The coverage report this reset relies on, checked before each step that
+    /// can delete the backups.
+    backup_revision: Option<String>,
     step: Step,
 }
 
@@ -135,7 +140,7 @@ impl AccountLifecycle {
     ) -> Result<Outcome, Error> {
         let action = match &command {
             Command::Setup => "setup",
-            Command::PrepareReset => "prepare_reset",
+            Command::PrepareReset { .. } => "prepare_reset",
             Command::ConfirmReset(_) => "confirm_reset",
             Command::Authenticate { .. } => "authenticate",
             Command::Cancel(_) => "cancel",
@@ -144,19 +149,7 @@ impl AccountLifecycle {
         self.tracker
             .spawn(async move {
                 let result = async {
-                    let result = timeout(
-                        ACQUIRE_TIMEOUT,
-                        lifecycle.lock_active_account_client(account_id),
-                    )
-                    .await
-                    .map_err(|_| Error::AccountBusy)
-                    .and_then(|result| result.map_err(|error| match error {
-                        LifecycleError::NotFound(_) => Error::AccountNotFound,
-                        LifecycleError::NotActive(_) | LifecycleError::BeingDeleted(_) => Error::AccountInactive,
-                        LifecycleError::Store(_) => Error::Internal,
-                        _ => Error::Upstream,
-                    }));
-                    let (_, client, _identity) = log_stage("acquire_account", result)?;
+                    let (client, _identity) = lifecycle.acquire_for_recovery(account_id).await?;
                     lifecycle.recovery_step(account_id, session_id, &client, command).await
                 }.await;
                 // Neither the SDK error nor the result's success payload is safe to log.
@@ -165,6 +158,27 @@ impl AccountLifecycle {
             }.instrument(tracing::info_span!("encryption_recovery", %account_id, action)))
             .await
             .map_err(|_| Error::Internal)?
+    }
+
+    pub(super) async fn acquire_for_recovery(
+        &self,
+        account_id: Uuid,
+    ) -> Result<(ClientRequest<Client>, OwnedMutexGuard<()>), Error> {
+        let result = timeout(ACQUIRE_TIMEOUT, self.lock_active_account_client(account_id))
+            .await
+            .map_err(|_| Error::AccountBusy)
+            .and_then(|result| {
+                result.map_err(|error| match error {
+                    LifecycleError::NotFound(_) => Error::AccountNotFound,
+                    LifecycleError::NotActive(_) | LifecycleError::BeingDeleted(_) => {
+                        Error::AccountInactive
+                    }
+                    LifecycleError::Store(_) => Error::Internal,
+                    _ => Error::Upstream,
+                })
+            });
+        let (_, client, identity) = log_stage("acquire_account", result)?;
+        Ok((client, identity))
     }
 
     async fn recovery_step(
@@ -176,25 +190,31 @@ impl AccountLifecycle {
     ) -> Result<Outcome, Error> {
         let generation = client.generation();
         match command {
-            Command::Setup | Command::PrepareReset => {
+            command @ (Command::Setup | Command::PrepareReset { .. }) => {
                 self.manager
                     .with_pending_recovery(account_id, generation, reject_pending)
                     .await
                     .ok_or(Error::AccountBusy)??;
                 let master_key =
                     bounded("read_master_key", PREFLIGHT_TIMEOUT, master_key(client)).await?;
+                let (reset, backup_revision) = match command {
+                    Command::PrepareReset { backup_revision } => (true, backup_revision),
+                    _ => (false, None),
+                };
                 let mut flow = RecoveryFlow {
                     id: Uuid::new_v4(),
                     session_id,
                     expires: Instant::now() + FLOW_LIFETIME,
                     cancel_expiry: None,
                     master_key: master_key.clone(),
+                    backup_revision,
                     step: Step::ConfirmReset,
                 };
-                if matches!(command, Command::PrepareReset) {
+                if reset {
                     if master_key.is_none() {
                         return Err(Error::UnavailableIdentity);
                     }
+                    require_backup_revision(client, &flow).await?;
                 } else {
                     if master_key.is_some() {
                         return self
@@ -247,6 +267,9 @@ impl AccountLifecycle {
                     Ok(())
                 })
                 .await?;
+                // Last, so as little as possible can change before the SDK
+                // deletes the backups.
+                require_backup_revision(client, &flow).await?;
                 if let Command::Authenticate { password, .. } = continuation {
                     let auth = auth_data(client, &flow.step, password)?;
                     let replacing = matches!(flow.step, Step::Reset(_));
@@ -392,6 +415,22 @@ impl AccountLifecycle {
         });
         Ok(outcome)
     }
+}
+
+/// Refuse to go on if the reset is tied to a coverage report and the backups
+/// have changed since.
+async fn require_backup_revision(client: &Client, flow: &RecoveryFlow) -> Result<(), Error> {
+    let Some(expected) = &flow.backup_revision else {
+        return Ok(());
+    };
+    bounded("check_backup_revision", PREFLIGHT_TIMEOUT, async {
+        if backup_coverage::current_revision(client).await? == *expected {
+            Ok(())
+        } else {
+            Err(Error::BackupChanged)
+        }
+    })
+    .await
 }
 
 fn auth_data(client: &Client, step: &Step, password: Option<String>) -> Result<AuthData, Error> {
@@ -740,6 +779,7 @@ mod tests {
             expires: Instant::now() + FLOW_LIFETIME,
             cancel_expiry: None,
             master_key: None,
+            backup_revision: None,
             step,
         }
     }

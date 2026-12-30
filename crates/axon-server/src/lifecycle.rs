@@ -10,6 +10,7 @@ use axon_api::{
     AccountLifecycle, BackupAction, DeleteError, InsecureDevicesError, LoginError, LogoutError,
     RecoverError, RecoverResult, RedecryptUtdsError, RedecryptUtdsStats,
 };
+use axon_core::backup_coverage::{BackupCoverage, BackupImport};
 use axon_core::encryption_recovery::{
     EncryptionRecoveryCommand, EncryptionRecoveryError, EncryptionRecoveryResult,
 };
@@ -341,6 +342,20 @@ impl AccountLifecycle for LifecycleAdapter {
         self.0
             .change_encryption_recovery(account_id, session_id, command)
             .await
+    }
+
+    async fn backup_coverage(
+        &self,
+        account_id: Uuid,
+    ) -> Result<BackupCoverage, EncryptionRecoveryError> {
+        self.0.backup_coverage(account_id).await
+    }
+
+    async fn import_backup(
+        &self,
+        account_id: Uuid,
+    ) -> Result<BackupImport, EncryptionRecoveryError> {
+        self.0.import_backup(account_id).await
     }
 
     async fn enable_backup(

@@ -11,6 +11,7 @@
 //! [`response`](crate::response).
 
 use async_trait::async_trait;
+use axon_core::backup_coverage::{BackupCoverage, BackupImport};
 use axon_core::encryption_recovery::{
     EncryptionRecoveryCommand, EncryptionRecoveryError, EncryptionRecoveryResult,
 };
@@ -219,6 +220,20 @@ pub trait AccountLifecycle: Send + Sync {
         session_id: Uuid,
         command: EncryptionRecoveryCommand,
     ) -> Result<EncryptionRecoveryResult, EncryptionRecoveryError>;
+
+    /// Compare every key-backup version a reset would delete with the keys Axon
+    /// holds. Read-only.
+    async fn backup_coverage(
+        &self,
+        account_id: Uuid,
+    ) -> Result<BackupCoverage, EncryptionRecoveryError>;
+
+    /// Import the keys that [`backup_coverage`](Self::backup_coverage) finds
+    /// missing or narrower, where this device has the backup's key.
+    async fn import_backup(
+        &self,
+        account_id: Uuid,
+    ) -> Result<BackupImport, EncryptionRecoveryError>;
 
     /// Originate, join-retry (export-only / crash-resume), or kick upload for
     /// megolm key backup on an **active, verified** account (ADR 0098).

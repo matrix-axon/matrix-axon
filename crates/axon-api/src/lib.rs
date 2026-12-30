@@ -424,6 +424,14 @@ fn routes(state: AppState) -> Router {
             post(routes::accounts::enable_backup),
         )
         .route(
+            "/v1/accounts/{account_id}/backup/coverage",
+            get(routes::backup_coverage::coverage),
+        )
+        .route(
+            "/v1/accounts/{account_id}/backup/import",
+            post(routes::backup_coverage::import),
+        )
+        .route(
             "/v1/accounts/{account_id}/utds/redecrypt",
             post(routes::accounts::redecrypt_utds),
         )

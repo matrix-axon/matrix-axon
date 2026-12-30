@@ -21,6 +21,7 @@
 mod acquisition;
 mod backfill;
 mod backup;
+mod backup_coverage;
 mod bounded_body;
 mod client;
 mod devices;

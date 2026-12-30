@@ -65,3 +65,49 @@ Axon never resumes destructive work automatically after restart or an ambiguous 
 Start setup again if Secret Storage still has no active key and the device holds the complete current identity.
 If a key was published but its only response was lost, recover from a device that has the key or deliberately start a new reset.
 If reset failed while the old recovery configuration was still present, inspect recovery from another device or explicitly authorize a new reset.
+
+## Amendment, 2026-12-30: backup coverage before a reset
+
+A reset deletes every backup version, and Axon could not say what that would lose.
+`GET /v1/accounts/{id}/backup/coverage` now compares those versions with the local crypto store, and `POST /v1/accounts/{id}/backup/import` brings in what Axon lacks.
+Both are separate from the reset, which keeps its own confirmation.
+
+**Which versions.**
+The SDK deletes the current version repeatedly until none is left, so a reset also deletes older versions that were never removed.
+The client-server API cannot list versions.
+Synapse numbers an account's versions from 1, so Axon tries the numbers below the current one, up to 50.
+For other numbering, a failed read, or a longer history, the report sets `versions_complete` to `false` and its outcome cannot be `covered`.
+
+**What counts as covered.**
+Axon downloads a version whole and decrypts each entry with the backup key in its crypto store.
+It checks that the decrypted session has the id it is filed under, then compares ratchets at the later of the two first message indexes.
+A local copy covers the backed-up one if the ratchets match and it starts no later.
+The comparison ignores recorded sender keys, which do not affect decryption and can differ between clients.
+Without the backup's key, only the unencrypted session ids and indexes can be compared.
+Those counts are returned as `metadata`, and the outcome is `uncertain` however well they match.
+An entry that cannot be decrypted, parsed or matched, or that the homeserver counted without returning, is `unverified`.
+
+**Scope and change.**
+Each download sits between two reads of the version's metadata, and is repeated once if they differ.
+The `revision` is a hash of every inspected version's number, count, etag, algorithm and `auth_data`.
+`prepare_reset` accepts it as `backup_revision`.
+Axon checks it at each step, last before the SDK call that can delete the backups, and answers `409 backup_changed` if it no longer matches.
+A busy account uploads keys often, so a client should expect this and read the coverage again.
+Two gaps remain: the SDK's approval polling, which can take two minutes, and the deletion itself have no check.
+The revision is optional, because an account whose backup cannot be read must still be able to reset.
+
+**Import.**
+Import uses the SDK's per-room backup download, which keeps the better copy of each session and retries the room's undecrypted events.
+It works only for the version stored next to this device's backup key.
+Axon then compares the same downloaded contents again, so `imported` and `failed` describe what the crypto store holds and not what the SDK reported.
+Import holds the account lifecycle lock, so a reset cannot delete the backup during it.
+It needs an ordinary bearer, like recovery by key and manual re-decryption, because it changes no credential and nothing on the homeserver.
+
+**Limits.**
+One check or import runs at a time in the process.
+A check reads at most 128 MiB of key data and takes at most two minutes after connecting.
+A version past either limit is reported as not compared.
+The homeserver returns a version's keys in one unpaged response, so there is no cheaper complete read.
+
+The report describes the backups it inspected.
+Other devices and key exports may hold more copies, and Axon does not estimate which messages a lost key would affect.

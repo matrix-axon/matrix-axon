@@ -20,7 +20,12 @@ use crate::response::{ApiError, ApiResponse};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EncryptionRecoveryRequest {
     Setup,
-    PrepareReset,
+    PrepareReset {
+        /// The `revision` of the backup coverage report the user reviewed.
+        /// With it, every later step is refused with `backup_changed` if the
+        /// backups no longer match that report. Omit to reset without one.
+        backup_revision: Option<String>,
+    },
     ConfirmReset {
         flow_id: Uuid,
     },
@@ -92,7 +97,7 @@ impl From<Outcome> for EncryptionRecoveryResponse {
         (status = 400, description = "Invalid request or wrong action for this flow", body = crate::response::ErrorResponse),
         (status = 403, description = "Recent sign-in required or Matrix authentication failed", body = crate::response::ErrorResponse),
         (status = 404, description = "No such account or pending step", body = crate::response::ErrorResponse),
-        (status = 409, description = "Account, identity, backup, or flow state conflicts with this action", body = crate::response::ErrorResponse,
+        (status = 409, description = "Account, identity, backup, or flow state conflicts with this action. Code `backup_changed` means the backups no longer match the given revision; read the coverage again", body = crate::response::ErrorResponse,
             headers(("Retry-After" = u32, description = "Seconds until a waiting recovery step expires, when applicable"))),
         (status = 413, description = "Request body exceeds 10 KiB", body = crate::response::ErrorResponse),
         (status = 500, description = "Internal storage or service failure", body = crate::response::ErrorResponse),
@@ -120,7 +125,9 @@ pub async fn change_encryption_recovery(
     })?;
     let command = match request {
         EncryptionRecoveryRequest::Setup => Command::Setup,
-        EncryptionRecoveryRequest::PrepareReset => Command::PrepareReset,
+        EncryptionRecoveryRequest::PrepareReset { backup_revision } => {
+            Command::PrepareReset { backup_revision }
+        }
         EncryptionRecoveryRequest::ConfirmReset { flow_id } => Command::ConfirmReset(flow_id),
         EncryptionRecoveryRequest::Authenticate { flow_id, password } => {
             if password.as_ref().is_some_and(String::is_empty) {
@@ -140,7 +147,7 @@ pub async fn change_encryption_recovery(
     ))
 }
 
-fn api_error(error: Error) -> ApiError {
+pub(super) fn api_error(error: Error) -> ApiError {
     match error {
         Error::AccountNotFound => ApiError::not_found("account not found"),
         Error::AccountBusy => {
@@ -168,6 +175,7 @@ fn api_error(error: Error) -> ApiError {
         Error::BackupUnavailable => {
             ApiError::conflict("this device cannot use the existing key backup")
         }
+        Error::BackupChanged => ApiError::backup_changed(),
         Error::UnsupportedAuthentication => {
             ApiError::conflict("homeserver requires an unsupported authentication flow")
         }

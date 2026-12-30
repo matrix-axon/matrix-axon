@@ -208,6 +208,7 @@ Keep requests and responses out of shell history, logs and files.
   To use existing Secret Storage, import its recovery key through the recovery-key endpoint.
 - When the existing identity is lost, send `{"action":"prepare_reset"}`.
   The server returns `confirm_reset` and a `flow_id`.
+  To find out what the reset would lose, [check the backups first](#check-the-room-key-backups-before-a-reset).
   Before confirming, understand that reset replaces the identity and Secret Storage and deletes the homeserver's existing room-key backup versions.
   Other devices may need to verify again.
   If keys exist only in a deleted backup, its encrypted history may become inaccessible.
@@ -227,6 +228,32 @@ If the account has no cross-signing identity but already has Secret Storage or a
 After an interruption, try setup again if Secret Storage has no active key and Axon already holds the current identity.
 If you lost the only response after the new key was published, use another device with access to recovery or explicitly authorize another reset.
 See [ADR 0152](adr/0152-account-encryption-recovery.md) for the lifecycle and authorization details.
+
+### Check the room-key backups before a reset
+
+`GET /v1/accounts/{account_id}/backup/coverage` compares the room-key backups a reset would delete with the keys Axon holds.
+It changes nothing, and can take a few minutes on a large backup.
+Read `outcome` first:
+
+- `no_backup`: there is nothing to delete.
+- `covered`: Axon decrypted every backup version and holds every key in them.
+- `keys_at_risk`: a backup holds keys that Axon is `missing`, or holds only from a later message on (`narrower`).
+  `rooms` lists the rooms most affected.
+- `uncertain`: Axon could not compare everything.
+  Do not read this as safe.
+  `versions` gives the reason for each backup version: `metadata` means Axon does not have that backup's key, and `versions_complete: false` means there may be versions Axon could not find.
+
+If `can_import` is `true`, `POST /v1/accounts/{account_id}/backup/import` brings in the missing and narrower keys.
+The response reports how many were `imported`, how many `failed`, and the coverage afterwards.
+You can run it again if some failed.
+
+To make sure you reset what you reviewed, pass the report's `revision` as `{"action":"prepare_reset","backup_revision":"<revision>"}`.
+If the backups change before the reset, Axon answers `409` with the code `backup_changed`, and you need to check again.
+Axon uploads new keys as messages arrive, so this can happen on a busy account.
+
+The report covers only the homeserver's backups.
+Your other devices and exported key files may hold more copies.
+Only one check or import runs at a time; a second request gets `503` with `Retry-After`.
 
 ### Selecting a bridge for an encrypted room
 

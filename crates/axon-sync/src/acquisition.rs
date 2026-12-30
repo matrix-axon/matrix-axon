@@ -546,6 +546,37 @@ impl Homeserver {
             gate,
         })
     }
+
+    /// Send a request that a user is waiting on. Like every interactive call
+    /// it never waits for the gate, and its failures still count as load
+    /// (ADR 0122).
+    pub(crate) async fn get_interactive(&self, request: Get<'_>) -> Reply {
+        let epoch = self.gate.epoch();
+        let (reply, outcome) = self.attempt(request).await;
+        self.gate.report_interactive(epoch, outcome);
+        reply
+    }
+
+    async fn attempt(&self, request: Get<'_>) -> (Reply, Outcome) {
+        let Some(token) = self.client.access_token() else {
+            return (Reply::Failed(NoAnswer::Unauthorized), Outcome::Local);
+        };
+        let Some(url) = endpoint(&self.client.homeserver(), &request) else {
+            return (Reply::Failed(NoAnswer::Transport), Outcome::Local);
+        };
+        match tokio::time::timeout(
+            request.timeout,
+            send(&self.http, url, &token, request.body_limit),
+        )
+        .await
+        {
+            Ok(reply) => {
+                let outcome = gate_outcome(&reply);
+                (reply, outcome)
+            }
+            Err(_) => (Reply::Failed(NoAnswer::Timeout), Outcome::TimedOut),
+        }
+    }
 }
 
 /// Match the SDK's production HTTP defaults, without redirects, so the body
@@ -581,26 +612,7 @@ impl Upstream for Homeserver {
         // closed gate is never a failure: the job still reads as queued.
         let permit = self.gate.acquire(request.timeout).await;
         admitted();
-        let Some(token) = self.client.access_token() else {
-            permit.finish(Outcome::Local);
-            return Reply::Failed(NoAnswer::Unauthorized);
-        };
-        let Some(url) = endpoint(&self.client.homeserver(), &request) else {
-            permit.finish(Outcome::Local);
-            return Reply::Failed(NoAnswer::Transport);
-        };
-        let (reply, outcome) = match tokio::time::timeout(
-            request.timeout,
-            send(&self.http, url, &token, request.body_limit),
-        )
-        .await
-        {
-            Ok(reply) => {
-                let outcome = gate_outcome(&reply);
-                (reply, outcome)
-            }
-            Err(_) => (Reply::Failed(NoAnswer::Timeout), Outcome::TimedOut),
-        };
+        let (reply, outcome) = self.attempt(request).await;
         permit.finish(outcome);
         reply
     }

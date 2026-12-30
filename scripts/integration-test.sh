@@ -15,6 +15,10 @@
 #      re-decryption queue working). No restart needed.
 #   5. Fetch the attachment through axon's media route and compare the decrypted
 #      response byte-for-byte with the original image.
+#   6. Check the room-key backup coverage (ADR 0152) before recovery, with the
+#      local keys deleted, and after importing them again; then start a second
+#      backup version, and assert a reset tied to the old report is refused and
+#      one tied to a new report deletes both versions.
 #
 # Runs locally and in CI. Configuration via env vars (all have defaults):
 #
@@ -175,6 +179,20 @@ recover_axon() {
         >/dev/null
 }
 
+# account_api <method> <path> [json-body] — call an account route.
+account_api() {
+    curl -sS -X "$1" "${AXON_BASE_URL}/v1/accounts/${ACCOUNT_ID}/$2" \
+        -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
+        ${3:+-d "$3"}
+}
+# json_get <python-expression> — evaluate it over the response `r` on stdin,
+# with `d` as its `data`.
+json_get() {
+    python3 -c "import sys,json; r=json.load(sys.stdin); d=r.get('data'); print(($1))"
+}
+coverage() { account_api GET backup/coverage | json_get "$1"; }
+recovery_step() { account_api POST encryption/recovery "$1"; }
+
 # --- start axon + mint a bearer token -----------------------------------------
 #
 # One long-lived axon process for the whole test: accounts are runtime-only
@@ -204,6 +222,10 @@ wait_until "UTDs accumulated" -ge 1 utd_count
 SEEN="$(utd_count)"
 info "device B archived ${SEEN} encrypted event(s) as UTD(s)"
 [ "$(decrypted_count)" = "0" ] || die "expected 0 decrypted rows before recovery, got $(decrypted_count)"
+
+# Without the recovery key, axon can only compare unencrypted metadata.
+[ "$(coverage "d['outcome'] + ' ' + d['versions'][0]['comparison']")" = "uncertain metadata" ] \
+    || die "expected an uncertain backup report before recovery"
 
 # --- phase 2: supply the recovery key -> rows flip to decrypted --------------
 
@@ -244,6 +266,62 @@ if ! cmp -s "$MEDIA_FIXTURE" "$DOWNLOADED_MEDIA"; then
     die "media proxy response did not match the original plaintext image"
 fi
 info "media proxy returned $(wc -c < "$DOWNLOADED_MEDIA" | tr -d '[:space:]') exact plaintext bytes"
+
+# --- phase 4: room-key backup coverage, import, and a reset tied to it -------
+
+log "Phase 4: check the room-key backups before a reset"
+stop_axon
+# Lose the local keys. Nothing is undecrypted, so axon has no reason to fetch
+# them again by itself, and only the backup still has them.
+python3 - "${RUN_DIR}/axon-data/sync/${ACCOUNT_ID}/matrix-sdk-crypto.sqlite3" <<'PY'
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    deleted = db.execute("DELETE FROM inbound_group_session").rowcount
+assert deleted > 0, "no local room keys to delete"
+PY
+run_axon
+wait_for_axon_http
+coverage_ready() { coverage "int(d is not None)"; }
+wait_until "account reconnected" -eq 1 coverage_ready
+REPORT="$(account_api GET backup/coverage)"
+[ "$(json_get "d and (d['outcome'], d['complete'], d['can_import'])" <<<"$REPORT")" = "('keys_at_risk', True, True)" ] \
+    || die "expected the deleted keys to be reported at risk: ${REPORT}"
+IMPORT="$(account_api POST backup/import)"
+[ "$(json_get "d['imported'] > 0 and d['failed'] == 0 and d['coverage']['outcome'] == 'covered'" <<<"$IMPORT")" = True ] \
+    || die "backup import did not restore coverage: ${IMPORT}"
+info "imported $(json_get "d['imported']" <<<"$IMPORT") key(s); coverage is complete"
+
+# Another client starts a new, empty backup version. Synapse keeps version 1.
+OLD_REVISION="$(coverage "d['revision']")"
+HS_TOKEN="$(curl -fsS -XPOST "${HS_URL}/_matrix/client/v3/login" -d "$(
+    python3 -c "import json,sys; print(json.dumps({'type': 'm.login.password', 'identifier': {'type': 'm.id.user', 'user': sys.argv[1]}, 'password': sys.argv[2]}))" "$LOCALPART" "$PASSWORD"
+)" | python3 -c "import sys,json; print(json.load(sys.stdin)['access_token'])")"
+curl -fsS -XPOST "${HS_URL}/_matrix/client/v3/room_keys/version" \
+    -H "Authorization: Bearer ${HS_TOKEN}" \
+    -d '{"algorithm":"m.megolm_backup.v1.curve25519-aes-sha2","auth_data":{"public_key":"hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo","signatures":{}}}' \
+    >/dev/null || die "could not create a second backup version"
+STALE="$(recovery_step "{\"action\":\"prepare_reset\",\"backup_revision\":\"${OLD_REVISION}\"}")"
+[ "$(json_get "r['error']['code']" <<<"$STALE")" = backup_changed ] \
+    || die "a reset tied to an outdated report was not refused: ${STALE}"
+REPORT="$(account_api GET backup/coverage)"
+[ "$(json_get "[v['version'] for v in d['versions']], d['outcome']" <<<"$REPORT")" = "(['2', '1'], 'covered')" ] \
+    || die "expected both backup versions, covered: ${REPORT}"
+
+log "Resetting, tied to the new report"
+STEP="$(recovery_step "{\"action\":\"prepare_reset\",\"backup_revision\":\"$(json_get "d['revision']" <<<"$REPORT")\"}")"
+STEP="$(recovery_step "{\"action\":\"confirm_reset\",\"flow_id\":\"$(json_get "d['flow_id']" <<<"$STEP")\"}")"
+if [ "$(json_get "d['status']" <<<"$STEP")" = password ]; then
+    STEP="$(recovery_step "{\"action\":\"authenticate\",\"flow_id\":\"$(json_get "d['flow_id']" <<<"$STEP")\",\"password\":\"${PASSWORD}\"}")"
+fi
+[ "$(json_get "d['status']" <<<"$STEP")" = complete ] || die "the reset did not complete"
+for version in 1 2; do
+    code="$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${HS_TOKEN}" \
+        "${HS_URL}/_matrix/client/v3/room_keys/version/${version}")"
+    [ "$code" = 404 ] || die "backup version ${version} survived the reset (${code})"
+done
+info "the reset deleted both backup versions"
 stop_axon
 
-log "PASS — re-decrypted ${SEEN}/${SEEN} UTD(s) and verified encrypted media byte-for-byte"
+log "PASS — re-decrypted ${SEEN}/${SEEN} UTD(s), verified encrypted media byte-for-byte, and checked backup coverage"
