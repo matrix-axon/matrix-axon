@@ -113,5 +113,11 @@ export function useBackupCoverage(api: ApiClient, accountId: string) {
     setCheck(IDLE)
   }, [])
 
-  return { check, run, importKeys, clear }
+  /** Replace the report with a reason it can no longer be relied on. */
+  const fail = useCallback((message: string) => {
+    request.current?.abort()
+    setCheck({ status: 'failed', message })
+  }, [])
+
+  return { check, run, importKeys, clear, fail }
 }

@@ -272,6 +272,8 @@ export function EncryptionRecoveryDialog({
   const [busy, setBusy] = useState(false)
   const [step, setStep] = useState<Step | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  // The report revision the waiting reset is tied to, if any.
+  const [flowRevision, setFlowRevision] = useState<string | null>(null)
   const [mode, setMode] = useState(target.mode)
   const [canReviewReset, setCanReviewReset] = useState(false)
   const [axonSignIn, setAxonSignIn] = useState(false)
@@ -286,6 +288,7 @@ export function EncryptionRecoveryDialog({
     run: checkBackups,
     importKeys,
     clear: clearCheck,
+    fail: failCheck,
   } = useBackupCoverage(api, accountId)
 
   useEffect(() => {
@@ -371,6 +374,8 @@ export function EncryptionRecoveryDialog({
             close()
           } else {
             const receivedAt = Date.now()
+            if (body.action === 'prepare_reset')
+              setFlowRevision(body.backup_revision ?? null)
             setStep(data.data)
             setNow(receivedAt)
             setStepExpiresAt(
@@ -408,6 +413,14 @@ export function EncryptionRecoveryDialog({
             response.status === 409
               ? 'An encryption recovery step is already waiting for input. Use the original window if it is still open.'
               : 'The account is busy.',
+          )
+          return
+        }
+        if (apiErrorCode(error) === 'backup_check_failed') {
+          setStepExpiresAt(null)
+          setStep(null)
+          failCheck(
+            'Axon could not check whether the room-key backups changed, so it stopped before resetting anything.',
           )
           return
         }
@@ -454,11 +467,22 @@ export function EncryptionRecoveryDialog({
         if (mounted.current) setBusy(false)
       }
     },
-    [accountId, accounts, api, checkBackups, clearCheck, close, mode],
+    [
+      accountId,
+      accounts,
+      api,
+      checkBackups,
+      clearCheck,
+      close,
+      failCheck,
+      mode,
+    ],
   )
 
   const review = useCallback(
     async (renewed = false) => {
+      // A step being sent must not have its report replaced under it.
+      if (submitting.current) return
       setProblem(null)
       // An older server has no backup check, and resets as it did before.
       if (!(await checkBackups()) && mounted.current)
@@ -614,7 +638,11 @@ export function EncryptionRecoveryDialog({
             <>
               <p role="alert">{check.message}</p>
               <div class="card-actions">
-                <button type="button" onClick={() => void review()}>
+                <button
+                  type="button"
+                  aria-disabled={busy}
+                  onClick={() => void review()}
+                >
                   Check again
                 </button>
                 <button
@@ -639,7 +667,10 @@ export function EncryptionRecoveryDialog({
                     ` Axon could not import ${check.result.failed}.`}
                 </p>
               )}
-              <BackupCoverageReport coverage={check.coverage} />
+              <BackupCoverageReport
+                accountId={accountId}
+                coverage={check.coverage}
+              />
               <div class="card-actions">
                 {check.coverage.can_import && (
                   <button
@@ -725,7 +756,7 @@ export function EncryptionRecoveryDialog({
                 keys only exist in those backups. Other devices may need to
                 verify again.
               </p>
-              {check.status === 'ready' && (
+              {check.status === 'ready' && revision === flowRevision && (
                 <p>
                   <strong>{coverageSummary(check.coverage)}</strong>
                 </p>

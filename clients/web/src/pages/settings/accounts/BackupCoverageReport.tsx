@@ -52,8 +52,10 @@ function versionDetail(version: BackupVersionCoverage): string {
 }
 
 export function BackupCoverageReport({
+  accountId,
   coverage,
 }: {
+  accountId: string
   coverage: BackupCoverage
 }) {
   const { rooms } = useServices()
@@ -65,7 +67,10 @@ export function BackupCoverageReport({
     ),
   ]
   const name = (roomId: string) => {
-    const room = rooms.rooms.value.find((entry) => entry.room_id === roomId)
+    // Another account can be in the same room and title it differently.
+    const room = rooms.rooms.value.find(
+      (entry) => entry.account_id === accountId && entry.room_id === roomId,
+    )
     return room === undefined ? roomId : roomTitle(room, rooms.titles.value)
   }
   return (

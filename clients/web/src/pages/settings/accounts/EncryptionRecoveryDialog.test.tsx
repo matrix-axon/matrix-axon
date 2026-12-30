@@ -18,6 +18,7 @@ import {
   ServicesContext,
   type EncryptionRecoveryTarget,
 } from '../../../services'
+import type { RoomDto } from '../../../stores/room-list'
 import { TEST_BASE_URL, testServices } from '../../../test/services'
 import { EncryptionRecoveryDialog } from './EncryptionRecoveryDialog'
 
@@ -694,4 +695,94 @@ it('drops a running check when the dialog closes', async () => {
   await waitFor(() => expect(aborted).toBe(true))
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(requests).toEqual([])
+})
+
+it('does not start a check while an unchecked reset is being prepared', async () => {
+  let respond: (value: Response) => void = () => {}
+  const prepared = new Promise<Response>((resolve) => {
+    respond = resolve
+  })
+  const { requests } = openDialog(() => prepared, 'reset')
+  server.use(
+    http.get(coverageUrl, () => refusal(502, 'bad_gateway', 'unavailable'), {
+      once: true,
+    }),
+  )
+  const reads = vi.fn(() => HttpResponse.json({ data: covered }))
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  const again = await screen.findByRole('button', { name: 'Check again' })
+  server.use(http.get(coverageUrl, reads))
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Continue without a check' }),
+  )
+  await waitFor(() => expect(requests).toEqual([{ action: 'prepare_reset' }]))
+  expect(again.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(again)
+  respond(result({ status: 'confirm_reset', ...flow }))
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(screen.queryByText(/Axon has every room key/)).toBeNull()
+  expect(reads).not.toHaveBeenCalled()
+})
+
+it('offers a reset without a check when the backups cannot be rechecked', async () => {
+  const { requests } = openDialog(
+    (request) =>
+      request.action === 'prepare_reset' && request.backup_revision != null
+        ? refusal(502, 'backup_check_failed', 'could not check')
+        : result({ status: 'confirm_reset', ...flow }),
+    'reset',
+  )
+  reports(covered)
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Continue to reset' }),
+  )
+  expect((await screen.findByRole('alert')).textContent).toMatch(
+    /could not check whether .* stopped before resetting anything/,
+  )
+  expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy()
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Continue without a check' }),
+  )
+  expect(await screen.findByText(/deletes its room-key backups/)).toBeTruthy()
+  expect(screen.queryByText(/Axon has every room key/)).toBeNull()
+  expect(requests).toEqual([
+    { action: 'prepare_reset', backup_revision: 'second' },
+    { action: 'prepare_reset' },
+  ])
+})
+
+it('names an affected room as the account being reset sees it', async () => {
+  const other = '11111111-1111-4111-8111-111111111111'
+  const { services } = openDialog(
+    () => result({ status: 'cancelled' }),
+    'reset',
+  )
+  const roomRow = (account_id: string, room_id: string, name: string) =>
+    ({ account_id, room_id, name }) as RoomDto
+  Object.defineProperty(services.rooms.rooms, 'value', {
+    value: [
+      roomRow(other, '!lost:example.org', 'Their title'),
+      roomRow(target.accountId, '!lost:example.org', 'My title'),
+      roomRow(other, '!theirs:example.org', 'Not mine'),
+    ],
+    configurable: true,
+  })
+  reports({
+    ...atRisk,
+    versions: [
+      {
+        ...atRisk.versions[0]!,
+        rooms: [
+          { room_id: '!lost:example.org', missing: 1, narrower: 0 },
+          { room_id: '!theirs:example.org', missing: 1, narrower: 0 },
+        ],
+      },
+    ],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Review reset' }))
+  expect(await screen.findByText('My title')).toBeTruthy()
+  expect(screen.getByText('!theirs:example.org')).toBeTruthy()
+  expect(screen.queryByText('Their title')).toBeNull()
+  expect(screen.queryByText('Not mine')).toBeNull()
 })
