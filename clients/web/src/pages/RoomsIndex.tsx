@@ -1,5 +1,11 @@
 import { useLocation } from 'preact-iso'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'preact/hooks'
 import { apiErrorCode, apiErrorMessage } from '../api/client'
 import type { components } from '../api/schema'
 import {
@@ -13,7 +19,7 @@ import { useServices } from '../services'
 import type { Account } from '../stores/accounts'
 import type { RoomDto } from '../stores/room-list'
 import type { RoomEntryResult } from '../stores/rooms'
-import { appLocalStorage } from '../app-base'
+import { appLocalStorage, appUrl } from '../app-base'
 
 type PublicRoomSummary = components['schemas']['PublicRoomSummaryDto']
 type MatrixProfile = components['schemas']['MatrixProfileDto']
@@ -71,10 +77,18 @@ export function RoomsIndex() {
   const [createStatus, setCreateStatus] = useState<string | null>(null)
   const [creatingRoom, setCreatingRoom] = useState(false)
   const [dmUser, setDmUser] = useState('')
-  const [dmStatus, setDmStatus] = useState<string | null>(null)
+  const [dmEncrypted, setDmEncrypted] = useState(true)
+  const [dmStatus, setDmStatus] = useState<
+    string | { message: string; roomPath: string } | null
+  >(null)
   const [dmProfile, setDmProfile] = useState<MatrixProfile | null>(null)
   const [profileLoading, setProfileLoading] = useState(false)
-  const [creatingDm, setCreatingDm] = useState(false)
+  const dmUserId = normalizeUserId(dmUser, homeServerName)
+  const creatingDm =
+    accountId !== null &&
+    dmUserId !== null &&
+    rooms.isStartingDm(accountId, dmUserId)
+  const dmViewGeneration = useRef(0)
   const [searchTerm, setSearchTerm] = useState('')
   const [directoryServer, setDirectoryServer] = useState('')
   const [directoryRecents, setDirectoryRecents] = useState<string[]>(() =>
@@ -126,6 +140,12 @@ export function RoomsIndex() {
         break
     }
   }, [location.path, location.url])
+  useLayoutEffect(() => {
+    setDmStatus(null)
+    return () => {
+      dmViewGeneration.current += 1
+    }
+  }, [accountId, location.url])
   useEffect(() => {
     if (location.path !== '/rooms/dm') {
       return
@@ -158,10 +178,9 @@ export function RoomsIndex() {
     setCreateStatus(null)
     setCreatingRoom(false)
     setDmUser('')
-    setDmStatus(null)
+    setDmEncrypted(true)
     setDmProfile(null)
     setProfileLoading(false)
-    setCreatingDm(false)
     setDirectoryError(null)
     setDirectorySearched(false)
     setJoiningRoomId(null)
@@ -254,13 +273,12 @@ export function RoomsIndex() {
     }
   }
 
-  const createDm = async () => {
-    setDmStatus(null)
+  const createDm = async (allowUnknownEncryption = false) => {
     if (accountId === null) {
       setDmStatus('Add an active account before starting DMs.')
       return
     }
-    const userId = normalizeUserId(dmUser, homeServerName)
+    const userId = dmUserId
     if (userId === null) {
       setDmStatus('Enter a Matrix user ID like @alice:example.org.')
       return
@@ -269,16 +287,39 @@ export function RoomsIndex() {
       setDmStatus('Select another user to start a direct message.')
       return
     }
-    setCreatingDm(true)
-    const result = await rooms.createDm(accountId, userId)
-    setCreatingDm(false)
-    if (!result.ok) {
-      setDmStatus(`Could not start DM with ${userId}: ${result.message}`)
+    if (rooms.isStartingDm(accountId, userId)) {
       return
     }
-    setDmUser('')
-    setDmProfile(null)
-    location.route(localRoomPath(accountId, result.roomId, null))
+    setDmStatus(null)
+    const generation = dmViewGeneration.current
+    try {
+      const result = await rooms.createDm(accountId, userId, dmEncrypted, {
+        allowUnknownEncryption,
+      })
+      if (dmViewGeneration.current !== generation) {
+        return
+      }
+      if (!result.ok) {
+        setDmStatus(
+          result.existingRoomId === undefined
+            ? `Could not start DM with ${userId}: ${result.message}`
+            : {
+                message: result.message,
+                roomPath: localRoomPath(accountId, result.existingRoomId, null),
+              },
+        )
+        return
+      }
+      setDmUser('')
+      setDmEncrypted(true)
+      setDmProfile(null)
+      location.route(localRoomPath(accountId, result.roomId, null))
+    } catch (cause) {
+      if (dmViewGeneration.current === generation) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setDmStatus(`Could not start DM with ${userId}: ${message}`)
+      }
+    }
   }
 
   const createRoom = async () => {
@@ -524,9 +565,10 @@ export function RoomsIndex() {
       </section>
 
       <section id="dm" class="panel room-discovery-panel">
-        <h2>Start Direct Message</h2>
+        <h2 id="start-dm-heading">Start Direct Message</h2>
         <form
           class="room-dm-form"
+          aria-labelledby="start-dm-heading"
           onSubmit={(event) => {
             event.preventDefault()
             void createDm()
@@ -538,6 +580,7 @@ export function RoomsIndex() {
               ref={dmUserInput}
               type="text"
               value={dmUser}
+              disabled={creatingDm}
               placeholder="@alice:example.org"
               autocapitalize="none"
               autocorrect="off"
@@ -550,6 +593,14 @@ export function RoomsIndex() {
               }}
             />
           </label>
+          <EncryptFromCreation
+            checked={dmEncrypted}
+            disabled={creatingDm}
+            onChange={(checked) => {
+              setDmEncrypted(checked)
+              setDmStatus(null)
+            }}
+          />
           <button
             type="button"
             class="ghost"
@@ -579,13 +630,31 @@ export function RoomsIndex() {
               )}
           </p>
         )}
-        {dmStatus !== null && <p class="error">{dmStatus}</p>}
+        {typeof dmStatus === 'string' && <p class="error">{dmStatus}</p>}
+        {dmStatus !== null && typeof dmStatus !== 'string' && (
+          <div>
+            <p class="muted" role="status">
+              {dmStatus.message}
+            </p>
+            <div class="inline-form">
+              <a href={appUrl(dmStatus.roomPath)}>Open existing DM</a>
+              <button
+                type="button"
+                class="ghost"
+                onClick={() => void createDm(true)}
+              >
+                Create a new DM anyway
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       <section id="create" class="panel room-discovery-panel">
-        <h2>Create Room</h2>
+        <h2 id="create-room-heading">Create Room</h2>
         <form
           class="room-create-form"
+          aria-labelledby="create-room-heading"
           onSubmit={(event) => {
             event.preventDefault()
             void createRoom()
@@ -635,16 +704,10 @@ export function RoomsIndex() {
               <option value="public">Public</option>
             </select>
           </label>
-          <label class="checkbox-label">
-            <input
-              type="checkbox"
-              checked={roomEncrypted}
-              onChange={(event) =>
-                setRoomEncrypted(event.currentTarget.checked)
-              }
-            />
-            Encrypt from creation
-          </label>
+          <EncryptFromCreation
+            checked={roomEncrypted}
+            onChange={setRoomEncrypted}
+          />
           <button type="submit" disabled={creatingRoom || accountId === null}>
             {creatingRoom ? 'Creating...' : 'Create room'}
           </button>
@@ -764,6 +827,28 @@ export function RoomsIndex() {
         )}
       </section>
     </div>
+  )
+}
+
+function EncryptFromCreation({
+  checked,
+  disabled,
+  onChange,
+}: {
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <label class="checkbox-label">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.checked)}
+      />
+      Encrypt from creation
+    </label>
   )
 }
 

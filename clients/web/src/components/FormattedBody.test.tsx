@@ -379,6 +379,18 @@ describe('FormattedBody plain-text linkification', () => {
             ],
           }),
       ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(dmRoom)}/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: {
+                status: 'unknown',
+                absence_confirmed_at: null,
+              },
+            },
+          }),
+      ),
       http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () => {
         dmCalls += 1
         return HttpResponse.json({ data: { room_id: '!new-dm:hs' } })

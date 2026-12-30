@@ -108,7 +108,8 @@ export const DIRECT_UNSUPPORTED_MESSAGE =
   'This Axon server cannot mark direct messages. Update the server to change this here.'
 export type RoomEntryResult =
   | { ok: true; roomId: string }
-  | { ok: false; message: string; code: string | null }
+  | { ok: false; message: string; code: string | null; existingRoomId?: string }
+type DmEncryption = 'encrypted' | 'unencrypted' | 'checking' | 'unknown'
 export type CreateRoomRequest = components['schemas']['CreateRoomRequestDto']
 type RoomPreviewDto = components['schemas']['RoomPreviewDto']
 
@@ -293,8 +294,15 @@ export interface RoomsStore {
     accountId: string,
     request: CreateRoomRequest,
   ): Promise<RoomEntryResult>
-  /** Create a DM through M19c, then refresh room state. */
-  createDm(accountId: string, userId: string): Promise<RoomEntryResult>
+  /** Reuse a DM or create one, encrypted by default. An explicit choice limits reuse. */
+  createDm(
+    accountId: string,
+    userId: string,
+    encrypted?: boolean,
+    options?: { allowUnknownEncryption: boolean },
+  ): Promise<RoomEntryResult>
+  /** Whether this account already has a DM start in progress with this user. */
+  isStartingDm(accountId: string, userId: string): boolean
   /** The rows currently held, including an unconfirmed cache restore. */
   peekRooms(): readonly RoomDto[]
   /**
@@ -477,6 +485,9 @@ export function createRoomsStore(
   const loading = signal(true)
   const stale = signal(false)
   const confirmed = signal(false)
+  const pendingDmStarts = signal<
+    readonly { accountId: string; userId: string }[]
+  >([])
   const error = signal<string | null>(null)
   const titles = signal<ReadonlyMap<string, string>>(loadTitleCache(storage))
   /**
@@ -1893,6 +1904,9 @@ export function createRoomsStore(
     // the very first refresh leaves the store empty but still has a response
     // in flight, and that response must not be applied to the next reader.
     sessionGeneration += 1
+    if (pendingDmStarts.peek().length > 0) {
+      pendingDmStarts.value = []
+    }
     if (confirmed.peek()) {
       confirmed.value = false
     }
@@ -2442,29 +2456,75 @@ export function createRoomsStore(
     )
   }
 
-  function createDm(
+  function isStartingDm(accountId: string, userId: string): boolean {
+    return pendingDmStarts.value.some(
+      (request) => request.accountId === accountId && request.userId === userId,
+    )
+  }
+
+  async function createDm(
     accountId: string,
     userId: string,
+    encrypted?: boolean,
+    options?: { allowUnknownEncryption: boolean },
   ): Promise<RoomEntryResult> {
-    return (async () => {
-      const existingRoomId = await existingDmRoomId(accountId, userId)
-      if (existingRoomId !== null) {
-        error.value = null
-        return { ok: true, roomId: existingRoomId }
+    if (isStartingDm(accountId, userId)) {
+      return {
+        ok: false,
+        message: 'A DM with this user is already starting.',
+        code: null,
       }
-      return roomEntryMutation(() =>
+    }
+
+    const generation = sessionGeneration
+    const request = { accountId, userId }
+    pendingDmStarts.value = [...pendingDmStarts.peek(), request]
+    try {
+      const existing = await lookupDm(accountId, userId, encrypted, generation)
+      if (generation !== sessionGeneration) {
+        return {
+          ok: false,
+          message: 'The session changed. Try again.',
+          code: null,
+        }
+      }
+      if (existing?.ok) {
+        error.value = null
+        return existing
+      }
+      if (existing && !options?.allowUnknownEncryption) {
+        return existing
+      }
+      if (encrypted === false) {
+        return await createRoom(accountId, {
+          invite: [userId],
+          is_direct: true,
+          public: false,
+          preset: 'trusted_private_chat',
+          encrypted: false,
+        })
+      }
+      return await roomEntryMutation(() =>
         api.POST('/v1/accounts/{account_id}/rooms/dm', {
           params: { path: { account_id: accountId } },
           body: { user_id: userId },
         }),
       )
-    })()
+    } finally {
+      if (generation === sessionGeneration) {
+        pendingDmStarts.value = pendingDmStarts
+          .peek()
+          .filter((pending) => pending !== request)
+      }
+    }
   }
 
-  async function existingDmRoomId(
+  async function lookupDm(
     accountId: string,
     userId: string,
-  ): Promise<string | null> {
+    encrypted: boolean | undefined,
+    generation: number,
+  ): Promise<RoomEntryResult | null> {
     if (loading.value) {
       await refresh()
     }
@@ -2477,15 +2537,78 @@ export function createRoomsStore(
         (isLikelyDm(room) || needsDerivedTitle(room)),
     )
     const matches = await Promise.all(
-      candidates.map(async (room) =>
-        isOneToOneDmRoster(room.account_user_id ?? null, userId, [
-          ...(await roomMembers(room)),
-        ])
-          ? room.room_id
-          : null,
-      ),
+      candidates.map(async (room) => {
+        const members = await roomMembers(room)
+        if (
+          generation !== sessionGeneration ||
+          !isOneToOneDmRoster(room.account_user_id ?? null, userId, members)
+        ) {
+          return null
+        }
+        return {
+          roomId: room.room_id,
+          encryption: await readDmEncryption(accountId, room.room_id),
+        }
+      }),
     )
-    return matches.find((roomId): roomId is string => roomId !== null) ?? null
+    const preferred = encrypted === false ? 'unencrypted' : 'encrypted'
+    const matching = matches.find((room) => room?.encryption === preferred)
+    // Shortcuts offer no encryption choice and can open any existing DM.
+    const existing =
+      matching ??
+      (encrypted === undefined ? matches.find((room) => room !== null) : null)
+    if (existing) {
+      return { ok: true, roomId: existing.roomId }
+    }
+    const unknown = matches.find(
+      (room) =>
+        room?.encryption === 'unknown' || room?.encryption === 'checking',
+    )
+    if (unknown) {
+      return {
+        ok: false,
+        code: 'dm_encryption_unknown',
+        message:
+          unknown.encryption === 'checking'
+            ? 'Axon is still checking the existing DM’s encryption.'
+            : 'Axon couldn’t confirm the existing DM’s encryption.',
+        existingRoomId: unknown.roomId,
+      }
+    }
+    return null
+  }
+
+  async function readDmEncryption(
+    accountId: string,
+    roomId: string,
+  ): Promise<DmEncryption> {
+    try {
+      const { data } = await api.GET(
+        '/v1/accounts/{account_id}/rooms/{room_id}/metadata',
+        { params: { path: { account_id: accountId, room_id: roomId } } },
+      )
+      const encryption = data?.data.encryption
+      if (typeof encryption?.content?.algorithm === 'string') {
+        return 'encrypted'
+      }
+      // A missing state tuple queues a background check and stays unknown
+      // until the homeserver confirms the absence.
+      if (
+        encryption?.status === 'unknown' &&
+        typeof encryption.absence_confirmed_at === 'number'
+      ) {
+        return 'unencrypted'
+      }
+      if (encryption?.status === 'unknown') {
+        const state = encryption.absence_check?.state
+        if (state === 'queued' || state === 'running') {
+          return 'checking'
+        }
+      }
+    } catch {
+      // A failed read does not establish whether it is safe to reuse the DM.
+    }
+    return 'unknown'
   }
 
   function hideRoomLocally(accountId: string, roomId: string): string {
@@ -2946,6 +3069,7 @@ export function createRoomsStore(
     knockRoom,
     createRoom,
     createDm,
+    isStartingDm,
     preview: (key) => previewSlot(key).value,
     unreadCount: (key) => unreadSlot(key).value.notificationCount,
     unreadMessageCount: (key) => unreadSlot(key).value.messageCount,

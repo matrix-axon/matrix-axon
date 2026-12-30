@@ -296,6 +296,18 @@ it('opens an existing DM and closes, and stays put when creation fails', async (
           data: [member(ME, 'Me'), member(ALICE, 'Alice in room')],
         }),
     ),
+    http.get(
+      `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/metadata`,
+      () =>
+        HttpResponse.json({
+          data: {
+            encryption: {
+              status: 'unknown',
+              absence_confirmed_at: null,
+            },
+          },
+        }),
+    ),
     http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () => {
       posts.push('dm')
       return HttpResponse.json({ data: { room_id: CREATED } })

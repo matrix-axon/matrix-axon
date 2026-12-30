@@ -115,8 +115,18 @@ Room Information also lists the previews.
 Select **Jump to message** on a preview to open the original message in context.
 Both views update when Axon syncs pin changes or decrypts a pinned message.
 
+In the **Rooms** menu, choose **DM** and enter a Matrix user ID.
+**Encrypt from creation** is checked by default.
+Clear it to request an unencrypted DM.
+Some homeservers enable encryption on new private rooms regardless of this setting.
+Check the room’s encryption in **Room Information → Details** before retrying, since requesting an unencrypted DM again can create a second room and invite the same person.
+Axon opens an existing DM with matching encryption or requests a new private DM with that setting.
+If Axon cannot confirm the existing DM’s encryption, you can open the existing DM, select **Start DM** to check again, or choose **Create a new DM anyway**.
+
 Select a name in Room Information's member list to view that Matrix account in the side pane.
-Choose **Direct message** there to start or open a conversation.
+Choose **Direct message** there to open a conversation.
+The button, the `/dm` command with a recipient, and mention links prefer a confirmed encrypted DM and can open any existing DM with that person.
+They create an encrypted DM when there is no existing chat.
 Choose **Verify** to confirm that person's encryption identity.
 Axon sends the request in your direct message with them, and creates that conversation if there is none.
 After they accept, compare the emoji with them in person or on a call.

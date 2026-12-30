@@ -3986,6 +3986,61 @@ describe('room command', () => {
     )
   })
 
+  it('/dm opens an existing DM while its encryption is unknown', async () => {
+    const existingRoom = '!existing-dm:hs'
+    const createDm = vi.fn(() =>
+      HttpResponse.json({ data: { room_id: '!new-dm:hs' } }),
+    )
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: OWN_USER,
+              room_id: existingRoom,
+              is_direct: true,
+              last_activity_ts: 100,
+              notification_count: 0,
+              highlight_count: 0,
+            },
+          ],
+        }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(existingRoom)}/members`,
+        () =>
+          HttpResponse.json({
+            data: [
+              { user_id: OWN_USER, membership: 'join' },
+              { user_id: '@bob:hs', membership: 'join' },
+            ],
+          }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/${encodeURIComponent(existingRoom)}/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: { status: 'unknown', absence_confirmed_at: null },
+            },
+          }),
+      ),
+      http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, createDm),
+    )
+    const { findByLabelText } = renderRoom([event('$root', 100)])
+    const textarea = await findByLabelText('Message')
+    fireEvent.input(textarea, { target: { value: '/dm bob' } })
+    fireEvent.keyDown(textarea, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(window.location.pathname).toBe(
+        `/${ACCOUNT}/rooms/${encodeURIComponent(existingRoom)}`,
+      ),
+    )
+    expect(createDm).not.toHaveBeenCalled()
+  })
+
   it('/dm falls back to the room server when room metadata is missing', async () => {
     const roomWithServer = '!unknown:bostoncoop.net'
     let dmBody: unknown = null

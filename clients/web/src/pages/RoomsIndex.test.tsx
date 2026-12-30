@@ -117,13 +117,19 @@ describe('RoomsIndex discovery', () => {
     await waitFor(() => expect(document.activeElement).toBe(userInput))
   })
 
-  it('prefills direct message user from the DM route query', async () => {
-    history.replaceState(null, '', '/rooms/dm?user=%40carol%3Aexample.org')
-    const { findByLabelText } = renderRoomsIndex()
+  it('prefills the DM user and keeps the encryption choice', async () => {
+    history.replaceState(null, '', '/rooms/dm')
+    const { findByLabelText, findByRole, findByText } = renderRoomsIndex()
+    await findByText('example.org')
+    const user = (await findByLabelText('User')) as HTMLInputElement
+    const encryption = await findDmEncryption(findByRole)
+    fireEvent.click(encryption)
 
-    const userInput = (await findByLabelText('User')) as HTMLInputElement
+    history.pushState(null, '', '/rooms/dm?user=%40carol%3Aexample.org')
+    fireEvent(window, new PopStateEvent('popstate'))
 
-    await waitFor(() => expect(userInput.value).toBe('@carol:example.org'))
+    await waitFor(() => expect(user.value).toBe('@carol:example.org'))
+    expect(encryption.checked).toBe(false)
   })
 
   it('keeps normal tab order to Join when the direct room field has a target', async () => {
@@ -391,7 +397,12 @@ describe('RoomsIndex discovery', () => {
     fireEvent.change(await findByLabelText('Visibility'), {
       target: { value: 'public' },
     })
-    fireEvent.click(await findByLabelText('Encrypt from creation'))
+    const createForm = await findByRole('form', { name: 'Create Room' })
+    fireEvent.click(
+      within(createForm).getByRole('checkbox', {
+        name: 'Encrypt from creation',
+      }),
+    )
     fireEvent.click(await findByRole('button', { name: 'Create room' }))
 
     await waitFor(() =>
@@ -491,6 +502,7 @@ describe('RoomsIndex discovery', () => {
     })
     fireEvent.click(await findByRole('button', { name: 'Look up profile' }))
     expect(await findByText(/Profile: Bob/)).toBeTruthy()
+    expect((await findDmEncryption(findByRole)).checked).toBe(true)
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     await waitFor(() =>
@@ -500,6 +512,78 @@ describe('RoomsIndex discovery', () => {
     )
     expect(profileUserId).toBe('@bob:example.org')
     expect(dmBody).toEqual({ user_id: '@bob:example.org' })
+  })
+
+  it('creates a private unencrypted DM when selected, even with an encrypted DM for the same user', async () => {
+    const encryptedRoom = '!encrypted:example.org'
+    const createdRoom = '!unencrypted:example.org'
+    let roomBody: unknown
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+        HttpResponse.json({
+          data: [
+            {
+              account_id: ACCOUNT,
+              account_user_id: ACCOUNT_DTO.user_id,
+              room_id: encryptedRoom,
+              is_direct: true,
+              last_activity_ts: 100,
+              notification_count: 0,
+              highlight_count: 0,
+            },
+          ],
+        }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/members`,
+        () =>
+          HttpResponse.json({
+            data: [
+              { user_id: ACCOUNT_DTO.user_id, membership: 'join' },
+              { user_id: '@bob:example.org', membership: 'join' },
+            ],
+          }),
+      ),
+      http.get(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/:roomId/metadata`,
+        () =>
+          HttpResponse.json({
+            data: {
+              encryption: {
+                status: 'available',
+                content: { algorithm: 'm.megolm.v1.aes-sha2' },
+              },
+            },
+          }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms`,
+        async ({ request }) => {
+          roomBody = await request.json()
+          return HttpResponse.json({ data: { room_id: createdRoom } })
+        },
+      ),
+    )
+    const { findByLabelText, findByRole, findByText } = renderRoomsIndex()
+    await findByText('example.org')
+    fireEvent.input(await findByLabelText('User'), {
+      target: { value: 'Bob' },
+    })
+    fireEvent.click(await findDmEncryption(findByRole))
+    fireEvent.click(await findByRole('button', { name: 'Start DM' }))
+
+    await waitFor(() =>
+      expect(window.location.pathname).toBe(
+        `/${ACCOUNT}/rooms/${encodeURIComponent(createdRoom)}`,
+      ),
+    )
+    expect(roomBody).toEqual({
+      invite: ['@bob:example.org'],
+      is_direct: true,
+      public: false,
+      preset: 'trusted_private_chat',
+      encrypted: false,
+    })
   })
 
   it('starts a DM when a full Matrix username is missing @', async () => {
@@ -594,7 +678,7 @@ describe('RoomsIndex discovery', () => {
 
   it('keeps DM input recoverable when creation fails', async () => {
     server.use(
-      http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`, () =>
+      http.post(`${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms`, () =>
         HttpResponse.json(
           { error: { code: 'forbidden', message: 'blocked' } },
           { status: 403 },
@@ -606,10 +690,56 @@ describe('RoomsIndex discovery', () => {
     await findByText('example.org')
     const user = (await findByLabelText('User')) as HTMLInputElement
     fireEvent.input(user, { target: { value: '@bob:example.org' } })
+    const encryption = await findDmEncryption(findByRole)
+    fireEvent.click(encryption)
     fireEvent.click(await findByRole('button', { name: 'Start DM' }))
 
     expect(await findByText(/Could not start DM/)).toBeTruthy()
     expect(user.value).toBe('@bob:example.org')
+    expect(encryption.checked).toBe(false)
+  })
+
+  it('ignores a pending DM result after switching accounts', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const userId = '@bob:example.org'
+    let requests = 0
+    server.use(
+      http.get(`${TEST_BASE_URL}/v1/accounts`, () =>
+        HttpResponse.json({ data: [ACCOUNT_DTO, OTHER_ACCOUNT_DTO] }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/${ACCOUNT}/rooms/dm`,
+        async () => {
+          requests += 1
+          await pending
+          return HttpResponse.json({
+            data: { room_id: '!old-account:example.org' },
+          })
+        },
+      ),
+    )
+    const { services, findByLabelText, findByRole } = renderRoomsIndex()
+    const account = await findByLabelText('Account')
+    fireEvent.input(await findByLabelText('User'), {
+      target: { value: userId },
+    })
+    fireEvent.click(await findByRole('button', { name: 'Start DM' }))
+
+    try {
+      await waitFor(() => expect(requests).toBe(1))
+      await findByRole('button', { name: 'Starting...' })
+      fireEvent.change(account, { target: { value: OTHER_ACCOUNT } })
+      await findByRole('button', { name: 'Start DM' })
+    } finally {
+      release()
+    }
+    await waitFor(() =>
+      expect(services.rooms.isStartingDm(ACCOUNT, userId)).toBe(false),
+    )
+    expect(window.location.pathname).toBe('/')
   })
 
   it('searches the account homeserver directory and joins a result', async () => {
@@ -1116,11 +1246,21 @@ function renderRoomsIndex({
     value: localStorageMock,
   })
   const services = testServices()
-  return render(
+  const view = render(
     <ServicesContext.Provider value={services}>
       <LocationProvider>
         <RoomsIndex />
       </LocationProvider>
     </ServicesContext.Provider>,
   )
+  return { services, ...view }
+}
+
+async function findDmEncryption(
+  findByRole: ReturnType<typeof renderRoomsIndex>['findByRole'],
+): Promise<HTMLInputElement> {
+  const form = await findByRole('form', { name: 'Start Direct Message' })
+  return within(form).getByRole('checkbox', {
+    name: 'Encrypt from creation',
+  }) as HTMLInputElement
 }

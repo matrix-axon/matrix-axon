@@ -7328,15 +7328,27 @@ input[type='checkbox'] {
   gap: 0.25rem;
 }
 
-.room-create-form,
-.room-dm-form {
+.room-create-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(12rem, 1fr)) auto;
   gap: 0.75rem;
   align-items: end;
 }
 
-.room-create-form .checkbox-label {
+.room-dm-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+.room-dm-form label:first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.room-create-form .checkbox-label,
+.room-dm-form .checkbox-label {
   flex-direction: row;
   align-items: center;
   gap: 0.5rem;
@@ -7369,6 +7381,11 @@ input[type='checkbox'] {
 }
 
 @media (max-width: 44rem) {
+  .room-dm-form {
+    display: grid;
+    align-items: stretch;
+  }
+
   .room-create-form,
   .room-dm-form,
   .room-directory-form {
