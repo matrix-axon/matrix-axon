@@ -96,7 +96,11 @@ import {
 } from '../timeline/newest-seen'
 import { hiddenByRedaction, hiddenPollEnd } from '../timeline/visibility'
 import { isPollEnd } from '../polls'
-import { computeRoomReceipt } from '../timeline/room-receipt'
+import {
+  acknowledgedThrough,
+  computeRoomReceipt,
+  replyAcknowledged,
+} from '../timeline/room-receipt'
 import {
   roomListBackPresentation,
   useMobileSwipeBack,
@@ -775,8 +779,26 @@ export function RoomPage() {
     deviceState.hydrateSettled(accountId, THREAD_READ_MARKERS_NAMESPACE)
   const roomHasNoKnownUnreadThreads =
     threadReadStateSettled && !threadUnread.hasUnreadInRoom(accountId, roomId)
+  const roomReadMarker = deviceState.readMarker(accountId, roomId)
+  // `readMarker()` parses a fresh object on every call, so this names its id.
+  const roomReadMarkerId = roomReadMarker?.eventId ?? null
+  const roomAcknowledgedThrough = useMemo(
+    () => acknowledgedThrough(timeline.events.value, roomReadMarkerId),
+    [timeline.events.value, roomReadMarkerId],
+  )
+  // A reply that the room's receipt already covers is still listed as unread,
+  // but it must not hold the room's read position back (#1764).
   const unreadThreadCutoff = threadUnread.entries.value
-    .filter((entry) => entry.accountId === accountId && entry.roomId === roomId)
+    .filter(
+      (entry) =>
+        entry.accountId === accountId &&
+        entry.roomId === roomId &&
+        !replyAcknowledged(
+          timeline.events.value,
+          entry.latestEventId,
+          roomAcknowledgedThrough,
+        ),
+    )
     .reduce<number | null>(
       (oldest, entry) =>
         oldest === null ? entry.latestTs : Math.min(oldest, entry.latestTs),
@@ -1279,7 +1301,6 @@ export function RoomPage() {
     accountId,
     THREAD_READ_MARKERS_NAMESPACE,
   )
-  const roomReadMarker = deviceState.readMarker(accountId, roomId)
   /**
    * The room marker, but only where it can speak for a *thread's* read position.
    * It cannot when it points at a thread member, and this is not hypothetical
@@ -1400,6 +1421,7 @@ export function RoomPage() {
       roomMarker: roomMarkerForThreads,
       storesLoaded: threadStoresLoaded,
       knownUnreadCutoff: unreadThreadCutoff,
+      acknowledgedThrough: roomAcknowledgedThrough,
     })
   }, [
     displayed,
@@ -1408,6 +1430,7 @@ export function RoomPage() {
     threadSummaryStates,
     roomMarkerForThreads,
     unreadThreadCutoff,
+    roomAcknowledgedThrough,
     openThread,
     hideRedacted,
     liveThreadRoots,

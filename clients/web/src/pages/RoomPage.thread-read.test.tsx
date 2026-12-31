@@ -902,6 +902,55 @@ describe('a thread view names the room receipt (ADR 0096)', () => {
     await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
   })
 
+  it('is not held back by an unread reply the receipt already covers (#1764)', async () => {
+    // `$other-reply` (2580) is newer than its thread's own marker, so its thread
+    // is unread. But the room was read through `$main` (2585), which arrived
+    // later, so the receipt already covers it.
+    const { services, reads, findByText } = renderRoom({
+      threads: [MAIN_THREAD, OTHER_THREAD],
+      storedRoomMarker: {
+        event_id: MAIN.event_id,
+        origin_ts: MAIN.origin_ts,
+      },
+      storedThreadMarkers: [
+        { root: ROOT, eventId: REPLY_2.event_id, originTs: REPLY_2.origin_ts },
+        {
+          root: OTHER_ROOT,
+          eventId: OTHER_ROOT_EVENT.event_id,
+          originTs: OTHER_ROOT_EVENT.origin_ts,
+        },
+      ],
+    })
+    await findByText(`body of ${MAIN.event_id}`)
+
+    await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
+    // The reader has still not opened that thread, so it stays listed.
+    expect(services.threadUnread.isUnread(ACCOUNT, ROOM, OTHER_ROOT)).toBe(true)
+  })
+
+  it('stays below an unread reply that nothing has acknowledged', async () => {
+    // The same thread, already known unread when the page opens, in a room read
+    // only through an event that arrived before the reply. `$main` arrived after
+    // it, so naming `$main` would acknowledge a reply that nobody opened.
+    const { reads, findByText } = renderRoom({
+      threads: [OTHER_THREAD],
+      storedRoomMarker: {
+        event_id: OTHER_ROOT_EVENT.event_id,
+        origin_ts: OTHER_ROOT_EVENT.origin_ts,
+      },
+      beforeMount: (services) =>
+        services.threadUnread.recordLiveEvent(OTHER_REPLY, {
+          roomTitle: 'Ops',
+        }),
+    })
+    await findByText(`body of ${MAIN.event_id}`)
+    await settleReceipts()
+
+    expect(reads).toContain(OTHER_ROOT_EVENT.event_id)
+    expect(reads).not.toContain(MAIN.event_id)
+    expect(reads).not.toContain(REPLY_2.event_id)
+  })
+
   it('sends nothing before the room stream itself has loaded', async () => {
     const { reads, findByText } = renderRoom({
       query: `?thread=${encodeURIComponent(ROOT)}`,

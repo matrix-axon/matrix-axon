@@ -341,3 +341,23 @@ This gives up one thing the replay was accidentally providing: a thread read in 
 That is the same loss #213 already records for any receipt missed while disconnected, and it errs toward a thread that clears when opened rather than a permanent false positive.
 Markers already written from replayed receipts are not repaired, because nothing in a stored marker records where it came from; opening the thread advances the marker past its newest reply and clears it for good.
 The two rules that would repair them without a visit, treating the user's own replies as read and honouring an unthreaded receipt that covers a thread's newest reply, both need data the client does not have — the sender of a thread's newest reply, and the user's unthreaded receipt position — and belong with §6's server-side signal.
+
+## Addendum (a reply the receipt already covers, #1764)
+
+§ 3 says that only replies above the room's own target matter.
+Two later checks did not follow it: the summary check in `computeRoomReceipt`, and `RoomPage`'s cutoff at the oldest unread thread.
+Both held the receipt back for any thread that looked unread, also when its newest reply was already covered.
+
+On the production instance a thread got a reply that nobody opened, and a main-timeline message arrived after it.
+Reading the room moved the marker and the receipt to that message.
+Later replies in two other threads were read, but the first thread kept the receipt at that message, so the badge stayed until that thread was opened.
+
+A thread's newest reply now holds nothing back when it arrived at or before the event the room's read marker names.
+The marker and the receipt advance together, so the receipt already covers that reply.
+The thread is still listed as unread, because nobody has opened it.
+
+These still hold the receipt back:
+
+- a reply that arrived after the marker's event, so a main-timeline message does not acknowledge an unread reply that arrived before it;
+- a reply that is not in the loaded slice, whose arrival order is unknown (#234);
+- any unread reply, while the marker's event is not loaded or is itself a thread reply.

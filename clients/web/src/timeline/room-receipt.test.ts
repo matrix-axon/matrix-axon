@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ThreadReadMarker } from '../stores/device-state'
 import type { ThreadSummaryDto } from '../stores/threads'
+import type { EventDto } from '../stores/timeline'
 import {
+  acknowledgedThrough,
   computeRoomReceipt,
   summaryLooksUnread,
   foldedRedactions,
@@ -52,6 +54,7 @@ function caughtUp(
     roomMarker: null,
     storesLoaded: true,
     knownUnreadCutoff: null,
+    acknowledgedThrough: null,
     ...overrides,
   }
 }
@@ -180,6 +183,80 @@ describe('computeRoomReceipt', () => {
     )
     expect(result.blocker).toBe(110)
     expect(result.target?.event_id).toBe('$main')
+  })
+})
+
+describe('a reply the room receipt already covers (#1764)', () => {
+  /** Thread B's newest reply, at `arrival`, is newer than B's own marker. */
+  const unreadB = (arrival: number, acknowledged: number | null) =>
+    computeRoomReceipt(
+      caughtUp({
+        loaded: [
+          ev(`${ROOT_B}-latest`, arrival, ROOT_B),
+          ev('$main', 100),
+          ev('$a1', 110, ROOT_A),
+        ],
+        threads: [
+          { summary: summary(ROOT_A, 50), marker: marker(ROOT_A, 50, 110) },
+          { summary: summary(ROOT_B, 40), marker: marker(ROOT_B, 30, 80) },
+        ],
+        acknowledgedThrough: acknowledged,
+      }),
+    )
+
+  it('does not hold the receipt back', () => {
+    const { target, blocker } = unreadB(90, 100)
+    expect(target?.event_id).toBe('$a1')
+    expect(blocker).toBeNull()
+  })
+
+  it('holds it back while the room is not acknowledged that far', () => {
+    expect(unreadB(90, 89).target?.event_id).toBe('$main')
+    expect(unreadB(90, null).target?.event_id).toBe('$main')
+  })
+
+  it('holds it back for a reply that arrived after the read position', () => {
+    const { target, blocker } = unreadB(105, 100)
+    expect(target?.event_id).toBe('$main')
+    expect(blocker).toBe(101)
+  })
+
+  it('holds it back for a reply that is not loaded', () => {
+    const { target } = computeRoomReceipt(
+      caughtUp({
+        threads: [
+          { summary: summary(ROOT_A, 50), marker: marker(ROOT_A, 50, 110) },
+          { summary: summary(ROOT_B, 40), marker: marker(ROOT_B, 30, 80) },
+        ],
+        acknowledgedThrough: 100,
+      }),
+    )
+    expect(target?.event_id).toBe('$main')
+  })
+})
+
+describe('acknowledgedThrough', () => {
+  const loaded = [
+    { event_id: '$main', arrival_order: 100, type: 'm.room.message' },
+    {
+      event_id: '$a1',
+      arrival_order: 110,
+      type: 'm.room.message',
+      relates_to: { rel_type: 'm.thread', event_id: ROOT_A },
+    },
+  ] as unknown as EventDto[]
+
+  it("is the arrival position of the room marker's event", () => {
+    expect(acknowledgedThrough(loaded, '$main')).toBe(100)
+  })
+
+  it('is unknown without a marker, or when its event is not loaded', () => {
+    expect(acknowledgedThrough(loaded, null)).toBeNull()
+    expect(acknowledgedThrough(loaded, '$gone')).toBeNull()
+  })
+
+  it('is unknown for a marker parked on a thread reply', () => {
+    expect(acknowledgedThrough(loaded, '$a1')).toBeNull()
   })
 })
 

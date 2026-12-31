@@ -470,6 +470,8 @@ before starting a milestone.
 - **`deviceState.revision` is per `(account, namespace)`, and that is load-bearing.**
   It exists so a `useMemo` reading values behind `threadReadMarker()` has a dependency it can name.
   A single global counter looked equivalent and was not: every draft keystroke bumped it, so the receipt scan re-ran on every character — most of the memoisation it was added to enable, undone.
+- **An unread thread reply holds the room receipt back only while the receipt does not cover it** (ADR 0096, #1764).
+  Anything new that stops the receipt at an unread thread must ask `replyAcknowledged` first, or one unopened thread keeps the badge for good.
 - **A thread read marker carries two positions, and they are not interchangeable.**
   `eventId`/`originTs` is a display position — where the thread's "read to here" line sits — and `arrivalThrough` is how far the panel had read in _arrival_ order.
   Display order is not arrival order (ADR 0089), so a backfilled reply is display-early and arrival-late, and deriving one from the other understates it: the receipt path then treats a reply the panel rendered as still unread, makes it a blocker, and the room badge never clears.

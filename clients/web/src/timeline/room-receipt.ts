@@ -1,5 +1,6 @@
 import type { ThreadReadMarker, ReadMarker } from '../stores/device-state'
-import type { ThreadSummaryDto } from '../stores/threads'
+import { threadRootId, type ThreadSummaryDto } from '../stores/threads'
+import type { EventDto } from '../stores/timeline'
 import { maxByArrivalOrder, maxByArrivalOrderBelow } from './arrival-order'
 
 /**
@@ -86,6 +87,45 @@ export interface RoomReceiptInput {
   storesLoaded: boolean
   /** Set when a thread is already known unread from live events. */
   knownUnreadCutoff: number | null
+  /** How far the room is already acknowledged; see `acknowledgedThrough`. */
+  acknowledgedThrough: number | null
+}
+
+/**
+ * How far the room is already acknowledged, in arrival order, or `null` when
+ * that is not known.
+ *
+ * The room's read marker and its receipt advance together, and the receipt has
+ * no thread scope, so it covers every reply that arrived at or before the
+ * marker's event. A marker parked on a thread reply (ADR 0096) is not such a
+ * position, and an event outside the loaded slice has no known arrival order.
+ */
+export function acknowledgedThrough(
+  loaded: readonly EventDto[],
+  markerEventId: string | null,
+): number | null {
+  const event = loaded.find((each) => each.event_id === markerEventId)
+  return event === undefined || threadRootId(event) !== null
+    ? null
+    : event.arrival_order
+}
+
+/**
+ * Whether the room's receipt already covers this reply, whatever its thread's
+ * own marker says. Such a reply cannot be acknowledged too early, so it must
+ * not hold the receipt back (#1764). A reply that is not loaded is not covered:
+ * its arrival order is unknown (#234).
+ */
+export function replyAcknowledged(
+  loaded: readonly Pick<ReceiptCandidate, 'event_id' | 'arrival_order'>[],
+  replyId: string | null | undefined,
+  through: number | null,
+): boolean {
+  if (through === null || replyId === null || replyId === undefined) {
+    return false
+  }
+  const reply = loaded.find((event) => event.event_id === replyId)
+  return reply !== undefined && reply.arrival_order <= through
 }
 
 /**
@@ -136,10 +176,11 @@ export function summaryLooksUnread(
  *
  * The base is the arrival-max of `displayed`, the events this view actually
  * showed. Read thread replies and folded redactions above it are extensions.
- * Nothing above the main timeline's own target is claimable while anything in
- * the room is unread — or merely unknown. The bound below can only see replies
- * the client has loaded, while thread summaries know about replies it has not,
- * so both signals are consulted and either one shuts the extension.
+ * Nothing above the main timeline's own target is claimable while anything the
+ * room's receipt does not already cover is unread — or merely unknown. The
+ * bound below can only see replies the client has loaded, while thread summaries
+ * know about replies it has not, so both signals are consulted and either one
+ * shuts the extension.
  */
 export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
   const base = maxByArrivalOrder(input.displayed)
@@ -148,12 +189,18 @@ export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
   const anythingUnread =
     !input.storesLoaded ||
     input.knownUnreadCutoff !== null ||
-    input.threads.some(({ summary, marker }) =>
-      summaryLooksUnread(
-        summary,
-        marker?.originTs ?? input.roomMarker?.originTs ?? null,
-        'unread',
-      ),
+    input.threads.some(
+      ({ summary, marker }) =>
+        summaryLooksUnread(
+          summary,
+          marker?.originTs ?? input.roomMarker?.originTs ?? null,
+          'unread',
+        ) &&
+        !replyAcknowledged(
+          input.loaded,
+          summary.latest_reply_event_id,
+          input.acknowledgedThrough,
+        ),
     )
   if (anythingUnread) {
     return { blocker: baseOrder + 1, target: base }
