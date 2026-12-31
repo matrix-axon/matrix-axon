@@ -38,6 +38,10 @@ const IDENTITY_UNAVAILABLE =
   'the required cross-signing identity is unavailable'
 const BACKUP_UNAVAILABLE = 'this device cannot use the existing key backup'
 
+// The homeserver accepts an approval for the right account at once, but Axon
+// then has more to do before it answers, so this is a hint and not a verdict.
+const APPROVAL_HINT_MS = 8_000
+
 function secondsRemaining(deadline: number | null, now: number): number {
   return deadline === null ? 0 : Math.max(0, Math.ceil((deadline - now) / 1000))
 }
@@ -283,6 +287,7 @@ export function EncryptionRecoveryDialog({
   const [mode, setMode] = useState(target.mode)
   const [canReviewReset, setCanReviewReset] = useState(false)
   const [axonSignIn, setAxonSignIn] = useState(false)
+  const [approvalSlow, setApprovalSlow] = useState(false)
   const [stepExpiresAt, setStepExpiresAt] = useState<number | null>(null)
   const [retryAt, setRetryAt] = useState<number | null>(null)
   const [now, setNow] = useState(Date.now)
@@ -365,6 +370,13 @@ export function EncryptionRecoveryDialog({
         )
         void accounts.refresh()
       }
+      // Without a password, this step waits for a browser approval.
+      const approvalHint =
+        body.action === 'authenticate' && body.password === undefined
+          ? window.setTimeout(() => {
+              if (mounted.current) setApprovalSlow(true)
+            }, APPROVAL_HINT_MS)
+          : undefined
       try {
         const { data, error, response } = await api.POST(
           ENCRYPTION_RECOVERY_PATH,
@@ -448,7 +460,11 @@ export function EncryptionRecoveryDialog({
           void checkBackups()
           return
         }
-        setProblem(refusedMessage(response.status, error, body.action, mode))
+        setProblem(
+          apiErrorCode(error) === 'approval_not_received'
+            ? `Your homeserver received no approval for ${userId}, so nothing was changed. If you did approve it, that browser was probably signed in as another account. Sign in there as ${userId}, then start again.`
+            : refusedMessage(response.status, error, body.action, mode),
+        )
         // Setup can be refused even when the account's last snapshot shows
         // recovery off. Let the user ask the server to prepare a reset.
         if (mode === 'setup' && response.status === 409) {
@@ -474,8 +490,12 @@ export function EncryptionRecoveryDialog({
       } catch {
         if (mounted.current) ambiguous()
       } finally {
+        window.clearTimeout(approvalHint)
         submitting.current = false
-        if (mounted.current) setBusy(false)
+        if (mounted.current) {
+          setBusy(false)
+          setApprovalSlow(false)
+        }
       }
     },
     [
@@ -487,6 +507,7 @@ export function EncryptionRecoveryDialog({
       close,
       failCheck,
       mode,
+      userId,
     ],
   )
 
@@ -612,6 +633,15 @@ export function EncryptionRecoveryDialog({
           )}
           {busy && (
             <p role="status">Working… Keep this window open for the result.</p>
+          )}
+          {approvalSlow && (
+            <p role="status">
+              This is taking longer than usual. If you approved as{' '}
+              <strong>{userId}</strong>, Axon may still be finishing. If the
+              approval page was signed in as another account, that account was
+              approved instead. Sign in there as <strong>{userId}</strong> and
+              approve again. Axon waits up to two minutes for the approval.
+            </p>
           )}
           {axonSignIn ? (
             <>
@@ -837,8 +867,13 @@ export function EncryptionRecoveryDialog({
             ) : (
               <>
                 <p>
-                  Open {new URL(oauthUrl).host} and approve the operation.
-                  Return here to continue.
+                  Open {new URL(oauthUrl).host} and approve the operation as{' '}
+                  <strong>{userId}</strong>. Return here to continue.
+                </p>
+                <p class="muted">
+                  The approval goes to whichever account that browser is signed
+                  in as, and the page may not show which one. If you use more
+                  than one account, check first.
                 </p>
                 <div class="card-actions">
                   {platform.openExternal === null ? (
@@ -854,13 +889,13 @@ export function EncryptionRecoveryDialog({
                     <button
                       type="button"
                       onClick={() => {
-                        if (!wait)
-                          void platform.openExternal?.(oauthUrl).catch(() => {
-                            if (mounted.current)
-                              setProblem(
-                                'Could not open the homeserver approval page.',
-                              )
-                          })
+                        // Usable while Axon waits, to approve again.
+                        void platform.openExternal?.(oauthUrl).catch(() => {
+                          if (mounted.current)
+                            setProblem(
+                              'Could not open the homeserver approval page.',
+                            )
+                        })
                       }}
                     >
                       Open approval page

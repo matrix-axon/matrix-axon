@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -13,7 +14,7 @@ import type {
   EncryptionRecoveryRequest,
   EncryptionRecoveryResponse,
 } from '../../../api/encryption-recovery'
-import { NativeSignInCancelled } from '../../../platform'
+import { NativeSignInCancelled, type Platform } from '../../../platform'
 import {
   ServicesContext,
   type EncryptionRecoveryTarget,
@@ -51,8 +52,10 @@ function openDialog(
   handle: (request: EncryptionRecoveryRequest) => Response | Promise<Response>,
   mode: EncryptionRecoveryTarget['mode'] = 'setup',
   intent: Partial<EncryptionRecoveryTarget> = {},
+  platform: Partial<Platform> = {},
 ) {
-  const services = testServices()
+  const base = testServices()
+  const services = { ...base, platform: { ...base.platform, ...platform } }
   const requests: EncryptionRecoveryRequest[] = []
   services.encryptionRecovery.value = { ...target, mode, ...intent }
   server.use(
@@ -229,6 +232,108 @@ it('opens a separate OAuth approval page and resumes without a password', async 
   )
   expect(await screen.findByText(key)).toBeTruthy()
   expect(requests[1]).toEqual({ action: 'authenticate', ...flow })
+})
+
+it('names the account to approve as, and says when its approval has not arrived', async () => {
+  let refuse!: (response: Response) => void
+  const { requests } = openDialog((request) =>
+    request.action === 'setup'
+      ? result({
+          status: 'oauth',
+          approval_url: 'https://login.example.org/approve',
+          ...flow,
+        })
+      : new Promise<Response>((resolve) => (refuse = resolve)),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
+  const resume = await screen.findByRole('button', {
+    name: 'Continue after approval',
+  })
+  expect(
+    screen.getByText(/approve the operation as/, { selector: 'p' }).textContent,
+  ).toContain(target.userId)
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.click(resume)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(7_900)
+    })
+    expect(screen.queryByText(/taking longer than usual/)).toBeNull()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+  const notice = screen.getByText(/taking longer than usual/).textContent
+  expect(notice).toContain(target.userId)
+  // The approval may have been right, with Axon still finishing.
+  expect(notice).toContain('Axon may still be finishing')
+  // The link stays usable, because a late approval still counts.
+  expect(screen.getByRole('link', { name: 'Open approval page' })).toBeTruthy()
+
+  await waitFor(() => expect(requests).toHaveLength(2))
+  refuse(refusal(403, 'approval_not_received', 'fixture'))
+  const alert = await screen.findByRole('alert')
+  expect(alert.textContent).toMatch('nothing was changed')
+  expect(alert.textContent).toContain(target.userId)
+  expect(screen.queryByText(/taking longer than usual/)).toBeNull()
+  expect(screen.queryByRole('link')).toBeNull()
+})
+
+it('opens the approval page again from a packaged app while Axon waits', async () => {
+  const openExternal = vi.fn(() => Promise.resolve())
+  const approvalUrl = 'https://login.example.org/approve'
+  let finish!: (response: Response) => void
+  const { requests } = openDialog(
+    (request) =>
+      request.action === 'setup'
+        ? result({ status: 'oauth', approval_url: approvalUrl, ...flow })
+        : new Promise<Response>((resolve) => (finish = resolve)),
+    'setup',
+    {},
+    { openExternal },
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
+  const open = await screen.findByRole('button', { name: 'Open approval page' })
+  fireEvent.click(open)
+  expect(openExternal).toHaveBeenCalledTimes(1)
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Continue after approval' }),
+  )
+  await waitFor(() => expect(requests).toHaveLength(2))
+  expect(screen.getByText(/^Working/)).toBeTruthy()
+  fireEvent.click(open)
+  expect(openExternal.mock.calls).toEqual([[approvalUrl], [approvalUrl]])
+  finish(result({ status: 'complete', recovery_key: key }))
+  expect(await screen.findByText(key)).toBeTruthy()
+})
+
+it('does not blame an approval while a password is checked', async () => {
+  let finish!: (response: Response) => void
+  const { requests } = openDialog((request) =>
+    request.action === 'setup'
+      ? result({ status: 'password', ...flow })
+      : new Promise<Response>((resolve) => (finish = resolve)),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
+  const password = await screen.findByLabelText('Matrix password')
+  fireEvent.input(password, { target: { value: 'fixture' } })
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    fireEvent.submit(password.closest('form')!)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000)
+    })
+  } finally {
+    vi.useRealTimers()
+  }
+  expect(screen.getByText(/^Working/)).toBeTruthy()
+  expect(screen.queryByText(/taking longer than usual/)).toBeNull()
+  await waitFor(() => expect(requests).toHaveLength(2))
+  finish(result({ status: 'complete', recovery_key: key }))
+  expect(await screen.findByText(key)).toBeTruthy()
 })
 
 it('rejects an approval URL with embedded credentials and cancels the waiting step', async () => {

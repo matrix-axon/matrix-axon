@@ -362,6 +362,8 @@ If the backups change before you finish, Axon stops the reset and checks them ag
 If an import fails, the dialog keeps showing what the check found.
 If Axon cannot check them, you can try again or choose **Continue without a check**.
 Your homeserver may ask for your Matrix password or approval on its sign-in page.
+The approval goes to whichever account that browser is signed in as, so if you use more than one account, check that it is the one you are resetting.
+Axon waits up to two minutes for the approval, so if you approved another account by mistake, sign in there as the right one and approve again.
 Axon may ask you to renew your Axon sign-in.
 If that happens while a recovery step is waiting, the step must expire before you can restart it.
 After you sign in again, Axon returns you to the recovery flow.
