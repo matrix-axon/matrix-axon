@@ -55,6 +55,7 @@ edit_message = "e"
 redact_message = "d"
 react_message = "shift-r"
 unreact_message = "shift-u"
+open_poll = "p"
 unread_threads = "alt-t"
 focus_next = "f6"
 focus_prev = "ctrl-f6"
@@ -356,6 +357,8 @@ pub struct Shortcuts {
     pub redact_message: KeyBinding,
     pub react_message: KeyBinding,
     pub unreact_message: KeyBinding,
+    /// Opens the selected poll to vote in it, end it or see who voted.
+    pub open_poll: KeyBinding,
     pub unread_threads: KeyBinding,
     pub focus_next: KeyBinding,
     pub focus_prev: KeyBinding,
@@ -589,6 +592,7 @@ impl RawConfig {
                 redact_message: "d".to_owned(),
                 react_message: "shift-r".to_owned(),
                 unreact_message: "shift-u".to_owned(),
+                open_poll: "p".to_owned(),
                 unread_threads: "alt-t".to_owned(),
                 focus_next: "f6".to_owned(),
                 focus_prev: "ctrl-f6".to_owned(),
@@ -815,6 +819,7 @@ edit_message = "{edit_message}"
 redact_message = "{redact_message}"
 react_message = "{react_message}"
 unreact_message = "{unreact_message}"
+open_poll = "{open_poll}"
 unread_threads = "{unread_threads}"
 focus_next = "{focus_next}"
 focus_prev = "{focus_prev}"
@@ -959,6 +964,7 @@ accept_incoming_verification = {accept_incoming_verification}
             redact_message = self.shortcuts.redact_message,
             react_message = self.shortcuts.react_message,
             unreact_message = self.shortcuts.unreact_message,
+            open_poll = self.shortcuts.open_poll,
             unread_threads = self.shortcuts.unread_threads,
             focus_next = self.shortcuts.focus_next,
             focus_prev = self.shortcuts.focus_prev,
@@ -1157,6 +1163,7 @@ fn is_valid_option(section: Option<&str>, key: &str) -> bool {
                 | "redact_message"
                 | "react_message"
                 | "unreact_message"
+                | "open_poll"
                 | "unread_threads"
                 | "focus_next"
                 | "focus_prev"
@@ -1274,6 +1281,7 @@ struct RawShortcuts {
     redact_message: String,
     react_message: String,
     unreact_message: String,
+    open_poll: String,
     unread_threads: String,
     focus_next: String,
     focus_prev: String,
@@ -1357,6 +1365,7 @@ impl RawShortcuts {
             partial.unreact_message,
             &mut missing,
         );
+        assign_or_flag(&mut self.open_poll, partial.open_poll, &mut missing);
         assign_or_flag(
             &mut self.unread_threads,
             partial.unread_threads,
@@ -1483,6 +1492,7 @@ impl RawShortcuts {
             redact_message: parse_key_binding("shortcuts.redact_message", &self.redact_message)?,
             react_message: parse_key_binding("shortcuts.react_message", &self.react_message)?,
             unreact_message: parse_key_binding("shortcuts.unreact_message", &self.unreact_message)?,
+            open_poll: parse_key_binding("shortcuts.open_poll", &self.open_poll)?,
             unread_threads: parse_key_binding("shortcuts.unread_threads", &self.unread_threads)?,
             focus_next: parse_key_binding("shortcuts.focus_next", &self.focus_next)?,
             focus_prev: parse_key_binding("shortcuts.focus_prev", &self.focus_prev)?,
@@ -1573,6 +1583,7 @@ struct PartialRawShortcuts {
     redact_message: Option<String>,
     react_message: Option<String>,
     unreact_message: Option<String>,
+    open_poll: Option<String>,
     unread_threads: Option<String>,
     focus_next: Option<String>,
     focus_prev: Option<String>,

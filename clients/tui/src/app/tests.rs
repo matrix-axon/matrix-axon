@@ -14,6 +14,7 @@ mod lifecycle;
 mod live_events;
 mod media_send;
 mod navigation;
+mod polls;
 mod popups;
 mod reactions;
 mod render;

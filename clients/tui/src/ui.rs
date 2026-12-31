@@ -186,6 +186,7 @@ fn command_response_needs_popup(app: &App, input_area: Rect) -> bool {
 pub(crate) fn prepare(app: &mut App, screen: Rect) {
     app.present_pending_recovery_response();
     app.discard_device_picker_if_closed();
+    app.discard_poll_popup_if_closed();
     let areas = pane_areas(app, screen);
     app.frame.areas = areas;
     prepare_accounts(app, &areas);
@@ -730,6 +731,18 @@ fn prepare_popup(app: &mut App, screen: Rect) {
                     .map(Line::from)
                     .collect(),
             )
+        }
+        PopupKind::Poll | PopupKind::PollForm => {
+            let width = usize::from(area.width.saturating_sub(2));
+            let (title, lines, focus) = if kind == PopupKind::Poll {
+                app.poll_popup_view(width)
+            } else {
+                app.poll_form_view(width)
+            };
+            if let Some(focus) = focus {
+                app.reveal_popup_range(&focus, page_size);
+            }
+            (fit_popup_title(&title, width), lines)
         }
         PopupKind::MediaPreview => unreachable!("media preview returned above"),
         PopupKind::SpaceChildren => {
@@ -3552,6 +3565,10 @@ pub(crate) fn popup_shortcuts_lines(shortcuts: &Shortcuts) -> Vec<Line<'static>>
             "open unread thread picker (/unreadthreads)",
         ),
         Row::Kv(shortcuts.media_preview.label(), "open image preview"),
+        Row::Kv(
+            shortcuts.open_poll.label(),
+            "vote in, end or see the results of a poll (/vote)",
+        ),
         Row::Kv(shortcuts.reply.label(), "reply to selected message"),
         Row::Kv(
             shortcuts.thread.label(),
@@ -4250,6 +4267,7 @@ mod tests {
                 redaction_arrival_order: None,
                 reactions: None,
                 utd_reason: None,
+                poll: None,
                 sender_trust: None,
             }],
         );
@@ -4419,6 +4437,7 @@ mod tests {
                     redaction_arrival_order: None,
                     reactions: None,
                     utd_reason: None,
+                    poll: None,
                     sender_trust: None,
                 },
                 score: 1.0,
@@ -4489,6 +4508,7 @@ mod tests {
                     redaction_arrival_order: None,
                     reactions: None,
                     utd_reason: None,
+                    poll: None,
                     sender_trust: None,
                 },
                 score: 1.0,
@@ -4951,6 +4971,7 @@ mod tests {
                 redaction_arrival_order: None,
                 reactions: None,
                 utd_reason: None,
+                poll: None,
                 sender_trust: None,
             }],
         );

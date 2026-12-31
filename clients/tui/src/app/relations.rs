@@ -354,7 +354,7 @@ impl App {
         let has_members = self
             .selected_raw_events()
             .iter()
-            .any(|event| !event.redacted && event.thread_relation() == Some(event_id));
+            .any(|event| event.is_thread_reply_to(event_id));
         let has_summary = self
             .selected_room()
             .map(RoomKey::from)
@@ -478,7 +478,7 @@ impl App {
                 .iter_mut()
                 .find(|existing| existing.event_id == event.event_id)
             {
-                crate::api::EventDto::merge_redaction(existing, &event);
+                crate::api::EventDto::merge_copy(existing, &event);
                 continue;
             }
             slice.push(event);
@@ -503,9 +503,7 @@ impl App {
         let members: Vec<&EventDto> = self
             .selected_raw_events()
             .iter()
-            .filter(|candidate| {
-                !candidate.redacted && candidate.thread_relation() == Some(event.event_id.as_str())
-            })
+            .filter(|candidate| candidate.is_thread_reply_to(&event.event_id))
             .collect();
         let server_count = summaries
             .and_then(|map| map.get(&event.event_id))

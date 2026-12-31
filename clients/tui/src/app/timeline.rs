@@ -266,6 +266,20 @@ impl App {
                 super::rooms::TitleField::DisplayName,
                 Some(payload.display_name),
             ),
+            LiveFrame::PollChanged {
+                account_id,
+                payload,
+            } => {
+                let key = super::polls::PollKey {
+                    room: RoomKey {
+                        account_id,
+                        room_id: payload.room_id,
+                    },
+                    event_id: payload.event_id,
+                };
+                self.request_poll_read(key, Instant::now());
+                LiveFrameAction::None
+            }
             LiveFrame::AccountStateChanged => {
                 self.request_account_refresh();
                 // The account's rooms and invites come or go with it.
@@ -461,11 +475,19 @@ impl App {
         }
         if let Some((target_id, new_body, new_content)) = event.edit_relation() {
             if let Some(events) = self.messages.events.get_mut(&key) {
-                if let Some(target) = events.iter_mut().find(|item| item.event_id == target_id) {
+                if let Some(target) = events
+                    .iter_mut()
+                    .find(|item| item.event_id == target_id && item.takes_text_edits())
+                {
                     target.body = Some(new_body.to_owned());
                     target.content = Some(new_content.clone());
                 }
             }
+            return LiveFrameAction::None;
+        }
+        // An edited poll has no text to fold in. The `poll.changed` that comes
+        // with it has the poll read again.
+        if event.is_poll_start() && event.replaced_event().is_some() {
             return LiveFrameAction::None;
         }
         // A redaction is the same shape as an edit: patch the loaded target
@@ -535,18 +557,19 @@ impl App {
         if known_room && self.is_own_membership_departure(&event, &key) {
             return LiveFrameAction::RefreshRooms;
         }
+        // Votes are counted by the server and never shown, and a busy poll has
+        // many, so they do not take up the loaded slice.
+        if known_room && event.is_poll_response() {
+            return LiveFrameAction::None;
+        }
         if self
             .selected_room()
             .is_some_and(|room| RoomKey::from(room) == key)
         {
-            let visible_before = self.selected_display_line_count();
-            let old_scroll_bottom = visible_before.saturating_sub(self.messages.page_size);
             // Don't auto-scroll when the user has jumped to a historical date;
             // a live event arriving during history browse would otherwise kick
             // the view back to today.
-            let should_follow_tail = self.last_jump_ts.is_none()
-                && (self.messages.scroll == usize::MAX
-                    || self.messages.scroll >= old_scroll_bottom);
+            let should_follow_tail = self.follows_tail();
             // Whether this event actually renders in the main timeline; a
             // hidden event (m.reaction, a state event filtered by
             // display.show_state_events) must not advance the read marker (see
@@ -610,6 +633,8 @@ impl App {
             // the next room reload. Kick off a debounced /members refresh so it
             // resolves in place. Member events already seeded the map above.
             let sender_unknown = !self.display_name_known(&key, &event.sender);
+            let poll_id = event.poll_id().map(str::to_owned);
+            let is_poll_end = event.is_poll_end();
             if let Some(root) = thread_root.as_deref() {
                 self.apply_live_thread_member(&key, root);
                 if should_mark_thread_unread {
@@ -623,6 +648,14 @@ impl App {
                 .push(event);
             if sender_unknown {
                 self.spawn_members_refresh(key.clone());
+            }
+            if let Some(poll_id) = poll_id {
+                let poll = super::polls::PollKey {
+                    room: key.clone(),
+                    event_id: poll_id,
+                };
+                let end = is_poll_end.then(|| event_id.clone());
+                self.note_live_poll_row(poll, end, Instant::now());
             }
             if let Some(events) = self.messages.events.get_mut(&key) {
                 sort_room_timeline(events, portal);
@@ -890,7 +923,7 @@ impl App {
         let mut thread_root = None;
         if let Some(events) = self.messages.events.get_mut(room) {
             if let Some(event) = events.iter_mut().find(|event| event.event_id == event_id) {
-                if !event.redacted {
+                if !event.redacted && !event.is_poll_end() {
                     thread_root = event.thread_relation().map(str::to_owned);
                 }
                 event.mask_as_redacted(redaction_event_id);
@@ -1199,11 +1232,14 @@ impl App {
             }
             event.body = body.clone();
             event.content = content.clone();
+            if server.poll.is_some() {
+                event.poll.clone_from(&server.poll);
+            }
             adopt_server_reactions(&mut event.reactions, &reactions);
         });
     }
 
-    fn with_loaded_copies(
+    pub(super) fn with_loaded_copies(
         &mut self,
         room: &RoomKey,
         event_id: &str,
@@ -1517,6 +1553,12 @@ impl App {
             s.push_str(&format!(
                 "  [{}: preview image]",
                 self.shortcuts.media_preview.label()
+            ));
+        }
+        if let Some(action) = self.selected_poll_hint() {
+            s.push_str(&format!(
+                "  [{}: {action}]",
+                self.shortcuts.open_poll.label()
             ));
         }
         // Hint the thread-open shortcut when the selected message heads a thread
@@ -1846,11 +1888,21 @@ impl App {
         }
     }
 
+    /// Whether the newest message is on screen, so that the view moves with
+    /// what is added below. Never in a history jump.
+    pub(super) fn follows_tail(&self) -> bool {
+        let bottom = self
+            .selected_display_line_count()
+            .saturating_sub(self.messages.page_size);
+        self.last_jump_ts.is_none()
+            && (self.messages.scroll == usize::MAX || self.messages.scroll >= bottom)
+    }
+
     /// Total rendered lines for the selected timeline, from the cached layout.
     ///
-    /// Read directly rather than through `ensure_message_layout`: the one
-    /// caller measures the pane *before* appending a live event, so the layout
-    /// from the last draw is precisely the pre-append state it wants.
+    /// Read directly rather than through `ensure_message_layout`: the
+    /// callers measure the pane *before* a live change to it, so the layout
+    /// from the last draw is precisely the state they want.
     fn selected_display_line_count(&self) -> usize {
         self.cached_message_ranges()
             .last()
@@ -1892,7 +1944,15 @@ impl App {
 }
 
 pub(crate) fn should_show_event(event: &EventDto, display: &DisplayOptions) -> bool {
-    if event.event_type == "m.reaction" {
+    if event.event_type == "m.reaction" || event.is_poll_response() {
+        return false;
+    }
+    // Whatever the display options say, an end shows only if it closed its
+    // poll, and an edited poll shows on the poll's own row.
+    if event.is_poll_end() {
+        return event.closed_poll().is_some();
+    }
+    if event.is_poll_start() && event.replaced_event().is_some() {
         return false;
     }
     display.show_state_events || event.is_message_event() || event.is_membership_event()

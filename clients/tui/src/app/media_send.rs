@@ -5,7 +5,6 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use reqwest::StatusCode;
 use tokio::io::AsyncReadExt;
 use uuid::Uuid;
 
@@ -61,11 +60,7 @@ impl MediaSendSupport {
     ) -> Result<Self, ApiError> {
         let capabilities = match result {
             Ok(capabilities) => capabilities,
-            Err(ApiError::Status {
-                status:
-                    StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED,
-                ..
-            }) => return Ok(Self::default()),
+            Err(err) if err.is_missing_route() => return Ok(Self::default()),
             Err(err) => return Err(err),
         };
         let kinds = capabilities.media_upload_kinds.unwrap_or_default();
@@ -517,6 +512,8 @@ async fn read_bounded(path: &std::path::Path, limit: u64) -> std::io::Result<Opt
 
 #[cfg(test)]
 mod tests {
+    use reqwest::StatusCode;
+
     use super::*;
 
     const MIB: u64 = 1024 * 1024;
@@ -525,6 +522,7 @@ mod tests {
         CapabilitiesDto {
             media_upload_kinds: kinds.map(|kinds| kinds.iter().map(|k| (*k).to_owned()).collect()),
             send_media_thumbnails: thumbnails,
+            polls: false,
         }
     }
 

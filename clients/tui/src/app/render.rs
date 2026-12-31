@@ -605,6 +605,9 @@ fn message_body_lines(
     continuation_width: usize,
     colors: &ColorScheme,
 ) -> Vec<Vec<Span<'static>>> {
+    if let Some(lines) = super::polls::poll_event_lines(event, colors) {
+        return rich_lines_to_spans(wrap_rich_lines(lines, first_width, continuation_width));
+    }
     if !event.redacted && event.membership_change().is_none() {
         // A media message's `formatted_body` is its caption, not the message:
         // letting it stand in for the body dropped the `[kind: filename]`

@@ -971,7 +971,7 @@ fn merge_events_into(events: &mut Vec<EventDto>, incoming: impl IntoIterator<Ite
             .iter_mut()
             .find(|existing| existing.event_id == event.event_id)
         {
-            EventDto::merge_redaction(existing, &event);
+            EventDto::merge_copy(existing, &event);
             continue;
         }
         events.push(event);

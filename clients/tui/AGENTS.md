@@ -223,6 +223,27 @@
   Replay live frames observed during that read so an older HTTP snapshot cannot discard new messages, edits, or reaction patches.
   The replay buffer is bounded; overflow leaves the live cache intact and requests a fresh snapshot.
 
+## Polls (ADR 0155)
+
+The code is in `app/polls.rs`, with the timeline rows and the vote popup in `app/polls/view.rs` and the `/poll` form in `app/polls/form.rs`.
+The server counts the votes, decides which end closed a poll, and puts the answer in `EventDto::poll` on start and end rows.
+Never count votes, or trust an end, from the events themselves: anyone in the room can send either.
+
+- **An end shows only when it is its poll's `end_event_id`** (`EventDto::closed_poll`), whatever `show_state_events` says, and is worded only from `poll`.
+  An end from someone who may not end the poll stays hidden and still counts as unread, which ADR 0155 accepts.
+  Do not send a receipt for it.
+- **Text edits never apply to polls or ends** (`EventDto::takes_text_edits`), live or in a page.
+- **Live rows arrive without `poll`.** `note_live_poll_row` and each `poll.changed` ask for a read, and `tick_polls` starts it: at most one per poll every 500 ms, two at once, with a growing wait after a failure.
+  Only polls in the open room or in the vote popup are read, and a reconnect reads them all again.
+- **A live end becomes a row when a read confirms it.** `confirm_live_end` then does what a live append does for any other row: promotes it out of a closed thread and settles the receipt.
+- **A threaded poll's end belongs to the thread** through `poll.thread_root`, since its own relation points at the poll.
+  It is a thread member and not a reply (`is_thread_reply_to`), so it does not change the reply count.
+- **Votes and ends carry no `txn_id`; a new poll does.** Repeating a vote or an end changes nothing.
+  The form keeps the `txn_id` of a failed send and reuses it while the poll is unchanged.
+  It gives the ID up on `send_outcome_unconfirmed`, since the server will not send that ID again.
+- `/poll` and `/vote` are offered only when `GET /v1/capabilities` reports `polls`.
+  A server without the route has no polls; any other failure is asked again.
+
 ## Event loop and async
 
 - **Reach the first frame before any network await (ADR 0093).** Startup runs

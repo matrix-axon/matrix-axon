@@ -751,9 +751,13 @@ impl App {
         selected: Option<usize>,
         page_size: usize,
     ) {
-        let Some(range) = selected.and_then(|index| ranges.get(index)) else {
-            return;
-        };
+        if let Some(range) = selected.and_then(|index| ranges.get(index)) {
+            self.reveal_popup_range(range, page_size);
+        }
+    }
+
+    /// Scroll the open popup as little as shows `range`.
+    pub(crate) fn reveal_popup_range(&mut self, range: &Range<usize>, page_size: usize) {
         if range.start < self.popup_scroll {
             self.popup_scroll = range.start;
         } else if range.end > self.popup_scroll.saturating_add(page_size) {
