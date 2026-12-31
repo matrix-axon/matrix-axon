@@ -85,17 +85,18 @@ The first pack a user makes for themselves creates one private room for the acco
 
 **Finding the room again.**
 Axon stores the room ID that `createRoom` returns, one for each account.
-If it has none, as after a reinstall, it looks for joined rooms of that type which the account created.
+The candidates are always that room first, if there is one, and then every other joined room of that type which the account created, in order of room ID.
+The others matter after a reinstall, when no ID is stored, and when the stored room can no longer be used.
 Pack sync already stores the creation event this needs.
 
-A stored ID or a match is only a candidate, because the user may have shared or left the room from another client.
+Each is only a candidate, because the user may have shared or left the room from another client.
 Axon's own copy cannot settle that: pack sync requests neither join rules nor other people's membership, and member counts can be unknown.
 So before adding a "Just me" pack, the server reads the room's join rule and current members from the homeserver:
 
 | The homeserver says                                   | What happens                                             |
 | ----------------------------------------------------- | -------------------------------------------------------- |
 | Invite-only, and nobody else is joined or invited     | The pack is added to this room                           |
-| Someone else is joined or invited, or others can join | The next candidate is tried, in order of room ID         |
+| Someone else is joined or invited, or others can join | The next candidate is tried                              |
 | The account is no longer in the room                  | The next candidate is tried                              |
 | No answer, or an error that does not settle it        | The request fails and can be retried; nothing is written |
 
@@ -167,9 +168,13 @@ The endpoints in section 5 return it with `images: []`, so that it can be filled
 - `room_details.changed` gains the source `image_packs`, sent when a pack event in the room is stored, replaced or redacted.
 - `account_data.changed` also covers `m.image_pack.rooms`, `im.ponies.emote_rooms` and `im.ponies.user_emotes`.
 
-Clients drop their cached packs for the account on either one, since a pack in one room may be enabled in all of them.
+The packs a room offers can also change when no pack does: the account joins or leaves a room with an enabled pack, or a space link changes.
+The existing `room_details.changed` source `space_graph` already covers these.
+It is sent for the whole account when the account's own membership of any room changes, and when a space link or the power levels that verify one do.
+
+Clients drop all their cached packs for the account on any of the three, since a pack in one room may be enabled in all of them, and on reconnecting, since frames can be lost.
 Existing clients ignore a source or type they do not know.
-This also provides the invalidation asked for in [issue 825](https://github.com/matrix-axon/matrix-axon/issues/825).
+These are the room and pack changes that the cache in [issue 825](https://github.com/matrix-axon/matrix-axon/issues/825) has to be cleared on.
 
 ### 5. Writing
 
@@ -214,6 +219,11 @@ Pack images are never encrypted, even in an encrypted room, since anyone with th
   Existing ones that break it are left alone and can be renamed or removed.
 - The resulting event fits Matrix's 64 KiB limit.
   Too large is a `413` with its own error code, `image_pack_too_large`.
+- A write that adds images leaves at most 512 in the pack, because the reader examines only the first 512 entries.
+  The size limit does not ensure this: an entry with a short shortcode and only a `url` takes about 60 bytes.
+  Too many is the same `413`, with a message that names this limit.
+  It applies equally to creating, importing and copying a pack, which are refused and not cut short.
+  A larger pack made in another client can still have images removed.
 - Pack names, descriptions and URLs follow the limits already used for reading, so Axon cannot write a pack it would refuse to show.
 
 **Deleting** writes `{}`, since a state event cannot be removed.
@@ -234,6 +244,8 @@ Each is read from the homeserver and changed on its own, under one per-account l
 - The legacy list gets the same single change and keeps everything else, including packs enabled in Cinny that the stable list lacks.
 - The stable write decides the result.
   If the legacy write then fails, it is logged.
+- After each successful write, Axon updates its stored copy and sends `account_data.changed` at once, as it does for `m.tag` and `m.direct` ([ADR 0103](0103-tags-favourites-and-space-order.md)).
+  A client that reads again straight after the `PUT` therefore sees the switch where the user left it, without waiting for sync.
 
 This is not in conflict with section 1.
 The enabled list only names packs, and a second copy keeps a user's choices in step between their own clients.
@@ -302,7 +314,7 @@ Steps 1 to 6 are the useful minimum.
 Client PRs update `docs/client-parity.md` and `docs/demo-coverage.md`, and server PRs update `docs/custom-emoji.md`.
 
 Step 1 is tested with a room that fills the pack limit, and with one that fills the image limit, while packs are enabled from elsewhere.
-Step 2 is tested against a real Synapse for concurrent edits, a retried create, a second "Just me" pack made before the first room has synced, a "Just me" room shared from another client, and a stop between creating a pack and enabling it.
+Step 2 is tested against a real Synapse for concurrent edits, a retried create, a second "Just me" pack made before the first room has synced, a "Just me" room shared from another client, a lost `createRoom` response for the room that replaces it, a pack at the 512-image limit, a read straight after enabling, and a stop between creating a pack and enabling it.
 Before step 6 is released, packs are checked by hand in both directions with Cinny and gomuks.
 
 ## Alternatives rejected
