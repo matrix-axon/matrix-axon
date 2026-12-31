@@ -42,6 +42,7 @@ pub(crate) use media::{
     MEDIA_WORKERS, PROTOCOL_CACHE_LIMIT,
 };
 mod panels;
+pub(crate) mod polls;
 mod reactions;
 mod relations;
 mod render;
@@ -670,6 +671,10 @@ pub(crate) enum PopupKind {
     DevicePicker,
     /// `/space [name]`: a space's direct children and one room preview.
     SpaceChildren,
+    /// `/vote`: one poll, to vote in it, end it or see who voted.
+    Poll,
+    /// `/poll`: the form for a new poll.
+    PollForm,
 }
 
 /// Shown when the device list has no device besides this session.
@@ -1239,6 +1244,8 @@ pub(crate) struct App {
     pub(crate) room_info: room_info::RoomInfoCache,
     /// The `/space` popup's reads (ADR 0135).
     pub(crate) space_children: space_children::SpaceChildrenCache,
+    /// Polls being read, voted in or written (ADR 0155).
+    pub(crate) polls: polls::Polls,
     account_refresh: bootstrap::AccountRefresh,
     /// Accounts whose homeserver ended the session, until the status line has
     /// said so (ADR 0154).
@@ -1569,6 +1576,7 @@ impl App {
             redaction_epochs: HashMap::new(),
             room_info: room_info::RoomInfoCache::default(),
             space_children: space_children::SpaceChildrenCache::default(),
+            polls: polls::Polls::default(),
             account_refresh: bootstrap::AccountRefresh::default(),
             unannounced_ended_sessions: HashSet::new(),
             ended_sessions_after_command: false,
@@ -1867,7 +1875,7 @@ impl App {
                 | Mode::SearchForm
                 | Mode::SearchResults
                 | Mode::Verification
-                | Mode::Popup(PopupKind::DevicePicker)
+                | Mode::Popup(PopupKind::DevicePicker | PopupKind::Poll | PopupKind::PollForm)
         )
     }
 
@@ -2207,7 +2215,10 @@ impl App {
         if text.is_empty() {
             return;
         }
-        if self.paste_member_filter(&text) || self.paste_space_children_filter(&text) {
+        if self.paste_member_filter(&text)
+            || self.paste_space_children_filter(&text)
+            || self.paste_into_poll_form(&text)
+        {
             return;
         }
         let accepts_free_text = matches!(
@@ -2416,6 +2427,8 @@ impl App {
                 self.select_most_recent_message_if_needed();
                 self.start_thread_from_selected_message().await;
             }
+            Command::Poll(question) => self.open_poll_form(question),
+            Command::Vote => self.open_poll_popup(),
             Command::UnreadThreads => self.open_unread_threads_picker(),
             Command::Invites => self.open_invites(),
             Command::Leave => self.start_leave_room(),
@@ -2723,6 +2736,12 @@ impl App {
             self.status = Status::from(PENDING_ECHO_MSG.to_owned());
             return;
         }
+        if event.is_poll_event() || event.started_poll().is_some() {
+            // Its text is only a fallback: replacing that would not change the
+            // question or the answers.
+            self.status = Status::from("polls cannot be edited from Axon".to_owned());
+            return;
+        }
         let event_id = event.event_id.clone();
         let body = event.display_body();
         // Settle the room's draft before the buffer is repurposed for the edit,
@@ -2838,6 +2857,7 @@ impl App {
             redaction_arrival_order: None,
             reactions: None,
             utd_reason: None,
+            poll: None,
             sender_trust: None,
         };
         self.messages.scroll = usize::MAX;

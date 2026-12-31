@@ -1913,7 +1913,7 @@ fn merge_redaction_keeps_a_local_mask_and_applies_an_incoming_one() {
     incoming.content = None;
     incoming.redaction_event_id = Some("$redact:example.com".to_owned());
 
-    EventDto::merge_redaction(&mut existing, &incoming);
+    EventDto::merge_copy(&mut existing, &incoming);
     assert!(existing.redacted);
     assert!(existing.body.is_none());
     assert_eq!(
@@ -1922,7 +1922,7 @@ fn merge_redaction_keeps_a_local_mask_and_applies_an_incoming_one() {
     );
 
     let stale = text_message("$msg:example.com", "hello");
-    EventDto::merge_redaction(&mut existing, &stale);
+    EventDto::merge_copy(&mut existing, &stale);
     assert!(existing.redacted);
     assert!(existing.body.is_none());
 }

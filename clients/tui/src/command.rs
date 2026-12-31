@@ -90,6 +90,10 @@ pub enum Command {
         reason: Option<String>,
         text: String,
     },
+    /// `/poll [question]` — open the form that starts a poll.
+    Poll(Option<String>),
+    /// `/vote` — open the selected or newest poll, to vote in it or end it.
+    Vote,
     /// `/jump <date>` — navigate the current room's timeline to the given date.
     /// The i64 is a Unix timestamp in milliseconds.
     JumpToDate(i64),
@@ -197,6 +201,8 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand::supported("/literal", true),
     SlashCommand::supported("/rainbow", true),
     SlashCommand::supported("/spoiler", true),
+    SlashCommand::supported("/poll", true),
+    SlashCommand::supported("/vote", false),
     SlashCommand::supported("/jump", true),
     SlashCommand::supported("/top", false),
     SlashCommand::supported("/leave", false),
@@ -213,14 +219,14 @@ pub(crate) const SLASH_COMMANDS: &[SlashCommand] = &[
 /// Each entry marks the first `HELP_COMMANDS` index belonging to that group.
 pub(crate) const HELP_COMMAND_GROUPS: &[(usize, &str)] = &[
     (0, "Messaging"),
-    (8, "Navigation"),
-    (15, "Account management"),
-    (21, "Information"),
-    (27, "Message actions"),
-    (32, "Room actions"),
-    (39, "Verification"),
-    (41, "System"),
-    (47, "Pending"),
+    (9, "Navigation"),
+    (16, "Account management"),
+    (22, "Information"),
+    (28, "Message actions"),
+    (34, "Room actions"),
+    (41, "Verification"),
+    (43, "System"),
+    (49, "Pending"),
 ];
 
 pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
@@ -264,6 +270,11 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/send <path> [caption]",
         insert_text: "/send ",
         description: "upload a local file, tab-complete or drag-and-drop to fill path",
+    },
+    HelpCommand {
+        label: "/poll [question]",
+        insert_text: "/poll ",
+        description: "start a poll; opens a form for its answers and settings",
     },
     // ── Navigation ───────────────────────────────────────────────────────────
     HelpCommand {
@@ -378,6 +389,11 @@ pub(crate) const HELP_COMMANDS: &[HelpCommand] = &[
         label: "/unreact",
         insert_text: "/unreact",
         description: "withdraw one of your reactions",
+    },
+    HelpCommand {
+        label: "/vote",
+        insert_text: "/vote",
+        description: "vote in the selected or newest poll, withdraw your vote, or end the poll",
     },
     HelpCommand {
         label: "/reply",
@@ -623,6 +639,11 @@ pub fn parse(input: &str) -> Command {
             }
         }
         "spoiler" => Command::Invalid("/spoiler requires text to send".to_owned()),
+        "poll" => Command::Poll((!arg.is_empty()).then(|| arg.to_owned())),
+        "vote" if arg.is_empty() => Command::Vote,
+        "vote" => Command::Invalid(
+            "/vote takes no arguments; it opens the poll for you to choose an answer".to_owned(),
+        ),
         "jump" if !arg.is_empty() => match parse_date_to_ms(arg) {
             Some(ts) => Command::JumpToDate(ts),
             None => Command::Invalid(format!(

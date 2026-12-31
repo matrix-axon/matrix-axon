@@ -146,6 +146,7 @@ fn layout_digest(inputs: &LayoutInputs<'_>) -> u64 {
         event.media_caption().hash(&mut hasher);
         event.media_formatted_caption().hash(&mut hasher);
         event.membership_change().hash(&mut hasher);
+        event.poll.hash(&mut hasher);
     }
     sender_labels.hash(&mut hasher);
     width.hash(&mut hasher);

@@ -337,7 +337,7 @@ fn message(outcome: &KeywordOutcome, account: &str) -> String {
 
 /// Another client chose the text, so keep it from moving the cursor or
 /// reordering the line it is drawn on.
-fn shown(keyword: &str) -> String {
+pub(super) fn shown(keyword: &str) -> String {
     keyword
         .chars()
         .map(|ch| {
