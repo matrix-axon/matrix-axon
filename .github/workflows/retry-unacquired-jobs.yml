@@ -1,0 +1,47 @@
+# GitHub sometimes cancels a hosted job before any runner takes it:
+# "The job was not acquired by Runner of type hosted even after multiple
+# attempts". That job has no steps, and a plain re-run of every failed job
+# would also retry a compile failure. This workflow re-runs only the jobs
+# whose annotation is that acquisition message, for the workflows that request
+# a hosted Mac runner. After that check, one rerun-failed-jobs call re-runs
+# the acquisition jobs. A job cancelled or timed out for any other reason
+# blocks the retry, so a manual cancel is not started again.
+#
+# workflow_run uses the workflow file from the default branch, so the retry
+# starts only after this file is on main.
+
+name: Retry unacquired runner jobs
+
+on:
+  workflow_run:
+    workflows:
+      - Cross-platform build
+      - Desktop build
+      - Apple store build
+    types:
+      - completed
+
+permissions:
+  actions: write
+  checks: read
+  contents: read
+
+jobs:
+  retry:
+    name: Retry acquisition failures
+    if: >-
+      ${{ github.event.workflow_run.conclusion != 'success'
+      && github.event.workflow_run.head_repository.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Re-run jobs that never acquired a hosted runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: scripts/ci/retry-unacquired-jobs.sh

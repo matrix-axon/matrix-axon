@@ -551,7 +551,7 @@ class Agreement(unittest.TestCase):
             found = checker.check(root, spec)
         self.assertTrue(any("env must be" in problem for problem in found), found)
 
-    def test_cross_job_if_is_the_checks_input_only(self) -> None:
+    def test_cross_job_if_is_the_checks_input_and_skips_main(self) -> None:
         step = checker.Step(checker.CROSS, checker.CROSS_JOB, "Test")
         spec = self.spec_for(runner={"cargo-test": checker.Run((step,))})
         config = """\
@@ -565,7 +565,7 @@ class Agreement(unittest.TestCase):
             """\
             jobs:
               lint-fmt-test:
-                if: ${{ github.event.inputs.checks != 'false' }}
+                if: ${{ github.event.inputs.checks != 'false' && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
                 steps:
                   - name: Test
                     run: python3 scripts/ci/run-hook-entry.py cargo-test

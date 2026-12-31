@@ -154,6 +154,14 @@ jobs:
         shell: bash
         run: scripts/ci/test-web-e2e-main-status.sh
 
+      # Acquisition retries and the store-build xcode-27 guard decide from
+      # GitHub API responses, so they are tested against a fake gh.
+      - name: test release runner scripts
+        shell: bash
+        run: |
+          scripts/ci/test-retry-unacquired-jobs.sh
+          scripts/ci/test-refuse-xcode27-during-release.sh
+
       - name: rust-changed
         id: rust-changed
         shell: bash

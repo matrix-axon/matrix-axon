@@ -12,9 +12,10 @@ name: Cross-platform build
 #     floor in docs/install.md if it rises.
 #   - Windows (x86_64-pc-windows-msvc) — windows-latest, native
 #   - macOS, Intel + Apple Silicon (x86_64-apple-darwin, aarch64-apple-darwin)
-#     — xcode-27 (Apple Silicon), native, cross-compiling the Intel slice via rustup's
-#     macOS target support (Apple Silicon runners can build x86_64-apple-darwin
-#     without a separate SDK setup).
+#     — one xcode-27 job (Apple Silicon). The Intel slice is a cross-compile via
+#     rustup's macOS target support, so both archives come from one runner.
+#     Asking for two xcode-27 machines at tag time doubled the chance that one
+#     arch was cancelled with "not acquired by Runner of type hosted".
 #
 # Every dependency in the graph is rustls/aws-lc-rs (no OpenSSL, no native-tls)
 # and sqlx's Postgres driver is compiled in directly (no libpq), so there's no
@@ -27,12 +28,25 @@ name: Cross-platform build
 # source archives. We intentionally ship per-arch macOS binaries rather than
 # a lipo'd universal binary: it matches how the Windows/Linux zips are
 # already one-arch-per-file, and avoids a fat binary silently masking a
-# broken osxcross target for one architecture.
+# broken Intel cross-compile.
+#
+# A push to main runs the same platform builds and saves their Cargo caches
+# after those builds finish. A tag can restore a cache from main; it cannot
+# restore a cache saved by an earlier tag. Tag and dispatch runs restore and
+# do not save, so a release does not write another ~1 GB target/ tree into
+# the 10 GB cache cap.
+# A release merge is `chore: release …`. That push skips the xcode-27 warm:
+# release-plz tags the same commit, and the tag run cannot use a cache the
+# warm has not finished saving. The tag still builds MacOS.
+# lint-fmt-test stays off main pushes: lint-and-clippy.yml already runs that
+# gate on main.
 
 on:
   push:
+    branches:
+      - main
     tags:
-      - 'v*' 
+      - 'v*'
       - 'beta-*'
       - 'alpha-*'
   workflow_dispatch:
@@ -76,6 +90,14 @@ on:
 
 permissions:
   contents: read
+
+# Push and dispatch keep separate groups, so a merge to main does not cancel a
+# manual publish dispatched on main. A main cache warm is not cancelled by the
+# next merge either: a cancelled job saves nothing, and a cold macOS build can
+# take long enough that frequent merges would keep the first warm from finishing.
+concurrency:
+  group: cross-build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -160,7 +182,7 @@ jobs:
   lint-fmt-test:
     name: rustfmt, clippy, and test
     runs-on: ubuntu-latest
-    if: ${{ github.event.inputs.checks != 'false' }}
+    if: ${{ github.event.inputs.checks != 'false' && !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - name: checkout source code
         uses: actions/checkout@v7
@@ -174,7 +196,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Cache Cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -182,6 +204,7 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       # The rustfmt, rust-clippy, rustdoc, and cargo-test hook entries.
       - name: Check formatting
@@ -232,7 +255,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ~/.cargo/registry
@@ -240,6 +263,7 @@ jobs:
             target
           key: windows-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: windows-cargo-
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Download license disclosure artifact
         uses: actions/download-artifact@v8
@@ -328,16 +352,15 @@ jobs:
   macos:
     name: Build for MacOS (Intel and Silicon)
     needs: [generate-thirdparty, web-bundle]
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - target: x86_64-apple-darwin
-            arch: intel
-          - target: aarch64-apple-darwin
-            arch: silicon
     runs-on: xcode-27
-    if: ${{ github.event.inputs.macos != 'false' }}
+    timeout-minutes: 120
+    # A release merge tags this same commit. Skip the warm so the tag's
+    # MacOS job is not competing with it for an xcode-27 runner.
+    if: >-
+      ${{ github.event.inputs.macos != 'false'
+      && !(github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && startsWith(github.event.head_commit.message, 'chore: release ')) }}
     steps:
       - name: Add rustup/cargo home and local binaries to PATH
         run: |
@@ -355,17 +378,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Cache Cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ${{ env.CARGO_HOME }}/registry
             ${{ env.CARGO_HOME }}/git
             target
-          key: macos-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: macos-${{ matrix.target }}-cargo-
+          key: macos-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: macos-cargo-
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Download license disclosure artifact
         uses: actions/download-artifact@v8
@@ -380,45 +404,70 @@ jobs:
           path: web-dist
 
       # AXON_WEB_DIST makes a missing bundle a build error (ADR 0116).
-      - name: Build workspace (macOS native)
+      # Both slices are built here so the release asks for one xcode-27 runner.
+      # The zip names stay per-arch: Homebrew installs axon-*-macos-intel.zip
+      # and axon-*-macos-silicon.zip.
+      - name: Build and zip both macOS architectures
         env:
           AXON_WEB_DIST: ${{ github.workspace }}/web-dist
         run: |
-          rustup target add aarch64-apple-darwin
-          rustup target add x86_64-apple-darwin
-          cargo build --workspace --features axon-server/embed-web --target ${{ matrix.target }} ${{ env.RELEASE_FLAG }}
+          set -euo pipefail
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          build_arch() {
+            target=$1
+            arch=$2
+            cargo build --workspace --features axon-server/embed-web --target "$target" ${{ env.RELEASE_FLAG }}
+            scripts/assert-web-embedded.sh "target/${target}/${PROFILE_DIR}/axon-server" web-dist
+            bin=target/${target}/${PROFILE_DIR}
+            # Reverse-proxy site files for the web client ride with every server
+            # zip; the Homebrew formula installs them as documentation.
+            zip -j "target/axon-tui-macos-${arch}.zip" "$bin/axon-tui" build/THIRDPARTY LICENSE.md
+            zip -j "target/axon-server-macos-${arch}.zip" "$bin/axon-server" build/THIRDPARTY LICENSE.md packaging/proxy/axon-server.*
+            zip -j "target/axon-macos-${arch}.zip" "$bin/axon-server" "$bin/axon-tui" build/THIRDPARTY LICENSE.md packaging/proxy/axon-server.*
+          }
+          build_arch aarch64-apple-darwin silicon
+          build_arch x86_64-apple-darwin intel
 
-      - name: Assert the server carries the web client
-        run: scripts/assert-web-embedded.sh "target/${{ matrix.target }}/${{ env.PROFILE_DIR }}/axon-server" web-dist
-
-      - name: Zip binaries
-        run: |
-          BIN=target/${{ matrix.target }}/${{ env.PROFILE_DIR }}
-          # Reverse-proxy site files for the web client ride with every server
-          # zip; the Homebrew formula installs them as documentation.
-          zip -j target/axon-tui-macos-${{ matrix.arch }}.zip $BIN/axon-tui build/THIRDPARTY LICENSE.md
-          zip -j target/axon-server-macos-${{ matrix.arch }}.zip $BIN/axon-server build/THIRDPARTY LICENSE.md packaging/proxy/axon-server.*
-          zip -j target/axon-macos-${{ matrix.arch }}.zip $BIN/axon-server $BIN/axon-tui build/THIRDPARTY LICENSE.md packaging/proxy/axon-server.*
-
-      - name: Upload axon-tui artifact
+      - name: Upload axon-tui silicon artifact
         uses: actions/upload-artifact@v7
         with:
-          name: axon-tui-macos-${{ matrix.arch }}.zip
-          path: target/axon-tui-macos-${{ matrix.arch }}.zip
+          name: axon-tui-macos-silicon.zip
+          path: target/axon-tui-macos-silicon.zip
           if-no-files-found: error
 
-      - name: Upload axon-server artifact
+      - name: Upload axon-server silicon artifact
         uses: actions/upload-artifact@v7
         with:
-          name: axon-server-macos-${{ matrix.arch }}.zip
-          path: target/axon-server-macos-${{ matrix.arch }}.zip
+          name: axon-server-macos-silicon.zip
+          path: target/axon-server-macos-silicon.zip
           if-no-files-found: error
 
-      - name: Upload combined artifact
+      - name: Upload combined silicon artifact
         uses: actions/upload-artifact@v7
         with:
-          name: axon-macos-${{ matrix.arch }}.zip
-          path: target/axon-macos-${{ matrix.arch }}.zip
+          name: axon-macos-silicon.zip
+          path: target/axon-macos-silicon.zip
+          if-no-files-found: error
+
+      - name: Upload axon-tui intel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: axon-tui-macos-intel.zip
+          path: target/axon-tui-macos-intel.zip
+          if-no-files-found: error
+
+      - name: Upload axon-server intel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: axon-server-macos-intel.zip
+          path: target/axon-server-macos-intel.zip
+          if-no-files-found: error
+
+      - name: Upload combined intel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: axon-macos-intel.zip
+          path: target/axon-macos-intel.zip
           if-no-files-found: error
 
   linux:
@@ -456,7 +505,7 @@ jobs:
       # another image's glibc would be reused as-is, and could carry binaries
       # linked against the wrong glibc. The literal matches `runs-on` above.
       - name: Cache Cargo registry and build
-        uses: actions/cache@v6
+        uses: ./.github/actions/cargo-cache
         with:
           path: |
             ${{ env.CARGO_HOME }}/registry
@@ -464,6 +513,7 @@ jobs:
             target
           key: linux-ubuntu-22.04-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: linux-ubuntu-22.04-cargo-
+          save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Download license disclosure artifact
         uses: actions/download-artifact@v8
