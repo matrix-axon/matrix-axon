@@ -28,7 +28,8 @@ on:
     # A push to main compiles the shell and saves the Cargo caches a tag can
     # restore. It does not bundle, sign, or notarize. A manual run on main
     # still builds the installers. A tag cannot restore another tag's cache,
-    # and a tag run restores without saving.
+    # and a tag run restores without saving. A release merge skips the
+    # xcode-27 warm: the tag run cannot use a cache that warm has not saved.
     branches:
       - main
     tags:
@@ -50,6 +51,8 @@ on:
       # request that edits only the runner must still run them.
       - 'scripts/ci/run-hook-entry.py'
       - '.github/actions/tauri-build/**'
+      # `checks` restores and saves through this action.
+      - '.github/actions/cargo-cache/**'
       # `checks` compiles the frontend the crate embeds, so the JS half of the
       # shell (`@tauri-apps/*`) is an input to it.
       - 'clients/web/package.json'
@@ -525,9 +528,14 @@ jobs:
     needs: checks
     runs-on: xcode-27
     timeout-minutes: 60
+    # A release merge tags this same commit. Skip the warm so the tag's
+    # macOS job is not competing with it for an xcode-27 runner.
     if: >-
       ${{ github.event_name != 'pull_request'
-      && github.event.inputs.macos != 'false' }}
+      && github.event.inputs.macos != 'false'
+      && !(github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && startsWith(github.event.head_commit.message, 'chore: release ')) }}
     env:
       # A push to main only warms the cache. A dispatch on main still bundles.
       CACHE_WARM: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}

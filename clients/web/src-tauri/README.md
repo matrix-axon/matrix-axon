@@ -581,10 +581,10 @@ after that you can pick any branch to run it from. And it runs one at a time: a
 build uploaded minutes ago may not be listed by App Store Connect yet, so two runs
 choosing `auto` together could be given the same number.
 
-Leave `runner` at `macos-26` during a release. The shipping Mac jobs request
-`xcode-27`, and a store build on that label while a `v*`, `beta-*`, or `alpha-*`
-tag is building is refused. Dispatch `xcode-27` after those runs finish, or use
-`macos-26`.
+Leave `runner` at `macos-26` during a release.
+The shipping Mac jobs request `xcode-27`.
+A store build on that label is refused while a `v[0-9]*`, `beta-*`, or `alpha-*` tag is building.
+Dispatch `xcode-27` after those runs finish, or use `macos-26`.
 
 A store build has no unsigned form, so unlike `desktop-build.yml` this does not
 sign "by presence". Its first step names the secrets that are missing and stops.

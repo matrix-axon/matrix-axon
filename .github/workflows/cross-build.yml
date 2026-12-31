@@ -35,6 +35,9 @@ name: Cross-platform build
 # restore a cache saved by an earlier tag. Tag and dispatch runs restore and
 # do not save, so a release does not write another ~1 GB target/ tree into
 # the 10 GB cache cap.
+# A release merge is `chore: release …`. That push skips the xcode-27 warm:
+# release-plz tags the same commit, and the tag run cannot use a cache the
+# warm has not finished saving. The tag still builds MacOS.
 # lint-fmt-test stays off main pushes: lint-and-clippy.yml already runs that
 # gate on main.
 
@@ -351,7 +354,13 @@ jobs:
     needs: [generate-thirdparty, web-bundle]
     runs-on: xcode-27
     timeout-minutes: 120
-    if: ${{ github.event.inputs.macos != 'false' }}
+    # A release merge tags this same commit. Skip the warm so the tag's
+    # MacOS job is not competing with it for an xcode-27 runner.
+    if: >-
+      ${{ github.event.inputs.macos != 'false'
+      && !(github.event_name == 'push'
+      && github.ref == 'refs/heads/main'
+      && startsWith(github.event.head_commit.message, 'chore: release ')) }}
     steps:
       - name: Add rustup/cargo home and local binaries to PATH
         run: |
