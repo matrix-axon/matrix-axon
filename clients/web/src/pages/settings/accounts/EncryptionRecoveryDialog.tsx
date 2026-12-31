@@ -38,7 +38,8 @@ const IDENTITY_UNAVAILABLE =
   'the required cross-signing identity is unavailable'
 const BACKUP_UNAVAILABLE = 'this device cannot use the existing key backup'
 
-// An approval given to the right account lets the reset through at once.
+// The homeserver accepts an approval for the right account at once, but Axon
+// then has more to do before it answers, so this is a hint and not a verdict.
 const APPROVAL_HINT_MS = 8_000
 
 function secondsRemaining(deadline: number | null, now: number): number {
@@ -635,11 +636,11 @@ export function EncryptionRecoveryDialog({
           )}
           {approvalSlow && (
             <p role="status">
-              This is taking longer than usual. If the approval page was signed
-              in as another account, that account was approved instead of{' '}
-              <strong>{userId}</strong>. Sign in there as{' '}
-              <strong>{userId}</strong> and approve again. Axon waits up to two
-              minutes for the approval.
+              This is taking longer than usual. If you approved as{' '}
+              <strong>{userId}</strong>, Axon may still be finishing. If the
+              approval page was signed in as another account, that account was
+              approved instead. Sign in there as <strong>{userId}</strong> and
+              approve again. Axon waits up to two minutes for the approval.
             </p>
           )}
           {axonSignIn ? (

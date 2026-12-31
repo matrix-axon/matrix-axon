@@ -14,7 +14,7 @@ import type {
   EncryptionRecoveryRequest,
   EncryptionRecoveryResponse,
 } from '../../../api/encryption-recovery'
-import { NativeSignInCancelled } from '../../../platform'
+import { NativeSignInCancelled, type Platform } from '../../../platform'
 import {
   ServicesContext,
   type EncryptionRecoveryTarget,
@@ -52,8 +52,10 @@ function openDialog(
   handle: (request: EncryptionRecoveryRequest) => Response | Promise<Response>,
   mode: EncryptionRecoveryTarget['mode'] = 'setup',
   intent: Partial<EncryptionRecoveryTarget> = {},
+  platform: Partial<Platform> = {},
 ) {
-  const services = testServices()
+  const base = testServices()
+  const services = { ...base, platform: { ...base.platform, ...platform } }
   const requests: EncryptionRecoveryRequest[] = []
   services.encryptionRecovery.value = { ...target, mode, ...intent }
   server.use(
@@ -264,9 +266,10 @@ it('names the account to approve as, and says when its approval has not arrived'
   } finally {
     vi.useRealTimers()
   }
-  expect(screen.getByText(/taking longer than usual/).textContent).toContain(
-    target.userId,
-  )
+  const notice = screen.getByText(/taking longer than usual/).textContent
+  expect(notice).toContain(target.userId)
+  // The approval may have been right, with Axon still finishing.
+  expect(notice).toContain('Axon may still be finishing')
   // The link stays usable, because a late approval still counts.
   expect(screen.getByRole('link', { name: 'Open approval page' })).toBeTruthy()
 
@@ -277,6 +280,34 @@ it('names the account to approve as, and says when its approval has not arrived'
   expect(alert.textContent).toContain(target.userId)
   expect(screen.queryByText(/taking longer than usual/)).toBeNull()
   expect(screen.queryByRole('link')).toBeNull()
+})
+
+it('opens the approval page again from a packaged app while Axon waits', async () => {
+  const openExternal = vi.fn(() => Promise.resolve())
+  const approvalUrl = 'https://login.example.org/approve'
+  let finish!: (response: Response) => void
+  const { requests } = openDialog(
+    (request) =>
+      request.action === 'setup'
+        ? result({ status: 'oauth', approval_url: approvalUrl, ...flow })
+        : new Promise<Response>((resolve) => (finish = resolve)),
+    'setup',
+    {},
+    { openExternal },
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Set up', exact: true }))
+  const open = await screen.findByRole('button', { name: 'Open approval page' })
+  fireEvent.click(open)
+  expect(openExternal).toHaveBeenCalledTimes(1)
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Continue after approval' }),
+  )
+  await waitFor(() => expect(requests).toHaveLength(2))
+  expect(screen.getByText(/^Working/)).toBeTruthy()
+  fireEvent.click(open)
+  expect(openExternal.mock.calls).toEqual([[approvalUrl], [approvalUrl]])
+  finish(result({ status: 'complete', recovery_key: key }))
+  expect(await screen.findByText(key)).toBeTruthy()
 })
 
 it('does not blame an approval while a password is checked', async () => {
