@@ -89,6 +89,12 @@ export function parseEmojiPacks(
       event_id: text(pack.event_id, 2048),
       display_name: text(pack.display_name, 256),
       avatar_url: null,
+      // Older servers send neither field; nothing reads them yet.
+      source:
+        (['personal', 'enabled', 'room', 'space'] as const).find(
+          (source) => source === pack.source,
+        ) ?? (pack.room_id === null ? 'personal' : 'room'),
+      enabled: pack.enabled === true,
       images,
       partial: packPartial,
     })

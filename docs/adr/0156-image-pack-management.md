@@ -1,6 +1,7 @@
 # ADR 0156 — Create, import and enable image packs
 
-**Status:** Proposed.
+**Status:** Accepted ([PR 1748](https://github.com/matrix-axon/matrix-axon/pull/1748)).
+Tracked in [issue 1762](https://github.com/matrix-axon/matrix-axon/issues/1762).
 Builds on [ADR 0124](0124-isolated-image-pack-sync.md) (image-pack sync) and [ADR 0126](0126-room-detail-acquisition-and-coverage.md) (`room_details.changed`).
 Amends [ADR 0148](0148-web-settings-subpages.md), which split Settings into four pages, by adding a fifth (section 7).
 

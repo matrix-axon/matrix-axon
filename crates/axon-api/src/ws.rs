@@ -28,7 +28,8 @@
 //! `media_send.updated` carries an asynchronous media send's committed
 //! status (ADR 0143 section 3).
 //! `account_data.changed` carries persisted Matrix account data (`m.tag`,
-//! `m.direct`, …; ADR 0103). `preferences.changed` carries instance-wide
+//! `m.direct`, …; ADR 0103), including the image-pack types on which clients
+//! drop cached packs (ADR 0156). `preferences.changed` carries instance-wide
 //! preference writes (`space_order`, `message_gestures`).
 //! `notification_settings.changed` names an account whose push rules changed,
 //! from any client, or whose rooms' modes in the room list did, so open
@@ -334,9 +335,11 @@ struct RoomDetailsFramePayload {
     /// `identity_changes` (`GET …/info`), `space_graph` (the account's
     /// `GET …/spaces/graph`), `space_browse` (the root's
     /// `GET …/space/browse` and the account's cached discovered memberships),
-    /// `pinned` (`GET …/pinned`) and `members` (`GET …/members/page`), in that order.
-    /// Clients ignore values they do not know. Route `space_graph` by the
-    /// envelope's account ID alone. Its room ID names one affected room.
+    /// `pinned` (`GET …/pinned`), `members` (`GET …/members/page`) and
+    /// `image_packs` (`GET …/emoji-packs`), in that order.
+    /// Clients ignore values they do not know. Route `space_graph` and
+    /// `image_packs` by the envelope's account ID alone: a pack in one room
+    /// can be enabled in all of them. Their room ID names one affected room.
     sources: Vec<&'static str>,
 }
 
@@ -353,6 +356,7 @@ fn room_detail_source(source: RoomDetailSource) -> &'static str {
         RoomDetailSource::SpaceBrowse => "space_browse",
         RoomDetailSource::Pinned => "pinned",
         RoomDetailSource::Members => "members",
+        RoomDetailSource::ImagePacks => "image_packs",
     }
 }
 
@@ -483,7 +487,7 @@ impl From<InviteRemovedFrame> for InviteRemovedFramePayload {
 const ACCOUNT_DATA_CHANGED: &str = "account_data.changed";
 
 /// Wire payload for `account_data.changed`. `room_id` is omitted for global
-/// account data (`m.direct`).
+/// account data (`m.direct`, and the image-pack types of ADR 0156).
 #[derive(Debug, Serialize)]
 struct AccountDataFramePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1175,6 +1179,7 @@ mod tests {
             account_id,
             room_id: "!r:localhost".to_owned(),
             sources: [
+                RoomDetailSource::ImagePacks,
                 RoomDetailSource::Members,
                 RoomDetailSource::Pinned,
                 RoomDetailSource::SpaceBrowse,
@@ -1192,7 +1197,7 @@ mod tests {
         assert_eq!(v["account_id"], account_id.to_string());
         assert_eq!(
             v["payload"],
-            serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse", "pinned", "members"]})
+            serde_json::json!({"room_id": "!r:localhost", "sources": ["metadata", "member_counts", "homeserver_details", "space_hierarchy", "discovery", "identity_changes", "space_graph", "space_browse", "pinned", "members", "image_packs"]})
         );
     }
 

@@ -199,3 +199,31 @@ it('keeps non-token legacy names out of shortcode completions', () => {
     imageShortcodeSuggestions(packs, 'AD').map((match) => match.value),
   ).toEqual([':adam:'])
 })
+
+it('keeps why a pack is offered, and reads servers that do not say', () => {
+  const pack = (room_id: string | null, rest: object = {}) => ({
+    room_id,
+    state_key: room_id === null ? null : '',
+    event_type:
+      room_id === null ? 'im.ponies.user_emotes' : 'm.room.image_pack',
+    images: [image()],
+    ...rest,
+  })
+  const { packs, partial } = parseEmojiPacks({
+    packs: [
+      pack('!a:hs', { source: 'enabled', enabled: true }),
+      pack('!b:hs', { source: 'space', enabled: false }),
+      pack(null),
+      pack('!c:hs'),
+      pack('!d:hs', { source: 'later', enabled: 'yes' }),
+    ],
+  })
+  expect(partial).toBe(false)
+  expect(packs.map((p) => [p.source, p.enabled])).toEqual([
+    ['enabled', true],
+    ['space', false],
+    ['personal', false],
+    ['room', false],
+    ['room', false],
+  ])
+})

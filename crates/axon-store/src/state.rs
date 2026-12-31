@@ -539,8 +539,9 @@ impl Store {
         Ok(rooms)
     }
 
-    /// Match a live redaction target against a fixed set of singleton types
-    /// and keyed space links or an unredacted member tuple.
+    /// Match a live redaction target against a fixed set of singleton types,
+    /// keyed space links and image packs, or an unredacted member tuple. The
+    /// keyed types are probed apart so that each uses its own partial index.
     pub async fn is_state_reconciliation_target(
         &self,
         account_id: Uuid,
@@ -555,6 +556,9 @@ impl Store {
              OR EXISTS (SELECT 1 FROM room_state \
              WHERE account_id = $1 AND room_id = $2 AND event_id = $3 \
                AND event_type IN ('m.space.child', 'm.space.parent')) \
+             OR EXISTS (SELECT 1 FROM room_state \
+             WHERE account_id = $1 AND room_id = $2 AND event_id = $3 \
+               AND event_type IN ('m.room.image_pack', 'im.ponies.room_emotes')) \
              OR EXISTS (SELECT 1 FROM room_state \
              WHERE account_id = $1 AND room_id = $2 AND event_id = $3 \
                AND event_type = 'm.room.member' AND redacted IS DISTINCT FROM true)
@@ -621,7 +625,7 @@ impl Store {
         Ok(changed)
     }
 
-    /// A bounded page of current singleton or keyed space tuples of
+    /// A bounded page of current singleton, space-link or image-pack tuples of
     /// `event_types` targeted by a known redaction, with that redaction's
     /// raw event. Repair uses it for state the SDK cache never held (ADR 0126):
     /// the caller applies the same redaction the SDK store would have applied.
@@ -645,7 +649,8 @@ impl Store {
                  ORDER BY rr.id LIMIT 1\
              ) r \
              WHERE s.account_id = $1 AND s.room_id = $2 \
-               AND (s.state_key = '' OR s.event_type IN ('m.space.child', 'm.space.parent')) \
+               AND (s.state_key = '' OR s.event_type IN ('m.space.child', 'm.space.parent', \
+                    'm.room.image_pack', 'im.ponies.room_emotes')) \
                AND (s.event_type, s.state_key) > ($4, $5) \
                AND s.event_type = ANY($3) AND s.redacted IS DISTINCT FROM true \
                AND COALESCE(octet_length(s.content::text), 0) <= 131072 \

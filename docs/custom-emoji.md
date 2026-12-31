@@ -1,6 +1,6 @@
 # Custom emoji discovery
 
-Axon exposes the current room's emoji packs, joined canonical ancestor spaces' packs, and the account's personal pack through:
+Axon exposes the account's personal pack, the packs the user enabled in every room, the current room's packs, and joined canonical ancestor spaces' packs through:
 
 ```text
 GET /v1/accounts/{account_id}/rooms/{room_id}/emoji-packs
@@ -8,8 +8,13 @@ GET /v1/accounts/{account_id}/rooms/{room_id}/emoji-packs
 
 This is a read of the sync cache, requiring an active account and positive joined membership in the addressed room.
 It includes stable `m.room.image_pack` state, legacy `im.ponies.room_emotes` state, and the legacy `im.ponies.user_emotes` personal account-data pack.
-Personal packs come first, followed by current-room packs and then canonical ancestors from nearest to furthest.
-Within each room, packs follow deterministic event-type/state-key order.
+The personal pack comes first, followed by enabled packs, current-room packs and then canonical ancestors from nearest to furthest.
+Enabled packs follow room ID and then state key, by codepoint.
+Within the current room and each ancestor, packs follow deterministic event-type/state-key order.
+A pack that qualifies more than once appears only the first time, so the current room's own pack appears among the enabled ones when the user has enabled it.
+Each pack's `source` says why it is offered: `personal`, `enabled`, `room` or `space`.
+`enabled` is true for packs in the enabled list, and false for the personal pack, which is offered everywhere without being listed.
+`attribution` is the pack's own credit line, as untrusted plain text of at most 1,024 bytes.
 A stable room tuple supersedes the legacy tuple with the same state key, even when the stable tuple has been cleared or redacted.
 Pack identity is its source type, room ID, and state key; shortcode collisions across packs are preserved.
 Missing pack display names or avatars remain null; a client may fall back to the source room's name/avatar or a personal-pack label.
@@ -21,8 +26,17 @@ If several locally valid canonical parents exist, the lexicographically lowest r
 Traversal stops at 16 ancestors or a cycle and marks the response partial if that prevents further traversal.
 An ancestor appears once, preserving its own source room ID and pack identities.
 All inherited packs share the existing pack and image budgets with personal and current-room packs.
-Subscribed packs from other rooms are not included in this version.
-Creating or editing packs is also outside this API.
+Creating or editing packs is outside this API.
+
+### Enabled packs
+
+A user enables a room's pack everywhere through global account data ([ADR 0156](adr/0156-image-pack-management.md) section 3).
+Axon reads `m.image_pack.rooms` if the account has it, even when it enables nothing, and otherwise the legacy `im.ponies.emote_rooms`.
+Both map `rooms` to room IDs, then state keys, then an object.
+At most 256 entries are examined, in room-ID and state-key order; more than that marks the result partial.
+An entry whose value is not an object enables nothing, and neither does a room with no state keys.
+Packs in rooms the user is not joined to are skipped without marking the result partial.
+The list names no event type, so the stable-over-legacy rule above decides which pack it means.
 
 The integration tests cover personal and room packs together, standalone legacy room packs, and stable room packs at different state keys.
 They exercise empty and named state keys, multiple packs in one room, identical shortcodes with different images across packs, missing optional metadata, and pack-level versus per-image usage.
@@ -65,6 +79,7 @@ Mixed-use images appear in both modes; the default response stays compatible wit
 Per-image `usage`, when present, overrides the pack's usage; absent or empty usage permits both emoticons and stickers.
 Malformed image entries are skipped without losing valid siblings.
 An empty object clears a pack without marking it partial.
+A pack with no `images` key, which Cinny writes before adding any, is empty in the same way; an `images` value that is not an object is invalid.
 Within one pack, names that collide after trimming retain the first usable entry in deterministic source-key order and mark the pack partial.
 Shortcodes and descriptions are untrusted plain text and must never be interpreted as HTML.
 Images and pack avatars must be structurally valid MXC URIs of at most 2,048 UTF-8 bytes.
@@ -74,13 +89,27 @@ Display names and descriptions are capped at 256 and 1,024 bytes respectively.
 Each source is capped at 128 KiB of stored JSONB or rendered JSON in PostgreSQL before transfer and JSON decoding.
 The size result is computed once per candidate; checking rendered size as well prevents compressed oversized JSON from bypassing the limit.
 At most 66 source candidates are examined from one database snapshot, and at most 64 nonempty room packs and one personal pack are exposed, with at most 512 entries examined per pack and 1,000 images returned overall.
+Enabled packs count toward the 64.
+These three limits are not spent in the order packs are returned in.
+They go to the personal pack, the current room, enabled packs and then spaces, so enabled packs never push out the current room's own, but can push out a space's.
 The top-level or per-pack `partial` flag reports skipped invalid/oversized content or truncation, including the source-candidate scan limit.
 Cleared packs and packs without images for the requested usage do not consume the returned-pack budget.
 Spending the image budget only reports truncation when a later examined source actually has images for that usage.
-The last returned pack is marked partial if its images were truncated; subsequent packs are omitted once the overall image budget is exhausted.
+The last pack to receive images is marked partial if they were truncated; packs after it in that spending order are omitted.
 Membership authorization, relationship validation, ancestor traversal, and pack discovery use one database statement snapshot.
 An empty result does not prove absence upstream while initial sync is incomplete.
 Consumers should re-read when opening the picker and after reconnecting.
+
+A client that caches packs drops all of an account's cached packs on any of these frames, since a pack in one room may be enabled in every other:
+
+| Frame                  | When                                                                                                                        |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `room_details.changed` | `sources` names `image_packs`: a pack in the room was stored, replaced, cleared or redacted                                 |
+| `room_details.changed` | `sources` names `space_graph`: the account joined or left a room, or a space link or the evidence for one changed           |
+| `account_data.changed` | `event_type` is `m.image_pack.rooms`, `im.ponies.emote_rooms` or `im.ponies.user_emotes`: the enabled list or personal pack |
+
+The homeserver does not send a pack again when it is redacted.
+The [redaction repair worker](room-metadata.md) applies the stored redaction to the pack, usually within seconds, and then announces it.
 
 The SDK UI room list does not request image-pack state and does not expose configuration to add required state.
 Axon therefore runs one additional state-only Simplified Sliding Sync connection per active account run, requesting both room-pack types with all state keys in batches of 100 rooms and no timeline events.
@@ -193,7 +222,8 @@ When multiple claims fail at different stages, the reason identifies the furthes
 Additional evidence queries run only while the store DEBUG diagnostic is enabled, and do not change discovery results.
 
 `selected image pack` identifies each returned source room/event, selected image count, images filtered by emoji/sticker usage, and partial content.
-`image pack discovery completed` records fetched source count, returned pack/image counts, invalid source count, usage-filtered image count, partial status, and total elapsed milliseconds.
+It also names the pack's `source`.
+`image pack discovery completed` records fetched source count, returned pack/image counts, enabled pack count, invalid source count, usage-filtered image count, partial status, and total elapsed milliseconds.
 These records help distinguish missing inheritance, usage filtering, malformed packs, and response limits.
 
 Sync DEBUG records identify worker startup/shutdown, per-room projection attempts and malformed/ignored event counts, and hydration/update/recovery progress with room/state counts, requested/next room ranges, and request/processing durations.

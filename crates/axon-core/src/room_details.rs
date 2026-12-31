@@ -55,6 +55,10 @@ pub enum RoomDetailSource {
     Pinned,
     /// Membership or roles changed, or an observed member refresh ended.
     Members,
+    /// `GET …/emoji-packs`, in every room of the frame's account: an image
+    /// pack in the frame's room was stored, replaced, or redacted, and a user
+    /// can have enabled it everywhere (ADR 0156 section 4).
+    ImagePacks,
 }
 
 /// The order an absence job confirms a room's missing metadata types (ADR

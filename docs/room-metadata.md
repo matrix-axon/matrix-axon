@@ -103,7 +103,7 @@ A raw timeline redaction alone never establishes that the sender was authorized 
 This also avoids withholding legitimate protected fields in pre-migration rows that already contain a redacted form.
 
 A bounded worker reconciles redacted state into the shared `room_state` projection.
-It checks the eight metadata types plus name, topic, avatar, tombstone and pins, as well as space links and member events.
+It checks the eight metadata types plus name, topic, avatar, tombstone and pins, as well as space links, image packs and member events.
 Live redactions enqueue a hint when the target event ID matches a current tuple of one of these types in the same account and room.
 The filter uses indexed lookups with a two-second deadline and conservatively queues a hint on failure.
 Marker-free singleton state writes check only their own SDK cache entry and enqueue a hint if that same event is already redacted there.
@@ -603,6 +603,7 @@ A `room_details.changed` WebSocket frame tells a client which room or account re
 | `space_browse`       | `GET …/space/browse`       | An explicit nested crawl updated the frame's joined root. Re-read `GET …/spaces/discovered` for cached sidebar memberships.                                                      |
 | `pinned`             | `GET …/pinned`             | The room's stored `m.room.pinned_events` singleton changed.                                                                                                                      |
 | `members`            | `GET …/members/page`       | A winning membership, snapshot or role input changed, or an observed refresh ended or was evicted.                                                                               |
+| `image_packs`        | `GET …/emoji-packs`        | An image pack in the frame's room was stored, replaced, cleared or redacted. Drop cached packs for every room of the account ([custom emoji](custom-emoji.md)).                  |
 
 An acquisition job also publishes its source when it ends if a read reported it as `queued` or `running`, so a panel showing a refresh in progress learns it finished even when nothing changed.
 A job dropped from a full queue publishes its source only if a read had seen it.

@@ -5,6 +5,11 @@ use serde_json::Value;
 
 pub const ROOM_PACK_TYPES: [&str; 2] = ["m.room.image_pack", "im.ponies.room_emotes"];
 pub const PERSONAL_PACK_TYPE: &str = "im.ponies.user_emotes";
+/// Global account data naming the room packs a user has enabled in every
+/// room. The stable list wins over the legacy one whenever the account has it.
+pub const ENABLED_PACKS_TYPES: [&str; 2] = ["m.image_pack.rooms", "im.ponies.emote_rooms"];
+/// Entries examined in the enabled list, valid or not.
+pub const MAX_ENABLED_PACKS: usize = 256;
 pub const MAX_PACK_BYTES: usize = 131_072;
 pub const MAX_PACK_IMAGES: usize = 512;
 pub const MAX_ROOM_PACKS: usize = 64;
@@ -18,6 +23,8 @@ pub const SHORTCODE_TRIM_CHARS: &str = concat!(
 pub struct ImagePack {
     pub display_name: Option<String>,
     pub avatar_url: Option<String>,
+    /// Untrusted text crediting the pack's creator or source.
+    pub attribution: Option<String>,
     pub images: Vec<PackImage>,
     /// Malformed entries were skipped, or a resource limit was reached.
     pub partial: bool,
@@ -31,6 +38,16 @@ pub struct PackImage {
     pub emoticon: bool,
     pub sticker: bool,
     pub info: Option<Value>,
+}
+
+/// Whether room state of this type holds an image pack.
+pub fn is_room_pack_type(event_type: &str) -> bool {
+    ROOM_PACK_TYPES.contains(&event_type)
+}
+
+/// Whether account data of this type changes which packs a user is offered.
+pub fn is_pack_account_data_type(event_type: &str) -> bool {
+    event_type == PERSONAL_PACK_TYPE || ENABLED_PACKS_TYPES.contains(&event_type)
 }
 
 /// A standalone sticker send. `info` is a bounded ImageInfo object, not
@@ -115,12 +132,12 @@ fn image_usage(value: Option<&Value>) -> Option<(bool, bool)> {
 /// The caller must enforce MAX_PACK_BYTES before transferring/decoding JSON.
 /// Unknown fields are discarded. Invalid images cannot authorize media fetches.
 pub fn parse_image_pack(content: &Value) -> Option<ImagePack> {
-    // An empty object is the protocol's normal way to clear a pack.
+    // An empty object is the protocol's normal way to clear a pack. Cinny also
+    // creates a pack without `images` before adding any, so that is empty too.
     let empty = serde_json::Map::new();
-    let images = if content.as_object().is_some_and(|object| object.is_empty()) {
-        &empty
-    } else {
-        content.get("images")?.as_object()?
+    let images = match content.as_object()?.get("images") {
+        None => &empty,
+        Some(images) => images.as_object()?,
     };
     let mut names = std::collections::HashSet::new();
     let metadata = content.get("pack");
@@ -128,6 +145,7 @@ pub fn parse_image_pack(content: &Value) -> Option<ImagePack> {
     let mut pack = ImagePack {
         display_name: text(metadata.and_then(|p| p.get("display_name")), 256),
         avatar_url: mxc(metadata.and_then(|p| p.get("avatar_url"))),
+        attribution: text(metadata.and_then(|p| p.get("attribution")), 1024),
         images: Vec::new(),
         partial: images.len() > MAX_PACK_IMAGES,
     };
@@ -210,7 +228,7 @@ mod tests {
     #[test]
     fn parses_personal_pack_shape_seen_in_production() {
         let pack = parse_image_pack(&json!({
-            "pack": {"display_name": "Adam"},
+            "pack": {"display_name": "Adam", "attribution": "Drawn by Adam"},
             "images": {
                 "adam": {"body": "adam", "url": "mxc://example.org/adam", "usage": ["sticker", "emoticon"]},
                 "allthethings": {"url": "mxc://example.org/allthethings"},
@@ -218,6 +236,7 @@ mod tests {
             }
         })).unwrap();
         assert_eq!(pack.display_name.as_deref(), Some("Adam"));
+        assert_eq!(pack.attribution.as_deref(), Some("Drawn by Adam"));
         assert_eq!(
             pack.images
                 .iter()
@@ -274,7 +293,14 @@ mod tests {
         let cleared = parse_image_pack(&json!({})).unwrap();
         assert!(cleared.images.is_empty());
         assert!(!cleared.partial);
-        assert!(parse_image_pack(&json!({"pack": {}})).is_none());
+        // Cinny's new packs have metadata but no `images` yet.
+        let new = parse_image_pack(&json!({"pack": {"display_name": "New"}})).unwrap();
+        assert_eq!(new.display_name.as_deref(), Some("New"));
+        assert!(new.images.is_empty());
+        assert!(!new.partial);
+        for invalid in [json!({"images": null}), json!([]), json!("x"), json!(null)] {
+            assert!(parse_image_pack(&invalid).is_none(), "{invalid}");
+        }
         let pack = parse_image_pack(&json!({"images": {
             "wave": {"url": "mxc://example.org/first"},
             "\u{a0}wave": {"url": "mxc://example.org/second"}

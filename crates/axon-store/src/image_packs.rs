@@ -1,6 +1,6 @@
 //! Bounded image-pack snapshots and account-scoped preview authorization.
 
-use axon_core::image_pack::{parse_image_pack, MAX_PACK_BYTES, MAX_ROOM_PACKS};
+use axon_core::image_pack::{parse_image_pack, MAX_ENABLED_PACKS, MAX_PACK_BYTES, MAX_ROOM_PACKS};
 use serde_json::Value;
 use sqlx_core::row::Row;
 use uuid::Uuid;
@@ -17,13 +17,22 @@ pub struct ImagePackRow {
     pub event_id: Option<String>,
     pub content: Option<Value>,
     pub oversized: bool,
+    /// The account's enabled list names this pack.
+    pub enabled: bool,
+    /// Steps up the canonical chain from the addressed room, which is 0.
+    /// None for a personal pack, and for a pack offered only as enabled.
+    pub depth: Option<i32>,
 }
 
 /// Discovery metadata shares the same database snapshot as the pack rows.
 #[derive(Debug)]
 pub struct ImagePackSnapshot {
+    /// In the order the response limits are spent (ADR 0156 section 3), which
+    /// is not the order packs are offered in: the personal pack, the addressed
+    /// room's, the enabled packs, then its spaces' from nearest to furthest.
     pub rows: Vec<ImagePackRow>,
-    /// A cycle, ancestor depth limit, or bounded source scan omitted candidates.
+    /// A cycle, ancestor depth limit, enabled-list limit, or bounded source
+    /// scan omitted candidates.
     pub partial: bool,
 }
 
@@ -76,6 +85,33 @@ const ANCESTORS: &str = r#",
         SELECT room_id,depth FROM ancestry WHERE depth<={max_ancestors} AND NOT cycle
     ), hierarchy_status AS (
         SELECT EXISTS(SELECT 1 FROM ancestry WHERE depth={max_depth} OR cycle) AS partial
+    )
+"#;
+
+// The packs the user enabled in every room (ADR 0156 section 3). An existing
+// stable list decides alone, even when it is empty. The entry limit applies in
+// codepoint order before validity, so a hostile or broken list stays bounded;
+// one entry past it is kept to tell that something was left out. The list names
+// state keys and not event types; SOURCES has already picked stable over legacy.
+const ENABLED: &str = r#",
+    enabled_list AS (
+        SELECT content->'rooms' AS rooms FROM account_data
+        WHERE account_id=$1 AND room_id=''
+            AND event_type IN ('m.image_pack.rooms','im.ponies.emote_rooms')
+        ORDER BY event_type='m.image_pack.rooms' DESC LIMIT 1
+    ), enabled_entries AS MATERIALIZED (
+        SELECT room.key AS room_id, pack.key AS state_key,
+               jsonb_typeof(pack.value)='object' AS valid,
+               row_number() OVER (ORDER BY room.key COLLATE "C", pack.key COLLATE "C") AS position
+        FROM enabled_list
+        CROSS JOIN LATERAL jsonb_each(
+            CASE WHEN jsonb_typeof(rooms)='object' THEN rooms ELSE '{}'::jsonb END) room
+        CROSS JOIN LATERAL jsonb_each(
+            CASE WHEN jsonb_typeof(room.value)='object' THEN room.value ELSE '{}'::jsonb END) pack
+        ORDER BY position LIMIT {max_enabled} + 1
+    ), enabled AS (
+        SELECT room_id,state_key FROM enabled_entries
+        WHERE valid AND position<={max_enabled}
     )
 "#;
 
@@ -152,8 +188,10 @@ impl Store {
         Ok(joined.then_some(ImagePackSnapshot { rows, partial }))
     }
 
-    // Keep each transfer bounded, but allow authorization to continue past
-    // sticker-only or invalid matching packs. A cursor avoids OFFSET rescans.
+    // Only the selected page is measured and transferred: an enabled list can
+    // name hundreds of large packs. Keep each transfer bounded, but allow
+    // authorization to continue past sticker-only or invalid matching packs.
+    // A cursor avoids OFFSET rescans.
     async fn image_pack_source_page(
         &self,
         account_id: Uuid,
@@ -171,6 +209,11 @@ impl Store {
         } else {
             String::new()
         };
+        let enabled = if room_id.is_some() {
+            ENABLED.replace("{max_enabled}", &MAX_ENABLED_PACKS.to_string())
+        } else {
+            String::new()
+        };
         let diagnostics_enabled = room_id.is_some() && tracing::enabled!(tracing::Level::DEBUG);
         let diagnostics = if diagnostics_enabled {
             INHERITANCE_DIAGNOSTICS.replace("{max_ancestors}", &MAX_ANCESTORS.to_string())
@@ -182,40 +225,49 @@ impl Store {
         } else {
             "NULL::jsonb"
         };
-        let scope = if room_id.is_some() {
-            "room_id IS NULL OR room_id IN (SELECT room_id FROM hierarchy)"
+        // The media check asks about every joined room, so it has no hierarchy
+        // or enabled list to place a pack in.
+        let scoped = if room_id.is_some() {
+            "SELECT sources.*,hierarchy.depth,enabled.room_id IS NOT NULL AS enabled, \
+             CASE WHEN sources.room_id IS NULL THEN 0 WHEN hierarchy.depth=0 THEN 1 \
+             WHEN enabled.room_id IS NOT NULL THEN 2 ELSE hierarchy.depth+2 END AS source_rank \
+             FROM sources LEFT JOIN hierarchy ON hierarchy.room_id=sources.room_id \
+             LEFT JOIN enabled ON enabled.room_id=sources.room_id AND enabled.state_key=sources.state_key \
+             WHERE sources.room_id IS NULL OR hierarchy.room_id IS NOT NULL OR enabled.room_id IS NOT NULL"
         } else {
-            "true"
+            "SELECT *,NULL::int AS depth,false AS enabled,0 AS source_rank FROM sources"
         };
-        let rank = if room_id.is_some() {
-            "COALESCE((SELECT depth+1 FROM hierarchy h WHERE h.room_id=bounded.room_id),0)"
-        } else {
-            "0"
-        };
+        // Enabled packs go by room ID and then state key. The other ranks hold
+        // one room each and keep their event-type order.
+        let order = "source_rank,CASE WHEN source_rank=2 THEN room_id END COLLATE \"C\", \
+             CASE WHEN source_rank=2 THEN state_key END COLLATE \"C\", \
+             COALESCE(room_id,''),event_type,COALESCE(state_key,'')";
         let partial = if room_id.is_some() {
-            "((SELECT partial FROM hierarchy_status) OR EXISTS (SELECT 1 FROM bounded OFFSET $7 LIMIT 1))"
+            format!(
+                "((SELECT partial FROM hierarchy_status) \
+                 OR EXISTS (SELECT 1 FROM enabled_entries WHERE position>{MAX_ENABLED_PACKS}) \
+                 OR EXISTS (SELECT 1 FROM candidates OFFSET $7 LIMIT 1))"
+            )
         } else {
-            "false"
+            "false".to_owned()
         };
         let joined = crate::event_visibility::active_join_memberships("$1", None);
         let sql = format!(
             "WITH RECURSIVE joined_rooms AS MATERIALIZED ({joined}) \
-             {SOURCES}{hierarchy}{diagnostics}, authorized AS (SELECT $2::text IS NULL OR EXISTS ( \
+             {SOURCES}{hierarchy}{enabled}{diagnostics}, scoped AS ({scoped}), authorized AS (SELECT $2::text IS NULL OR EXISTS ( \
              SELECT 1 FROM joined_rooms WHERE room_id=$2) AS joined), \
-             candidates AS MATERIALIZED (SELECT * FROM sources \
-             WHERE ({scope}) \
-             AND ($4::text IS NULL OR (COALESCE(room_id,''),event_type,COALESCE(state_key,'')) > ($4,$5,$6)) \
+             candidates AS MATERIALIZED (SELECT * FROM scoped \
+             WHERE ($4::text IS NULL OR (COALESCE(room_id,''),event_type,COALESCE(state_key,'')) > ($4,$5,$6)) \
              AND ($3::text IS NULL OR content#>>'{{pack,avatar_url}}'=$3 OR \
              jsonb_path_exists(content,'$.images.*.url ? (@ == $mxc)',jsonb_build_object('mxc',$3::text)))), \
+             selected AS MATERIALIZED (SELECT * FROM candidates ORDER BY {order} LIMIT $7), \
              measured AS MATERIALIZED (SELECT *, CASE WHEN pg_column_size(content) > {MAX_PACK_BYTES} \
              THEN true ELSE COALESCE(octet_length(content::text) > {MAX_PACK_BYTES},false) END AS oversized \
-             FROM candidates), \
-             bounded AS MATERIALIZED (SELECT room_id,event_type,state_key,event_id, \
-             CASE WHEN NOT oversized THEN content END AS content,oversized FROM measured), \
-             selected AS (SELECT *, {rank} AS source_rank FROM bounded \
-             ORDER BY source_rank,COALESCE(room_id,''),event_type,COALESCE(state_key,'') LIMIT $7) \
-             SELECT authorized.joined,{partial} AS hierarchy_partial,{diagnostic_details} AS diagnostic_details,selected.* FROM authorized LEFT JOIN selected ON authorized.joined \
-             ORDER BY source_rank,COALESCE(room_id,''),event_type,COALESCE(state_key,'')"
+             FROM selected), \
+             bounded AS (SELECT room_id,event_type,state_key,event_id, \
+             CASE WHEN NOT oversized THEN content END AS content,oversized,enabled,depth,source_rank FROM measured) \
+             SELECT authorized.joined,{partial} AS snapshot_partial,{diagnostic_details} AS diagnostic_details,bounded.* FROM authorized LEFT JOIN bounded ON authorized.joined \
+             ORDER BY {order}"
         );
         let rows = sqlx_core::query::query(&sql)
             .bind(account_id)
@@ -247,7 +299,7 @@ impl Store {
         let mut partial = false;
         for r in rows {
             joined = r.try_get("joined")?;
-            partial = r.try_get("hierarchy_partial")?;
+            partial = r.try_get("snapshot_partial")?;
             let Some(event_type) = r.try_get::<Option<String>, _>("event_type")? else {
                 continue;
             };
@@ -258,6 +310,8 @@ impl Store {
                 event_id: r.try_get("event_id")?,
                 content: r.try_get("content")?,
                 oversized: r.try_get("oversized")?,
+                enabled: r.try_get("enabled")?,
+                depth: r.try_get("depth")?,
             });
         }
         Ok((joined, sources, partial))

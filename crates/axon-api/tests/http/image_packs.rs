@@ -1479,6 +1479,353 @@ async fn emoji_packs_canonical_ancestors_order_usage_and_removal() {
     store.delete_account_row(a.account_id).await.unwrap();
 }
 
+/// The account's list of packs enabled in every room.
+async fn enable(store: &Store, account: Uuid, kind: &str, content: Value) {
+    store
+        .upsert_account_data(&AccountDataUpsert {
+            account_id: account,
+            room_id: None,
+            event_type: kind,
+            content,
+        })
+        .await
+        .unwrap();
+}
+
+/// `count` images that work as both emoji and stickers.
+fn pack_images(count: usize) -> Value {
+    let images = (0..count)
+        .map(|i| {
+            (
+                format!("image{i:04}"),
+                json!({"url":"mxc://example.org/wave"}),
+            )
+        })
+        .collect::<serde_json::Map<_, _>>();
+    json!({"images":images})
+}
+
+/// Each returned pack as `source room state_key image_count`, in order.
+fn offered(body: &Value) -> Vec<String> {
+    body["data"]["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            assert_eq!(p["enabled"], p["source"] == "enabled", "{p}");
+            format!(
+                "{} {} {} {}",
+                p["source"].as_str().unwrap(),
+                p["room_id"].as_str().unwrap_or("-"),
+                p["state_key"].as_str().unwrap_or("-"),
+                p["images"].as_array().unwrap().len()
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn enabled_packs_are_offered_in_order_and_once() {
+    let store = store().await;
+    let a = store
+        .upsert_account(
+            &format!("@enabled-{}:localhost", Uuid::new_v4()),
+            "https://hs.example.org",
+        )
+        .await
+        .unwrap();
+    let id = a.account_id;
+    let room = "!here:localhost";
+    let parent_room = "!parent:localhost";
+    joined(&store, id, &a.user_id, room).await;
+    // `space` gives it a pack named "main".
+    space(&store, &a, parent_room).await;
+    parent(&store, id, room, parent_room, 2).await;
+    // Uppercase sorts before lowercase by codepoint, but not in most locales.
+    for other in ["!a-other:localhost", "!Z-other:localhost"] {
+        joined(&store, id, &a.user_id, other).await;
+    }
+    personal(&store, id, pack_images(1)).await;
+    for (holder, kind, key) in [
+        (room, "m.room.image_pack", "own"),
+        (room, "m.room.image_pack", "own-enabled"),
+        (parent_room, "m.room.image_pack", "space-enabled"),
+        ("!a-other:localhost", "m.room.image_pack", "b"),
+        ("!a-other:localhost", "m.room.image_pack", "not-enabled"),
+        ("!a-other:localhost", "m.room.image_pack", "not-an-object"),
+        // A legacy pack is enabled by the same room and state key, and sorts
+        // by them and not by its type.
+        ("!a-other:localhost", "im.ponies.room_emotes", "c"),
+        ("!a-other:localhost", "m.room.image_pack", "d"),
+        ("!Z-other:localhost", "m.room.image_pack", ""),
+        ("!left:localhost", "m.room.image_pack", ""),
+    ] {
+        state(&store, id, holder, kind, key, pack_images(1), 3).await;
+    }
+    state(
+        &store,
+        id,
+        "!a-other:localhost",
+        "m.room.image_pack",
+        "b",
+        json!({
+            "pack": {"display_name": "B", "attribution": "Made by B"},
+            "images": {"b": {"url": "mxc://example.org/b"}}
+        }),
+        4,
+    )
+    .await;
+    // Cinny's new pack: enabled, but with nothing in it yet.
+    state(
+        &store,
+        id,
+        "!a-other:localhost",
+        "m.room.image_pack",
+        "new",
+        json!({"pack": {"display_name": "New"}}),
+        4,
+    )
+    .await;
+    let app = read_app(store.clone());
+    let uri = format!("/v1/accounts/{id}/rooms/{room}/emoji-packs");
+
+    let unlisted = [
+        "personal - - 1",
+        "room !here:localhost own 1",
+        "room !here:localhost own-enabled 1",
+        "space !parent:localhost main 1",
+        "space !parent:localhost space-enabled 1",
+    ];
+    let (_, body) = get(&app, &uri).await;
+    assert_eq!(offered(&body), unlisted, "nothing is enabled yet");
+
+    // The legacy list counts while the account has no stable one.
+    enable(
+        &store,
+        id,
+        "im.ponies.emote_rooms",
+        json!({"rooms": {"!a-other:localhost": {"d": {}}}}),
+    )
+    .await;
+    let (_, body) = get(&app, &uri).await;
+    assert_eq!(
+        offered(&body),
+        [
+            &unlisted[..1],
+            &["enabled !a-other:localhost d 1"],
+            &unlisted[1..]
+        ]
+        .concat()
+    );
+
+    enable(
+        &store,
+        id,
+        "m.image_pack.rooms",
+        json!({"rooms": {
+            "!here:localhost": {"own-enabled": {}},
+            "!parent:localhost": {"space-enabled": {"order": 1}},
+            "!a-other:localhost": {
+                "b": {}, "c": {}, "new": {}, "missing": {}, "not-an-object": true
+            },
+            "!Z-other:localhost": {"": {}},
+            // Not joined, no state keys, and not an object.
+            "!left:localhost": {"": {}},
+            "!a-empty:localhost": {},
+            "!a-false:localhost": false
+        }}),
+    )
+    .await;
+    for suffix in ["", "?usage=sticker"] {
+        let (_, body) = get(&app, &format!("{uri}{suffix}")).await;
+        assert_eq!(
+            offered(&body),
+            [
+                "personal - - 1",
+                "enabled !Z-other:localhost  1",
+                "enabled !a-other:localhost b 1",
+                "enabled !a-other:localhost c 1",
+                "enabled !here:localhost own-enabled 1",
+                "enabled !parent:localhost space-enabled 1",
+                "room !here:localhost own 1",
+                "space !parent:localhost main 1",
+            ]
+        );
+        assert_eq!(body["data"]["partial"], false, "{body}");
+        let packs = &body["data"]["packs"];
+        assert_eq!(packs[2]["attribution"], "Made by B");
+        assert_eq!(packs[3]["event_type"], "im.ponies.room_emotes");
+        assert_eq!(packs[3]["attribution"], Value::Null);
+    }
+
+    // A stable list that enables nothing still wins over the legacy one.
+    for nothing in [json!({}), json!({"rooms": {}}), json!({"rooms": []})] {
+        enable(&store, id, "m.image_pack.rooms", nothing).await;
+        let (_, body) = get(&app, &uri).await;
+        assert_eq!(offered(&body), unlisted);
+        assert_eq!(body["data"]["partial"], false);
+    }
+    store.delete_account_row(id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn enabled_packs_never_push_out_the_rooms_own() {
+    let store = store().await;
+    let a = store
+        .upsert_account(
+            &format!("@enabled-limits-{}:localhost", Uuid::new_v4()),
+            "https://hs.example.org",
+        )
+        .await
+        .unwrap();
+    let id = a.account_id;
+    let (room, parent_room) = ("!limits:localhost", "!limits-space:localhost");
+    // Sorts before the room, so only the ranking can keep the room's first.
+    let other = "!a-elsewhere:localhost";
+    joined(&store, id, &a.user_id, room).await;
+    joined(&store, id, &a.user_id, other).await;
+    space(&store, &a, parent_room).await;
+    parent(&store, id, room, parent_room, 2).await;
+    let put = |holder: &'static str, key: String, content: Value, ts: i64| {
+        let store = &store;
+        async move {
+            state(store, id, holder, "m.room.image_pack", &key, content, ts).await;
+        }
+    };
+    let mut enabled = serde_json::Map::new();
+    for i in 0..70 {
+        let key = format!("e{i:02}");
+        put(other, key.clone(), pack_images(1), 3).await;
+        enabled.insert(key, json!({}));
+    }
+    enable(
+        &store,
+        id,
+        "m.image_pack.rooms",
+        json!({"rooms": {other: enabled}}),
+    )
+    .await;
+    personal(&store, id, pack_images(1)).await;
+    put(parent_room, String::new(), pack_images(1), 3).await;
+    let app = read_app(store.clone());
+    let uri = format!("/v1/accounts/{id}/rooms/{room}/emoji-packs");
+    let count = |body: &Value, source: &str| {
+        offered(body)
+            .iter()
+            .filter(|p| p.starts_with(source))
+            .count()
+    };
+
+    // More enabled packs than slots, and than the store scans.
+    for i in 0..10 {
+        put(room, format!("r{i:02}"), pack_images(1), 3).await;
+    }
+    let (_, body) = get(&app, &uri).await;
+    assert_eq!(body["data"]["partial"], true);
+    assert_eq!(count(&body, "personal"), 1);
+    assert_eq!(count(&body, "enabled"), 54);
+    assert_eq!(count(&body, "room"), 10);
+    assert_eq!(count(&body, "space"), 0, "enabled packs go before spaces");
+    assert!(offered(&body)[1].starts_with("enabled"));
+    assert!(offered(&body)[64].starts_with("room"));
+
+    // The room fills every slot: it shows what it showed before.
+    for i in 10..64 {
+        put(room, format!("r{i:02}"), pack_images(1), 3).await;
+    }
+    let (_, body) = get(&app, &uri).await;
+    assert_eq!(body["data"]["partial"], true);
+    assert_eq!(count(&body, "room"), 64);
+    assert_eq!(body["data"]["packs"].as_array().unwrap().len(), 65);
+
+    // The room nearly fills the image budget. Enabled packs share the rest,
+    // and the deployed web client's 1,000-image cut falls after the room's.
+    for i in 0..64 {
+        let content = if i < 2 { pack_images(499) } else { json!({}) };
+        put(room, format!("r{i:02}"), content, 4).await;
+    }
+    for i in 0..70 {
+        let content = if i < 3 { pack_images(400) } else { json!({}) };
+        put(other, format!("e{i:02}"), content, 4).await;
+    }
+    let (_, body) = get(&app, &uri).await;
+    assert_eq!(body["data"]["partial"], true);
+    assert_eq!(
+        offered(&body),
+        [
+            "personal - - 1".to_owned(),
+            format!("enabled {other} e00 1"),
+            format!("room {room} r00 499"),
+            format!("room {room} r01 499"),
+        ]
+    );
+    assert_eq!(body["data"]["packs"][1]["partial"], true);
+    // With the budget spent by the room, no enabled pack is shown at all.
+    put(room, "r02".to_owned(), pack_images(1), 5).await;
+    let (_, body) = get(&app, &uri).await;
+    assert_eq!(body["data"]["partial"], true);
+    assert_eq!(count(&body, "enabled"), 0);
+    assert_eq!(count(&body, "room"), 3);
+    store.delete_account_row(id).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires Postgres"]
+async fn enabled_list_is_read_up_to_its_entry_limit() {
+    let store = store().await;
+    let a = store
+        .upsert_account(
+            &format!("@enabled-entries-{}:localhost", Uuid::new_v4()),
+            "https://hs.example.org",
+        )
+        .await
+        .unwrap();
+    let id = a.account_id;
+    let (room, other) = ("!entries:localhost", "!entries-other:localhost");
+    joined(&store, id, &a.user_id, room).await;
+    joined(&store, id, &a.user_id, other).await;
+    for key in ["k255", "k256"] {
+        state(
+            &store,
+            id,
+            other,
+            "m.room.image_pack",
+            key,
+            pack_images(1),
+            2,
+        )
+        .await;
+    }
+    let app = read_app(store.clone());
+    let uri = format!("/v1/accounts/{id}/rooms/{room}/emoji-packs");
+    // Entries that enable nothing are examined, so they count.
+    for (entries, partial) in [(256, false), (257, true)] {
+        let keys = (0..entries)
+            .map(|i| {
+                let value = if i % 2 == 0 && i < 255 {
+                    json!(null)
+                } else {
+                    json!({})
+                };
+                (format!("k{i:03}"), value)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        enable(
+            &store,
+            id,
+            "m.image_pack.rooms",
+            json!({"rooms": {other: keys}}),
+        )
+        .await;
+        let (_, body) = get(&app, &uri).await;
+        assert_eq!(offered(&body), [format!("enabled {other} k255 1")]);
+        assert_eq!(body["data"]["partial"], partial, "{entries} entries");
+    }
+    store.delete_account_row(id).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires Postgres"]
 async fn emoji_packs_parent_claim_validation() {
