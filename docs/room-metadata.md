@@ -116,9 +116,10 @@ Duplicate hints coalesce; draining stops at four distinct rooms, leaving the cha
 Queue overflow and interrupted jobs heal through subsequent sweeps.
 The worker reads thirteen singleton SDK cache entries per room, bounds raw JSON before decoding to 128 KiB, and uses a two-second deadline for each room and each sweep-page read.
 Guest-access and server-ACL state usually reaches Axon only through the supplementary connection, so the SDK cache may hold no copy to repair from, and that connection does not redeliver a redacted target.
-When the SDK has no entry of either type, the worker makes one more bounded query for a stored `m.room.redaction` event targeting Axon's current tuple of that type (tuples up to 128 KiB, redactions up to 64 KiB, under the reconciliation deadlines).
+When the SDK has no entry of either type, the worker makes one more bounded query for stored `m.room.redaction` events targeting Axon's current tuple of that type (tuples up to 128 KiB, redactions up to 64 KiB, under the reconciliation deadlines).
 A homeserver delivers redactions it has accepted but not applied: from room version 3 it applies one only after confirming that its sender may redact others' events or is on the target sender's server.
-The worker applies a stored redaction only under that same rule, using the room's current power levels from the SDK cache; without them, only a redaction from the target sender's server applies.
+One event can have several stored redactions, so the worker tries each in arrival order, 32 per visit, and a refused one never hides a later one.
+It applies a stored redaction only under that same rule, using the room's current power levels from the SDK cache; without them, only a redaction from the target sender's server applies.
 It then redacts the tuple as the SDK store would: ruma's `redact` under the room-version rules of the SDK's stored room info.
 The result goes through the same event-ID-guarded repair write, so a replacement is never touched by its predecessor's redaction.
 

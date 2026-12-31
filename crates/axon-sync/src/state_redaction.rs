@@ -52,7 +52,9 @@ const KEYED_STATE_TYPES: &[&str] = &[
     axon_core::image_pack::ROOM_PACK_TYPES[1],
 ];
 
-type RepairCursor = (String, String);
+/// The last redaction tried: its target's event type and state key, then its
+/// own arrival. One tuple can have many redactions, and any may be refused.
+type RepairCursor = (String, String, i64);
 
 // A continuation must not restart an already drained scan. Otherwise a
 // room with many keyed tuples and many redactions could keep itself queued
@@ -66,7 +68,7 @@ enum Visit {
 
 #[derive(Default)]
 struct RepairProgress {
-    /// Space links and image packs, by event type and state key.
+    /// Every stored tuple the repair covers, singletons included.
     keyed: Option<RepairCursor>,
     members: Option<i64>,
 }
@@ -322,7 +324,7 @@ async fn reconcile_stored_state(
             event_types,
             after
                 .as_ref()
-                .map(|(kind, key)| (kind.as_str(), key.as_str())),
+                .map(|(kind, key, arrival)| (kind.as_str(), key.as_str(), *arrival)),
         )
         .await
     {
@@ -346,7 +348,11 @@ async fn reconcile_stored_state(
     for candidate in candidates {
         // Advance before the write so a locked tuple cannot starve the tail.
         // Unapplied tuples are eligible again when the next sweep wraps.
-        *after = Some((candidate.event_type.clone(), candidate.state_key.clone()));
+        *after = Some((
+            candidate.event_type.clone(),
+            candidate.state_key.clone(),
+            candidate.arrival,
+        ));
         apply_stored(ctx, room_id, candidate, &rules, levels.as_ref(), false).await;
     }
     if !more {
@@ -508,8 +514,11 @@ async fn reconcile_room(
     // Singleton repairs run ahead of bounded keyed-state paging on every
     // pass. A singleton hint may arrive after this room's keyed cursor moved.
     reconcile_stored_state(ctx, client, room_id, &stored_types, &mut None).await;
+    // That pass reads one page. The paged scan covers the singletons too, so
+    // a page of redactions that may not be applied cannot hide a later one.
     if check_keyed {
-        reconcile_stored_state(ctx, client, room_id, KEYED_STATE_TYPES, after).await;
+        stored_types.extend_from_slice(KEYED_STATE_TYPES);
+        reconcile_stored_state(ctx, client, room_id, &stored_types, after).await;
     } else {
         *after = None;
     }
@@ -924,7 +933,7 @@ mod tests {
         reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut progress).await;
         assert!(progress.members.is_none());
         // A pending link page alone must not restart member history.
-        progress.keyed = Some(("m.space.child".into(), "!cursor:localhost".into()));
+        progress.keyed = Some(("m.space.child".into(), "!cursor:localhost".into(), 0));
         reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut progress).await;
         assert!(progress.members.is_none() && progress.keyed.is_none());
         assert!(ctx.room_details.take_pending()[room.as_str()]
@@ -996,11 +1005,15 @@ mod tests {
         )
         .await
         .is_err());
-        assert_eq!(after.keyed, Some(("m.space.child".into(), key(0))));
+        let at = |after: &RepairProgress| {
+            let (kind, key, _) = after.keyed.clone().unwrap();
+            (kind, key)
+        };
+        assert_eq!(at(&after), ("m.space.child".into(), key(0)));
         lock.rollback().await.unwrap();
 
         reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut after).await;
-        assert_eq!(after.keyed, Some(("m.space.child".into(), key(last))));
+        assert_eq!(at(&after), ("m.space.child".into(), key(last)));
         for (i, redacted) in [(0, None), (1, None), (last, Some(true))] {
             let state = ctx
                 .store
@@ -1030,12 +1043,88 @@ mod tests {
         );
     }
 
+    /// A redaction that may not be applied must not hide a later one of the
+    /// same event, on one page or past the end of it.
+    #[tokio::test]
+    #[ignore = "requires Postgres"]
+    async fn a_refused_redaction_does_not_hide_a_later_one() {
+        let (ctx, client, room, _) = repair_fixture().await;
+        let tuples = [
+            (
+                "m.room.guest_access",
+                "",
+                "$guest",
+                STATE_REDACTION_PAGE_SIZE,
+            ),
+            ("m.room.image_pack", "stickers", "$pack", 1),
+        ];
+        for (event_type, state_key, target, refused) in tuples {
+            ctx.store
+                .upsert_room_state(&RoomStateUpsert {
+                    account_id: ctx.account_id,
+                    room_id: room.as_str(),
+                    event_type,
+                    state_key,
+                    event_id: target,
+                    sender: "@alice:localhost",
+                    origin_ts: 10,
+                    content: Some(json!({"images": {}})),
+                })
+                .await
+                .unwrap();
+            for i in 0..refused {
+                let id = format!("{target}-refused-{i}");
+                store_redaction(&ctx, &room, &id, target, "@foreign:example.org").await;
+            }
+            let id = format!("{target}-applied");
+            store_redaction(&ctx, &room, &id, target, "@alice:localhost").await;
+        }
+        let redacted_by = || async {
+            let mut found = Vec::new();
+            for (event_type, state_key, ..) in tuples {
+                let row = ctx
+                    .store
+                    .room_state(ctx.account_id, room.as_str(), event_type, state_key)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                found.push(row.redaction_event_id);
+            }
+            found
+        };
+
+        // The first page holds only refused redactions of the first tuple.
+        let mut after = RepairProgress::default();
+        reconcile_joined_room(&ctx, &client, &room, Visit::Keyed, &mut after).await;
+        assert_eq!(redacted_by().await, [None, None]);
+        assert!(ctx.room_details.take_pending().is_empty());
+
+        reconcile_joined_room(&ctx, &client, &room, Visit::Resume, &mut after).await;
+        assert!(after.keyed.is_none());
+        assert_eq!(
+            redacted_by().await,
+            [
+                Some("$guest-applied".to_owned()),
+                Some("$pack-applied".to_owned())
+            ]
+        );
+        assert_eq!(
+            ctx.room_details.take_pending()[room.as_str()],
+            [
+                axon_core::RoomDetailSource::Metadata,
+                axon_core::RoomDetailSource::ImagePacks,
+            ]
+            .into()
+        );
+        ctx.store.delete_account_row(ctx.account_id).await.unwrap();
+    }
+
     #[tokio::test]
     #[ignore = "requires Postgres"]
     async fn missing_sdk_membership_preserves_a_pending_cursor() {
         let (ctx, client, _, _) = repair_fixture().await;
         let room = "!missing:localhost".parse().unwrap();
-        let cursor = ("m.space.child".to_owned(), "!child:localhost".to_owned());
+        let cursor = ("m.space.child".to_owned(), "!child:localhost".to_owned(), 7);
         let mut after = RepairProgress {
             keyed: Some(cursor.clone()),
             members: Some(23),
@@ -1098,7 +1187,11 @@ mod tests {
             .unwrap();
         queue_redaction_hint(&ctx, &room, event_id).await;
         assert_eq!(hints.try_recv().unwrap(), room);
-        let mut after = Some(("m.space.child".to_owned(), "!cursor:localhost".to_owned()));
+        let mut after = Some((
+            "m.space.child".to_owned(),
+            "!cursor:localhost".to_owned(),
+            0,
+        ));
         reconcile_room(&ctx, &client, &room, true, &mut after).await;
 
         let row = ctx

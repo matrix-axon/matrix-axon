@@ -90,8 +90,9 @@ const ANCESTORS: &str = r#",
 
 // The packs the user enabled in every room (ADR 0156 section 3). An existing
 // stable list decides alone, even when it is empty. The entry limit applies in
-// codepoint order before validity, so a hostile or broken list stays bounded;
-// one entry past it is kept to tell that something was left out. The list names
+// codepoint order before validity, and one entry past it is kept to tell that
+// something was left out. PostgreSQL still expands the whole list, so the limit
+// comes before the numbering to keep only that many entries. The list names
 // state keys and not event types; SOURCES has already picked stable over legacy.
 const ENABLED: &str = r#",
     enabled_list AS (
@@ -100,15 +101,17 @@ const ENABLED: &str = r#",
             AND event_type IN ('m.image_pack.rooms','im.ponies.emote_rooms')
         ORDER BY event_type='m.image_pack.rooms' DESC LIMIT 1
     ), enabled_entries AS MATERIALIZED (
-        SELECT room.key AS room_id, pack.key AS state_key,
-               jsonb_typeof(pack.value)='object' AS valid,
-               row_number() OVER (ORDER BY room.key COLLATE "C", pack.key COLLATE "C") AS position
-        FROM enabled_list
-        CROSS JOIN LATERAL jsonb_each(
-            CASE WHEN jsonb_typeof(rooms)='object' THEN rooms ELSE '{}'::jsonb END) room
-        CROSS JOIN LATERAL jsonb_each(
-            CASE WHEN jsonb_typeof(room.value)='object' THEN room.value ELSE '{}'::jsonb END) pack
-        ORDER BY position LIMIT {max_enabled} + 1
+        SELECT *, row_number() OVER (ORDER BY room_id COLLATE "C", state_key COLLATE "C") AS position
+        FROM (
+            SELECT room.key AS room_id, pack.key AS state_key,
+                   jsonb_typeof(pack.value)='object' AS valid
+            FROM enabled_list
+            CROSS JOIN LATERAL jsonb_each(
+                CASE WHEN jsonb_typeof(rooms)='object' THEN rooms ELSE '{}'::jsonb END) room
+            CROSS JOIN LATERAL jsonb_each(
+                CASE WHEN jsonb_typeof(room.value)='object' THEN room.value ELSE '{}'::jsonb END) pack
+            ORDER BY room.key COLLATE "C", pack.key COLLATE "C" LIMIT {max_enabled} + 1
+        ) first_entries
     ), enabled AS (
         SELECT room_id,state_key FROM enabled_entries
         WHERE valid AND position<={max_enabled}

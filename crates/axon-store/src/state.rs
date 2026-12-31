@@ -82,6 +82,8 @@ pub struct UnappliedStateRedaction {
     pub content: Option<Value>,
     /// The redaction event as stored in `events.raw_event`.
     pub redaction: Value,
+    /// The redaction's row ID, which orders the redactions of one event.
+    pub arrival: i64,
 }
 
 impl sqlx_core::from_row::FromRow<'_, PgRow> for UnappliedStateRedaction {
@@ -94,6 +96,7 @@ impl sqlx_core::from_row::FromRow<'_, PgRow> for UnappliedStateRedaction {
             origin_ts: row.try_get("origin_ts")?,
             content: row.try_get("content")?,
             redaction: row.try_get("redaction")?,
+            arrival: row.try_get("id")?,
         })
     }
 }
@@ -629,6 +632,9 @@ impl Store {
     /// `event_types` targeted by a known redaction, with that redaction's
     /// raw event. Repair uses it for state the SDK cache never held (ADR 0126):
     /// the caller applies the same redaction the SDK store would have applied.
+    /// Each redaction of a tuple is its own row, in arrival order: only the
+    /// caller can tell which may be applied, so one that may not must never
+    /// hide a later one. `after` is the last row's type, state key and arrival.
     /// Tuples over 128 KiB and redactions over 64 KiB are skipped before
     /// transfer, and the reconciliation deadlines bound the query.
     pub async fn unapplied_room_state_redactions(
@@ -636,26 +642,27 @@ impl Store {
         account_id: Uuid,
         room_id: &str,
         event_types: &[&str],
-        after: Option<(&str, &str)>,
+        after: Option<(&str, &str, i64)>,
     ) -> Result<Vec<UnappliedStateRedaction>, StoreError> {
         let mut tx = self.reconciliation_transaction().await?;
         let rows = sqlx_core::query_as::query_as::<Postgres, UnappliedStateRedaction>(
-            "SELECT s.event_type, s.state_key, s.event_id, s.sender, s.origin_ts, s.content, r.raw_event AS redaction \
+            "SELECT s.event_type, s.state_key, s.event_id, s.sender, s.origin_ts, s.content, r.raw_event AS redaction, r.id \
              FROM room_state s \
              CROSS JOIN LATERAL (\
-                 SELECT rr.raw_event FROM events rr \
+                 SELECT rr.id, rr.raw_event FROM events rr \
                  WHERE rr.account_id = s.account_id AND rr.redacts = s.event_id \
                    AND rr.room_id = s.room_id AND rr.event_type = 'm.room.redaction' \
-                 ORDER BY rr.id LIMIT 1\
+                   AND ((s.event_type, s.state_key) > ($4, $5) OR rr.id > $7) \
+                   AND octet_length(rr.raw_event::text) <= 65536 \
+                 ORDER BY rr.id LIMIT $6\
              ) r \
              WHERE s.account_id = $1 AND s.room_id = $2 \
                AND (s.state_key = '' OR s.event_type IN ('m.space.child', 'm.space.parent', \
                     'm.room.image_pack', 'im.ponies.room_emotes')) \
-               AND (s.event_type, s.state_key) > ($4, $5) \
+               AND (s.event_type, s.state_key) >= ($4, $5) \
                AND s.event_type = ANY($3) AND s.redacted IS DISTINCT FROM true \
                AND COALESCE(octet_length(s.content::text), 0) <= 131072 \
-               AND octet_length(r.raw_event::text) <= 65536 \
-             ORDER BY s.event_type, s.state_key LIMIT $6",
+             ORDER BY s.event_type, s.state_key, r.id LIMIT $6",
         )
         .bind(account_id)
         .bind(room_id)
@@ -663,6 +670,7 @@ impl Store {
         .bind(after.map_or("", |key| key.0))
         .bind(after.map_or("", |key| key.1))
         .bind(STATE_REDACTION_PAGE_SIZE as i64)
+        .bind(after.map_or(0, |key| key.2))
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
