@@ -139,4 +139,10 @@ The only evidence is the homeserver's answer: once the user says they approved, 
 
 - Clients name the account before the user opens the approval page.
 - If `authenticate` does not settle promptly after an approval, clients say that the approval may have gone to another account. They keep the link available, because Axon polls for two minutes and a correct approval still completes the step.
-- When that wait ends, Axon reads the account's master key again. If it has not changed, the answer is `403 approval_not_received`, which means nothing was changed. If it has changed or cannot be read, the outcome stays ambiguous, because the SDK's deadline can cut off an upload that the homeserver accepted.
+- When that wait ends, Axon reads the account's master key again. If it has not changed, the answer is `403 approval_not_received`, which means nothing was changed. If it has changed or cannot be read for any reason, the outcome stays ambiguous, because the SDK's deadline can cut off an upload that the homeserver accepted.
+- That code applies only to a browser approval. If a password step runs out of time, the outcome stays ambiguous.
+
+Two limits remain.
+The SDK's client retries throttling and server errors during the same wait, so a homeserver that keeps failing the upload is also reported as a missing approval.
+The homeserver can also accept a cut-off upload just after Axon reads the key, and the user is then told that nothing was changed.
+A new reset recovers from that, because it starts from the identity that is current then.

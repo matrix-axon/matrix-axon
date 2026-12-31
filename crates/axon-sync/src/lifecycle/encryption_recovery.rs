@@ -78,6 +78,10 @@ impl Step {
             Self::Reset(handle) => Some(handle.auth_type()),
         }
     }
+
+    fn awaits_browser_approval(&self) -> bool {
+        matches!(self.auth_type(), Some(CrossSigningResetAuthType::OAuth(_)))
+    }
 }
 
 fn reject_pending(pending: &mut Option<RecoveryFlow>) -> Result<(), Error> {
@@ -275,16 +279,19 @@ impl AccountLifecycle {
                 if let Command::Authenticate { password, .. } = continuation {
                     let auth = auth_data(client, &flow.step, password)?;
                     let replacing = matches!(flow.step, Step::Reset(_));
+                    let browser = flow.step.awaits_browser_approval();
                     let authorized = bounded("authorize_signing", SDK_AUTH_TIMEOUT, async {
                         match flow.step {
                             Step::Setup(handle) => match handle.auth(auth).await {
                                 Ok(true) => Ok(()),
                                 Ok(false) => Err(Error::AuthenticationFailed),
-                                Err(error) => Err(authorization_error(error)),
+                                Err(error) => Err(authorization_error(error, browser)),
                             },
                             Step::Reset(handle) => {
                                 handle.reset(auth).await.map_err(|error| match error {
-                                    RecoveryError::Sdk(error) => authorization_error(error),
+                                    RecoveryError::Sdk(error) => {
+                                        authorization_error(error, browser)
+                                    }
                                     error => recovery_error(error),
                                 })
                             }
@@ -292,10 +299,7 @@ impl AccountLifecycle {
                         }
                     })
                     .await;
-                    if matches!(authorized, Err(Error::ApprovalNotReceived)) {
-                        require_unchanged_identity(client, flow.master_key.as_deref()).await?;
-                    }
-                    authorized?;
+                    settle_authorization(client, authorized, flow.master_key.as_deref()).await?;
                     let replaced_key = flow.master_key.as_deref().filter(|_| replacing);
                     return self
                         .finish_encryption_recovery(account_id, client, replaced_key)
@@ -478,14 +482,24 @@ async fn master_key(client: &Client) -> Result<Option<String>, Error> {
     Ok(key.keys.into_values().next())
 }
 
-/// The SDK's deadline can cut off an upload that the homeserver then accepts,
-/// so only an unchanged identity shows that a missing approval changed nothing.
-async fn require_unchanged_identity(client: &Client, before: Option<&str>) -> Result<(), Error> {
-    let current = bounded("confirm_unchanged", PREFLIGHT_TIMEOUT, master_key(client)).await?;
-    if current.as_deref() != before {
-        return log_stage("confirm_unchanged", Err(Error::Upstream));
+/// Lets a missing approval stand only if the identity is still the one the flow
+/// started from. The SDK's deadline can cut off an upload that the homeserver
+/// then accepts, so a changed or unreadable identity leaves the outcome unknown.
+async fn settle_authorization(
+    client: &Client,
+    authorized: Result<(), Error>,
+    before: Option<&str>,
+) -> Result<(), Error> {
+    if matches!(authorized, Err(Error::ApprovalNotReceived)) {
+        bounded("confirm_unchanged", PREFLIGHT_TIMEOUT, async {
+            match master_key(client).await {
+                Ok(current) if current.as_deref() == before => Ok(()),
+                _ => Err(Error::Upstream),
+            }
+        })
+        .await?;
     }
-    Ok(())
+    authorized
 }
 
 async fn require_no_secret_storage(client: &Client) -> Result<(), Error> {
@@ -730,11 +744,13 @@ fn recovery_error(error: RecoveryError) -> Error {
     }
 }
 
-/// The SDK retries a refused upload while it waits for a browser approval, and
-/// reports a timeout only when that wait ends without one.
-fn authorization_error(error: matrix_sdk::Error) -> Error {
+/// The SDK repeats a refused upload for two minutes while it waits for a browser
+/// approval, then reports a timeout. A missing approval is the usual cause, but
+/// the client also retries throttling and server errors within that time. A
+/// password has no approval to wait for, so its timeout says nothing about one.
+fn authorization_error(error: matrix_sdk::Error, browser: bool) -> Error {
     match error {
-        matrix_sdk::Error::Timeout => Error::ApprovalNotReceived,
+        matrix_sdk::Error::Timeout if browser => Error::ApprovalNotReceived,
         error => sdk_error(error),
     }
 }
@@ -900,13 +916,17 @@ mod tests {
     }
 
     #[test]
-    fn only_an_approval_timeout_reports_a_missing_approval() {
+    fn only_a_browser_approval_timeout_reports_a_missing_approval() {
         assert!(matches!(
-            authorization_error(matrix_sdk::Error::Timeout),
+            authorization_error(matrix_sdk::Error::Timeout, true),
             Error::ApprovalNotReceived
         ));
         assert!(matches!(
-            authorization_error(matrix_sdk::Error::AuthenticationRequired),
+            authorization_error(matrix_sdk::Error::Timeout, false),
+            Error::Upstream
+        ));
+        assert!(matches!(
+            authorization_error(matrix_sdk::Error::AuthenticationRequired, true),
             Error::Upstream
         ));
     }
@@ -923,7 +943,12 @@ mod tests {
             }),
         ))
         .await;
-        require_unchanged_identity(&client, None).await.unwrap();
+        let settle =
+            |before| settle_authorization(&client, Err(Error::ApprovalNotReceived), before);
+        assert!(matches!(
+            settle(None).await,
+            Err(Error::ApprovalNotReceived)
+        ));
 
         *answer.lock().unwrap() = (
             StatusCode::OK,
@@ -933,24 +958,43 @@ mod tests {
                 "keys": { "ed25519:current": "current" }
             }}}),
         );
-        require_unchanged_identity(&client, Some("current"))
-            .await
-            .unwrap();
+        assert!(matches!(
+            settle(Some("current")).await,
+            Err(Error::ApprovalNotReceived)
+        ));
         for before in [Some("previous"), None] {
-            assert!(matches!(
-                require_unchanged_identity(&client, before).await,
-                Err(Error::Upstream)
-            ));
+            assert!(matches!(settle(before).await, Err(Error::Upstream)));
         }
 
-        *answer.lock().unwrap() = (
-            StatusCode::FORBIDDEN,
-            json!({"errcode": "M_FORBIDDEN", "error": "fixture"}),
-        );
-        assert!(matches!(
-            require_unchanged_identity(&client, Some("current")).await,
-            Err(Error::Upstream)
-        ));
+        // Neither a refused read nor an unusable identity shows what happened.
+        for unreadable in [
+            (
+                StatusCode::FORBIDDEN,
+                json!({"errcode": "M_FORBIDDEN", "error": "fixture"}),
+            ),
+            (
+                StatusCode::OK,
+                json!({ "master_keys": { "@alice:localhost": {
+                    "user_id": "@alice:localhost",
+                    "usage": ["self_signing"],
+                    "keys": { "ed25519:current": "current" }
+                }}}),
+            ),
+        ] {
+            *answer.lock().unwrap() = unreadable;
+            assert!(matches!(
+                settle(Some("current")).await,
+                Err(Error::Upstream)
+            ));
+            // Only a missing approval depends on that read.
+            settle_authorization(&client, Ok(()), Some("current"))
+                .await
+                .unwrap();
+            assert!(matches!(
+                settle_authorization(&client, Err(Error::AuthenticationFailed), None).await,
+                Err(Error::AuthenticationFailed)
+            ));
+        }
         server.abort();
     }
 
