@@ -246,6 +246,8 @@ test('creates a poll, and keeps it when the send fails', async ({ page }) => {
   await expect(dialog.getByLabel('Answer 2', { exact: true })).toHaveValue(
     'Somewhere new',
   )
+  // The dialog takes the focus and starts to listen for Escape after it shows.
+  await expect(dialog.getByLabel('Question')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   up = true
@@ -344,7 +346,7 @@ test('a tall composer has a button each, without re-wrapping the draft', async (
 
   await separate[2].click()
   const dialog = page.getByRole('dialog', { name: 'New poll' })
-  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('Question')).toBeFocused()
   await page.keyboard.press('Escape')
   await expect(separate[2]).toBeFocused()
   await field.fill('one')
