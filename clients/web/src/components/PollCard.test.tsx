@@ -20,6 +20,7 @@ import {
 import type { PollDto } from '../polls'
 import { ServicesContext } from '../services'
 import type { MembersStore } from '../stores/members'
+import { SENT_VOTE_MS } from '../stores/polls'
 import type { TimelineEvent } from '../stores/timeline'
 import {
   closedPollDto,
@@ -304,6 +305,24 @@ describe('ending a poll', () => {
     await waitFor(() => expect(ends).toEqual(['$poll']))
     expect(endButton()).toBeNull()
     expect(levelReads()).toBe(0)
+  })
+
+  it('leaves the focus alone when an end that was sent did not count', async () => {
+    const { services } = await show(card(), true, { me: '@alice:hs' })
+    fireEvent.click(endButton()!)
+    fireEvent.click(answer(/Keep open/))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.click(endButton()!)
+    fireEvent.click(answer(/End for everyone/))
+    await vi.waitFor(() =>
+      expect([...services.polls.endings.value.values()]).toMatchObject([
+        { phase: 'sent' },
+      ]),
+    )
+    answer(/Red/).focus()
+    await vi.advanceTimersByTimeAsync(SENT_VOTE_MS)
+    await vi.waitFor(() => expect(endButton()).not.toBeNull())
+    expect(document.activeElement).toBe(answer(/Red/))
   })
 
   it('is offered to someone who can redact other people’s messages', async () => {

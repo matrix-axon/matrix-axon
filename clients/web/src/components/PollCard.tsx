@@ -339,7 +339,12 @@ function EndPoll({
           <button
             type="button"
             class="ghost"
-            ref={cancelled.current ? takeFocus : undefined}
+            ref={(element) => {
+              // Once: it can come back later, while the focus is elsewhere.
+              if (element === null || !cancelled.current) return
+              cancelled.current = false
+              takeFocus(element)
+            }}
             onClick={() => setConfirming(true)}
           >
             End poll

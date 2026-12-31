@@ -225,7 +225,12 @@ test('creates a poll, and keeps it when the send fails', async ({ page }) => {
   }
   await expect(dialog.getByLabel('Answer 3', { exact: true })).toBeFocused()
   await dialog.getByLabel('Answers each person can pick').selectOption('2')
-  await dialog.getByLabel('Hide results until the poll ends').check()
+  const hide = dialog.getByLabel('Hide results until the poll ends')
+  await hide.check()
+  // Nor does Enter here send it.
+  await hide.press('Enter')
+  await expect(dialog).toBeVisible()
+  await expect(hide).toBeChecked()
   const panel = dialog.locator('.overlay-panel')
   expect(
     await panel.evaluate(

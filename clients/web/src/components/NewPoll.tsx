@@ -196,7 +196,10 @@ function NewPollDialog({
     onChange((current) => ({ ...current, answers: [...current.answers, ''] }))
     setFocusAnswer(form.answers.length)
   }
-  /** Enter moves on through the fields: only the button sends to the room. */
+  /**
+   * Enter moves on through the text fields and does nothing on the checkbox:
+   * only the button sends to the room.
+   */
   const onEnter = (go: () => void) => (event: KeyboardEvent) => {
     if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229)
       return
@@ -328,6 +331,7 @@ function NewPollDialog({
                     : 'disclosed',
                 })
               }
+              onKeyDown={onEnter(() => {})}
             />
             Hide results until the poll ends
           </label>

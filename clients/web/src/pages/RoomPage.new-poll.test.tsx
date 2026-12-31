@@ -175,7 +175,10 @@ it('creates a poll from the button, once it has a question and answers', async (
   const choices = field('Answers each person can pick')
   choices.value = '2'
   fireEvent(choices, new Event('change', { bubbles: true }))
-  fireEvent.click(field('Hide results until the poll ends'))
+  const hide = field('Hide results until the poll ends')
+  fireEvent.click(hide)
+  // Prevented, or a browser would submit the form.
+  expect(fireEvent.keyDown(hide, { key: 'Enter' })).toBe(false)
   expect(sent).toEqual([])
   press('Send poll')
   await waitFor(() => expect(sent).toHaveLength(1))
