@@ -428,8 +428,19 @@ impl App {
         self.messages.selection = None;
         self.status = Status::Info(format!(
             "[in thread] {} reply(ies) — Esc to exit",
-            count.saturating_sub(1)
+            self.open_thread_reply_count()
         ));
+    }
+
+    /// The replies loaded in the open thread, counted as the thread badge does.
+    pub(super) fn open_thread_reply_count(&self) -> usize {
+        let Some(root) = self.thread_panel.as_deref() else {
+            return 0;
+        };
+        self.selected_events()
+            .iter()
+            .filter(|event| event.is_thread_reply_to(root))
+            .count()
     }
 
     pub(crate) fn clear_unread_thread(&mut self, key: &RoomKey, root: &str) {

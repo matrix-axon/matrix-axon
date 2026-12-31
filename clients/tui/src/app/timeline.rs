@@ -1130,6 +1130,7 @@ impl App {
         // name, and a page event that was not loaded is not appended.
         if let Some(events) = events.as_ref() {
             self.patch_room_from_server(&room, events);
+            self.reread_changed_polls(&room, Instant::now());
             if let Some(state) = self.stale_redactions.get_mut(&room) {
                 state.page_done = !again;
                 state
@@ -1162,6 +1163,7 @@ impl App {
         }
         if let Some(event) = event {
             self.restore_event_from_server(&room, event);
+            self.reread_changed_polls(&room, Instant::now());
         }
         let (again, more) = {
             let Some(state) = self.stale_redactions.get_mut(&room) else {

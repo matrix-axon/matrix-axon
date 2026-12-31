@@ -242,7 +242,8 @@ impl PopupBody {
 pub(crate) type PopupContent = (String, Vec<Line<'static>>, Option<Range<usize>>);
 
 impl App {
-    pub(crate) fn poll_popup_view(&self, width: usize) -> PopupContent {
+    /// `page_size` is how many lines the popup shows at once.
+    pub(crate) fn poll_popup_view(&self, width: usize, page_size: usize) -> PopupContent {
         let Some(popup) = self.polls.popup.as_ref() else {
             return ("Poll".to_owned(), Vec::new(), None);
         };
@@ -269,7 +270,7 @@ impl App {
         }
         body.blank();
         let names = self.rooms.display_names.get(&popup.key.room);
-        for answer in &poll.answers {
+        for (index, answer) in poll.answers.iter().enumerate() {
             let start = body.lines.len();
             let highlighted = popup.is_open_poll() && answer.id == popup.cursor;
             let mut spans = vec![RichSpan::new(
@@ -286,8 +287,10 @@ impl App {
             if let Some(voters) = voter_line(answer, names) {
                 body.push_text(voters, note_style(&self.colors));
             }
-            if highlighted && !popup.confirming_end {
-                body.focus_from(start);
+            if highlighted && !popup.confirming_end && !popup.scrolled {
+                // The first answer brings the question back with it, if both fit.
+                let whole = index == 0 && body.lines.len() <= page_size;
+                body.focus_from(if whole { 0 } else { start });
             }
         }
         (self.poll_popup_title(popup), body.lines, body.focus)

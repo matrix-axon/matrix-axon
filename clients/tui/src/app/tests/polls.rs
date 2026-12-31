@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::support::*;
 use crate::api::{AxonClient, EventDto, LiveFrame, PollChangedDto, PollDto, TimelinePage};
 use crate::app::polls::PollOutcome;
+use crate::app::timeline::RedactionReconcile;
 use crate::app::{App, Mode, PopupKind, RoomKey, Status};
 use crate::command::{parse, Command};
 
@@ -119,7 +120,7 @@ fn pane(app: &mut App, width: usize) -> String {
 
 fn popup(app: &App) -> String {
     let (title, lines, _) = match app.mode {
-        Mode::Popup(PopupKind::Poll) => app.poll_popup_view(70),
+        Mode::Popup(PopupKind::Poll) => app.poll_popup_view(70, 100),
         Mode::Popup(PopupKind::PollForm) => app.poll_form_view(70),
         ref mode => panic!("no poll popup in {mode:?}"),
     };
@@ -435,6 +436,23 @@ fn the_end_of_a_threaded_poll_is_in_the_thread_and_is_not_a_reply() {
 
     app.thread_panel = Some("$root".to_owned());
     assert_eq!(shown(&app), ["$root", "$poll", "$end"]);
+}
+
+#[tokio::test]
+async fn opening_a_thread_does_not_count_a_polls_end_as_a_reply() {
+    let mut poll = closed("$end");
+    poll["thread_root"] = json!("$root");
+    let mut started = start(Some(&poll));
+    started.relates_to = Some(json!({ "rel_type": "m.thread", "event_id": "$root" }));
+    let mut app = poll_app(vec![
+        text("$root", "Food"),
+        started,
+        end("$end", Some(&poll)),
+    ]);
+    let _rx = Server::default().serve(&mut app).await;
+    app.open_thread_panel(Uuid::nil(), "$root".to_owned()).await;
+    assert_eq!(shown(&app), ["$root", "$poll", "$end"]);
+    assert!(status(&app).contains("] 1 reply(ies)"), "{}", status(&app));
 }
 
 // ── Live edits ──────────────────────────────────────────────────────────────
@@ -1156,6 +1174,78 @@ async fn a_new_target_moves_a_failed_poll() {
 }
 
 #[tokio::test]
+async fn a_refused_poll_is_not_held_to_its_thread() {
+    let mut app = poll_app(Vec::new());
+    app.thread_panel = Some("$root".to_owned());
+    let server = Server::default();
+    *server.refusals.lock().unwrap() = vec![(403, "forbidden")];
+    let mut rx = server.serve(&mut app).await;
+    fill_form(&mut app).await;
+    send_form(&mut app, &mut rx).await;
+    assert!(status(&app).contains("the poll was not sent"));
+    app.thread_panel = None;
+    app.handle_command(Command::Poll(None)).await;
+    assert!(!popup(&app).contains("Sent in a thread."));
+    send_form(&mut app, &mut rx).await;
+    let sent = server.sent_to("/polls");
+    assert_eq!(sent[0]["thread_root"], "$root");
+    assert_eq!(sent[1].get("thread_root"), None);
+    assert_eq!(sent[0]["answers"], sent[1]["answers"]);
+}
+
+#[tokio::test]
+async fn a_refused_poll_keeps_a_chosen_target_until_it_is_cancelled() {
+    let mut app = poll_app(Vec::new());
+    let server = Server::default();
+    *server.refusals.lock().unwrap() = vec![(400, "bad_request"), (400, "bad_request")];
+    let mut rx = server.serve(&mut app).await;
+    app.pending_reply = Some("$msg".to_owned());
+    fill_form(&mut app).await;
+    send_form(&mut app, &mut rx).await;
+    // The next message is not made a reply by a refusal that arrives later.
+    assert_eq!(app.pending_reply, None);
+    app.handle_command(Command::Poll(None)).await;
+    assert!(popup(&app).contains("Sent as a reply."));
+    send_form(&mut app, &mut rx).await;
+
+    app.handle_command(Command::Poll(None)).await;
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.pending_reply.as_deref(), Some("$msg"));
+    press(&mut app, KeyCode::Esc).await;
+    app.handle_command(Command::Poll(None)).await;
+    assert!(!popup(&app).contains("Sent as a reply."));
+    send_form(&mut app, &mut rx).await;
+    let sent = server.sent_to("/polls");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[1]["reply_to"], "$msg");
+    assert_eq!(sent[2].get("reply_to"), None);
+}
+
+#[tokio::test]
+async fn a_refusal_does_not_forget_an_earlier_send_that_may_have_arrived() {
+    // The second is an answer that says it worked and cannot be read.
+    for first in [(504, "timeout"), (200, "unreadable")] {
+        let mut app = poll_app(Vec::new());
+        app.thread_panel = Some("$root".to_owned());
+        let server = Server::default();
+        *server.refusals.lock().unwrap() = vec![first, (403, "forbidden")];
+        let mut rx = server.serve(&mut app).await;
+        fill_form(&mut app).await;
+        send_form(&mut app, &mut rx).await;
+        assert!(status(&app).contains("will not post it twice"));
+        app.thread_panel = None;
+        for _ in 0..2 {
+            app.handle_command(Command::Poll(None)).await;
+            send_form(&mut app, &mut rx).await;
+        }
+        let sent = server.sent_to("/polls");
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[2]["thread_root"], "$root");
+        assert_eq!(sent[0]["txn_id"], sent[2]["txn_id"]);
+    }
+}
+
+#[tokio::test]
 async fn escape_gives_the_reply_or_thread_target_back() {
     let mut app = poll_app(Vec::new());
     for reply in [true, false] {
@@ -1223,6 +1313,67 @@ async fn a_row_taller_than_the_popup_does_not_move_it_on_every_frame() {
     assert_eq!(scrolls, [scrolls[0]; 4]);
 }
 
+/// Whether the small popup shows a line with `needle`.
+fn popup_shows(app: &mut App, needle: &str) -> bool {
+    let [.., scroll] = popup_scrolls(app);
+    let view = app.frame.popup.as_ref().expect("a popup");
+    let rows = usize::from(view.area.height) - 2;
+    let mut lines = view.lines.iter().skip(scroll).take(rows);
+    lines.any(|line| line.to_string().contains(needle))
+}
+
+#[tokio::test]
+async fn going_back_to_the_first_answer_shows_the_question_again() {
+    let mut poll = poll_json();
+    poll["question"] = json!("TOP question");
+    poll["answers"] = (0..20)
+        .map(|n| json!({ "id": format!("a{n}"), "text": format!("Answer {n}.") }))
+        .collect();
+    let mut app = poll_app(vec![start(Some(&poll))]);
+    app.handle_command(Command::Vote).await;
+    assert!(popup_shows(&mut app, "TOP"));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::PageDown).await;
+    }
+    assert!(popup_shows(&mut app, "> "));
+    assert!(!popup_shows(&mut app, "TOP"));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::PageUp).await;
+        popup_scrolls(&mut app);
+    }
+    assert!(popup_shows(&mut app, "TOP") && popup_shows(&mut app, "> "));
+}
+
+#[tokio::test]
+async fn the_keys_scroll_past_the_first_and_last_answers() {
+    let mut poll = poll_json();
+    poll["question"] = json!(format!("TOP {}", "word ".repeat(150)));
+    let last = poll["answers"].as_array().unwrap().len() - 1;
+    poll["answers"][last]["text"] = json!(format!("{}END", "word ".repeat(150)));
+    let mut app = poll_app(vec![start(Some(&poll))]);
+    app.handle_command(Command::Vote).await;
+    // The question is taller than the popup, which opens on the first answer.
+    assert!(popup_shows(&mut app, "> ") && !popup_shows(&mut app, "TOP"));
+    let [.., before] = popup_scrolls(&mut app);
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(popup_scrolls(&mut app), [before - 1; 4]);
+    for _ in 0..10 {
+        press(&mut app, KeyCode::PageUp).await;
+    }
+    assert!(popup_shows(&mut app, "TOP"));
+    // Any other key goes back to the answer.
+    press(&mut app, KeyCode::Char(' ')).await;
+    assert!(popup_shows(&mut app, "> "));
+
+    press(&mut app, KeyCode::PageDown).await;
+    assert!(popup_shows(&mut app, "> ") && !popup_shows(&mut app, "END"));
+    for _ in 0..10 {
+        press(&mut app, KeyCode::PageDown).await;
+        popup_scrolls(&mut app);
+    }
+    assert!(popup_shows(&mut app, "END"));
+}
+
 #[tokio::test]
 async fn a_huge_poll_is_cut_short_on_screen() {
     let mut poll = closed("$end");
@@ -1273,6 +1424,44 @@ async fn a_change_during_a_room_load_is_read_once_the_page_is_there() {
         app.tick_polls(now + Duration::from_secs(1));
         settle(&mut app, &mut rx).await;
         assert!(pane(&mut app, 90).contains("Poll ended"));
+    }
+}
+
+#[tokio::test]
+async fn a_redaction_refresh_from_before_a_change_does_not_leave_an_old_poll() {
+    for whole_page in [true, false] {
+        let mut app = poll_app(vec![start(Some(&poll_json()))]);
+        let server = Server::default();
+        *server.poll.lock().unwrap() = closed("$end");
+        let mut rx = server.serve(&mut app).await;
+        app.stale_redactions.entry(key()).or_default();
+        changed(&mut app, "$poll");
+        let now = Instant::now();
+        app.tick_polls(now);
+        while !pane(&mut app, 90).contains("Poll ended") {
+            settle(&mut app, &mut rx).await;
+        }
+
+        let old = start(Some(&poll_json()));
+        app.apply_redaction_reconcile(if whole_page {
+            RedactionReconcile::Page {
+                room_key: key(),
+                events: Some(vec![old]),
+                epoch: 0,
+            }
+        } else {
+            RedactionReconcile::Event {
+                room_key: key(),
+                event_id: "$poll".to_owned(),
+                event: Some(Box::new(old)),
+                epoch: 0,
+            }
+        });
+        assert!(!pane(&mut app, 90).contains("Poll ended"));
+        app.tick_polls(now + Duration::from_secs(1));
+        while !pane(&mut app, 90).contains("Poll ended") {
+            settle(&mut app, &mut rx).await;
+        }
     }
 }
 

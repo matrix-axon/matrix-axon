@@ -735,7 +735,7 @@ fn prepare_popup(app: &mut App, screen: Rect) {
         PopupKind::Poll | PopupKind::PollForm => {
             let width = usize::from(area.width.saturating_sub(2));
             let (title, lines, focus) = if kind == PopupKind::Poll {
-                app.poll_popup_view(width)
+                app.poll_popup_view(width, page_size)
             } else {
                 app.poll_form_view(width)
             };

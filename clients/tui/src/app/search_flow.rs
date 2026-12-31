@@ -882,7 +882,7 @@ impl App {
             self.mode = Mode::Compose;
             self.status = Status::Info(format!(
                 "[in thread] {} reply(ies) - Esc to exit",
-                count.saturating_sub(1)
+                self.open_thread_reply_count()
             ));
         }
     }

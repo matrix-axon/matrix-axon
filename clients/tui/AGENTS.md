@@ -235,7 +235,7 @@ Never count votes, or trust an end, from the events themselves: anyone in the ro
 - **Text edits never apply to polls or ends** (`EventDto::takes_text_edits`), live or in a page.
 - **Live rows arrive without `poll`.** `note_live_poll_row` and each `poll.changed` ask for a read, and `tick_polls` starts it: at most one per poll every 500 ms, two at once, with a growing wait after a failure.
   Only polls in the open room or in the vote popup are read, and a reconnect reads them all again.
-- **A page can be older than a change.** `Polls::changed` remembers each `poll.changed` for two minutes, and `reread_changed_polls` reads those polls again after a page that was fetched in the background is installed.
+- **A page can be older than a change.** `Polls::changed` remembers each `poll.changed` for two minutes, and `reread_changed_polls` reads those polls again after a page that was fetched in the background is installed, or a redaction refresh is applied.
   A cached search hit never replaces the poll of a fetched row.
 - **A live end becomes a row when a read confirms it.** `confirm_live_end` then does what a live append does for any other row: promotes it out of a closed thread and settles the receipt.
 - **A threaded poll's end belongs to the thread** through `poll.thread_root`, since its own relation points at the poll.
@@ -244,6 +244,7 @@ Never count votes, or trust an end, from the events themselves: anyone in the ro
   The form keeps the `txn_id` of a failed send and reuses it while the poll is unchanged.
   It gives the ID up on `send_outcome_unconfirmed`, since the server will not send that ID again.
   It also keeps the reply or thread target it was sent with (`PollForm::sent_to`) unless the user sets another: a different target is a different request, and would post twice.
+  Both are kept only when that send may have arrived (`may_have_arrived`). A refusal posted nothing, so the poll may then go anywhere.
 - **Other people's poll text is cut** (`one_line` in `view.rs`), because the popup is wrapped again on every frame and wrapping is slow for long text.
 - `/poll` and `/vote` are offered only when `GET /v1/capabilities` reports `polls`.
   A server without the route has no polls; any other failure is asked again.

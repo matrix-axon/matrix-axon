@@ -11,7 +11,7 @@ use crate::wrap::RichSpan;
 use super::super::keywords::shown;
 use super::super::{App, Mode, PopupKind, RoomKey, Status};
 use super::view::{PopupBody, PopupContent};
-use super::{is_unconfirmed, PollSend, BUSY};
+use super::{is_unconfirmed, may_have_arrived, PollSend, BUSY};
 
 /// The server's limits.
 const MIN_ANSWERS: usize = 2;
@@ -35,6 +35,16 @@ struct Target {
     thread_root: Option<String>,
 }
 
+/// A poll on its way, and what the form goes back to if it is refused.
+#[derive(Debug)]
+struct Sending {
+    room: RoomKey,
+    target: Target,
+    poll: NewPollRequest,
+    txn_id: Uuid,
+    taken: Target,
+}
+
 #[derive(Debug)]
 pub(in crate::app) struct PollForm {
     room: RoomKey,
@@ -48,17 +58,19 @@ pub(in crate::app) struct PollForm {
     max_selections: usize,
     field: Field,
     /// The `/reply` or `/thread` target that `/poll` took from the composer.
-    /// It goes back there if the form closes without being sent.
+    /// It goes back there if the form closes without being sent, and stays
+    /// here, for the next `/poll`, if the poll is refused.
     taken: Target,
     /// The thread that was open when the form was, used without a target.
     open_thread: Option<String>,
-    /// Where the poll was last sent. It may have arrived, so the form keeps to
-    /// that place: with another one, sending it again would post it twice.
+    /// Where the poll was sent when it may have arrived. The form keeps to that
+    /// place: with another one, sending it again would post it twice.
     sent_to: Option<(RoomKey, Target)>,
     error: Option<String>,
-    /// The last request and its ID, so that sending it unchanged after a
-    /// failure cannot post the poll twice.
+    /// The last request that may have arrived and its ID, so that sending it
+    /// unchanged cannot post the poll twice.
     attempt: Option<(RoomKey, NewPollRequest, Uuid)>,
+    sending: Option<Sending>,
 }
 
 impl PollForm {
@@ -81,6 +93,7 @@ impl PollForm {
             sent_to: None,
             error: None,
             attempt: None,
+            sending: None,
         }
     }
 
@@ -261,7 +274,10 @@ impl App {
                 form
             }
         };
-        form.taken = taken;
+        // A refused poll still has its own target, for the room it was meant for.
+        if taken != Target::default() || form.room != key {
+            form.taken = taken;
+        }
         form.room = key;
         form.room_title = room_title;
         form.open_thread = self.thread_panel.clone();
@@ -385,29 +401,40 @@ impl App {
             return;
         }
         if let Some(form) = self.polls.form.as_mut() {
-            form.attempt = Some((room.clone(), poll, txn_id));
-            form.sent_to = Some((room, target));
-            form.taken = Target::default();
+            form.sending = Some(Sending {
+                room,
+                target,
+                poll,
+                txn_id,
+                taken: std::mem::take(&mut form.taken),
+            });
         }
         self.close_poll_form();
     }
 
     /// The poll was sent, or was not. A failed one stays in the form.
     pub(super) fn settle_poll_form(&mut self, txn_id: Uuid, result: &Result<(), ApiError>) {
-        let Some(form) = self.polls.form.as_mut().filter(|form| {
-            form.attempt
-                .as_ref()
-                .is_some_and(|(_, _, sent)| *sent == txn_id)
-        }) else {
+        let Some(form) = self.polls.form.as_mut() else {
             return;
         };
-        match result {
-            Ok(()) => self.polls.form = None,
-            // The server will not send this ID again, whatever happened to it.
-            // The user has been told to look in the room first.
-            Err(err) if is_unconfirmed(err) => form.attempt = None,
-            Err(_) => {}
+        let Some(sending) = form.sending.take_if(|sending| sending.txn_id == txn_id) else {
+            return;
+        };
+        let Err(err) = result else {
+            self.polls.form = None;
+            return;
+        };
+        if !may_have_arrived(err) {
+            // This request posted nothing, so the poll may go anywhere. An
+            // earlier one may still have arrived, and keeps its place and ID.
+            form.taken = sending.taken;
+            return;
         }
+        // The server will not send an unconfirmed ID again, whatever happened
+        // to it. The user has been told to look in the room first.
+        form.attempt =
+            (!is_unconfirmed(err)).then(|| (sending.room.clone(), sending.poll, sending.txn_id));
+        form.sent_to = Some((sending.room, sending.target));
     }
 
     pub(crate) fn poll_form_view(&self, width: usize) -> PopupContent {

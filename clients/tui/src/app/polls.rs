@@ -80,6 +80,9 @@ struct PollPopup {
     can_end: bool,
     /// The question whether to end the poll is on screen.
     confirming_end: bool,
+    /// The keys went past the first or last answer and scrolled instead, so the
+    /// highlighted answer is not brought back into view.
+    scrolled: bool,
     from_message_list: bool,
 }
 
@@ -97,7 +100,8 @@ impl PollPopup {
         self.marked.as_deref().unwrap_or(&self.poll.my_answers)
     }
 
-    fn move_cursor(&mut self, offset: isize) {
+    /// `false` when the cursor is at that end already.
+    fn move_cursor(&mut self, offset: isize) -> bool {
         let position = self
             .poll
             .answers
@@ -109,6 +113,7 @@ impl PollPopup {
         if let Some(answer) = self.poll.answers.get(next) {
             self.cursor.clone_from(&answer.id);
         }
+        next != position
     }
 
     /// Mark or unmark the highlighted answer. `false` when that would be one
@@ -239,9 +244,9 @@ impl App {
         self.request_poll_read(key, now);
     }
 
-    /// A page that was read in the background replaced a room's rows. It may
-    /// have been built before a change that has been announced since, so read
-    /// the polls on it that changed lately.
+    /// A room's rows were replaced or patched from a read made in the
+    /// background. It may have been answered before a change that has been
+    /// announced since, so read the polls that changed lately.
     pub(super) fn reread_changed_polls(&mut self, room: &RoomKey, now: Instant) {
         let changed: Vec<PollKey> = self
             .polls
@@ -575,6 +580,7 @@ impl App {
             marked: None,
             can_end: is_own,
             confirming_end: false,
+            scrolled: false,
             from_message_list: self.mode == Mode::MessageList,
         });
         self.status = Status::Info(String::new());
@@ -669,9 +675,16 @@ impl App {
             self.popup_scroll = self.popup_scroll.saturating_add_signed(offset);
             return;
         }
+        // What is above the first answer or below the last can be taller than the
+        // popup, so there the keys scroll.
+        popup.scrolled = offset != 0 && !popup.move_cursor(offset);
+        if popup.scrolled {
+            self.popup_scroll = self.popup_scroll.saturating_add_signed(offset);
+        }
         if offset != 0 {
-            popup.move_cursor(offset);
-        } else if submit {
+            return;
+        }
+        if submit {
             self.send_poll_vote();
         } else if plain_letter(key, 'w') {
             self.withdraw_poll_vote();
@@ -859,6 +872,18 @@ fn is_unconfirmed(err: &ApiError) -> bool {
     err.has_code("send_outcome_unconfirmed")
 }
 
+/// The request got no usable answer, or failed further on, which does not mean
+/// that nothing was sent.
+fn is_unanswered(err: &ApiError) -> bool {
+    matches!(err, ApiError::Request(_) | ApiError::Json(_))
+        || matches!(err, ApiError::Status { status, .. } if status.is_server_error())
+}
+
+/// Whether what was sent can be in the room in spite of `err`.
+fn may_have_arrived(err: &ApiError) -> bool {
+    is_unconfirmed(err) || is_unanswered(err)
+}
+
 fn sent_message(send: &PollSend, result: &Result<(), ApiError>) -> String {
     let Err(err) = result else {
         return match send {
@@ -870,9 +895,7 @@ fn sent_message(send: &PollSend, result: &Result<(), ApiError>) -> String {
         .to_owned();
     };
     let closed = err.has_code("poll_closed");
-    // No answer, or a failure further on, does not mean that nothing was sent.
-    let unanswered = matches!(err, ApiError::Request(_))
-        || matches!(err, ApiError::Status { status, .. } if status.is_server_error());
+    let unanswered = is_unanswered(err);
     match send {
         PollSend::Vote { .. } if closed => {
             "the poll has ended, so your vote was not sent".to_owned()
