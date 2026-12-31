@@ -20,14 +20,33 @@ use super::{App, PollPopup};
 /// Voters named under one answer. The rest are counted.
 const VOTERS_NAMED: usize = 10;
 
-/// Another person's text on one line, with nothing in it that could move the
-/// cursor or reorder the line.
-pub(super) fn one_line(text: &str) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.is_empty() {
+/// Characters shown of a question or an answer, as many as the `/poll` form
+/// takes. The popup is wrapped again on every frame, and wrapping gets slow much
+/// faster than its text gets long, so another client's poll needs a limit.
+const TEXT_SHOWN: usize = 1000;
+/// Characters shown of a name, or of an answer, that shares its line with others.
+const NAME_SHOWN: usize = 100;
+
+/// Another person's text on one line and cut to `limit` characters, with nothing
+/// in it that could move the cursor or reorder the line.
+fn one_line(text: &str, limit: usize) -> String {
+    let mut line = String::new();
+    let mut left = limit;
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        let mut chars = word.chars();
+        line.extend(chars.by_ref().take(left));
+        if chars.next().is_some() {
+            return format!("{}…", shown(line.trim_end()));
+        }
+        left = left.saturating_sub(word.chars().count() + 1);
+    }
+    if line.is_empty() {
         "(blank)".to_owned()
     } else {
-        shown(&joined)
+        shown(&line)
     }
 }
 
@@ -122,7 +141,7 @@ fn answer_spans(
     }
     vec![
         RichSpan::new(mark, Style::default()),
-        RichSpan::new(one_line(&answer.text), Style::default()),
+        RichSpan::new(one_line(&answer.text, TEXT_SHOWN), Style::default()),
         RichSpan::new(result, Style::default().fg(colors.input_hint)),
     ]
 }
@@ -135,7 +154,7 @@ pub(crate) fn poll_event_lines(
 ) -> Option<Vec<Vec<RichSpan>>> {
     let note = |text: String| vec![RichSpan::new(text, note_style(colors))];
     if let Some(poll) = event.started_poll() {
-        let question = format!("Poll: {}", one_line(&poll.question));
+        let question = format!("Poll: {}", one_line(&poll.question, TEXT_SHOWN));
         let mut lines = vec![vec![RichSpan::new(question, bold())]];
         lines.extend(
             poll.answers
@@ -146,11 +165,23 @@ pub(crate) fn poll_event_lines(
         return Some(lines);
     }
     let poll = event.closed_poll()?;
-    let question = format!("Poll ended: {}", one_line(&poll.question));
+    let question = format!("Poll ended: {}", one_line(&poll.question, TEXT_SHOWN));
     let mut lines = vec![vec![RichSpan::new(question, bold())]];
     let top = top_answers(poll);
     if let Some(best) = top.first() {
-        let names: Vec<String> = top.iter().map(|answer| one_line(&answer.text)).collect();
+        let names: Vec<String> = top
+            .iter()
+            .map(|answer| {
+                one_line(
+                    &answer.text,
+                    if top.len() == 1 {
+                        TEXT_SHOWN
+                    } else {
+                        NAME_SHOWN
+                    },
+                )
+            })
+            .collect();
         let label = if top.len() == 1 {
             "Most votes"
         } else {
@@ -217,7 +248,7 @@ impl App {
         };
         let poll = &popup.poll;
         let mut body = PopupBody::new(width);
-        body.push_text(one_line(&poll.question), bold());
+        body.push_text(one_line(&poll.question, TEXT_SHOWN), bold());
         for note in notes(poll) {
             body.push_text(note, note_style(&self.colors));
         }
@@ -287,7 +318,12 @@ fn voter_line(answer: &PollAnswerDto, names: Option<&HashMap<String, String>>) -
     let named: Vec<String> = voters
         .iter()
         .take(VOTERS_NAMED)
-        .map(|user| one_line(names.and_then(|names| names.get(user)).unwrap_or(user)))
+        .map(|user| {
+            one_line(
+                names.and_then(|names| names.get(user)).unwrap_or(user),
+                NAME_SHOWN,
+            )
+        })
         .collect();
     let total = answer
         .count

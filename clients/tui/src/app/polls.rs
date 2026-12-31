@@ -41,6 +41,12 @@ const READS_AT_ONCE: usize = 2;
 /// The wait after `GET /v1/capabilities` failed.
 const SUPPORT_RETRY: Duration = Duration::from_secs(30);
 
+/// How long a change is remembered for a page that was asked for before it and
+/// arrives after it. Longer than a page and what is read with it may take.
+const CHANGE_MEMORY: Duration = Duration::from_secs(120);
+/// Changes remembered at once. The oldest goes first.
+const CHANGES_REMEMBERED: usize = 1000;
+
 const UNSUPPORTED: &str = "this Axon server does not support polls";
 const BUSY: &str = "a poll request is already in progress";
 
@@ -188,6 +194,8 @@ pub(crate) struct Polls {
     support_in_flight: bool,
     support_retry_at: Option<Instant>,
     reads: HashMap<PollKey, PollRead>,
+    /// When each poll last changed, for [`App::reread_changed_polls`].
+    changed: HashMap<PollKey, Instant>,
     popup: Option<PollPopup>,
     /// The `/poll` form. It outlives its popup, so that Escape, a room switch
     /// or a failed send does not lose what was typed.
@@ -200,12 +208,51 @@ pub(crate) struct Polls {
     unconfirmed_ends: HashSet<String>,
 }
 
+#[cfg(test)]
+impl Polls {
+    pub(super) fn changes_remembered(&self) -> usize {
+        self.changed.len()
+    }
+}
+
 impl App {
     /// Main-loop tick: start the reads that are due.
     pub(crate) fn tick_polls(&mut self, now: Instant) {
         self.release_held_poll_status();
         self.read_poll_support(now);
         self.start_due_poll_reads(now);
+        self.polls
+            .changed
+            .retain(|_, at| now.saturating_duration_since(*at) < CHANGE_MEMORY);
+    }
+
+    /// A `poll.changed` frame.
+    pub(super) fn note_poll_changed(&mut self, key: PollKey, now: Instant) {
+        let changed = &mut self.polls.changed;
+        if changed.len() >= CHANGES_REMEMBERED && !changed.contains_key(&key) {
+            let oldest = changed.iter().min_by_key(|(_, at)| **at);
+            if let Some(oldest) = oldest.map(|(key, _)| key.clone()) {
+                changed.remove(&oldest);
+            }
+        }
+        changed.insert(key.clone(), now);
+        self.request_poll_read(key, now);
+    }
+
+    /// A page that was read in the background replaced a room's rows. It may
+    /// have been built before a change that has been announced since, so read
+    /// the polls on it that changed lately.
+    pub(super) fn reread_changed_polls(&mut self, room: &RoomKey, now: Instant) {
+        let changed: Vec<PollKey> = self
+            .polls
+            .changed
+            .keys()
+            .filter(|key| key.room == *room)
+            .cloned()
+            .collect();
+        for key in changed {
+            self.request_poll_read(key, now);
+        }
     }
 
     /// Frames were missed while the socket was down, and the server may have
@@ -461,23 +508,40 @@ impl App {
         })
     }
 
-    /// `/vote` and its shortcut: open the selected poll, or the newest one on
-    /// screen when nothing is selected.
+    /// `/vote`: open the selected poll, or the newest one on screen. A live
+    /// message is selected by itself when nothing was, so a selection that is
+    /// not a poll need not be the user's choice.
     pub(crate) fn open_poll_popup(&mut self) {
+        let event = self
+            .selected_message_event()
+            .filter(|event| is_poll_row(event))
+            .or_else(|| self.newest_poll_row())
+            .cloned();
+        self.open_poll_of(event);
+    }
+
+    /// The `open_poll` shortcut, which acts on the highlighted message only.
+    pub(crate) fn open_selected_poll(&mut self) {
+        let event = self
+            .selected_message_event()
+            .or_else(|| self.newest_poll_row())
+            .filter(|event| !event.redacted)
+            .cloned();
+        self.open_poll_of(event);
+    }
+
+    fn newest_poll_row(&self) -> Option<&EventDto> {
+        self.selected_events()
+            .into_iter()
+            .rev()
+            .find(|event| is_poll_row(event))
+    }
+
+    fn open_poll_of(&mut self, event: Option<EventDto>) {
         if !self.polls_offered() {
             return;
         }
         let now = Instant::now();
-        let selected = self.selected_message_event();
-        let event = selected
-            .or_else(|| {
-                self.selected_events()
-                    .into_iter()
-                    .rev()
-                    .find(|event| event.poll_id().is_some() || event.started_poll().is_some())
-            })
-            .filter(|event| !event.redacted)
-            .cloned();
         let (Some(event), Some(room)) = (event, self.selected_room().cloned()) else {
             self.status = Status::from("no poll on screen to vote in".to_owned());
             return;
@@ -752,6 +816,11 @@ impl App {
         }
         self.status = Status::from(message);
     }
+}
+
+/// Whether `event` opened or closed a poll, loaded or not.
+fn is_poll_row(event: &EventDto) -> bool {
+    !event.redacted && (event.poll_id().is_some() || event.started_poll().is_some())
 }
 
 /// Whether `event` is the start of the poll `poll_id`, or says it ends it.

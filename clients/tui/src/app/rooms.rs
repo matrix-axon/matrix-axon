@@ -523,6 +523,7 @@ impl App {
         self.messages.events.insert(key.clone(), page.events);
         self.clear_stale_redaction(&key);
         self.forget_unconfirmed_ends();
+        self.reread_changed_polls(&key, std::time::Instant::now());
         for (account_id, root) in unseen_thread_roots {
             self.spawn_live_thread_root_fetch(account_id, &key, &root);
         }

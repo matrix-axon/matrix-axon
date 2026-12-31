@@ -277,7 +277,7 @@ impl App {
                     },
                     event_id: payload.event_id,
                 };
-                self.request_poll_read(key, Instant::now());
+                self.note_poll_changed(key, Instant::now());
                 LiveFrameAction::None
             }
             LiveFrame::AccountStateChanged => {

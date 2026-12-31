@@ -28,6 +28,13 @@ enum Field {
     Send,
 }
 
+/// What a poll replies to, and the thread it goes in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Target {
+    reply_to: Option<String>,
+    thread_root: Option<String>,
+}
+
 #[derive(Debug)]
 pub(in crate::app) struct PollForm {
     room: RoomKey,
@@ -40,11 +47,14 @@ pub(in crate::app) struct PollForm {
     /// As chosen. The request holds it to the number of answers.
     max_selections: usize,
     field: Field,
-    /// The `/reply` or `/thread` target that `/poll` took.
-    reply_to: Option<String>,
-    thread_root: Option<String>,
+    /// The `/reply` or `/thread` target that `/poll` took from the composer.
+    /// It goes back there if the form closes without being sent.
+    taken: Target,
     /// The thread that was open when the form was, used without a target.
     open_thread: Option<String>,
+    /// Where the poll was last sent. It may have arrived, so the form keeps to
+    /// that place: with another one, sending it again would post it twice.
+    sent_to: Option<(RoomKey, Target)>,
     error: Option<String>,
     /// The last request and its ID, so that sending it unchanged after a
     /// failure cannot post the poll twice.
@@ -66,9 +76,9 @@ impl PollForm {
             kind: PollKind::Disclosed,
             max_selections: 1,
             field,
-            reply_to: None,
-            thread_root: None,
+            taken: Target::default(),
             open_thread: None,
+            sent_to: None,
             error: None,
             attempt: None,
         }
@@ -185,18 +195,37 @@ impl PollForm {
                 format!("the poll needs at least {MIN_ANSWERS} answers"),
             ));
         }
+        let target = self.target();
         Ok(NewPollRequest {
             question: question.to_owned(),
             answers,
             kind: self.kind,
             max_selections: self.choices(),
-            reply_to: self.reply_to.clone(),
-            thread_root: self.thread_target().map(str::to_owned),
+            reply_to: target.reply_to,
+            thread_root: target.thread_root,
         })
     }
 
-    fn thread_target(&self) -> Option<&str> {
-        self.thread_root.as_deref().or(self.open_thread.as_deref())
+    /// Where the poll goes: an explicit target, else where it was sent before,
+    /// else the thread that is open.
+    fn target(&self) -> Target {
+        if self.taken != Target::default() {
+            return Target {
+                reply_to: self.taken.reply_to.clone(),
+                thread_root: self
+                    .taken
+                    .thread_root
+                    .clone()
+                    .or_else(|| self.open_thread.clone()),
+            };
+        }
+        match &self.sent_to {
+            Some((room, target)) if *room == self.room => target.clone(),
+            _ => Target {
+                reply_to: None,
+                thread_root: self.open_thread.clone(),
+            },
+        }
     }
 }
 
@@ -217,7 +246,10 @@ impl App {
         };
         let key = RoomKey::from(room);
         let room_title = self.room_list_title(room);
-        let (reply_to, thread_root) = (self.pending_reply.take(), self.pending_thread.take());
+        let taken = Target {
+            reply_to: self.pending_reply.take(),
+            thread_root: self.pending_thread.take(),
+        };
         let mut form = match (question, self.polls.form.take()) {
             (None, Some(form)) => form,
             (question, _) => {
@@ -229,10 +261,7 @@ impl App {
                 form
             }
         };
-        if form.room != key || reply_to.is_some() || thread_root.is_some() {
-            form.reply_to = reply_to;
-            form.thread_root = thread_root;
-        }
+        form.taken = taken;
         form.room = key;
         form.room_title = room_title;
         form.open_thread = self.thread_panel.clone();
@@ -251,9 +280,16 @@ impl App {
             return;
         };
         if leave {
-            self.mode = Mode::Compose;
-            self.popup_scroll = 0;
-            self.status = Status::from("poll not sent; /poll opens it again".to_owned());
+            let returned = self.close_poll_form();
+            self.status = Status::from(if returned {
+                let cancel = self.shortcuts.clear_input.label();
+                format!(
+                    "poll not sent; /poll opens it again. Your next message still goes to the \
+                     reply or thread you chose - {cancel} to cancel"
+                )
+            } else {
+                "poll not sent; /poll opens it again".to_owned()
+            });
         } else if submit {
             match form.field {
                 Field::Send => self.submit_poll_form(),
@@ -291,6 +327,28 @@ impl App {
         }
     }
 
+    /// Close the form unsent. It keeps its text, and the target it took goes
+    /// back to the composer unless the user has set another. `true` when one did.
+    pub(crate) fn close_poll_form(&mut self) -> bool {
+        self.mode = Mode::Compose;
+        self.popup_scroll = 0;
+        let room = self.selected_room().map(RoomKey::from);
+        let Some(form) = self.polls.form.as_mut() else {
+            return false;
+        };
+        let taken = std::mem::take(&mut form.taken);
+        if taken == Target::default()
+            || room.as_ref() != Some(&form.room)
+            || self.pending_reply.is_some()
+            || self.pending_thread.is_some()
+        {
+            return false;
+        }
+        self.pending_reply = taken.reply_to;
+        self.pending_thread = taken.thread_root;
+        true
+    }
+
     /// A bracketed paste while the form is open. `false` when it is not.
     pub(crate) fn paste_into_poll_form(&mut self, text: &str) -> bool {
         if self.mode != Mode::Popup(PopupKind::PollForm) {
@@ -314,16 +372,24 @@ impl App {
                 return;
             }
         };
-        let room = form.room.clone();
+        let (room, target) = (form.room.clone(), form.target());
         let txn_id = match &form.attempt {
             Some((sent_to, sent, txn_id)) if *sent_to == room && *sent == poll => *txn_id,
             _ => Uuid::new_v4(),
         };
-        form.attempt = Some((room.clone(), poll.clone(), txn_id));
-        if self.send_poll_request(room, PollSend::Create { poll, txn_id }) {
-            self.mode = Mode::Compose;
-            self.popup_scroll = 0;
+        let send = PollSend::Create {
+            poll: poll.clone(),
+            txn_id,
+        };
+        if !self.send_poll_request(room.clone(), send) {
+            return;
         }
+        if let Some(form) = self.polls.form.as_mut() {
+            form.attempt = Some((room.clone(), poll, txn_id));
+            form.sent_to = Some((room, target));
+            form.taken = Target::default();
+        }
+        self.close_poll_form();
     }
 
     /// The poll was sent, or was not. A failed one stays in the form.
@@ -350,11 +416,15 @@ impl App {
         };
         let hint = Style::default().fg(self.colors.input_hint);
         let mut body = PopupBody::new(width);
-        if form.reply_to.is_some() {
+        let target = form.target();
+        if target.reply_to.is_some() {
             body.push_text("Sent as a reply.", hint);
         }
-        if form.thread_target().is_some() {
+        if target.thread_root.is_some() {
             body.push_text("Sent in a thread.", hint);
+        }
+        if form.open_thread.is_some() && target.thread_root != form.open_thread {
+            body.push_text("Not sent in the thread that is open now.", hint);
         }
         if let Some(error) = &form.error {
             body.push_text(error.clone(), Style::default().fg(self.colors.status));

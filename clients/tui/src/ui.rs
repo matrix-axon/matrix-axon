@@ -739,7 +739,11 @@ fn prepare_popup(app: &mut App, screen: Rect) {
             } else {
                 app.poll_form_view(width)
             };
-            if let Some(focus) = focus {
+            if let Some(mut focus) = focus {
+                if kind == PopupKind::PollForm {
+                    // Typing goes at the end of a field.
+                    focus.start = focus.start.max(focus.end.saturating_sub(page_size));
+                }
                 app.reveal_popup_range(&focus, page_size);
             }
             (fit_popup_title(&title, width), lines)

@@ -774,6 +774,18 @@ impl App {
         // The slice is a new window. An in-flight heal still carries the old
         // one, and its epoch has to move or that read lands here.
         self.clear_stale_redaction(&key);
+        let now = std::time::Instant::now();
+        self.reread_changed_polls(&key, now);
+        // Without a fresh row for it, the hit still shows the poll as it was
+        // when the search ran.
+        let started = hit.started_poll().map(|poll| poll.event_id.as_str());
+        if let Some(poll_id) = hit.poll_id().or(started) {
+            let poll = super::polls::PollKey {
+                room: key.clone(),
+                event_id: poll_id.to_owned(),
+            };
+            self.request_poll_read(poll, now);
+        }
         self.clear_room_unread(&key);
         self.last_jump_ts = Some(hit.origin_ts);
         self.thread_panel = None;
@@ -983,7 +995,16 @@ fn merge_hit_into_events(
     hit: &EventDto,
     portal: Option<PortalHistory>,
 ) {
-    merge_events_into(events, [hit.clone()]);
+    let mut hit = hit.clone();
+    // The hit is as old as the search, and a poll changes after it. The rows it
+    // is merged into were read later.
+    if events
+        .iter()
+        .any(|event| event.event_id == hit.event_id && event.poll.is_some())
+    {
+        hit.poll = None;
+    }
+    merge_events_into(events, [hit]);
     if portal.is_some() {
         super::timeline::sort_room_timeline(events, portal);
     } else {

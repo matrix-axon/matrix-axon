@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use super::support::*;
-use crate::api::{AxonClient, EventDto, LiveFrame, PollChangedDto, PollDto};
+use crate::api::{AxonClient, EventDto, LiveFrame, PollChangedDto, PollDto, TimelinePage};
 use crate::app::polls::PollOutcome;
 use crate::app::{App, Mode, PopupKind, RoomKey, Status};
 use crate::command::{parse, Command};
@@ -857,9 +857,15 @@ async fn the_popup_names_who_voted() {
 #[tokio::test]
 async fn vote_wants_a_poll_and_a_server_that_has_them() {
     let mut app = poll_app(vec![start(Some(&poll_json())), text("$msg", "hi")]);
+    // The shortcut acts on the highlighted message, and `/vote` finds a poll.
     app.messages.selection = Some("$msg".to_owned());
-    app.handle_command(Command::Vote).await;
+    app.mode = Mode::MessageList;
+    press(&mut app, KeyCode::Char('p')).await;
     assert_eq!(status(&app), "the selected message is not a poll");
+    app.mode = Mode::Compose;
+    app.handle_command(Command::Vote).await;
+    assert!(popup(&app).contains("Dinner?"));
+    press(&mut app, KeyCode::Esc).await;
     app.messages.selection = Some("$poll".to_owned());
     assert_eq!(app.selected_poll_hint(), Some("vote"));
 
@@ -888,6 +894,19 @@ async fn a_server_that_predates_polls_is_told_apart_from_one_that_did_not_answer
         Instant::now(),
     );
     assert_eq!(app.polls.supported, Some(false));
+}
+
+#[tokio::test]
+async fn vote_opens_the_poll_on_screen_after_a_live_message_selected_itself() {
+    let mut app = poll_app(vec![start(Some(&poll_json()))]);
+    live(&mut app, text("$hi", "hi"));
+    assert_eq!(app.messages.selection.as_deref(), Some("$hi"));
+    app.handle_command(Command::Vote).await;
+    assert!(popup(&app).contains("Dinner?"));
+
+    let mut app = poll_app(vec![text("$msg", "hi")]);
+    app.handle_command(Command::Vote).await;
+    assert_eq!(status(&app), "no poll on screen to vote in");
 }
 
 #[test]
@@ -1083,4 +1102,211 @@ fn a_field_takes_a_bounded_amount_of_text() {
     app.open_poll_form(None);
     app.handle_paste("x".repeat(5000));
     assert!(popup(&app).contains("a field holds up to 1000 characters"));
+}
+
+/// Send the form that is open on "Send poll", and wait for the answer.
+async fn send_form(app: &mut App, rx: &mut mpsc::UnboundedReceiver<PollOutcome>) {
+    press(app, KeyCode::Enter).await;
+    settle_send(app, rx).await;
+}
+
+#[tokio::test]
+async fn a_failed_poll_keeps_its_thread_when_the_thread_is_closed() {
+    for refusal in [(504, "timeout"), (409, "send_outcome_unconfirmed")] {
+        let mut app = poll_app(Vec::new());
+        app.thread_panel = Some("$root".to_owned());
+        let server = Server::default();
+        *server.refusals.lock().unwrap() = vec![refusal];
+        let mut rx = server.serve(&mut app).await;
+        fill_form(&mut app).await;
+        send_form(&mut app, &mut rx).await;
+
+        app.thread_panel = Some("$other".to_owned());
+        app.handle_command(Command::Poll(None)).await;
+        assert!(popup(&app).contains("Not sent in the thread that is open now."));
+        press(&mut app, KeyCode::Esc).await;
+        app.thread_panel = None;
+        app.handle_command(Command::Poll(None)).await;
+        assert!(popup(&app).contains("Sent in a thread."));
+        send_form(&mut app, &mut rx).await;
+
+        let sent = server.sent_to("/polls");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["thread_root"], "$root");
+        assert_eq!(sent[1]["thread_root"], "$root");
+        // Only an ID that the server gave up is replaced.
+        assert_eq!(sent[0]["txn_id"] == sent[1]["txn_id"], refusal.0 == 504);
+    }
+}
+
+#[tokio::test]
+async fn a_new_target_moves_a_failed_poll() {
+    let mut app = poll_app(Vec::new());
+    let server = Server::default();
+    *server.refusals.lock().unwrap() = vec![(504, "timeout")];
+    let mut rx = server.serve(&mut app).await;
+    fill_form(&mut app).await;
+    send_form(&mut app, &mut rx).await;
+    app.pending_thread = Some("$new".to_owned());
+    app.handle_command(Command::Poll(None)).await;
+    send_form(&mut app, &mut rx).await;
+    let sent = server.sent_to("/polls");
+    assert_eq!(sent[1]["thread_root"], "$new");
+    assert_ne!(sent[0]["txn_id"], sent[1]["txn_id"]);
+}
+
+#[tokio::test]
+async fn escape_gives_the_reply_or_thread_target_back() {
+    let mut app = poll_app(Vec::new());
+    for reply in [true, false] {
+        app.pending_reply = reply.then(|| "$msg".to_owned());
+        app.pending_thread = (!reply).then(|| "$msg".to_owned());
+        app.handle_command(Command::Poll(None)).await;
+        assert!(app.pending_reply.is_none() && app.pending_thread.is_none());
+        press(&mut app, KeyCode::Esc).await;
+        assert_eq!(app.pending_reply.is_some(), reply);
+        assert_eq!(app.pending_thread.is_some(), !reply);
+        assert!(status(&app).contains("Your next message still goes"));
+    }
+    // Given up in the composer, it is no longer the poll's either.
+    app.pending_thread = None;
+    app.handle_command(Command::Poll(None)).await;
+    assert!(!popup(&app).contains("Sent in a thread."));
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(status(&app), "poll not sent; /poll opens it again");
+}
+
+#[tokio::test]
+async fn leaving_the_form_by_another_key_gives_the_target_back_too() {
+    let mut app = poll_app(vec![text("$msg", "hi")]);
+    app.pending_thread = Some("$msg".to_owned());
+    app.handle_command(Command::Poll(None)).await;
+    let key = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert!(app.shortcuts.message_up.matches(key));
+    app.handle_key(key).await;
+    assert_ne!(app.mode, Mode::Popup(PopupKind::PollForm));
+    assert_eq!(app.pending_thread.as_deref(), Some("$msg"));
+}
+
+// ── Long texts ──────────────────────────────────────────────────────────────
+
+/// Draw four frames on a small screen and say where the popup was scrolled to.
+fn popup_scrolls(app: &mut App) -> [usize; 4] {
+    std::array::from_fn(|_| {
+        crate::ui::prepare(app, ratatui::layout::Rect::new(0, 0, 40, 16));
+        app.popup_scroll
+    })
+}
+
+#[tokio::test]
+async fn a_row_taller_than_the_popup_does_not_move_it_on_every_frame() {
+    let mut app = poll_app(Vec::new());
+    app.handle_command(Command::Poll(None)).await;
+    app.handle_paste("word ".repeat(400));
+    let scrolls = popup_scrolls(&mut app);
+    assert_eq!(scrolls, [scrolls[0]; 4]);
+    // The end of the field, where typing goes, is in view.
+    let view = app.frame.popup.as_ref().expect("a popup");
+    let rows = usize::from(view.area.height) - 2;
+    let cursor = view.lines.iter().position(|l| l.to_string().ends_with('_'));
+    let cursor = cursor.expect("a cursor");
+    assert!(cursor >= rows, "the field is taller than the popup");
+    assert!((scrolls[0]..scrolls[0] + rows).contains(&cursor));
+
+    let mut poll = poll_json();
+    poll["answers"][1]["text"] = json!("w ".repeat(3000));
+    poll["my_answers"] = json!(["s"]);
+    let mut app = poll_app(vec![start(Some(&poll))]);
+    app.handle_command(Command::Vote).await;
+    let scrolls = popup_scrolls(&mut app);
+    assert!(scrolls[0] > 0);
+    assert_eq!(scrolls, [scrolls[0]; 4]);
+}
+
+#[tokio::test]
+async fn a_huge_poll_is_cut_short_on_screen() {
+    let mut poll = closed("$end");
+    let long = format!("{}TAIL", "x".repeat(60_000));
+    poll["question"] = json!(long);
+    poll["answers"][0]["text"] = json!(long);
+    poll["answers"][0]["voters"] = json!([format!("@{long}:example.com")]);
+    let mut app = poll_app(vec![start(Some(&poll)), end("$end", Some(&poll))]);
+    let shown = pane(&mut app, 90);
+    app.handle_command(Command::Vote).await;
+    for shown in [shown, popup(&app)] {
+        assert!(shown.contains('…') && !shown.contains("TAIL"));
+        let longest = shown.matches('x').count();
+        assert!(longest < 4 * 1000 + 200, "{longest} characters shown");
+    }
+}
+
+// ── Pages that were read before a change ────────────────────────────────────
+
+fn page(events: Vec<EventDto>) -> TimelinePage {
+    TimelinePage {
+        events,
+        next_cursor: None,
+        portal_history: None,
+    }
+}
+
+#[tokio::test]
+async fn a_change_during_a_room_load_is_read_once_the_page_is_there() {
+    // Whether or not the rows held before the page had the poll.
+    for held in [Vec::new(), vec![start(Some(&poll_json()))]] {
+        let mut app = poll_app(held);
+        let server = Server::default();
+        *server.poll.lock().unwrap() = closed("$end");
+        let mut rx = server.serve(&mut app).await;
+        let now = Instant::now();
+        app.polls.supported = Some(true);
+        changed(&mut app, "$poll");
+        app.tick_polls(now);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        while let Ok(outcome) = rx.try_recv() {
+            app.apply_poll_outcome(outcome, now);
+        }
+
+        let room = app.selected_room().unwrap().clone();
+        app.apply_timeline_page(&room, page(vec![start(Some(&poll_json()))]), None);
+        assert!(!pane(&mut app, 90).contains("Poll ended"));
+        app.tick_polls(now + Duration::from_secs(1));
+        settle(&mut app, &mut rx).await;
+        assert!(pane(&mut app, 90).contains("Poll ended"));
+    }
+}
+
+#[tokio::test]
+async fn remembered_changes_are_bounded_and_expire() {
+    let mut app = poll_app(Vec::new());
+    for n in 0..1100 {
+        changed(&mut app, &format!("$p{n}"));
+    }
+    assert_eq!(app.polls.changes_remembered(), 1000);
+    app.tick_polls(Instant::now() + Duration::from_secs(121));
+    assert_eq!(app.polls.changes_remembered(), 0);
+}
+
+#[tokio::test]
+async fn a_search_jump_shows_the_poll_as_fetched_and_reads_an_old_one_again() {
+    let old = start(Some(&poll_json()));
+    let mut app = poll_app(Vec::new());
+    let server = Server::default();
+    *server.poll.lock().unwrap() = closed("$end");
+    let mut rx = server.serve(&mut app).await;
+    app.apply_timeline_around_search_event(
+        old.clone(),
+        Ok(page(vec![start(Some(&closed("$end")))])),
+        None,
+    );
+    assert!(pane(&mut app, 90).contains("Poll ended"));
+
+    // The page could not be read, so there is only the hit.
+    let failed = crate::api::ApiError::Request("no answer".to_owned());
+    app.apply_timeline_around_search_event(old, Err(failed), None);
+    assert!(!pane(&mut app, 90).contains("Poll ended"));
+    app.tick_polls(Instant::now() + Duration::from_secs(1));
+    settle(&mut app, &mut rx).await;
+    settle(&mut app, &mut rx).await;
+    assert!(pane(&mut app, 90).contains("Poll ended"));
 }

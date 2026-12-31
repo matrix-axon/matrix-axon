@@ -739,7 +739,7 @@ impl App {
             self.start_unreact_from_selected_message().await;
         } else if self.shortcuts.open_poll.matches(key) {
             self.dismiss_input_help();
-            self.open_poll_popup();
+            self.open_selected_poll();
         } else if self.shortcuts.media_preview.matches(key) {
             self.dismiss_input_help();
             self.open_selected_media_preview();
@@ -1141,13 +1141,17 @@ impl App {
     }
 
     fn abandon_transient_input_mode(&mut self) {
-        // These borrow nothing from the composer. The form keeps its text.
-        if matches!(
-            self.mode,
-            Mode::Popup(PopupKind::Poll | PopupKind::PollForm)
-        ) {
-            self.mode = Mode::Compose;
-            return;
+        // Neither borrows the composer's text. The form keeps its own.
+        match self.mode {
+            Mode::Popup(PopupKind::Poll) => {
+                self.mode = Mode::Compose;
+                return;
+            }
+            Mode::Popup(PopupKind::PollForm) => {
+                self.close_poll_form();
+                return;
+            }
+            _ => {}
         }
         if matches!(
             self.mode,
