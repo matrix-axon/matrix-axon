@@ -91,25 +91,21 @@ struct FailedRoom {
 
 impl HeldRooms {
     /// Queue `room_id` to have the events `wanted` loaded, unless its last
-    /// attempt failed too recently. Returns `false`, and does nothing, if an
-    /// attempt has already ended without reaching any of them.
-    pub(crate) fn hold(&self, room_id: &RoomId, wanted: &[String]) -> bool {
+    /// attempt failed too recently, or attempts have already ended without
+    /// reaching any of them.
+    pub(crate) fn hold(&self, room_id: &RoomId, wanted: &[String]) {
         let now = Instant::now();
         let mut state = self.lock();
-        let hopeless = state.unmatched.get(room_id).is_some_and(|tried| {
-            wanted
-                .iter()
-                .all(|id| tried.iter().any(|tried| tried.as_str() == id))
-        });
-        if hopeless {
-            return false;
-        }
+        let tried = state.unmatched.get(room_id);
+        let hopeless = wanted
+            .iter()
+            .all(|id| tried.is_some_and(|tried| tried.iter().any(|tried| tried.as_str() == id)));
         let too_soon = state
             .failed
             .get(room_id)
             .is_some_and(|failed| now < failed.retry_at);
-        if too_soon {
-            return true;
+        if hopeless || too_soon {
+            return;
         }
         // A room that is already waiting keeps its place.
         if let Entry::Vacant(place) = state.waiting.entry(room_id.to_owned()) {
@@ -117,7 +113,12 @@ impl HeldRooms {
             drop(state);
             self.wake.notify_one();
         }
-        true
+    }
+
+    /// The events that attempts on `room_id` ended without reaching.
+    fn tried(&self, room_id: &RoomId) -> HashSet<OwnedEventId> {
+        let state = self.lock();
+        state.unmatched.get(room_id).cloned().unwrap_or_default()
     }
 
     /// The room that has waited longest, and since when.
@@ -162,6 +163,8 @@ impl HeldRooms {
                     .insert(room_id, missing.iter().cloned().collect());
                 None
             }
+            // What is still missing stays marked as tried.
+            Attempt::RestTried => None,
             Attempt::Failed(failure, _) => {
                 let (failures, timeouts) =
                     before.map_or((0, 0), |room| (room.failures, room.timeouts));
@@ -190,6 +193,9 @@ impl HeldRooms {
 enum Attempt {
     /// The receipts no longer hold the room's counts.
     Released,
+    /// The only events still missing are ones that an earlier attempt already
+    /// ended without reaching.
+    RestTried,
     /// The whole history is loaded, and these receipts name none of it.
     NotInHistory(Vec<OwnedEventId>),
     /// [`MAX_PAGES`] or [`MAX_STORED_CHUNKS`] was not enough to reach the events
@@ -278,17 +284,22 @@ pub(crate) async fn run(
             continue;
         };
         let mut loaded = Loaded::default();
-        let attempt = settle(&room, gate, holds, cancel, &mut loaded).await;
+        let tried = held.tried(&room_id);
+        let attempt = settle(&room, gate, holds, &tried, cancel, &mut loaded).await;
         let retry_in = held.record(room_id.clone(), &attempt);
         let Loaded {
             pages,
             stored_chunks,
         } = loaded;
         match &attempt {
-            Attempt::Released if pages + stored_chunks == 0 => {}
+            Attempt::Released | Attempt::RestTried if pages + stored_chunks == 0 => {}
             Attempt::Released => tracing::info!(
                 %account_id, %room_id, pages, stored_chunks,
                 "loaded the events that the read receipts holding this room's unread counts name"
+            ),
+            Attempt::RestTried => tracing::info!(
+                %account_id, %room_id, pages, stored_chunks,
+                "loaded a room's read position again; it still has read receipts whose events were not found"
             ),
             Attempt::NotInHistory(missing) => tracing::info!(
                 %account_id, %room_id, pages, stored_chunks, ?missing,
@@ -321,8 +332,8 @@ async fn missing(room: &Room, cache: &RoomEventCache) -> Result<Vec<OwnedEventId
     Ok(missing)
 }
 
-/// Page `room`'s event cache back until its receipts no longer hold its counts.
-/// `loaded` counts what that took.
+/// Page `room`'s event cache back until its receipts no longer hold its counts,
+/// or only events in `tried` are missing. `loaded` counts what that took.
 ///
 /// `cancel` ends a request in flight, and nothing else: once a page has arrived,
 /// it is written to the event cache before this returns.
@@ -330,6 +341,7 @@ async fn settle(
     room: &Room,
     gate: &Arc<HomeserverGate>,
     holds: &impl Holds,
+    tried: &HashSet<OwnedEventId>,
     cancel: &CancellationToken,
     loaded: &mut Loaded,
 ) -> Attempt {
@@ -350,9 +362,16 @@ async fn settle(
         Err(err) => return PageError::Cache(err).into(),
     };
     let pagination = cache.pagination();
+    let mut left = match missing(room, &cache).await {
+        Ok(left) => left,
+        Err(err) => return err.into(),
+    };
     while loaded.pages < MAX_PAGES && loaded.stored_chunks < MAX_STORED_CHUNKS {
         if cancel.is_cancelled() {
             return Attempt::Cancelled;
+        }
+        if !left.is_empty() && left.iter().all(|id| tried.contains(id)) {
+            return Attempt::RestTried;
         }
         let page = pagination
             .run_backwards_once_with(PAGE_SIZE, |request| async {
@@ -380,17 +399,15 @@ async fn settle(
         if holds.released(room).await {
             return Attempt::Released;
         }
+        left = match missing(room, &cache).await {
+            Ok(left) => left,
+            Err(err) => return err.into(),
+        };
         if page.reached_start {
-            return match missing(room, &cache).await {
-                Ok(missing) => Attempt::NotInHistory(missing),
-                Err(err) => err.into(),
-            };
+            return Attempt::NotInHistory(left);
         }
     }
-    match missing(room, &cache).await {
-        Ok(missing) => Attempt::BudgetSpent(missing),
-        Err(err) => err.into(),
-    }
+    Attempt::BudgetSpent(left)
 }
 
 #[cfg(test)]
@@ -490,13 +507,21 @@ mod tests {
             .map_or(0, |room| room.num_unread_messages())
     }
 
-    /// Room list sync responses still to be served, one per request.
+    /// Room list sync responses still to be served, one per request, and how
+    /// many pages of history were asked for.
     #[derive(Clone, Default)]
-    struct Syncs(Arc<Mutex<std::collections::VecDeque<Value>>>);
+    struct Syncs(
+        Arc<Mutex<std::collections::VecDeque<Value>>>,
+        Arc<AtomicUsize>,
+    );
 
     impl Syncs {
         fn push(&self, response: Value) {
             self.0.lock().unwrap().push_back(response);
+        }
+
+        fn pages(&self) -> usize {
+            self.1.load(Ordering::SeqCst)
         }
     }
 
@@ -507,7 +532,7 @@ mod tests {
         history: History,
         syncs: Syncs,
     ) -> (Client, SyncService, Arc<AtomicUsize>) {
-        let pages = Arc::new(AtomicUsize::new(0));
+        let pages = Arc::clone(&syncs.1);
         let position = Arc::new(AtomicUsize::new(0));
         let asked = Arc::clone(&pages);
         let app = Router::new().fallback(move |request: Request| {
@@ -645,7 +670,15 @@ mod tests {
     async fn attempt(room: &Room, holds: &impl Holds) -> Attempt {
         let gate = HomeserverGate::for_test();
         let mut loaded = Loaded::default();
-        settle(room, &gate, holds, &CancellationToken::new(), &mut loaded).await
+        settle(
+            room,
+            &gate,
+            holds,
+            &HashSet::new(),
+            &CancellationToken::new(),
+            &mut loaded,
+        )
+        .await
     }
 
     fn pending(room: &Room) -> Vec<OwnedEventId> {
@@ -653,9 +686,9 @@ mod tests {
     }
 
     /// As the watcher does when it holds a rise.
-    fn hold(held: &HeldRooms, room: &Room) -> bool {
+    fn hold(held: &HeldRooms, room: &Room) {
         let pending: Vec<_> = pending(room).iter().map(ToString::to_string).collect();
-        held.hold(room.room_id(), &pending)
+        held.hold(room.room_id(), &pending);
     }
 
     fn strings(ids: &[&str]) -> Vec<String> {
@@ -886,29 +919,37 @@ mod tests {
         sync.stop().await;
     }
 
-    /// The hold ends when the history does not have the receipt's event either.
+    /// A receipt whose event is nowhere to be found does not end the hold: the
+    /// read position can still be loaded, each time it is unloaded. The receipt
+    /// is not looked for again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires Postgres"]
-    async fn a_fall_lands_when_its_receipt_cannot_be_found() {
+    async fn a_receipt_that_cannot_be_found_does_not_let_the_count_fall() {
         let (client, sync, syncs, mut watcher) = unloaded_room(no_gap()).await;
 
         let mut response = new_message("$five", 7);
         response["extensions"] = receipt("$unknown");
         syncs.push(response);
-        // Loading the older chunks finds the old read position, from which 5
-        // are unread. That is a rise, which the unknown receipt still holds.
+        // From the read position 5 are unread. That is a rise, which the unknown
+        // receipt holds.
         until("the older chunks are loaded", || unread(&client) == 5).await;
         tokio::time::sleep(GRACE * 4).await;
-        assert_eq!(watcher.stored().await, 4);
+        let before = syncs.pages();
 
-        // Everything but the newest chunk is unloaded once more.
+        // A limited sync unloads them again.
         syncs.push(json!({ "rooms": { room().as_str(): {
-            "bump_stamp": 8, "limited": true, "prev_batch": "gap-2",
+            "bump_stamp": 8, "limited": true, "prev_batch": "gap",
             "timeline": [message("$six", 8)],
         } } }));
         until("the limited sync is counted", || unread(&client) == 6).await;
         syncs.push(new_message("$seven", 9));
-        assert_eq!(watcher.until_stored(2).await, [2]);
+        until("the read position is loaded again", || unread(&client) == 7).await;
+        tokio::time::sleep(GRACE * 4).await;
+        assert_eq!(syncs.pages(), before + 1, "for the new gap");
+        assert_eq!(watcher.stored().await, 4);
+
+        syncs.push(json!({ "extensions": receipt("$seven") }));
+        assert_eq!(watcher.until_stored(0).await, [0], "it never fell before");
         watcher.stop().await;
         sync.stop().await;
     }
@@ -973,9 +1014,9 @@ mod tests {
         hold(&held, &room);
         held.record(room.room_id().to_owned(), &attempt);
         assert_eq!(held.take(), None, "nor one queued during the attempt");
-        assert!(!hold(&held, &room), "nothing is left to wait for");
+        hold(&held, &room);
         assert_eq!(held.take(), None, "the same receipt is not tried again");
-        assert!(held.hold(room.room_id(), &strings(&["$old", "$other"])));
+        held.hold(room.room_id(), &strings(&["$old", "$other"]));
         assert!(held.take().is_some(), "a receipt not tried yet is");
         sync.stop().await;
     }
@@ -1063,6 +1104,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_receipt_already_given_up_on_is_not_paged_for() {
+        let (client, sync, asked) = held_client(History::Long { old_on: usize::MAX }).await;
+        let room = client.get_room(room()).unwrap();
+        let held = HeldRooms::default();
+        let ended = attempt(&room, &WhilePending).await;
+        assert_eq!(ended, Attempt::BudgetSpent(ids(&["$old"])));
+        held.record(room.room_id().to_owned(), &ended);
+
+        let ended = settle(
+            &room,
+            &HomeserverGate::for_test(),
+            &WhilePending,
+            &held.tried(room.room_id()),
+            &CancellationToken::new(),
+            &mut Loaded::default(),
+        )
+        .await;
+        assert_eq!(ended, Attempt::RestTried);
+        assert_eq!(asked.load(Ordering::SeqCst), MAX_PAGES, "no more pages");
+        held.record(room.room_id().to_owned(), &ended);
+        hold(&held, &room);
+        assert_eq!(held.take(), None, "it stays given up on");
+        sync.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stored_chunks_are_bounded_too() {
         let (client, sync, asked) = held_client(History::Long { old_on: usize::MAX }).await;
         let room = client.get_room(room()).unwrap();
@@ -1077,6 +1144,7 @@ mod tests {
             &room,
             &HomeserverGate::for_test(),
             &WhilePending,
+            &HashSet::new(),
             &CancellationToken::new(),
             &mut loaded,
         )
@@ -1186,7 +1254,7 @@ mod tests {
             assert_eq!(wait, minutes * MINUTE);
             assert!(wait >= crate::homeserver_gate::TIMEOUT_HOLD);
             tokio::time::advance(wait - Duration::from_secs(1)).await;
-            assert!(held.hold(room(), &old), "it is still to be tried");
+            held.hold(room(), &old);
             assert_eq!(held.take(), None, "too soon");
             tokio::time::advance(Duration::from_secs(1)).await;
             held.hold(room(), &old);

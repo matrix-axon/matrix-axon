@@ -125,7 +125,7 @@ Two things now end it:
   Chunks the event cache already has on disk send no request, so they do not count as pages; at most 100 are loaded.
   matrix-sdk then recounts in the homeserver's own order.
   This also covers history stored before `arrival_order` existed, whose place Axon cannot tell.
-  Receipts whose events it does not reach are logged and not tried again until a new one arrives or Axon restarts; that room's counts can still only fall.
+  Receipts whose events it does not reach are logged and not tried again until a new one arrives or Axon restarts; until then, a rise in that room's counts stays held.
 
 Only rooms whose counts are held are paged, so the cost does not grow with the number of rooms.
 Each `/messages` request goes through the homeserver load gate and is sent once, without the SDK's own retries.
@@ -137,12 +137,12 @@ matrix-sdk counts only the events it has in memory, and a restart or a limited s
 If the read position is in an older chunk, the next event makes the SDK count that newest chunk alone, and the count falls although nothing was read.
 So when a count falls, `capture_unread_counts` checks whether the read position's event is in memory:
 
-- If it is, the fall is real and is stored at once.
+- If it is, the fall is real and is not held.
   This covers a read on another client that names an event in memory, such as the newest one, because the SDK then takes that event as the read position.
+  If the counts changed during the check, the capture that follows the change stores them.
 - If it is not, the SDK's count leaves out unread events, so the stored count stays, and `receipt_settle` loads the older chunks as described above.
   The SDK then recounts from the read position, and that count is stored, also if it is lower.
-- If there is also an unmatched receipt that may be newer than the read position, the fall may be real.
-  The count stays only until the worker has found that receipt's event or given up on it; after that, the fall is stored.
+  An unmatched receipt does not change this, even one the worker has given up on: it loads the read position again without looking for that receipt again.
 
 A count can therefore stay too high if the read position cannot be loaded.
 Reading the room to its end on any client corrects it, since that names an event in memory.

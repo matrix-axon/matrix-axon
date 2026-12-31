@@ -2152,6 +2152,11 @@ impl ReceiptState {
     fn settled(&self) -> bool {
         self.pending.is_empty()
     }
+
+    /// Every event these receipts name.
+    fn named(&self) -> Vec<String> {
+        self.pending.iter().chain(&self.active).cloned().collect()
+    }
 }
 
 /// The two facts [`pending_receipts_stale`] needs, behind a seam so the
@@ -2192,37 +2197,19 @@ async fn pending_receipts_stale(evidence: &impl ReceiptEvidence, receipts: &Rece
     evidence.in_chunk(active).await && evidence.all_precede(active, &receipts.pending).await
 }
 
-/// What a fall in a room's counts means (issue #1725). matrix-sdk counts only
-/// the events in memory, and a restart or a limited sync leaves only the newest
-/// chunk there, so a count can fall although nothing was read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Fall {
-    /// The counts start at a read position that is in memory.
-    Real,
-    /// The read position is older than what is in memory, so the counts leave
-    /// out unread events. Carries that position, if there is one.
-    Partial(Option<String>),
-    /// As [`Fall::Partial`], but one of the unmatched receipts carried here may
-    /// be a newer read position. If so, the true count did fall.
-    Unknown(Vec<String>),
-}
-
-async fn classify_fall(evidence: &impl ReceiptEvidence, receipts: &ReceiptState) -> Fall {
-    let Some(active) = receipts.active.as_deref() else {
-        return if receipts.settled() {
-            Fall::Partial(None)
-        } else {
-            Fall::Unknown(receipts.pending.clone())
-        };
-    };
-    // matrix-sdk then counts from this event or a newer read position; see
-    // `pending_receipts_stale`.
-    if evidence.in_chunk(active).await {
-        Fall::Real
-    } else if receipts.settled() || evidence.all_precede(active, &receipts.pending).await {
-        Fall::Partial(Some(active.to_owned()))
-    } else {
-        Fall::Unknown(receipts.pending.clone())
+/// Whether matrix-sdk's counts start at the room's read position, or at a newer
+/// one. It counts only the events in memory, and a restart or a limited sync
+/// leaves only the newest chunk there. With the read position in an older chunk
+/// the counts leave out unread events, so they can fall although nothing was
+/// read (issue #1725). See [`pending_receipts_stale`] for why chunk membership
+/// decides it.
+async fn counted_from_read_position(
+    evidence: &impl ReceiptEvidence,
+    receipts: &ReceiptState,
+) -> bool {
+    match receipts.active.as_deref() {
+        Some(active) => evidence.in_chunk(active).await,
+        None => false,
     }
 }
 
@@ -3857,22 +3844,15 @@ pub(crate) async fn unread_after(
         account_id,
     };
     if suppression.is_none() && unread_counts_fell(cached, snapshot) {
-        let fall = classify_fall(&evidence, &receipts).await;
-        let hold = match &fall {
-            // The events may have been loaded after the counts were read. That
-            // changed the counts, so another capture follows.
-            Fall::Real => UnreadCountsSnapshot::from_room(room) != (sdk_snapshot, receipts.clone()),
-            Fall::Partial(position) => {
-                if let Some(position) = position {
-                    held.hold(room.room_id(), std::slice::from_ref(position));
-                }
-                true
-            }
-            // Once the worker has given up on these receipts, the fall lands:
-            // one of them may be a real read.
-            Fall::Unknown(pending) => held.hold(room.room_id(), pending),
-        };
-        if hold {
+        let counted = counted_from_read_position(&evidence, &receipts).await;
+        // The position may have been loaded after the counts were read. That
+        // changed the counts, so another capture follows.
+        let outdated =
+            counted && UnreadCountsSnapshot::from_room(room) != (sdk_snapshot, receipts.clone());
+        if !counted {
+            held.hold(room_id, &receipts.named());
+        }
+        if !counted || outdated {
             tracing::debug!(
                 %account_id,
                 %room_id,
@@ -3880,13 +3860,15 @@ pub(crate) async fn unread_after(
                 highlight_count = snapshot.highlight,
                 unread_message_count = snapshot.messages,
                 ?cached,
-                ?fall,
+                active = ?receipts.active,
+                pending = ?receipts.pending,
+                outdated,
                 "holding unread-count decrease: matrix-sdk did not count from the room's read position"
             );
-            return match (fall, cached) {
+            return match cached {
                 // Every event counted is newer than the read position, so a
                 // count that is above the stored one is still a real rise.
-                (Fall::Partial(_), Some(cached)) if receipts.settled() => UnreadAfter::Ready {
+                Some(cached) if !outdated && receipts.settled() => UnreadAfter::Ready {
                     counts: cached.max(snapshot),
                 },
                 _ => UnreadAfter::Held { cached },
@@ -6057,7 +6039,9 @@ mod reconcile_loop_tests {
 mod pending_receipt_tests {
     use std::cell::RefCell;
 
-    use super::{classify_fall, pending_receipts_stale, Fall, ReceiptEvidence, ReceiptState};
+    use super::{
+        counted_from_read_position, pending_receipts_stale, ReceiptEvidence, ReceiptState,
+    };
 
     /// Canned answers, plus a log of what was asked, so a test can assert both
     /// the verdict and that the store is not consulted when the chunk check
@@ -6132,43 +6116,26 @@ mod pending_receipt_tests {
         assert!(evidence.asked.borrow().is_empty());
     }
 
-    fn settled(active: Option<&str>) -> ReceiptState {
-        ReceiptState {
-            active: active.map(str::to_owned),
-            pending: Vec::new(),
-        }
-    }
-
+    /// Unmatched receipts make no difference: they could only lower the counts
+    /// further, or be stale.
     #[tokio::test]
-    async fn a_fall_is_real_when_the_read_position_is_in_chunk() {
-        // An unmatched receipt could only lower the counts further.
-        let evidence = FakeEvidence::new(true, false);
-        for receipts in [settled(Some("$active")), receipts(Some("$active"))] {
-            assert_eq!(classify_fall(&evidence, &receipts).await, Fall::Real);
-        }
-    }
-
-    #[tokio::test]
-    async fn a_fall_is_partial_when_the_read_position_is_not_in_chunk() {
-        let partial = Fall::Partial(Some("$active".to_owned()));
-        let evidence = FakeEvidence::new(false, false);
-        let fall = classify_fall(&evidence, &settled(Some("$active"))).await;
-        assert_eq!(fall, partial);
-        // A stale receipt says nothing about what was read.
-        let evidence = FakeEvidence::new(false, true);
-        let fall = classify_fall(&evidence, &receipts(Some("$active"))).await;
-        assert_eq!(fall, partial);
-        // Nothing was ever read, and there is no event to look for.
-        let fall = classify_fall(&evidence, &settled(None)).await;
-        assert_eq!(fall, Fall::Partial(None));
-    }
-
-    #[tokio::test]
-    async fn a_fall_is_unknown_when_an_unmatched_receipt_may_be_newer() {
-        let unknown = Fall::Unknown(vec!["$stale".to_owned()]);
-        let evidence = FakeEvidence::new(false, false);
-        for active in [Some("$active"), None] {
-            assert_eq!(classify_fall(&evidence, &receipts(active)).await, unknown);
+    async fn counts_start_at_a_read_position_in_chunk() {
+        for (in_chunk, active, counted) in [
+            (true, Some("$active"), true),
+            (false, Some("$active"), false),
+            (true, None, false),
+        ] {
+            let evidence = FakeEvidence::new(in_chunk, true);
+            for receipts in [
+                receipts(active),
+                ReceiptState {
+                    pending: Vec::new(),
+                    ..receipts(active)
+                },
+            ] {
+                let answer = counted_from_read_position(&evidence, &receipts).await;
+                assert_eq!(answer, counted, "in_chunk {in_chunk}, {receipts:?}");
+            }
         }
     }
 }
