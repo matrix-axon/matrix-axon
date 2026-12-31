@@ -10,14 +10,15 @@ use crate::command;
 use crate::command::HELP_COMMANDS;
 use crate::search::{SearchFormField, SEARCH_HELP_TEXT};
 
-/// `r` and `p` in the device picker: the exact lowercase letter.
+/// A fixed letter in a popup, such as `r` and `p` in the device picker or `w`
+/// and `e` in a poll: the exact lowercase letter.
 ///
 /// Shift, Ctrl, Alt, Super, Hyper, and Meta do not match. An uppercase `R`
 /// does not match either, including when Caps Lock produced it. Caps Lock and
 /// Num Lock on a lowercase press are `KeyEvent.state` in crossterm 0.29, not
 /// modifier bits, so this check leaves them alone. `reject_invite` goes
 /// through `KeyBinding::matches`, which compares modifiers the same way.
-fn device_picker_letter(key: KeyEvent, letter: char) -> bool {
+pub(crate) fn plain_letter(key: KeyEvent, letter: char) -> bool {
     matches!(key.code, KeyCode::Char(ch) if ch == letter && key.modifiers.is_empty())
 }
 
@@ -175,6 +176,7 @@ impl App {
         }
         self.discard_device_picker_if_closed();
         self.discard_room_identity_popup_if_closed();
+        self.discard_poll_popup_if_closed();
         self.should_quit
     }
 
@@ -265,6 +267,12 @@ impl App {
         }
         if kind == PopupKind::SpaceChildren && self.handle_space_children_key(key).await {
             return;
+        }
+        // Both use Escape and Enter in ways of their own.
+        match kind {
+            PopupKind::Poll => return self.handle_poll_popup_key(key),
+            PopupKind::PollForm => return self.handle_poll_form_key(key),
+            _ => {}
         }
         if self.shortcuts.clear_input.matches(key) {
             if kind == PopupKind::DevicePicker {
@@ -392,9 +400,9 @@ impl App {
             self.move_device_picker_selection(8);
         } else if self.shortcuts.submit.matches(key) {
             self.verify_selected_device();
-        } else if device_picker_letter(key, 'r') {
+        } else if plain_letter(key, 'r') {
             self.retry_device_picker();
-        } else if device_picker_letter(key, 'p') {
+        } else if plain_letter(key, 'p') {
             self.paste_device_id_from_picker();
         }
     }
@@ -729,6 +737,9 @@ impl App {
         } else if self.shortcuts.unreact_message.matches(key) {
             self.dismiss_input_help();
             self.start_unreact_from_selected_message().await;
+        } else if self.shortcuts.open_poll.matches(key) {
+            self.dismiss_input_help();
+            self.open_selected_poll();
         } else if self.shortcuts.media_preview.matches(key) {
             self.dismiss_input_help();
             self.open_selected_media_preview();
@@ -1130,6 +1141,18 @@ impl App {
     }
 
     fn abandon_transient_input_mode(&mut self) {
+        // Neither borrows the composer's text. The form keeps its own.
+        match self.mode {
+            Mode::Popup(PopupKind::Poll) => {
+                self.mode = Mode::Compose;
+                return;
+            }
+            Mode::Popup(PopupKind::PollForm) => {
+                self.close_poll_form();
+                return;
+            }
+            _ => {}
+        }
         if matches!(
             self.mode,
             Mode::LoginUsername

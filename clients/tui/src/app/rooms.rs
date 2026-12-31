@@ -522,6 +522,8 @@ impl App {
         }
         self.messages.events.insert(key.clone(), page.events);
         self.clear_stale_redaction(&key);
+        self.forget_unconfirmed_ends();
+        self.reread_changed_polls(&key, std::time::Instant::now());
         for (account_id, root) in unseen_thread_roots {
             self.spawn_live_thread_root_fetch(account_id, &key, &root);
         }
@@ -1570,7 +1572,7 @@ pub(crate) fn apply_edits(events: &mut Vec<EventDto>) {
             // A redacted original stays masked. Re-applying the edit would
             // put the body back under a tombstone, and a later read would
             // not.
-            if !event.redacted {
+            if !event.redacted && event.takes_text_edits() {
                 event.body = Some(new_body.clone());
                 event.content = Some(new_content.clone());
             }
@@ -1775,6 +1777,7 @@ mod tests {
             redaction_arrival_order: None,
             reactions: None,
             utd_reason: None,
+            poll: None,
             sender_trust: None,
         }
     }
@@ -1802,6 +1805,7 @@ mod tests {
             redaction_arrival_order: None,
             reactions: None,
             utd_reason: None,
+            poll: None,
             sender_trust: None,
         }
     }
@@ -1919,6 +1923,7 @@ mod tests {
             redaction_arrival_order: None,
             reactions: None,
             utd_reason: None,
+            poll: None,
             sender_trust: None,
         };
         // relates_to is set but content has no m.new_content → None

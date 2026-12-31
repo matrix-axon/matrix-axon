@@ -493,6 +493,8 @@ async fn run_app(
     app.set_members_sender(members_tx);
     app.set_redaction_sender(redaction_tx);
     app.room_info.tx = Some(room_info_tx);
+    let (polls_tx, mut polls_rx) = mpsc::unbounded_channel();
+    app.polls.tx = Some(polls_tx);
     app.space_children.tx = Some(space_children_tx);
     app.set_drafts_sender(drafts_tx);
     app.set_room_action_sender(room_action_tx);
@@ -541,6 +543,8 @@ async fn run_app(
                 app.poll_room_info(now);
                 // The /space popup: backoff deadlines and closed-popup cleanup.
                 app.poll_space_children(now);
+                // Matrix polls: reads that are due, and held results.
+                app.tick_polls(now);
                 app.poll_account_refresh(now);
                 app.open_replacement_room(true).await;
                 app.poll_ended_sessions(now);
@@ -664,6 +668,7 @@ async fn run_app(
                     app.request_account_refresh();
                     app.request_space_reconnect_refresh(std::time::Instant::now());
                     app.request_invites_refresh();
+                    app.refresh_polls(std::time::Instant::now());
                 }
             }
             Some(outcome) = bootstrap_rx.recv() => {
@@ -701,6 +706,9 @@ async fn run_app(
             }
             Some(outcome) = room_info_rx.recv() => {
                 app.apply_room_info_outcome(outcome);
+            }
+            Some(outcome) = polls_rx.recv() => {
+                app.apply_poll_outcome(outcome, Instant::now());
             }
             Some(outcome) = space_children_rx.recv() => {
                 app.apply_space_children_outcome(outcome);

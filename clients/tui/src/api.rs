@@ -810,6 +810,95 @@ impl AxonClient {
         self.send(request).await
     }
 
+    /// Start a poll (ADR 0155 section 7). Sending the same `txn_id` again joins
+    /// the first attempt instead of posting a second poll.
+    pub async fn create_poll(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        poll: &NewPollRequest,
+        txn_id: Uuid,
+    ) -> Result<SendResultDto, ApiError> {
+        #[derive(serde::Serialize)]
+        struct Body<'a> {
+            #[serde(flatten)]
+            poll: &'a NewPollRequest,
+            txn_id: Uuid,
+        }
+        let request = self.http.post(format!(
+            "{}/v1/accounts/{}/rooms/{}/polls",
+            self.base_url,
+            account_id,
+            path_segment(room_id)
+        ));
+        self.send(message_mutation(request).json(&Body { poll, txn_id }))
+            .await
+    }
+
+    /// Vote in a poll, replacing any earlier vote. No answers withdraws it.
+    pub async fn vote_in_poll(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        poll_id: &str,
+        answer_ids: &[String],
+    ) -> Result<SendResultDto, ApiError> {
+        let request = self.http.post(format!(
+            "{}/v1/accounts/{}/rooms/{}/polls/{}/votes",
+            self.base_url,
+            account_id,
+            path_segment(room_id),
+            path_segment(poll_id)
+        ));
+        let request =
+            message_mutation(request).json(&serde_json::json!({ "answer_ids": answer_ids }));
+        self.send(request).await
+    }
+
+    pub async fn end_poll(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+        poll_id: &str,
+    ) -> Result<SendResultDto, ApiError> {
+        let request = self.http.post(format!(
+            "{}/v1/accounts/{}/rooms/{}/polls/{}/end",
+            self.base_url,
+            account_id,
+            path_segment(room_id),
+            path_segment(poll_id)
+        ));
+        self.send(message_mutation(request).json(&serde_json::json!({})))
+            .await
+    }
+
+    /// A poll as it stands now, with who voted for what where the poll allows
+    /// that. `404` when Axon has no such poll, or it was redacted.
+    pub async fn get_poll(&self, account_id: Uuid, poll_id: &str) -> Result<PollDto, ApiError> {
+        let request = self.http.get(format!(
+            "{}/v1/accounts/{}/events/{}/poll",
+            self.base_url,
+            account_id,
+            path_segment(poll_id)
+        ));
+        self.send(read_request(request)).await
+    }
+
+    /// What this account may do in a room, as far as the TUI reads it.
+    pub async fn room_power_levels(
+        &self,
+        account_id: Uuid,
+        room_id: &str,
+    ) -> Result<PowerLevelsDto, ApiError> {
+        let request = self.http.get(format!(
+            "{}/v1/accounts/{}/rooms/{}/power_levels",
+            self.base_url,
+            account_id,
+            path_segment(room_id)
+        ));
+        self.send(read_request(request)).await
+    }
+
     /// Send a real Matrix read receipt to the homeserver (ADR 0067,
     /// `POST …/rooms/{room_id}/read`): sets both the public `m.read` receipt and
     /// the private `m.fully_read` marker to `event_id`. Best-effort — the caller
@@ -1667,6 +1756,13 @@ fn decode_ws_frame(text: &str) -> Option<LiveFrame> {
                 payload,
             })
         }
+        "poll.changed" => match serde_json::from_value(envelope.payload) {
+            Ok(payload) => Some(LiveFrame::PollChanged {
+                account_id: envelope.account_id,
+                payload,
+            }),
+            Err(err) => Some(LiveFrame::ProtocolError(err.to_string())),
+        },
         "preferences.changed" => match serde_json::from_value(envelope.payload) {
             Ok(payload) => Some(LiveFrame::Preferences(payload)),
             Err(err) => Some(LiveFrame::ProtocolError(err.to_string())),
@@ -1764,6 +1860,11 @@ pub enum LiveFrame {
     UnreadCounts {
         account_id: Uuid,
         payload: UnreadCountsChangedDto,
+    },
+    /// A `poll.changed` frame (ADR 0155 section 6): read the poll again.
+    PollChanged {
+        account_id: Uuid,
+        payload: PollChangedDto,
     },
     /// An `invite.added` frame (ADR 0091). The payload carries its account.
     InviteAdded(InviteDto),
@@ -2228,6 +2329,94 @@ pub struct CapabilitiesDto {
     /// `txn_id` (ADR 0142 section 4). An older server ignores them.
     #[serde(default)]
     pub send_media_thumbnails: bool,
+    /// Whether the server has the poll endpoints (ADR 0155 section 7).
+    #[serde(default)]
+    pub polls: bool,
+}
+
+/// `GET …/rooms/{room_id}/power_levels`, as far as the TUI reads it.
+#[derive(Debug, Deserialize)]
+pub(crate) struct PowerLevelsDto {
+    own_level: MemberPower,
+    redact: i64,
+}
+
+impl PowerLevelsDto {
+    /// Whether this account may redact other people's messages, which is also
+    /// what lets it end their polls (ADR 0155 section 2).
+    pub(crate) fn can_redact_others(&self) -> bool {
+        match self.own_level {
+            MemberPower::Numeric(level) => level >= self.redact,
+            MemberPower::Privileged(PrivilegedMemberPower::Infinite) => true,
+        }
+    }
+}
+
+/// `POST …/rooms/{room_id}/polls` without its `txn_id`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct NewPollRequest {
+    pub question: String,
+    pub answers: Vec<String>,
+    pub kind: PollKind,
+    pub max_selections: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_root: Option<String>,
+}
+
+/// When a poll shows its results. Anything the TUI does not know is read as
+/// hidden, as the server reads an unknown kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PollKind {
+    Disclosed,
+    #[serde(other)]
+    Undisclosed,
+}
+
+/// A poll as the server counted it (ADR 0155 section 3). `Hash` because the
+/// message layout is cached on what it draws.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+pub struct PollDto {
+    /// The start event, which votes and ends name.
+    pub event_id: String,
+    pub question: String,
+    pub answers: Vec<PollAnswerDto>,
+    pub kind: PollKind,
+    pub max_selections: u64,
+    #[serde(default)]
+    pub my_answers: Vec<String>,
+    #[serde(default)]
+    pub voter_count: u64,
+    #[serde(default)]
+    pub closed_at: Option<i64>,
+    #[serde(default)]
+    pub end_event_id: Option<String>,
+    #[serde(default)]
+    pub thread_root: Option<String>,
+    /// Events that may be votes and could not be decrypted.
+    #[serde(default)]
+    pub undecryptable_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+pub struct PollAnswerDto {
+    pub id: String,
+    pub text: String,
+    /// Absent while an undisclosed poll is open.
+    #[serde(default)]
+    pub count: Option<u64>,
+    /// Only from [`AxonClient::get_poll`], and only for a disclosed poll.
+    #[serde(default)]
+    pub voters: Option<Vec<String>>,
+}
+
+/// Wire payload for `poll.changed`: the poll's start event, and no counts.
+#[derive(Debug, Deserialize)]
+pub struct PollChangedDto {
+    pub room_id: String,
+    pub event_id: String,
 }
 
 /// An account's effective media upload limit (`AccountDto.media_upload_limit`,
@@ -3124,7 +3313,16 @@ pub struct EventDto {
     pub sender_trust: Option<String>,
     #[serde(default)]
     pub utd_reason: Option<UtdReason>,
+    /// The poll a start or end row belongs to (ADR 0155 section 3). Timeline
+    /// reads carry it and live frames never do, so `app::polls` fills it in.
+    #[serde(default)]
+    pub poll: Option<Box<PollDto>>,
 }
+
+/// Poll event types, unstable form first, as `axon-core`'s `poll.rs` has them.
+const POLL_START_TYPES: [&str; 2] = ["org.matrix.msc3381.poll.start", "m.poll.start"];
+const POLL_RESPONSE_TYPES: [&str; 2] = ["org.matrix.msc3381.poll.response", "m.poll.response"];
+const POLL_END_TYPES: [&str; 2] = ["org.matrix.msc3381.poll.end", "m.poll.end"];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UtdReason {
@@ -3226,9 +3424,78 @@ impl EventDto {
             })
     }
 
+    pub fn is_poll_start(&self) -> bool {
+        POLL_START_TYPES.contains(&self.event_type.as_str())
+    }
+
+    /// A vote, which never has a row of its own.
+    pub fn is_poll_response(&self) -> bool {
+        POLL_RESPONSE_TYPES.contains(&self.event_type.as_str())
+    }
+
+    pub fn is_poll_end(&self) -> bool {
+        POLL_END_TYPES.contains(&self.event_type.as_str())
+    }
+
+    /// Any of the three. Their own HTML and media are never shown.
+    pub fn is_poll_event(&self) -> bool {
+        self.is_poll_start() || self.is_poll_response() || self.is_poll_end()
+    }
+
+    /// The start event of the poll this event starts or says it ends.
+    pub fn poll_id(&self) -> Option<&str> {
+        if self.is_poll_start() {
+            return Some(&self.event_id);
+        }
+        if !self.is_poll_end() {
+            return None;
+        }
+        self.related_event("m.reference")
+    }
+
+    /// The poll this event started. Not limited to the poll event types: a
+    /// start that was decrypted after it arrived is still an
+    /// `m.room.encrypted` row here.
+    pub fn started_poll(&self) -> Option<&PollDto> {
+        self.poll
+            .as_deref()
+            .filter(|poll| !self.redacted && poll.event_id == self.event_id)
+    }
+
+    /// The poll this event closed, or `None` for an end that closed nothing.
+    ///
+    /// Anyone in the room can send an end that says anything, so only the
+    /// server's answer decides whether the row is shown (ADR 0155 section 3).
+    pub fn closed_poll(&self) -> Option<&PollDto> {
+        self.poll.as_deref().filter(|poll| {
+            !self.redacted
+                && self.is_poll_end()
+                && poll.end_event_id.as_deref() == Some(self.event_id.as_str())
+        })
+    }
+
+    /// One line for a poll event, or `None` for any other. An end is worded
+    /// from its poll and never from the event itself.
+    fn poll_text(&self) -> Option<String> {
+        if let Some(poll) = self.started_poll() {
+            return Some(format!("Poll: {}", poll.question));
+        }
+        if self.is_poll_end() {
+            return Some(self.closed_poll().map_or_else(
+                || "Poll end (not confirmed)".to_owned(),
+                |poll| format!("Poll ended: {}", poll.question),
+            ));
+        }
+        (self.is_poll_start() && self.body.as_deref().is_none_or(|b| b.trim().is_empty()))
+            .then(|| "Poll".to_owned())
+    }
+
     pub fn display_body(&self) -> String {
         if self.redacted {
             return "[redacted]".to_owned();
+        }
+        if let Some(text) = self.poll_text() {
+            return text;
         }
         if let Some(membership) = self.membership_change() {
             return match membership.as_str() {
@@ -3326,7 +3593,7 @@ impl EventDto {
     }
 
     fn parsed_media(&self) -> Option<ParsedMedia<'_>> {
-        if self.redacted {
+        if self.redacted || self.is_poll_event() {
             return None;
         }
         let content = self.content.as_ref()?;
@@ -3369,7 +3636,7 @@ impl EventDto {
     }
 
     pub fn formatted_body(&self) -> Option<&str> {
-        if self.redacted {
+        if self.redacted || self.is_poll_event() {
             return None;
         }
         let content = self.content.as_ref()?;
@@ -3410,17 +3677,22 @@ impl EventDto {
         self.body = None;
         self.content = None;
         self.reactions = None;
+        self.poll = None;
     }
 
     /// Fold `incoming` into `existing` when both are the same event.
     ///
     /// A local mask wins over a stale unredacted copy. An incoming redacted
     /// copy masks the row we already hold. Callers must not copy `body` or
-    /// `content` across after this returns.
-    pub(crate) fn merge_redaction(existing: &mut Self, incoming: &Self) {
+    /// `content` across after this returns. A poll that came with the incoming
+    /// copy replaces the one held, since a live row has none.
+    pub(crate) fn merge_copy(existing: &mut Self, incoming: &Self) {
         if incoming.redacted && !existing.redacted {
             let id = incoming.redaction_event_id.as_deref().unwrap_or("");
             existing.mask_as_redacted(id);
+        }
+        if !existing.redacted && incoming.poll.is_some() {
+            existing.poll.clone_from(&incoming.poll);
         }
     }
 
@@ -3428,18 +3700,39 @@ impl EventDto {
         matches!(
             self.event_type.as_str(),
             "m.room.message" | "m.room.encrypted" | "m.sticker"
-        )
+        ) || self.is_poll_start()
+    }
+
+    /// Whether an edit's text belongs on this event. A poll changes only with
+    /// the server's `poll` object, and an edit of an end is ignored, since it
+    /// could say anything (ADR 0155 section 3).
+    pub fn takes_text_edits(&self) -> bool {
+        !self.is_poll_event() && self.poll.is_none()
+    }
+
+    /// The event this one replaces (`rel_type: m.replace`), whether or not it
+    /// carries text to replace it with. An edited poll does not.
+    pub fn replaced_event(&self) -> Option<&str> {
+        self.related_event("m.replace")
+    }
+
+    fn related_event(&self, rel_type: &str) -> Option<&str> {
+        let relates_to = self.relates_to.as_ref()?;
+        if relates_to.get("rel_type")?.as_str()? != rel_type {
+            return None;
+        }
+        relates_to.get("event_id")?.as_str()
     }
 
     /// Whether this event should raise a room or thread unread indicator.
     ///
     /// Mirrors the web client's `isRoomUnreadEvent`: only a real, non-empty
-    /// `m.room.message` counts. Reactions, membership and other state events,
+    /// `m.room.message` or a new poll counts. Votes, poll ends, reactions, membership and other state events,
     /// edits, redactions, stickers and undecryptable events never do. This is
     /// deliberately separate from `should_show_event`, which decides what
     /// *renders*.
     pub fn counts_as_unread(&self) -> bool {
-        self.event_type == "m.room.message"
+        (self.event_type == "m.room.message" || self.is_poll_start())
             && self.state_key.is_none()
             && !self.redacted
             && self
@@ -3467,11 +3760,7 @@ impl EventDto {
     }
 
     pub fn edit_relation(&self) -> Option<(&str, &str, &Value)> {
-        let relates_to = self.relates_to.as_ref()?;
-        if relates_to.get("rel_type")?.as_str()? != "m.replace" {
-            return None;
-        }
-        let target = relates_to.get("event_id")?.as_str()?;
+        let target = self.replaced_event()?;
         let new_content = self.content.as_ref()?.get("m.new_content")?;
         let new_body = new_content.get("body")?.as_str()?;
         Some((target, new_body, new_content))
@@ -3514,12 +3803,21 @@ impl EventDto {
 
     /// The thread root `event_id` this event belongs to, when it carries
     /// `m.relates_to` with `rel_type: m.thread` (ADR 0032 M2).
+    ///
+    /// A poll's end refers only to its poll, so the poll says which thread the
+    /// closing row belongs in (ADR 0155 section 3).
     pub fn thread_relation(&self) -> Option<&str> {
-        let relates_to = self.relates_to.as_ref()?;
-        if relates_to.get("rel_type")?.as_str()? != "m.thread" {
-            return None;
+        if self.is_poll_end() {
+            return self.poll.as_ref()?.thread_root.as_deref();
         }
-        relates_to.get("event_id")?.as_str()
+        self.related_event("m.thread")
+    }
+
+    /// Whether this event is a reply in the thread `root`. A closing row is in
+    /// the thread without being a reply, so it is not counted as one or shown
+    /// as the latest.
+    pub fn is_thread_reply_to(&self, root: &str) -> bool {
+        !self.redacted && !self.is_poll_end() && self.thread_relation() == Some(root)
     }
 
     pub fn state_key(&self) -> Option<&str> {
@@ -3576,6 +3874,21 @@ impl ApiError {
     /// allow the call.
     pub fn is_conflict(&self) -> bool {
         matches!(self, ApiError::Status { status, .. } if *status == StatusCode::CONFLICT)
+    }
+
+    /// `true` when the server has no such route: its `/v1` catch-all answers
+    /// `404`, and a `405` or `501` from a proxy means the same.
+    pub fn is_missing_route(&self) -> bool {
+        matches!(self, ApiError::Status { status, .. } if matches!(
+            *status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        ))
+    }
+
+    /// `true` when the server refused the call with this error code.
+    pub fn has_code(&self, code: &str) -> bool {
+        matches!(self, ApiError::Status { message, .. }
+            if message.split_once(':').is_some_and(|(sent, _)| sent == code))
     }
 
     pub fn is_service_unavailable(&self) -> bool {

@@ -751,13 +751,20 @@ impl App {
         selected: Option<usize>,
         page_size: usize,
     ) {
-        let Some(range) = selected.and_then(|index| ranges.get(index)) else {
-            return;
-        };
+        if let Some(range) = selected.and_then(|index| ranges.get(index)) {
+            self.reveal_popup_range(range, page_size);
+        }
+    }
+
+    /// Scroll the open popup as little as shows `range`, or its start when it
+    /// is taller than the popup. Both ends cannot be in view then, and going
+    /// for each in turn would move the popup on every frame.
+    pub(crate) fn reveal_popup_range(&mut self, range: &Range<usize>, page_size: usize) {
+        let end = range.end.min(range.start.saturating_add(page_size));
         if range.start < self.popup_scroll {
             self.popup_scroll = range.start;
-        } else if range.end > self.popup_scroll.saturating_add(page_size) {
-            self.popup_scroll = range.end.saturating_sub(page_size);
+        } else if end > self.popup_scroll.saturating_add(page_size) {
+            self.popup_scroll = end.saturating_sub(page_size);
         }
     }
 }
