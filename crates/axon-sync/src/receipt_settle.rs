@@ -37,6 +37,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::backfill::{failure_record, send_page, PageFailure};
+use crate::engine::HeldFall;
 use crate::homeserver_gate::HomeserverGate;
 
 /// Events per page.
@@ -79,6 +80,8 @@ struct State {
     /// history.
     unmatched: HashMap<OwnedRoomId, HashSet<OwnedEventId>>,
     failed: HashMap<OwnedRoomId, FailedRoom>,
+    /// Rooms where it is a fall that is held.
+    falls: HashMap<OwnedRoomId, HeldFall>,
 }
 
 /// A room whose last attempts all failed.
@@ -113,6 +116,23 @@ impl HeldRooms {
             drop(state);
             self.wake.notify_one();
         }
+    }
+
+    /// Replace the fall held in `room_id` by what `next` makes of it.
+    pub(crate) fn keep(
+        &self,
+        room_id: &RoomId,
+        next: impl FnOnce(Option<HeldFall>) -> HeldFall,
+    ) -> HeldFall {
+        let mut state = self.lock();
+        let fall = next(state.falls.remove(room_id));
+        state.falls.insert(room_id.to_owned(), fall.clone());
+        fall
+    }
+
+    /// No fall is held in `room_id` any more.
+    pub(crate) fn fall_ended(&self, room_id: &RoomId) {
+        self.lock().falls.remove(room_id);
     }
 
     /// The events that attempts on `room_id` ended without reaching.
@@ -811,20 +831,23 @@ mod tests {
     /// next message makes matrix-sdk count only 2. `history` answers `/messages`
     /// for the gap that the limited sync left.
     async fn room_with_a_gap(history: History) -> (Client, SyncService, Syncs) {
-        let (client, sync, syncs, _) = gap_room(history, false).await;
+        let (client, sync, syncs, _) = gap_room(history, receipt("$read"), false).await;
         (client, sync, syncs)
     }
 
     /// [`room_with_a_gap`] with an unread watcher, which has stored the 4.
     async fn unloaded_room(history: History) -> (Client, SyncService, Syncs, Watcher) {
-        let (client, sync, syncs, watcher) = gap_room(history, true).await;
+        let (client, sync, syncs, watcher) = gap_room(history, receipt("$read"), true).await;
         let mut watcher = watcher.unwrap();
         watcher.until_stored(4).await;
         (client, sync, syncs, watcher)
     }
 
+    /// [`room_with_a_gap`], in which `$read` is a 5th unread message if
+    /// `receipts` does not name it.
     async fn gap_room(
         history: History,
+        receipts: Value,
         watch: bool,
     ) -> (Client, SyncService, Syncs, Option<Watcher>) {
         let syncs = Syncs::default();
@@ -837,13 +860,13 @@ mod tests {
                     message("$three", 5),
                 ],
             } },
-            "extensions": receipt("$read"),
+            "extensions": receipts,
         }));
         let (client, sync, _) = client_with(history, syncs.clone()).await;
-        until("the first messages are counted", || unread(&client) == 3).await;
+        until("the first messages are counted", || unread(&client) >= 3).await;
         let watcher = if watch {
             let mut watcher = Watcher::spawn(&client).await;
-            watcher.until_stored(3).await;
+            watcher.until_stored(unread(&client)).await;
             Some(watcher)
         } else {
             None
@@ -880,8 +903,8 @@ mod tests {
         sync.stop().await;
     }
 
-    /// Here the older chunks cannot be loaded, so the count stays as it was. A
-    /// read on another client still clears it.
+    /// Here the older chunks cannot be loaded, so the count does not fall. New
+    /// messages still raise it, and a read on another client still clears it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires Postgres"]
     async fn a_read_lowers_the_count_while_the_older_chunks_are_not_loaded() {
@@ -896,8 +919,72 @@ mod tests {
             tokio::time::sleep(GRACE * 4).await;
             assert_eq!(watcher.stored().await, 4);
 
-            syncs.push(json!({ "extensions": receipt("$five") }));
+            syncs.push(new_message("$six", 8));
+            assert_eq!(watcher.until_stored(5).await, [5]);
+            syncs.push(new_message("$seven", 9));
+            assert_eq!(watcher.until_stored(6).await, [6]);
+
+            syncs.push(json!({ "extensions": receipt("$seven") }));
             assert_eq!(watcher.until_stored(0).await, [0]);
+            watcher.stop().await;
+            sync.stop().await;
+        }
+    }
+
+    /// With no receipt there is nothing to load, so only a read ends the hold.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires Postgres"]
+    async fn new_messages_raise_the_count_of_a_room_that_was_never_read() {
+        let (client, sync, syncs, watcher) = gap_room(no_gap(), json!({}), true).await;
+        let mut watcher = watcher.unwrap();
+        watcher.until_stored(5).await;
+
+        syncs.push(new_message("$five", 7));
+        until("matrix-sdk counts what is in memory", || {
+            unread(&client) == 2
+        })
+        .await;
+        syncs.push(new_message("$six", 8));
+        assert_eq!(watcher.until_stored(6).await, [6]);
+        syncs.push(new_message("$seven", 9));
+        assert_eq!(watcher.until_stored(7).await, [7]);
+        assert_eq!(syncs.pages(), 0);
+
+        syncs.push(json!({ "extensions": receipt("$seven") }));
+        assert_eq!(watcher.until_stored(0).await, [0]);
+        watcher.stop().await;
+        sync.stop().await;
+    }
+
+    /// A mention raises the highlight count above the stored one while the other
+    /// counts are below theirs. Beside a receipt that has not been found, only
+    /// what is new after the hold began is known to be unread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires Postgres"]
+    async fn a_mention_is_counted_while_a_fall_is_held() {
+        for (receipts, highlights) in [(json!({}), 2), (receipt("$unknown"), 1)] {
+            let (client, sync, syncs, mut watcher) =
+                unloaded_room(History::Error(StatusCode::BAD_GATEWAY)).await;
+            let mention = |id: &str, ts| {
+                let mut response = new_message(id, ts);
+                response["rooms"][room().as_str()]["timeline"][0]["content"]["m.mentions"] =
+                    json!({ "user_ids": [ME] });
+                response
+            };
+
+            let mut response = mention("$five", 7);
+            response["extensions"] = receipts;
+            syncs.push(response);
+            until("matrix-sdk counts what is in memory", || {
+                unread(&client) == 2
+            })
+            .await;
+            tokio::time::sleep(GRACE * 4).await;
+            syncs.push(mention("$six", 8));
+            watcher.until_stored(5).await;
+
+            let counts = watcher.store.room_unread_counts(watcher.account_id).await;
+            assert_eq!(counts.unwrap()[room().as_str()].highlight_count, highlights);
             watcher.stop().await;
             sync.stop().await;
         }
@@ -950,6 +1037,36 @@ mod tests {
 
         syncs.push(json!({ "extensions": receipt("$seven") }));
         assert_eq!(watcher.until_stored(0).await, [0], "it never fell before");
+        watcher.stop().await;
+        sync.stop().await;
+    }
+
+    /// The same when the newest chunk alone holds more unread messages than are
+    /// stored. That is a rise, and the unknown receipt holds it, but only with
+    /// the read position in memory can the receipt be proved stale.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires Postgres"]
+    async fn a_held_rise_loads_the_read_position_again() {
+        let (client, sync, syncs, mut watcher) = unloaded_room(no_gap()).await;
+        let mut response = new_message("$five", 7);
+        response["extensions"] = receipt("$unknown");
+        syncs.push(response);
+        until("the older chunks are loaded", || unread(&client) == 5).await;
+        tokio::time::sleep(GRACE * 4).await;
+
+        let newest: Vec<_> = (8..13).map(|n| message(&format!("${n}"), n)).collect();
+        syncs.push(json!({ "rooms": { room().as_str(): {
+            "bump_stamp": 12, "limited": true, "prev_batch": "gap", "timeline": newest,
+        } } }));
+        until("the limited sync is counted", || unread(&client) == 10).await;
+        syncs.push(new_message("$last", 13));
+        until("the read position is loaded again", || {
+            unread(&client) == 11
+        })
+        .await;
+
+        syncs.push(json!({ "extensions": receipt("$last") }));
+        watcher.until_stored(0).await;
         watcher.stop().await;
         sync.stop().await;
     }
