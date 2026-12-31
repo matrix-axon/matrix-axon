@@ -1,7 +1,8 @@
 # ADR 0156 — Create, import and enable image packs
 
 **Status:** Proposed.
-Builds on [ADR 0124](0124-isolated-image-pack-sync.md) (image-pack sync), [ADR 0126](0126-room-detail-acquisition-and-coverage.md) (`room_details.changed`) and [ADR 0148](0148-web-settings-subpages.md) (Settings pages).
+Builds on [ADR 0124](0124-isolated-image-pack-sync.md) (image-pack sync) and [ADR 0126](0126-room-detail-acquisition-and-coverage.md) (`room_details.changed`).
+Amends [ADR 0148](0148-web-settings-subpages.md), which split Settings into four pages, by adding a fifth (section 7).
 
 ## Context
 
@@ -75,52 +76,91 @@ Settings shows it as read-only, with **Copy to a new pack**.
 The first pack a user makes for themselves creates one private room for the account, and later ones are added to it under their own state keys.
 
 - The room is created with the pack in its initial state, so there is never a room without the pack it was made for.
-- It is invite-only, unencrypted, not in the directory, and has `events_default` at 100, so nobody posts messages in it.
+- It is invite-only, unencrypted, not in the directory, and has `events_default` at 100, so nobody but the account itself can post messages in it.
   Encrypting it would hide nothing: state events are never encrypted.
 - Its type is `com.beeper.image_pack`, the unstable type of [MSC4476](https://github.com/matrix-org/matrix-spec-proposals/pull/4476), which proposes `m.image_pack` for rooms that only hold packs.
   A room's type cannot be changed later, so Axon keeps recognizing this one if the MSC changes.
 - It is named "My emoji and stickers", with a topic saying that it holds the user's packs and that leaving it deletes them.
   Other clients show it as an ordinary room, and this is what the user sees there.
 
-Axon stores no pointer to the room.
-It is the joined room with that type which the account created, which is invite-only, and which has no other joined or invited member.
-If several match, the one with the lowest room ID is used for new packs, and the packs in all of them are listed.
-A room that someone else has been invited to no longer matches, so a pack made for "Just me" is never added to a shared room.
+**Finding the room again.**
+Axon stores the room ID that `createRoom` returns, one for each account.
+If it has none, as after a reinstall, it looks for joined rooms of that type which the account created.
+Pack sync already stores the creation event this needs.
+
+A stored ID or a match is only a candidate, because the user may have shared or left the room from another client.
+Axon's own copy cannot settle that: pack sync requests neither join rules nor other people's membership, and member counts can be unknown.
+So before adding a "Just me" pack, the server reads the room's join rule and current members from the homeserver:
+
+| The homeserver says                                   | What happens                                             |
+| ----------------------------------------------------- | -------------------------------------------------------- |
+| Invite-only, and nobody else is joined or invited     | The pack is added to this room                           |
+| Someone else is joined or invited, or others can join | The next candidate is tried, in order of room ID         |
+| The account is no longer in the room                  | The next candidate is tried                              |
+| No answer, or an error that does not settle it        | The request fails and can be retried; nothing is written |
+
+A new room is created only when every candidate has been ruled out, never because something is unknown.
+Whichever room is used becomes the stored one.
+An invitation sent from another client between that read and the write is not caught.
 
 **Creating is retried safely.**
-`createRoom` has no idempotency key, so a timed-out request may have made a room.
 The client generates the pack's state key, a UUID, and sends the same one when it retries.
-Under a per-account lock, the server looks for a pack with that key, then for the room, and only then creates one.
-A retry that arrives before the first room has synced can still make a second room.
-That is harmless, since both are listed, and the user can delete the duplicate pack.
+Under a per-account lock, the server looks for a pack with that key in the candidate rooms, then for a room to use, and only then creates one.
+`createRoom` has no idempotency key, so one case remains: its response is lost, and the next create arrives before the new room has synced.
+That makes a second room.
+It is harmless, since the packs in both are listed, and the user can delete a duplicate pack.
+
+**"My packs" does not depend on any of this.**
+It lists the packs in every joined pack room the account created, shared or not, so a pack never disappears from it because a check is pending.
 
 **Axon hides pack rooms.**
 Rooms of type `com.beeper.image_pack`, `m.image_pack` and `fi.mau.msc2545.image_pack` (gomuks) are left out of the room list, room switching, unread totals and share or forward targets.
 `GET /v1/rooms` still returns them with their `room_type`, because hiding is presentation, and clients filter spaces the same way.
 Settings lists them, which is also where a user leaves one that belongs to someone else.
 
-### 3. Reading: enabled packs, in the specified order
+### 3. Reading enabled packs
 
 `GET …/rooms/{room_id}/emoji-packs` adds the packs the user has enabled.
-The order becomes the legacy personal pack, enabled packs, the room's own packs, then its canonical spaces from nearest to furthest.
+The legacy personal pack stays first, since the specification no longer has one to place.
+The specified order follows: enabled packs, the room's own packs, then its canonical spaces from nearest to furthest.
 Enabled packs are ordered by room ID and then state key.
 A pack that qualifies more than once appears only the first time.
 
 Each pack gains `source` (`personal`, `enabled`, `room` or `space`), `enabled` and `attribution`.
-Packs keep their existing shape otherwise, so the web client already deployed shows enabled packs without a change.
+Packs keep their existing shape otherwise.
 
 - The enabled list is `m.image_pack.rooms` if the account has it, and otherwise the legacy `im.ponies.emote_rooms`, as in gomuks and Sable.
 - At most 256 entries are read.
-  An entry that is not an object, or a room with no state keys, enables nothing, as the specification says.
+  An entry that is not an object enables nothing.
+  Neither does a room with no state keys, a case the specification leaves without a defined meaning.
 - Packs in rooms the user is not joined to are skipped here.
 
-**The existing limits stay**: 64 room packs and 1,000 images, which deployed web clients also enforce.
-A pack can hold about 400 images, so three enabled packs could use the whole budget and push out the current room's own.
-The budget is therefore given to the personal pack first, then the current room, then enabled packs, then spaces, while the response keeps the specified order.
-`partial` reports anything left out, as it does now.
+**The existing limits stay, shared out in a different order from the response.**
+A response holds at most one personal pack, 64 other packs and 1,000 images.
+Deployed web clients read only the first 65 packs and 1,000 images, so enabled packs must fit inside these limits and not be added on top.
+
+Filling them in response order would let enabled packs push out the current room's own.
+A pack can hold about 400 images, so three enabled packs could be enough.
+The server therefore chooses what to include first, and sorts it afterwards:
+
+1. The 64 slots and the 1,000 images go to the personal pack (images only), then the current room, then enabled packs, then spaces.
+2. The included packs are returned in the order above.
+
+- Enabled packs count toward the 64.
+- A pack that is both the room's own and enabled is chosen as the room's own, and returned where enabled packs go.
+- The store's scan, which stops at 66 candidates, reads them in the first order too.
+  Otherwise enabled packs could use up the scan before it reached the room.
+- `partial` reports anything left out, as it does now.
+
+A deployed web client therefore receives a list it reads in full.
+It shows every pack of the current room that it shows today, and enabled packs in the space that is left.
+A room that fills the limits by itself shows no enabled packs, and is marked partial.
+Enabled packs can push out packs inherited from spaces.
 
 **Packs without `images` are empty, not invalid.**
-Cinny creates a pack this way before adding to it, and Axon currently reports the whole result as partial.
+The specification requires `images`, but Cinny creates a pack without it before adding to it, and Axon currently marks the whole result partial.
+The pickers' endpoint leaves such a pack out, as it does a cleared one, and does not mark the result partial.
+The endpoints in section 5 return it with `images: []`, so that it can be filled in.
 
 ### 4. Announcing changes
 
@@ -164,7 +204,8 @@ Otherwise those images would keep their old usage, and the change would appear n
 Each can fail and be retried alone, and the save is a single small state event.
 An image uploaded for a pack that is never saved stays on the homeserver, under its media retention policy.
 The server accepts PNG, JPEG, GIF and WebP, recognized by their bytes and not by the declared type, because these are what the media proxy serves as images.
-It reads each image's dimensions itself, and refuses one over 10 MiB, a limit of its own as ADR 0143 asks of anything held in memory.
+It reads each image's dimensions itself.
+An image may be at most 10 MiB, a limit this ADR sets because the server holds the whole image in memory to check it.
 Pack images are never encrypted, even in an encrypted room, since anyone with the pack must be able to load them.
 
 **Checks before writing:**
@@ -216,8 +257,8 @@ One editor serves every entry point:
 | Room Information → Emoji and stickers | The room's packs, and **Add a pack** for those who may                                      |
 | Message menu                          | **Add to my stickers** on a received custom emoji or unencrypted sticker                    |
 
-Emoji & stickers is a fifth Settings page.
-ADR 0148 set four, but packs belong to an account, need room for a grid, and fit none of them.
+Emoji & stickers is a fifth Settings page, which amends ADR 0148's four pages and the four links across the top of Settings.
+Packs belong to an account, need room for a grid, and fit none of the existing pages.
 
 The editor:
 
@@ -260,7 +301,8 @@ Steps 3 and 4 come before step 6, the first that can create a pack room.
 Steps 1 to 6 are the useful minimum.
 Client PRs update `docs/client-parity.md` and `docs/demo-coverage.md`, and server PRs update `docs/custom-emoji.md`.
 
-Step 2 is tested against a real Synapse for concurrent edits, a retried create, and a stop between creating a pack and enabling it.
+Step 1 is tested with a room that fills the pack limit, and with one that fills the image limit, while packs are enabled from elsewhere.
+Step 2 is tested against a real Synapse for concurrent edits, a retried create, a second "Just me" pack made before the first room has synced, a "Just me" room shared from another client, and a stop between creating a pack and enabling it.
 Before step 6 is released, packs are checked by hand in both directions with Cinny and gomuks.
 
 ## Alternatives rejected
@@ -291,6 +333,11 @@ ADR 0124 keeps pack state out of that store, and Axon already answers this from 
 - "My emoji and stickers" appears as a room in the account's other clients, and in Axon clients older than steps 3 and 4.
   Leaving it there loses the packs, since a private room with nobody in it cannot be joined again.
   Its name and topic are the only warning.
+- Inviting someone to that room from another client shares every pack already in it.
+  Those packs stay under "My packs" and stay enabled, and the user can still edit them.
+  Later "Just me" packs go to a new room.
+- Typing a shortcode picks the first pack that has it.
+  Enabled packs come before the room's own, as specified, so a shortcode in both now picks the enabled one.
 - Anyone who may edit an enabled pack can change what it shows.
   The specification accepts this, and the remedy is to switch the pack off.
 - The homeserver, and anyone who can load its media, can see pack images.
