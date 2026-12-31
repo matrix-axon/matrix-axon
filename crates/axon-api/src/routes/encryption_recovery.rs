@@ -95,7 +95,7 @@ impl From<Outcome> for EncryptionRecoveryResponse {
         (status = 200, description = "Confirmation, authentication challenge, completion, or cancellation", body = ApiResponse<EncryptionRecoveryResponse>,
             headers(("Cache-Control" = String, description = "no-store"))),
         (status = 400, description = "Invalid request or wrong action for this flow", body = crate::response::ErrorResponse),
-        (status = 403, description = "Recent sign-in required or Matrix authentication failed", body = crate::response::ErrorResponse),
+        (status = 403, description = "Recent sign-in required or Matrix authentication failed. Code `approval_not_received` means no browser approval arrived for this account and nothing was changed", body = crate::response::ErrorResponse),
         (status = 404, description = "No such account or pending step", body = crate::response::ErrorResponse),
         (status = 409, description = "Account, identity, backup, or flow state conflicts with this action. Code `backup_changed` means the backups no longer match the given revision; read the coverage again and start over with `prepare_reset`", body = crate::response::ErrorResponse,
             headers(("Retry-After" = u32, description = "Seconds until a waiting recovery step expires, when applicable"))),
@@ -181,6 +181,7 @@ pub(super) fn api_error(error: Error) -> ApiError {
             ApiError::conflict("homeserver requires an unsupported authentication flow")
         }
         Error::AuthenticationFailed => ApiError::forbidden("Matrix authentication failed"),
+        Error::ApprovalNotReceived => ApiError::approval_not_received(),
         Error::Upstream => ApiError::bad_gateway(
             "encryption recovery did not complete; check the account before trying again",
         ),

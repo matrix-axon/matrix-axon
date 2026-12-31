@@ -215,6 +215,9 @@ Keep requests and responses out of shell history, logs and files.
   To proceed, send `{"action":"confirm_reset","flow_id":"<flow_id>"}`.
 - On `password`, send `{"action":"authenticate","flow_id":"<flow_id>","password":"<Matrix password>"}`.
   On `oauth`, open the returned `approval_url` and approve the operation, then send `{"action":"authenticate","flow_id":"<flow_id>"}`.
+  Approve it as the account being changed: Matrix Authentication Service approves the reset for whichever account that browser is signed in as, and its page does not show which one that is.
+  Axon waits two minutes for the approval, so a correct approval during that time still completes the step.
+  After that it answers `403` with the code `approval_not_received`, which means nothing was changed.
   The follow-up must use the initiating Axon credential session.
   Waiting steps expire after five minutes or when Axon retires the Matrix client that started the step.
   If you lose access to a waiting step, the conflict response's `Retry-After` header gives the remaining wait.

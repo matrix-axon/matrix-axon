@@ -260,6 +260,17 @@ impl ApiError {
         )
     }
 
+    /// `403 Forbidden` — no browser approval arrived for the account whose
+    /// recovery is being changed (ADR 0152). The distinct code tells a client
+    /// that nothing changed, and that another account may have been approved.
+    pub(crate) fn approval_not_received() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            "approval_not_received",
+            "The homeserver received no approval for this account. Nothing was changed.",
+        )
+    }
+
     pub(crate) fn roles_unavailable() -> Self {
         Self::new(
             StatusCode::CONFLICT,

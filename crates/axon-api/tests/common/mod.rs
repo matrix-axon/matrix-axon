@@ -2159,6 +2159,9 @@ impl AccountLifecycle for StubLifecycle {
             EncryptionRecoveryCommand::PrepareReset {
                 backup_revision: Some(revision),
             } if revision == "unreadable" => Err(EncryptionRecoveryError::BackupCheckFailed),
+            EncryptionRecoveryCommand::Authenticate { password: None, .. } => {
+                Err(EncryptionRecoveryError::ApprovalNotReceived)
+            }
             EncryptionRecoveryCommand::PrepareReset { .. } => {
                 Err(EncryptionRecoveryError::BackupChanged)
             }

@@ -7151,6 +7151,11 @@ async fn backup_coverage_reports_and_ties_a_reset_to_its_revision() {
         assert_eq!(body["error"]["code"], code);
     }
 
+    let body = json!({"action": "authenticate", "flow_id": Uuid::nil()});
+    let (status, body) = answer(app, request("POST", "encryption/recovery", body)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "approval_not_received");
+
     let failing = StubLifecycle::recover_failing(RecoverOutcome::Internal);
     let app = lifecycle_app(store, Arc::new(failing));
     let read = request("GET", "backup/coverage", Value::Null);
