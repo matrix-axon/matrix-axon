@@ -51,7 +51,10 @@ import {
 import { RoomInfoPanel } from '../components/RoomInfoPanel'
 import { ReactionTrustRecovery } from '../components/SendTrustRecovery'
 import { NewPollArea } from '../components/NewPoll'
-import { newPollOpener } from '../components/new-poll-opener'
+import {
+  newPollOpener,
+  POLL_STILL_SENDING,
+} from '../components/new-poll-opener'
 import { UserInfoPanel } from '../components/UserInfoPanel'
 import type { OpenUserHandler } from '../components/UserOpenTarget'
 import { ThreadPanel } from '../components/ThreadPanel'
@@ -1914,10 +1917,7 @@ export function RoomPage() {
               : undefined,
         },
       )
-      if (!started) {
-        commandTimeline.error.value =
-          'Your last poll is still being sent. Try again in a moment.'
-      }
+      if (!started) commandTimeline.error.value = POLL_STILL_SENDING
       return started
     }
     if (command.kind === 'formatted-message') {
@@ -3048,6 +3048,7 @@ export function RoomPage() {
               { newPolls, capabilities },
               { accountId, roomId },
               action,
+              timeline.error,
             )}
           />
         </div>

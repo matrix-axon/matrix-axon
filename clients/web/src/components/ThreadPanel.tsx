@@ -1136,6 +1136,7 @@ export function ThreadPanel({
           { newPolls, capabilities },
           { accountId, roomId, threadRoot: rootId },
           action,
+          thread.error,
         )}
       />
     </aside>

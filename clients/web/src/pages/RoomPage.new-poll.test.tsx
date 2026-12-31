@@ -217,6 +217,38 @@ it('keeps the poll when the send fails, to retry or to edit', async () => {
   await waitFor(() => expect(screen.queryByText('Retry')).toBeNull())
 })
 
+it.each([false, true])(
+  'says so when the last poll is still being sent (thread: %s)',
+  async (thread) => {
+    const { command, pane, services } = await openRoom({ thread })
+    let respond = () => {}
+    server.use(
+      http.post(`${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/polls`, async () => {
+        await new Promise<void>((resolve) => (respond = resolve))
+        return HttpResponse.json({ data: { event_id: '$new' } })
+      }),
+    )
+    command('/poll Lunch?')
+    await dialog()
+    type('Answer 1', 'Pizza')
+    type('Answer 2', 'Sushi')
+    press('Send poll')
+    await within(pane).findByText('Sending your poll…')
+    fireEvent.click(
+      within(pane).getByRole('button', { name: 'Emoji, sticker or poll' }),
+    )
+    fireEvent.click(within(pane).getByRole('menuitem', { name: 'Poll' }))
+    expect(
+      await within(thread ? pane : document.body).findByText(
+        /last poll is still being sent/,
+      ),
+    ).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'New poll' })).toBeNull()
+    respond()
+    await waitFor(() => expect(services.newPolls.drafts.value.size).toBe(0))
+  },
+)
+
 it('creates a poll in the open thread', async () => {
   const { sent, command } = await openRoom({ thread: true })
   command('/poll Lunch?')
