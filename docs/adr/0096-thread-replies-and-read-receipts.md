@@ -341,3 +341,47 @@ This gives up one thing the replay was accidentally providing: a thread read in 
 That is the same loss #213 already records for any receipt missed while disconnected, and it errs toward a thread that clears when opened rather than a permanent false positive.
 Markers already written from replayed receipts are not repaired, because nothing in a stored marker records where it came from; opening the thread advances the marker past its newest reply and clears it for good.
 The two rules that would repair them without a visit, treating the user's own replies as read and honouring an unthreaded receipt that covers a thread's newest reply, both need data the client does not have — the sender of a thread's newest reply, and the user's unthreaded receipt position — and belong with §6's server-side signal.
+
+## Addendum (a reply the receipt already covers, #1764)
+
+§ 3 says that only replies above the room's own target matter.
+Two later checks did not follow it: the summary check in `computeRoomReceipt`, and `RoomPage`'s cutoff at the oldest unread thread.
+Both held the receipt back for any thread that looked unread, also when its newest reply was already covered.
+
+On the production instance a thread got a reply that nobody opened, and a main-timeline message arrived after it.
+Reading the room moved the marker and the receipt to that message.
+Later replies in two other threads were read, but the first thread kept the receipt at that message, so the badge stayed until that thread was opened.
+
+A thread now holds nothing back when two things are true:
+
+- its newest reply, as the summary or the last live event names it, arrived at or before the event the room's read marker names;
+- so did every loaded reply in it that the thread's own marker does not cover.
+
+The first alone is not enough, because the named reply is not always the last to arrive.
+After a reconnect the missed events load before the summaries are read again, so the name can be out of date.
+It is also the newest by `origin_ts`, so a bridged reply that arrived late with an older timestamp is never named.
+In both cases a later main-timeline message would have acknowledged a reply that nobody opened (review).
+
+The client does not keep the receipt's own position, so the marker stands in for it.
+The two are separate positions (ADR 0089): the marker names the display-last event, by `origin_ts`, and the receipt the arrival-max one.
+A view that moves the marker to an event also asks for a receipt at or above that event in arrival order, so whatever arrived before the marker's event is covered.
+The thread is still listed as unread, because nobody has opened it.
+
+The receipt can be ahead of the marker, for example in a portal room whose imported messages arrived late with old timestamps.
+A reply that arrived between the two is covered, but the client cannot tell, so it still holds the receipt back, and the badge stays until its thread is opened.
+That errs toward a badge that stays too long.
+
+The marker can also be ahead of the receipt, and that errs the other way.
+The marker is stored, while the receipt is debounced and retried only in memory, so closing the tab or staying offline can keep the first and lose the second.
+A reply below the marker then counts as covered although the homeserver has no receipt for it yet.
+The next receipt acknowledges it, as the lost one would have.
+Ruling this out needs the receipt's own position, which the client does not have.
+
+One reply still goes unseen: one that arrived late and whose timestamp is older than the loaded slice.
+It is not loaded, and the summary does not name it.
+
+These still hold the receipt back:
+
+- a reply that arrived after the marker's event, so a main-timeline message does not acknowledge an unread reply that arrived before it;
+- a thread whose named newest reply is not in the loaded slice, so that its arrival order is unknown (#234);
+- any unread reply, while the marker's event is not loaded or is itself a thread reply.

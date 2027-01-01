@@ -1,5 +1,6 @@
 import type { ThreadReadMarker, ReadMarker } from '../stores/device-state'
-import type { ThreadSummaryDto } from '../stores/threads'
+import { threadRootId, type ThreadSummaryDto } from '../stores/threads'
+import type { EventDto } from '../stores/timeline'
 import { maxByArrivalOrder, maxByArrivalOrderBelow } from './arrival-order'
 
 /**
@@ -86,6 +87,117 @@ export interface RoomReceiptInput {
   storesLoaded: boolean
   /** Set when a thread is already known unread from live events. */
   knownUnreadCutoff: number | null
+  /**
+   * Whether the room's receipt already covers this thread
+   * (`threadAcknowledgement`). Given rather than worked out here because
+   * `knownUnreadCutoff` is built on the same answer, and the two must not
+   * disagree about a thread (review).
+   */
+  isAcknowledged: ThreadAcknowledged
+}
+
+/**
+ * Whether the room's receipt covers everything unread in a thread, given the
+ * newest reply that a summary or a live event names for it.
+ */
+export type ThreadAcknowledged = (
+  rootEventId: string,
+  latestReplyId: string | null | undefined,
+) => boolean
+
+/**
+ * How far the room is already acknowledged, in arrival order, or `null` when
+ * that is not known.
+ *
+ * The client does not keep the receipt's own position, so the room's read marker
+ * stands in for it. A view that moves the marker to an event also asks for a
+ * receipt at or above it in arrival order, and the receipt has no thread scope,
+ * so it covers every reply that arrived at or before the marker's event. A
+ * marker parked on a thread reply (ADR 0096) is not such a position, and an
+ * event outside the loaded slice has no known arrival order.
+ *
+ * The two can part in both directions. A receipt ahead of the marker (ADR 0089)
+ * only holds back more than it needs to. A marker ahead of the receipt is the
+ * unsafe one, and it is not ruled out: the marker is stored, while the receipt
+ * is debounced and retried only in memory, so closing the tab can lose it. The
+ * next receipt then acknowledges what the lost one would have.
+ */
+export function acknowledgedThrough(
+  loaded: readonly EventDto[],
+  markerEventId: string | null,
+): number | null {
+  const event = loaded.find((each) => each.event_id === markerEventId)
+  return event === undefined || threadRootId(event) !== null
+    ? null
+    : event.arrival_order
+}
+
+/**
+ * How far a thread has been read, in arrival order, or -1 when that is not
+ * known. `arrivalThrough` is what the panel recorded displaying. The fallback
+ * resolves the marker's event in the loaded set and is strictly weaker: it
+ * understates a thread whose display-last event is not its arrival-max, and
+ * answers nothing once that event pages out.
+ */
+function threadReadThrough(
+  marker: ThreadReadMarker | null,
+  arrivalOf: ReadonlyMap<string, number> | null,
+): number {
+  return marker === null
+    ? -1
+    : (marker.arrivalThrough ?? arrivalOf?.get(marker.eventId) ?? -1)
+}
+
+/**
+ * Answers whether the room's receipt already covers a thread, whatever the
+ * thread's own marker says. Such a thread cannot be acknowledged too early, so
+ * it must not hold the receipt back (#1764).
+ *
+ * The newest reply alone does not settle it, so two things are asked:
+ *
+ * - That reply must be loaded and at or below `through`. One that is not loaded
+ *   has an unknown arrival order (#234).
+ * - So must every loaded reply that the thread's own marker does not cover. The
+ *   name can be out of date, because a reconnect loads missed events before it
+ *   reads the summaries again. It is also the newest by `origin_ts`, so a reply
+ *   that arrived late with an older timestamp is never the one named (review).
+ */
+export function threadAcknowledgement(input: {
+  /** The whole slice: a hidden reply has an arrival order like any other. */
+  events: readonly Pick<ReceiptCandidate, 'event_id' | 'arrival_order'>[]
+  /** The slice without the events that the hide-redacted setting hides. */
+  loaded: readonly ReceiptCandidate[]
+  through: number | null
+  threadMarker: (rootEventId: string) => ThreadReadMarker | null
+}): ThreadAcknowledged {
+  const { through } = input
+  if (through === null) {
+    return () => false
+  }
+  const arrivalOf = new Map(
+    input.events.map((event) => [event.event_id, event.arrival_order]),
+  )
+  const lastArrival = new Map<string, number>()
+  for (const { threadRoot, arrival_order, uncounted } of input.loaded) {
+    if (
+      threadRoot !== null &&
+      uncounted !== true &&
+      arrival_order > (lastArrival.get(threadRoot) ?? through)
+    ) {
+      lastArrival.set(threadRoot, arrival_order)
+    }
+  }
+  return (rootEventId, latestReplyId) => {
+    const named = arrivalOf.get(latestReplyId ?? '')
+    if (named === undefined || named > through) {
+      return false
+    }
+    const last = lastArrival.get(rootEventId)
+    return (
+      last === undefined ||
+      last <= threadReadThrough(input.threadMarker(rootEventId), arrivalOf)
+    )
+  }
 }
 
 /**
@@ -136,10 +248,11 @@ export function summaryLooksUnread(
  *
  * The base is the arrival-max of `displayed`, the events this view actually
  * showed. Read thread replies and folded redactions above it are extensions.
- * Nothing above the main timeline's own target is claimable while anything in
- * the room is unread — or merely unknown. The bound below can only see replies
- * the client has loaded, while thread summaries know about replies it has not,
- * so both signals are consulted and either one shuts the extension.
+ * Nothing above the main timeline's own target is claimable while anything the
+ * room's receipt does not already cover is unread — or merely unknown. The
+ * bound below can only see replies the client has loaded, while thread summaries
+ * know about replies it has not, so both signals are consulted and either one
+ * shuts the extension.
  */
 export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
   const base = maxByArrivalOrder(input.displayed)
@@ -148,24 +261,22 @@ export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
   const anythingUnread =
     !input.storesLoaded ||
     input.knownUnreadCutoff !== null ||
-    input.threads.some(({ summary, marker }) =>
-      summaryLooksUnread(
-        summary,
-        marker?.originTs ?? input.roomMarker?.originTs ?? null,
-        'unread',
-      ),
+    input.threads.some(
+      ({ summary, marker }) =>
+        summaryLooksUnread(
+          summary,
+          marker?.originTs ?? input.roomMarker?.originTs ?? null,
+          'unread',
+        ) &&
+        !input.isAcknowledged(
+          summary.root_event_id,
+          summary.latest_reply_event_id,
+        ),
     )
   if (anythingUnread) {
     return { blocker: baseOrder + 1, target: base }
   }
 
-  /**
-   * How far each thread has been read, in arrival order. `arrivalThrough` is
-   * what the panel recorded displaying; the fallback resolves the marker's event
-   * in the loaded set and is strictly weaker — it understates a thread whose
-   * display-last event is not its arrival-max, and answers nothing once that
-   * event pages out.
-   */
   const needsFallback = input.threads.some(
     ({ marker }) => marker !== null && marker.arrivalThrough === null,
   )
@@ -179,12 +290,7 @@ export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
     : null
   const readThrough = new Map<string, number>()
   for (const { summary, marker } of input.threads) {
-    readThrough.set(
-      summary.root_event_id,
-      marker === null
-        ? -1
-        : (marker.arrivalThrough ?? arrivalOf?.get(marker.eventId) ?? -1),
-    )
+    readThrough.set(summary.root_event_id, threadReadThrough(marker, arrivalOf))
   }
   const isRead = (event: ReceiptCandidate): boolean =>
     event.threadRoot !== null &&

@@ -96,7 +96,11 @@ import {
 } from '../timeline/newest-seen'
 import { hiddenByRedaction, hiddenPollEnd } from '../timeline/visibility'
 import { isPollEnd } from '../polls'
-import { computeRoomReceipt } from '../timeline/room-receipt'
+import {
+  acknowledgedThrough,
+  computeRoomReceipt,
+  threadAcknowledgement,
+} from '../timeline/room-receipt'
 import {
   roomListBackPresentation,
   useMobileSwipeBack,
@@ -214,6 +218,15 @@ function roomEntryFailureMessage(message: string): string {
     return message
   }
   return `${message}. The homeserver did not finish before Axon's room-entry timeout. The room may still appear after sync catches up; for large federated rooms, try a Matrix.to link with via hints or increase sync.room_entry_timeout_secs.`
+}
+
+/** A loaded event as the receipt rules see it (ADR 0096). */
+function receiptCandidate(event: TimelineEvent) {
+  return {
+    ...event,
+    threadRoot: threadRootId(event),
+    uncounted: isPollEnd(event),
+  }
 }
 
 function serverNameFromUserId(userId: string | null): string | null {
@@ -777,8 +790,47 @@ export function RoomPage() {
     deviceState.hydrateSettled(accountId, THREAD_READ_MARKERS_NAMESPACE)
   const roomHasNoKnownUnreadThreads =
     threadReadStateSettled && !threadUnread.hasUnreadInRoom(accountId, roomId)
+  const roomReadMarker = deviceState.readMarker(accountId, roomId)
+  // `readMarker()` parses a fresh object on every call, so this names its id.
+  const roomReadMarkerId = roomReadMarker?.eventId ?? null
+  /** The loaded events the receipt rules work on, threads included. */
+  const receiptCandidates = useMemo(
+    () =>
+      timeline.events.value
+        .filter(
+          (event) => !hiddenByRedaction(event, hideRedacted, liveThreadRoots),
+        )
+        .map(receiptCandidate),
+    [timeline.events.value, hideRedacted, liveThreadRoots],
+  )
+  const isAcknowledged = useMemo(() => {
+    void threadMarkerRevision
+    const events = timeline.events.value
+    return threadAcknowledgement({
+      events,
+      loaded: receiptCandidates,
+      through: acknowledgedThrough(events, roomReadMarkerId),
+      threadMarker: (rootEventId) =>
+        deviceState.threadReadMarker(accountId, roomId, rootEventId),
+    })
+  }, [
+    timeline.events.value,
+    receiptCandidates,
+    roomReadMarkerId,
+    threadMarkerRevision,
+    deviceState,
+    accountId,
+    roomId,
+  ])
+  // A thread that the room's receipt already covers is still listed as unread,
+  // but it must not hold the room's read position back (#1764).
   const unreadThreadCutoff = threadUnread.entries.value
-    .filter((entry) => entry.accountId === accountId && entry.roomId === roomId)
+    .filter(
+      (entry) =>
+        entry.accountId === accountId &&
+        entry.roomId === roomId &&
+        !isAcknowledged(entry.rootEventId, entry.latestEventId),
+    )
     .reduce<number | null>(
       (oldest, entry) =>
         oldest === null ? entry.latestTs : Math.min(oldest, entry.latestTs),
@@ -1295,7 +1347,6 @@ export function RoomPage() {
     accountId,
     THREAD_READ_MARKERS_NAMESPACE,
   )
-  const roomReadMarker = deviceState.readMarker(accountId, roomId)
   /**
    * The room marker, but only where it can speak for a *thread's* read position.
    * It cannot when it points at a thread member, and this is not hypothetical
@@ -1394,20 +1445,11 @@ export function RoomPage() {
    */
   const roomReceipt = useMemo(() => {
     void threadMarkerRevision
-    const candidate = (event: TimelineEvent) => ({
-      ...event,
-      threadRoot: threadRootId(event),
-      uncounted: isPollEnd(event),
-    })
     return computeRoomReceipt({
       // Each candidate carries the redaction folded onto it, if any, which
       // `computeRoomReceipt` may name as a bounded extension (#1273).
-      displayed: displayed.map(candidate),
-      loaded: timeline.events.value
-        .filter(
-          (event) => !hiddenByRedaction(event, hideRedacted, liveThreadRoots),
-        )
-        .map(candidate),
+      displayed: displayed.map(receiptCandidate),
+      loaded: receiptCandidates,
       openThread,
       threads: threadSummaryStates.map(({ summary, threadMarker }) => ({
         summary,
@@ -1416,17 +1458,17 @@ export function RoomPage() {
       roomMarker: roomMarkerForThreads,
       storesLoaded: threadStoresLoaded,
       knownUnreadCutoff: unreadThreadCutoff,
+      isAcknowledged,
     })
   }, [
     displayed,
-    timeline.events.value,
+    receiptCandidates,
     threadStoresLoaded,
     threadSummaryStates,
     roomMarkerForThreads,
     unreadThreadCutoff,
+    isAcknowledged,
     openThread,
-    hideRedacted,
-    liveThreadRoots,
     threadMarkerRevision,
   ])
   const threadReceiptCeiling = roomReceipt.blocker
