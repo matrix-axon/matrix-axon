@@ -2152,6 +2152,11 @@ impl ReceiptState {
     fn settled(&self) -> bool {
         self.pending.is_empty()
     }
+
+    /// Every event these receipts name.
+    fn named(&self) -> Vec<String> {
+        self.pending.iter().chain(&self.active).cloned().collect()
+    }
 }
 
 /// The two facts [`pending_receipts_stale`] needs, behind a seam so the
@@ -2164,6 +2169,8 @@ trait ReceiptEvidence {
     /// Whether every one of `candidates` is an event axon holds that precedes
     /// `anchor` (see [`Store::events_precede`]).
     async fn all_precede(&self, anchor: &str, candidates: &[String]) -> bool;
+    /// The oldest event in that chunk, `None` if it cannot be told.
+    async fn oldest_in_chunk(&self) -> Option<String>;
 }
 
 /// Whether the unmatched receipts in `receipts` are all *stale*, so the counts
@@ -2192,8 +2199,126 @@ async fn pending_receipts_stale(evidence: &impl ReceiptEvidence, receipts: &Rece
     evidence.in_chunk(active).await && evidence.all_precede(active, &receipts.pending).await
 }
 
-/// Whether `room`'s unmatched receipts no longer hold a rise in its counts:
-/// there are none, or they are all stale.
+/// Whether matrix-sdk's counts start at the room's read position, or at a newer
+/// one. It counts only the events in memory, and a restart or a limited sync
+/// leaves only the newest chunk there. With the read position in an older chunk
+/// the counts leave out unread events, so they can fall although nothing was
+/// read (issue #1725). See [`pending_receipts_stale`] for why chunk membership
+/// decides it.
+async fn counted_from_read_position(
+    evidence: &impl ReceiptEvidence,
+    receipts: &ReceiptState,
+) -> bool {
+    match receipts.active.as_deref() {
+        Some(active) => evidence.in_chunk(active).await,
+        None => false,
+    }
+}
+
+/// What to make of counts that fell below the stored ones.
+#[derive(Debug, PartialEq, Eq)]
+enum Fall {
+    /// matrix-sdk counted from the read position, so the fall is real.
+    Counted,
+    /// It did not, so its counts leave out unread events. `oldest` is the first
+    /// event they do cover.
+    NotCounted { oldest: Option<String> },
+    /// The counts changed during the check, so another capture follows.
+    Outdated,
+}
+
+/// `seen` is what the fall was read from, and `now` reads it again.
+async fn check_fall(
+    evidence: &impl ReceiptEvidence,
+    seen: &(UnreadCountsSnapshot, ReceiptState),
+    now: impl Fn() -> (UnreadCountsSnapshot, ReceiptState),
+) -> Fall {
+    let fall = if counted_from_read_position(evidence, &seen.1).await {
+        Fall::Counted
+    } else {
+        Fall::NotCounted {
+            oldest: evidence.oldest_in_chunk().await,
+        }
+    };
+    // A chunk loaded since `seen` was read makes both answers wrong for it, and
+    // matrix-sdk has recounted by the time the chunk can be seen.
+    if now() == *seen {
+        fall
+    } else {
+        Fall::Outdated
+    }
+}
+
+/// A fall that is being held, as it was when the comparison with matrix-sdk's
+/// counts began.
+///
+/// While `oldest` stays the oldest event in memory, matrix-sdk counts the same
+/// events plus the new ones, so what its counts have risen by since is new. Once
+/// it is another event, older ones were loaded or unloaded, and the comparison
+/// starts again.
+///
+/// It also starts again when a count falls below `sdk`. On a limited sync
+/// matrix-sdk counts first and unloads the older chunks after, without counting
+/// again, so `sdk` can cover events older than `oldest`. The next recount leaves
+/// them out, and that fall is no more real than the one being held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldFall {
+    oldest: Option<String>,
+    /// The counts to keep.
+    kept: UnreadCountsSnapshot,
+    /// matrix-sdk's counts.
+    sdk: UnreadCountsSnapshot,
+}
+
+impl HeldFall {
+    /// The hold that `sdk` falls under: `before`, or a new one if the two cannot
+    /// be compared.
+    fn next(
+        before: Option<Self>,
+        oldest: Option<String>,
+        cached: UnreadCountsSnapshot,
+        sdk: UnreadCountsSnapshot,
+        settled: bool,
+    ) -> Self {
+        let known = match before {
+            Some(before) if before.oldest.is_some() && before.oldest == oldest => {
+                if !unread_counts_fell(before.sdk, sdk) {
+                    return before;
+                }
+                // `before.sdk` covers at least the events that `sdk` does, apart
+                // from new ones, so a count that rose all the same did so by new
+                // events.
+                before.counts(sdk).max(cached)
+            }
+            _ => cached,
+        };
+        Self {
+            oldest,
+            // Every event counted is newer than the read position, so a count
+            // that is above the stored one is a real rise. Beside an unmatched
+            // receipt that is not known.
+            kept: if settled { known.max(sdk) } else { known },
+            sdk,
+        }
+    }
+
+    /// The room's counts, now that matrix-sdk counts `sdk`.
+    fn counts(&self, sdk: UnreadCountsSnapshot) -> UnreadCountsSnapshot {
+        let count = |kept: u64, now: u64, then: u64| kept.saturating_add(now).saturating_sub(then);
+        UnreadCountsSnapshot::new(
+            count(
+                self.kept.notification,
+                sdk.notification,
+                self.sdk.notification,
+            ),
+            count(self.kept.highlight, sdk.highlight, self.sdk.highlight),
+            count(self.kept.messages, sdk.messages, self.sdk.messages),
+        )
+    }
+}
+
+/// Whether nothing holds `room`'s counts any more: its read position is in
+/// memory, and every unmatched receipt is stale.
 pub(crate) async fn receipts_release(room: &Room, store: &Store, account_id: Uuid) -> bool {
     let (_, receipts) = UnreadCountsSnapshot::from_room(room);
     let evidence = RoomReceiptEvidence {
@@ -2201,7 +2326,27 @@ pub(crate) async fn receipts_release(room: &Room, store: &Store, account_id: Uui
         store,
         account_id,
     };
-    receipts.settled() || pending_receipts_stale(&evidence, &receipts).await
+    match receipts.active.as_deref() {
+        // With no receipt at all there is no event to load.
+        None => receipts.settled(),
+        Some(active) if receipts.settled() => evidence.in_chunk(active).await,
+        Some(_) => pending_receipts_stale(&evidence, &receipts).await,
+    }
+}
+
+/// Whether `event_id` is in the part of the room's event cache that matrix-sdk
+/// counts over. In-memory only, deliberately: an event that is merely in the
+/// event cache's *storage* is not one the counts were computed over.
+pub(crate) async fn in_memory(
+    cache: &matrix_sdk::event_cache::RoomEventCache,
+    event_id: &str,
+) -> Result<bool, matrix_sdk::event_cache::EventCacheError> {
+    let found = cache
+        .rfind_map_event_in_memory_by(|event| {
+            (event.event_id().is_some_and(|id| id.as_str() == event_id)).then_some(())
+        })
+        .await?;
+    Ok(found.is_some())
 }
 
 /// [`ReceiptEvidence`] for a live room: matrix-sdk's event cache for the chunk,
@@ -2212,8 +2357,9 @@ struct RoomReceiptEvidence<'a> {
     account_id: Uuid,
 }
 
-impl ReceiptEvidence for RoomReceiptEvidence<'_> {
-    async fn in_chunk(&self, event_id: &str) -> bool {
+impl RoomReceiptEvidence<'_> {
+    /// The room's event cache, if it can be opened.
+    async fn cache(&self) -> Option<matrix_sdk::event_cache::RoomEventCache> {
         let room_id = self.room.room_id();
         let account_id = self.account_id;
         let client = self.room.client();
@@ -2222,29 +2368,52 @@ impl ReceiptEvidence for RoomReceiptEvidence<'_> {
         // fire on every check in every room, so it stays at debug.
         let Some(event_cache) = client.event_cache() else {
             tracing::debug!(%account_id, %room_id, "event cache is disabled");
-            return false;
+            return None;
         };
-        let cache = match event_cache.room(room_id).await {
-            Ok((cache, _drop_handles)) => cache,
+        match event_cache.room(room_id).await {
+            Ok((cache, _drop_handles)) => Some(cache),
             Err(err) => {
                 tracing::warn!(%account_id, %room_id, error = %err, "failed to open room event cache");
-                return false;
-            }
-        };
-        // In-memory only, deliberately: an event that is merely in the event
-        // cache's *storage* is not one the counts were computed over.
-        match cache
-            .rfind_map_event_in_memory_by(|event| {
-                (event.event_id().is_some_and(|id| id.as_str() == event_id)).then_some(())
-            })
-            .await
-        {
-            Ok(found) => found.is_some(),
-            Err(err) => {
-                tracing::warn!(%account_id, %room_id, error = %err, "failed to search room event cache");
-                false
+                None
             }
         }
+    }
+
+    /// `found`, or `None` with a warning if the search failed.
+    fn searched<T>(&self, found: Result<T, matrix_sdk::event_cache::EventCacheError>) -> Option<T> {
+        found
+            .inspect_err(|err| {
+                let room_id = self.room.room_id();
+                let account_id = self.account_id;
+                tracing::warn!(%account_id, %room_id, error = %err, "failed to search room event cache");
+            })
+            .ok()
+    }
+}
+
+impl ReceiptEvidence for RoomReceiptEvidence<'_> {
+    async fn in_chunk(&self, event_id: &str) -> bool {
+        let Some(cache) = self.cache().await else {
+            return false;
+        };
+        self.searched(in_memory(&cache, event_id).await)
+            .unwrap_or(false)
+    }
+
+    async fn oldest_in_chunk(&self) -> Option<String> {
+        let cache = self.cache().await?;
+        // The search runs from the newest event to the oldest.
+        let mut oldest = None;
+        let searched = cache
+            .rfind_map_event_in_memory_by(|event| {
+                if let Some(id) = event.event_id() {
+                    oldest = Some(id.to_string());
+                }
+                None::<()>
+            })
+            .await;
+        self.searched(searched)?;
+        oldest
     }
 
     async fn all_precede(&self, anchor: &str, candidates: &[String]) -> bool {
@@ -2326,6 +2495,15 @@ impl UnreadCountsSnapshot {
         )
     }
 
+    /// The larger of each count.
+    fn max(self, other: Self) -> Self {
+        Self::new(
+            self.notification.max(other.notification),
+            self.highlight.max(other.highlight),
+            self.messages.max(other.messages),
+        )
+    }
+
     /// The badge counts alone, which is all push routing reads.
     fn pair(self) -> (u64, u64) {
         (self.notification, self.highlight)
@@ -2380,6 +2558,11 @@ fn unread_messages_increased(
     snapshot: UnreadCountsSnapshot,
 ) -> bool {
     snapshot.messages > cached.unwrap_or_default().messages
+}
+
+/// Whether `snapshot` lowers any count below what was last captured.
+fn unread_counts_fell(cached: UnreadCountsSnapshot, snapshot: UnreadCountsSnapshot) -> bool {
+    cached.max(snapshot) != snapshot
 }
 
 /// Re-derive the explicit subscription set (active-flow rooms ∪ live candidate
@@ -3726,9 +3909,11 @@ mod sender_trust_watch_tests {
 
 /// The counts a capture should treat as `after`.
 ///
-/// `Held` means a badge-count increase was not persisted because matrix-sdk
-/// still has an unmatched receipt. `cached` is the value already stored, when
-/// there is one. `Ready` is the value [`capture_unread_counts`] would write.
+/// `Held` means a change was not persisted because matrix-sdk did not count from
+/// the room's read position: a badge-count increase beside an unmatched receipt,
+/// or a decrease while that position is not in memory. `cached` is the value
+/// already stored, when there is one. `Ready` is the value
+/// [`capture_unread_counts`] would write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnreadAfter {
     NotJoined,
@@ -3752,6 +3937,13 @@ pub(crate) enum UnreadAfter {
 /// holding the whole capture, so a badge count that falls in the same capture
 /// still lands. Either way the room is queued on `held`, whose worker loads the
 /// events its receipts name, so that the hold ends.
+///
+/// A fall is held too while the read position is not in memory, because the
+/// counts then leave out the unread events that are not either (issue #1725).
+/// The same worker loads them back, and matrix-sdk recounts. Until then, and that
+/// can be long if they cannot be loaded, new messages still raise the counts: see
+/// [`HeldFall`]. A read that names an event in memory, as reading to the end of a
+/// room does, is never held.
 pub(crate) async fn unread_after(
     room: &Room,
     store: &Store,
@@ -3761,6 +3953,7 @@ pub(crate) async fn unread_after(
     held: &HeldRooms,
 ) -> UnreadAfter {
     if room.state() != RoomState::Joined {
+        held.fall_ended(room.room_id());
         return UnreadAfter::NotJoined;
     }
     let (sdk_snapshot, receipts) = UnreadCountsSnapshot::from_room(room);
@@ -3780,14 +3973,53 @@ pub(crate) async fn unread_after(
             "pinning unread counts to zero"
         );
     }
+    let evidence = RoomReceiptEvidence {
+        room,
+        store,
+        account_id,
+    };
+    if let Some(cached) = cached
+        .filter(|_| suppression.is_none())
+        .filter(|cached| unread_counts_fell(*cached, snapshot))
+    {
+        let seen = (sdk_snapshot, receipts.clone());
+        let fall = check_fall(&evidence, &seen, || UnreadCountsSnapshot::from_room(room)).await;
+        if fall != Fall::Counted {
+            tracing::debug!(
+                %account_id,
+                %room_id,
+                notification_count = snapshot.notification,
+                highlight_count = snapshot.highlight,
+                unread_message_count = snapshot.messages,
+                ?cached,
+                active = ?receipts.active,
+                pending = ?receipts.pending,
+                ?fall,
+                "holding unread-count decrease: matrix-sdk did not count from the room's read position"
+            );
+        }
+        match fall {
+            Fall::Counted => {}
+            Fall::Outdated => {
+                return UnreadAfter::Held {
+                    cached: Some(cached),
+                }
+            }
+            Fall::NotCounted { oldest } => {
+                held.hold(room_id, &receipts.named());
+                let counts = held.keep(room_id, |before| {
+                    HeldFall::next(before, oldest, cached, snapshot, receipts.settled())
+                });
+                return UnreadAfter::Ready {
+                    counts: counts.counts(snapshot),
+                };
+            }
+        }
+    }
+    held.fall_ended(room_id);
     let badge_rise = unread_counts_increased(cached, snapshot);
     let message_rise = unread_messages_increased(cached, snapshot);
     if suppression.is_none() && !receipts.settled() && (badge_rise || message_rise) {
-        let evidence = RoomReceiptEvidence {
-            room,
-            store,
-            account_id,
-        };
         if !pending_receipts_stale(&evidence, &receipts).await {
             tracing::debug!(
                 %account_id,
@@ -3798,7 +4030,15 @@ pub(crate) async fn unread_after(
                 pending = ?receipts.pending,
                 "holding unread-count increase: matrix-sdk has unmatched read receipts for this room"
             );
-            held.hold(room);
+            // With the read position in memory only the unmatched receipts are
+            // left to look for. Without it they cannot be proved stale, so it is
+            // wanted too, even if they have been given up on.
+            let wanted = if counted_from_read_position(&evidence, &receipts).await {
+                receipts.pending
+            } else {
+                receipts.named()
+            };
+            held.hold(room_id, &wanted);
             return hold_unread_increase(cached, snapshot);
         }
         // A badge release is rare and worth seeing at the default level. A
@@ -5201,7 +5441,8 @@ mod offline_flap_tests {
 mod unread_counts_tests {
     use super::{
         badge_counts_changed, cached_unread_counts_match, hold_unread_increase, saturating_i64,
-        unread_counts_increased, unread_messages_increased, UnreadAfter, UnreadCountsSnapshot,
+        unread_counts_fell, unread_counts_increased, unread_messages_increased, HeldFall,
+        UnreadAfter, UnreadCountsSnapshot,
     };
     use axon_store::RoomUnreadCounts;
 
@@ -5279,6 +5520,75 @@ mod unread_counts_tests {
         assert!(!unread_counts_increased(cached, counts(3, 1, 5)));
         // The message count has its own hold; it is not a badge increase.
         assert!(!unread_counts_increased(cached, counts(3, 1, 9)));
+    }
+
+    #[test]
+    fn unread_counts_fell_when_any_count_does() {
+        let cached = counts(3, 1, 5);
+
+        assert!(unread_counts_fell(cached, counts(2, 1, 5)));
+        assert!(unread_counts_fell(cached, counts(3, 0, 9)));
+        assert!(unread_counts_fell(cached, counts(4, 1, 4)));
+        assert!(!unread_counts_fell(cached, counts(3, 1, 5)));
+        assert!(!unread_counts_fell(cached, counts(4, 1, 6)));
+    }
+
+    fn held_fall(before: Option<HeldFall>, oldest: &str, sdk: UnreadCountsSnapshot) -> HeldFall {
+        HeldFall::next(before, Some(oldest.to_owned()), counts(3, 0, 5), sdk, true)
+    }
+
+    #[test]
+    fn a_held_fall_follows_what_is_new() {
+        let fall = held_fall(None, "$a", counts(1, 0, 1));
+        assert_eq!(fall.counts(counts(1, 0, 1)), counts(3, 0, 5));
+
+        // The same hold goes on: it is not measured from the last capture, so a
+        // capture whose counts were not stored loses nothing.
+        let fall = held_fall(Some(fall), "$a", counts(2, 1, 3));
+        assert_eq!(fall.counts(counts(2, 1, 3)), counts(4, 1, 7));
+        // A message in it was deleted.
+        assert_eq!(fall.counts(counts(2, 1, 2)), counts(4, 1, 6));
+    }
+
+    /// Loading older events raises matrix-sdk's counts too, but those were in
+    /// the kept counts already.
+    #[test]
+    fn a_held_fall_does_not_count_events_that_were_loaded() {
+        let fall = held_fall(None, "$b", counts(1, 0, 1));
+        let fall = held_fall(Some(fall), "$a", counts(2, 0, 4));
+        assert_eq!(fall.counts(counts(2, 0, 4)), counts(3, 0, 5));
+        assert_eq!(fall.counts(counts(3, 0, 5)), counts(4, 0, 6));
+
+        // Nor can it tell when it does not know the oldest event.
+        let unknown =
+            |before, sdk| HeldFall::next(before, None, counts(3, 0, 5), sdk, true).counts(sdk);
+        let before = HeldFall::next(None, None, counts(3, 0, 5), counts(1, 0, 1), true);
+        assert_eq!(unknown(Some(before), counts(1, 0, 4)), counts(3, 0, 5));
+    }
+
+    /// The first counts were taken just before older events were unloaded, so
+    /// they cover more than the later ones.
+    #[test]
+    fn a_held_fall_does_not_follow_counts_that_left_out_events() {
+        let next = |before, sdk| {
+            HeldFall::next(before, Some("$a".to_owned()), counts(9, 2, 15), sdk, false)
+        };
+        let fall = next(None, counts(8, 0, 14));
+        // The mention is new, whatever the other counts left out.
+        let fall = next(Some(fall), counts(1, 1, 2));
+        assert_eq!(fall.counts(counts(1, 1, 2)), counts(9, 3, 15));
+
+        let fall = next(Some(fall), counts(2, 1, 3));
+        assert_eq!(fall.counts(counts(2, 1, 3)), counts(10, 3, 16));
+    }
+
+    /// One count is above the stored one while another is below it.
+    #[test]
+    fn a_held_fall_keeps_a_higher_count_only_if_the_receipts_are_settled() {
+        let next = |settled| HeldFall::next(None, None, counts(3, 0, 5), counts(1, 1, 1), settled);
+
+        assert_eq!(next(true).counts(counts(1, 1, 1)), counts(3, 1, 5));
+        assert_eq!(next(false).counts(counts(1, 1, 1)), counts(3, 0, 5));
     }
 
     #[test]
@@ -5936,7 +6246,10 @@ mod reconcile_loop_tests {
 mod pending_receipt_tests {
     use std::cell::RefCell;
 
-    use super::{pending_receipts_stale, ReceiptEvidence, ReceiptState};
+    use super::{
+        check_fall, counted_from_read_position, pending_receipts_stale, Fall, ReceiptEvidence,
+        ReceiptState, UnreadCountsSnapshot,
+    };
 
     /// Canned answers, plus a log of what was asked, so a test can assert both
     /// the verdict and that the store is not consulted when the chunk check
@@ -5968,6 +6281,31 @@ mod pending_receipt_tests {
                 .borrow_mut()
                 .push(format!("all_precede {anchor} {}", candidates.join(",")));
             self.all_precede
+        }
+
+        async fn oldest_in_chunk(&self) -> Option<String> {
+            Some("$oldest".to_owned())
+        }
+    }
+
+    /// A chunk loaded during the check makes matrix-sdk recount, and then
+    /// neither answer is about the counts that fell.
+    #[tokio::test]
+    async fn a_fall_is_outdated_once_the_counts_have_moved_on() {
+        let seen = (
+            UnreadCountsSnapshot::new(0, 0, 1),
+            receipts(Some("$active")),
+        );
+        let recounted = (UnreadCountsSnapshot::new(0, 0, 4), seen.1.clone());
+        let not_counted = Fall::NotCounted {
+            oldest: Some("$oldest".to_owned()),
+        };
+        for (in_chunk, unchanged) in [(true, Fall::Counted), (false, not_counted)] {
+            let evidence = FakeEvidence::new(in_chunk, false);
+            let fall = check_fall(&evidence, &seen, || seen.clone()).await;
+            assert_eq!(fall, unchanged);
+            let fall = check_fall(&evidence, &seen, || recounted.clone()).await;
+            assert_eq!(fall, Fall::Outdated);
         }
     }
 
@@ -6009,6 +6347,29 @@ mod pending_receipt_tests {
         let evidence = FakeEvidence::new(true, true);
         assert!(!pending_receipts_stale(&evidence, &receipts(None)).await);
         assert!(evidence.asked.borrow().is_empty());
+    }
+
+    /// Unmatched receipts make no difference: they could only lower the counts
+    /// further, or be stale.
+    #[tokio::test]
+    async fn counts_start_at_a_read_position_in_chunk() {
+        for (in_chunk, active, counted) in [
+            (true, Some("$active"), true),
+            (false, Some("$active"), false),
+            (true, None, false),
+        ] {
+            let evidence = FakeEvidence::new(in_chunk, true);
+            for receipts in [
+                receipts(active),
+                ReceiptState {
+                    pending: Vec::new(),
+                    ..receipts(active)
+                },
+            ] {
+                let answer = counted_from_read_position(&evidence, &receipts).await;
+                assert_eq!(answer, counted, "in_chunk {in_chunk}, {receipts:?}");
+            }
+        }
     }
 }
 

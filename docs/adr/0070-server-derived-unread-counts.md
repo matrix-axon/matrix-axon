@@ -125,17 +125,49 @@ Two things now end it:
   Chunks the event cache already has on disk send no request, so they do not count as pages; at most 100 are loaded.
   matrix-sdk then recounts in the homeserver's own order.
   This also covers history stored before `arrival_order` existed, whose place Axon cannot tell.
-  Receipts whose events it does not reach are logged and not tried again until a new one arrives or Axon restarts; that room's counts can still only fall.
+  Receipts whose events it does not reach are logged and not tried again until a new one arrives or Axon restarts; until then, a rise in that room's counts stays held.
 
 Only rooms whose counts are held are paged, so the cost does not grow with the number of rooms.
 Each `/messages` request goes through the homeserver load gate and is sent once, without the SDK's own retries.
 A room whose page fails waits as long as history backfill would make it: 15, 30, then 60 minutes after timeouts, which is never less than the gate holds the slot (ADR 0122), and a day once it is parked (ADR 0121).
 These waits are kept in memory only.
 
-A known limit remains (#1725).
+*(Amended by issue #1725.)* A decrease is not always accepted either.
 matrix-sdk counts only the events it has in memory, and a restart or a limited sync leaves only the newest chunk of the event cache there.
-If the read position is in an older chunk, the next event makes the SDK count that newest chunk alone, and the room's count drops although nothing was read.
-The SDK did this before the worker existed, but the worker is the first part of Axon that fills older chunks, so the counts it recovers are the ones exposed.
+If the read position is in an older chunk, the next event makes the SDK count that newest chunk alone, and the count falls although nothing was read.
+So when a count falls, `capture_unread_counts` checks whether the read position's event is in memory:
+
+- If it is, the fall is real and is not held.
+  This covers a read on another client that names an event in memory, such as the newest one, because the SDK then takes that event as the read position.
+  If the counts changed during the check, the capture that follows the change stores them.
+- If it is not, the SDK's count leaves out unread events, so the fall is held, and `receipt_settle` loads the older chunks as described above.
+  The SDK then recounts from the read position, and that count is stored, also if it is lower.
+  An unmatched receipt does not change this, even one the worker has given up on: it loads the read position again without looking for that receipt again.
+  The same goes for a rise that is held while the read position is not in memory.
+
+A hold can last long: a failed page waits as above, a read position may be further back than the worker pages, and a room that was never read has no position to load.
+New messages must still raise the count then, or push routing, which sends on a rise, would miss them.
+So Axon keeps the stored counts and the SDK's counts from when the hold began, and adds what the SDK's have risen by since.
+That difference is made of new events only if both of the SDK's counts cover the same older events.
+The comparison therefore starts again, from the counts stored by then, in two cases:
+
+- The oldest event in memory is another one, so older events were loaded or unloaded.
+- One of the SDK's counts is lower than at the start of the comparison.
+  On a limited sync the SDK counts first and unloads the older chunks after, without counting again.
+  A comparison that starts then has a count that includes the unloaded events, and the next message makes the SDK leave them out.
+
+Messages that arrive in an update that starts a hold, or starts the comparison again, are not told apart from the others in the newest chunk.
+After a limited sync during a hold that is two updates: the limited sync and the one that follows it.
+If the one that follows brings more messages than were unloaded, the count does not go below the start, and it rises by too little instead.
+All of these messages are counted once the read position is loaded.
+If it cannot be, the count stays that much too low, and a notification for such a message is sent only with the next rise.
+
+A count can also stay too high if the read position cannot be loaded, for instance after a read on another client that stopped at an event not in memory, or when a message that was counted before the comparison started is deleted.
+Reading the room to its end on any client corrects either, since that names an event in memory.
+
+A count can be too low without any hold.
+Axon starts this only when a count falls: if the newest chunk alone holds as many unread messages as the stored count, or more, nothing shows that older ones are missing.
+Checking every room for that would open the event cache of each one.
 
 Rooms bridged by mautrix are hit disproportionately, which is what surfaced
 this: a bridge's portal creation backfills the pre-existing conversation with
