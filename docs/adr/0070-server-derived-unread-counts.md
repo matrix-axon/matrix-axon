@@ -147,15 +147,22 @@ So when a count falls, `capture_unread_counts` checks whether the read position'
 
 A hold can last long: a failed page waits as above, a read position may be further back than the worker pages, and a room that was never read has no position to load.
 New messages must still raise the count then, or push routing, which sends on a rise, would miss them.
-So Axon keeps the stored counts and the SDK's counts from when the hold began, and adds what the SDK's have changed by since.
-That difference is made of new events only as long as the oldest event in memory is the same one.
-Once it is not, older events were loaded or unloaded, and the comparison starts again from the counts stored by then.
+So Axon keeps the stored counts and the SDK's counts from when the hold began, and adds what the SDK's have risen by since.
+That difference is made of new events only if both of the SDK's counts cover the same older events.
+The comparison therefore starts again, from the counts stored by then, in two cases:
 
-Messages that arrive in the update that starts a hold, or starts the comparison again, are not told apart from the others in the newest chunk.
-They are counted once the read position is loaded.
+- The oldest event in memory is another one, so older events were loaded or unloaded.
+- One of the SDK's counts is lower than at the start of the comparison.
+  On a limited sync the SDK counts first and unloads the older chunks after, without counting again.
+  A comparison that starts then has a count that includes the unloaded events, and the next message makes the SDK leave them out.
+
+Messages that arrive in an update that starts a hold, or starts the comparison again, are not told apart from the others in the newest chunk.
+After a limited sync during a hold that is two updates: the limited sync and the one that follows it.
+If the one that follows brings more messages than were unloaded, the count does not go below the start, and it rises by too little instead.
+All of these messages are counted once the read position is loaded.
 If it cannot be, the count stays that much too low, and a notification for such a message is sent only with the next rise.
 
-A count can also stay too high if the read position cannot be loaded, for instance after a read on another client that stopped at an event not in memory.
+A count can also stay too high if the read position cannot be loaded, for instance after a read on another client that stopped at an event not in memory, or when a message that was counted before the comparison started is deleted.
 Reading the room to its end on any client corrects either, since that names an event in memory.
 
 A count can be too low without any hold.

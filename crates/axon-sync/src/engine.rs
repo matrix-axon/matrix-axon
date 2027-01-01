@@ -2249,12 +2249,18 @@ async fn check_fall(
     }
 }
 
-/// A fall that is being held, as it was when the hold began.
+/// A fall that is being held, as it was when the comparison with matrix-sdk's
+/// counts began.
 ///
 /// While `oldest` stays the oldest event in memory, matrix-sdk counts the same
-/// events plus the new ones, so what its counts have changed by since is what
-/// the room's true counts have changed by. Once it is another event, older ones
-/// were loaded or unloaded, and the counts cannot be compared any more.
+/// events plus the new ones, so what its counts have risen by since is new. Once
+/// it is another event, older ones were loaded or unloaded, and the comparison
+/// starts again.
+///
+/// It also starts again when a count falls below `sdk`. On a limited sync
+/// matrix-sdk counts first and unloads the older chunks after, without counting
+/// again, so `sdk` can cover events older than `oldest`. The next recount leaves
+/// them out, and that fall is no more real than the one being held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HeldFall {
     oldest: Option<String>,
@@ -2265,8 +2271,8 @@ pub(crate) struct HeldFall {
 }
 
 impl HeldFall {
-    /// The hold that `sdk` falls under: `before`, or a new one if `before` is
-    /// about other events.
+    /// The hold that `sdk` falls under: `before`, or a new one if the two cannot
+    /// be compared.
     fn next(
         before: Option<Self>,
         oldest: Option<String>,
@@ -2274,16 +2280,25 @@ impl HeldFall {
         sdk: UnreadCountsSnapshot,
         settled: bool,
     ) -> Self {
-        match before {
-            Some(before) if before.oldest.is_some() && before.oldest == oldest => before,
-            _ => Self {
-                oldest,
-                // Every event counted is newer than the read position, so a
-                // count that is above the stored one is a real rise. Beside an
-                // unmatched receipt that is not known.
-                kept: if settled { cached.max(sdk) } else { cached },
-                sdk,
-            },
+        let known = match before {
+            Some(before) if before.oldest.is_some() && before.oldest == oldest => {
+                if !unread_counts_fell(before.sdk, sdk) {
+                    return before;
+                }
+                // `before.sdk` covers at least the events that `sdk` does, apart
+                // from new ones, so a count that rose all the same did so by new
+                // events.
+                before.counts(sdk).max(cached)
+            }
+            _ => cached,
+        };
+        Self {
+            oldest,
+            // Every event counted is newer than the read position, so a count
+            // that is above the stored one is a real rise. Beside an unmatched
+            // receipt that is not known.
+            kept: if settled { known.max(sdk) } else { known },
+            sdk,
         }
     }
 
@@ -5549,6 +5564,22 @@ mod unread_counts_tests {
             |before, sdk| HeldFall::next(before, None, counts(3, 0, 5), sdk, true).counts(sdk);
         let before = HeldFall::next(None, None, counts(3, 0, 5), counts(1, 0, 1), true);
         assert_eq!(unknown(Some(before), counts(1, 0, 4)), counts(3, 0, 5));
+    }
+
+    /// The first counts were taken just before older events were unloaded, so
+    /// they cover more than the later ones.
+    #[test]
+    fn a_held_fall_does_not_follow_counts_that_left_out_events() {
+        let next = |before, sdk| {
+            HeldFall::next(before, Some("$a".to_owned()), counts(9, 2, 15), sdk, false)
+        };
+        let fall = next(None, counts(8, 0, 14));
+        // The mention is new, whatever the other counts left out.
+        let fall = next(Some(fall), counts(1, 1, 2));
+        assert_eq!(fall.counts(counts(1, 1, 2)), counts(9, 3, 15));
+
+        let fall = next(Some(fall), counts(2, 1, 3));
+        assert_eq!(fall.counts(counts(2, 1, 3)), counts(10, 3, 16));
     }
 
     /// One count is above the stored one while another is below it.

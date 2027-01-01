@@ -931,6 +931,42 @@ mod tests {
         }
     }
 
+    /// matrix-sdk counts a limited sync before it unloads the older chunks, and
+    /// does not count again until the next message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires Postgres"]
+    async fn a_limited_sync_while_a_fall_is_held_does_not_lower_the_count() {
+        let (client, sync, syncs, mut watcher) =
+            unloaded_room(History::Error(StatusCode::BAD_GATEWAY)).await;
+        syncs.push(new_message("$five", 7));
+        until("matrix-sdk counts what is in memory", || {
+            unread(&client) == 2
+        })
+        .await;
+        tokio::time::sleep(GRACE * 4).await;
+        for (ts, stored) in [(8, 5), (9, 6), (10, 7)] {
+            syncs.push(new_message(&format!("${ts}"), ts));
+            assert_eq!(watcher.until_stored(stored).await, [stored]);
+        }
+
+        syncs.push(json!({ "rooms": { room().as_str(): {
+            "bump_stamp": 11, "limited": true, "prev_batch": "gap",
+            "timeline": [message("$limited", 11)],
+        } } }));
+        until("the limited sync is counted", || unread(&client) == 6).await;
+        tokio::time::sleep(GRACE * 4).await;
+        syncs.push(new_message("$after", 12));
+        until("the older events are left out", || unread(&client) == 2).await;
+        tokio::time::sleep(GRACE * 4).await;
+        syncs.push(new_message("$last", 13));
+        assert_eq!(watcher.until_stored(8).await, [8], "it never dropped");
+
+        syncs.push(json!({ "extensions": receipt("$last") }));
+        assert_eq!(watcher.until_stored(0).await, [0]);
+        watcher.stop().await;
+        sync.stop().await;
+    }
+
     /// With no receipt there is nothing to load, so only a read ends the hold.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "requires Postgres"]
