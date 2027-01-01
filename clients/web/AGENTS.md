@@ -376,22 +376,20 @@ before starting a milestone.
   to navigation adds a case to `e2e/base-path.spec.ts` and runs
   `pnpm test:e2e:prefixed`. The bundle's one `<base href="/">` in
   `index.html` is the relocation marker; the build fails without exactly one.
-- **Marking a room read** (`RoomPage`, plus one in `ThreadPanel`): four effects
-  claim read state — the optimistic badge clear on mount, the summary-derived
-  cross-device marker, the timeline-driven marker + receipt, and the thread
-  panel's marker + receipt (ADR 0096, below). **Every one of them is gated on the
-  view actually showing the room's newest events**, through two conditions
-  derived once in `RoomPage` rather than restated per effect — add a new
-  condition there, not in three places:
-  - `unanchored` gates the optimistic badge clear: the stream is not parked on
-    an `?event=` anchor, _or_ it has caught up past one (`anchorCaughtUp`,
-    below).
-  - `showingNewestEvents` gates both marker effects: `unanchored` _and_
-    `timeline.atEnd`. The second half matters even without an anchor:
-    jump-to-date parks the slice in history without changing the URL.
-    Conversely, once a room summary is known the head gets gap-filled, so a
-    view anchored five days back can have the newest events loaded and `atEnd`
-    true — which is why `atEnd` alone never releases an anchor.
+- **Marking a room read** (ADR 0096).
+  `RoomPage` has three effects that clear the unread badge, advance a marker from the room summary, or advance a marker and receipt from the timeline.
+  All three require the timeline to finish loading and `showingNewestEvents` to be true.
+  `showingNewestEvents` requires both `unanchored` and `timeline.atEnd`.
+  A jump to date parks the slice in history without adding an anchor to the URL, so the badge stays unread when focus returns to that view.
+  A view anchored in history can already have the newest events loaded, so it must catch up past its anchor before it may claim them.
+  `ThreadPanel` uses `showingNewestReplies` for the corresponding checks on its own timeline before advancing its marker, clearing its badge, or sending a receipt.
+
+  The four effects also call `readActivity.canAutoRead()` immediately before claiming.
+  It checks current focus, visibility, and the five-minute idle window.
+  `connectLiveThreadUnread` suppresses the badge for the open thread only while that same check passes.
+  The `resumes` signal rechecks open views on foreground return within the idle window or on a new interaction.
+  The shell records a notification tap as activity even if it arrives before the window regains focus.
+  A tap still needs the foreground and timeline checks.
 
   Removing any of these gates makes the client claim messages as read that it
   never displayed: the badge vanishes for the session and returns on reload
@@ -400,15 +398,13 @@ before starting a milestone.
   recomputed from it, ADR 0089), and the marker is cross-device, so
   `connectReadMarkers` zeroes the badge on your _other_ devices too.
 
-  **The only release for an anchored view is `anchorCaughtUp`**
-  (`timeline/newest-seen.ts`, shared by the room stream and the thread panel):
-  the slice is at the live end _and_ the view's `.timeline-newest-seen` marker —
-  the bottom edge of the newest rendered row — has been on screen, after the
-  anchor's own reveal, for the current scope, anchor and newest event id. That is
-  how a notification tap (`notificationHref`: `?event=` on what is usually the
-  newest message, plus `?thread=` for a thread reply) marks the room or thread
-  read without a room switch, and how scrolling down from a search hit does. Do
-  not widen it to `atEnd` alone. Two corollaries:
+  **The only release for an anchored view is `anchorCaughtUp`** (`timeline/newest-seen.ts`, shared by the room stream and the thread panel).
+  The slice must be at the live end and the view must show the bottom edge of the newest rendered row (`.timeline-newest-seen`) after revealing the anchor, for the current scope, anchor, and newest event ID.
+  This lets a notification tap (`notificationPath` uses `?event=` and adds `?thread=` for a reply) mark the room or thread read without a room switch.
+  Scrolling down from a search hit can satisfy the same check.
+  Keep the newest-row visibility check even when `atEnd` is true.
+  Two corollaries follow from this rule.
+
   - An `?event=` naming a reply in the **open thread** is the panel's anchor,
     not the stream's (`streamAnchor`): the stream cannot render it, loads the
     live end as for a plain `?thread=`, and must not jump toward the reply.

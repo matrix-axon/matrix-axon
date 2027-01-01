@@ -248,6 +248,12 @@ export function testServices(
   })
   const activeRoom = signal<string | null>(null)
   const activeThread = signal<ActiveThread | null>(null)
+  const readActivity = {
+    resumes: signal(0),
+    canAutoRead: () => true,
+    recordInteraction: () => {},
+    connect: () => () => {},
+  }
   const composerFocus = signal(0)
   const deviceState = createDeviceStateStore(api, live, storage)
   const markRead = createMarkReadStore({
@@ -316,6 +322,7 @@ export function testServices(
     accounts,
     threadUnread,
     activeThread,
+    readActivity.canAutoRead,
     () => 0,
   )
   connectEphemeralPassthrough(live, ephemeral)
@@ -394,6 +401,7 @@ export function testServices(
     markRead,
     activeRoom,
     activeThread,
+    readActivity,
     composerFocus,
     platform: { ...browserPlatform(), ...options.platform },
     remotePushError: signal(null),

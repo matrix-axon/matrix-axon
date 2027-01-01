@@ -215,6 +215,7 @@ export function ThreadPanel({
     api,
     deviceState,
     ephemeralSender,
+    readActivity,
     live,
     media,
     search,
@@ -228,6 +229,7 @@ export function ThreadPanel({
     polls,
     newPolls,
   } = useServices()
+  const readResumes = readActivity.resumes.value
   const location = useLocation()
   const { notificationRecovery } = useShellActions()
   const hideRedacted = settings.hideRedactedEvents.value
@@ -569,7 +571,7 @@ export function ThreadPanel({
     // up to its target. A panel opened on a deep link has displayed none of that
     // until it catches up past its anchor (`caughtUp`: at the live end with the
     // newest reply's bottom on screen, which is where a notification tap lands).
-    if (!showingNewestReplies) {
+    if (!showingNewestReplies || !readActivity.canAutoRead()) {
       return
     }
     // One set of replies, three claims derived from it — the marker, the unread
@@ -631,6 +633,8 @@ export function ThreadPanel({
     hideRedacted,
     deviceState,
     ephemeralSender,
+    readActivity,
+    readResumes,
     threadUnread,
     accountId,
     roomId,

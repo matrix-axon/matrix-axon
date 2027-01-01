@@ -287,6 +287,7 @@ export function RoomPage() {
     roomNotificationMode,
     activeRoom,
     activeThread,
+    readActivity,
     live,
     ephemeral,
     ephemeralSender,
@@ -307,6 +308,7 @@ export function RoomPage() {
     capabilities,
     platform,
   } = useServices()
+  const readResumes = readActivity.resumes.value
   // Warm across room switches rather than rebuilt per mount (ADR 0085 phase
   // 1). The store may therefore arrive already populated. The cache kept
   // feeding it live frames while the room was closed, but the socket is
@@ -1184,7 +1186,11 @@ export function RoomPage() {
     // a gap-filled head, a room whose page came back empty — and those must
     // still advance. `loading` starts `true` on a cold store, so it is precisely
     // the pre-first-page window that closes.
-    if (!showingNewestEvents || timeline.loading.value) {
+    if (
+      !showingNewestEvents ||
+      timeline.loading.value ||
+      !readActivity.canAutoRead()
+    ) {
       return
     }
     const room = rooms.rooms.value.find(
@@ -1237,19 +1243,15 @@ export function RoomPage() {
     deviceState,
     unreadThreadCutoff,
     showingNewestEvents,
+    readActivity,
+    readResumes,
   ])
 
   useEffect(() => {
-    // Clear the badge optimistically, since opening a room normally does read
-    // it and the receipt makes that true a moment later — but *only* while
-    // `unanchored`: the stream is not parked on an anchor of its own, or has
-    // caught up past it (`anchorCaughtUp`: at the live end with the newest row's
-    // bottom on screen, which is where a notification tap lands). An anchor not
-    // yet caught up opens parked in history (a search hit, a permalink), the
-    // server correctly refuses to advance the read receipt past what was
-    // displayed (ADR 0089), and zeroing here would claim messages below the
-    // anchor as read: the badge disappears for the session and returns on the
-    // next load, which is worse than never clearing.
+    // Clear the badge optimistically only when the view can acknowledge the
+    // newest events. A jump to date parks the stream in history without adding
+    // an anchor to the URL. When the window regains focus there, the unread
+    // badge must stay up until the stream catches up and can send a receipt.
     //
     // It also waits on this room's threads being known read. Opening a room does
     // not read its threads, so clearing here left the user looking at a room
@@ -1257,10 +1259,24 @@ export function RoomPage() {
     // two indicators disagreeing about the same room. The wait is bounded by the
     // thread-summary and marker reads, and it re-fires as soon as the last
     // unread thread is opened, which is when the two agree again.
-    if (unanchored && roomHasNoKnownUnreadThreads) {
+    if (
+      showingNewestEvents &&
+      !timeline.loading.value &&
+      roomHasNoKnownUnreadThreads &&
+      readActivity.canAutoRead()
+    ) {
       rooms.noteUnreadCounts(accountId, roomId, 0, 0)
     }
-  }, [unanchored, roomHasNoKnownUnreadThreads, rooms, accountId, roomId])
+  }, [
+    showingNewestEvents,
+    timeline.loading.value,
+    roomHasNoKnownUnreadThreads,
+    rooms,
+    accountId,
+    roomId,
+    readActivity,
+    readResumes,
+  ])
 
   /**
    * The events this view may claim a read position through, in display order
@@ -1500,7 +1516,11 @@ export function RoomPage() {
     // flips — but the two are independent signals, and a future path that fills
     // one before the other would make this claim read state it never showed
     // (review).
-    if (!showingNewestEvents || timeline.loading.value) {
+    if (
+      !showingNewestEvents ||
+      timeline.loading.value ||
+      !readActivity.canAutoRead()
+    ) {
       return
     }
     // Display order → cross-device marker (M-W6 step 5c, ADR 0048).
@@ -1538,6 +1558,8 @@ export function RoomPage() {
     roomId,
     deviceState,
     ephemeralSender,
+    readActivity,
+    readResumes,
   ])
 
   // Clear any live typing notice when leaving this room (RoomPage does not
