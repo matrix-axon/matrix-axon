@@ -87,17 +87,25 @@ export interface RoomReceiptInput {
   storesLoaded: boolean
   /** Set when a thread is already known unread from live events. */
   knownUnreadCutoff: number | null
-  /** How far the room is already acknowledged; see `acknowledgedThrough`. */
-  acknowledgedThrough: number | null
+  /**
+   * Whether the room's receipt already covers this reply (`replyAcknowledged`).
+   * Asked of the page rather than of `loaded`, which leaves out the replies that
+   * the hide-redacted setting hides: `knownUnreadCutoff` is built on the same
+   * answer, and the two must not disagree about a reply (review).
+   */
+  isAcknowledged: (replyId: string | null | undefined) => boolean
 }
 
 /**
  * How far the room is already acknowledged, in arrival order, or `null` when
  * that is not known.
  *
- * The room's read marker and its receipt advance together, and the receipt has
- * no thread scope, so it covers every reply that arrived at or before the
- * marker's event. A marker parked on a thread reply (ADR 0096) is not such a
+ * The client does not keep the receipt's own position, so the room's read marker
+ * stands in for it. A view that moves the marker to an event also sends a
+ * receipt at or above it in arrival order, and the receipt has no thread scope,
+ * so it covers every reply that arrived at or before the marker's event. The
+ * receipt can be further along than this (ADR 0089), which only holds back more
+ * than it needs to. A marker parked on a thread reply (ADR 0096) is not such a
  * position, and an event outside the loaded slice has no known arrival order.
  */
 export function acknowledgedThrough(
@@ -114,7 +122,8 @@ export function acknowledgedThrough(
  * Whether the room's receipt already covers this reply, whatever its thread's
  * own marker says. Such a reply cannot be acknowledged too early, so it must
  * not hold the receipt back (#1764). A reply that is not loaded is not covered:
- * its arrival order is unknown (#234).
+ * its arrival order is unknown (#234). `loaded` is the whole slice, including
+ * what the view hides: a hidden reply has an arrival order like any other.
  */
 export function replyAcknowledged(
   loaded: readonly Pick<ReceiptCandidate, 'event_id' | 'arrival_order'>[],
@@ -195,12 +204,7 @@ export function computeRoomReceipt(input: RoomReceiptInput): RoomReceipt {
           summary,
           marker?.originTs ?? input.roomMarker?.originTs ?? null,
           'unread',
-        ) &&
-        !replyAcknowledged(
-          input.loaded,
-          summary.latest_reply_event_id,
-          input.acknowledgedThrough,
-        ),
+        ) && !input.isAcknowledged(summary.latest_reply_event_id),
     )
   if (anythingUnread) {
     return { blocker: baseOrder + 1, target: base }

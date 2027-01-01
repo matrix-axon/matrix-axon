@@ -782,10 +782,12 @@ export function RoomPage() {
   const roomReadMarker = deviceState.readMarker(accountId, roomId)
   // `readMarker()` parses a fresh object on every call, so this names its id.
   const roomReadMarkerId = roomReadMarker?.eventId ?? null
-  const roomAcknowledgedThrough = useMemo(
-    () => acknowledgedThrough(timeline.events.value, roomReadMarkerId),
-    [timeline.events.value, roomReadMarkerId],
-  )
+  const isAcknowledged = useMemo(() => {
+    const events = timeline.events.value
+    const through = acknowledgedThrough(events, roomReadMarkerId)
+    return (replyId: string | null | undefined) =>
+      replyAcknowledged(events, replyId, through)
+  }, [timeline.events.value, roomReadMarkerId])
   // A reply that the room's receipt already covers is still listed as unread,
   // but it must not hold the room's read position back (#1764).
   const unreadThreadCutoff = threadUnread.entries.value
@@ -793,11 +795,7 @@ export function RoomPage() {
       (entry) =>
         entry.accountId === accountId &&
         entry.roomId === roomId &&
-        !replyAcknowledged(
-          timeline.events.value,
-          entry.latestEventId,
-          roomAcknowledgedThrough,
-        ),
+        !isAcknowledged(entry.latestEventId),
     )
     .reduce<number | null>(
       (oldest, entry) =>
@@ -1421,7 +1419,7 @@ export function RoomPage() {
       roomMarker: roomMarkerForThreads,
       storesLoaded: threadStoresLoaded,
       knownUnreadCutoff: unreadThreadCutoff,
-      acknowledgedThrough: roomAcknowledgedThrough,
+      isAcknowledged,
     })
   }, [
     displayed,
@@ -1430,7 +1428,7 @@ export function RoomPage() {
     threadSummaryStates,
     roomMarkerForThreads,
     unreadThreadCutoff,
-    roomAcknowledgedThrough,
+    isAcknowledged,
     openThread,
     hideRedacted,
     liveThreadRoots,

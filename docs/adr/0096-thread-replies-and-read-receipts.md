@@ -353,8 +353,14 @@ Reading the room moved the marker and the receipt to that message.
 Later replies in two other threads were read, but the first thread kept the receipt at that message, so the badge stayed until that thread was opened.
 
 A thread's newest reply now holds nothing back when it arrived at or before the event the room's read marker names.
-The marker and the receipt advance together, so the receipt already covers that reply.
+The client does not keep the receipt's own position, so the marker stands in for it.
+The two are separate positions (ADR 0089): the marker names the display-last event, by `origin_ts`, and the receipt the arrival-max one.
+A view that moves the marker to an event sends a receipt at or above that event in arrival order, so whatever arrived before the marker's event is covered.
 The thread is still listed as unread, because nobody has opened it.
+
+The receipt can be ahead of the marker, for example in a portal room whose imported messages arrived late with old timestamps.
+A reply that arrived between the two is covered, but the client cannot tell, so it still holds the receipt back, and the badge stays until its thread is opened.
+That errs toward a badge that stays too long, never toward acknowledging a reply that nobody opened.
 
 These still hold the receipt back:
 

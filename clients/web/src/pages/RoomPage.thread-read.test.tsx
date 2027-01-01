@@ -190,6 +190,8 @@ function renderRoom(
     backfilledForeignReply?: boolean
     /** Give the read foreign thread a *redacted* arrival-max reply. */
     redactedForeignReply?: boolean
+    /** Serve the other thread's reply, which arrived before `$main`, redacted. */
+    otherReplyRedacted?: boolean
     /** Turn on the hide-redacted-events setting (off by default). */
     hideRedacted?: boolean
     /** Serve the open thread a reply that is display-early and arrival-late. */
@@ -212,7 +214,9 @@ function renderRoom(
     REPLY_1,
     ...(options.foreignReplyInWindow === true ? [OTHER_REPLY_NEW] : []),
     MAIN,
-    OTHER_REPLY,
+    options.otherReplyRedacted === true
+      ? { ...OTHER_REPLY, redacted: true }
+      : OTHER_REPLY,
     OTHER_ROOT_EVENT,
     ROOT_EVENT,
   ]
@@ -926,6 +930,32 @@ describe('a thread view names the room receipt (ADR 0096)', () => {
     await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
     // The reader has still not opened that thread, so it stays listed.
     expect(services.threadUnread.isUnread(ACCOUNT, ROOM, OTHER_ROOT)).toBe(true)
+  })
+
+  it('is not held back by a covered reply that is redacted and hidden (#1764)', async () => {
+    // Until the summaries are read again, `$other-reply` is still its thread's
+    // newest reply after its redaction. Hidden events are not candidates for the
+    // receipt, but this one is no less covered by `$main` for being hidden.
+    const { reads, findByText } = renderRoom({
+      threads: [MAIN_THREAD, OTHER_THREAD],
+      hideRedacted: true,
+      otherReplyRedacted: true,
+      storedRoomMarker: {
+        event_id: MAIN.event_id,
+        origin_ts: MAIN.origin_ts,
+      },
+      storedThreadMarkers: [
+        { root: ROOT, eventId: REPLY_2.event_id, originTs: REPLY_2.origin_ts },
+        {
+          root: OTHER_ROOT,
+          eventId: OTHER_ROOT_EVENT.event_id,
+          originTs: OTHER_ROOT_EVENT.origin_ts,
+        },
+      ],
+    })
+    await findByText(`body of ${MAIN.event_id}`)
+
+    await waitFor(() => expect(reads).toContain(REPLY_2.event_id))
   })
 
   it('stays below an unread reply that nothing has acknowledged', async () => {

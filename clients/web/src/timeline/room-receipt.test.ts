@@ -5,6 +5,7 @@ import type { EventDto } from '../stores/timeline'
 import {
   acknowledgedThrough,
   computeRoomReceipt,
+  replyAcknowledged,
   summaryLooksUnread,
   foldedRedactions,
   type ReceiptCandidate,
@@ -54,7 +55,7 @@ function caughtUp(
     roomMarker: null,
     storesLoaded: true,
     knownUnreadCutoff: null,
-    acknowledgedThrough: null,
+    isAcknowledged: () => false,
     ...overrides,
   }
 }
@@ -188,21 +189,23 @@ describe('computeRoomReceipt', () => {
 
 describe('a reply the room receipt already covers (#1764)', () => {
   /** Thread B's newest reply, at `arrival`, is newer than B's own marker. */
-  const unreadB = (arrival: number, acknowledged: number | null) =>
-    computeRoomReceipt(
+  const unreadB = (arrival: number, acknowledged: number | null) => {
+    const loaded = [
+      ev(`${ROOT_B}-latest`, arrival, ROOT_B),
+      ev('$main', 100),
+      ev('$a1', 110, ROOT_A),
+    ]
+    return computeRoomReceipt(
       caughtUp({
-        loaded: [
-          ev(`${ROOT_B}-latest`, arrival, ROOT_B),
-          ev('$main', 100),
-          ev('$a1', 110, ROOT_A),
-        ],
+        loaded,
         threads: [
           { summary: summary(ROOT_A, 50), marker: marker(ROOT_A, 50, 110) },
           { summary: summary(ROOT_B, 40), marker: marker(ROOT_B, 30, 80) },
         ],
-        acknowledgedThrough: acknowledged,
+        isAcknowledged: (id) => replyAcknowledged(loaded, id, acknowledged),
       }),
     )
+  }
 
   it('does not hold the receipt back', () => {
     const { target, blocker } = unreadB(90, 100)
@@ -228,7 +231,7 @@ describe('a reply the room receipt already covers (#1764)', () => {
           { summary: summary(ROOT_A, 50), marker: marker(ROOT_A, 50, 110) },
           { summary: summary(ROOT_B, 40), marker: marker(ROOT_B, 30, 80) },
         ],
-        acknowledgedThrough: 100,
+        isAcknowledged: (id) => replyAcknowledged([], id, 100),
       }),
     )
     expect(target?.event_id).toBe('$main')
