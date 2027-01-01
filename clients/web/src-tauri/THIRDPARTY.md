@@ -2188,8 +2188,8 @@ third-party/chromium/LICENSE.
       - x11rb 0.13.2
       - x11rb-protocol 0.13.2
   - Copyright (c) 2024 Zeeshan Ali Khan &amp; zbus contributors
-      - zbus 5.19.2
-      - zbus_macros 5.19.2
+      - zbus 5.19.3
+      - zbus_macros 5.19.3
       - zbus_names 4.3.4
       - zvariant 5.15.2
       - zvariant_derive 5.15.0
