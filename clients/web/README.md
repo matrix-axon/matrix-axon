@@ -91,6 +91,9 @@ If the network is still coming back, Axon retries transient failures up to three
 Reading older messages keeps your place.
 With **Settings → Advanced → Performance instrumentation** enabled, `live:recovery` records each recovery request's trigger, scope, attempt, HTTP status, and cancellation state without identifiers or message text.
 
+Axon automatically marks messages as read while its tab or app window is visible and focused, for up to five minutes after opening the app or your last interaction.
+Using the keyboard, mouse, or touchscreen in Axon resumes automatic reads after that idle period.
+
 The room list's **Favs** toggle keeps favorites at the top in their custom order while the remaining rooms follow the selected sort.
 Turn on **Settings → General → Rooms → Sort favorites by recent activity** to list the most recently active favorites first instead, whatever the selected sort; your custom order is kept for when you turn it off, and reordering is unavailable meanwhile.
 Turn Favs off to sort every room together, including favorites.

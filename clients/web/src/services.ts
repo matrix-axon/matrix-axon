@@ -196,6 +196,7 @@ import {
   type AttachmentStaging,
 } from './media/attachment-staging'
 import { createBrowserQrAdapter, type BrowserQrAdapter } from './qr/browser-qr'
+import { createReadActivity, type ReadActivity } from './read-activity'
 
 /**
  * The app's service graph — auth seam, API client, and stores — built once at
@@ -321,8 +322,9 @@ export interface AppServices {
    * Set by `RoomPage`; `RoomList` reads it to mark the open row.
    */
   activeRoom: Signal<string | null>
-  /** The thread panel currently open, so live replies there do not badge it. */
+  /** The open thread panel, whose live replies are quiet while Axon is active. */
   activeThread: Signal<ActiveThread | null>
+  readActivity: ReadActivity
   /**
    * Bumped to pull focus back to the open room's composer (ADR 0078) — the
    * staged Escape's last stage, and where the room list's Escape lands. A
@@ -443,9 +445,9 @@ export function connectUnreadCounts(
 const LIVE_THREAD_REPLAY_SLACK_MS = 5 * 60_000
 
 /**
- * Feed live thread replies into the unread-thread store. The open thread is
- * skipped: `ThreadPanel` is the read surface for hidden replies, matching the
- * TUI's unread-thread semantics.
+ * Feed live replies into the unread-thread store. An open thread can suppress
+ * the live badge while automatic reads are allowed, since `ThreadPanel` can
+ * acknowledge the replies.
  *
  * A `timeline.event` frame is not proof the event is new. After an axon restart
  * or a gappy sliding-sync resume the initial per-room sync window is replayed on
@@ -462,6 +464,7 @@ export function connectLiveThreadUnread(
   accounts: AccountsStore,
   threadUnread: ThreadUnreadStore,
   activeThread: Signal<ActiveThread | null>,
+  canAutoRead: () => boolean,
   now: () => number = () => Date.now(),
 ): () => void {
   const liveSince = now() - LIVE_THREAD_REPLAY_SLACK_MS
@@ -498,7 +501,7 @@ export function connectLiveThreadUnread(
           ? event.room_id
           : roomTitle(room, rooms.titles.value),
       ownUserId,
-      activeThread: activeThread.value,
+      activeThread: canAutoRead() ? activeThread.value : null,
     })
   })
 }
@@ -2243,6 +2246,7 @@ export function createServices(
   })
   const activeRoom = signal<string | null>(null)
   const activeThread = signal<ActiveThread | null>(null)
+  const readActivity = createReadActivity()
   const composerFocus = signal(0)
   const deviceState = createDeviceStateStore(api, live, storage, {
     // The marker scopes and their cursors, under the room list's setting:
@@ -2304,7 +2308,14 @@ export function createServices(
   connectMessageGestureSession(auth, messageGestures)
   connectFavouriteSession(auth, favourites)
   connectSpaceOrderSession(auth, spaceOrder)
-  connectLiveThreadUnread(live, rooms, accounts, threadUnread, activeThread)
+  connectLiveThreadUnread(
+    live,
+    rooms,
+    accounts,
+    threadUnread,
+    activeThread,
+    readActivity.canAutoRead,
+  )
   const remotePushError = signal<string | null>(null)
   const remotePush = platform.remotePush ?? null
   if (remotePush !== null) {
@@ -2471,6 +2482,7 @@ export function createServices(
     markRead,
     activeRoom,
     activeThread,
+    readActivity,
     composerFocus,
     platform,
     remotePushError,

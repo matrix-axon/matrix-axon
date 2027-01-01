@@ -481,7 +481,15 @@ function threadUnreadHarness(now: () => number) {
   } as unknown as AccountsStore
   const { stub } = roomsStub()
   const activeThread = signal<ActiveThread | null>(null)
-  connectLiveThreadUnread(live, stub, accounts, threadUnread, activeThread, now)
+  connectLiveThreadUnread(
+    live,
+    stub,
+    accounts,
+    threadUnread,
+    activeThread,
+    () => true,
+    now,
+  )
   live.start()
   socket!.emitOpen()
   return { threadUnread, socket: () => socket! }

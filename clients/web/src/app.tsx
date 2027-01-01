@@ -179,6 +179,7 @@ export function App({
 
   useEffect(() => applyTheme(svc.settings, document.documentElement), [svc])
   useEffect(() => connectSettingsPersistence(svc.settings), [svc])
+  useEffect(() => svc.readActivity.connect(), [svc])
   // Above the sign-in gate, so the signed-out screen's links (the privacy
   // policy's) open in the browser too, not only the shell's.
   useExternalLinks(svc.platform)

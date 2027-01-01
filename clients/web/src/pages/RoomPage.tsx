@@ -274,6 +274,7 @@ export function RoomPage() {
     roomNotificationMode,
     activeRoom,
     activeThread,
+    readActivity,
     live,
     ephemeral,
     ephemeralSender,
@@ -294,6 +295,7 @@ export function RoomPage() {
     capabilities,
     platform,
   } = useServices()
+  const readResumes = readActivity.resumes.value
   // Warm across room switches rather than rebuilt per mount (ADR 0085 phase
   // 1). The store may therefore arrive already populated. The cache kept
   // feeding it live frames while the room was closed, but the socket is
@@ -1132,7 +1134,11 @@ export function RoomPage() {
     // a gap-filled head, a room whose page came back empty — and those must
     // still advance. `loading` starts `true` on a cold store, so it is precisely
     // the pre-first-page window that closes.
-    if (!showingNewestEvents || timeline.loading.value) {
+    if (
+      !showingNewestEvents ||
+      timeline.loading.value ||
+      !readActivity.canAutoRead()
+    ) {
       return
     }
     const room = rooms.rooms.value.find(
@@ -1185,6 +1191,8 @@ export function RoomPage() {
     deviceState,
     unreadThreadCutoff,
     showingNewestEvents,
+    readActivity,
+    readResumes,
   ])
 
   useEffect(() => {
@@ -1205,10 +1213,22 @@ export function RoomPage() {
     // two indicators disagreeing about the same room. The wait is bounded by the
     // thread-summary and marker reads, and it re-fires as soon as the last
     // unread thread is opened, which is when the two agree again.
-    if (unanchored && roomHasNoKnownUnreadThreads) {
+    if (
+      unanchored &&
+      roomHasNoKnownUnreadThreads &&
+      readActivity.canAutoRead()
+    ) {
       rooms.noteUnreadCounts(accountId, roomId, 0, 0)
     }
-  }, [unanchored, roomHasNoKnownUnreadThreads, rooms, accountId, roomId])
+  }, [
+    unanchored,
+    roomHasNoKnownUnreadThreads,
+    rooms,
+    accountId,
+    roomId,
+    readActivity,
+    readResumes,
+  ])
 
   /**
    * The events this view may claim a read position through, in display order
@@ -1458,7 +1478,11 @@ export function RoomPage() {
     // flips — but the two are independent signals, and a future path that fills
     // one before the other would make this claim read state it never showed
     // (review).
-    if (!showingNewestEvents || timeline.loading.value) {
+    if (
+      !showingNewestEvents ||
+      timeline.loading.value ||
+      !readActivity.canAutoRead()
+    ) {
       return
     }
     // Display order → cross-device marker (M-W6 step 5c, ADR 0048).
@@ -1496,6 +1520,8 @@ export function RoomPage() {
     roomId,
     deviceState,
     ephemeralSender,
+    readActivity,
+    readResumes,
   ])
 
   // Clear any live typing notice when leaving this room (RoomPage does not
