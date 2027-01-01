@@ -4553,7 +4553,9 @@ function parseComposerCommand(body: string): ComposerCommand | null {
     return { kind: 'jump', date: args === '' ? null : args }
   }
   if (commandName === SLASH_COMMAND.poll) {
-    return { kind: 'poll', question: args === '' ? undefined : args }
+    // One line, as the dialog shows it.
+    const question = args.replace(/\s+/g, ' ')
+    return { kind: 'poll', question: question === '' ? undefined : question }
   }
   if (commandName === SLASH_COMMAND.react) {
     return { kind: 'react', reaction: args === '' ? null : args }

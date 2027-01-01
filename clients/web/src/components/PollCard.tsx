@@ -1,3 +1,4 @@
+import type { RefObject } from 'preact'
 import { useEffect, useId, useRef, useState } from 'preact/hooks'
 import { inBackground } from '../api/client'
 import { appUrl } from '../app-base'
@@ -13,6 +14,7 @@ import { useServices } from '../services'
 import { pollKey, type PollRef } from '../stores/polls'
 import type { TimelineEvent } from '../stores/timeline'
 import { SendTrustRecovery } from './SendTrustRecovery'
+import { useKeptFocus } from './use-kept-focus'
 
 function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`
@@ -55,6 +57,7 @@ export function PollCard({
 }) {
   const { capabilities, polls } = useServices()
   const questionId = useId()
+  const card = useRef<HTMLElement>(null)
   const ref: PollRef = {
     accountId: event.account_id,
     roomId: event.room_id,
@@ -108,7 +111,7 @@ export function PollCard({
 
   const top = topAnswers(poll)
   return (
-    <section class="poll" aria-labelledby={questionId}>
+    <section class="poll" aria-labelledby={questionId} ref={card} tabIndex={-1}>
       <p class="poll-question" id={questionId}>
         {poll.question}
       </p>
@@ -189,7 +192,12 @@ export function PollCard({
         {sending ? 'Sending your vote…' : ''}
       </p>
       {!closed && capabilities.polls.value === true && (
-        <EndPoll pollRef={ref} creator={event.sender} hidden={hidden} />
+        <EndPoll
+          pollRef={ref}
+          creator={event.sender}
+          hidden={hidden}
+          card={card}
+        />
       )}
       {vote?.phase === 'failed' && (
         <div class="poll-problem" role="alert">
@@ -240,11 +248,14 @@ function EndPoll({
   pollRef,
   creator,
   hidden,
+  card,
 }: {
   pollRef: PollRef
   creator: string
   /** Ending it shows results nobody has seen. */
   hidden: boolean
+  /** Outlasts these buttons, also once the poll has ended. */
+  card: RefObject<HTMLElement>
 }) {
   const { accounts, polls, redactPower, rooms } = useServices()
   const { accountId, roomId } = pollRef
@@ -263,13 +274,18 @@ function EndPoll({
 
   const ending = polls.endings.value.get(pollKey(pollRef))
   const mayEnd = own || redactPower.mayRedactOthers(accountId, roomId) === true
+  const busy = ending !== undefined && ending.phase !== 'failed'
+  const keepFocus = useKeptFocus(
+    card,
+    busy ? 'busy' : (ending?.phase ?? 'open'),
+  )
   // An end already sent still says how it went.
   if (!mayEnd && ending === undefined) return null
   const end = () => {
+    keepFocus()
     setConfirming(false)
     return polls.end(pollRef)
   }
-  const busy = ending !== undefined && ending.phase !== 'failed'
   return (
     <>
       <p class="poll-note" role="status">
@@ -297,7 +313,10 @@ function EndPoll({
           <button
             type="button"
             class="ghost"
-            onClick={() => polls.dismissEnd(pollRef)}
+            onClick={() => {
+              keepFocus()
+              polls.dismissEnd(pollRef)
+            }}
           >
             Dismiss
           </button>

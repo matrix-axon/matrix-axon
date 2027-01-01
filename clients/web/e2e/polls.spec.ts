@@ -24,10 +24,10 @@ function row(id: string, minute: number, overrides: Record<string, unknown>) {
   }
 }
 
-/** A room holding one poll, whose votes the fake server counts. */
 /** The composer button that opens the menu of things to insert. */
 const MENU = 'Emoji, sticker or poll'
 
+/** A room holding one poll, whose votes the fake server counts. */
 async function openPollRoom(page: Page, poll: Record<string, unknown> = {}) {
   let socket: WebSocketRoute | undefined
   const state = {
@@ -251,8 +251,10 @@ test('creates a poll, and keeps it when the send fails', async ({ page }) => {
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   up = true
-  await stream.getByRole('button', { name: 'Retry' }).click()
+  await stream.getByRole('button', { name: 'Retry' }).press('Enter')
   await expect(stream.locator('.new-poll-status')).toHaveCount(0)
+  // The button went, and the focus stayed next to the composer.
+  await expect(stream.locator('.new-poll-area')).toBeFocused()
   expect(sent).toHaveLength(2)
   expect(sent[1]).toEqual(sent[0])
   expect(sent[0]).toMatchObject({
@@ -284,8 +286,9 @@ test('ends a poll that the account may end', async ({ page }) => {
     card.getByRole('button', { name: 'End for everyone' }),
   ).toBeVisible()
   expect(ends).toBe(0)
-  await card.getByRole('button', { name: 'End for everyone' }).click()
+  await card.getByRole('button', { name: 'End for everyone' }).press('Enter')
   await expect(card).toContainText('Poll ended')
+  await expect(card).toBeFocused()
   await expect(card.getByRole('button', { name: /Pizza/ })).toHaveCount(0)
   await expect(card.getByRole('button', { name: 'End poll' })).toHaveCount(0)
   expect(ends).toBe(1)

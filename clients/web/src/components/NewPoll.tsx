@@ -21,6 +21,7 @@ import {
 } from '../stores/new-polls'
 import { BodyPortal } from './BodyPortal'
 import { SendTrustRecovery } from './SendTrustRecovery'
+import { useKeptFocus } from './use-kept-focus'
 import type { ComposerAction } from './use-message-composer'
 import { useModalFocus } from './use-modal-focus'
 
@@ -53,21 +54,36 @@ export function NewPollArea({
   const key = newPollKey(scope)
   const poll = newPolls.drafts.value.get(key)
   const open = newPolls.open.value === key
-  if (poll === undefined) return null
+  const problem = poll?.problem
+  const keepFocus = useKeptFocus(
+    area,
+    poll?.sending ? 'sending' : problem ? 'failed' : 'none',
+  )
 
-  const send = () =>
-    newPolls.send(scope).then((sent) => {
+  const send = () => {
+    keepFocus()
+    return newPolls.send(scope).then((sent) => {
       if (sent) onMutation?.()
     })
-  const { problem } = poll
+  }
+  const retry = async () => {
+    // A failed poll can have been emptied in the dialog since.
+    if (poll !== undefined && formProblem(poll.form) === null) await send()
+    else newPolls.start(scope)
+  }
+  const discard = () => {
+    keepFocus()
+    newPolls.discard(scope)
+  }
   return (
-    <>
-      {open ? (
+    // Always here, so that the focus has somewhere to be once the poll is gone.
+    <div class="new-poll-area" ref={area} tabIndex={-1}>
+      {poll !== undefined && open ? (
         <NewPollDialog
           poll={poll}
           onChange={(update) => newPolls.change(scope, update)}
           onClose={() => newPolls.close(scope)}
-          onDiscard={() => newPolls.discard(scope)}
+          onDiscard={discard}
           onSend={() => {
             // As for a message, the reply banner goes with the send. A poll that
             // failed earlier can be a reply to something else.
@@ -81,11 +97,9 @@ export function NewPollArea({
           restoreTo={() => area.current}
         />
       ) : null}
-      {(poll.sending || problem !== undefined) && (
+      {poll !== undefined && (poll.sending || problem !== undefined) && (
         <div
           class="new-poll-status"
-          ref={area}
-          tabIndex={-1}
           role={problem === undefined ? 'status' : 'alert'}
         >
           {problem === undefined ? (
@@ -97,21 +111,14 @@ export function NewPollArea({
                   accountId={accountId}
                   roomId={roomId}
                   failure={problem.trustFailure}
-                  onRetry={send}
+                  onRetry={retry}
                 />
               ) : (
                 <span class="error">{problem.message}</span>
               )}
               <span class="muted new-poll-question">{poll.form.question}</span>
               <span class="new-poll-status-actions">
-                <button
-                  type="button"
-                  onClick={() => {
-                    // A failed poll can have been emptied in the dialog since.
-                    if (formProblem(poll.form) === null) inBackground(send())
-                    else newPolls.start(scope)
-                  }}
-                >
+                <button type="button" onClick={() => inBackground(retry())}>
                   Retry
                 </button>
                 <button
@@ -121,11 +128,7 @@ export function NewPollArea({
                 >
                   Edit poll
                 </button>
-                <button
-                  type="button"
-                  class="ghost"
-                  onClick={() => newPolls.discard(scope)}
-                >
+                <button type="button" class="ghost" onClick={discard}>
                   Discard
                 </button>
               </span>
@@ -133,7 +136,7 @@ export function NewPollArea({
           )}
         </div>
       )}
-    </>
+    </div>
   )
 }
 

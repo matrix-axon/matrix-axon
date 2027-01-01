@@ -249,6 +249,98 @@ it.each([false, true])(
   },
 )
 
+it('puts the question of /poll on one line', async () => {
+  const { command } = await openRoom()
+  command('/poll Lunch\n  today?')
+  await dialog()
+  expect(field('Question').value).toBe('Lunch today?')
+})
+
+it('keeps the focus by the composer when the pressed button goes', async () => {
+  const { sent, answer, command, pane } = await openRoom()
+  answer.status = 502
+  const pressFocused = (name: string) => {
+    screen.getByRole('button', { name }).focus()
+    press(name)
+  }
+  const area = () => pane.querySelector('.new-poll-area')
+  const failed = (count: number) =>
+    waitFor(() => {
+      expect(sent).toHaveLength(count)
+      expect(screen.getByText('Retry')).toBeTruthy()
+    })
+  command('/poll Lunch?')
+  await dialog()
+  type('Answer 1', 'Pizza')
+  type('Answer 2', 'Sushi')
+  press('Send poll')
+  await failed(1)
+
+  pressFocused('Retry')
+  await failed(2)
+  expect(document.activeElement).toBe(area())
+
+  pressFocused('Edit poll')
+  await dialog()
+  pressFocused('Send poll')
+  await failed(3)
+  expect(document.activeElement).toBe(area())
+
+  pressFocused('Discard')
+  await waitFor(() => expect(screen.queryByText('Retry')).toBeNull())
+  expect(document.activeElement).toBe(area())
+})
+
+it('opens the poll when a blocked send is retried after it was emptied', async () => {
+  const { command } = await openRoom()
+  const blocked = `${TEST_BASE_URL}/v1/accounts/:a`
+  server.use(
+    http.post(`${blocked}/rooms/:r/polls`, () =>
+      HttpResponse.json(
+        {
+          error: {
+            code: 'verified_user_changed_identity',
+            message: 'blocked',
+          },
+          user_ids: ['@bob:hs'],
+        },
+        { status: 409 },
+      ),
+    ),
+    http.get(`${blocked}/rooms/:r/info`, () =>
+      HttpResponse.json({
+        data: {
+          identity_changes: [
+            {
+              user_id: '@bob:hs',
+              kind: 'verification_violation',
+              fingerprint: 'abc',
+            },
+          ],
+        },
+      }),
+    ),
+    http.post(
+      `${blocked}/users/:u/identity/withdraw_verification`,
+      () => new HttpResponse(null, { status: 204 }),
+    ),
+  )
+  command('/poll Lunch?')
+  await dialog()
+  type('Answer 1', 'Pizza')
+  type('Answer 2', 'Sushi')
+  press('Send poll')
+  await screen.findByText('Review blocked send')
+  press('Edit poll')
+  await dialog()
+  type('Question', '')
+  press('Close')
+  press('Review blocked send')
+  fireEvent.click(await screen.findByText('Withdraw verification and send'))
+  await dialog()
+  expect(field('Answer 1').value).toBe('Pizza')
+})
+
 it('creates a poll in the open thread', async () => {
   const { sent, command } = await openRoom({ thread: true })
   command('/poll Lunch?')

@@ -363,10 +363,35 @@ describe('ending a poll', () => {
       ),
     )
     fireEvent.click(endButton()!)
+    answer(/End for everyone/).focus()
     fireEvent.click(answer(/End for everyone/))
     expect(await screen.findByText(/was not sent: not allowed/)).toBeTruthy()
+    answer(/Try again/).focus()
     fireEvent.click(answer(/Try again/))
     await waitFor(() => expect(ends).toEqual(['$poll']))
+  })
+
+  it('takes the focus when the pressed button goes', async () => {
+    const { update } = await show(card(), true, { me: '@alice:hs' })
+    const poll = screen.getByRole('region', { name: 'Which color?' })
+    fireEvent.click(endButton()!)
+    answer(/End for everyone/).focus()
+    fireEvent.click(answer(/End for everyone/))
+    await screen.findByText('Ending the poll…')
+    expect(document.activeElement).toBe(poll)
+    update(pollStart({ poll: closedPollDto() }))
+    await screen.findByText(/Poll ended/)
+    expect(document.activeElement).toBe(poll)
+  })
+
+  it('leaves the focus where the user has put it since', async () => {
+    await show(card(), true, { me: '@alice:hs' })
+    fireEvent.click(endButton()!)
+    const end = answer(/End for everyone/)
+    answer(/Red/).focus()
+    fireEvent.click(end)
+    await screen.findByText('Ending the poll…')
+    expect(document.activeElement).toBe(answer(/Red/))
   })
 })
 
