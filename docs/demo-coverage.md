@@ -130,9 +130,11 @@ shows it.
   corpus makes the viewer a member of every room from before its first message,
   so nothing is unread and the picker is empty. Covering it means teaching the
   corpus to leave a room unread, not writing a longer scene.
-- **Muted-room activity dot.** The same gap, plus a push rule: the room needs
-  unread messages that do not notify, so the corpus would have to mute a room
-  for the viewer and post into it after the viewer's last read.
+- **Activity dot.** The same gap. For a muted room it also needs a push rule:
+  the room needs unread messages that do not notify, so the corpus would have to
+  mute a room for the viewer and post into it after the viewer's last read. For
+  an unread thread, the viewer would have to read a main-timeline message that
+  arrived after the thread's newest reply, without opening the thread.
 - **Web search result date sorting.** The `search` scenes exercise relevance ordering only.
   Server-wide newest/oldest ordering and restarting pagination when changing sort remain **not covered** by the recordings.
 - **Web search result context.** The `search` scenes leave **Show context** off.

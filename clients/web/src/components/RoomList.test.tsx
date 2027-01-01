@@ -1534,6 +1534,21 @@ describe('RoomList', () => {
       )
     const readOps = { ...OPS, notification_count: 0, unread_message_count: 0 }
 
+    /** Record the rooms that the page asks to mark read. */
+    function captureMarked() {
+      const sent: unknown[] = []
+      server.use(
+        http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+          const { rooms } = (await request.json()) as { rooms: object[] }
+          sent.push(...rooms)
+          return HttpResponse.json({
+            data: rooms.map((room) => ({ ...room, event_id: '$newest' })),
+          })
+        }),
+      )
+      return sent
+    }
+
     it('has the dot and a bold name until the thread is read', async () => {
       const { services, findByText, findByRole, queryByLabelText } = renderPage(
         [readOps, DM],
@@ -1567,16 +1582,7 @@ describe('RoomList', () => {
     })
 
     it('is in the Unread filter, and its button marks the room read', async () => {
-      const sent: unknown[] = []
-      server.use(
-        http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
-          const { rooms } = (await request.json()) as { rooms: object[] }
-          sent.push(...rooms)
-          return HttpResponse.json({
-            data: rooms.map((room) => ({ ...room, event_id: '$newest' })),
-          })
-        }),
-      )
+      const sent = captureMarked()
       const page = renderPage([readOps, DM])
       await page.findByText('Ops')
       replyInOps(page.services)
@@ -1592,6 +1598,26 @@ describe('RoomList', () => {
       await waitFor(() => expect(page.queryByText('Ops')).toBeNull())
       expect(sent).toEqual([{ account_id: ACCOUNT, room_id: OPS.room_id }])
       expect(page.services.threadUnread.count.value).toBe(0)
+    })
+
+    it('is marked read by the button on a name search too', async () => {
+      const sent = captureMarked()
+      const quiet = makeRoom({ room_id: '!ops2:hs', name: 'Ops archive' })
+      const page = renderPage([readOps, quiet, DM])
+      await page.findByText('Ops')
+      replyInOps(page.services)
+
+      fireEvent.input(page.getByRole('searchbox', { name: 'Filter by name' }), {
+        target: { value: 'ops' },
+      })
+      fireEvent.click(
+        await page.findByRole('button', { name: 'Mark shown rooms as read' }),
+      )
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+      await waitFor(() =>
+        expect(sent).toEqual([{ account_id: ACCOUNT, room_id: OPS.room_id }]),
+      )
+      expect(page.getByText('Ops archive')).toBeTruthy()
     })
   })
 
