@@ -335,6 +335,7 @@ fn unauthorized_response() -> RefOr<Response> {
         crate::routes::image_packs::EmojiPackDto,
         crate::routes::image_packs::CustomEmojiDto,
         crate::routes::image_packs::ImagePackUsage,
+        crate::routes::image_packs::ImagePackSource,
         crate::dto::RoomMemberCountsDto,
         crate::room_metadata::RoomPredecessorMetadata,
         crate::room_metadata::RoomJoinConditionMetadata,

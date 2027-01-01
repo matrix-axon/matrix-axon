@@ -1,6 +1,7 @@
 # ADR 0156 — Create, import and enable image packs
 
-**Status:** Proposed.
+**Status:** Accepted ([PR 1748](https://github.com/matrix-axon/matrix-axon/pull/1748)).
+Tracked in [issue 1762](https://github.com/matrix-axon/matrix-axon/issues/1762).
 Builds on [ADR 0124](0124-isolated-image-pack-sync.md) (image-pack sync) and [ADR 0126](0126-room-detail-acquisition-and-coverage.md) (`room_details.changed`).
 Amends [ADR 0148](0148-web-settings-subpages.md), which split Settings into four pages, by adding a fifth (section 7).
 
@@ -165,7 +166,8 @@ The endpoints in section 5 return it with `images: []`, so that it can be filled
 
 ### 4. Announcing changes
 
-- `room_details.changed` gains the source `image_packs`, sent when a pack event in the room is stored, replaced or redacted.
+- `room_details.changed` gains the source `image_packs`, sent when a pack event in one of the account's rooms is stored, replaced or redacted.
+  Like `space_graph`, one frame covers the whole account when several rooms change together, and names one of them.
 - `account_data.changed` also covers `m.image_pack.rooms`, `im.ponies.emote_rooms` and `im.ponies.user_emotes`.
 
 The packs a room offers can also change when no pack does: the account joins or leaves a room with an enabled pack, or a space link changes.

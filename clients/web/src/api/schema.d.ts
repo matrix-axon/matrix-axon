@@ -1179,18 +1179,26 @@ export interface paths {
         };
         /**
          * List custom emoji packs
-         * @description List custom emoji available from the current room, canonical ancestor spaces, and personal pack.
+         * @description List custom emoji available from the personal pack, the packs the user enabled in every room,
+         *     the current room, and its canonical ancestor spaces.
          *     Supports `m.room.image_pack`, legacy `im.ponies.room_emotes`, and personal
          *     `im.ponies.user_emotes`. Stable room tuples supersede legacy tuples with
-         *     the same state key. Personal packs precede room packs, then nearest ancestors; names are not merged.
+         *     the same state key. The personal pack comes first, then enabled packs by room ID and state key,
+         *     the room's own packs, and spaces from nearest to furthest; `source` says which.
+         *     A pack that qualifies more than once appears only the first time. Names are not merged.
          *     Sticker-only entries are excluded by default; `usage=sticker` selects
          *     sticker-capable images instead. Up to 16 joined canonical ancestor spaces
-         *     are inherited through locally validated parent relationships. Other-room
-         *     subscriptions are not included. Requires positive joined membership.
+         *     are inherited through locally validated parent relationships. Enabled packs
+         *     come from `m.image_pack.rooms`, or from legacy `im.ponies.emote_rooms` when
+         *     the account has no stable list; at most 256 entries are examined, and packs
+         *     in rooms the user is not joined to are skipped. Requires positive joined membership.
          *     This is a local cache read, not a homeserver request or an authoritative
-         *     statement that no packs exist upstream. Re-read on picker open/reconnect.
-         *     At most 64 room packs plus one personal pack, 128 KiB per source, 512 entries
-         *     examined per pack, and 1000 returned images across packs. `partial` signals
+         *     statement that no packs exist upstream. Re-read on picker open/reconnect, and
+         *     when `room_details.changed` names `image_packs` or `space_graph`, or
+         *     `account_data.changed` carries one of the pack types, for the account.
+         *     At most 64 other packs plus one personal pack, 128 KiB per source, 512 entries
+         *     examined per pack, and 1000 returned images across packs. These limits are spent
+         *     on the current room before enabled packs, and on spaces last. `partial` signals
          *     omitted invalid/oversized data or truncation. All names are untrusted text.
          */
         get: operations["room_emoji_packs"];
@@ -4408,12 +4416,12 @@ export interface components {
         /** @description Success envelope: a 2xx body is always `{ "data": <T> }`. */
         ApiResponse_RoomEmojiPacksDto: {
             /**
-             * @description Current-room, canonical ancestor, and personal image packs, as known to Axon's sync cache.
+             * @description Personal, enabled, current-room, and canonical ancestor image packs, as known to Axon's sync cache.
              *     Empty results do not prove absence upstream while initial sync is pending.
              */
             data: {
                 packs: components["schemas"]["EmojiPackDto"][];
-                /** @description Invalid/oversized content was omitted, a pack/image/ancestor limit was reached, or a cycle was found. */
+                /** @description Invalid/oversized content was omitted, a pack/image/ancestor/enabled-list limit was reached, or a cycle was found. */
                 partial: boolean;
             };
         };
@@ -6288,16 +6296,25 @@ export interface components {
             symbol: string;
         };
         EmojiPackDto: {
+            /** @description Untrusted text crediting the pack's creator or source. */
+            attribution?: string | null;
             avatar_url?: string | null;
             display_name?: string | null;
+            /**
+             * @description The user has enabled this pack in every room. False for the personal
+             *     pack, which is offered everywhere without being in the enabled list.
+             */
+            enabled: boolean;
             /** @description Room state event ID. Personal account data has no event ID. */
             event_id?: string | null;
             /** @description Source state/account-data type, preserving stable or legacy identifiers. */
             event_type: string;
             images: components["schemas"]["CustomEmojiDto"][];
             partial: boolean;
-            /** @description Null for the account's personal pack; otherwise its source room or ancestor space ID. */
+            /** @description Null for the account's personal pack; otherwise the ID of the room or space that holds it. */
             room_id?: string | null;
+            /** @description Why the pack is offered here. */
+            source: components["schemas"]["ImagePackSource"];
             /** @description Null for personal account data. Empty string is a valid room pack key. */
             state_key?: string | null;
         };
@@ -6776,6 +6793,12 @@ export interface components {
          * @enum {string}
          */
         IdentityChangeKindDto: "pin_violation" | "verification_violation";
+        /**
+         * @description Why a pack is offered in the addressed room. Declared in the order packs
+         *     are offered in; a pack that qualifies more than once has the first.
+         * @enum {string}
+         */
+        ImagePackSource: "personal" | "enabled" | "room" | "space";
         /** @enum {string} */
         ImagePackUsage: "emoticon" | "sticker";
         /**
@@ -8094,12 +8117,12 @@ export interface components {
             unread_message_count?: number;
         };
         /**
-         * @description Current-room, canonical ancestor, and personal image packs, as known to Axon's sync cache.
+         * @description Personal, enabled, current-room, and canonical ancestor image packs, as known to Axon's sync cache.
          *     Empty results do not prove absence upstream while initial sync is pending.
          */
         RoomEmojiPacksDto: {
             packs: components["schemas"]["EmojiPackDto"][];
-            /** @description Invalid/oversized content was omitted, a pack/image/ancestor limit was reached, or a cycle was found. */
+            /** @description Invalid/oversized content was omitted, a pack/image/ancestor/enabled-list limit was reached, or a cycle was found. */
             partial: boolean;
         };
         /**
@@ -13052,7 +13075,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Cached personal, current-room, and canonical ancestor emoji packs */
+            /** @description Cached personal, enabled, current-room, and canonical ancestor emoji packs */
             200: {
                 headers: {
                     [name: string]: unknown;

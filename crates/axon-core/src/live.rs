@@ -73,10 +73,11 @@ pub enum LiveFrame {
     InviteAdded(InviteAddedFrame),
     /// A pending invite is gone — accepted, rejected, or withdrawn (ADR 0091).
     InviteRemoved(InviteRemovedFrame),
-    /// Matrix account data was persisted (ADR 0103) — sync ingest of `m.tag` /
-    /// `m.direct`, or a write-path `m.tag` upsert. Other account-data types
-    /// are stored and not pushed. Clients that care about `m.tag` patch
-    /// `RoomDto.tags`; `m.direct` updates `is_direct`.
+    /// Matrix account data was persisted (ADR 0103) — sync ingest of `m.tag`,
+    /// `m.direct` or the image-pack types (ADR 0156), or a write-path `m.tag`
+    /// upsert. Other account-data types are stored and not pushed. Clients
+    /// that care about `m.tag` patch `RoomDto.tags`; `m.direct` updates
+    /// `is_direct`; the image-pack types drop cached packs.
     AccountDataChanged(AccountDataFrame),
     /// An instance preference was written (ADRs 0103 and 0104). Receivers drop
     /// frames whose `device_id` is their own (echo suppression, same rule as
