@@ -59,6 +59,8 @@ import { DaySeparator } from './DaySeparator'
 import { groupMediaRuns, rowTs } from '../timeline/group-media-runs'
 import { EventBody } from './EventBody'
 import { isEditable, MessageEventRow } from './MessageEventRow'
+import { NewPollArea } from './NewPoll'
+import { newPollOpener } from './new-poll-opener'
 import {
   UserOpenAvatar,
   UserOpenName,
@@ -224,6 +226,7 @@ export function ThreadPanel({
     outbox,
     platform,
     polls,
+    newPolls,
   } = useServices()
   const location = useLocation()
   const { notificationRecovery } = useShellActions()
@@ -1052,6 +1055,14 @@ export function ThreadPanel({
       </div>
 
       {identityWarning}
+      <NewPollArea
+        accountId={accountId}
+        roomId={roomId}
+        threadRoot={rootId}
+        action={action}
+        setAction={setAction}
+        onMutation={search.clear}
+      />
       <Composer
         placeholder="Reply in thread"
         autoFocus
@@ -1121,6 +1132,12 @@ export function ThreadPanel({
         // The store is thread-scoped, so `thread_root` is already implied.
         onSubmit={submitThreadMessage}
         linkPreviews={composerLinkPreviews}
+        onNewPoll={newPollOpener(
+          { newPolls, capabilities },
+          { accountId, roomId, threadRoot: rootId },
+          action,
+          thread.error,
+        )}
       />
     </aside>
   )

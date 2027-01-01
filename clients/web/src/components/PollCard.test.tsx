@@ -20,10 +20,13 @@ import {
 import type { PollDto } from '../polls'
 import { ServicesContext } from '../services'
 import type { MembersStore } from '../stores/members'
+import { SENT_VOTE_MS } from '../stores/polls'
 import type { TimelineEvent } from '../stores/timeline'
 import {
   closedPollDto,
   END_LIE,
+  POLL_ACCOUNT,
+  POLL_ROOM,
   pollDto,
   pollEnd,
   pollStart,
@@ -42,8 +45,14 @@ afterEach(() => {
 })
 afterAll(() => server.close())
 
-async function show(event: TimelineEvent, canVote = true) {
+async function show(
+  event: TimelineEvent,
+  canVote = true,
+  { me = '@me:hs', level = 0 } = {},
+) {
   const votes: string[][] = []
+  const ends: string[] = []
+  let levelReads = 0
   server.use(
     http.get(`${TEST_BASE_URL}/v1/capabilities`, () =>
       HttpResponse.json({ data: { polls: canVote } }),
@@ -56,6 +65,28 @@ async function show(event: TimelineEvent, canVote = true) {
         return HttpResponse.json({ data: { event_id: '$vote' } })
       },
     ),
+    http.get(`${TEST_BASE_URL}/v1/rooms`, () =>
+      HttpResponse.json({
+        data: [
+          {
+            account_id: POLL_ACCOUNT,
+            room_id: POLL_ROOM,
+            account_user_id: me,
+          },
+        ],
+      }),
+    ),
+    http.post(
+      `${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/end`,
+      ({ params }) => {
+        ends.push(params.e as string)
+        return HttpResponse.json({ data: { event_id: '$end' } })
+      },
+    ),
+    http.get(`${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/power_levels`, () => {
+      levelReads += 1
+      return HttpResponse.json({ data: { own_level: level, redact: 50 } })
+    }),
     http.get(`${TEST_BASE_URL}/v1/accounts/:a/events/:e/poll`, () =>
       HttpResponse.json({
         data: pollDto({
@@ -68,6 +99,7 @@ async function show(event: TimelineEvent, canVote = true) {
     ),
   )
   const services = testServices({ token: 't' })
+  await services.rooms.refresh()
   services.capabilities.refresh()
   await waitFor(() => expect(services.capabilities.polls.value).toBe(canVote))
   const view = (shown: TimelineEvent) => (
@@ -79,7 +111,13 @@ async function show(event: TimelineEvent, canVote = true) {
     </ServicesContext.Provider>
   )
   const { rerender } = render(view(event))
-  return { votes, update: (next: TimelineEvent) => rerender(view(next)) }
+  return {
+    votes,
+    ends,
+    levelReads: () => levelReads,
+    services,
+    update: (next: TimelineEvent) => rerender(view(next)),
+  }
 }
 
 const card = (poll: Partial<PollDto> = {}) => pollStart({ poll: pollDto(poll) })
@@ -246,6 +284,115 @@ describe('PollCard', () => {
 it('shows a deleted poll as deleted', async () => {
   await show(pollStart({ redacted: true, body: null, content: null }))
   expect(screen.getByText('message deleted')).toBeTruthy()
+})
+
+describe('ending a poll', () => {
+  const endButton = () => screen.queryByRole('button', { name: 'End poll' })
+
+  it('asks its creator first, then ends it', async () => {
+    const { ends, levelReads } = await show(card(), true, { me: '@alice:hs' })
+    fireEvent.click(endButton()!)
+    // Not on a button: an Enter still held down would press it.
+    expect(document.activeElement).toBe(
+      screen.getByRole('group', { name: 'End this poll?' }),
+    )
+    expect(ends).toEqual([])
+    fireEvent.click(answer(/Keep open/))
+    expect(document.activeElement).toBe(endButton())
+    fireEvent.click(endButton()!)
+    fireEvent.click(answer(/End for everyone/))
+    expect(await screen.findByText('Ending the poll…')).toBeTruthy()
+    await waitFor(() => expect(ends).toEqual(['$poll']))
+    expect(endButton()).toBeNull()
+    expect(levelReads()).toBe(0)
+  })
+
+  it('leaves the focus alone when an end that was sent did not count', async () => {
+    const { services } = await show(card(), true, { me: '@alice:hs' })
+    fireEvent.click(endButton()!)
+    fireEvent.click(answer(/Keep open/))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fireEvent.click(endButton()!)
+    fireEvent.click(answer(/End for everyone/))
+    await vi.waitFor(() =>
+      expect([...services.polls.endings.value.values()]).toMatchObject([
+        { phase: 'sent' },
+      ]),
+    )
+    answer(/Red/).focus()
+    await vi.advanceTimersByTimeAsync(SENT_VOTE_MS)
+    await vi.waitFor(() => expect(endButton()).not.toBeNull())
+    expect(document.activeElement).toBe(answer(/Red/))
+  })
+
+  it('is offered to someone who can redact other people’s messages', async () => {
+    await show(card(), true, { level: 50 })
+    await waitFor(() => expect(endButton()).not.toBeNull())
+  })
+
+  it('is not offered to anyone else', async () => {
+    const { services, levelReads } = await show(card(), true, { level: 49 })
+    await waitFor(() =>
+      expect(
+        services.redactPower.mayRedactOthers(POLL_ACCOUNT, POLL_ROOM),
+      ).toBe(false),
+    )
+    expect(levelReads()).toBe(1)
+    expect(endButton()).toBeNull()
+  })
+
+  it('is not offered once the poll closed, or by a server without polls', async () => {
+    await show(pollStart({ poll: closedPollDto() }), true, { me: '@alice:hs' })
+    expect(endButton()).toBeNull()
+    cleanup()
+    await show(card(), false, { me: '@alice:hs' })
+    expect(endButton()).toBeNull()
+  })
+
+  it('says why it failed, and tries again', async () => {
+    const { ends } = await show(card(), true, { me: '@alice:hs' })
+    server.use(
+      http.post(
+        `${TEST_BASE_URL}/v1/accounts/:a/rooms/:r/polls/:e/end`,
+        () =>
+          HttpResponse.json(
+            { error: { code: 'forbidden', message: 'not allowed' } },
+            { status: 403 },
+          ),
+        { once: true },
+      ),
+    )
+    fireEvent.click(endButton()!)
+    answer(/End for everyone/).focus()
+    fireEvent.click(answer(/End for everyone/))
+    expect(await screen.findByText(/was not sent: not allowed/)).toBeTruthy()
+    answer(/Try again/).focus()
+    fireEvent.click(answer(/Try again/))
+    await waitFor(() => expect(ends).toEqual(['$poll']))
+  })
+
+  it('takes the focus when the pressed button goes', async () => {
+    const { update } = await show(card(), true, { me: '@alice:hs' })
+    const poll = screen.getByRole('region', { name: 'Which color?' })
+    fireEvent.click(endButton()!)
+    answer(/End for everyone/).focus()
+    fireEvent.click(answer(/End for everyone/))
+    await screen.findByText('Ending the poll…')
+    expect(document.activeElement).toBe(poll)
+    update(pollStart({ poll: closedPollDto() }))
+    await screen.findByText(/Poll ended/)
+    expect(document.activeElement).toBe(poll)
+  })
+
+  it('leaves the focus where the user has put it since', async () => {
+    await show(card(), true, { me: '@alice:hs' })
+    fireEvent.click(endButton()!)
+    const end = answer(/End for everyone/)
+    answer(/Red/).focus()
+    fireEvent.click(end)
+    await screen.findByText('Ending the poll…')
+    expect(document.activeElement).toBe(answer(/Red/))
+  })
 })
 
 describe('the closing row', () => {

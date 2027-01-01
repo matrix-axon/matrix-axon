@@ -446,6 +446,8 @@ before starting a milestone.
 - **Show polls only from the server's `poll` object** (`src/polls.ts`, `src/stores/polls.ts`, ADR 0155).
   Never read a poll event's own `content` or, for an end, its `body`: anyone can send an end that says anything.
   `closedPoll` decides whether an end is shown, and `pollText` words every one-line surface.
+  A poll not sent yet lives in `src/stores/new-polls.ts`, not in its dialog, so that a failed send, a closed dialog or a room change keeps what was typed.
+  A retry of the same poll keeps its `txn_id`; a changed one gets a new one, because the server refuses a known transaction with other content.
   Live frames never carry `poll`, so a new view that keeps a poll event outside a timeline store must `polls.attach` itself as a holder.
 - **Mark rooms read unopened only through `markRead.markRoomsRead`** (`src/stores/mark-read.ts`, ADR 0153).
   Zeroing the counts and writing `read_markers` without the receipt looks right until the next room-list read (#105).

@@ -6,7 +6,7 @@ import {
 } from '../shortcuts'
 import { isTauriRuntime } from '../platform'
 import { useServices } from '../services'
-import { SLASH_COMMANDS } from '../slash-commands'
+import { SLASH_COMMAND, SLASH_COMMANDS } from '../slash-commands'
 import { useModalFocus } from './use-modal-focus'
 import { appUrl } from '../app-base'
 
@@ -104,11 +104,16 @@ function KeyboardShortcutsHelp() {
 }
 
 function CommandsHelp() {
+  const { capabilities } = useServices()
+  const commands = SLASH_COMMANDS.filter(
+    ({ name }) =>
+      name !== SLASH_COMMAND.poll || capabilities.polls.value === true,
+  )
   return (
     <section class="shortcut-group">
       <h3>Commands</h3>
       <dl class="shortcut-list">
-        {SLASH_COMMANDS.map((command) => (
+        {commands.map((command) => (
           <div key={command.name} class="shortcut-row">
             <dt>
               <kbd>{command.usage}</kbd>

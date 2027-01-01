@@ -20,6 +20,7 @@ export const SLASH_COMMAND = {
   mute: '/mute',
   notify: '/notify',
   pin: '/pin',
+  poll: '/poll',
   rainbow: '/rainbow',
   react: '/react',
   refresh: '/refresh',
@@ -80,6 +81,11 @@ export const SLASH_COMMANDS: SlashCommandSpec[] = [
     name: SLASH_COMMAND.spoiler,
     usage: '/spoiler [reason |] <text>',
     description: 'Send hidden spoiler text',
+  },
+  {
+    name: SLASH_COMMAND.poll,
+    usage: '/poll [question]',
+    description: 'Create a poll in this room or thread',
   },
   {
     name: SLASH_COMMAND.react,

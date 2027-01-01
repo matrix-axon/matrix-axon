@@ -1,4 +1,9 @@
-import { apiErrorCode, apiErrorMessage, type ApiClient } from './client'
+import {
+  apiErrorCode,
+  apiErrorMessage,
+  requestFailureMessage,
+  type ApiClient,
+} from './client'
 import type { components } from './schema'
 
 export type SendTrustFailure =
@@ -26,6 +31,37 @@ export function sendTrustFailure(
       ids.every((id): id is string => typeof id === 'string' && id !== '')
         ? [...new Set(ids)]
         : [],
+  }
+}
+
+/** Why a poll, a vote or a poll's end was not sent, as the user is told it. */
+export interface SendProblem {
+  message: string
+  trustFailure?: SendTrustFailure
+}
+
+/**
+ * The problem an error answer names. `what` is the subject of the sentence. A
+ * `5xx`, or a `409` that is no refusal, leaves open whether it was sent.
+ */
+export function sendProblem(
+  what: string,
+  status: number,
+  error: unknown,
+): SendProblem {
+  const trustFailure = sendTrustFailure(status, error)
+  const unknown =
+    status >= 500 || (status === 409 && trustFailure === undefined)
+  return {
+    message: `${what} ${unknown ? 'may not have been' : 'was not'} sent: ${apiErrorMessage(error)}`,
+    trustFailure,
+  }
+}
+
+/** The problem when no answer came at all. */
+export function sendUnanswered(what: string, cause: unknown): SendProblem {
+  return {
+    message: `${what} may not have been sent: ${requestFailureMessage(cause)}`,
   }
 }
 

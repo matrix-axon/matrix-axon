@@ -24,6 +24,9 @@ function row(id: string, minute: number, overrides: Record<string, unknown>) {
   }
 }
 
+/** The composer button that opens the menu of things to insert. */
+const MENU = 'Emoji, sticker or poll'
+
 /** A room holding one poll, whose votes the fake server counts. */
 async function openPollRoom(page: Page, poll: Record<string, unknown> = {}) {
   let socket: WebSocketRoute | undefined
@@ -194,4 +197,162 @@ test('only the end that closed the poll gets a row, in our words', async ({
   await expect(card.getByRole('button', { name: /Pizza/ })).toHaveCount(0)
   await expect(page.locator('[data-event-id="$fake:hs"]')).toHaveCount(0)
   await expect(page.getByText(LIE)).toHaveCount(0)
+})
+
+test('creates a poll, and keeps it when the send fails', async ({ page }) => {
+  await openPollRoom(page)
+  const sent: Record<string, unknown>[] = []
+  let up = false
+  await page.route('**/rooms/*/polls', async (route) => {
+    sent.push(route.request().postDataJSON() as Record<string, unknown>)
+    await (up
+      ? route.fulfill({ json: { data: { event_id: '$new:hs' } } })
+      : route.fulfill({
+          status: 502,
+          json: { error: { code: 'upstream', message: 'no answer' } },
+        }))
+  })
+  const stream = page.locator('.room-stream')
+  await stream.getByRole('button', { name: MENU }).click()
+  await stream.getByRole('menuitem', { name: 'Poll' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New poll' })
+  await expect(dialog.getByLabel('Question')).toBeFocused()
+  // Enter goes from field to field, and adds one after the last.
+  await page.keyboard.type('Where to?')
+  for (const answer of ['The usual', 'Somewhere new', 'S'.repeat(150)]) {
+    await page.keyboard.press('Enter')
+    await page.keyboard.type(answer)
+  }
+  await expect(dialog.getByLabel('Answer 3', { exact: true })).toBeFocused()
+  await dialog.getByLabel('Answers each person can pick').selectOption('2')
+  const hide = dialog.getByLabel('Hide results until the poll ends')
+  await hide.check()
+  // Nor does Enter here send it.
+  await hide.press('Enter')
+  await expect(dialog).toBeVisible()
+  await expect(hide).toBeChecked()
+  const panel = dialog.locator('.overlay-panel')
+  expect(
+    await panel.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    ),
+  ).toBeLessThanOrEqual(1)
+  expect(sent).toEqual([])
+  await dialog.getByRole('button', { name: 'Send poll' }).click()
+
+  await expect(dialog).toHaveCount(0)
+  await expect(stream.getByText(/may not have been sent/)).toBeVisible()
+  await stream.getByRole('button', { name: 'Edit poll' }).click()
+  await expect(dialog.getByLabel('Answer 2', { exact: true })).toHaveValue(
+    'Somewhere new',
+  )
+  // The dialog takes the focus and starts to listen for Escape after it shows.
+  await expect(dialog.getByLabel('Question')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  up = true
+  await stream.getByRole('button', { name: 'Retry' }).press('Enter')
+  await expect(stream.locator('.new-poll-status')).toHaveCount(0)
+  // The button went, and the focus stayed next to the composer.
+  await expect(stream.locator('.new-poll-area')).toBeFocused()
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toEqual(sent[0])
+  expect(sent[0]).toMatchObject({
+    question: 'Where to?',
+    answers: ['The usual', 'Somewhere new', 'S'.repeat(150)],
+    kind: 'undisclosed',
+    max_selections: 2,
+  })
+})
+
+test('ends a poll that the account may end', async ({ page }) => {
+  await page.route('**/power_levels', (route) =>
+    route.fulfill({ json: { data: { own_level: 50, redact: 50 } } }),
+  )
+  const { card, state, changed } = await openPollRoom(page)
+  let ends = 0
+  await page.route('**/polls/*/end', async (route) => {
+    ends += 1
+    state.closed_at = 1_800_000_240_000
+    state.end_event_id = '$end:hs'
+    await route.fulfill({ json: { data: { event_id: '$end:hs' } } })
+    changed()
+  })
+  // Enter held down asks, and does not answer too.
+  await card.getByRole('button', { name: 'End poll' }).focus()
+  for (let press = 0; press < 5; press += 1) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(
+    card.getByRole('button', { name: 'End for everyone' }),
+  ).toBeVisible()
+  expect(ends).toBe(0)
+  await card.getByRole('button', { name: 'End for everyone' }).press('Enter')
+  await expect(card).toContainText('Poll ended')
+  await expect(card).toBeFocused()
+  await expect(card.getByRole('button', { name: /Pizza/ })).toHaveCount(0)
+  await expect(card.getByRole('button', { name: 'End poll' })).toHaveCount(0)
+  expect(ends).toBe(1)
+})
+
+test('offers polls in the composer menu on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  await openPollRoom(page)
+  const stream = page.locator('.room-stream')
+  const menu = stream.getByRole('button', { name: MENU })
+  const offCenter = await stream
+    .locator('.composer-attach')
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const box = button.getBoundingClientRect()
+        const icon = button.querySelector('svg')!.getBoundingClientRect()
+        return Math.abs(icon.x + icon.width / 2 - (box.x + box.width / 2))
+      }),
+    )
+  expect(offCenter).toHaveLength(2)
+  expect(Math.max(...offCenter)).toBeLessThan(0.5)
+  await menu.click()
+  const item = stream.getByRole('menuitem', { name: 'Poll' })
+  await expect(item).toBeInViewport({ ratio: 1 })
+  await item.click()
+  const dialog = page.getByRole('dialog', { name: 'New poll' })
+  await expect(dialog.getByLabel('Question')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(menu).toBeFocused()
+})
+
+test('a tall composer has a button each, without re-wrapping the draft', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await openPollRoom(page)
+  const composer = page.locator('.room-stream .composer')
+  const field = composer.locator('textarea')
+  const menu = composer.getByRole('button', { name: MENU })
+  const separate = ['Emoji', 'Send sticker', 'Create a poll'].map((name) =>
+    composer.getByRole('button', { name, exact: true }),
+  )
+  const width = async () => (await field.boundingBox())!.width
+  await field.fill('one\ntwo')
+  await expect(menu).toBeVisible()
+  const before = await width()
+  await field.press('Shift+Enter')
+  await expect(menu).toHaveCount(0)
+  for (const button of separate) await expect(button).toBeVisible()
+  expect(Math.abs((await width()) - before)).toBeLessThan(1)
+  // The buttons fit beside the field, and do not raise the row above it.
+  const [form, box] = [
+    (await composer.locator('form').boundingBox())!,
+    (await field.boundingBox())!,
+  ]
+  expect(Math.abs(form.height - box.height)).toBeLessThanOrEqual(1)
+
+  await separate[2].click()
+  const dialog = page.getByRole('dialog', { name: 'New poll' })
+  await expect(dialog.getByLabel('Question')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(separate[2]).toBeFocused()
+  await field.fill('one')
+  await expect(menu).toBeVisible()
+  await expect(separate[0]).toHaveCount(0)
 })

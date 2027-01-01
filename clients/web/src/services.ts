@@ -162,6 +162,11 @@ import {
   type TimelineStoreCache,
 } from './stores/timeline-cache'
 import { createPollsStore, type PollsStore } from './stores/polls'
+import { createNewPollsStore, type NewPollsStore } from './stores/new-polls'
+import {
+  createRedactPowerStore,
+  type RedactPowerStore,
+} from './stores/redact-power'
 import {
   createMemberDirectory,
   type MemberDirectory,
@@ -259,8 +264,12 @@ export interface AppServices {
    * `RoomPage` acquires from here instead of building a store per mount.
    */
   timelines: TimelineStoreCache
-  /** Re-reads the polls on screen as they change, and votes (ADR 0155). */
+  /** Re-reads the polls on screen as they change, votes and ends (ADR 0155). */
   polls: PollsStore
+  /** Polls the user has filled in and not sent yet. */
+  newPolls: NewPollsStore
+  /** Whose polls the account may end, besides its own. */
+  redactPower: RedactPowerStore
   outbox?: SendOutbox
   /**
    * Warm per-room member stores across room switches, so a return visit paints
@@ -1520,12 +1529,17 @@ export function connectTimelineCacheLive(
 
 /**
  * Tell the polls store which polls changed, keep the warm timelines' rows
- * current with what it reads, and forget its votes when the session ends.
+ * current with what it reads, and forget the session's votes, unsent polls and
+ * powers when it ends.
  */
 export function connectPolls(
   auth: CompositeAuthProvider,
   live: LiveConnection,
-  polls: PollsStore,
+  {
+    polls,
+    newPolls,
+    redactPower,
+  }: Pick<AppServices, 'polls' | 'newPolls' | 'redactPower'>,
   timelines: TimelineStoreCache,
 ): () => void {
   const detach = polls.attach(timelines)
@@ -1536,7 +1550,10 @@ export function connectPolls(
     }
   })
   const dispose = effect(() => {
-    if (!auth.signedIn.value) polls.reset()
+    if (auth.signedIn.value) return
+    polls.reset()
+    newPolls.reset()
+    redactPower.reset()
   })
   return () => {
     detach()
@@ -2385,7 +2402,9 @@ export function createServices(
   connectRoomListCacheFlush(rooms)
   connectTimelineCacheLive(live, timelines)
   connectTimelineCacheReset(auth, timelines)
-  connectPolls(auth, live, polls, timelines)
+  const newPolls = createNewPollsStore(api)
+  const redactPower = createRedactPowerStore(api, live)
+  connectPolls(auth, live, { polls, newPolls, redactPower }, timelines)
   connectRoomCachesReset(auth, { memberStores, memberDirectory, threadStores })
   connectCacheReset(auth, cache)
   connectRoomsSessionReset(auth, rooms, spaces)
@@ -2411,6 +2430,8 @@ export function createServices(
     updates,
     timelines,
     polls,
+    newPolls,
+    redactPower,
     outbox,
     memberStores,
     memberDirectory,

@@ -41,7 +41,8 @@ whose outcome is unknown, such as a server timeout, waits a minute for its event
 before it reads as failed), full
 messaging: composer with markdown-on-send, member/room autocomplete that emits
 pill links in sent and edited text, reply (ADR 0032), edit,
-redact-with-confirm, reaction toggle, and threads (badges, panel via
+redact-with-confirm, reaction toggle, polls (ADR 0155: vote, create from the
+composer or with `/poll`, end), and threads (badges, panel via
 `?thread=`, send-in-thread, and a threads drawer that lists unread threads
 across rooms, or — when you are in a room — that room's threads, toggled from
 the drawer title; hidden thread replies stay unread until their thread panel
@@ -252,7 +253,7 @@ Pack snapshots refresh whenever this view opens and after a live-connection reco
 Loading, partial results, empty results, and failures have explicit states with retry controls.
 Older servers without pack discovery continue to support the Unicode picker and received reaction images.
 Custom selections do not enter the global Unicode recent-reaction or gesture preferences.
-To send a standalone sticker, choose **Send sticker** beside the room or thread composer, search the personal and current-room packs, and select an image.
+To send a standalone sticker, choose **Sticker** in the **+** menu beside the room or thread composer, search the personal and current-room packs, and select an image.
 You can also type a complete shortcode such as `:adam:` and press Send (or Enter on desktop) to send that sticker.
 Matching is case-insensitive; personal packs take precedence, followed by the server's room-pack order when names repeat.
 Typing a standalone shortcode prefix such as `:ad` includes sticker suggestions, with previews and pack names, in the existing emoji autocomplete menu.
@@ -281,8 +282,9 @@ Shared packs subscribed from other rooms and pack editing remain outside this ve
 With focus in a room or thread composer, press **Ctrl-;** on Linux/Windows or **⌘-;** on macOS to open the emoji picker.
 Search standard Unicode emoji or switch to **Custom** to browse the available packs.
 Selection replaces the highlighted text or inserts at the cursor, then returns focus to the composer; Escape cancels and Undo/Redo uses the textarea's native history.
-Open the existing **Send sticker** picker and choose **Emoji** on desktop or the smiley-face icon on mobile.
-While editing, the smiley-face composer control toggles the emoji picker directly; the number of composer buttons stays the same.
+The **+** menu beside the composer also opens it, and holds stickers and polls.
+Once the composer is three lines tall in the two-pane layout, emoji, stickers, and polls each have their own button instead.
+While editing, the smiley-face composer control toggles the emoji picker directly.
 Tapping it again closes the picker and returns to the draft without changing the text or selection.
 The shortcut is also listed in keyboard help.
 Standard emoji appear immediately when selected from the picker or shortcode suggestions, or when you type the closing colon of a recognized shortcode such as `:+1:`.

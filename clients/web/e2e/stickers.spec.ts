@@ -148,11 +148,10 @@ for (const thread of [false, true]) {
     const composer = pane.locator('.composer')
     const draft = composer.locator('textarea')
     await draft.fill('Keep this unsent draft')
-    const launch = composer.getByRole('button', {
-      name: 'Send sticker',
-      exact: true,
-    })
+    const launch = composer.getByRole('button', { name: /^Emoji.*sticker/ })
+    const entry = composer.getByRole('menuitem', { name: 'Sticker' })
     await launch.click()
+    await entry.click()
     const dialog = page.getByRole('dialog', { name: 'Sticker picker' })
     await expect(
       dialog.getByRole('heading', { name: 'Personal', exact: true }),
@@ -202,6 +201,7 @@ for (const thread of [false, true]) {
       thread ? '.thread-panel' : '.room-stream',
     )
     await launch.click()
+    await entry.click()
     await expect(dialog.getByRole('searchbox')).toBeFocused()
     await page.keyboard.press('Shift+Tab')
     expect(
@@ -232,9 +232,8 @@ test('an older server shows unavailable stickers and leaves the draft intact on 
   await page.goto(ROOM_URL)
   const composer = page.locator('.room-stream .composer')
   await composer.locator('textarea').fill('Draft')
-  await composer
-    .getByRole('button', { name: 'Send sticker', exact: true })
-    .click()
+  await composer.getByRole('button', { name: /^Emoji.*sticker/ }).click()
+  await composer.getByRole('menuitem', { name: 'Sticker' }).click()
   const dialog = page.getByRole('dialog', { name: 'Sticker picker' })
   await expect(
     dialog.getByText('Stickers are unavailable for this room or server.'),
