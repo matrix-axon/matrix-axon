@@ -37,6 +37,28 @@ function event(
 }
 
 describe('createThreadUnreadStore', () => {
+  it('lists the rooms with an unread thread, changing only with the rooms', () => {
+    const store = createThreadUnreadStore()
+    expect([...store.roomKeys.value]).toEqual([])
+
+    store.recordLiveEvent(event('$a', 100), { roomTitle: 'Ops' })
+    const first = store.roomKeys.value
+    expect([...first]).toEqual([`${ACCT}/${ROOM}`])
+
+    // A second thread and a newer reply in the same room: the same set, so a
+    // room list reading it does no work.
+    store.recordLiveEvent(event('$b', 200, { root: '$other:hs' }), {
+      roomTitle: 'Ops',
+    })
+    store.recordLiveEvent(event('$c', 300), { roomTitle: 'Ops' })
+    expect(store.roomKeys.value).toBe(first)
+
+    store.markThreadRead(ACCT, ROOM, ROOT)
+    expect(store.roomKeys.value).toBe(first)
+    store.markThreadRead(ACCT, ROOM, '$other:hs')
+    expect([...store.roomKeys.value]).toEqual([])
+  })
+
   it('records live thread replies but skips own replies and the open thread', () => {
     const store = createThreadUnreadStore()
 

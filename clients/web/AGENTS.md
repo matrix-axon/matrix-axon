@@ -455,6 +455,8 @@ before starting a milestone.
   A room is unread to it by its counts _or_ by a listed unread thread, since the counts can be zero while a thread is unread (#1671).
   A receipt cannot be taken back, so callers ask first with `MarkRoomsReadDialog`, and only once `rooms.confirmed`.
   The one exception is the room list's button after the user has turned the question off (`settings.confirmMarkShownRead`); "Mark all as read" in Settings always asks.
+- **A room row, the Unread filter and the button that marks the shown rooms read must pick the same rooms** (ADR 0153, #1766).
+  A row is unread by its counts or by a listed unread thread (`threadUnread.roomKeys`); the second has the activity dot, never a number.
 - **The room-list badge and the Threads badge must agree.**
   The optimistic clear on room entry waits until every thread in the room is known read.
   Opening a room does not read its threads, and clearing early left a room with no badge in the list _and_ an unread count on the Threads button — two indicators disagreeing about the same room.

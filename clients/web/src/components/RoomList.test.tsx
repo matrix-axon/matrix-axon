@@ -1518,6 +1518,83 @@ describe('RoomList', () => {
     expect(queryByText('Bob')).toBeNull()
   })
 
+  describe('a room whose only unread is a thread (#1766)', () => {
+    type Services = ReturnType<typeof testServices>
+    const replyInOps = ({ threadUnread }: Services) =>
+      threadUnread.recordLiveEvent(
+        {
+          account_id: ACCOUNT,
+          room_id: OPS.room_id,
+          event_id: '$reply',
+          sender: '@bob:hs',
+          origin_ts: 300,
+          relates_to: { rel_type: 'm.thread', event_id: '$root' },
+        } as unknown as Parameters<typeof threadUnread.recordLiveEvent>[0],
+        { roomTitle: 'Ops' },
+      )
+    const readOps = { ...OPS, notification_count: 0, unread_message_count: 0 }
+
+    it('has the dot and a bold name until the thread is read', async () => {
+      const { services, findByText, findByRole, queryByLabelText } = renderPage(
+        [readOps, DM],
+      )
+      const row = (await findByText('Ops')).closest('a')!
+      expect(row.querySelector('.room-activity-dot')).toBeNull()
+
+      replyInOps(services)
+      expect(await findByRole('img', { name: 'unread thread' })).toBeTruthy()
+      expect(row.classList.contains('room-unread')).toBe(true)
+      expect(queryByLabelText(/unread$/)).toBeNull()
+      const bob = (await findByText('Bob')).closest('a')!
+      expect(bob.querySelector('.room-activity-dot')).toBeNull()
+
+      services.threadUnread.markThreadRead(ACCOUNT, '!ops:hs', '$root')
+      await waitFor(() =>
+        expect(row.querySelector('.room-activity-dot')).toBeNull(),
+      )
+      expect(row.classList.contains('room-unread')).toBe(false)
+    })
+
+    it('keeps the badge, without a dot, while the room has a count', async () => {
+      const { services, findByText } = renderPage([
+        { ...OPS, notification_count: 2, unread_message_count: 2 },
+      ])
+      const row = (await findByText('Ops')).closest('a')!
+      replyInOps(services)
+      await waitFor(() => expect(services.threadUnread.count.value).toBe(1))
+      expect(row.querySelector('.badge.unread-count')?.textContent).toBe('2')
+      expect(row.querySelector('.room-activity-dot')).toBeNull()
+    })
+
+    it('is in the Unread filter, and its button marks the room read', async () => {
+      const sent: unknown[] = []
+      server.use(
+        http.post(`${TEST_BASE_URL}/v1/rooms/read`, async ({ request }) => {
+          const { rooms } = (await request.json()) as { rooms: object[] }
+          sent.push(...rooms)
+          return HttpResponse.json({
+            data: rooms.map((room) => ({ ...room, event_id: '$newest' })),
+          })
+        }),
+      )
+      const page = renderPage([readOps, DM])
+      await page.findByText('Ops')
+      replyInOps(page.services)
+
+      fireEvent.click(page.getByRole('button', { name: 'Unread' }))
+      await waitFor(() => expect(page.queryByText('Bob')).toBeNull())
+      expect(page.getByText('Ops')).toBeTruthy()
+
+      fireEvent.click(
+        await page.findByRole('button', { name: 'Mark shown rooms as read' }),
+      )
+      fireEvent.click(page.getByRole('button', { name: 'Mark as read' }))
+      await waitFor(() => expect(page.queryByText('Ops')).toBeNull())
+      expect(sent).toEqual([{ account_id: ACCOUNT, room_id: OPS.room_id }])
+      expect(page.services.threadUnread.count.value).toBe(0)
+    })
+  })
+
   it('sinks a low-priority room below a separator of its own', async () => {
     const lowOps = { ...OPS, tags: [{ name: 'm.lowpriority' }] }
     const { findByText, container } = renderPage([lowOps, LOUNGE, DM, OTHER])

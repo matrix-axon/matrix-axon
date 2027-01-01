@@ -106,3 +106,7 @@ A room's counts can be zero while the client still lists an unread thread in it,
 **Mark all as read** in Settings sends such a room too.
 The button above the room list does not, whether it covers the **Unread** filter or a name search.
 It picks rooms by their counts, as their rows do: a room whose only unread is a thread has no badge or dot there, so the button would clear something its row does not show.
+
+*(Amended by issue #1766.)* Such a row now has the activity dot, so the **Unread** filter shows the room and the button clears it.
+The rule is the same as before: the filter and the button pick rooms as their rows do.
+The client can show this only for the threads it already lists (#326).
